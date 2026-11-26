@@ -1,3 +1,4 @@
+import os
 import sys
 
 from pathlib import Path
@@ -65,7 +66,7 @@ def test_jupyter_server_session_arg_theme(page, jupyter_preview):
 def test_jupyter_server_direct_navigation_requires_confirmation(page, jupyter_preview):
     page.goto(f"{jupyter_preview}/app.py?theme=dark")
 
-    expect(page.locator('#confirm-path')).to_have_text('panel/tests/ui/io/app.py')
+    expect(page.locator('#confirm-path')).to_have_text('panel/tests/ui/io/app.py'.replace("/", os.sep))
     expect(page.locator('#confirm-kernel')).to_have_text('default')
     expect(page.locator('pre')).to_have_count(0)
 
