@@ -9,6 +9,7 @@ import os
 import pathlib
 import shutil
 import tarfile
+import warnings
 import zipfile
 
 from concurrent.futures import ThreadPoolExecutor
@@ -44,15 +45,39 @@ def _session():
         return requests.Session()
 
 
+def _insecure_downloads():
+    return os.environ.get('PANEL_BUNDLE_INSECURE', '').strip().lower() in ('1', 'true', 'yes')
+
+
 def _download(url):
+    """
+    Fetches a url, returning a (response, error) pair.
+
+    Certificate verification is only disabled when PANEL_BUNDLE_INSECURE is
+    set, for builds behind a TLS-inspecting proxy that cannot be given a CA
+    bundle via REQUESTS_CA_BUNDLE or SSL_CERT_FILE.
+    """
+    kwargs = {}
+    if _insecure_downloads():
+        kwargs['verify'] = False
+        warnings.warn(
+            'PANEL_BUNDLE_INSECURE is set, TLS certificate verification is '
+            f'disabled for the download of {url}.', stacklevel=2
+        )
     try:
-        response, error = _session().get(url, timeout=10), None
-    except Exception:
-        try:
-            response, error = _session().get(url, verify=False, timeout=10), None
-        except Exception as e:
-            response, error = None, e
-    return response, error
+        return _session().get(url, timeout=10, **kwargs), None
+    except Exception as e:
+        return None, e
+
+
+def _ssl_hint(error):
+    if isinstance(error, requests.exceptions.SSLError):
+        return (
+            ' Certificate verification failed; point REQUESTS_CA_BUNDLE or '
+            'SSL_CERT_FILE at a CA bundle that trusts your proxy, or set '
+            'PANEL_BUNDLE_INSECURE=1 to disable verification.'
+        )
+    return ''
 
 #---------------------------------------------------------------------
 # Public API
@@ -76,7 +101,7 @@ def _write_bundled_files(name, files, explicit_dir=None, ext=None):
         bundle_file = bundle_file.split('?')[0]
         response, error = _download(bundle_file)
         if error:
-            msg =  f"Failed to fetch {name} dependency: {bundle_file}. Errored with {error}."
+            msg = f"Failed to fetch {name} dependency: {bundle_file}. Errored with {error}.{_ssl_hint(error)}"
             raise ConnectionError(msg) from error
 
         map_file = f'{bundle_file}.map'
