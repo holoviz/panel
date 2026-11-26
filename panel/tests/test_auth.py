@@ -5,7 +5,7 @@ using the Tornado HTTP client and Panel's OAuthLoginHandler.
 
 import asyncio
 
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -102,3 +102,24 @@ def test_get_authenticated_user_forwards_extra_oauth_params():
     assert extra_params['audience'] == 'my-audience'
     # Provider-internal keys are not leaked to the authorize URL
     assert 'tenant' not in extra_params
+
+
+@pytest.mark.parametrize('url_state', ['', 'state-123'])
+def test_login_rejects_code_without_state_cookie(url_state):
+    """
+    A callback with a code must be rejected when there is no state cookie,
+    including when the state argument is empty, so that a crafted link
+    cannot complete the login of another account.
+    """
+    args = {'code': 'code-123', 'state': url_state}
+    with patch.object(OAuthLoginHandler, '__init__', lambda self, *args, **kwargs: None), \
+         patch.object(OAuthLoginHandler, '_redirect_uri', 'https://example.org/login'):
+        handler = OAuthLoginHandler()
+        handler.get_argument = lambda name, default=None: args.get(name, default)
+        handler.get_state_cookie = lambda: ''
+        handler.get_authenticated_user = AsyncMock(return_value=None)
+        with pytest.raises(HTTPError) as excinfo:
+            asyncio.run(handler.get())
+
+    assert excinfo.value.status_code == 401
+    assert not handler.get_authenticated_user.called

@@ -425,7 +425,7 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
         # Seek the authorization
         cookie_state = self.get_state_cookie()
         if code:
-            if cookie_state != url_state:
+            if not cookie_state or cookie_state != url_state:
                 log.warning("OAuth state mismatch: %s != %s", cookie_state, url_state)
                 raise HTTPError(401, "OAuth state mismatch. Please restart the authentication flow.", reason='state mismatch')
 
