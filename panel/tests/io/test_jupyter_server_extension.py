@@ -1,5 +1,6 @@
 import ast
 import json
+import os
 import socket
 import warnings
 
@@ -238,7 +239,7 @@ async def test_render_requires_confirmation(jupyter_server, open_spy, headers, p
     assert response.code == 200
     body = response.body.decode('utf-8')
     assert 'id="confirm-run"' in body
-    assert f'<span id="confirm-path">{path}</span>' in body
+    assert f'<span id="confirm-path">{path.replace("/", os.sep)}</span>' in body
     assert '<span id="confirm-kernel">python3</span>' in body
     assert f'href="/panel-preview/render/{path}?kernel=python3&amp;x=%22"' in body
     assert "frame-ancestors 'self'" in response.headers['Content-Security-Policy']
