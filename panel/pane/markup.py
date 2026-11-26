@@ -623,7 +623,7 @@ class Str(HTMLBasePane):
         if obj is None or (isinstance(obj, str) and obj == ''):
             text = '<pre> </pre>'
         else:
-            text = '<pre>'+str(obj)+'</pre>'
+            text = '<pre>' + escape(str(obj)) + '</pre>'
         return self._escape_html(text)
 
 

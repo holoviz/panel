@@ -418,16 +418,59 @@ def test_string_pane(document, comm):
     # Create pane
     model = pane.get_root(document, comm=comm)
     assert pane._models[model.ref['id']][0] is model
-    assert model.text == "&lt;pre&gt;&lt;h1&gt;Test&lt;/h1&gt;&lt;/pre&gt;"
+    assert model.text == "&lt;pre&gt;&amp;lt;h1&amp;gt;Test&amp;lt;/h1&amp;gt;&lt;/pre&gt;"
 
     # Replace Pane.object
     pane.object = "<h2>Test</h2>"
     assert pane._models[model.ref['id']][0] is model
-    assert model.text == "&lt;pre&gt;&lt;h2&gt;Test&lt;/h2&gt;&lt;/pre&gt;"
+    assert model.text == "&lt;pre&gt;&amp;lt;h2&amp;gt;Test&amp;lt;/h2&amp;gt;&lt;/pre&gt;"
 
     # Cleanup
     pane._cleanup(model)
     assert pane._models == {}
+
+@pytest.mark.parametrize('payload, expected', [
+    ('<img src=x onerror=alert(1)>', '<pre>&lt;img src=x onerror=alert(1)&gt;</pre>'),
+    ('<script>alert(1)</script>', '<pre>&lt;script&gt;alert(1)&lt;/script&gt;</pre>'),
+])
+def test_string_pane_escapes_markup(document, comm, payload, expected):
+    pane = Str(payload)
+    model = pane.get_root(document, comm=comm)
+    # The frontend decodes the transport encoding once before setting innerHTML
+    decoded = html.unescape(model.text)
+    assert decoded == expected
+    assert '<img' not in decoded
+    assert '<script' not in decoded
+
+@pytest.mark.parametrize('text', ['a & b', '&amp;', '&lt;b&gt; & <b>', "it's \"quoted\""])
+def test_string_pane_literal_text_round_trips(document, comm, text):
+    pane = Str(text)
+    model = pane.get_root(document, comm=comm)
+    inner = html.unescape(model.text)
+    assert inner.startswith('<pre>') and inner.endswith('</pre>')
+    assert html.unescape(inner[len('<pre>'):-len('</pre>')]) == text
+
+def test_string_pane_escapes_non_string_object(document, comm):
+    class Obj:
+        def __repr__(self):
+            return '<img src=x onerror=alert(1)>'
+
+    pane = Str(Obj())
+    model = pane.get_root(document, comm=comm)
+    assert html.unescape(model.text) == '<pre>&lt;img src=x onerror=alert(1)&gt;</pre>'
+
+def test_string_pane_stream_escapes_markup(document, comm):
+    pane = Str('<b>a', enable_streaming=True)
+    model = pane.get_root(document, comm=comm)
+    with _stream_events(document) as send_event:
+        pane.object = '<b>a</b><img src=x onerror=alert(1)>'
+    send_event.assert_called_once()
+    event = send_event.call_args.args[0]
+    assert event.model is model
+    assert '<' not in html.unescape(event.patch)
+    assert html.unescape(model.text) == (
+        '<pre>&lt;b&gt;a&lt;/b&gt;&lt;img src=x onerror=alert(1)&gt;</pre>'
+    )
 
 class NumpyEncoder(json.JSONEncoder):
 
