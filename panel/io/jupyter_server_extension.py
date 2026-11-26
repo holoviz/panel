@@ -31,12 +31,12 @@ import json
 import logging
 import os
 import pathlib
-import textwrap
+import sys
 import time
 import typing as t
 
 from queue import Empty
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import tornado
 
@@ -49,7 +49,8 @@ from bokeh.server.views.multi_root_static_handler import MultiRootStaticHandler
 from bokeh.server.views.static_handler import StaticHandler
 from bokeh.server.views.ws import WSHandler
 from bokeh.util.token import (
-    generate_jwt_token, generate_session_id, get_session_id, get_token_payload,
+    check_token_signature, generate_jwt_token, generate_session_id,
+    get_session_id, get_token_payload,
 )
 from jupyter_server.base.handlers import JupyterHandler
 from tornado.ioloop import PeriodicCallback
@@ -72,6 +73,17 @@ KERNEL_TIMEOUT = 60 # Timeout for kernel startup (including app startup)
 CONNECTION_TIMEOUT = 30 # Timeout for WS connection to open
 
 KERNEL_ERROR_TEMPLATE = _env.get_template('kernel_error.html')
+CONFIRM_TEMPLATE = _env.get_template('jupyter_confirm.html')
+
+try:
+    from jupyter_server.base.websocket import WebSocketMixin
+    _ws_check_origin = WebSocketMixin.check_origin
+except ImportError:
+    _ws_check_origin = JupyterHandler.check_origin
+
+# Older jupyter_server versions neither accept this argument nor enforce
+# authentication in prepare.
+_PREPARE_REDIRECT_ARG = '_redirect_to_login' in inspect.signature(JupyterHandler.prepare).parameters
 
 async def ensure_async(obj: Awaitable | t.Any) -> t.Any:
     """Convert a non-awaitable object to a coroutine if needed,
@@ -120,16 +132,62 @@ def find_extension_dist(name: str) -> pathlib.Path | None:
         spec = importlib.util.find_spec(module)
     except (ImportError, ValueError):
         return None
-    if spec is None or not spec.submodule_search_locations:
+    # Namespace packages match any directory of that name on sys.path.
+    if spec is None or spec.origin in (None, 'namespace') or not spec.submodule_search_locations:
         return None
     for location in spec.submodule_search_locations:
-        dist = pathlib.Path(location) / 'dist'
+        location = pathlib.Path(location).resolve()
+        if _implicit_cwd_package(location):
+            continue
+        dist = location / 'dist'
         if dist.is_dir():
             return dist
     return None
 
 
-class ExtensionStaticHandler(MultiRootStaticHandler):
+def _implicit_cwd_package(location: pathlib.Path) -> bool:
+    """
+    Whether a package was only importable because of the implicit ''
+    sys.path entry, i.e. it is a directory in the cwd, which for a
+    Jupyter server is usually the notebook root rather than an install.
+    """
+    cwd = pathlib.Path.cwd().resolve()
+    if location.parent != cwd:
+        return False
+    implicit = explicit = False
+    for entry in sys.path:
+        if entry in ('', '.'):
+            implicit = True
+        elif pathlib.Path(entry).resolve() == cwd:
+            explicit = True
+    return implicit and not explicit
+
+
+async def _require_jupyter_user(handler: JupyterHandler) -> None:
+    """
+    Authenticates the request with the Jupyter identity provider and
+    refuses it with a 403 instead of redirecting to the login page,
+    which neither assets nor WebSocket upgrades can follow.
+    """
+    if _PREPARE_REDIRECT_ARG:
+        await JupyterHandler.prepare(handler, _redirect_to_login=False)
+    else:
+        await JupyterHandler.prepare(handler)
+    if handler.current_user is None:
+        raise tornado.web.HTTPError(403)
+
+
+class _JupyterAuthMixin(JupyterHandler):
+    """
+    Applies Jupyter's host check and authentication to handlers that
+    are not JupyterHandlers themselves.
+    """
+
+    async def prepare(self):
+        await _require_jupyter_user(self)
+
+
+class ExtensionStaticHandler(_JupyterAuthMixin, MultiRootStaticHandler):
     """
     Serves extension artifacts, resolving extensions the kernel registered
     but the server process never imported.
@@ -144,6 +202,18 @@ class ExtensionStaticHandler(MultiRootStaticHandler):
         return super().get_absolute_path(root, path)
 
 
+class BokehStaticHandler(_JupyterAuthMixin, StaticHandler):
+    """
+    Serves BokehJS to authenticated Jupyter users.
+    """
+
+
+class JupyterComponentResourceHandler(_JupyterAuthMixin, ComponentResourceHandler):
+    """
+    Serves component resources to authenticated Jupyter users.
+    """
+
+
 def get_server_root_dir(settings):
     if 'server_root_dir' in settings:
         # notebook >= 5.0.0 has this in the settings
@@ -155,17 +225,17 @@ def get_server_root_dir(settings):
         root_dir = contents_manager.root_dir
     return os.path.expanduser(root_dir)
 
-EXECUTION_TEMPLATE = """
+EXECUTION_TEMPLATE = """\
 import os
 import pathlib
 import sys
 
-app = r'{{ path }}'
+app = {path}
 os.chdir(str(pathlib.Path(app).parent))
 sys.path = [os.getcwd()] + sys.path
 
 from panel.io.jupyter_executor import PanelExecutor
-executor = PanelExecutor(app, '{{ token }}', '{{ root_url }}')
+executor = PanelExecutor(app, {token}, {root_url})
 executor.render_mime()
 """
 
@@ -188,24 +258,67 @@ def generate_executor(path: str, token: str, root_url: str) -> str:
     -------
     The code to be executed inside the kernel.
     """
-    execute_template = _env.from_string(EXECUTION_TEMPLATE)
-    return textwrap.dedent(
-        execute_template.render(path=path, token=token, root_url=root_url)
+    # Values come from the request URL, so they must only ever enter the
+    # source as Python literals.
+    return EXECUTION_TEMPLATE.format(
+        path=repr(str(path)), token=repr(str(token)), root_url=repr(str(root_url))
     )
 
 class PanelBaseHandler(JupyterHandler):
 
-    def initialize(self, **kwargs):
-        super().initialize(**kwargs)
-        self.notebook_path = kwargs.pop('notebook_path', [])
-
-    def nb_path(self, path=None):
-        root_dir = get_server_root_dir(self.application.settings)
-        rel_path = pathlib.Path(self.notebook_path or path)
-        if rel_path.is_absolute():
-            notebook_path = str(rel_path)
+    def _is_same_origin(self) -> bool:
+        """
+        Whether a page on this server initiated the request. Links from
+        other sites, bookmarks and typed URLs do not count, since these
+        GET endpoints read and execute files with the user's cookie.
+        """
+        fetch_site = self.request.headers.get('Sec-Fetch-Site')
+        if fetch_site is None:
+            same_origin = self.check_referer()
         else:
-            notebook_path = str((root_dir / rel_path).absolute())
+            same_origin = fetch_site == 'same-origin'
+        return same_origin and not self._referred_by_login()
+
+    def _referred_by_login(self) -> bool:
+        # The login form redirects to a `next` URL any site can choose and
+        # the browser reports that redirect as same-origin.
+        referer = self.request.headers.get('Referer')
+        if not referer:
+            return False
+        referer_path = urlparse(referer).path.rstrip('/')
+        try:
+            login_path = urlparse(self.get_login_url()).path.rstrip('/')
+        except Exception:
+            login_path = None
+        return referer_path == login_path or referer_path.endswith('/login')
+
+    @property
+    def root_dir(self) -> str:
+        root_dir = get_server_root_dir(self.application.settings)
+        return os.path.normpath(os.path.abspath(root_dir))
+
+    def nb_path(self, path: str | None = None, require_file: bool = False) -> pathlib.Path:
+        """
+        Resolves a request path within the server root.
+
+        Like jupyter_server's contents manager the check is lexical, so
+        symlinks inside the root may point elsewhere and the kernel runs
+        in the symlinked directory.
+        """
+        path = path or ''
+        root_dir = self.root_dir
+        try:
+            if '\0' in path:
+                raise ValueError('embedded null byte')
+            if os.path.isabs(path) or os.path.splitdrive(path)[0]:
+                raise tornado.web.HTTPError(403, 'Absolute paths are not allowed.')
+            notebook_path = os.path.normpath(os.path.join(root_dir, path))
+            if os.path.commonpath([root_dir, notebook_path]) != root_dir:
+                raise tornado.web.HTTPError(403, 'Path outside of the server root.')
+            if require_file and not os.path.isfile(notebook_path):
+                raise tornado.web.HTTPError(404, 'File not found.')
+        except (ValueError, OSError) as e:
+            raise tornado.web.HTTPError(400, 'Invalid path.') from e
         return pathlib.Path(notebook_path)
 
 
@@ -213,6 +326,9 @@ class PanelLayoutHandler(PanelBaseHandler):
 
     @tornado.web.authenticated
     async def get(self, path=None):
+        # Only the JupyterLab preview fetches layouts, from a same-origin page.
+        if not self._is_same_origin():
+            raise tornado.web.HTTPError(403, 'Cross-origin request blocked.')
         nb_path = self.nb_path(path)
         layout_path = nb_path.parent / f'.{nb_path.name}.layout'
         if not layout_path.is_file():
@@ -236,7 +352,7 @@ class PanelJupyterHandler(PanelBaseHandler):
     """
 
     def initialize(self, **kwargs):
-        super().initialize(**kwargs)
+        super().initialize()
         self.kernel_started = False
 
     async def _get_info(self, msg_id, timeout=KERNEL_TIMEOUT):
@@ -268,15 +384,52 @@ class PanelJupyterHandler(PanelBaseHandler):
                 logger.error(msg['content']['traceback'])
         return result, comm_id, extension_dirs
 
+    def _render_confirmation(self, notebook_path: pathlib.Path, root_url: str) -> None:
+        # Matches the argument the confirmed request will start the kernel with.
+        kernels = self.request.arguments.get('kernel')
+        kernel = kernels[0].decode('utf-8', 'replace') if kernels else None
+        html = CONFIRM_TEMPLATE.render(
+            base_url=f'{root_url}/',
+            path=os.path.relpath(notebook_path, self.root_dir),
+            kernel=kernel,
+            url=self.request.uri,
+            title='Panel: Run application?'
+        )
+        self.finish(html)
+
+    async def _kernel_error(self, requested_kernel: str, root_url: str) -> str | None:
+        """
+        Returns an error page unless the kernel exists and runs Python,
+        which the executor code requires.
+        """
+        ksm = self.kernel_manager.kernel_spec_manager
+        available = list(await ensure_async(ksm.find_kernel_specs()))
+        python_kernels = []
+        for name in available:
+            try:
+                spec = await ensure_async(ksm.get_kernel_spec(name))
+            except Exception:
+                continue
+            if (getattr(spec, 'language', None) or '').lower() == 'python':
+                python_kernels.append(name)
+        if requested_kernel not in available:
+            error = f"No such kernel '{requested_kernel}'"
+        elif requested_kernel not in python_kernels:
+            error = f"Kernel '{requested_kernel}' is not a Python kernel"
+        else:
+            return None
+        logger.error('Could not start server session: %s.', error)
+        return KERNEL_ERROR_TEMPLATE.render(
+            base_url=f'{root_url}/',
+            kernels=python_kernels,
+            error_type='Kernel Error',
+            error=error,
+            title='Panel: Kernel not found'
+        )
+
     @tornado.web.authenticated
     async def get(self, path=None):
-        notebook_path = self.nb_path(path)
-        if (
-            self.notebook_path and path
-        ):  # when we are in single notebook mode but have a path
-            self.redirect_to_file(path)
-            return
-
+        notebook_path = self.nb_path(path, require_file=True)
         cwd = os.path.dirname(notebook_path)
         root_url = url_path_join(self.base_url, 'panel-preview')
 
@@ -285,6 +438,12 @@ class PanelJupyterHandler(PanelBaseHandler):
         self.set_header('Cache-Control', 'no-cache, no-store, must-revalidate')
         self.set_header('Pragma', 'no-cache')
         self.set_header('Expires', '0')
+
+        # Any site can link here, so the user has to confirm before the
+        # file is read or executed.
+        if not self._is_same_origin():
+            self._render_confirmation(notebook_path, root_url)
+            return
 
         # Provision a kernel with the desired kernelspec
         if self.request.arguments.get('kernel'):
@@ -297,17 +456,9 @@ class PanelJupyterHandler(PanelBaseHandler):
             requested_kernel = None
 
         if requested_kernel:
-            available_kernels = list(self.kernel_manager.kernel_spec_manager.find_kernel_specs())
-            if requested_kernel not in available_kernels:
-                logger.error('Could not start server session, no such kernel %r.', requested_kernel)
-                html = KERNEL_ERROR_TEMPLATE.render(
-                    base_url=f'{root_url}/',
-                    kernels=available_kernels,
-                    error_type='Kernel Error',
-                    error=f"No such kernel '{requested_kernel}'",
-                    title='Panel: Kernel not found'
-                )
-                self.finish(html)
+            error_html = await self._kernel_error(requested_kernel, root_url)
+            if error_html is not None:
+                self.finish(error_html)
                 return
 
         kernel_env = {**os.environ}
@@ -395,14 +546,14 @@ class PanelWSProxy(WSHandler, JupyterHandler):  # type: ignore
         self.ping(str(self._ping_count).encode("utf-8"))
         self._ping_count += 1
 
+    # Bokeh's versions consult a Bokeh auth provider the Jupyter server lacks.
+    get_current_user = JupyterHandler.get_current_user
+    get_login_url = JupyterHandler.get_login_url
+
+    check_origin = _ws_check_origin
+
     async def prepare(self):
-        pass
-
-    def get_current_user(self) -> str:
-        return "default_user"
-
-    def check_origin(self, origin_to_satisfy_tornado: str = "") -> bool:
-        return True
+        await _require_jupyter_user(self)
 
     @tornado.web.authenticated
     async def open(self, path, *args, **kwargs) -> None:
@@ -420,6 +571,10 @@ class PanelWSProxy(WSHandler, JupyterHandler):  # type: ignore
         elif token is None:
             self.close()
             raise ProtocolError("No token received in subprotocol header")
+
+        if not check_token_signature(token):
+            self.close()
+            raise ProtocolError("Invalid token signature")
 
         now = calendar.timegm(dt.datetime.utcnow().utctimetuple())
         payload = get_token_payload(token)
@@ -525,7 +680,7 @@ def _load_jupyter_server_extension(notebook_app):
             (urljoin(base_url, r"panel-preview/static/extensions/(.*)"),
              ExtensionStaticHandler, dict(root=extension_dirs)),
             (urljoin(base_url, r"panel-preview/static/(.*)"),
-             StaticHandler),
+             BokehStaticHandler),
             (urljoin(base_url, r"panel-preview/render/(.*)/ws"),
              PanelWSProxy),
             (urljoin(base_url, r"panel-preview/render/(.*)"),
@@ -535,7 +690,7 @@ def _load_jupyter_server_extension(notebook_app):
             (urljoin(base_url, r"panel_dist/(.*)"),
              StaticFileHandler, dict(path=DIST_DIR)),
             (urljoin(base_url, f'panel-preview/{COMPONENT_PATH}(.*)'),
-             ComponentResourceHandler, {})
+             JupyterComponentResourceHandler, {})
         ]
     )
     os.environ[JUPYTER_ENDPOINT_ENV] = '1'
