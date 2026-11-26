@@ -1,0 +1,26 @@
+{% extends "error.html" %}
+
+{% block extra_style %}
+  #confirm-path, #confirm-kernel {
+    font-family: monospace;
+    overflow-wrap: anywhere;
+  }
+  #confirm-run {
+    display: inline-block;
+    padding: 0.6em 1.6em;
+    border-radius: 4px;
+    background-color: #0072b5;
+    color: white;
+    text-decoration: none;
+  }
+{% endblock %}
+
+{% block content %}
+<h2>Run Panel application?</h2>
+<p>
+  Run <span id="confirm-path">{{ path|e }}</span> with
+  {% if kernel %}kernel <span id="confirm-kernel">{{ kernel|e }}</span>{% else %}the <span id="confirm-kernel">default</span> kernel{% endif %}?
+</p>
+<p>This executes the file on the Jupyter server. Only continue if you opened this link intentionally.</p>
+<a id="confirm-run" href="{{ url|e }}">Run</a>
+{% endblock %}
