@@ -1,5 +1,18 @@
 # Releases
 
+## Version 1.9.6
+
+Panel 1.9.6 is a security release that backports the 1.11.2 fix for the Jupyter preview server extension to Python 3.10 and 3.11, which Panel 1.11 no longer supports. Panel 1.10.x is not patched, so users of 1.10.x should upgrade to 1.11.2. We recommend that everyone who runs a Jupyter server with Panel installed upgrades. The extension is enabled by default, and if you cannot upgrade right away you can turn it off with `jupyter server extension disable panel.io.jupyter_server_extension`.
+
+### 🔒 Security
+
+* Harden the Jupyter preview server extension (`panel.io.jupyter_server_extension`) against code injection and cross-site requests ([GHSA-4jp4-79rh-q63h](https://github.com/holoviz/panel/security/advisories/GHSA-4jp4-79rh-q63h))
+* **Behaviour change:** A preview link opened from outside the Jupyter page, such as a link on another site, a bookmark or a typed URL, now shows a confirmation page before a kernel is started
+* **Behaviour change:** Preview paths must point to an existing file under the Jupyter server root; absolute paths and paths outside the root are rejected
+* **Behaviour change:** Only Python kernels can be selected with the `kernel` argument
+* **Behaviour change:** The WebSocket, static and component routes of the extension require Jupyter authentication
+* **Behaviour change:** Remove the unused single-notebook mode of the extension, configured with the `notebook_path` handler argument
+
 ## Version 1.9.5
 
 Panel 1.9.5 is a security release that fixes two vulnerabilities in the Panel server, and we recommend that everyone running `panel serve` or the ASGI server upgrades. Many thanks to @fizzbeom and @morgan-coded for reporting these issues responsibly.
