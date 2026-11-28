@@ -19,6 +19,7 @@ from .._param import Margin
 from ..io.resources import imported_stylesheet
 from ..io.state import state
 from ..layout.base import Row
+from ..models.tooltip import ViewportTooltip
 from ..reactive import Reactive, drop_default_properties
 from ..util import edit_readonly, unique_iterator
 from ..util.warnings import find_stack_level
@@ -242,7 +243,7 @@ class Widget(Reactive, WidgetBase):
                 from ..pane.markup import Markdown
                 parser = Markdown._get_parser('markdown-it', (), Markdown.hard_line_break, **renderer_options)
                 html = parser.render(description)
-                params['description'] = Tooltip(
+                params['description'] = ViewportTooltip(
                     content=HTML(html), position='right',  # type: ignore[misc]
                     stylesheets=[':host { white-space: initial; max-width: 300px; }'],
                     syncable=False
