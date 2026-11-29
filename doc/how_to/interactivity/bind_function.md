@@ -1,6 +1,6 @@
 # Add interactivity to a function
 
-This guide addresses how to make your functions interactive by binding widgets to them. This is done with the use of `pn.bind`, which allows binding the value of a widget to a function or method.
+This guide addresses how to make your functions interactive by binding widgets to them. This is done using `pn.bind`, which allows binding the value of a widget to a function or method.
 
 ---
 
