@@ -251,6 +251,22 @@ def test_dataframe_duplicate_column_name(document, comm):
         table.value = table.value.rename(columns={'a': 'b'})
 
 
+@pytest.mark.parametrize('widget', [DataFrame, Tabulator])
+@pytest.mark.parametrize('value', [
+    {'A': [1, 2]},
+    [1, 2],
+    pd.Series([1, 2]),
+    'hello',
+    42,
+])
+def test_table_rejects_non_dataframes(widget, value):
+    with pytest.raises(
+        TypeError,
+        match=rf'{widget.__name__} expects a supported eager DataFrame, not {type(value).__name__}',
+    ):
+        widget(value)
+
+
 @pytest.fixture
 def df_agg():
     df = pd.DataFrame([

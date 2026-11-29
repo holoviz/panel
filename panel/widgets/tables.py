@@ -40,7 +40,7 @@ from ..util import (
 from ..util.dataframe import (
     ROW_INDEX, add_row_index, all_of, coerce_frame, column_names,
     column_to_numpy, concat_rows, drop_row_index, dtype_kind, evaluate_mask,
-    filter_expr, frame_from_columns, has_index, header_filter_exprs,
+    filter_expr, frame_from_columns, has_index, header_filter_exprs, is_dataframe,
     indexed_column_data, is_date, is_indexless, patch_rows, row_dict,
     row_position_array, row_positions, set_values, sort_frame, take_rows,
     to_column_data, to_narwhals,
@@ -254,11 +254,25 @@ class BaseTable(ReactiveData, Widget):
         self.param.trigger('editors')
         self.param.trigger('formatters')
 
+    def _validate_dataframe(self):
+        if self.value is None or is_dataframe(self.value):
+            return
+        message = (
+            f"{type(self).__name__} expects a supported eager DataFrame, "
+            f"not {type(self.value).__name__}."
+        )
+        try:
+            to_narwhals(self.value)
+        except TypeError as exc:
+            message = f"{message} {exc}"
+        raise TypeError(message) from None
+
     @param.depends('value', 'show_index', watch=True, on_init=True)
     def _compute_renamed_cols(self):
         if self.value is None:
             self._renamed_cols.clear()
             return
+        self._validate_dataframe()
         self._renamed_cols = {
             self._field_name(col): col for col in self._get_fields()
         }
@@ -309,6 +323,7 @@ class BaseTable(ReactiveData, Widget):
         return len(self._processed)
 
     def _validate(self, *events: param.parameterized.Event):
+        self._validate_dataframe()
         if self.value is None:
             return
         elif is_indexless(self.value):
