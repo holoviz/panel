@@ -416,25 +416,29 @@ export class ReactComponentView extends ReactiveESMView {
 type ReactLibs = {
   React: any
   createRoot: any
+  flushSync?: any
+  react_dom?: any
   createCache?: any
   CacheProvider?: any
 }
 
-const REACT_PACKAGES = ["react", "react-dom/client", "@emotion/cache", "@emotion/react"]
+const REACT_PACKAGES = ["react", "react-dom", "react-dom/client", "@emotion/cache", "@emotion/react"]
 
 function react_libs_code(mui: boolean): string {
   if (mui) {
     return `
 import * as React from "react"
+import { flushSync } from "react-dom"
 import { createRoot } from "react-dom/client"
 import createCache from "@emotion/cache"
 import { CacheProvider } from "@emotion/react"
-export default {React, createRoot, createCache, CacheProvider}`
+export default {React, createRoot, flushSync, createCache, CacheProvider}`
   }
   return `
 import * as React from "react"
+import { flushSync } from "react-dom"
 import { createRoot } from "react-dom/client"
-export default {React, createRoot}`
+export default {React, createRoot, flushSync}`
 }
 
 type ReactWrappers = {
@@ -899,6 +903,71 @@ function uses_emotion(libs: ReactLibs): boolean {
   return libs.createCache != null && libs.CacheProvider != null
 }
 
+// React renders each root in a scheduler task of its own and yields to the
+// browser every 5ms, so when many roots mount at once, e.g. one per widget in
+// a large layout, only a few mount per frame and the browser restyles and
+// repaints the whole page for every one of those frames. Mounts are instead
+// queued and flushed synchronously in batches, yielding once a batch has run
+// for MOUNT_BUDGET ms.
+const MOUNT_BUDGET = 50
+let pending_mounts: (() => void)[] = []
+let mount_channel: MessageChannel | null = null
+
+function flush_mounts(): void {
+  const start = performance.now()
+  let i = 0
+  while (i < pending_mounts.length && performance.now() - start < MOUNT_BUDGET) {
+    try {
+      pending_mounts[i++]()
+    } catch (e) {
+      // Errors raised while rendering used to surface from React's own task,
+      // so they are re-raised without holding up the remaining mounts.
+      queueMicrotask(() => { throw e })
+    }
+  }
+  pending_mounts = pending_mounts.slice(i)
+  if (pending_mounts.length > 0) {
+    mount_channel!.port2.postMessage(null)
+  }
+}
+
+function queue_mount(mount: () => void): void {
+  if (mount_channel == null) {
+    mount_channel = new MessageChannel()
+    mount_channel.port1.onmessage = flush_mounts
+  }
+  pending_mounts.push(mount)
+  if (pending_mounts.length === 1) {
+    mount_channel.port2.postMessage(null)
+  }
+}
+
+function mount_root(view: ReactComponentView, root: any, rendered: any, flushSync: any): void {
+  const mount = () => {
+    try {
+      root.render(rendered)
+    } catch (e) {
+      view._resolve_mounted()
+      view.render_error(e as SyntaxError)
+    }
+  }
+  if (flushSync == null) {
+    mount()
+    return
+  }
+  let unmounted = false
+  const unmount = root.unmount.bind(root)
+  root.unmount = () => {
+    unmounted = true
+    unmount()
+  }
+  queue_mount(() => {
+    if (!unmounted && !view.is_destroyed) {
+      flushSync(mount)
+    }
+  })
+}
+
 function render_react(view: ReactComponentView, libs: ReactLibs): any {
   if (view.is_destroyed) {
     return null
@@ -929,12 +998,7 @@ function render_react(view: ReactComponentView, libs: ReactLibs): any {
     container = view.container
   }
   const root = createRoot(container)
-  try {
-    root.render(rendered)
-  } catch (e) {
-    view._resolve_mounted()
-    view.render_error(e as SyntaxError)
-  }
+  mount_root(view, root, rendered, libs.flushSync ?? libs.react_dom?.flushSync)
   return root
 }
 
