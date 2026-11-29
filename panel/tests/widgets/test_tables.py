@@ -267,6 +267,17 @@ def test_table_rejects_non_dataframes(widget, value):
         widget(value)
 
 
+@pytest.mark.parametrize('widget', [DataFrame, Tabulator])
+def test_table_rejects_non_dataframe_updates(widget):
+    table = widget(pd.DataFrame({'A': [1, 2]}))
+    with pytest.raises(TypeError) as exc_info:
+        table.value = pd.Series([1, 2])
+
+    assert str(exc_info.value) == (
+        f'{widget.__name__} expects a supported eager DataFrame, not Series.'
+    )
+
+
 @pytest.fixture
 def df_agg():
     df = pd.DataFrame([

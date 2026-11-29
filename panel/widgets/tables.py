@@ -40,10 +40,10 @@ from ..util import (
 from ..util.dataframe import (
     ROW_INDEX, add_row_index, all_of, coerce_frame, column_names,
     column_to_numpy, concat_rows, drop_row_index, dtype_kind, evaluate_mask,
-    filter_expr, frame_from_columns, has_index, header_filter_exprs, is_dataframe,
-    indexed_column_data, is_date, is_indexless, patch_rows, row_dict,
-    row_position_array, row_positions, set_values, sort_frame, take_rows,
-    to_column_data, to_narwhals,
+    filter_expr, frame_from_columns, has_index, header_filter_exprs,
+    indexed_column_data, is_dataframe, is_date, is_indexless, patch_rows,
+    row_dict, row_position_array, row_positions, set_values, sort_frame,
+    take_rows, to_column_data, to_narwhals,
 )
 from ..util.warnings import deprecated, warn
 from .base import Widget
@@ -264,7 +264,8 @@ class BaseTable(ReactiveData, Widget):
         try:
             to_narwhals(self.value)
         except TypeError as exc:
-            message = f"{message} {exc}"
+            if str(exc).startswith('Lazy frames such as'):
+                message = f'{message} {exc}'
         raise TypeError(message) from None
 
     @param.depends('value', 'show_index', watch=True, on_init=True)
