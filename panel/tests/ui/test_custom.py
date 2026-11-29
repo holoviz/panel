@@ -2723,3 +2723,61 @@ def test_append_does_not_rerender_unmoved_siblings(page):
     page.wait_for_timeout(300)
 
     assert page.evaluate('window.__renders') == renders + 1
+
+
+class ReactSlowMount(ReactComponent):
+
+    _esm = """
+    export function render() {
+      React.useEffect(() => { (window.__mount_frames ??= []).push(window.__frame) }, [])
+      const start = performance.now()
+      while (performance.now() - start < 2) {}
+      return <div className="slow-mount">mounted</div>
+    }
+    """
+
+
+@pytest.mark.internet
+def test_many_react_roots_mount_in_few_frames(page):
+    layout = Column(ReactSlowMount())
+
+    serve_component(page, layout)
+
+    expect(page.locator('.slow-mount')).to_have_count(1)
+    page.evaluate("""() => {
+      window.__frame = 0
+      window.__mount_frames = []
+      const tick = () => { window.__frame++; requestAnimationFrame(tick) }
+      requestAnimationFrame(tick)
+    }""")
+
+    layout.objects = [ReactSlowMount() for _ in range(100)]
+
+    expect(page.locator('.slow-mount')).to_have_count(100)
+    frames = page.evaluate('window.__mount_frames')
+    assert len(frames) == 100
+    # Unbatched, React yields to the browser every 5ms, so the 200ms of
+    # rendering would be spread over about 40 frames.
+    assert max(frames) - min(frames) < 15
+
+
+class ReactThrows(ReactComponent):
+
+    _esm = """
+    export function render() {
+      throw new Error("render failed")
+    }
+    """
+
+
+@pytest.mark.internet
+def test_react_root_failing_to_render_does_not_block_other_roots(page):
+    layout = Column(ReactUpdate(text='before'))
+
+    serve_component(page, layout)
+
+    expect(page.locator('h1')).to_have_text('before')
+
+    layout.objects = [ReactThrows(), ReactUpdate(text='after'), ReactThrows(), ReactUpdate(text='last')]
+
+    expect(page.locator('h1')).to_have_text(['after', 'last'])
