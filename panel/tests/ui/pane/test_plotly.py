@@ -683,19 +683,23 @@ def test_plotly_relayouts_before_render_match_mounted_plot(page, name):
 
 
 def test_plotly_updates_before_render_stay_bounded(page):
-    gd, toggle, doc, models, _ = _serve_mounted_and_unmounted(page)
-    model = models[1]
+    gd, toggle, _, models, _ = _serve_mounted_and_unmounted(page)
 
-    def send():
-        for i in range(200):
-            model.restyle = {'data': {'y': [list(range(i, i+1000))]}, 'traces': [0]}
-            model.relayout = {'title.text': f'Title {i}'}
-        toggle.text = 'Sent'
-    doc.add_next_tick_callback(send)
-
-    # The text arrives in the same patch, after all the updates
-    expect(page.locator('h2').nth(1)).to_have_text('Sent')
-    pending = page.evaluate(f"() => Bokeh.index.find_one_by_id('{model.id}')._pending_updates.length")
+    # Keep the queue stress test independent of server patch timing.
+    pending = page.evaluate("""id => {
+        const view = Bokeh.index.find_one_by_id(id)
+        const {model} = view
+        model.setv({syncable: false}, {sync: false})
+        for (let i = 0; i < 200; i++) {
+            model.restyle = {
+                data: {y: [Array.from({length: 1000}, (_, j) => i + j)]},
+                traces: [0],
+            }
+            model.relayout = {"title.text": `Title ${i}`}
+        }
+        model.setv({syncable: true}, {sync: false})
+        return view._pending_updates.length
+    }""", models[1].id)
     assert pending == 2
 
     toggle.mounted = True
