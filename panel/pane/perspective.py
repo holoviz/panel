@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import sys
 import typing as t
+import weakref
 
 from enum import Enum
 from functools import partial
@@ -10,13 +11,15 @@ from functools import partial
 import numpy as np
 import param
 
+from bokeh.document.events import ColumnsStreamedEvent
 from bokeh.models import ColumnDataSource
+from packaging.version import Version
 from pyviz_comms import JupyterComm
 
 from ..io.resources import imported_stylesheet
 from ..io.state import state
 from ..reactive import ReactiveData
-from ..util import datetime_types, lazy_load
+from ..util import datetime_types, lazy_load, updating
 from ..util.dataframe import (
     column_names, is_dataframe, is_indexless, to_column_data, to_narwhals,
 )
@@ -26,8 +29,11 @@ from .base import ModelPane
 if t.TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
+    import pandas as pd
+
     from bokeh.document import Document
     from bokeh.model import Model
+    from bokeh.models.sources import DataDict, Patches
     from pyviz_comms import Comm
 
     from ..models.perspective import PerspectiveClickEvent
@@ -381,6 +387,13 @@ class Perspective(ModelPane, ReactiveData):
             df = self.object
             data = self._indexless_data(df)
             ncols = len(data)
+        elif self._can_share_data(self.object):
+            # A pandas snapshot keeps queued updates isolated under copy-on-write.
+            df = self.object.copy(deep=False)
+            columns = self._pandas_columns(df)
+            defaults = {'columns': list(columns), 'group_by': [], 'split_by': []}
+            self.param.update(**{k: v for k, v in defaults.items() if getattr(self, k) is None})
+            return df, columns
         else:
             df, kwargs = deconstruct_pandas(self.object)
             ncols = len(df.columns)
@@ -395,6 +408,121 @@ class Perspective(ModelPane, ReactiveData):
             raise ValueError("Integer columns must be unique when "
                              "converted to strings.")
         return df, {str(k): self._cow(v) for k, v in data.items()}
+
+    @staticmethod
+    def _can_share_data(frame: t.Any) -> bool:
+        pd = sys.modules.get('pandas')
+        return (
+            pd is not None and isinstance(frame, pd.DataFrame) and Version(pd.__version__).major >= 3 and
+            isinstance(frame.index, pd.RangeIndex) and frame.index.name is None and frame.index.step == 1 and
+            frame.columns.is_unique and all(isinstance(c, str) and c.lower() != 'index' for c in frame.columns) and
+            all(isinstance(d, np.dtype) and d.kind in 'biuf' for d in frame.dtypes)
+        )
+
+    @staticmethod
+    def _pandas_columns(frame: pd.DataFrame) -> dict[str, np.ndarray]:
+        columns = {'index': frame.index.to_numpy()}
+        columns.update({c: frame[c].to_numpy() for c in frame.columns})
+        for name, values in columns.items():
+            if values.flags.writeable:
+                view = values.view()
+                view.flags.writeable = False
+                columns[name] = view
+        return columns
+
+    def stream(
+        self, stream_value: pd.DataFrame | pd.Series | DataDict,
+        rollover: int | None = None, reset_index: bool = True,
+    ) -> None:
+        pd = sys.modules.get('pandas')
+        if (
+            pd is not None and isinstance(stream_value, pd.Series) and self._can_share_data(self._processed) and
+            stream_value.index.is_unique and set(stream_value.index) == set(self._processed.columns)
+        ):
+            batch = pd.DataFrame({col: [value] for col, value in stream_value.items()})
+            if self._can_share_data(batch):
+                stream_value, reset_index = batch, True
+        super().stream(stream_value, rollover, reset_index)
+
+    @updating
+    def _stream_dataframe_update(
+        self, stream: pd.DataFrame, rollover: int | None, previous: DataDict
+    ) -> None:
+        if (
+            not self._can_share_data(stream) or not self._can_share_data(self._processed) or
+            (rollover is not None and rollover <= 0)
+        ):
+            super()._stream_dataframe_update(stream, rollover, previous)
+            return
+        # Queued updates must not retain a full table for each batch.
+        before = {k: weakref.ref(v) for k, v in previous.items() if isinstance(v, np.ndarray)}
+        self._dispatch_data_update(partial(
+            self._apply_shared_stream, added=self._pandas_columns(stream), rollover=rollover,
+            previous=before, snapshot=weakref.ref(self._processed),
+        ))
+
+    def _apply_shared_stream(
+        self, ref: str, model: Model, *, added: dict[str, np.ndarray], rollover: int | None,
+        previous: dict[str, weakref.ReferenceType[np.ndarray]], snapshot: weakref.ReferenceType[pd.DataFrame],
+    ) -> None:
+        source = model.source
+        data = source.data
+        updated = self._data
+        if (
+            snapshot() is not self._processed or not (added.keys() == data.keys() == updated.keys()) or
+            not self._matches_stream(data, updated, added, rollover, previous)
+        ):
+            self._apply_stream(ref, model, dict(added), rollover)
+            return
+        old_data = dict(data)
+        self._changing[ref] = ['data']
+        try:
+            # Bypass the full-data notification; the browser only needs the batch.
+            dict.update(data, updated)
+            hint = ColumnsStreamedEvent(source.document, source, 'data', added, rollover)
+            source.trigger('data', old_data, data, hint=hint)
+        finally:
+            del self._changing[ref]
+
+    @staticmethod
+    def _matches_stream(
+        data: DataDict, updated: DataDict, added: dict[str, np.ndarray], rollover: int | None,
+        previous: dict[str, weakref.ReferenceType[np.ndarray]],
+    ) -> bool:
+        for col, batch in added.items():
+            old, new = data[col], updated[col]
+            if not isinstance(old, np.ndarray) or old.dtype != batch.dtype or new.dtype != batch.dtype:
+                return False
+            size = len(old) + len(batch)
+            if len(new) != (size if rollover is None else min(size, rollover)):
+                return False
+            size = min(len(batch), len(new))
+            kept = len(new) - size
+            if size and not np.array_equal(new[kept:], batch[-size:], equal_nan=True):
+                return False
+            prior = previous.get(col)
+            if kept and (prior is None or prior() is not old):
+                if not np.array_equal(old[-kept:], new[:kept], equal_nan=True):
+                    return False
+        return True
+
+    def _apply_patch(self, ref: str, model: Model, patch: Patches) -> None:
+        data = model.source.data
+        detached = {
+            col: array.copy() for col in patch
+            if isinstance(array := data.get(col), np.ndarray) and not array.flags.writeable
+        }
+        # Let Bokeh validate and apply the patch without writing into pandas' buffers.
+        dict.update(data, detached)
+        super()._apply_patch(ref, model, patch)
+        for col in patch:
+            if (
+                isinstance(array := data.get(col), np.ndarray) and
+                isinstance(values := self._data.get(col), np.ndarray) and
+                not values.flags.writeable and array.dtype == values.dtype and
+                np.array_equal(array, values, equal_nan=True)
+            ):
+                dict.__setitem__(data, col, values)
 
     @staticmethod
     def _indexless_data(df) -> dict[str, np.ndarray]:

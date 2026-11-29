@@ -1,6 +1,11 @@
 import numpy as np
 import pytest
 
+from bokeh.document import Document
+from bokeh.document.events import ColumnsPatchedEvent, ColumnsStreamedEvent
+from bokeh.protocol import Protocol
+
+from panel.io.state import set_curdoc
 from panel.pane import Perspective
 
 data = {
@@ -176,6 +181,111 @@ def test_perspective_pandas_stream_does_not_duplicate(document, comm):
     psp.stream({'a': [3]})
 
     assert list(model.source.data['a']) == [1, 2, 3]
+
+
+@pytest.mark.parametrize('rollover', [None, 2])
+def test_perspective_pandas_stream_shares_buffers(document, rollover):
+    pd = pytest.importorskip('pandas', minversion='3.0.0')
+    psp = Perspective(pd.DataFrame({'a': [1, 2], 'b': [np.nan, 2.5]}))
+    model = psp.get_root(document)
+    document.add_root(model)
+    client = Document.from_json(document.to_json())
+    events = []
+    object_events = []
+    document.on_change(events.append)
+    psp.param.watch(object_events.append, 'object')
+
+    psp.stream({'a': [3], 'b': [3.5]}, rollover=rollover)
+
+    assert len(object_events) == 1
+    assert len(events) == 1
+    event = events[0]
+    assert isinstance(event, ColumnsStreamedEvent)
+    assert event.rollover == rollover
+    assert list(event.data['a']) == [3]
+    assert list(event.data['index']) == [2]
+    Protocol().create('PATCH-DOC', events).apply_to_document(client)
+    client_source = client.get_model_by_id(model.source.id)
+    late_source = psp.get_root(Document()).source
+    assert list(psp.object['a']) == [1, 2, 3][-(rollover or 3):]
+    for col in psp.object.columns:
+        original = psp.object[col].to_numpy()
+        assert np.shares_memory(original, psp._data[col])
+        assert np.shares_memory(original, model.source.data[col])
+        assert np.shares_memory(original, late_source.data[col])
+        np.testing.assert_array_equal(client_source.data[col], original)
+    np.testing.assert_array_equal(client_source.data['index'], psp.object.index)
+
+
+def test_perspective_pandas_stream_shares_buffers_from_empty(document):
+    pd = pytest.importorskip('pandas', minversion='3.0.0')
+    psp = Perspective(pd.DataFrame({'a': []}, dtype='int64'))
+    model = psp.get_root(document)
+
+    psp.stream({'a': 1})
+
+    assert list(model.source.data['index']) == [0]
+    assert list(model.source.data['a']) == [1]
+    assert np.shares_memory(psp.object['a'].to_numpy(), model.source.data['a'])
+
+
+def test_perspective_pandas_stream_dtype_change(document):
+    pd = pytest.importorskip('pandas', minversion='3.0.0')
+    psp = Perspective(pd.DataFrame({'a': [1, 2]}))
+    model = psp.get_root(document)
+
+    psp.stream(pd.DataFrame({'a': [3.5]}))
+    assert list(model.source.data['a']) == [1.0, 2.0, 3.5]
+
+    psp.stream(pd.Series({'a': 4.5}))
+    assert list(model.source.data['a']) == [1.0, 2.0, 3.5, 4.5]
+    assert np.shares_memory(psp.object['a'].to_numpy(), model.source.data['a'])
+
+
+def test_perspective_pandas_patch_shares_buffers(document):
+    pd = pytest.importorskip('pandas', minversion='3.0.0')
+    psp = Perspective(pd.DataFrame({'a': [1, 2]}))
+    model = psp.get_root(document)
+    document.add_root(model)
+    events = []
+    document.on_change(events.append)
+    psp.stream({'a': [3]})
+    events.clear()
+    old = model.source.data['a']
+
+    psp.patch({'a': [(1, 20)]})
+
+    assert len(events) == 1
+    assert isinstance(events[0], ColumnsPatchedEvent)
+    assert events[0].patches == {'a': [(1, 20)]}
+    assert list(old) == [1, 2, 3]
+    assert list(model.source.data['a']) == [1, 20, 3]
+    assert np.shares_memory(psp.object['a'].to_numpy(), model.source.data['a'])
+
+
+def test_perspective_pandas_queued_updates_share_buffers(server_document):
+    pd = pytest.importorskip('pandas', minversion='3.0.0')
+    psp = Perspective(pd.DataFrame({'a': [10, 11]}))
+    server_document.session_context.session = None
+    model = psp.get_root(server_document)
+    server_document.add_root(model)
+    events = []
+    server_document.on_change(events.append)
+
+    with set_curdoc(Document()):
+        psp.stream({'a': [12]}, rollover=3)
+        psp.patch({'a': [(1, 20)]})
+        psp.stream({'a': [13]}, rollover=3)
+
+    assert list(model.source.data['a']) == [10, 11]
+    callback, = server_document.session_callbacks
+    callback.callback()
+
+    changes = [type(e) for e in events if isinstance(e, (ColumnsStreamedEvent, ColumnsPatchedEvent))]
+    assert changes == [ColumnsStreamedEvent, ColumnsPatchedEvent, ColumnsStreamedEvent]
+    assert list(model.source.data['a']) == [20, 12, 13]
+    assert list(model.source.data['index']) == [1, 2, 3]
+    assert np.shares_memory(psp.object['a'].to_numpy(), model.source.data['a'])
 
 
 @pytest.mark.parametrize('backend', [_pandas_frame, _polars_frame, _pyarrow_frame])

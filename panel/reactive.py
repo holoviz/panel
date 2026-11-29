@@ -1322,19 +1322,21 @@ class SyncableData(Reactive):
     @updating
     def _stream(self, stream: DataDict, rollover: int | None = None) -> None:
         self._processed, _ = self._get_data()
+        self._dispatch_data_update(partial(self._apply_stream, stream=stream, rollover=rollover))
+
+    def _dispatch_data_update(self, update: Callable[[str, Model], None]) -> None:
         for ref, (m, _) in self._models.copy().items():
             if ref not in state._views or ref in state._fake_roots:
                 continue
             viewable, root, doc, comm = state._views[ref]
             if comm or not doc.session_context or state._unblocked(doc):
                 with unlocked():
-                    self._apply_stream(ref, m, stream, rollover)
+                    update(ref, m)
                 if comm and 'embedded' not in root.tags:
                     push(doc, comm)
             else:
-                cb = partial(self._apply_stream, ref, m, stream, rollover)
                 with set_curdoc(doc):
-                    state.execute(cb, schedule=True)
+                    state.execute(partial(update, ref, m), schedule=True)
 
     def _apply_patch(self, ref: str, model: Model, patch: Patches) -> None:
         self._changing[ref] = ['data']
@@ -1345,19 +1347,12 @@ class SyncableData(Reactive):
 
     @updating
     def _patch(self, patch: Patches) -> None:
-        for ref, (m, _) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
-                continue
-            viewable, root, doc, comm = state._views[ref]
-            if comm or not doc.session_context or state._unblocked(doc):
-                with unlocked():
-                    self._apply_patch(ref, m, patch)
-                if comm and 'embedded' not in root.tags:
-                    push(doc, comm)
-            else:
-                cb = partial(self._apply_patch, ref, m, patch)
-                with set_curdoc(doc):
-                    state.execute(cb, schedule=True)
+        self._dispatch_data_update(partial(self._apply_patch, patch=patch))
+
+    def _stream_dataframe_update(
+        self, stream: pd.DataFrame, rollover: int | None, previous: DataDict
+    ) -> None:
+        self._stream(stream, rollover)
 
     def _update_manual(self, *events: param.parameterized.Event) -> None:
         """
@@ -1441,9 +1436,10 @@ class SyncableData(Reactive):
                 self.stream(stream_value.to_dict(), rollover)  # type: ignore
                 return
             if reset_index:
-                value_index_start = self._processed.index.max() + 1
+                value_index_start = self._processed.index.max() + 1 if len(self._processed) else 0
                 stream_value = stream_value.reset_index(drop=True)
                 stream_value.index += value_index_start
+            previous = self._data
             combined = pd.concat([self._processed, stream_value])
             if rollover is not None:
                 combined = combined.iloc[-rollover:]
@@ -1454,7 +1450,7 @@ class SyncableData(Reactive):
                 self.param.trigger(self._data_params[0])
             finally:
                 self._updating = False
-            self._stream(stream_value, rollover)
+            self._stream_dataframe_update(stream_value, rollover, previous)
         elif pd and isinstance(stream_value, pd.Series):
             if isinstance(self._processed, dict):
                 self.stream({k: [v] for k, v in stream_value.to_dict().items()}, rollover)  # type: ignore
@@ -1479,7 +1475,7 @@ class SyncableData(Reactive):
                     stream_value = pd.DataFrame(stream_value)
                 except ValueError:
                     stream_value = pd.Series(stream_value)
-                self.stream(stream_value)
+                self.stream(stream_value, rollover, reset_index)
         else:
             raise ValueError("The stream value provided is not a DataFrame, Series or Dict!")
 
