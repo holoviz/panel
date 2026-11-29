@@ -7,7 +7,6 @@ import re
 import sys
 import typing as t
 
-from contextlib import contextmanager
 from functools import partial
 from html import escape
 from io import BytesIO
@@ -18,6 +17,7 @@ from bokeh.models import (
     CustomJS, LayoutDOM, Model, Spacer as BkSpacer,
 )
 from bokeh.themes import Theme
+from bokeh.util.callback_manager import _nargs
 
 from ..io import remove_root, state
 from ..io.notebook import push
@@ -38,25 +38,40 @@ if t.TYPE_CHECKING:
 FOLIUM_BEFORE = '<div style="width:100%;"><div style="position:relative;width:100%;height:0;padding-bottom:60%;">'
 FOLIUM_AFTER = '<div style="width:100%;height:100%"><div style="position:relative;width:100%;height:100%;padding-bottom:0%;">'
 
-@contextmanager
-def _wrap_callback(cb, wrapped, doc, comm, callbacks):
-    """
-    Wraps a bokeh callback ensuring that any events triggered by it
-    appropriately dispatch events in the notebook. Also temporarily
-    replaces the wrapped callback with the real one while the callback
-    is executed to ensure the callback can be removed as usual.
-    """
-    hold = doc.callbacks.hold_value
-    doc.hold('combine')
-    if wrapped in callbacks:
-        index = callbacks.index(wrapped)
-        callbacks[index] = cb
-    yield
-    if cb in callbacks:
-        index = callbacks.index(cb)
-        callbacks[index] = wrapped
-    push(doc, comm)
-    doc.hold(hold)
+
+class _BokehNotebookCallback:
+
+    def __init__(self, callback, callbacks, doc: Document, comm: Comm):
+        self.callback = callback
+        self.callbacks = callbacks
+        self.doc = doc
+        self.comm = comm
+        self.owners = 0
+
+    def _replace(self, old, new) -> None:
+        if old in self.callbacks:
+            self.callbacks[self.callbacks.index(old)] = new
+
+    def __call__(self, arg, *args) -> None:
+        hold = self.doc.callbacks.hold_value
+        self.doc.hold('combine')
+        # The user must be able to unregister the original callback while it runs.
+        self._replace(self, self.callback)
+        try:
+            if args or _nargs(self.callback):
+                self.callback(arg, *args)
+            else:
+                self.callback()
+        finally:
+            if self.owners:
+                self._replace(self.callback, self)
+        push(self.doc, self.comm)
+        self.doc.hold(hold)
+
+    def release(self) -> None:
+        self.owners -= 1
+        if not self.owners:
+            self._replace(self, self.callback)
 
 
 class Bokeh(Pane):
@@ -94,6 +109,7 @@ class Bokeh(Pane):
     def __init__(self, object=None, **params):
         super().__init__(object, **params)
         self._syncing_props = False
+        self._callback_wrappers: dict[str, list[_BokehNotebookCallback]] = {}
         self._overrides = [
             p for p, v in params.items()
             if p in self._synced_layout_params and v != self.param[p].default
@@ -107,35 +123,29 @@ class Bokeh(Pane):
     def applies(cls, object: t.Any) -> float | bool | None:
         return isinstance(object, LayoutDOM)
 
-    @classmethod
-    def _property_callback_wrapper(cls, cb, doc, comm, callbacks):
-        def wrapped_callback(attr, old, new):
-            with _wrap_callback(cb, wrapped_callback, doc, comm, callbacks):
-                cb(attr, old, new)
-        return wrapped_callback
-
-    @classmethod
-    def _event_callback_wrapper(cls, cb, doc, comm, callbacks):
-        def wrapped_callback(event):
-            with _wrap_callback(cb, wrapped_callback, doc, comm, callbacks):
-                cb(event)
-        return wrapped_callback
-
-    @classmethod
-    def _wrap_bokeh_callbacks(cls, root, bokeh_model, doc, comm):
+    def _wrap_bokeh_callbacks(self, ref, bokeh_model, doc, comm):
+        wrappers = []
         for model in bokeh_model.select({'type': Model}):
-            for key, cbs in model._callbacks.items():
-                callbacks = model._callbacks[key]
-                callbacks[:] = [
-                    cls._property_callback_wrapper(cb, doc, comm, callbacks)
-                    for cb in cbs
-                ]
-            for key, cbs in model._event_callbacks.items():
-                callbacks = model._event_callbacks[key]
-                callbacks[:] = [
-                    cls._event_callback_wrapper(cb, doc, comm, callbacks)
-                    for cb in cbs
-                ]
+            for registry in (model._callbacks, model._event_callbacks):
+                for callbacks in registry.values():
+                    for i, cb in enumerate(callbacks):
+                        # A shared model may already be wrapped by another pane.
+                        if isinstance(cb, _BokehNotebookCallback) and cb.doc is doc and cb.comm is comm:
+                            wrapper = cb
+                        else:
+                            original = cb.callback if isinstance(cb, _BokehNotebookCallback) else cb
+                            wrapper = callbacks[i] = _BokehNotebookCallback(original, callbacks, doc, comm)
+                        wrapper.owners += 1
+                        wrappers.append(wrapper)
+        if wrappers:
+            self._callback_wrappers[ref] = wrappers
+
+    def _release_callback_wrappers(self, ref: str) -> None:
+        for wrapper in self._callback_wrappers.pop(ref, ()):
+            wrapper.release()
+
+    def _cleanup_model_callbacks(self, model: Model, ref: str) -> None:
+        self._release_callback_wrappers(ref)
 
     def _track_overrides(self, *events):
         if self._syncing_props:
@@ -180,10 +190,11 @@ class Bokeh(Pane):
         else:
             model = self.object
 
-        if comm and self.autodispatch:
-            self._wrap_bokeh_callbacks(root, model, doc, comm)
-
         ref = root.ref['id']
+        self._release_callback_wrappers(ref)
+        if comm and self.autodispatch:
+            self._wrap_bokeh_callbacks(ref, model, doc, comm)
+
         for js in model.select({'type': CustomJS}):
             js.code = js.code.replace(model.ref['id'], ref)
 
