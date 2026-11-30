@@ -2,7 +2,6 @@ import ast
 import json
 import os
 import socket
-import warnings
 
 from unittest.mock import AsyncMock
 
@@ -12,7 +11,7 @@ pytest.importorskip("jupyter_server")
 
 from jupyter_server.serverapp import ServerApp
 from tornado.httpclient import AsyncHTTPClient, HTTPClientError, HTTPRequest
-from tornado.httputil import HTTPHeaders, HTTPServerRequest
+from tornado.httputil import HTTPHeaders, HTTPServerRequest, RequestStartLine
 from tornado.web import HTTPError
 from tornado.websocket import websocket_connect
 
@@ -56,13 +55,10 @@ class _Application:
 def _handler(root_dir='.', headers=None):
     handler = PanelJupyterHandler.__new__(PanelJupyterHandler)
     handler.application = _Application(root_dir)
-    with warnings.catch_warnings():
-        # Tornado >= 6.6 deprecates the method/uri arguments.
-        warnings.simplefilter('ignore', DeprecationWarning)
-        handler.request = HTTPServerRequest(
-            method='GET', uri='/panel-preview/render/app.py', host='localhost:8888',
-            headers=HTTPHeaders({'Host': 'localhost:8888', **(headers or {})}),
-        )
+    handler.request = HTTPServerRequest(
+        start_line=RequestStartLine('GET', '/panel-preview/render/app.py', 'HTTP/1.1'),
+        headers=HTTPHeaders({'Host': 'localhost:8888', **(headers or {})}),
+    )
     handler.skip_check_origin = lambda: False
     return handler
 
