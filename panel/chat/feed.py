@@ -25,6 +25,7 @@ from ..layout import (
     Column, Feed, ListLike, ListPanel, WidgetBox,
 )
 from ..layout.card import Card
+from ..pane.alert import Alert
 from ..pane.image import SVG, ImageBase
 from ..pane.markup import HTML, Markdown
 from ..util import to_async_gen
@@ -34,7 +35,6 @@ from ._param import CallbackException
 from .icon import ChatReactionIcons
 from .message import ChatMessage
 from .step import ChatStep
-from .utils import code_fence
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
@@ -45,6 +45,10 @@ if t.TYPE_CHECKING:
 
     from ..layout.base import ListLike
     from ..widgets import Widget
+
+
+def _render_exception(text: str) -> Alert:
+    return Alert(text, alert_type="danger", escape=True)
 
 
 PLACEHOLDER_SVG = """
@@ -685,7 +689,9 @@ class ChatFeed(ListPanel):
             if not self.adaptive or len(self._callback_ids) == 0:
                 self._callback_state = CallbackState.STOPPED
         except Exception as e:
-            send_kwargs: dict[str, t.Any] = dict(user="Exception", respond=False)
+            send_kwargs: dict[str, t.Any] = dict(
+                user="Exception", respond=False, renderers=[_render_exception]
+            )
             if callable(self.callback_exception):
                 if iscoroutinefunction(self.callback_exception):
                     await self.callback_exception(e, self)
@@ -693,12 +699,12 @@ class ChatFeed(ListPanel):
                     self.callback_exception(e, self)
             elif self.callback_exception == "summary":
                 self.send(
-                    f"Encountered {code_fence(repr(e))}. "
-                    f"Set `callback_exception='verbose'` to see the full traceback.",
+                    f"Encountered {e!r}. "
+                    f"Set callback_exception='verbose' to see the full traceback.",
                     **send_kwargs
                 )
             elif self.callback_exception in ("verbose", "traceback"):
-                self.send(code_fence(traceback.format_exc(), block=True), **send_kwargs)
+                self.send(traceback.format_exc(), **send_kwargs)
             elif self.callback_exception == "ignore":
                 return
             else:

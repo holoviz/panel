@@ -23,7 +23,7 @@ Panel 1.10.2 is a security release. We recommend that all users upgrade, and use
 * **Behaviour change:** The `is_guest` cookie is now signed and only honoured on paths that allow guest access, and an unsigned one is ignored; check `pn.state.user == 'guest'` instead of reading the cookie
 * **Behaviour change:** Error messages in the server error page, `ChatFeed` and `ChatStep` are rendered as plain text, and `Alert` gains an `escape` option to render its text this way
 * **Behaviour change:** The `is_guest` cookie is now signed, and an unsigned one is ignored
-* **Behaviour change:** Error messages in the server error page, `ChatFeed` and `ChatStep` are rendered as plain text, and `Alert` gains an `escape` option to render its text this way, without Markdown or math rendering
+* **Behaviour change:** Error messages in the server error page are rendered as plain text, `ChatFeed` and `ChatStep` show exceptions as plain-text alerts (a `ChatStep` error is added as its own pane instead of being appended to the last message), and `Alert` gains an `escape` option to render its text this way, without Markdown or math rendering
 * **Behaviour change:** `Markdown(disable_math=True)` now also stops math from being typeset in the browser
 * **Behaviour change:** `/session_info` keys sessions by a digest of the session id and, when authentication is configured, requires it and applies the `--admin-users` and `--admin-password` restrictions
 * **Behaviour change:** When authentication is configured, connecting to an existing session as a different user is rejected

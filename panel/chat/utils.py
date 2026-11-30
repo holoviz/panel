@@ -28,21 +28,6 @@ def to_alpha_numeric(user: str) -> str:
     return re.sub(r"\W+", "", user).lower()
 
 
-def code_fence(text: str, block: bool = False) -> str:
-    """
-    Wrap text in a Markdown code span, or a fenced Python code block,
-    delimited by more backticks than the longest run of backticks in
-    the text, so the text cannot close the fence and inject markup.
-    """
-    longest = max((len(run) for run in re.findall("`+", text)), default=0)
-    if block:
-        fence = "`" * max(3, longest + 1)
-        return f"{fence}python\n{text}\n{fence}"
-    fence = "`" * (longest + 1)
-    pad = " " if longest else ""
-    return f"{fence}{pad}{text}{pad}{fence}"
-
-
 def avatar_lookup(
     user: str,
     avatar: t.Any,
