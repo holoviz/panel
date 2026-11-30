@@ -168,6 +168,22 @@ def _validate_next_url(next_url: str | None) -> str | None:
     return next_url
 
 
+def cookie_options(handler: RequestHandler, path: str | None = None) -> dict[str, t.Any]:
+    """
+    The attributes of the cookies set during authentication. Like the admin
+    cookie they are HttpOnly, SameSite=Lax and Secure on https requests. The
+    request protocol reflects the X-Forwarded-Proto header of a TLS
+    terminating proxy when serving with ``--use-xheaders``.
+    """
+    options: dict[str, t.Any] = {
+        'httponly': True, 'samesite': 'Lax',
+        'path': config.cookie_path if path is None else path,
+    }
+    if handler.request.protocol == 'https':
+        options['secure'] = True
+    return options
+
+
 class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
 
     _API_BASE_HEADERS = {
@@ -395,7 +411,8 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
 
     def set_state_cookie(self, state):
         self.set_secure_cookie(
-            STATE_COOKIE_NAME, state, expires_days=config.oauth_expiry, httponly=True
+            STATE_COOKIE_NAME, state, expires_days=config.oauth_expiry,
+            **cookie_options(self, path='/')
         )
 
     def get_state(self):
@@ -416,12 +433,12 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
 
     def get_code_cookie(self):
         code = (self.get_secure_cookie(CODE_COOKIE_NAME, max_age_days=config.oauth_expiry) or b'').decode('utf8', 'replace')
-        self.clear_cookie(CODE_COOKIE_NAME)
+        self.clear_cookie(CODE_COOKIE_NAME, path=config.cookie_path)
         return code
 
     def set_code_cookie(self, code):
         self.set_secure_cookie(
-            CODE_COOKIE_NAME, code, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path
+            CODE_COOKIE_NAME, code, expires_days=config.oauth_expiry, **cookie_options(self)
         )
 
     async def get(self):
@@ -494,8 +511,8 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
                 log.error("%s token payload did not contain expected %r.",
                           type(handler).__name__, user_key)
                 raise HTTPError(401, "OAuth token payload missing user information")
-            handler.clear_cookie('is_guest')
-            handler.set_secure_cookie('user', user, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
+            handler.clear_cookie('is_guest', path=config.cookie_path)
+            handler.set_secure_cookie('user', user, expires_days=config.oauth_expiry, **cookie_options(handler))
         else:
             user = None
 
@@ -505,14 +522,14 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
                 id_token = state.encryption.encrypt(id_token.encode('utf-8'))
             if refresh_token:
                 refresh_token = state.encryption.encrypt(refresh_token.encode('utf-8'))
-        handler.set_secure_cookie('access_token', access_token, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
+        handler.set_secure_cookie('access_token', access_token, expires_days=config.oauth_expiry, **cookie_options(handler))
         if id_token:
-            handler.set_secure_cookie('id_token', id_token, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
+            handler.set_secure_cookie('id_token', id_token, expires_days=config.oauth_expiry, **cookie_options(handler))
         if expires_in:
             now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
-            handler.set_secure_cookie('oauth_expiry', str(int(now_ts + expires_in)), expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
+            handler.set_secure_cookie('oauth_expiry', str(int(now_ts + expires_in)), expires_days=config.oauth_expiry, **cookie_options(handler))
         if refresh_token:
-            handler.set_secure_cookie('refresh_token', refresh_token, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
+            handler.set_secure_cookie('refresh_token', refresh_token, expires_days=config.oauth_expiry, **cookie_options(handler))
         if user and user in state._oauth_user_overrides:
             state._oauth_user_overrides.pop(user, None)
         return user
@@ -612,7 +629,7 @@ class PasswordLoginHandler(GenericLoginHandler):
 
         next_url = _validate_next_url(self.get_argument('next', None))
         if next_url:
-            self.set_cookie("next_url", next_url)
+            self.set_cookie("next_url", next_url, **cookie_options(self, path='/'))
         html = self._login_template.render(
             errormessage=errormessage,
             PANEL_CDN=CDN_DIST
@@ -929,7 +946,7 @@ class BasicLoginHandler(RequestHandler):
             errormessage = ""
         next_url = _validate_next_url(self.get_argument('next', state.base_url))
         if next_url:
-            self.set_cookie("next_url", next_url)
+            self.set_cookie("next_url", next_url, **cookie_options(self, path='/'))
         html = self._login_template.render(
             login_endpoint=self._login_endpoint,
             errormessage=errormessage,
@@ -967,15 +984,15 @@ class BasicLoginHandler(RequestHandler):
 
     def set_current_user(self, user):
         if not user:
-            self.clear_cookie("is_guest")
-            self.clear_cookie("user")
+            self.clear_cookie("is_guest", path=config.cookie_path)
+            self.clear_cookie("user", path=config.cookie_path)
             return
-        self.clear_cookie("is_guest")
-        self.set_secure_cookie("user", user, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
+        self.clear_cookie("is_guest", path=config.cookie_path)
+        self.set_secure_cookie("user", user, expires_days=config.oauth_expiry, **cookie_options(self))
         id_token = base64url_encode(json.dumps({'user': user}))
         if state.encryption:
             id_token = state.encryption.encrypt(id_token.encode('utf-8'))
-        self.set_secure_cookie('id_token', id_token, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
+        self.set_secure_cookie('id_token', id_token, expires_days=config.oauth_expiry, **cookie_options(self))
 
 
 class LogoutHandler(tornado.web.RequestHandler):
@@ -985,11 +1002,8 @@ class LogoutHandler(tornado.web.RequestHandler):
     _logout_template = LOGOUT_TEMPLATE
 
     def get(self):
-        self.clear_cookie("user")
-        self.clear_cookie("id_token")
-        self.clear_cookie("access_token")
-        self.clear_cookie("refresh_token")
-        self.clear_cookie("oauth_expiry")
+        for cookie in ('user', 'id_token', 'access_token', 'refresh_token', 'oauth_expiry'):
+            self.clear_cookie(cookie, path=config.cookie_path)
         self.clear_cookie(STATE_COOKIE_NAME)
         html = self._logout_template.render(
             PANEL_CDN=CDN_DIST,
@@ -1063,7 +1077,10 @@ class BasicAuthProvider(AuthProvider):
                 guest = request_handler.create_signed_value("is_guest", "1").decode('utf-8')
                 request_handler.request.cookies["is_guest"] = guest
                 if not isinstance(request_handler, WebSocketHandler):
-                    request_handler.set_cookie("is_guest", guest, expires_days=config.oauth_expiry, path=config.cookie_path)
+                    request_handler.set_cookie(
+                        "is_guest", guest, expires_days=config.oauth_expiry,
+                        **cookie_options(request_handler)
+                    )
 
             if user and isinstance(request_handler, WebSocketHandler):
                 state._active_users[user] += 1

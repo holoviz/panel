@@ -16,7 +16,7 @@ from tornado.httpclient import HTTPRequest, HTTPResponse
 from tornado.web import HTTPError, create_signed_value
 
 from panel.auth import (
-    BasicAuthProvider, OAuthLoginHandler, decode_response_body,
+    BasicAuthProvider, OAuthLoginHandler, cookie_options, decode_response_body,
 )
 from panel.config import config
 from panel.io.state import state
@@ -445,3 +445,16 @@ def test_oauth_unsigned_user_cookie_does_not_select_user_data():
             assert _decode_user_data(request_data['oauth_user_data'], 'alice')['access_token'] == 'a'
     finally:
         state._oauth_user_overrides.clear()
+
+
+@pytest.mark.parametrize('protocol', ['http', 'https'])
+def test_cookie_options(protocol):
+    handler = Mock()
+    handler.request.protocol = protocol
+    with config.set(cookie_path='/app/'):
+        options = cookie_options(handler)
+        assert cookie_options(handler, path='/')['path'] == '/'
+    assert options == {
+        'httponly': True, 'samesite': 'Lax', 'path': '/app/',
+        **({'secure': True} if protocol == 'https' else {})
+    }

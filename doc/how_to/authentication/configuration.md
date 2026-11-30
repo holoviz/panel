@@ -145,6 +145,10 @@ or in Python:
 pn.serve(app, cookie_path="/sub/path", ...)
 ```
 
+The cookies Panel sets during authentication are `HttpOnly` and `SameSite=Lax`, and they are marked `Secure` when the request is made over HTTPS. If a proxy terminates TLS in front of Panel, serve with `--use-xheaders` so that Panel sees the original protocol.
+
+Since the cookies are `SameSite=Lax`, browsers only send them to Panel from pages on the same site, so an authenticated app can be embedded with `server_document` or its `autoload.js` script only on a page of the same site, e.g. a sibling subdomain. That page must also be allowed to connect to the websocket with `--allow-websocket-origin`. The session token handed to a page whose origin is not allowed does not include the user's cookies or authorization headers.
+
 ## `oauth_expiry`
 
 The OAuth expiry configuration value determines for how long an OAuth token will be valid once it has been issued. By default it is valid for 1 day, but may be overwritten by providing the duration in the number of days (decimal values are allowed).
