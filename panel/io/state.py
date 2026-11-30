@@ -1312,31 +1312,49 @@ class _state(param.Parameterized):
             self._templates[self.curdoc] = template
         return template
 
+    def _signed_user(self, cookies: dict[str, str]) -> str | None:
+        from tornado.web import decode_signed_value
+
+        from ..config import config
+        user = cookies.get('user')
+        if user is None or config.cookie_secret is None:
+            return None
+        decoded = decode_signed_value(config.cookie_secret, 'user', user)
+        return None if decoded is None else decoded.decode('utf-8')
+
+    def _is_guest(self, cookies: dict[str, str]) -> bool:
+        """
+        Whether the cookies identify a guest, which requires guest access
+        to be enabled, a guest cookie signed by the server and no
+        authenticated user.
+        """
+        from tornado.web import decode_signed_value
+
+        from ..config import config
+        guest = cookies.get('is_guest')
+        if (
+            not guest or config.cookie_secret is None or
+            not (config.oauth_optional or config.oauth_guest_endpoints) or
+            self._signed_user(cookies) is not None
+        ):
+            return False
+        return decode_signed_value(config.cookie_secret, 'is_guest', guest) is not None
+
     @property
     def user(self) -> str | None:
         """
         Returns the OAuth user if enabled.
         """
-        from tornado.web import decode_signed_value
-
-        from ..config import config
-        is_guest = self.cookies.get('is_guest')
-        if is_guest:
+        if self._is_guest(self.cookies):
             return "guest"
-
-        user = self.cookies.get('user')
-        if user is None or config.cookie_secret is None:
-            return None
-        decoded = decode_signed_value(config.cookie_secret, 'user', user)
-        return None if decoded is None else decoded.decode('utf-8')
+        return self._signed_user(self.cookies)
 
     @property
     def user_info(self) -> dict[str, t.Any] | None:
         """
         Returns the OAuth user information if enabled.
         """
-        is_guest = self.cookies.get('is_guest')
-        if is_guest:
+        if self._is_guest(self.cookies):
             return {"user": "guest", "username": "guest"}
         id_token = self._decode_cookie('id_token')
         if id_token is None:
