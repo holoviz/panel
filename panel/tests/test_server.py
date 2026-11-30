@@ -781,6 +781,71 @@ def test_server_reuse_sessions_with_auth(mode):
         state._session_key_funcs.clear()
 
 
+def test_server_reuse_sessions_keeps_context_of_page_request(reuse_sessions):
+    contexts = []
+    port = serve_and_wait({'app': _context_app(contexts)})
+    for visitor in ('first', 'second'):
+        r = requests.get(
+            f"http://localhost:{port}/app", headers={'X-Forwarded-Email': f'{visitor}@example.com'},
+            timeout=10
+        )
+        token = r.text.split('"token":')[1].split('"')[1]
+        headers = {'X-Forwarded-Email': 'websocket@example.com'}
+        assert asyncio.run(_ws_open(port, 'app', token, headers=headers)) == 'ACK'
+    assert [c['headers']['X-Forwarded-Email'] for c in contexts] == [
+        'first@example.com', 'second@example.com'
+    ]
+
+
+@pytest.mark.parametrize('route', ['', '/autoload.js'])
+def test_server_token_argument_takes_context_from_request(route):
+    contexts = []
+    port = serve_and_wait({'app': _context_app(contexts)})
+    token = _unsigned_token('httpCreatedSession00000000000000000000000001', **FORGED_CONTEXT)
+    query = f"{_autoload_args(port, 'app')}&" if route else ''
+    r = requests.get(
+        f"http://localhost:{port}/app{route}?{query}bokeh-token={token}",
+        headers={'X-Forwarded-Email': 'alice@example.com'}, cookies={'sid': 'real'}, timeout=10
+    )
+    assert r.status_code == 200
+    [context] = contexts
+    assert {k.lower(): v for k, v in context['headers'].items()}['x-forwarded-email'] == 'alice@example.com'
+    assert context['cookies'] == {'sid': 'real'}
+
+
+def _bokeh_app(doc):
+    from bokeh.models import Div
+    doc.add_root(Div(text='Title'))
+
+
+def test_server_plain_bokeh_application_session_is_bound():
+    from bokeh.application import Application as BkApplication
+    from bokeh.application.handlers.function import FunctionHandler
+
+    port = serve_and_wait(
+        {'app': BkApplication(FunctionHandler(_bokeh_app))}, basic_auth=AUTH_PASSWORD,
+        cookie_secret=AUTH_COOKIE_SECRET
+    )
+    alice, bob = _login(port, 'alice'), _login(port, 'bob')
+    session_id = get_session_id(_page_token(port, 'app', alice))
+    r = bob.get(f"http://localhost:{port}/app", params={'bokeh-session-id': session_id}, timeout=10)
+    assert r.status_code == 403
+    assert asyncio.run(_ws_open(port, 'app', _unsigned_token(session_id), bob)) != 'ACK'
+
+
+def test_server_warm_reused_session_is_bound(reuse_sessions):
+    config.reuse_sessions = 'warm'
+    port = _serve_with_auth()
+    alice, bob = _login(port, 'alice'), _login(port, 'bob')
+    _page_token(port, 'app', alice)
+    session_id = get_session_id(_page_token(port, 'app', bob))
+    context = next(
+        server for server, _, _ in state._servers.values() if server.port == port
+    )._tornado._applications['/app']
+    wait_until(lambda: session_id in context._sessions)
+    assert asyncio.run(_ws_open(port, 'app', _unsigned_token(session_id), alice)) != 'ACK'
+
+
 def test_server_periodic_async_callback(server_implementation, threads):
     counts = []
 
