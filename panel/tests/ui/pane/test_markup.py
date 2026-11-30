@@ -239,3 +239,21 @@ def test_alert_escape_renders_text(page, enable_streaming, initial):
     expect(page.locator('.alert mjx-container, .alert a')).to_have_count(0)
     assert pre.evaluate("el => getComputedStyle(el).whiteSpace") == 'pre-wrap'
     assert page.title() == title
+
+
+@pytest.mark.parametrize('initial', [False, True])
+def test_str_pane_does_not_typeset_math(page, initial):
+    text = "$$\\href{javascript:void(document.title='XSS')}{x}$$ \\(a\\) \\[b\\]"
+    pane = Str(text if initial else '', css_classes=['str-pane'])
+    md = Markdown('$$x^2$$', css_classes=['md-pane'])
+
+    serve_component(page, Column(pane, md))
+    title = page.title()
+
+    pane.object = text
+
+    # MathJax has loaded and typeset the Markdown pane
+    expect(page.locator('.md-pane mjx-container')).to_have_count(1)
+    expect(page.locator('.str-pane pre')).to_have_text(text)
+    expect(page.locator('.str-pane mjx-container, .str-pane a')).to_have_count(0)
+    assert page.title() == title

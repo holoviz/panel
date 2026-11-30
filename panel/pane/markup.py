@@ -334,7 +334,8 @@ class Str(HTMLBasePane):
             text = '<pre> </pre>'
         else:
             text = '<pre>' + escape(str(obj)) + '</pre>'
-        return dict(object=escape(text))
+        # MathJax would otherwise typeset TeX delimiters in the raw text
+        return dict(object=escape(text), disable_math=True)
 
 
 class Markdown(HTMLBasePane):
