@@ -748,7 +748,7 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
             session = await _get_owned_session(self, super().get_session)  # type: ignore
             with set_curdoc(session.document):
                 if config.reuse_sessions:
-                    key_func = config.session_key_func or (lambda r: (r.path, r.arguments.get('theme', [b'default'])[0].decode('utf-8')))
+                    key_func = config.session_key_func or (lambda r: (r.path, r.arguments.get('theme', [b'default'])[0].decode('utf-8', 'replace')))
                     state._session_key_funcs[path] = key_func
                     key = key_func(self.request)
                     state._sessions[key] = session
