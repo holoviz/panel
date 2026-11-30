@@ -1960,6 +1960,7 @@ def get_server(
     silence(EMPTY_LAYOUT, True)
     server_id = kwargs.pop('server_id', uuid.uuid4().hex)
     kwargs['extra_patterns'] = extra_patterns = list(kwargs.get('extra_patterns', []))
+    wsgi_slugs: list[str] = []
 
     def flask_handler(slug, app):
         if 'flask' not in sys.modules:
@@ -1975,6 +1976,7 @@ def get_server(
         extra_patterns.append((
             f'{slug}.*', ProxyFallbackHandler, dict(fallback=wsgi, proxy=slug)
         ))
+        wsgi_slugs.append(slug)
         return True
 
     apps = build_applications(
@@ -2065,6 +2067,14 @@ def get_server(
     )
     if provider is not None:
         opts['auth_provider'] = provider
+    if wsgi_slugs and opts.get('auth_provider') is not None:
+        raise ValueError(
+            f"WSGI applications ({', '.join(wsgi_slugs)}) cannot be served with "
+            "authentication enabled: apps mounted through pn.serve are not "
+            "covered by Panel's authentication and would be accessible without "
+            "logging in. Serve them separately or protect them with their own "
+            "authentication."
+        )
     if root_path:
         with edit_readonly(state):
             state.base_url = f'{normalize_root_path(root_path)}/'  # type: ignore
