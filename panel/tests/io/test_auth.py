@@ -3,6 +3,7 @@ Tests for authentication on ASGI transports, i.e. Panel's Tornado auth
 handlers run headlessly by panel.io.auth.PanelAuthPolicy.
 """
 import datetime as dt
+import typing as t
 
 from urllib.parse import parse_qs, urlparse
 
@@ -16,7 +17,8 @@ from starlette.testclient import TestClient
 from tornado.web import create_signed_value, decode_signed_value
 
 from panel.auth import (
-    AUTH_PROVIDERS, BasicAuthProvider, OAuthLoginHandler, OAuthProvider,
+    AUTH_PROVIDERS, BasicAuthProvider, CodeChallengeLoginHandler,
+    OAuthLoginHandler, OAuthProvider,
 )
 from panel.config import config
 from panel.io.asgi import build_asgi_app
@@ -191,6 +193,33 @@ def test_basic_auth_cookies_respect_cookie_path(basic_auth_client):
         cookies = set_cookies(client.get('/logout', follow_redirects=False))
     for name in ('user', 'id_token', 'access_token', 'refresh_token', 'oauth_expiry'):
         assert 'Path=/app' in cookies[name].split('; '), name
+
+
+def test_basic_auth_cookies_secure_behind_tls_proxy(auth_apps):
+    asgi = auth_apps(basic_auth=PASSWORD, use_xheaders=True)
+    with TestClient(asgi) as client:
+        r = client.post(
+            '/login', data={'username': 'user', 'password': PASSWORD},
+            headers={'X-Forwarded-Proto': 'https'}, follow_redirects=False
+        )
+    assert 'Secure' in set_cookies(r)['user'].split('; ')
+
+
+def test_autoload_js_from_disallowed_origin_hides_user(basic_auth_client):
+    users = []
+
+    def app():
+        users.append(getattr(state.curdoc.session_context.request, 'user', None))
+        return Markdown('# Test app')
+
+    with basic_auth_client({'/app': app}) as client:
+        login(client)
+        for headers in ({'Sec-Fetch-Site': 'same-origin'}, {'Origin': 'http://evil.example'}):
+            r = client.get(
+                '/app/autoload.js', params={'bokeh-autoload-element': 'x'}, headers=headers
+            )
+            assert r.status_code == 200
+    assert users == ['user', None]
 
 
 OFFSITE_NEXT_URLS = [
@@ -617,6 +646,42 @@ def test_oauth_cookie_attributes(oauth_client, auth_apps, scheme):
         assert 'SameSite=Lax' in attributes, name
         assert 'HttpOnly' in attributes, name
         assert ('Secure' in attributes) == (scheme == 'https'), name
+
+
+class StubCodeChallengeLoginHandler(CodeChallengeLoginHandler):
+
+    _OAUTH_AUTHORIZE_URL = 'https://auth.example.com/authorize'
+    _USER_KEY = 'email'
+
+    code_verifiers: t.ClassVar[list[str]] = []
+
+    async def get_authenticated_user(self, redirect_uri, client_id, state, code=None):
+        self.code_verifiers.append(self.get_code_cookie())
+        return OAuthLoginHandler.set_auth_cookies(self, {'email': OAUTH_USER}, 'access-token')
+
+
+def test_code_challenge_flow_with_cookie_path(auth_apps):
+    AUTH_PROVIDERS['stub_pkce'] = StubCodeChallengeLoginHandler
+    provider_param = config.param.objects(False)['_oauth_provider']
+    provider_param.objects = list(AUTH_PROVIDERS)
+    StubCodeChallengeLoginHandler.code_verifiers.clear()
+    try:
+        asgi = auth_apps(oauth_provider='stub_pkce', oauth_key='client-id', cookie_path='/app')
+        with TestClient(asgi) as client:
+            r = client.get('/login?next=%2Fapp', follow_redirects=False)
+            assert 'Path=/' in set_cookies(r)['panel-oauth-code'].split('; ')
+            params = parse_qs(urlparse(r.headers['location']).query)
+            r = client.get(
+                f'/login?code=authorization-code&state={params["state"][0]}',
+                follow_redirects=False
+            )
+            assert r.status_code == 302
+            assert client.get('/app').status_code == 200
+    finally:
+        del AUTH_PROVIDERS['stub_pkce']
+        provider_param.objects = list(AUTH_PROVIDERS)
+    assert len(StubCodeChallengeLoginHandler.code_verifiers) == 1
+    assert StubCodeChallengeLoginHandler.code_verifiers[0]
 
 
 def test_oauth_refreshes_expired_access_token(oauth_client):
