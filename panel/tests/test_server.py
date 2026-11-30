@@ -461,16 +461,35 @@ AUTOLOAD_CREDENTIAL_CASES = [
     ({'Sec-Fetch-Site': 'none'}, True),
     ({'Origin': TRUSTED, 'Sec-Fetch-Site': 'cross-site'}, True),
     ({'Sec-Fetch-Site': 'cross-site', 'Referer': f'{TRUSTED}/page'}, True),
+    ({'Referer': f'{TRUSTED}/page'}, True),
     ({'Origin': EVIL, 'Sec-Fetch-Site': 'cross-site'}, False),
     ({'Origin': EVIL}, False),
     ({'Origin': 'null', 'Sec-Fetch-Site': 'cross-site'}, False),
     ({'Sec-Fetch-Site': 'cross-site', 'Referer': f'{EVIL}/page'}, False),
+    # Browsers omit Sec-Fetch-Site for plain http servers
+    ({'Referer': f'{EVIL}/page'}, False),
     ({'Sec-Fetch-Site': 'cross-site'}, False),
     ({'Sec-Fetch-Site': 'same-site', 'Referer': 'http://sub.trusted.example/'}, False),
+    ({'Origin': 'http://[', 'Sec-Fetch-Site': 'cross-site'}, False),
+    ({'Referer': 'http://['}, False),
+    ({'Origin': 'http://trusted.example@evil.example'}, False),
+    ({'Origin': 'http://evil.example@trusted.example'}, False),
+    ({'Origin': 'ftp://trusted.example'}, False),
+]
+
+# Cases depending on the host the request was made to, i.e. localhost:5006
+SAME_HOST_CASES = [
+    ({'Origin': 'http://localhost:5006', 'Sec-Fetch-Site': 'same-site'}, False),
+    ({'Origin': 'http://localhost:5006'}, True),
+    ({'Referer': 'http://localhost:5006/page'}, True),
+    ({'Origin': 'https://app.example', 'host': 'app.example:443'}, True),
+    ({'Origin': 'http://trusted\t.example'}, False),
+    # A sandboxed iframe on this host is a cross-site context
+    ({'Sec-Fetch-Site': 'cross-site', 'Referer': 'http://localhost:5006/page'}, False),
 ]
 
 
-@pytest.mark.parametrize('headers, allowed', AUTOLOAD_CREDENTIAL_CASES)
+@pytest.mark.parametrize('headers, allowed', AUTOLOAD_CREDENTIAL_CASES + SAME_HOST_CASES)
 def test_credentials_allowed(headers, allowed):
     from types import SimpleNamespace
 
@@ -478,19 +497,20 @@ def test_credentials_allowed(headers, allowed):
 
     from panel.io.server import credentials_allowed
 
-    request = SimpleNamespace(headers=Headers(headers), host='localhost:5006')
+    headers = dict(headers)
+    host = headers.pop('host', 'localhost:5006')
+    request = SimpleNamespace(headers=Headers(headers), host=host)
     assert credentials_allowed(request, ['trusted.example:80']) is allowed
 
 
-def test_credentials_allowed_same_host_origin():
-    from types import SimpleNamespace
+@pytest.mark.parametrize('origins, expected', [
+    (['trusted.example:80', '*', '*:5006', '*.example.com:80'], ['trusted.example:80', '*.example.com:80']),
+    (['*'], []),
+])
+def test_credential_allowlist_ignores_catch_all(origins, expected):
+    from panel.io.server import credential_allowlist
 
-    from bokeh.server.request import Headers
-
-    from panel.io.server import credentials_allowed
-
-    headers = Headers({'Origin': 'http://localhost:5006', 'Sec-Fetch-Site': 'cross-site'})
-    assert credentials_allowed(SimpleNamespace(headers=headers, host='localhost:5006'), [])
+    assert credential_allowlist(origins) == expected
 
 
 def _token_payload(response):
@@ -500,33 +520,59 @@ def _token_payload(response):
     return get_token_payload(re.search(r'"token":"([^"]+)"', response.text).group(1))
 
 
-def test_autoload_js_credentials_follow_websocket_allowlist(port, server_implementation):
-    serve_and_wait(
-        {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
-        cookie_secret="cookie-secret", websocket_origin=['trusted.example']
-    )
+def _login(port):
     session = requests.Session()
     r = session.post(
         f"http://localhost:{port}/login",
         data={'username': 'alice', 'password': 'secret-password'}
     )
     assert r.status_code == 200
+    return session
+
+
+def test_autoload_js_credentials_follow_websocket_allowlist(port, server_implementation):
+    from panel.io.server import _is_public_header
+
+    serve_and_wait(
+        {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
+        cookie_secret="cookie-secret", websocket_origin=['trusted.example']
+    )
+    session = _login(port)
     url = f"http://localhost:{port}/app/autoload.js?{_autoload_args(port, 'app')}"
     credentials = {
         'Authorization': 'Bearer token', 'X-Forwarded-User': 'alice',
-        'X-Forwarded-For': '10.0.0.1',
+        'X-Amzn-Oidc-Accesstoken': 'token', 'X-Goog-Iap-Jwt-Assertion': 'token',
+        'Remote-User': 'alice', 'X-Api-Key': 'key', 'X-Forwarded-For': '10.0.0.1',
     }
-    for headers, allowed in AUTOLOAD_CREDENTIAL_CASES:
-        r = session.get(url, headers={**headers, **credentials}, timeout=10)
-        assert r.headers['Cache-Control'] == 'no-store'
-        payload = _token_payload(r)
-        assert ('user' in payload['cookies']) is allowed, headers
-        if not allowed:
-            assert payload['cookies'] == {}, headers
-            token_headers = {h.lower() for h in payload['headers']}
-            assert not {'authorization', 'cookie', 'x-forwarded-user'} & token_headers, headers
-            assert 'x-forwarded-for' in token_headers, headers
-            assert 'user_data' not in payload
+    state._oauth_user_overrides['alice'] = {'access_token': 'token'}
+    try:
+        for headers, allowed in AUTOLOAD_CREDENTIAL_CASES:
+            r = session.get(url, headers={**headers, **credentials}, timeout=10)
+            assert r.headers['Cache-Control'] == 'no-store'
+            payload = _token_payload(r)
+            assert ('user' in payload['cookies']) is allowed, headers
+            assert ('user_data' in payload) is allowed, headers
+            if not allowed:
+                assert payload['cookies'] == {}, headers
+                assert all(_is_public_header(h) for h in payload['headers']), headers
+                assert 'x-forwarded-for' in {h.lower() for h in payload['headers']}, headers
+    finally:
+        state._oauth_user_overrides.pop('alice', None)
+
+
+def test_autoload_js_wildcard_allowlist_does_not_grant_credentials(port, server_implementation):
+    serve_and_wait(
+        {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
+        cookie_secret="cookie-secret", websocket_origin=['*']
+    )
+    session = _login(port)
+    url = f"http://localhost:{port}/app/autoload.js?{_autoload_args(port, 'app')}"
+    r = session.get(url, headers={'Origin': EVIL, 'Sec-Fetch-Site': 'cross-site'}, timeout=10)
+    assert r.headers['Access-Control-Allow-Origin'] == '*'
+    assert 'Access-Control-Allow-Credentials' not in r.headers
+    assert _token_payload(r)['cookies'] == {}
+    r = session.get(url, headers={'Sec-Fetch-Site': 'same-origin'}, timeout=10)
+    assert 'user' in _token_payload(r)['cookies']
 
 
 def test_autoload_js_cors_headers(port, server_implementation):
@@ -535,9 +581,12 @@ def test_autoload_js_cors_headers(port, server_implementation):
     )
     url = f"http://localhost:{port}/app/autoload.js?{_autoload_args(port, 'app')}"
 
-    r = requests.get(url, headers={'Origin': EVIL}, timeout=10)
-    assert r.headers['Access-Control-Allow-Origin'] == '*'
-    assert 'Access-Control-Allow-Credentials' not in r.headers
+    for headers in ({}, {'Origin': EVIL}, {'Origin': 'http://['}):
+        r = requests.get(url, headers=headers, timeout=10)
+        assert r.status_code == 200, headers
+        assert r.headers['Access-Control-Allow-Origin'] == '*'
+        assert 'Access-Control-Allow-Credentials' not in r.headers
+        assert 'Origin' in r.headers['Vary']
 
     r = requests.get(url, headers={'Origin': TRUSTED}, timeout=10)
     assert r.headers['Access-Control-Allow-Origin'] == TRUSTED
@@ -552,15 +601,21 @@ def test_autoload_js_cors_headers(port, server_implementation):
     assert r.headers['Access-Control-Allow-Origin'] == TRUSTED
     assert r.headers['Access-Control-Allow-Credentials'] == 'true'
     assert r.headers['Access-Control-Allow-Headers'] == 'x-custom'
+    assert r.headers['Cache-Control'] == 'no-store'
+    assert 'Origin' in r.headers['Vary']
 
-    r = requests.options(url, headers={
-        'Origin': EVIL, 'Access-Control-Request-Method': 'GET'
-    }, timeout=10)
-    assert r.headers['Access-Control-Allow-Origin'] == '*'
-    assert 'Access-Control-Allow-Credentials' not in r.headers
+    for origin in (EVIL, 'http://['):
+        r = requests.options(url, headers={
+            'Origin': origin, 'Access-Control-Request-Method': 'GET'
+        }, timeout=10)
+        assert r.status_code in (200, 204), origin
+        assert r.headers['Access-Control-Allow-Origin'] == '*'
+        assert 'Access-Control-Allow-Credentials' not in r.headers
+        assert r.headers['Cache-Control'] == 'no-store'
+        assert 'Origin' in r.headers['Vary']
 
 
-def test_auth_cookies_secure_behind_tls_proxy(port):
+def test_auth_cookies_secure_behind_tls_proxy(port, server_implementation):
     serve_and_wait(
         {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
         cookie_secret="cookie-secret", use_xheaders=True

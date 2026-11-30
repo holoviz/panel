@@ -708,43 +708,76 @@ def sanitize_token_argument(app: t.Any, context: t.Any, request: t.Any) -> None:
     request.arguments['bokeh-token'] = [client_token(app, context, request, token).encode('utf-8')]
 
 
-_CREDENTIAL_HEADERS = ('authorization', 'cookie', 'proxy-authorization')
-
-# Authenticating proxies, e.g. oauth2-proxy, forward the user identity and
-# tokens in headers with these prefixes, next to the X-Forwarded headers
-# describing the original request, which are kept.
-_CREDENTIAL_HEADER_PREFIXES = ('x-forwarded-', 'x-auth-request-')
-_ROUTING_HEADERS = (
-    'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-port',
-    'x-forwarded-prefix', 'x-forwarded-proto', 'x-forwarded-scheme',
-    'x-forwarded-server',
+# The headers kept in the session token of a request whose origin may not
+# receive credentials. Proxies and gateways forward identities and tokens
+# under many names, so anything not known to be harmless is dropped.
+_PUBLIC_HEADERS = (
+    'accept', 'accept-encoding', 'accept-language', 'cache-control',
+    'connection', 'dnt', 'forwarded', 'host', 'origin', 'pragma', 'referer',
+    'upgrade-insecure-requests', 'user-agent', 'x-forwarded-for',
+    'x-forwarded-host', 'x-forwarded-port', 'x-forwarded-prefix',
+    'x-forwarded-proto', 'x-forwarded-scheme', 'x-forwarded-server',
+    'x-real-ip', 'x-script-name',
 )
+_PUBLIC_HEADER_PREFIXES = ('sec-ch-', 'sec-fetch-')
+
+_DEFAULT_PORTS = (':80', ':443')
 
 
-def _is_credential_header(name: str) -> bool:
+def _is_public_header(name: str) -> bool:
     name = name.lower()
-    return name in _CREDENTIAL_HEADERS or (
-        name.startswith(_CREDENTIAL_HEADER_PREFIXES) and name not in _ROUTING_HEADERS
-    )
+    return name in _PUBLIC_HEADERS or name.startswith(_PUBLIC_HEADER_PREFIXES)
 
 
-def websocket_allowlist(websocket_origins: t.Iterable[str]) -> list[str]:
+def credential_allowlist(websocket_origins: t.Iterable[str]) -> list[str]:
     """
-    The hosts allowed to open a websocket, i.e. the ``--allow-websocket-origin``
-    hosts unless they are overridden with ``BOKEH_ALLOW_WS_ORIGIN``.
+    The hosts whose pages may receive credentials from ``autoload.js``, i.e.
+    the hosts allowed to open a websocket (``--allow-websocket-origin`` or
+    ``BOKEH_ALLOW_WS_ORIGIN``) except catch-all ``*`` entries, which allow
+    connections from anywhere but do not vouch for any particular page.
     """
-    return [host.lower() for host in (bk_settings.allowed_ws_origin() or websocket_origins)]
+    hosts = bk_settings.allowed_ws_origin() or websocket_origins
+    return [host.lower() for host in hosts if host.split(':')[0] != '*']
 
 
-def origin_allowed(origin: str, request: t.Any, allowlist: t.Sequence[str]) -> bool:
+def _origin_host(origin: str) -> str | None:
+    """
+    The ``host[:port]`` of an ``Origin`` or ``Referer`` header value, or None
+    if it is not a well-formed http(s) URL without credentials.
+    """
+    if not origin.isascii() or any(c.isspace() or not c.isprintable() for c in origin):
+        return None
+    try:
+        parsed = urlparse(origin)
+        hostname, port = parsed.hostname, parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme not in ('http', 'https') or not hostname or '@' in parsed.netloc:
+        return None
+    if ':' in hostname:
+        hostname = f'[{hostname}]'
+    return hostname if port is None else f'{hostname}:{port}'
+
+
+def _strip_default_port(host: str) -> str:
+    return host[:host.rindex(':')] if host.endswith(_DEFAULT_PORTS) else host
+
+
+def origin_allowed(
+    origin: str, request: t.Any, allowlist: t.Sequence[str], same_host: bool = True
+) -> bool:
     """
     Whether ``origin``, the value of an ``Origin`` or ``Referer`` header, is
-    the origin of ``request`` itself or one of the ``allowlist`` hosts.
+    one of the ``allowlist`` hosts or, if ``same_host``, the host of
+    ``request`` itself.
     """
-    origin_host = urlparse(origin).netloc.lower()
-    if not origin_host:
+    origin_host = _origin_host(origin)
+    if origin_host is None:
         return False
-    return origin_host == (request.host or '').lower() or check_allowlist(origin_host, allowlist)
+    request_host = (request.host or '').lower()
+    if same_host and _strip_default_port(origin_host) == _strip_default_port(request_host):
+        return True
+    return check_allowlist(origin_host, allowlist)
 
 
 def credentials_allowed(request: t.Any, allowlist: t.Sequence[str]) -> bool:
@@ -755,33 +788,33 @@ def credentials_allowed(request: t.Any, allowlist: t.Sequence[str]) -> bool:
     A browser attaches cookies to requests for scripts included by any page,
     so a script embedding a session token must only carry them when the page
     including it is allowed to connect to the websocket anyway. The page is
-    identified by the ``Origin`` header or, for a plain ``<script>`` include
-    which does not send one, the ``Referer`` header the browser sends for a
-    request it marks as ``cross-site`` or ``same-site`` in ``Sec-Fetch-Site``.
-    Requests without any of these headers do not originate from a page
-    embedding the script, e.g. those of non-browser clients, and are allowed.
+    identified by the ``Sec-Fetch-Site`` header when it reports a same-origin
+    request, and otherwise by the ``Origin`` header or, for a plain
+    ``<script>`` include which does not send one, the ``Referer`` header.
+    Browsers omit ``Sec-Fetch-Site`` for plain http servers, so its absence
+    does not prove anything. Requests without any of these headers do not
+    identify a page, e.g. those of non-browser clients, and are allowed.
     """
     headers = request.headers
     fetch_site = (headers.get('Sec-Fetch-Site') or '').lower()
     if fetch_site in ('same-origin', 'none'):
         return True
-    origin = headers.get('Origin')
-    if origin is None and fetch_site in ('cross-site', 'same-site'):
-        origin = headers.get('Referer')
-        if origin is None:
-            return False
+    cross_origin = fetch_site in ('cross-site', 'same-site')
+    origin = headers.get('Origin') or headers.get('Referer')
     if origin is None:
-        return True
-    return origin_allowed(origin, request, allowlist)
+        return not cross_origin
+    # A request the browser marks as cross-site comes from another origin
+    # even if it names this host, e.g. from a sandboxed iframe.
+    return origin_allowed(origin, request, allowlist, same_host=not cross_origin)
 
 
 def strip_request_credentials(request: t.Any) -> None:
     """
-    Removes the cookies and credential bearing headers from a Tornado
-    ``HTTPServerRequest`` or a Bokeh ``ServerRequest`` so that a session
-    token generated for it does not contain them.
+    Removes the cookies, the authenticated user and all headers that may
+    carry credentials from a Tornado ``HTTPServerRequest`` or a Bokeh
+    ``ServerRequest`` so that a session created for it does not see them.
     """
-    names = [name for name in request.headers if _is_credential_header(name)]
+    names = [name for name in request.headers if not _is_public_header(name)]
     if isinstance(request.headers, HTTPHeaders):
         for name in names:
             del request.headers[name]
@@ -789,6 +822,7 @@ def strip_request_credentials(request: t.Any) -> None:
     else:
         request.headers = Headers({k: v for k, v in request.headers.items() if k not in names})
         request.cookies = {}
+        request.user = None
 
 
 def autoload_cors_headers(
@@ -797,19 +831,20 @@ def autoload_cors_headers(
     """
     The CORS headers of an ``autoload.js`` response. Credentialed requests,
     e.g. the XHR ``server_document`` issues when given ``headers``, are only
-    allowed from the origin of the request itself and the websocket allowlist.
+    allowed from the origin of the request itself and the credential allowlist.
     """
+    cors = {'Vary': 'Origin'}
     origin = request.headers.get('Origin')
     if origin is None or not origin_allowed(origin, request, allowlist):
-        return {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*'}
-    cors = {
-        'Access-Control-Allow-Origin': origin,
-        'Access-Control-Allow-Credentials': 'true',
-        'Vary': 'Origin',
-    }
+        cors['Access-Control-Allow-Origin'] = '*'
+        if preflight:
+            cors['Access-Control-Allow-Headers'] = '*'
+        return cors
+    cors['Access-Control-Allow-Origin'] = origin
+    cors['Access-Control-Allow-Credentials'] = 'true'
     # A wildcard does not cover the headers of a credentialed request
-    requested = request.headers.get('Access-Control-Request-Headers') if preflight else None
-    cors['Access-Control-Allow-Headers'] = requested or '*'
+    if preflight and (requested := request.headers.get('Access-Control-Request-Headers')):
+        cors['Access-Control-Allow-Headers'] = requested
     return cors
 
 
@@ -1256,7 +1291,7 @@ class AutoloadJsHandler(BkAutoloadJsHandler):
 
     @property
     def _allowlist(self) -> list[str]:
-        return websocket_allowlist(self.application.websocket_origins)
+        return credential_allowlist(self.application.websocket_origins)
 
     async def options(self, *args, **kwargs) -> None:
         self.set_header('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS')

@@ -47,12 +47,12 @@ from .server import (
     INDEX_HTML, _app_route_path, _sanitize_route_context,
     authorize_app_request, authorize_request, autoload_cors_headers,
     autoload_js_script, bind_request_user, client_token,
-    compile_route_template, credentials_allowed, index_redirect,
-    public_session_info, register_issued_token, render_auth_error,
-    render_index_page, resolve_component_resource, resolve_session,
-    sanitize_token_argument, server_html_page_for_session,
+    compile_route_template, credential_allowlist, credentials_allowed,
+    index_redirect, public_session_info, register_issued_token,
+    render_auth_error, render_index_page, resolve_component_resource,
+    resolve_session, sanitize_token_argument, server_html_page_for_session,
     session_user_allowed, strip_request_credentials, token_payload_for_request,
-    validate_static_dirs, websocket_allowlist,
+    validate_static_dirs,
 )
 from .session import generate_session
 from .state import set_curdoc, state
@@ -811,7 +811,10 @@ class PanelASGI(BokehASGI):
         if method == 'OPTIONS':
             await self._respond(
                 request, send, 204, b'', 'text/plain',
-                extra_headers=self._cors_headers(request, preflight=True)
+                extra_headers=[
+                    *self._cors_headers(request, preflight=True),
+                    (b'cache-control', b'no-store'),
+                ]
             )
             return
         if not await self._check_method(request, send, ('GET', 'HEAD', 'OPTIONS')):
@@ -825,7 +828,7 @@ class PanelASGI(BokehASGI):
                 'text/plain', head=head
             )
             return
-        allowlist = websocket_allowlist(self._core.websocket_origins)
+        allowlist = credential_allowlist(self._core.websocket_origins)
         if not credentials_allowed(request, allowlist):
             strip_request_credentials(request)
 
@@ -886,7 +889,7 @@ class PanelASGI(BokehASGI):
     def _cors_headers(  # type: ignore[override]
         self, request: ServerRequest, preflight: bool = False
     ) -> list[tuple[bytes, bytes]]:
-        allowlist = websocket_allowlist(self._core.websocket_origins)
+        allowlist = credential_allowlist(self._core.websocket_origins)
         headers = autoload_cors_headers(request, allowlist, preflight=preflight)
         headers['Access-Control-Allow-Methods'] = 'GET, HEAD, OPTIONS'
         return [(name.lower().encode(), value.encode()) for name, value in headers.items()]

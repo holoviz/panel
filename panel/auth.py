@@ -446,12 +446,13 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
 
     def get_code_cookie(self):
         code = (self.get_secure_cookie(CODE_COOKIE_NAME, max_age_days=config.oauth_expiry) or b'').decode('utf8', 'replace')
-        self.clear_cookie(CODE_COOKIE_NAME, path=config.cookie_path)
+        self.clear_cookie(CODE_COOKIE_NAME, path='/')
         return code
 
     def set_code_cookie(self, code):
         self.set_secure_cookie(
-            CODE_COOKIE_NAME, code, expires_days=config.oauth_expiry, **cookie_options(self)
+            CODE_COOKIE_NAME, code, expires_days=config.oauth_expiry,
+            **cookie_options(self, path='/')
         )
 
     async def get(self):
