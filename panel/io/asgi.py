@@ -776,6 +776,7 @@ class PanelASGI(BokehASGI):
                 secret_key=core.secret_key, signed=core.sign_sessions
             )
             extra_payload = dict(get_token_payload(session.token))
+            extra_payload.pop('oauth_user_data', None)
             extra_payload.update(payload)
             extra_payload.pop('session_expiry', None)
             token = generate_jwt_token(

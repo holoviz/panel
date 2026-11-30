@@ -206,7 +206,7 @@ class Application(BkApplication):
                 user = user.decode('utf-8')
                 user_data = _encode_user_data(user, state._oauth_user_overrides.get(user, {}))
                 if user_data:
-                    request_data['user_data'] = user_data
+                    request_data['oauth_user_data'] = user_data
         return request_data
 
     def process_request(self, request) -> dict[str, t.Any]:

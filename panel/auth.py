@@ -129,9 +129,9 @@ def _encode_user_data(user: str, user_data: dict[str, t.Any]) -> str | None:
     """
     if not (config.cookie_secret and user_data) or user == 'guest':
         return None
-    payload = json.dumps({'user': user, 'user_data': user_data})
+    payload = json.dumps({'user': user, 'user_data': user_data}).encode('utf-8')
     if state.encryption:
-        payload = state.encryption.encrypt(payload.encode('utf-8')).decode('ascii')
+        payload = state.encryption.encrypt(payload)
     return create_signed_value(config.cookie_secret, 'oauth_user_data', payload).decode('ascii')
 
 
@@ -142,12 +142,12 @@ def _decode_user_data(value: t.Any, user: str) -> dict[str, t.Any] | None:
     """
     if not (config.cookie_secret and isinstance(value, str)) or user == 'guest':
         return None
-    payload = decode_signed_value(
-        config.cookie_secret, 'oauth_user_data', value, max_age_days=config.oauth_expiry
-    )
-    if payload is None:
-        return None
     try:
+        payload = decode_signed_value(
+            config.cookie_secret, 'oauth_user_data', value, max_age_days=config.oauth_expiry
+        )
+        if payload is None:
+            return None
         if state.encryption:
             payload = state.encryption.decrypt(payload)
         decoded = json.loads(payload)
@@ -1169,7 +1169,9 @@ class OAuthProvider(BasicAuthProvider):
     def get_user_async(self):
         async def get_user(handler):
             user = super(OAuthProvider, self).get_user(handler)
-            if not config.oauth_refresh_tokens or user is None:
+            # Guests share one name, so tokens refreshed for one guest
+            # must never be stored where every other guest would read them.
+            if not config.oauth_refresh_tokens or user is None or user == 'guest':
                 return user
 
             # Try to obtain user oauth overrides from WS headers
@@ -1179,7 +1181,7 @@ class OAuthProvider(BasicAuthProvider):
                 protocol_header = handler.request.headers['Sec-Websocket-Protocol']
                 _, token = protocol_header.split(', ')
                 payload = get_token_payload(token)
-                user_data = _decode_user_data(payload.get('user_data'), user)
+                user_data = _decode_user_data(payload.get('oauth_user_data'), user)
                 if user_data is not None:
                     state._oauth_user_overrides[user] = user_data
 
