@@ -34,6 +34,7 @@ from ._param import CallbackException
 from .icon import ChatReactionIcons
 from .message import ChatMessage
 from .step import ChatStep
+from .utils import code_fence
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
@@ -692,12 +693,12 @@ class ChatFeed(ListPanel):
                     self.callback_exception(e, self)
             elif self.callback_exception == "summary":
                 self.send(
-                    f"Encountered `{e!r}`. "
+                    f"Encountered {code_fence(repr(e))}. "
                     f"Set `callback_exception='verbose'` to see the full traceback.",
                     **send_kwargs
                 )
             elif self.callback_exception in ("verbose", "traceback"):
-                self.send(f"```python\n{traceback.format_exc()}\n```", **send_kwargs)
+                self.send(code_fence(traceback.format_exc(), block=True), **send_kwargs)
             elif self.callback_exception == "ignore":
                 return
             else:

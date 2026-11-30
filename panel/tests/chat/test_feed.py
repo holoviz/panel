@@ -10,7 +10,7 @@ from panel.chat.step import ChatStep
 from panel.chat.utils import avatar_lookup
 from panel.layout import Column, Row
 from panel.pane.image import Image
-from panel.pane.markup import HTML
+from panel.pane.markup import HTML, Markdown
 from panel.tests.util import async_wait_until, wait_until
 from panel.widgets.indicators import LinearGauge
 from panel.widgets.input import TextAreaInput, TextInput
@@ -1091,6 +1091,19 @@ class TestChatFeedCallback:
             "```python\nTraceback (most recent call last):"
         ))
         assert chat_feed.objects[-1].user == "Exception"
+
+    @pytest.mark.parametrize("callback_exception", ["summary", "verbose"])
+    async def test_callback_exception_escapes_markup(self, chat_feed, callback_exception):
+        def callback(msg, user, instance):
+            raise ValueError("`<img src=x onerror=alert(1)>`\n```\n<img src=x onerror=alert(1)>")
+
+        chat_feed.callback = callback
+        chat_feed.callback_exception = callback_exception
+        chat_feed.send("Message", respond=True)
+        await async_wait_until(lambda: chat_feed.objects[-1].user == "Exception")
+        html = Markdown._get_parser("markdown-it", ()).render(chat_feed.objects[-1].object)
+        assert "<img" not in html
+        assert "&lt;img src=x onerror=alert(1)&gt;" in html
 
     async def test_callback_exception_ignore(self, chat_feed):
         def callback(msg, user, instance):

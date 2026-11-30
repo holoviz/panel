@@ -1,3 +1,5 @@
+from urllib.parse import quote
+
 import pytest
 
 pytest.importorskip("playwright")
@@ -6,6 +8,7 @@ from playwright.sync_api import expect
 
 from panel import config, state
 from panel.layout import Column
+from panel.pane import Markdown
 from panel.template import BootstrapTemplate
 from panel.tests.util import serve_component
 from panel.widgets import Button, IntSlider
@@ -134,3 +137,18 @@ def test_server_dynamic_layout_with_bokeh_model_mutation(page):
         expect(page.locator('.bk-Canvas')).to_have_count(i)
 
     assert not errors
+
+
+def test_server_function_app_error_renders_as_text(page):
+    payload = '<img src=x onerror="document.title=\'XSS\'">'
+
+    def app():
+        key = state.session_args.get('item', [b''])[0].decode()
+        return Markdown({}[key])
+
+    serve_component(page, app, suffix=f'/?item={quote(payload)}')
+
+    alert = page.locator('.alert-danger pre')
+    expect(alert).to_contain_text(f'KeyError: {payload!r}')
+    expect(page.locator('.alert-danger img')).to_have_count(0)
+    assert page.title() != 'XSS'
