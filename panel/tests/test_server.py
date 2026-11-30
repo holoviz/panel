@@ -15,7 +15,7 @@ import pytest
 import requests
 
 from bokeh.events import ButtonClick
-from bokeh.util.token import get_session_id
+from bokeh.util.token import generate_jwt_token, get_session_id
 from packaging.version import Version
 
 from panel.config import config
@@ -621,6 +621,82 @@ def test_server_session_info_endpoint_requires_authentication():
     assert r.status_code == 200
     assert r.headers['Content-Type'].startswith('application/json')
     assert 'session_info' in r.json()
+
+
+def _serve_with_auth(**kwargs):
+    return serve_and_wait(
+        {'app': Markdown('# Title')}, basic_auth=AUTH_PASSWORD,
+        cookie_secret=AUTH_COOKIE_SECRET, **kwargs
+    )
+
+
+def _unsigned_token(session_id):
+    return generate_jwt_token(
+        session_id, signed=False,
+        extra_payload={'headers': {}, 'cookies': {}, 'arguments': {}}
+    )
+
+
+def test_server_websocket_rejects_session_of_other_user():
+    port = _serve_with_auth()
+    alice, bob = _login(port, 'alice'), _login(port, 'bob')
+    token = _page_token(port, 'app', alice)
+    forged = _unsigned_token(get_session_id(token))
+    assert asyncio.run(_ws_open(port, 'app', forged, bob)) != 'ACK'
+    assert asyncio.run(_ws_open(port, 'app', token, alice)) == 'ACK'
+    assert asyncio.run(_ws_open(port, 'app', forged, alice)) == 'ACK'
+
+
+def test_server_document_rejects_session_of_other_user():
+    port = _serve_with_auth()
+    alice, bob = _login(port, 'alice'), _login(port, 'bob')
+    session_id = get_session_id(_page_token(port, 'app', alice))
+    url = f"http://localhost:{port}/app"
+    r = bob.get(url, params={'bokeh-session-id': session_id}, timeout=10)
+    assert r.status_code == 403
+    r = bob.get(
+        f"{url}/autoload.js?{_autoload_args(port, 'app')}&bokeh-session-id={session_id}",
+        timeout=10
+    )
+    assert r.status_code == 403
+    token = _page_token(port, 'app', alice, **{'bokeh-session-id': session_id})
+    assert get_session_id(token) == session_id
+
+
+def test_server_client_chosen_session_id_is_bound_to_creator():
+    port = _serve_with_auth()
+    alice, bob = _login(port, 'alice'), _login(port, 'bob')
+    session_id = 'clientChosenSessionId000000000000000000000001'
+    assert asyncio.run(_ws_open(port, 'app', _unsigned_token(session_id), bob)) == 'ACK'
+    r = alice.get(f"http://localhost:{port}/app", params={'bokeh-session-id': session_id}, timeout=10)
+    assert r.status_code == 403
+
+
+def test_server_session_is_not_bound_without_auth():
+    port = serve_and_wait({'app': Markdown('# Title')})
+    token = _unsigned_token(get_session_id(_page_token(port, 'app')))
+    assert asyncio.run(_ws_open(port, 'app', token)) == 'ACK'
+
+
+def test_server_guest_session_reconnects():
+    port = _serve_with_auth(oauth_optional=True)
+    guest = requests.Session()
+    token = _page_token(port, 'app', guest)
+    assert asyncio.run(_ws_open(port, 'app', token, guest)) == 'ACK'
+
+
+@pytest.mark.parametrize('mode', [True, 'warm'])
+def test_server_reuse_sessions_with_auth(mode):
+    try:
+        with config.set(reuse_sessions=mode):
+            port = _serve_with_auth()
+            for user in ('alice', 'bob'):
+                client = _login(port, user)
+                token = _page_token(port, 'app', client)
+                assert asyncio.run(_ws_open(port, 'app', token, client)) == 'ACK'
+    finally:
+        state._sessions.clear()
+        state._session_key_funcs.clear()
 
 
 def test_server_periodic_async_callback(server_implementation, threads):
