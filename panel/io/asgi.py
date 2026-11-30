@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 from bokeh.server.asgi import BokehASGI, _ASGIWebSocketTransport
 from bokeh.server.core import SessionError
 from bokeh.util.token import (
-    generate_jwt_token, generate_session_id, get_token_payload,
+    generate_jwt_token, generate_session_id, get_session_id, get_token_payload,
 )
 from tornado.web import HTTPError
 
@@ -45,12 +45,12 @@ from .reload import record_modules
 from .resources import COMPONENT_PATH, DIST_DIR, Resources
 from .server import (
     INDEX_HTML, _app_route_path, _sanitize_route_context,
-    _validate_token_for_resign, authorize_app_request, authorize_request,
-    autoload_js_script, bind_request_user, compile_route_template,
-    index_redirect, public_session_info, render_auth_error, render_index_page,
-    resolve_component_resource, resolve_session, server_html_page_for_session,
+    authorize_app_request, authorize_request, autoload_js_script,
+    bind_request_user, client_token, compile_route_template, index_redirect,
+    public_session_info, register_issued_token, render_auth_error,
+    render_index_page, resolve_component_resource, resolve_session,
+    sanitize_token_argument, server_html_page_for_session,
     session_user_allowed, token_payload_for_request, validate_static_dirs,
-    websocket_session_payload,
 )
 from .session import generate_session
 from .state import set_curdoc, state
@@ -657,22 +657,9 @@ class PanelASGI(BokehASGI):
         token = getattr(request, 'websocket_token', None)
         if token is None:
             return True
-        core = self._core
-        token_payload, session_id, expires_in = _validate_token_for_resign(
-            token, secret_key=core.secret_key, signed=core.sign_sessions
-        )
-        session_payload = websocket_session_payload(
-            core, context, session_id, request, token_payload
-        )
-        if session_payload is not token_payload:
-            session_payload.pop('session_expiry', None)
-            token = generate_jwt_token(
-                t.cast('ID', session_id), signed=False,
-                expiration=min(core.session_token_expiration, expires_in),
-                extra_payload=session_payload
-            )
-        session = await core.create_session_if_needed(
-            context, t.cast('ID', session_id), request, token
+        token = client_token(self._core, context, request, token)
+        session = await self._core.create_session_if_needed(
+            context, get_session_id(token), request, token
         )
         if not session_user_allowed(session, request):
             return False
@@ -683,6 +670,7 @@ class PanelASGI(BokehASGI):
     async def _create_session(
         self, context: ApplicationContext, request: ServerRequest
     ) -> ServerSession:
+        sanitize_token_argument(self._core, context, request)
         session = await self._core.create_session(context, request)
         if not session_user_allowed(session, request):
             raise SessionError(403, 'Not authorized to access this session')
@@ -787,6 +775,8 @@ class PanelASGI(BokehASGI):
                         context, t.cast('ID', session_id), request, token
                     )
                 )
+            elif not core.sign_sessions:
+                register_issued_token(token, core.session_token_expiration)
         else:
             token = session.token
 

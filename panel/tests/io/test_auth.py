@@ -1058,3 +1058,59 @@ def test_oauth_websocket_creates_session_of_other_process(oauth_client):
     [context] = contexts
     assert context['user'] == OAUTH_USER
     assert context['access_token'] == 'refreshed-access-token'
+
+
+def test_websocket_rejects_plain_bokeh_session_of_other_user(auth_apps):
+    from bokeh.application import Application as BkApplication
+    from bokeh.application.handlers.function import FunctionHandler
+    from bokeh.models import Div
+    from bokeh.util.token import get_session_id
+
+    app = BkApplication(FunctionHandler(lambda doc: doc.add_root(Div(text='Test app'))))
+    with TestClient(auth_apps({'/app': app}, basic_auth=PASSWORD)) as client:
+        _login_as(client, 'alice')
+        forged = _unsigned_token(get_session_id(_token(client)))
+        _login_as(client, 'bob')
+        assert not _ws_acks(client, forged)
+        _login_as(client, 'alice')
+        assert _ws_acks(client, forged)
+
+
+def test_reuse_sessions_keeps_context_of_page_request(auth_apps):
+    contexts = []
+    try:
+        with config.set(reuse_sessions=True), TestClient(auth_apps(_context_app(contexts))) as client:
+            for visitor in ('first', 'second'):
+                r = client.get('/app', headers={'X-Forwarded-Email': f'{visitor}@example.com'})
+                token = r.text.split('"token":')[1].split('"')[1]
+                with client.websocket_connect(
+                    '/app/ws', subprotocols=['bokeh', token],
+                    headers={'X-Forwarded-Email': 'websocket@example.com'}
+                ) as ws:
+                    assert 'ACK' in ws.receive_text()
+    finally:
+        state._sessions.clear()
+        state._session_key_funcs.clear()
+    assert [c['headers']['x-forwarded-email'] for c in contexts] == [
+        'first@example.com', 'second@example.com'
+    ]
+
+
+def test_authorize_websocket_does_not_raise_on_expired_token(auth_apps):
+    # Bokeh rejects expired tokens before authenticating the websocket, so
+    # only a token expiring in between reaches the authorization.
+    from bokeh.util.token import generate_jwt_token
+
+    asgi = auth_apps()
+    token = generate_jwt_token(
+        'expiredSession00000000000000000000000000001', signed=False, expiration=-10,
+        extra_payload={'headers': {}, 'cookies': {}, 'arguments': {}}
+    )
+    scope = {
+        'type': 'websocket', 'path': '/app/ws', 'root_path': '', 'query_string': b'',
+        'headers': [], 'subprotocols': ['bokeh', token],
+    }
+    with TestClient(asgi) as client:
+        request = asgi._request(scope)
+        context = asgi._core.applications['/app']
+        assert isinstance(client.portal.call(asgi._authorize_websocket, context, request), bool)
