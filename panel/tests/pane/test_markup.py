@@ -493,6 +493,14 @@ def test_string_pane_stream_escapes_markup(document, comm):
         '<pre>&lt;b&gt;a&lt;/b&gt;&lt;img src=x onerror=alert(1)&gt;</pre>'
     )
 
+@pytest.mark.parametrize('enable_streaming', [False, True])
+def test_string_pane_disables_math(document, comm, enable_streaming):
+    pane = Str('$$x^2$$', enable_streaming=enable_streaming)
+    model = pane.get_root(document, comm=comm)
+    assert model.disable_math
+    pane.object = '$$\\href{javascript:alert(1)}{x}$$'
+    assert model.disable_math
+
 class NumpyEncoder(json.JSONEncoder):
 
     def default(self, obj):
