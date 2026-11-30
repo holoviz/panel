@@ -38,8 +38,10 @@ from bokeh.embed.util import RenderItem
 from bokeh.embed.wrappers import wrap_in_script_tag
 from bokeh.protocol.exceptions import ProtocolError
 from bokeh.server.contexts import _RequestProxy as BkRequestProxy
+from bokeh.server.request import Headers
 from bokeh.server.server import Server as BokehServer
 from bokeh.server.urls import per_app_patterns, toplevel_patterns
+from bokeh.server.util import check_allowlist
 from bokeh.server.views.auth_request_handler import AuthRequestHandler
 from bokeh.server.views.autoload_js_handler import (
     AutoloadJsHandler as BkAutoloadJsHandler,
@@ -51,12 +53,14 @@ from bokeh.server.views.metadata_handler import (
 from bokeh.server.views.root_handler import RootHandler as BkRootHandler
 from bokeh.server.views.static_handler import StaticHandler
 from bokeh.server.views.ws import WSHandler as BkWSHandler
+from bokeh.settings import settings as bk_settings
 from bokeh.util.serialization import make_id
 from bokeh.util.token import (
     check_token_signature, generate_jwt_token, generate_session_id,
     get_session_id, get_token_payload,
 )
 # Tornado imports
+from tornado.httputil import HTTPHeaders
 from tornado.ioloop import IOLoop
 from tornado.web import (
     HTTPError, RequestHandler, StaticFileHandler, authenticated,
@@ -704,6 +708,111 @@ def sanitize_token_argument(app: t.Any, context: t.Any, request: t.Any) -> None:
     request.arguments['bokeh-token'] = [client_token(app, context, request, token).encode('utf-8')]
 
 
+_CREDENTIAL_HEADERS = ('authorization', 'cookie', 'proxy-authorization')
+
+# Authenticating proxies, e.g. oauth2-proxy, forward the user identity and
+# tokens in headers with these prefixes, next to the X-Forwarded headers
+# describing the original request, which are kept.
+_CREDENTIAL_HEADER_PREFIXES = ('x-forwarded-', 'x-auth-request-')
+_ROUTING_HEADERS = (
+    'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-port',
+    'x-forwarded-prefix', 'x-forwarded-proto', 'x-forwarded-scheme',
+    'x-forwarded-server',
+)
+
+
+def _is_credential_header(name: str) -> bool:
+    name = name.lower()
+    return name in _CREDENTIAL_HEADERS or (
+        name.startswith(_CREDENTIAL_HEADER_PREFIXES) and name not in _ROUTING_HEADERS
+    )
+
+
+def websocket_allowlist(websocket_origins: t.Iterable[str]) -> list[str]:
+    """
+    The hosts allowed to open a websocket, i.e. the ``--allow-websocket-origin``
+    hosts unless they are overridden with ``BOKEH_ALLOW_WS_ORIGIN``.
+    """
+    return [host.lower() for host in (bk_settings.allowed_ws_origin() or websocket_origins)]
+
+
+def origin_allowed(origin: str, request: t.Any, allowlist: t.Sequence[str]) -> bool:
+    """
+    Whether ``origin``, the value of an ``Origin`` or ``Referer`` header, is
+    the origin of ``request`` itself or one of the ``allowlist`` hosts.
+    """
+    origin_host = urlparse(origin).netloc.lower()
+    if not origin_host:
+        return False
+    return origin_host == (request.host or '').lower() or check_allowlist(origin_host, allowlist)
+
+
+def credentials_allowed(request: t.Any, allowlist: t.Sequence[str]) -> bool:
+    """
+    Whether the session token generated for ``request`` may carry the
+    credentials it was sent with, i.e. its cookies and authorization headers.
+
+    A browser attaches cookies to requests for scripts included by any page,
+    so a script embedding a session token must only carry them when the page
+    including it is allowed to connect to the websocket anyway. The page is
+    identified by the ``Origin`` header or, for a plain ``<script>`` include
+    which does not send one, the ``Referer`` header the browser sends for a
+    request it marks as ``cross-site`` or ``same-site`` in ``Sec-Fetch-Site``.
+    Requests without any of these headers do not originate from a page
+    embedding the script, e.g. those of non-browser clients, and are allowed.
+    """
+    headers = request.headers
+    fetch_site = (headers.get('Sec-Fetch-Site') or '').lower()
+    if fetch_site in ('same-origin', 'none'):
+        return True
+    origin = headers.get('Origin')
+    if origin is None and fetch_site in ('cross-site', 'same-site'):
+        origin = headers.get('Referer')
+        if origin is None:
+            return False
+    if origin is None:
+        return True
+    return origin_allowed(origin, request, allowlist)
+
+
+def strip_request_credentials(request: t.Any) -> None:
+    """
+    Removes the cookies and credential bearing headers from a Tornado
+    ``HTTPServerRequest`` or a Bokeh ``ServerRequest`` so that a session
+    token generated for it does not contain them.
+    """
+    names = [name for name in request.headers if _is_credential_header(name)]
+    if isinstance(request.headers, HTTPHeaders):
+        for name in names:
+            del request.headers[name]
+        request.__dict__.pop('_cookies', None)
+    else:
+        request.headers = Headers({k: v for k, v in request.headers.items() if k not in names})
+        request.cookies = {}
+
+
+def autoload_cors_headers(
+    request: t.Any, allowlist: t.Sequence[str], preflight: bool = False
+) -> dict[str, str]:
+    """
+    The CORS headers of an ``autoload.js`` response. Credentialed requests,
+    e.g. the XHR ``server_document`` issues when given ``headers``, are only
+    allowed from the origin of the request itself and the websocket allowlist.
+    """
+    origin = request.headers.get('Origin')
+    if origin is None or not origin_allowed(origin, request, allowlist):
+        return {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*'}
+    cors = {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Credentials': 'true',
+        'Vary': 'Origin',
+    }
+    # A wildcard does not cover the headers of a credentialed request
+    requested = request.headers.get('Access-Control-Request-Headers') if preflight else None
+    cors['Access-Control-Allow-Headers'] = requested or '*'
+    return cors
+
+
 async def resolve_session(
     request: t.Any,
     create_session: Callable[[], Awaitable[ServerSession]],
@@ -1140,12 +1249,28 @@ class AutoloadJsHandler(BkAutoloadJsHandler):
         _bind_handler_user(self)
         return await _get_owned_session(self, super().get_session)  # type: ignore[arg-type]
 
+    def set_default_headers(self) -> None:
+        self.set_header("Cache-Control", "no-store")
+        for name, value in autoload_cors_headers(self.request, self._allowlist).items():
+            self.set_header(name, value)
+
+    @property
+    def _allowlist(self) -> list[str]:
+        return websocket_allowlist(self.application.websocket_origins)
+
+    async def options(self, *args, **kwargs) -> None:
+        self.set_header('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS')
+        for name, value in autoload_cors_headers(self.request, self._allowlist, preflight=True).items():
+            self.set_header(name, value)
+
     @authenticated
     async def get(self, *args, **kwargs) -> None:
         _set_request_route_context(self, *args, suffix='/autoload.js', **kwargs)
         if not _admin_access(self).allowed:
             self.send_error(status_code=403, reason='Not authorized to access the admin panel')
             return
+        if not credentials_allowed(self.request, self._allowlist):
+            strip_request_credentials(self.request)
         payload = token_payload_for_request(self.application, self.request)
         payload.update(self.application_context.application.process_request(self.request))  # type: ignore[attr-defined]
         if not authorize_app_request(self.application, self.request, payload, '/autoload.js').authorized:
