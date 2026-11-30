@@ -250,7 +250,7 @@ class PanelAuthPolicy(AuthPolicy):
         for name, morsel in handler.request.cookies.items():
             # Guest access is signalled by injecting a cookie into the
             # request, which the session then reports as pn.state.user.
-            if name not in request.cookies:
+            if name not in request.cookies or request.cookies[name].value != morsel.value:
                 request.cookies[name] = Cookie(morsel.value)
 
     async def _authenticate(self, request: ServerRequest) -> t.Any | None:

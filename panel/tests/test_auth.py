@@ -4,16 +4,25 @@ using the Tornado HTTP client and Panel's OAuthLoginHandler.
 """
 
 import asyncio
+import json
 
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+import requests
 
 from tornado.httpclient import HTTPRequest, HTTPResponse
-from tornado.web import HTTPError
+from tornado.web import HTTPError, create_signed_value
 
 from panel.auth import OAuthLoginHandler, decode_response_body
 from panel.config import config
+from panel.io.state import state
+from panel.pane import Markdown
+from panel.tests.util import serve_and_wait
+from panel.util import base64url_encode
+
+COOKIE_SECRET = 'cookie-secret'
+PASSWORD = 'secret-password'
 
 
 def _create_mock_response(body, code=401):
@@ -102,6 +111,108 @@ def test_get_authenticated_user_forwards_extra_oauth_params():
     assert extra_params['audience'] == 'my-audience'
     # Provider-internal keys are not leaked to the authorize URL
     assert 'tenant' not in extra_params
+
+
+@pytest.fixture
+def session_cookies(monkeypatch):
+    cookies = {}
+    monkeypatch.setattr(type(state), 'cookies', property(lambda self: cookies))
+    with config.set(cookie_secret=COOKIE_SECRET):
+        yield cookies
+
+
+def _signed(name, value):
+    return create_signed_value(COOKIE_SECRET, name, value).decode()
+
+
+def test_state_user_ignores_unsigned_guest_cookie(session_cookies):
+    session_cookies['is_guest'] = '1'
+    with config.set(oauth_optional=True):
+        assert state.user is None
+        assert state.user_info is None
+
+
+def test_state_user_ignores_guest_cookie_without_guest_access(session_cookies):
+    session_cookies['is_guest'] = _signed('is_guest', '1')
+    assert state.user is None
+    assert state.user_info is None
+    with config.set(oauth_guest_endpoints=['/app']):
+        assert state.user == 'guest'
+        assert state.user_info == {'user': 'guest', 'username': 'guest'}
+
+
+def test_state_user_prefers_authenticated_user_over_guest_cookie(session_cookies):
+    session_cookies['is_guest'] = _signed('is_guest', '1')
+    session_cookies['user'] = _signed('user', 'alice')
+    session_cookies['id_token'] = _signed('id_token', base64url_encode(json.dumps({'user': 'alice'})))
+    with config.set(oauth_optional=True):
+        assert state.user == 'alice'
+        assert state.user_info == {'user': 'alice'}
+
+
+def _login(port, username):
+    session = requests.Session()
+    r = session.post(
+        f'http://localhost:{port}/login',
+        data={'username': username, 'password': PASSWORD}, allow_redirects=False
+    )
+    assert r.status_code == 302
+    return session
+
+
+def test_tornado_guest_cookie_does_not_override_authenticated_user(port):
+    authorized, users = [], []
+
+    def authorize(user_info):
+        authorized.append(user_info)
+        return user_info['user'] != 'mallory'
+
+    def app():
+        users.append(state.user)
+        return Markdown('# Test app')
+
+    with config.set(authorize_callback=authorize):
+        serve_and_wait(
+            {'app': app}, port=port, basic_auth=PASSWORD,
+            cookie_secret=COOKIE_SECRET, oauth_optional=True
+        )
+        r = requests.get(f'http://localhost:{port}/app')
+        assert r.status_code == 200
+        guest = r.cookies['is_guest']
+        for forged in ('1', guest):
+            session = _login(port, 'mallory')
+            session.cookies.set('is_guest', forged)
+            assert session.get(f'http://localhost:{port}/app').status_code == 403
+            session = _login(port, 'alice')
+            session.cookies.set('is_guest', forged)
+            assert session.get(f'http://localhost:{port}/app').status_code == 200
+    assert users == ['guest', 'alice', 'alice']
+    assert [info['user'] for info in authorized] == ['guest', 'mallory', 'alice', 'mallory', 'alice']
+
+
+def test_tornado_guest_then_login_is_user(port):
+    users = []
+
+    def app():
+        users.append(state.user)
+        return Markdown('# Test app')
+
+    with config.set():
+        serve_and_wait(
+            {'app': app}, port=port, basic_auth=PASSWORD,
+            cookie_secret=COOKIE_SECRET, oauth_guest_endpoints=['/app']
+        )
+        session = requests.Session()
+        assert session.get(f'http://localhost:{port}/app').status_code == 200
+        r = session.post(
+            f'http://localhost:{port}/login',
+            data={'username': 'alice', 'password': PASSWORD}, allow_redirects=False
+        )
+        assert r.status_code == 302
+        assert session.get(f'http://localhost:{port}/app').status_code == 200
+        session.get(f'http://localhost:{port}/logout')
+        assert session.get(f'http://localhost:{port}/app').status_code == 200
+    assert users == ['guest', 'alice', 'guest']
 
 
 @pytest.mark.parametrize('url_state', ['', 'state-123'])

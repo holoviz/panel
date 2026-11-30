@@ -19,7 +19,7 @@ from bokeh.server.auth_provider import AuthProvider
 from bokeh.util.token import get_token_payload
 from tornado.auth import OAuth2Mixin
 from tornado.httpclient import HTTPError as HTTPClientError, HTTPRequest
-from tornado.web import HTTPError, RequestHandler, decode_signed_value
+from tornado.web import HTTPError, RequestHandler
 from tornado.websocket import WebSocketHandler
 
 from .config import config
@@ -1000,18 +1000,8 @@ class BasicAuthProvider(AuthProvider):
         super().__init__()
 
     def _remove_user(self, session_context):
-        guest_cookie = session_context.request.cookies.get('is_guest')
-        user_cookie = session_context.request.cookies.get('user')
-        if guest_cookie:
-            user = 'guest'
-        elif user_cookie:
-            user = decode_signed_value(
-                config.cookie_secret, 'user', user_cookie
-            )
-            if user:
-                user = user.decode('utf-8')
-        else:
-            user = None
+        cookies = session_context.request.cookies
+        user = 'guest' if state._is_guest(cookies) else state._signed_user(cookies)
         if not user:
             return
         state._active_users[user] -= 1
@@ -1034,9 +1024,10 @@ class BasicAuthProvider(AuthProvider):
                 user = user.decode('utf-8')
             elif self._allow_guest(request_handler.request.uri):
                 user = "guest"
-                request_handler.request.cookies["is_guest"] = "1"
+                guest = request_handler.create_signed_value("is_guest", "1").decode('utf-8')
+                request_handler.request.cookies["is_guest"] = guest
                 if not is_websocket(request_handler):
-                    request_handler.set_cookie("is_guest", "1", expires_days=config.oauth_expiry, path=config.cookie_path)
+                    request_handler.set_cookie("is_guest", guest, expires_days=config.oauth_expiry, path=config.cookie_path)
 
             if user and is_websocket(request_handler):
                 state._active_users[user] += 1
@@ -1200,18 +1191,8 @@ class OAuthProvider(BasicAuthProvider):
         return handler
 
     def _remove_user(self, session_context):
-        guest_cookie = session_context.request.cookies.get('is_guest')
-        user_cookie = session_context.request.cookies.get('user')
-        if guest_cookie:
-            user = 'guest'
-        elif user_cookie:
-            user = decode_signed_value(
-                config.cookie_secret, 'user', user_cookie
-            )
-            if user:
-                user = user.decode('utf-8')
-        else:
-            user = None
+        cookies = session_context.request.cookies
+        user = 'guest' if state._is_guest(cookies) else state._signed_user(cookies)
         if not user:
             return
         state._active_users[user] -= 1
