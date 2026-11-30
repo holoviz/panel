@@ -1,3 +1,9 @@
+import datetime as dt
+import pathlib
+import pickle
+import urllib.parse as urlparse
+
+import numpy as np
 import pandas as pd
 import param
 import pytest
@@ -247,6 +253,94 @@ def test_location_sync_to_dataframe_with_initial_value(location, dataframe):
     location.search = "?dataframe=%5B%7B%22x%22%3A+1%7D%5D"
     location.sync(p)
     pd.testing.assert_frame_equal(p.dataframe, dataframe)
+
+
+class _PickleMarker:
+
+    def __init__(self, path):
+        self.path = path
+
+    def __reduce__(self):
+        return (pathlib.Path.write_text, (self.path, 'unpickled'))
+
+
+class PathParameterized(param.Parameterized):
+
+    dataframe = param.DataFrame(default=pd.DataFrame({"x": [1]}))
+
+    array = param.Array(default=np.array([1, 2]))
+
+
+@pytest.fixture
+def data_files(tmp_path):
+    pd.DataFrame({"secret": [42]}).to_csv(tmp_path / 'data.csv', index=False)
+    np.save(tmp_path / 'data.npy', np.array([42, 43]))
+    np.savetxt(tmp_path / 'data.txt', np.array([42, 43]))
+    with open(tmp_path / 'data.pkl', 'wb') as f:
+        pickle.dump(_PickleMarker(tmp_path / 'marker.txt'), f)
+    return tmp_path
+
+@pytest.mark.parametrize('pname,filename', [
+    ('dataframe', 'data.csv'), ('dataframe', 'data.pkl'),
+    ('array', 'data.npy'), ('array', 'data.txt'),
+])
+@pytest.mark.parametrize('on_init', [True, False])
+def test_location_sync_does_not_load_path(location, data_files, pname, filename, on_init):
+    p = PathParameterized()
+    original = getattr(p, pname)
+    errors = []
+    query = urlparse.urlencode({pname: str(data_files / filename)})
+    if on_init:
+        location.search = f'?{query}'
+    location.sync(p, [pname], on_error=errors.append)
+    if not on_init:
+        location.search = f'?{query}'
+    assert getattr(p, pname) is original
+    assert errors == [{pname: str(data_files / filename)}]
+    assert not (data_files / 'marker.txt').exists()
+
+def test_location_sync_round_trip(location):
+    from panel.widgets import Select
+
+    class Values(param.Parameterized):
+        integer = param.Integer(default=0)
+        number = param.Number(default=0.0)
+        string = param.String(default='')
+        boolean = param.Boolean(default=False)
+        items = param.List(default=[])
+        selector = param.Selector(default='a', objects=['a', 'b'])
+        range = param.Range(default=(0, 1))
+        date = param.Date(default=dt.datetime(2020, 1, 1))
+        cal_date = param.CalendarDate(default=dt.date(2020, 1, 1))
+        dataframe = param.DataFrame(default=pd.DataFrame({"x": [1]}))
+        array = param.Array(default=np.array([1, 2]))
+
+    source = Values()
+    location.sync(source)
+    source.param.update(
+        integer=3, number=2.5, string='/etc/passwd', boolean=True,
+        items=[1, 'b'], selector='b', range=(2, 5),
+        date=dt.datetime(2021, 2, 3, 4, 5), cal_date=dt.date(2021, 2, 3),
+        dataframe=pd.DataFrame({"x": [3, 4], "y": ['a', 'b']}),
+        array=np.array([[1.5, 2.5]]),
+    )
+    select = Select(options=['01', '02'], value='02')
+    location.sync(select, {'value': 'sel'})
+
+    target = Values()
+    loc = Location(search=location.search)
+    loc.sync(target)
+    target_select = Select(options=['01', '02'])
+    loc.sync(target_select, {'value': 'sel'})
+
+    for pname in Values.param:
+        if pname in ('name', 'dataframe', 'array'):
+            continue
+        assert getattr(target, pname) == getattr(source, pname), pname
+    pd.testing.assert_frame_equal(target.dataframe, source.dataframe)
+    np.testing.assert_array_equal(target.array, source.array)
+    assert target_select.value == '02'
+
 
 @pytest.mark.parametrize(("protocol", "host", "uri", "expected"), [
     # Started with the command fastapi dev script.py on local laptop
