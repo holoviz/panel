@@ -578,14 +578,19 @@ def test_oauth_refreshes_expired_access_token_on_websocket(oauth_client, refresh
         )
 
 
-def test_oauth_websocket_adopts_tokens_refreshed_over_http(oauth_client, refreshes):
+@pytest.mark.parametrize('encrypted', [False, True])
+def test_oauth_websocket_adopts_tokens_refreshed_over_http(oauth_client, refreshes, encrypted):
     """
     A websocket cannot receive cookies, so tokens refreshed while serving the
     document are handed over in the session token payload. Without that the
     connection would refresh a second time and invalidate the tokens the
     document page was served with.
     """
-    with oauth_client(oauth_refresh_tokens=True) as client:
+    kwargs = {}
+    if encrypted:
+        from cryptography.fernet import Fernet
+        kwargs['oauth_encryption_key'] = Fernet.generate_key()
+    with oauth_client(oauth_refresh_tokens=True, **kwargs) as client:
         oauth_login(client)
         expire_access_token(client)
         token = _token(client)
@@ -602,3 +607,95 @@ def test_oauth_websocket_adopts_tokens_refreshed_over_http(oauth_client, refresh
             'refresh_token': 'refreshed-refresh-token',
             'expiry': state._oauth_user_overrides[OAUTH_USER]['expiry'],
         }
+
+
+def _replace_user_data(token, user_data):
+    from bokeh.util.token import (
+        generate_jwt_token, get_session_id, get_token_payload,
+    )
+    payload = get_token_payload(token)
+    payload['user_data'] = user_data
+    return generate_jwt_token(get_session_id(token), extra_payload=payload)
+
+
+@pytest.mark.parametrize('encrypted', [False, True])
+def test_oauth_user_data_is_bound_to_user(encrypted):
+    from panel.auth import _decode_user_data, _encode_user_data
+
+    config.cookie_secret = COOKIE_SECRET
+    if encrypted:
+        from cryptography.fernet import Fernet
+        state.encryption = Fernet(Fernet.generate_key())
+    user_data = {'access_token': 'a', 'refresh_token': 'r', 'expiry': None}
+    encoded = _encode_user_data(OAUTH_USER, user_data)
+    assert _decode_user_data(encoded, OAUTH_USER) == user_data
+    assert _decode_user_data(encoded, 'mallory@example.com') is None
+    assert _decode_user_data(encoded, 'guest') is None
+    assert _encode_user_data('guest', user_data) is None
+    assert _encode_user_data(OAUTH_USER, {}) is None
+
+
+def test_oauth_unsigned_user_cookie_does_not_select_user_data():
+    from bokeh.server.request import Cookie
+
+    from panel.auth import _decode_user_data
+    from panel.io.application import Application
+
+    class Request:
+        def __init__(self, user):
+            self.cookies = {'user': Cookie(user)}
+
+    config.cookie_secret = COOKIE_SECRET
+    state._oauth_user_overrides[OAUTH_USER] = {
+        'access_token': 'a', 'refresh_token': 'r', 'expiry': None
+    }
+    try:
+        app = Application()
+        assert 'user_data' not in app._extra_request_data(Request(OAUTH_USER))
+        forged = create_signed_value('wrong-secret', 'user', OAUTH_USER).decode()
+        assert 'user_data' not in app._extra_request_data(Request(forged))
+        signed = create_signed_value(COOKIE_SECRET, 'user', OAUTH_USER).decode()
+        user_data = app._extra_request_data(Request(signed))['user_data']
+        assert _decode_user_data(user_data, OAUTH_USER)['access_token'] == 'a'
+    finally:
+        state._oauth_user_overrides.clear()
+
+
+def test_oauth_websocket_rejects_user_data_issued_for_another_user(oauth_client):
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        expire_access_token(client)
+        token = _token(client)
+        state._oauth_user_overrides.clear()
+
+        client.cookies.delete('user')
+        client.cookies.set(
+            'user', create_signed_value(COOKIE_SECRET, 'user', 'mallory@example.com').decode()
+        )
+        with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+            assert 'ACK' in ws.receive_text()
+
+        assert 'mallory@example.com' not in state._oauth_user_overrides
+
+
+@pytest.mark.parametrize('user_data', [
+    '{}',
+    '{"access_token": "forged", "refresh_token": "forged", "expiry": null}',
+    create_signed_value(
+        'wrong-secret', 'oauth_user_data',
+        f'{{"user": "{OAUTH_USER}", "user_data": {{"access_token": "forged"}}}}'
+    ).decode(),
+], ids=['empty', 'unsigned', 'wrong-secret'])
+def test_oauth_websocket_ignores_forged_user_data(oauth_client, refreshes, user_data):
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        token = _replace_user_data(_token(client), user_data)
+        expire_access_token(client)
+
+        with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+            assert 'ACK' in ws.receive_text()
+
+        assert refreshes == ['refresh-token']
+        assert state._oauth_user_overrides[OAUTH_USER]['access_token'] == (
+            'refreshed-access-token'
+        )
