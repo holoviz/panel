@@ -150,6 +150,32 @@ def test_server_prefix_root_redirect():
     assert response.status_code == 200
     assert response.url.endswith('/foo/')
 
+@pytest.mark.parametrize('auth', [
+    {'basic_auth': 'secret-password'},
+    {'oauth_provider': 'github', 'oauth_key': 'key', 'oauth_secret': 'secret'},
+])
+def test_server_wsgi_app_with_authentication_raises(auth, monkeypatch):
+    import types
+
+    from panel.config import config
+
+    class Flask:
+        def __call__(self, environ, start_response):
+            start_response('200 OK', [('Content-Type', 'text/plain')])
+            return [b'']
+
+    monkeypatch.setitem(sys.modules, 'flask', types.SimpleNamespace(Flask=Flask))
+    monkeypatch.setattr(config, 'oauth_provider', None)
+    monkeypatch.setattr(config, 'oauth_key', None)
+    monkeypatch.setattr(config, 'oauth_secret', None)
+    monkeypatch.setattr(config, 'cookie_secret', None)
+
+    with pytest.raises(ValueError, match=r"WSGI applications \(/flask/\) cannot be served with authentication"):
+        get_server(
+            {'/flask': Flask(), 'app': Markdown('# Title')},
+            port=0, address='127.0.0.1', cookie_secret='cookie-secret', **auth
+        )
+
 def test_server_doc_page_is_not_cached():
     # The document page embeds a short-lived Bokeh session token, so it must
     # not be cached by the browser (a stale token breaks the WebSocket).
