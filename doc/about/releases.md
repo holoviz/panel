@@ -2,7 +2,7 @@
 
 ## Version 1.10.2
 
-Panel 1.10.2 is a security release. We recommend that all users upgrade, and users who can should move to 1.11.2. The Jupyter preview server extension is enabled by default, and if you cannot upgrade right away you can turn it off with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), @NotAFlightRisk and @gistrec for reporting these issues responsibly.
+Panel 1.10.2 is a security release. We recommend that all users upgrade, and users who can should move to 1.11.2. The Jupyter preview server extension is enabled by default, and if you cannot upgrade right away you can turn it off with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), Bin Luo (UESTC), @NotAFlightRisk and @gistrec for reporting these issues responsibly.
 
 ### 🔒 Security
 
