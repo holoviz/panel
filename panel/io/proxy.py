@@ -68,6 +68,15 @@ def forwarded_prefix(headers: Mapping[str, str]) -> str:
     return ''
 
 
+def forwarded_proto(headers: Mapping[str, str]) -> str | None:
+    """
+    The protocol the client used, as declared by the ``X-Forwarded-Proto``
+    header, or None if it is missing or neither http nor https.
+    """
+    proto = (_header(headers, 'X-Forwarded-Proto') or '').lower()
+    return proto if proto in ('http', 'https') else None
+
+
 def forwarded_host(headers: Mapping[str, str]) -> str | None:
     """
     The host the client addressed, as declared by the ``X-Forwarded-Host``
