@@ -6,6 +6,7 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
+from panel.config import panel_extension
 from panel.layout import Column, Row
 from panel.models import HTML
 from panel.models.markup import HTMLStreamEvent
@@ -320,7 +321,10 @@ def test_alert_escape_renders_text(page, enable_streaming, initial):
 
 
 @pytest.mark.parametrize('initial', [False, True])
-def test_str_pane_does_not_typeset_math(page, initial):
+def test_str_pane_does_not_typeset_math(page, initial, monkeypatch):
+    # Only root panes are checked for math when bundling resources, so load
+    # MathJax explicitly for the nested panes, as pn.extension('mathjax') would
+    monkeypatch.setattr(panel_extension, '_loaded_extensions', [*panel_extension._loaded_extensions, 'mathjax'])
     text = "$$\\href{javascript:void(document.title='XSS')}{x}$$ \\(a\\) \\[b\\]"
     pane = Str(text if initial else '', css_classes=['str-pane'])
     md = Markdown('$$x^2$$', css_classes=['md-pane'])
