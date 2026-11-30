@@ -20,7 +20,7 @@ Panel 1.10.2 is a security release. We recommend that all users upgrade, and use
 * **Behaviour change:** Only Python kernels can be selected with the `kernel` argument
 * **Behaviour change:** The WebSocket, static and component routes of the extension require Jupyter authentication
 * **Behaviour change:** Remove the unused single-notebook mode of the extension, configured with the `notebook_path` handler argument
-* **Behaviour change:** The `is_guest` cookie is now signed, and an unsigned one is ignored
+* **Behaviour change:** The `is_guest` cookie is now signed and only honoured on paths that allow guest access, and an unsigned one is ignored; check `pn.state.user == 'guest'` instead of reading the cookie
 * **Behaviour change:** Error messages in the server error page, `ChatFeed` and `ChatStep` are rendered as plain text, and `Alert` gains an `escape` option to render its text this way
 * **Behaviour change:** `/session_info` keys sessions by a digest of the session id and, when authentication is configured, requires it and applies the `--admin-users` and `--admin-password` restrictions
 * **Behaviour change:** When authentication is configured, connecting to an existing session as a different user is rejected

@@ -1244,14 +1244,11 @@ class _state(param.Parameterized):
     #----------------------------------------------------------------
 
     def _decode_cookie(self, cookie_name, cookie=None):
-        from tornado.web import decode_signed_value
-
-        from ..config import config
         cookie = self.cookies.get(cookie_name)
         if cookie is None:
             return None
-        cookie = decode_signed_value(config.cookie_secret, cookie_name, cookie)
-        return self._decrypt_cookie(cookie)
+        cookie = self._decode_signed(cookie_name, cookie)
+        return None if cookie is None else self._decrypt_cookie(cookie)
 
     def _decrypt_cookie(self, cookie):
         if self.encryption is None:
@@ -1517,40 +1514,53 @@ class _state(param.Parameterized):
             self._templates[self.curdoc] = template
         return template
 
-    def _signed_user(self, cookies: dict[str, str]) -> str | None:
+    def _decode_signed(self, name: str, value: str) -> bytes | None:
         from tornado.web import decode_signed_value
 
         from ..config import config
-        user = cookies.get('user')
-        if user is None or config.cookie_secret is None:
+        if not config.cookie_secret:
             return None
-        decoded = decode_signed_value(config.cookie_secret, 'user', user)
+        # Accept every cookie the auth provider accepts (it uses oauth_expiry)
+        # without expiring sessions sooner than Tornado's 31 day default.
+        max_age = max(31, config.oauth_expiry)
+        return decode_signed_value(config.cookie_secret, name, value, max_age_days=max_age)
+
+    def _signed_user(self, cookies: dict[str, str]) -> str | None:
+        user = cookies.get('user')
+        decoded = None if user is None else self._decode_signed('user', user)
         return None if decoded is None else decoded.decode('utf-8')
 
-    def _is_guest(self, cookies: dict[str, str]) -> bool:
+    def _is_guest(self, request: t.Any) -> bool:
         """
-        Whether the cookies identify a guest, which requires guest access
-        to be enabled, a guest cookie signed by the server and no
-        authenticated user.
+        Whether the request identifies a guest, which requires a guest
+        cookie signed by the server, guest access to cover the request
+        path and no authenticated user.
         """
-        from tornado.web import decode_signed_value
-
+        from ..auth import BasicAuthProvider
         from ..config import config
+        cookies = request.cookies if request is not None else {}
         guest = cookies.get('is_guest')
-        if (
-            not guest or config.cookie_secret is None or
-            not (config.oauth_optional or config.oauth_guest_endpoints) or
-            self._signed_user(cookies) is not None
-        ):
+        if not guest or self._signed_user(cookies) is not None:
             return False
-        return decode_signed_value(config.cookie_secret, 'is_guest', guest) is not None
+        if not config.oauth_optional:
+            uri = getattr(request, 'uri', None) or ''
+            if not any(
+                BasicAuthProvider._guest_endpoint_covers(gep, uri)
+                for gep in config.oauth_guest_endpoints or []
+            ):
+                return False
+        return self._decode_signed('is_guest', guest) is not None
+
+    @property
+    def _session_request(self) -> t.Any:
+        return self.curdoc.session_context.request if self.curdoc and self.curdoc.session_context else None
 
     @property
     def user(self) -> str | None:
         """
         Returns the OAuth user if enabled.
         """
-        if self._is_guest(self.cookies):
+        if self._is_guest(self._session_request):
             return "guest"
         return self._signed_user(self.cookies)
 
@@ -1559,7 +1569,7 @@ class _state(param.Parameterized):
         """
         Returns the OAuth user information if enabled.
         """
-        if self._is_guest(self.cookies):
+        if self._is_guest(self._session_request):
             return {"user": "guest", "username": "guest"}
         id_token = self._decode_cookie('id_token')
         if id_token is None:
