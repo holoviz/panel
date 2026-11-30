@@ -293,15 +293,17 @@ def test_str_pane_renders_markup_as_text(page, enable_streaming):
     assert page.title() == title
 
 
+@pytest.mark.parametrize('initial', [False, True])
 @pytest.mark.parametrize('enable_streaming', [False, True])
-def test_alert_escape_renders_text(page, enable_streaming):
+def test_alert_escape_renders_text(page, enable_streaming, initial):
     text = (
         "Traceback (most recent call last):\n"
         "# not a heading\n"
         "    indented()\n"
-        "KeyError: '`<img src=x onerror=\"document.title=\\'XSS\\'\">` *not em* __not bold__'"
+        "KeyError: '`<img src=x onerror=\"document.title=\\'XSS\\'\">` *not em* __not bold__'\n"
+        "re.error: $$\\href{javascript:document.title='XSS'}{x}$$ \\(a\\) \\[b\\]"
     )
-    alert = Alert('', escape=True, enable_streaming=enable_streaming)
+    alert = Alert(text if initial else '', escape=True, enable_streaming=enable_streaming)
 
     serve_component(page, alert)
     title = page.title()
@@ -312,5 +314,6 @@ def test_alert_escape_renders_text(page, enable_streaming):
     expect(pre).to_have_text(text)
     expect(page.locator('.alert img')).to_have_count(0)
     expect(page.locator('.alert h1, .alert em, .alert strong, .alert code')).to_have_count(0)
+    expect(page.locator('.alert mjx-container, .alert a')).to_have_count(0)
     assert pre.evaluate("el => getComputedStyle(el).whiteSpace") == 'pre-wrap'
     assert page.title() == title

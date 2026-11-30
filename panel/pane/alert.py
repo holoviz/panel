@@ -44,7 +44,7 @@ class Alert(Markdown):
 
     escape = param.Boolean(default=False, doc="""
         Whether to render the object as preformatted plain text, escaping
-        any HTML and skipping Markdown rendering, e.g. to display
+        any HTML and skipping Markdown and math rendering, e.g. to display
         untrusted text such as error messages.""")
 
     priority: t.ClassVar[float | bool | None] = 0
@@ -78,4 +78,8 @@ class Alert(Markdown):
             params['css_classes'] = self.css_classes + [
                 'alert', f'alert-{self.alert_type}'
             ]
-        return super()._process_param_change(params)
+        props = super()._process_param_change(params)
+        if 'text' in props or 'disable_math' in props:
+            # MathJax would otherwise typeset TeX in the escaped text
+            props['disable_math'] = self.escape or self.disable_math
+        return props
