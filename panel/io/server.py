@@ -403,13 +403,6 @@ def bind_request_user(request: t.Any, user: t.Any) -> None:
         request._panel_session_user = user
 
 
-def _record_session_user(session_context: SessionContext) -> None:
-    request = getattr(session_context.request, '_request', None)
-    session_context._panel_session_user = getattr(request, '_panel_session_user', None)  # type: ignore[attr-defined]
-
-state._on_session_created_internal.append(_record_session_user)
-
-
 def session_user_allowed(session: ServerSession, request: t.Any) -> bool:
     """
     Whether a request may connect to a session, i.e. it is authenticated
@@ -417,7 +410,8 @@ def session_user_allowed(session: ServerSession, request: t.Any) -> bool:
     an authenticated user, e.g. when authentication is not configured, are
     not bound to a user.
     """
-    owner = getattr(session.document.session_context, '_panel_session_user', None)
+    session_context = session.document.session_context
+    owner = getattr(session_context and session_context.request, '_panel_session_user', None)
     return owner is None or owner == getattr(request, '_panel_session_user', None)
 
 #---------------------------------------------------------------------
@@ -845,15 +839,34 @@ def autoload_cors_headers(
     return cors
 
 
-def websocket_session_payload(
-    app: t.Any, context: t.Any, session_id: str, request: t.Any, payload: dict[str, t.Any]
+# Unsigned tokens the server handed out for sessions it has not created
+# yet, mapped to their expiry, see register_issued_token.
+_issued_tokens: dict[str, float] = {}
+
+
+def register_issued_token(token: str, expiration: int) -> None:
+    """
+    Records an unsigned token the server issued for a session that the
+    websocket will create, so that its payload is trusted when it does.
+    """
+    now = time.time()
+    for issued, expiry in list(_issued_tokens.items()):
+        if expiry <= now:
+            _issued_tokens.pop(issued, None)
+    _issued_tokens[token] = now + expiration
+
+
+def client_token_payload(
+    app: t.Any, context: t.Any, session_id: str, request: t.Any, token: str,
+    payload: dict[str, t.Any]
 ) -> dict[str, t.Any]:
     """
-    Returns the token payload a websocket request opens a session with.
+    Returns the payload a request presenting a session token creates or
+    opens the session with.
 
-    An unsigned token is chosen by the client, so when the websocket
-    creates the session the headers and cookies are taken from the
-    websocket request itself rather than from the token.
+    An unsigned token can be built by the client, so when it creates the
+    session the headers and cookies are taken from the request itself
+    rather than from the token, unless the server issued the token.
 
     Parameters
     ----------
@@ -862,20 +875,62 @@ def websocket_session_payload(
     context:
         The ``ApplicationContext`` the session belongs to.
     session_id:
-        The id of the session the websocket connects to.
+        The id of the session the token refers to.
     request:
-        The websocket request.
+        The request presenting the token.
+    token:
+        The token the request presented.
     payload:
-        The payload of the token the websocket presented.
+        The payload of the token.
     """
     if app.sign_sessions:
         return payload
     try:
         context.get_session(session_id)
     except ProtocolError:
+        if _issued_tokens.pop(token, 0) > time.time():
+            return payload
         request_payload = token_payload_for_request(app, request)
         return {**payload, 'headers': request_payload['headers'], 'cookies': request_payload['cookies']}
     return payload
+
+
+def client_token(app: t.Any, context: t.Any, request: t.Any, token: str) -> str:
+    """
+    Returns the token a request presenting ``token`` creates or opens its
+    session with, see ``client_token_payload``.
+    """
+    if app.sign_sessions:
+        return token
+    try:
+        session_id = get_session_id(token)
+        payload = dict(get_token_payload(token))
+    except Exception:
+        # Malformed tokens are rejected when the session is resolved
+        return token
+    session_payload = client_token_payload(app, context, session_id, request, token, payload)
+    if session_payload is payload:
+        return token
+    expiry = session_payload.pop('session_expiry', None)
+    expires_in = app.session_token_expiration
+    if isinstance(expiry, int):
+        expires_in = min(expires_in, max(1, expiry - int(time.time())))
+    return generate_jwt_token(
+        t.cast("ID", session_id), signed=False, expiration=expires_in,
+        extra_payload=session_payload
+    )
+
+
+def sanitize_token_argument(app: t.Any, context: t.Any, request: t.Any) -> None:
+    """
+    Applies ``client_token`` to the ``bokeh-token`` argument of an HTTP
+    request, which creates the session when it does not exist yet.
+    """
+    values = request.arguments.get('bokeh-token')
+    if not values:
+        return
+    token = values[-1].decode('utf-8', errors='replace')
+    request.arguments['bokeh-token'] = [client_token(app, context, request, token).encode('utf-8')]
 
 
 async def resolve_session(
@@ -1206,6 +1261,9 @@ class RequestProxy(BkRequestProxy):
 
     def __init__(self, request, *args, route_params=None, app_path=None, **kwargs):
         super().__init__(request, *args, **kwargs)
+        # Every session context wraps its request in this proxy, whatever
+        # the type of Application, so it records the session's owner.
+        self._panel_session_user = getattr(request, '_panel_session_user', None)
         if route_params is None:
             route_params = getattr(request, 'route_params', None)
             if route_params is None and isinstance(request, dict):
@@ -1282,6 +1340,7 @@ def _bind_handler_user(handler: t.Any) -> None:
 async def _get_owned_session(
     handler: t.Any, get_session: Callable[[], Awaitable[ServerSession]]
 ) -> ServerSession:
+    sanitize_token_argument(handler.application, handler.application_context, handler.request)
     session = await get_session()
     if not session_user_allowed(session, handler.request):
         raise HTTPError(403, reason='Not authorized to access this session')
@@ -1384,6 +1443,8 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
                         token
                     )
                 )
+            elif not app.sign_sessions:
+                register_issued_token(token, app.session_token_expiration)
         else:
             token = session.token
         _warn_if_ws_token_too_large(self.application_context.url, token)
@@ -1528,8 +1589,8 @@ class WSHandler(BkWSHandler):
             request_data['app_path'] = app_path
         payload.update(request_data)
         payload.pop('session_expiry', None)
-        payload = websocket_session_payload(
-            self.application, self.application_context, session_id, self.request, payload
+        payload = client_token_payload(
+            self.application, self.application_context, session_id, self.request, token, payload
         )
         token = generate_jwt_token(
             t.cast("ID", session_id),
