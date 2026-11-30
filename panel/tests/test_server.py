@@ -602,6 +602,8 @@ def test_server_no_session_info_endpoint_by_default(server_implementation):
 
 
 def test_server_session_info_endpoint_hides_session_ids(server_implementation):
+    # state.reset does not clear session_info on this branch
+    state.session_info = {'total': 0, 'live': 0, 'sessions': {}}
     try:
         port = serve_and_wait({'app': Markdown('# Title')}, session_history=5)
         session_id = get_session_id(_page_token(port, 'app'))

@@ -738,8 +738,8 @@ def test_oauth_websocket_rejects_user_data_issued_for_another_user(oauth_client)
         client.cookies.set(
             'user', create_signed_value(COOKIE_SECRET, 'user', 'mallory@example.com').decode()
         )
-        with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
-            assert 'ACK' in ws.receive_text()
+        # The session is bound to its creator, so the connection is refused
+        assert not _ws_acks(client, token)
 
         assert 'mallory@example.com' not in state._oauth_user_overrides
 

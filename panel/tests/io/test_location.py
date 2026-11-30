@@ -308,13 +308,13 @@ def test_location_sync_round_trip(location):
         dataframe=pd.DataFrame({"x": [3, 4], "y": ['a', 'b']}),
         array=np.array([[1.5, 2.5]]),
     )
-    select = Select(options=['01', '02'], value='02')
+    select = Select(options=['x', 'y'], value='y')
     location.sync(select, {'value': 'sel'})
 
     target = Values()
     loc = Location(search=location.search)
     loc.sync(target)
-    target_select = Select(options=['01', '02'])
+    target_select = Select(options=['x', 'y'])
     loc.sync(target_select, {'value': 'sel'})
 
     for pname in Values.param:
@@ -323,7 +323,7 @@ def test_location_sync_round_trip(location):
         assert getattr(target, pname) == getattr(source, pname), pname
     pd.testing.assert_frame_equal(target.dataframe, source.dataframe)
     np.testing.assert_array_equal(target.array, source.array)
-    assert target_select.value == '02'
+    assert target_select.value == 'y'
 
 
 @pytest.mark.parametrize(("protocol", "host", "uri", "expected"), [
