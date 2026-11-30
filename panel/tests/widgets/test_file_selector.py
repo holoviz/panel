@@ -355,3 +355,88 @@ def test_remote_file_selector_navigate_into_subdir(memory_fs):
 
     assert selector._cwd == 'memory:///root/sub'
     assert 'memory:///root/sub/a.txt' in selector._selector.options.values()
+
+
+def test_remote_file_provider_relative_root_excludes_absolute_paths():
+    pytest.importorskip("fsspec")
+    from fsspec.spec import AbstractFileSystem
+    provider = RemoteFileProvider(AbstractFileSystem())
+
+    assert provider.is_within('sub', '.')
+    assert not provider.is_within('/etc', '.')
+    assert not provider.is_within('/etc', '')
+    assert not provider.is_within('../etc', '.')
+
+
+def test_remote_file_selector_url_without_path_is_filesystem_root(memory_fs):
+    selector = FileSelector('memory://', fs=memory_fs)
+
+    selector._directory.value = 'memory:///root2'
+    selector._go.clicks = 1
+
+    assert selector._cwd == 'memory:///root2'
+
+
+def test_remote_file_selector_up_disabled_at_root(memory_fs):
+    selector = FileSelector('memory://root', fs=memory_fs)
+
+    selector._directory.value = selector._selector.options['\U0001f4c1sub']
+    selector._go.clicks = 1
+    selector._up.clicks = 1
+
+    assert selector._up.disabled
+    assert '⬆ ..' not in selector._selector.options
+
+
+def test_remote_file_selector_explicit_none_root_directory(memory_fs):
+    selector = FileSelector('/root', root_directory=None, fs=memory_fs)
+
+    assert selector.root_directory == '/root'
+    assert selector._cwd == '/root'
+
+    selector._directory.value = '/root2'
+
+    assert selector.directory == '/root'
+
+
+@pytest.mark.parametrize('path', [
+    'simplecache::s3://bucket/dir', 'zip://inner/dir::s3://bucket/a.zip'
+])
+def test_remote_file_provider_normalize_keeps_chained_urls(path):
+    assert RemoteFileProvider.normalize(path) == path
+
+
+def test_remote_file_provider_normalize_chained_url_parent():
+    assert RemoteFileProvider.normalize('simplecache::s3://bucket/dir/../..') == 'simplecache::s3://.'
+
+
+def test_file_selector_empty_directory_is_root(test_dir, outside_dir, monkeypatch):
+    monkeypatch.chdir(test_dir)
+    selector = FileSelector('')
+
+    assert selector.root_directory == os.getcwd()
+
+    selector._directory.value = outside_dir
+
+    assert selector.directory == os.getcwd()
+
+
+def test_file_selector_root_directory_without_directory(test_dir, outside_dir, monkeypatch):
+    monkeypatch.chdir(outside_dir)
+    selector = FileSelector(root_directory=test_dir)
+
+    assert selector.directory == test_dir
+    assert selector._cwd == test_dir
+    assert selector._selector.options == {
+        '\U0001f4c1subdir1': os.path.join(test_dir, 'subdir1'),
+        '\U0001f4c1subdir2': os.path.join(test_dir, 'subdir2')
+    }
+
+
+def test_file_selector_rejected_directory_never_reverts_outside_root(test_dir, outside_dir):
+    selector = FileSelector(os.path.dirname(test_dir))
+    selector.root_directory = test_dir
+
+    selector._directory.value = outside_dir
+
+    assert selector.directory == test_dir
