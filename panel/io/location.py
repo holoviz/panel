@@ -81,9 +81,11 @@ _STR_DESERIALIZERS = {
 }
 
 def _deserialize(parameter: param.Parameter, value: t.Any) -> t.Any:
-    if isinstance(value, str) and type(parameter).deserialize.__func__ not in _STR_DESERIALIZERS:
-        return value
-    return parameter.deserialize(value)
+    deserialize = parameter.deserialize
+    if isinstance(value, str) and getattr(deserialize, '__func__', None) not in _STR_DESERIALIZERS:
+        # A None value is written to the URL as 'null'
+        return None if value == 'null' else value
+    return deserialize(value)
 
 class Location(Syncable):
     """
