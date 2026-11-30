@@ -390,6 +390,35 @@ def _initialize_session_info(session_context: SessionContext):
 
 state._on_session_created_internal.append(_initialize_session_info)
 
+
+def bind_request_user(request: t.Any, user: t.Any) -> None:
+    """
+    Records the user a request was authenticated as on the request, so
+    that a session it creates is bound to that user.
+    """
+    # Only plain identifiers can be compared across requests, a provider
+    # returning another kind of object leaves its sessions unbound.
+    if isinstance(user, (str, bytes)):
+        request._panel_session_user = user
+
+
+def _record_session_user(session_context: SessionContext) -> None:
+    request = getattr(session_context.request, '_request', None)
+    session_context._panel_session_user = getattr(request, '_panel_session_user', None)  # type: ignore[attr-defined]
+
+state._on_session_created_internal.append(_record_session_user)
+
+
+def session_user_allowed(session: ServerSession, request: t.Any) -> bool:
+    """
+    Whether a request may connect to a session, i.e. it is authenticated
+    as the user whose request created the session. Sessions created without
+    an authenticated user, e.g. when authentication is not configured, are
+    not bound to a user.
+    """
+    owner = getattr(session.document.session_context, '_panel_session_user', None)
+    return owner is None or owner == getattr(request, '_panel_session_user', None)
+
 #---------------------------------------------------------------------
 # Bokeh patches
 #---------------------------------------------------------------------
@@ -1210,11 +1239,29 @@ def _admin_access(handler: t.Any) -> AdminAccess:
     return check_admin_access(handler.current_user, handler.get_cookie(ADMIN_COOKIE))
 
 
+def _bind_handler_user(handler: t.Any) -> None:
+    provider = handler.application.auth_provider
+    if provider.get_user is not None or provider.get_user_async is not None:
+        bind_request_user(handler.request, handler.current_user)
+
+
+async def _get_owned_session(
+    handler: t.Any, get_session: Callable[[], Awaitable[ServerSession]]
+) -> ServerSession:
+    session = await get_session()
+    if not session_user_allowed(session, handler.request):
+        raise HTTPError(403, reason='Not authorized to access this session')
+    return session
+
+
 class DocHandler(LoginUrlMixin, BkDocHandler):
 
     @authenticated  # type: ignore
     async def get_session(self) -> ServerSession:
-        return await resolve_session(self.request, partial(super().get_session))  # type: ignore
+        _bind_handler_user(self)
+        return await resolve_session(
+            self.request, partial(_get_owned_session, self, super().get_session)  # type: ignore
+        )
 
     def _generate_token_payload(self) -> TokenPayload:
         payload = token_payload_for_request(self.application, self.request)
@@ -1345,6 +1392,10 @@ class AutoloadJsHandler(BkAutoloadJsHandler):
         for name, value in autoload_cors_headers(self.request, self._allowlist, preflight=True).items():
             self.set_header(name, value)
 
+    async def get_session(self) -> ServerSession:  # type: ignore[override]
+        _bind_handler_user(self)
+        return await _get_owned_session(self, super().get_session)  # type: ignore[arg-type]
+
     @authenticated
     async def get(self, *args, **kwargs) -> None:  # type: ignore[override]
         _set_request_route_context(self, *args, suffix='/autoload.js', **kwargs)
@@ -1450,9 +1501,14 @@ class WSHandler(BkWSHandler):
             expiration=min(self.application.session_token_expiration, expires_in),
             extra_payload=payload
         )
+        _bind_handler_user(self)
         session = await self.application_context.create_session_if_needed(
             t.cast("ID", session_id), self.request, token
         )
+        if not session_user_allowed(session, self.request):
+            logger.debug("Closing WebSocket connection to %r, the session belongs to another user.", self.request.path)
+            self.close(1008, 'Not authorized to access this session')
+            return
         with set_curdoc(session.document):
             result = authorize_request(_app_route_path(self.request.path, '/ws'), session=True)
         if not result.authorized:
