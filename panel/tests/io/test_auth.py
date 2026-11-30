@@ -261,6 +261,72 @@ def test_authenticated_websocket_connects(basic_auth_client):
             assert 'ACK' in ws.receive_text()
 
 
+def _login_as(client, username):
+    client.cookies.clear()
+    login(client, username=username)
+
+
+def _unsigned_token(session_id):
+    from bokeh.util.token import generate_jwt_token
+    return generate_jwt_token(
+        session_id, signed=False,
+        extra_payload={'headers': {}, 'cookies': {}, 'arguments': {}}
+    )
+
+
+def _ws_acks(client, token):
+    from starlette.websockets import WebSocketDisconnect
+    try:
+        with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+            return 'ACK' in ws.receive_text()
+    except WebSocketDisconnect:
+        return False
+
+
+def test_websocket_rejects_session_of_other_user(basic_auth_client):
+    from bokeh.util.token import get_session_id
+
+    with basic_auth_client() as client:
+        _login_as(client, 'alice')
+        token = _token(client)
+        forged = _unsigned_token(get_session_id(token))
+        _login_as(client, 'bob')
+        assert not _ws_acks(client, forged)
+        _login_as(client, 'alice')
+        assert _ws_acks(client, token)
+        assert _ws_acks(client, forged)
+
+
+def test_client_chosen_session_id_is_bound_to_creator(basic_auth_client):
+    session_id = 'clientChosenSessionId000000000000000000000001'
+    with basic_auth_client() as client:
+        _login_as(client, 'bob')
+        assert _ws_acks(client, _unsigned_token(session_id))
+        _login_as(client, 'alice')
+        r = client.get('/app', params={'bokeh-session-id': session_id})
+        assert r.status_code == 403
+        assert not _ws_acks(client, _unsigned_token(session_id))
+
+
+@pytest.mark.parametrize('mode', [True, 'warm'])
+def test_reuse_sessions_with_auth(basic_auth_client, mode):
+    try:
+        with config.set(reuse_sessions=mode), basic_auth_client() as client:
+            for user in ('alice', 'bob'):
+                _login_as(client, user)
+                assert _ws_acks(client, _token(client))
+    finally:
+        state._sessions.clear()
+        state._session_key_funcs.clear()
+
+
+def test_guest_session_reconnects(basic_auth_client):
+    with basic_auth_client(oauth_optional=True) as client:
+        token = _token(client)
+        assert _ws_acks(client, token)
+        assert _ws_acks(client, token)
+
+
 #---------------------------------------------------------------------
 # Cookie interoperability
 #---------------------------------------------------------------------
