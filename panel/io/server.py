@@ -39,6 +39,7 @@ from bokeh.embed.elements import script_for_render_items
 from bokeh.embed.util import RenderItem
 from bokeh.embed.wrappers import wrap_in_script_tag
 from bokeh.io.doc import patch_curdoc
+from bokeh.protocol.exceptions import ProtocolError
 from bokeh.server.contexts import _RequestProxy as BkRequestProxy
 from bokeh.server.request import Headers
 from bokeh.server.server import Server as BokehServer
@@ -844,6 +845,39 @@ def autoload_cors_headers(
     return cors
 
 
+def websocket_session_payload(
+    app: t.Any, context: t.Any, session_id: str, request: t.Any, payload: dict[str, t.Any]
+) -> dict[str, t.Any]:
+    """
+    Returns the token payload a websocket request opens a session with.
+
+    An unsigned token is chosen by the client, so when the websocket
+    creates the session the headers and cookies are taken from the
+    websocket request itself rather than from the token.
+
+    Parameters
+    ----------
+    app:
+        The ``BokehTornado`` application or ``BokehServerCore``.
+    context:
+        The ``ApplicationContext`` the session belongs to.
+    session_id:
+        The id of the session the websocket connects to.
+    request:
+        The websocket request.
+    payload:
+        The payload of the token the websocket presented.
+    """
+    if app.sign_sessions:
+        return payload
+    try:
+        context.get_session(session_id)
+    except ProtocolError:
+        request_payload = token_payload_for_request(app, request)
+        return {**payload, 'headers': request_payload['headers'], 'cookies': request_payload['cookies']}
+    return payload
+
+
 async def resolve_session(
     request: t.Any,
     create_session: Callable[[], Awaitable[ServerSession]],
@@ -1494,6 +1528,9 @@ class WSHandler(BkWSHandler):
             request_data['app_path'] = app_path
         payload.update(request_data)
         payload.pop('session_expiry', None)
+        payload = websocket_session_payload(
+            self.application, self.application_context, session_id, self.request, payload
+        )
         token = generate_jwt_token(
             t.cast("ID", session_id),
             secret_key=self.application.secret_key,

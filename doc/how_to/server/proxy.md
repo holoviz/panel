@@ -20,6 +20,8 @@ To communicate cookies and headers across processes, Panel may include this info
 large_client_header_buffers 4 24k;
 ```
 
+Unless session ids are signed, a client can choose the content of this token, so when a WebSocket reaches a process that has not seen the page request and creates the session itself, Panel takes the headers and cookies from the WebSocket request instead. Behind a load balancer without sticky sessions that means headers your proxy only adds to the page request are missing from `pn.state.headers`. Sign the session ids with a secret shared by all processes (`--session-ids signed` together with `BOKEH_SECRET_KEY`) to carry the page request's headers over.
+
 ## Serving on a path prefix
 
 A proxy frequently serves an app on a sub-path of a host, e.g. `https://example.org/myapp/`. The pages Panel renders load their resources and open their WebSocket using URLs relative to the page, so they work on any path without configuration. Redirects are different: to send a user to the login page, back to the app after logging in, or to tell an OAuth provider where to return to, Panel has to know the public URL of the server. There are two ways to set this up.

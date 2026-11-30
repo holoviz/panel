@@ -358,11 +358,11 @@ def _login_as(client, username):
     login(client, username=username)
 
 
-def _unsigned_token(session_id):
+def _unsigned_token(session_id, **payload):
     from bokeh.util.token import generate_jwt_token
     return generate_jwt_token(
         session_id, signed=False,
-        extra_payload={'headers': {}, 'cookies': {}, 'arguments': {}}
+        extra_payload={'headers': {}, 'cookies': {}, 'arguments': {}, **payload}
     )
 
 
@@ -417,6 +417,56 @@ def test_guest_session_reconnects(basic_auth_client):
         token = _token(client)
         assert _ws_acks(client, token)
         assert _ws_acks(client, token)
+
+
+def _context_app(contexts):
+    def app():
+        contexts.append({
+            'headers': {k.lower(): v for k, v in state.headers.items()},
+            'cookies': dict(state.cookies), 'user': state.user,
+            'access_token': state.access_token, 'args': dict(state.session_args),
+        })
+        return Markdown('# Test app')
+    return {'/app': app}
+
+
+def test_websocket_session_takes_context_from_request(basic_auth_client):
+    contexts = []
+    token = _unsigned_token(
+        'websocketCreatedSession0000000000000000000001',
+        headers={'X-Forwarded-Email': 'ceo@example.com'}, cookies={'sid': 'forged'}
+    )
+    with basic_auth_client(_context_app(contexts)) as client:
+        _login_as(client, 'alice')
+        client.cookies.set('sid', 'real')
+        with client.websocket_connect(
+            '/app/ws', subprotocols=['bokeh', token],
+            headers={'X-Forwarded-Email': 'alice@example.com'}
+        ) as ws:
+            assert 'ACK' in ws.receive_text()
+    [context] = contexts
+    assert context['headers']['x-forwarded-email'] == 'alice@example.com'
+    assert context['cookies']['sid'] == 'real'
+    assert context['user'] == 'alice'
+
+
+@pytest.mark.parametrize('cookie_path', ['/', '/app'])
+def test_websocket_creates_session_of_other_process(auth_apps, cookie_path):
+    # Two applications sharing a cookie secret stand in for two processes,
+    # the page request reaches one and the websocket the other.
+    contexts = []
+    page_app = auth_apps(_context_app([]), basic_auth=PASSWORD, cookie_path=cookie_path)
+    ws_app = auth_apps(_context_app(contexts), basic_auth=PASSWORD, cookie_path=cookie_path)
+    with TestClient(page_app) as page, TestClient(ws_app) as client:
+        login(page, username='alice')
+        token = _token(page, '/app?foo=bar')
+        for cookie in page.cookies.jar:
+            client.cookies.set(cookie.name, cookie.value, path=cookie.path)
+        with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+            assert 'ACK' in ws.receive_text()
+    [context] = contexts
+    assert context['user'] == 'alice'
+    assert context['args']['foo'] == [b'bar']
 
 
 #---------------------------------------------------------------------
@@ -832,3 +882,20 @@ def test_oauth_websocket_adopts_tokens_refreshed_over_http(oauth_client, refresh
             'refresh_token': 'refreshed-refresh-token',
             'expiry': state._oauth_user_overrides[OAUTH_USER]['expiry'],
         }
+
+
+def test_oauth_websocket_creates_session_of_other_process(oauth_client):
+    contexts = []
+    with oauth_client(_context_app([]), oauth_refresh_tokens=True) as page, \
+         oauth_client(_context_app(contexts), oauth_refresh_tokens=True) as client:
+        oauth_login(page)
+        expire_access_token(page)
+        token = _token(page)
+        state._oauth_user_overrides.clear()
+        for cookie in page.cookies.jar:
+            client.cookies.set(cookie.name, cookie.value, path=cookie.path)
+        with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+            assert 'ACK' in ws.receive_text()
+    [context] = contexts
+    assert context['user'] == OAUTH_USER
+    assert context['access_token'] == 'refreshed-access-token'
