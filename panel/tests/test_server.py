@@ -590,6 +590,7 @@ def test_server_session_info():
 
 
 def test_server_session_info_endpoint_hides_session_ids():
+    state.session_info['sessions'].clear()
     try:
         port = serve_and_wait({'app': Markdown('# Title')}, session_history=5)
         session_id = get_session_id(_page_token(port, 'app'))
@@ -601,7 +602,7 @@ def test_server_session_info_endpoint_hides_session_ids():
     assert session_id in state.session_info['sessions']
     assert session_id not in r.text
     sessions = r.json()['session_info']['sessions']
-    assert len(sessions) == 1
+    assert len(sessions) == len(state.session_info['sessions'])
     assert list(sessions.values()) == list(state.session_info['sessions'].values())
 
 

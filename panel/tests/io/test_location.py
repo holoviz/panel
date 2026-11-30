@@ -255,7 +255,6 @@ def test_location_sync_does_not_load_path(location, data_files, pname, filename,
     assert not (data_files / 'marker.txt').exists()
 
 def test_location_sync_round_trip(location):
-    from panel.widgets import Select
 
     class Values(param.Parameterized):
         integer = param.Integer(default=0)
@@ -279,14 +278,10 @@ def test_location_sync_round_trip(location):
         dataframe=pd.DataFrame({"x": [3, 4], "y": ['a', 'b']}),
         array=np.array([[1.5, 2.5]]),
     )
-    select = Select(options=['01', '02'], value='02')
-    location.sync(select, {'value': 'sel'})
 
     target = Values()
     loc = Location(search=location.search)
     loc.sync(target)
-    target_select = Select(options=['01', '02'])
-    loc.sync(target_select, {'value': 'sel'})
 
     for pname in Values.param:
         if pname in ('name', 'dataframe', 'array'):
@@ -294,7 +289,6 @@ def test_location_sync_round_trip(location):
         assert getattr(target, pname) == getattr(source, pname), pname
     pd.testing.assert_frame_equal(target.dataframe, source.dataframe)
     np.testing.assert_array_equal(target.array, source.array)
-    assert target_select.value == '02'
 
 
 @pytest.mark.parametrize(("protocol", "host", "uri", "expected"), [

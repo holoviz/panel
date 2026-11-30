@@ -260,14 +260,17 @@ def test_oauth_user_data_is_bound_to_user(encrypted, monkeypatch):
 
 
 def test_oauth_unsigned_user_cookie_does_not_select_user_data():
-    from bokeh.server.request import Cookie
+    from http.cookies import Morsel
 
     from panel.auth import _decode_user_data
     from panel.io.application import Application
 
     class Request:
         def __init__(self, user):
-            self.cookies = {'user': Cookie(user)}
+            cookie = Morsel()
+            cookie.set('user', user, user)
+            self.cookies = {'user': cookie}
+            self.arguments = {}
 
     state._oauth_user_overrides['alice'] = {
         'access_token': 'a', 'refresh_token': 'r', 'expiry': None
