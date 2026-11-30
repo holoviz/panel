@@ -819,7 +819,7 @@ class _config(_base_config):
         elif self._theme_:
             return self._theme_
         elif isinstance(state.session_args, dict) and state.session_args:
-            theme = state.session_args.get('theme', [b'default'])[0].decode('utf-8')
+            theme = state.session_args.get('theme', [b'default'])[0].decode('utf-8', 'replace')
             if theme in self.param._theme.objects:
                 return theme
         return 'default'

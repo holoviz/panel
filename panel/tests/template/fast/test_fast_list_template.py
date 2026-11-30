@@ -22,6 +22,7 @@ def test_template_theme_parameter():
     (b'dark', FastDarkTheme),
     (b'"dark"', FastDarkTheme),
     (b'<img src=x onerror=alert(1)>', FastDefaultTheme),
+    (b'\xff', FastDefaultTheme),
 ])
 def test_template_theme_query_arg(monkeypatch, query, theme):
     monkeypatch.setattr(type(state), 'session_args', property(lambda self: {'theme': [query]}))
