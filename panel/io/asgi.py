@@ -41,17 +41,16 @@ from .auth import (
 )
 from .document import _cleanup_doc, extra_socket_handlers
 from .logging import LOG_SESSION_CREATED
-from .proxy import forwarded_prefix
+from .proxy import forwarded_prefix, forwarded_proto
 from .reload import record_modules
 from .resources import COMPONENT_PATH, DIST_DIR, Resources
 from .server import (
     INDEX_HTML, _app_route_path, _sanitize_route_context,
     authorize_app_request, authorize_request, autoload_cors_headers,
-    autoload_js_script, compile_route_template, credentials_allowed,
-    index_redirect, render_auth_error, render_index_page,
+    autoload_js_script, compile_route_template, credential_allowlist,
+    credentials_allowed, index_redirect, render_auth_error, render_index_page,
     resolve_component_resource, resolve_session, server_html_page_for_session,
     strip_request_credentials, token_payload_for_request, validate_static_dirs,
-    websocket_allowlist,
 )
 from .session import generate_session
 from .state import set_curdoc, state
@@ -88,6 +87,8 @@ if t.TYPE_CHECKING:
     ]
 
 logger = logging.getLogger(__name__)
+
+_WS_SCHEMES = {'http': 'ws', 'https': 'wss'}
 
 __all__ = ("PanelASGI", "build_asgi_app", "dispatch_asgi")
 
@@ -420,6 +421,10 @@ class PanelASGI(BokehASGI):
 
     def _request(self, scope: Scope) -> ServerRequest:
         request = super()._request(scope)
+        if self._use_xheaders and (proto := forwarded_proto(request.headers)):
+            # Matches Tornado, which takes the protocol from the proxy headers
+            # when serving with xheaders.
+            request.protocol = proto if scope['type'] == 'http' else _WS_SCHEMES[proto]
         if self._use_xheaders and not request.root_path.strip('/'):
             if root_path := forwarded_prefix(request.headers):
                 # Matches a root path set on the ASGI server, which also
@@ -819,7 +824,10 @@ class PanelASGI(BokehASGI):
         if method == 'OPTIONS':
             await self._respond(
                 request, send, 204, b'', 'text/plain',
-                extra_headers=self._cors_headers(request, preflight=True)
+                extra_headers=[
+                    *self._cors_headers(request, preflight=True),
+                    (b'cache-control', b'no-store'),
+                ]
             )
             return
         if not await self._check_method(request, send, ('GET', 'HEAD', 'OPTIONS')):
@@ -833,7 +841,7 @@ class PanelASGI(BokehASGI):
                 'text/plain', head=head
             )
             return
-        allowlist = websocket_allowlist(self._core.websocket_origins)
+        allowlist = credential_allowlist(self._core.websocket_origins)
         if not credentials_allowed(request, allowlist):
             strip_request_credentials(request)
 
@@ -894,7 +902,7 @@ class PanelASGI(BokehASGI):
     def _cors_headers(  # type: ignore[override]
         self, request: ServerRequest, preflight: bool = False
     ) -> list[tuple[bytes, bytes]]:
-        allowlist = websocket_allowlist(self._core.websocket_origins)
+        allowlist = credential_allowlist(self._core.websocket_origins)
         headers = autoload_cors_headers(request, allowlist, preflight=preflight)
         headers['Access-Control-Allow-Methods'] = 'GET, HEAD, OPTIONS'
         return [(name.lower().encode(), value.encode()) for name, value in headers.items()]
