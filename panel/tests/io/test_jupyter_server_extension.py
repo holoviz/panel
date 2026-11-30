@@ -12,7 +12,7 @@ pytest.importorskip("jupyter_server")
 
 from jupyter_server.serverapp import ServerApp
 from tornado.httpclient import AsyncHTTPClient, HTTPClientError, HTTPRequest
-from tornado.httputil import HTTPHeaders, HTTPServerRequest
+from tornado.httputil import HTTPHeaders, HTTPServerRequest, RequestStartLine
 from tornado.web import HTTPError
 from tornado.websocket import websocket_connect
 
@@ -115,7 +115,7 @@ def _handler(root_dir='.', headers=None):
     handler = PanelJupyterHandler.__new__(PanelJupyterHandler)
     handler.application = _Application(root_dir)
     handler.request = HTTPServerRequest(
-        method='GET', uri='/panel-preview/render/app.py', host='localhost:8888',
+        start_line=RequestStartLine('GET', '/panel-preview/render/app.py', 'HTTP/1.1'),
         headers=HTTPHeaders({'Host': 'localhost:8888', **(headers or {})}),
     )
     handler.skip_check_origin = lambda: False
