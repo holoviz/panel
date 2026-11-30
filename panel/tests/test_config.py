@@ -175,3 +175,11 @@ def test_config_set_npm_cdn():
         assert config.npm_cdn == "https://cdn.jsdelivr.net/npm"
     with config.set(npm_cdn = "https://unpkg.com"):
         assert config.npm_cdn == "https://unpkg.com"
+
+
+@pytest.mark.parametrize('query, theme', [
+    (b'dark', 'dark'), (b'unknown', 'default'), (b'\xff', 'default')
+])
+def test_config_theme_from_query_arg(monkeypatch, query, theme):
+    monkeypatch.setattr(type(state), 'session_args', property(lambda self: {'theme': [query]}))
+    assert config.theme == theme

@@ -284,3 +284,17 @@ def test_autoreload_error_strips_ansi_codes(served, tmp_path):
     alert = served[0][0]
     assert alert.object.startswith("ValueError: bold\n")
     assert '\033' not in alert.object
+
+
+def test_script_syntax_error_renders_escaped_text(served, tmp_path):
+    app = tmp_path / 'app.py'
+    app.write_text(f"x = ({XSS_PAYLOAD}")
+    with config.set(autoreload=True):
+        ScriptHandler(filename=str(app)).modify_document(Document())
+
+    alert = served[0]
+    assert isinstance(alert, Alert)
+    assert alert.escape
+    assert alert.object.startswith('Invalid syntax in')
+    assert XSS_PAYLOAD in alert.object
+    assert XSS_PAYLOAD not in unescape(alert._transform_object(alert.object)['object'])
