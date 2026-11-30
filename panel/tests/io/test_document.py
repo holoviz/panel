@@ -13,9 +13,11 @@ import param
 import pytest
 import tornado.locks
 
+from bokeh.core.properties import Instance
 from bokeh.core.serialization import Deserializer
 from bokeh.document import Document
 from bokeh.document.events import MessageSentEvent, ModelChangedEvent
+from bokeh.model import DataModel, Model
 from bokeh.models import Column as BkColumn, Div, Range1d
 from bokeh.plotting import figure
 from bokeh.protocol import Protocol
@@ -36,6 +38,11 @@ from panel.io.document import (
 from panel.io.state import _state, set_curdoc, state
 from panel.tests.util import serve_and_request, wait_until
 from panel.widgets import IntSlider
+
+
+class ReferenceData(DataModel):
+
+    target = Instance(Model)
 
 
 def test_cleanup_doc_does_not_shadow_class_views():
@@ -2287,7 +2294,7 @@ def test_unlocked_change_referring_to_model_in_unwritten_message_is_written_afte
 
     def change():
         with set_curdoc(doc), unlocked():
-            doc.roots[0].children[0].tags = [doc.roots[0].children[-1]]
+            doc.roots[0].children[0].user_data = ReferenceData(target=doc.roots[0].children[-1])
 
     async def send_after_changing(message):
         if not changed:
@@ -2308,7 +2315,7 @@ def test_unlocked_change_referring_to_model_in_unwritten_message_is_written_afte
     asyncio.run_coroutine_threadsafe(trigger(), asyncio_loop).result(timeout=5)
 
     wait_until(lambda: any(
-        event.get('attr') == 'tags' for msg in messages for event in msg.content['events']
+        event.get('attr') == 'user_data' for msg in messages for event in msg.content['events']
     ))
     assert _undefined_references(messages, known) == []
 

@@ -79,7 +79,7 @@
     <div id="header-items">
     {% for doc in docs %}
     {% for root in doc.roots %}
-    {% if "header" in root.tags %}
+    {% if root.name in render_items_by_role["header"] %}
     {{ embed(root) | indent(8) }}
     {% endif %}
     {% endfor %}
@@ -103,7 +103,7 @@
       <ul class="nav flex-column">
         {% for doc in docs %}
         {% for root in doc.roots %}
-        {% if "nav" in root.tags %}
+        {% if root.name in render_items_by_role["nav"] %}
           {{ embed(root) | indent(8) }}
         {% endif %}
         {% endfor %}
@@ -129,14 +129,15 @@
 	  {% set main_count = namespace(value=0) %}
 	  {% for doc in docs %}
 	  {% for root in doc.roots %}
-	  {% if "main" in root.tags %}
-	  <{{ 'div class="fragment"' if "fragment" in root.tags else "section" }} id="slide-{{ main_count.value }}">
+	  {% if root.name in render_items_by_role["main"] %}
+	  {% set fragment = root.name in render_items_by_role["fragment"] %}
+	  <{{ 'div class="fragment"' if fragment else "section" }} id="slide-{{ main_count.value }}">
 	    {{ embed(root) | indent(4) }}
 	  {% set main_count.value = main_count.value + 1 %}
-	  {% if "fragment" in root.tags %}
+	  {% if fragment %}
           </div>
           {% endif %}
-          {% if (loop.index >= doc.roots|length or "fragment" not in doc.roots[loop.index].tags) %}
+          {% if (loop.index >= doc.roots|length or doc.roots[loop.index].name not in render_items_by_role["fragment"]) %}
           </section>
 	  {% endif %}
 	  {% endif %}
@@ -153,7 +154,7 @@
 	  <span class="pn-modalclose" id="pn-closeModal">&times;</span>
 	  {% for doc in docs %}
 	  {% for root in doc.roots %}
-	  {% if "modal" in root.tags %}
+	  {% if root.name in render_items_by_role["modal"] %}
 	  {{ embed(root) | indent(10) }}
 	  {% endif %}
 	  {% endfor %}

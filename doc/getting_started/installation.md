@@ -5,7 +5,7 @@
 [![PyPI badge](https://img.shields.io/pypi/v/panel.svg)](https://pypi.python.org/pypi/panel)
 [![License badge](https://img.shields.io/pypi/l/panel.svg)](https://github.com/holoviz/panel/blob/main/LICENSE.txt)
 
-Panel is compatible with Python 3.12 or later and works on Linux, Windows, and Mac.
+Panel is compatible with Python 3.13 or later and works on Linux, Windows, and Mac.
 
 ## Setup
 

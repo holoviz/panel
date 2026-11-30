@@ -25,7 +25,7 @@
   <div id="main-grid" class="muuri-grid">
     {% for doc in docs %}
     {% for root in doc.roots %}
-    {% if "main" in root.tags %}
+    {% if root.name in render_items_by_role["main"] %}
     <div class="muuri-grid-item {{ 'muuri-item-shown' if layout.get(root.id, {'visible': True}).get('visible', True) else 'muuri-item-hidden' }}" data-id="{{ root.id }}">
       {{ embed(root) | indent(4) }}
       {% if editable %}
@@ -47,7 +47,7 @@
       <span class="pn-modalclose" id="pn-closeModal">&times;</span>
       {% for doc in docs %}
       {% for root in doc.roots %}
-      {% if "modal" in root.tags %}
+      {% if root.name in render_items_by_role["modal"] %}
       {{ embed(root) | indent(10) }}
       {% endif %}
       {% endfor %}

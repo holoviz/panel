@@ -493,26 +493,26 @@ class ESMWithNested(ReactiveESM):
     children = param.List(item_type=Inner)
 
 
-def test_reactive_esm_tags_nested_datamodels(document, comm):
+def test_reactive_esm_tracks_nested_datamodel_refs(document, comm):
     esm = ESMWithNested(child=Inner(), children=[Inner()])
 
     model = esm.get_root(document, comm)
 
-    ref = f"__ref:{model.ref['id']}"
-    assert ref in model.data.tags
-    assert ref in model.data.child.tags
-    assert ref in model.data.children[0].tags
+    ref = model.ref['id']
+    assert ref in state._data_model_refs[model.data]
+    assert ref in state._data_model_refs[model.data.child]
+    assert ref in state._data_model_refs[model.data.children[0]]
 
     esm.child = Inner(text='b')
     esm.children = [Inner(text='c')]
 
     assert model.data.child.text == 'b'
-    assert ref in model.data.child.tags
+    assert ref in state._data_model_refs[model.data.child]
     assert model.data.children[0].text == 'c'
-    assert ref in model.data.children[0].tags
+    assert ref in state._data_model_refs[model.data.children[0]]
 
 
-def test_reactive_esm_tags_nested_datamodels_without_query(document, comm, monkeypatch):
+def test_reactive_esm_tracks_nested_datamodel_refs_without_query(document, comm, monkeypatch):
     from bokeh.model import DataModel
 
     def query(*args, **kwargs):
@@ -523,10 +523,10 @@ def test_reactive_esm_tags_nested_datamodels_without_query(document, comm, monke
 
     model = esm.get_root(document, comm)
 
-    ref = f"__ref:{model.ref['id']}"
-    assert ref in model.data.tags
-    assert ref in model.data.child.tags
-    assert all(ref in child.tags for child in model.data.children)
+    ref = model.ref['id']
+    assert ref in state._data_model_refs[model.data]
+    assert ref in state._data_model_refs[model.data.child]
+    assert all(ref in state._data_model_refs[child] for child in model.data.children)
 
 
 def test_reactive_esm_ref_properties():
@@ -541,6 +541,7 @@ def test_reactive_esm_ref_properties():
     ref_props = _ref_properties(ESMWithScalars._data_model)
     assert 'child' in ref_props
     assert 'children' in ref_props
+    assert 'user_data' in ref_props
     assert 'value' not in ref_props
     assert 'label' not in ref_props
 
@@ -567,7 +568,7 @@ def test_reactive_esm_get_model_drops_default_properties(document, comm, monkeyp
     model = esm.get_root(document, comm)
     monkeypatch.undo()
 
-    for prop in ('css_classes', 'dev', 'events', 'styles', 'tags', 'use_shadow_dom', 'visible'):
+    for prop in ('css_classes', 'dev', 'events', 'styles', 'user_data', 'use_shadow_dom', 'visible'):
         assert prop not in kwargs
     # Even a None spec must be passed so the model does not resolve its own
     assert 'external_resources' in kwargs
@@ -598,8 +599,6 @@ def test_reactive_esm_get_model_matches_unfiltered_model(document, comm):
         if name == 'data':
             data = value.properties_with_values()
             full_data = full.data.properties_with_values()
-            assert data.pop('tags') == [f"__ref:{model.ref['id']}"]
-            assert full_data.pop('tags') == []
             assert data == full_data
         else:
             assert value == full._property_values[name]
@@ -695,7 +694,6 @@ def test_reactive_esm_data_model_matches_unfiltered_model(document, comm, monkey
     assert {'direction', 'disabled', 'number'} <= set(kwargs)
     assert data.properties_with_values(include_defaults=False).keys() == full.properties_with_values(include_defaults=False).keys()
     values, full_values = data.properties_with_values(), full.properties_with_values()
-    assert values.pop('tags') != full_values.pop('tags')
     assert values == full_values
 
 

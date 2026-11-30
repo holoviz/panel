@@ -52,7 +52,7 @@
     <div id="header-items">
     {% for doc in docs %}
     {% for root in doc.roots %}
-    {% if "header" in root.tags %}
+    {% if root.name in render_items_by_role["header"] %}
     {{ embed(root) | indent(8) }}
     {% endif %}
     {% endfor %}
@@ -71,7 +71,7 @@
       <ul class="nav flex-column">
 	{% for doc in docs %}
 	{% for root in doc.roots %}
-	{% if "nav" in root.tags %}
+	{% if root.name in render_items_by_role["nav"] %}
         {{ embed(root) | indent(8) }}
 	{% endif %}
 	{% endfor %}
@@ -86,7 +86,7 @@
       {% endif %}
           {% for doc in docs %}
           {% for root in doc.roots %}
-          {% if "main" in root.tags %}
+          {% if root.name in render_items_by_role["main"] %}
           {{ embed(root) | indent(6) }}
           {% endif %}
           {% endfor %}
@@ -104,7 +104,7 @@
 	<div class="modal-body">
 	  {% for doc in docs %}
 	  {% for root in doc.roots %}
-	  {% if "modal" in root.tags %}
+	  {% if root.name in render_items_by_role["modal"] %}
 	  {{ embed(root) | indent(6) }}
 	  {% endif %}
 	  {% endfor %}

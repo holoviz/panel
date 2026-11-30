@@ -29,7 +29,7 @@
     <section class="header-contents">
       {% for doc in docs %}
       {% for root in doc.roots %}
-      {% if "header" in root.tags %}
+      {% if root.name in render_items_by_role["header"] %}
       {{ embed(root) }}
       {% endif %}
       {% endfor %}
@@ -50,7 +50,7 @@
       <span class="pn-modalclose" id="pn-closeModal">&times;</span>
       {% for doc in docs %}
       {% for root in doc.roots %}
-      {% if "modal" in root.tags %}
+      {% if root.name in render_items_by_role["modal"] %}
       {{ embed(root) | indent(6) }}
       {% endif %}
       {% endfor %}
@@ -71,7 +71,7 @@
             componentName: 'view',
             componentState: {
               title: "Sidebar",
-              model: '<div class="sidebar-contents">{% for doc in docs %}{% for root in doc.roots %}{% if "nav" in root.tags %} {{ embed(root) }} {% endif %}{% endfor %}{% endfor %}</div>'
+              model: '<div class="sidebar-contents">{% for doc in docs %}{% for root in doc.roots %}{% if root.name in render_items_by_role["nav"] %} {{ embed(root) }} {% endif %}{% endfor %}{% endfor %}</div>'
             },
             width: {{ sidebar_width }},
             isClosable: false
@@ -83,7 +83,7 @@
             content: [
               {% for doc in docs %}
               {% for root in doc.roots %}
-              {% if "main" in root.tags %}
+              {% if root.name in render_items_by_role["main"] %}
               {
                 type: 'component',
                 componentName: 'view',

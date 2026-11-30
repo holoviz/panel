@@ -113,7 +113,7 @@ document.addEventListener('DOMContentLoaded', (event) => {
 	<div id="header-items">
 	  {% for doc in docs %}
 	  {% for root in doc.roots %}
-	  {% if "header" in root.tags %}
+	  {% if root.name in render_items_by_role["header"] %}
 	  {{ embed(root) | indent(8) }}
 	  {% endif %}
 	  {% endfor %}
@@ -160,7 +160,7 @@ document.addEventListener('DOMContentLoaded', (event) => {
 	  {% if nav %}
 	  {% for doc in docs %}
 	  {% for root in doc.roots %}
-	  {% if "nav" in root.tags %}
+	  {% if root.name in render_items_by_role["nav"] %}
           {{ embed(root) | indent(8) }}
 	  {% endif %}
 	  {% endfor %}
@@ -186,7 +186,7 @@ document.addEventListener('DOMContentLoaded', (event) => {
 	<div class="pn-modal-content">
           {% for doc in docs %}
           {% for root in doc.roots %}
-          {% if "modal" in root.tags %}
+          {% if root.name in render_items_by_role["modal"] %}
           {{ embed(root) | indent(10) }}
           {% endif %}
           {% endfor %}
@@ -325,7 +325,7 @@ document.addEventListener('DOMContentLoaded', (event) => {
            {% endif %}
          >
           {% set count = [] %}
-          {% for doc in docs %}{% for root in doc.roots %}{% if "main" in root.tags %}
+          {% for doc in docs %}{% for root in doc.roots %}{% if root.name in render_items_by_role["main"] %}
             <div className="card-margin" key="{{count|length + 1 }}" style={% raw %}{{borderRadius: '5px'}}{% endraw %}>
               {% if main_layout %}
               <fast-card class="pn-wrapper">

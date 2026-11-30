@@ -470,7 +470,7 @@ class Syncable(Renderable):
             if comm or state._unblocked(doc):
                 with unlocked():
                     self._manual_update(events, model, doc, root, parent, comm)
-                if comm and 'embedded' not in root.tags:
+                if comm and root not in state._embedded:
                     push(doc, comm)
             else:
                 cb = partial(self._manual_update, events, model, doc, root, parent, comm)
@@ -510,7 +510,7 @@ class Syncable(Renderable):
         if comm or not doc.session_context or state._unblocked(doc):
             with unlocked():
                 self._update_model(events, msg, root, model, doc, comm)
-            if comm and 'embedded' not in root.tags:
+            if comm and root not in state._embedded:
                 push(doc, comm)
             return True
         else:
@@ -1188,7 +1188,7 @@ class Reactive(Syncable, Viewable):
             if comm or state._unblocked(doc) or not doc.session_context:
                 with unlocked():
                     doc.callbacks.send_event(event)
-                if comm and 'embedded' not in root.tags:
+                if comm and root not in state._embedded:
                     push(doc, comm)
             else:
                 cb = partial(doc.callbacks.send_event, event)
@@ -1329,7 +1329,7 @@ class SyncableData(Reactive):
             if comm or not doc.session_context or state._unblocked(doc):
                 with unlocked():
                     self._apply_stream(ref, m, stream, rollover)
-                if comm and 'embedded' not in root.tags:
+                if comm and root not in state._embedded:
                     push(doc, comm)
             else:
                 cb = partial(self._apply_stream, ref, m, stream, rollover)
@@ -1352,7 +1352,7 @@ class SyncableData(Reactive):
             if comm or not doc.session_context or state._unblocked(doc):
                 with unlocked():
                     self._apply_patch(ref, m, patch)
-                if comm and 'embedded' not in root.tags:
+                if comm and root not in state._embedded:
                     push(doc, comm)
             else:
                 cb = partial(self._apply_patch, ref, m, patch)
@@ -1939,13 +1939,13 @@ class ReactiveCustomBase(Reactive):
 
         Only DataModels referenced from the DataModel's own property
         values are visited (optionally restricted to the given
-        attributes): child components tag the DataModels they own
+        attributes): child components record the DataModels they own
         themselves, so walking into their models, as a select over all
         references would, costs time proportional to the whole tree.
         Of the remaining properties only those whose type can hold a
         reference and which differ from their default can contain one.
         """
-        ref_str = f"__ref:{ref}"
+        ref_id = str(ref)
         models = [props]
         seen = set()
         while models:
@@ -1953,8 +1953,9 @@ class ReactiveCustomBase(Reactive):
             if id(m) in seen:
                 continue
             seen.add(id(m))
-            if ref_str not in m.tags:
-                m.tags.append(ref_str)
+            refs = state._data_model_refs.setdefault(m, [])
+            if ref_id not in refs:
+                refs.append(ref_id)
             if attrs is None:
                 values = _reference_values(m)
             else:

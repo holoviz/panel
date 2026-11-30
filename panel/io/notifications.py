@@ -7,6 +7,7 @@ import param
 from bokeh.models import CustomJS
 
 from ..config import config
+from ..models.metadata import PanelMetadata
 from ..reactive import ReactiveHTML
 from ..util import classproperty
 from .datamodel import _DATA_MODELS, construct_data_model
@@ -230,7 +231,7 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
               state.reconnect_timeout = setInterval(() => { current_timeout -= 1000; set_timeout() }, 1000)
             }
           }
-          if (timeout == null && model.tags[0] === "prompt") {
+          if (timeout == null && model.user_data?.prompt === true) {
             state.reconnect_msg.innerHTML = `<div>${msg} <span class="reconnect">Click here</span> to attempt manual re-connect.<div>`
             const reconnectSpan = state.reconnect_msg.querySelector('.reconnect');
             if (reconnectSpan) {
@@ -297,7 +298,7 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
     ) -> Model:
         doc = create_doc_if_none_exists(doc)
         root = super().get_root(doc, comm, preprocess)
-        root.tags = ['prompt'] if config.reconnect else []
+        root.user_data = PanelMetadata(prompt=config.reconnect)
         for event, notification in self.js_events.items():
             if event == 'connection_lost':
                 continue

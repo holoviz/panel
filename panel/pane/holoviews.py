@@ -396,7 +396,7 @@ class HoloViews(Pane):
             if plot.comm or state._unblocked(plot.document) or not plot.document.session_context:
                 with unlocked():
                     plot.update(key)
-                if plot.comm and 'embedded' not in plot.root.tags:
+                if plot.comm and plot.root not in state._embedded:
                     plot.push()
             else:
                 plot.document.add_next_tick_callback(partial(plot.update, key))
@@ -993,11 +993,13 @@ def link_axes(root_view, root_model, changed=None, old_models=None):
                 continue
 
             fig = p.state
-            if fig.x_range.tags:
-                tag = tuple(tuple(t) if isinstance(t, list) else t for t in fig.x_range.tags[0])
+            x_tags = fig.x_range.user_data.tags if fig.x_range.user_data is not None else []
+            y_tags = fig.y_range.user_data.tags if fig.y_range.user_data is not None else []
+            if x_tags:
+                tag = tuple(tuple(t) if isinstance(t, list) else t for t in x_tags[0])
                 range_map[tag].append((fig, p, fig.xaxis[0], fig.x_range))
-            if fig.y_range.tags:
-                tag = tuple(tuple(t) if isinstance(t, list) else t for t in fig.y_range.tags[0])
+            if y_tags:
+                tag = tuple(tuple(t) if isinstance(t, list) else t for t in y_tags[0])
                 range_map[tag].append((fig, p, fig.yaxis[0], fig.y_range))
 
     for (tag), axes in range_map.items():
@@ -1017,13 +1019,15 @@ def link_axes(root_view, root_model, changed=None, old_models=None):
             changed = []
             if  type(ax) is not type(pax):
                 continue
-            if tag in fig.x_range.tags and axis is not fig.x_range:
+            x_tags = fig.x_range.user_data.tags if fig.x_range.user_data is not None else []
+            y_tags = fig.y_range.user_data.tags if fig.y_range.user_data is not None else []
+            if tag in x_tags and axis is not fig.x_range:
                 if hasattr(axis, 'factors'):
                     axis.factors = list(unique_iterator(axis.factors+fig.x_range.factors))
                 fig.x_range = axis
                 p.handles['x_range'] = axis
                 changed.append('x_range')
-            if tag in fig.y_range.tags and axis is not fig.y_range:
+            if tag in y_tags and axis is not fig.y_range:
                 if hasattr(axis, 'factors'):
                     axis.factors = list(unique_iterator(axis.factors+fig.y_range.factors))
                 fig.y_range = axis

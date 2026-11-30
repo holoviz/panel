@@ -63,7 +63,7 @@
     <div id="header-items">
     {% for doc in docs %}
     {% for root in doc.roots %}
-    {% if "header" in root.tags %}
+    {% if root.name in render_items_by_role["header"] %}
     {{ embed(root) | indent(8) }}
     {% endif %}
     {% endfor %}
@@ -85,7 +85,7 @@
       <ul class="nav flex-column">
       {% for doc in docs %}
       {% for root in doc.roots %}
-      {% if "nav" in root.tags %}
+      {% if root.name in render_items_by_role["nav"] %}
         {{ embed(root) | indent(8) }}
       {% endif %}
       {% endfor %}
@@ -104,7 +104,7 @@
               <span class="pn-modalclose" id="pn-closeModal">&times;</span>
               {% for doc in docs %}
               {% for root in doc.roots %}
-              {% if "modal" in root.tags %}
+              {% if root.name in render_items_by_role["modal"] %}
               {{ embed(root) | indent(10) }}
               {% endif %}
               {% endfor %}
@@ -244,7 +244,7 @@
            {% endif %}
          >
          {% set count = [] %}
-         {% for doc in docs %}{% for root in doc.roots %}{% if "main" in root.tags %}
+         {% for doc in docs %}{% for root in doc.roots %}{% if root.name in render_items_by_role["main"] %}
            <div key="{{count|length + 1 }}" style={divStyle} >
              <span className="drag-handle"></span>
 	     {{ embed(root) | indent(4) | replace("class", "className") | replace('style="display: contents;"', 'style={{display: "contents"}}') }}

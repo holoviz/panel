@@ -1,8 +1,13 @@
 import param
 import pytest
 
+from bokeh.core.properties import String
+from bokeh.model import DataModel
+from bokeh.models import Div
+
 from panel import config
 from panel.interact import interactive
+from panel.layout import Column
 from panel.pane import Markdown, Str, panel as panel_fn
 from panel.param import ParamMethod
 from panel.util import _descendents
@@ -15,6 +20,26 @@ from .util import jb_available
 all_viewables = [w for w in _descendents(Viewable, concrete=True)
                if not w.__name__.startswith('_') and
                not issubclass(w, interactive)]
+
+
+class UserMetadata(DataModel):
+
+    value = String()
+
+
+def test_roots_leave_user_data_available(document):
+    for view in (Markdown('text'), Column(Markdown('text'))):
+        root = view.get_root(document)
+        assert root.user_data is None
+
+
+def test_bokeh_pane_preserves_user_data(document):
+    metadata = UserMetadata(value='user')
+    model = Div(user_data=metadata)
+
+    panel_fn(model).get_root(document)
+
+    assert model.user_data is metadata
 
 
 class ExampleViewer(Viewer):
