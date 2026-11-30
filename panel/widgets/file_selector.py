@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import os
 import pathlib
+import posixpath
+import re
 import typing as t
 
 from abc import abstractmethod
@@ -20,7 +22,6 @@ from param.parameterized import Undefined
 
 from ..io import PeriodicCallback
 from ..layout import Column, Divider, Row
-from ..util import fullpath
 from ..viewable import Layoutable
 from .base import CompositeWidget
 from .button import Button
@@ -32,6 +33,9 @@ if t.TYPE_CHECKING:
 
     from ..layout.base import ListLike, NamedListLike
     from ..models.widgets import DoubleClickEvent
+
+
+_URL_PREFIX = re.compile(r'^[A-Za-z][A-Za-z0-9+.\-]*://')
 
 
 def _scan_path(path: str, file_pattern: str = '*') -> tuple[list[str], list[str]]:
@@ -103,6 +107,9 @@ class BaseFileProvider:
     def normalize(path, root=None):
         return path
 
+    def is_within(self, path, root):
+        raise NotImplementedError()
+
 
 class LocalFileProvider(BaseFileProvider):
 
@@ -127,6 +134,14 @@ class LocalFileProvider(BaseFileProvider):
                 path = path.resolve()
         return str(path)
 
+    @staticmethod
+    def is_within(path, root):
+        path, root = os.path.normcase(path), os.path.normcase(root)
+        try:
+            return os.path.commonpath([root, path]) == root
+        except ValueError:
+            return False
+
 
 class RemoteFileProvider(BaseFileProvider):
 
@@ -134,6 +149,28 @@ class RemoteFileProvider(BaseFileProvider):
 
     def __init__(self, fs: AbstractFileSystem):
         self.fs = fs
+
+    @staticmethod
+    def normalize(path, root=None):
+        path = str(path)
+        prefix = match.group() if (match := _URL_PREFIX.match(path)) else ''
+        path = path[len(prefix):]
+        if path:
+            path = posixpath.normpath(path)
+        return prefix + path
+
+    def is_within(self, path, root):
+        # Compare the paths the filesystem actually resolves, so that
+        # e.g. memory://root and memory:///root/sub are comparable.
+        path, root = (
+            posixpath.normpath(self.fs._strip_protocol(p)) for p in (path, root)
+        )
+        if root == '.':
+            return path != '..' and not path.startswith('../')
+        try:
+            return posixpath.commonpath([root, path]) == root
+        except ValueError:
+            return False
 
     def isdir(self, path):
         return self.fs.isdir(path)
@@ -218,6 +255,15 @@ class BaseFileSelector(param.Parameterized):
     def fs(self):
         return self._provider.fs
 
+    def _within_root(self, path) -> bool:
+        # Without an explicit root_directory (no directory was passed
+        # either) navigation has never been restricted.
+        if self.root_directory is None:
+            return True
+        return self._provider.is_within(
+            self._provider.normalize(path), self._provider.normalize(self.root_directory)
+        )
+
 
 class BaseFileNavigator(BaseFileSelector, CompositeWidget):
 
@@ -267,15 +313,17 @@ class BaseFileNavigator(BaseFileSelector, CompositeWidget):
         self._update_files(event=Undefined)  # type: ignore[arg-type]
 
     def _dir_change(self, event: param.parameterized.Event):
-        path = fullpath(event.new)
-        if not path.startswith(self._root_directory):
-            self.directory = fullpath(event.old)
+        path = self._provider.normalize(event.new)
+        if not self._within_root(path):
+            self.directory = self._provider.normalize(event.old)
             return
         elif path != self.directory:
             self.directory = path
         self._go.disabled = path == self._cwd
 
     def _go_back(self, event: param.parameterized.Event):
+        if self._position <= 0:
+            return
         self._position -= 1
         self.directory = self._stack[self._position]
         self._update_files()
@@ -284,26 +332,33 @@ class BaseFileNavigator(BaseFileSelector, CompositeWidget):
             self._back.disabled = True
 
     def _go_forward(self, event: param.parameterized.Event):
+        if self._position >= len(self._stack) - 1:
+            return
         self._position += 1
         self.directory = self._stack[self._position]
         self._update_files()
 
     def _go_up(self, event: param.parameterized.Event | None = None):
         path = self._cwd.split(os.path.sep)
-        self.directory = os.path.sep.join(path[:-1]) or os.path.sep
+        parent = os.path.sep.join(path[:-1]) or os.path.sep
+        if not self._within_root(parent):
+            return
+        self.directory = parent
         self._update_files(event=Undefined)  # type: ignore[arg-type]
 
     def _update_files(
         self, event: param.parameterized.Event | None = None, refresh: bool = False
-    ):
+    ) -> str | None:
         path = self._provider.normalize(self._directory.value)
         refresh = refresh or bool(event is not None and getattr(event, 'obj', None) is self._reload)
         if refresh:
             path = self._cwd
+        elif not self._within_root(path):
+            return None
         elif not self._provider.isdir(path):
             self._selector.options = ['Entered path is not valid']
             self._selector.disabled = True
-            return
+            return None
         elif event is not None and (not self._stack or path != self._stack[-1]):
             self._stack.append(path)
             self._position += 1
@@ -316,6 +371,7 @@ class BaseFileNavigator(BaseFileSelector, CompositeWidget):
             self._forward.disabled = True
         if 0 <= self._position and len(self._stack) > 1:
             self._back.disabled = False
+        return path
 
 
 class FileSelector(BaseFileNavigator):
@@ -374,7 +430,7 @@ class FileSelector(BaseFileNavigator):
         relpath = event.option.replace('📁', '').replace('⬆ ', '')
         if relpath == '..':
             return self._go_up()
-        sel = fullpath(os.path.join(self._cwd, relpath))
+        sel = self._provider.normalize(os.path.join(self._cwd, relpath))
         if self._provider.isdir(sel):
             self._directory.value = sel
         else:
@@ -382,15 +438,19 @@ class FileSelector(BaseFileNavigator):
         self._update_files()
 
     def _update_value(self, event: param.parameterized.Event):
-        value = [v for v in event.new if v != '..' and (not self.only_files or os.path.isfile(v))]
+        value = [
+            v for v in event.new if v != '..' and self._within_root(v) and
+            (not self.only_files or os.path.isfile(v))
+        ]
         self._selector.value = value
         self.value = value
 
     def _update_files(
         self, event: param.parameterized.Event | None = None, refresh: bool = False
     ):
-        path = self._provider.normalize(self._directory.value)
-        super()._update_files(event, refresh)
+        path = super()._update_files(event, refresh)
+        if path is None:
+            return None
         selected = t.cast('list[str | os.PathLike]', self.value)
         dirs, files = self._provider.ls(path, self.file_pattern)
         for s in selected:
@@ -415,6 +475,7 @@ class FileSelector(BaseFileNavigator):
         options = dict(zip(abbreviated, paths))
         self._selector.options = options
         self._selector.value = selected
+        return path
 
     def _filter_denylist(self, event: param.parameterized.Event):
         """
@@ -442,7 +503,7 @@ class FileSelector(BaseFileNavigator):
             return
 
         relpath = event.new[0].replace('📁', '').replace('⬆ ', '')
-        sel = fullpath(os.path.join(self._cwd, relpath))
+        sel = self._provider.normalize(os.path.join(self._cwd, relpath))
         if os.path.isdir(sel):
             self._directory.value = sel
         else:
