@@ -418,9 +418,70 @@ def test_guest_endpoints_allow_unauthenticated_access(basic_auth_client):
     with basic_auth_client(apps, oauth_guest_endpoints=['/app']) as client:
         r = client.get('/app')
         assert r.status_code == 200
-        assert 'is_guest=1' in ''.join(r.headers.get_list('set-cookie'))
+        guest = client.cookies['is_guest'].strip('"')
+        assert decode_signed_value(COOKIE_SECRET, 'is_guest', guest) == b'1'
         assert client.get('/private', follow_redirects=False).status_code == 302
     assert users == ['guest']
+
+
+def test_unsigned_guest_cookie_is_replaced_on_guest_endpoint(basic_auth_client):
+    users = []
+
+    def app():
+        users.append(state.user)
+        return Markdown('# Test app')
+
+    with basic_auth_client({'/app': app}, oauth_guest_endpoints=['/app']) as client:
+        client.cookies.set('is_guest', '1')
+        assert client.get('/app').status_code == 200
+    assert users == ['guest']
+
+
+def test_guest_then_login_is_user(basic_auth_client):
+    users = []
+
+    def app():
+        users.append((state.user, state.user_info))
+        return Markdown('# Test app')
+
+    with basic_auth_client({'/app': app}, oauth_optional=True) as client:
+        assert client.get('/app').status_code == 200
+        login(client, username='alice')
+        assert client.get('/app').status_code == 200
+    assert users == [
+        ('guest', {'user': 'guest', 'username': 'guest'}),
+        ('alice', {'user': 'alice'}),
+    ]
+
+
+@pytest.mark.parametrize('signed', [False, True])
+def test_guest_cookie_does_not_override_authenticated_user(basic_auth_client, signed):
+    authorized, users = [], []
+
+    def authorize(user_info):
+        authorized.append(user_info)
+        return user_info['user'] != 'mallory'
+
+    def app():
+        users.append((state.user, state.user_info))
+        return Markdown('# Test app')
+
+    guest = create_signed_value(COOKIE_SECRET, 'is_guest', '1').decode() if signed else '1'
+    with config.set(authorize_callback=authorize):
+        with basic_auth_client({'/app': app}, oauth_optional=True) as client:
+            login(client, username='mallory')
+            client.cookies.set('is_guest', guest)
+            assert client.get('/app').status_code == 403
+
+            client.cookies.clear()
+            login(client, username='alice')
+            client.cookies.set('is_guest', guest)
+            token = _token(client)
+            with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+                assert 'ACK' in ws.receive_text()
+    assert users == [('alice', {'user': 'alice'})]
+    assert {info['user'] for info in authorized} == {'mallory', 'alice'}
+    assert authorized[0] == {'user': 'mallory'}
 
 
 def test_guest_endpoint_matches_query_string(basic_auth_client):
