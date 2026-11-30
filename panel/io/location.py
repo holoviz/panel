@@ -9,6 +9,7 @@ import urllib.parse as urlparse
 
 import param
 
+from .._param import Margin
 from ..models.location import Location as _BkLocation
 from ..reactive import Syncable
 from ..util import edit_readonly, parse_query
@@ -68,6 +69,21 @@ def _get_location_params(protocol: str|None, host: str| None, uri: str| None)->d
             params['hash'] = f'#{fragment}'
     params['href'] = href
     return params
+
+# Some Parameter types deserialize a string as a path and load the file
+# (e.g. param.DataFrame reads .csv or .pkl files), so a string from the
+# URL is only deserialized by implementations known to parse it inline.
+_STR_DESERIALIZERS = {
+    param.Parameter.deserialize.__func__,
+    param.Date.deserialize.__func__,
+    param.CalendarDate.deserialize.__func__,
+    Margin.deserialize.__func__,
+}
+
+def _deserialize(parameter: param.Parameter, value: t.Any) -> t.Any:
+    if isinstance(value, str) and type(parameter).deserialize.__func__ not in _STR_DESERIALIZERS:
+        return value
+    return parameter.deserialize(value)
 
 class Location(Syncable):
     """
@@ -201,7 +217,7 @@ class Location(Syncable):
                     continue
                 pname = mapping[k]
                 try:
-                    v = p.param[pname].deserialize(v)
+                    v = _deserialize(p.param[pname], v)
                 except Exception:
                     pass
                 try:
