@@ -360,7 +360,8 @@ def test_string_pane_stream_escapes_markup(document, comm):
     send_event.assert_called_once()
     event = send_event.call_args.args[0]
     assert event.model is model
-    assert '<' not in html.unescape(event.patch)
+    # Without splice support the patch also re-sends the closing </pre>
+    assert '<' not in html.unescape(event.patch).removesuffix('</pre>')
     assert html.unescape(model.text) == (
         '<pre>&lt;b&gt;a&lt;/b&gt;&lt;img src=x onerror=alert(1)&gt;</pre>'
     )
