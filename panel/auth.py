@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 
 STATE_COOKIE_NAME = 'panel-oauth-state'
 CODE_COOKIE_NAME = 'panel-oauth-code'
+AUTH_COOKIES = ('user', 'id_token', 'access_token', 'refresh_token', 'oauth_expiry')
 
 # Keys in ``config.oauth_extra_params`` that the provider implementations
 # consume internally (to build provider URLs, scopes, etc.) and which must
@@ -1029,13 +1030,15 @@ class BasicAuthProvider(AuthProvider):
         self._login_endpoint = login_endpoint or '/login'
         self._logout_endpoint = logout_endpoint or '/logout'
         self._guest_endpoints = guest_endpoints or []
+        if guest_endpoints and not config.oauth_guest_endpoints:
+            config.oauth_guest_endpoints = guest_endpoints  # type: ignore
 
         state.on_session_destroyed(self._remove_user)
         super().__init__()
 
     def _remove_user(self, session_context):
-        cookies = session_context.request.cookies
-        user = 'guest' if state._is_guest(cookies) else state._signed_user(cookies)
+        request = session_context.request
+        user = 'guest' if state._is_guest(request) else state._signed_user(request.cookies)
         if not user:
             return
         state._active_users[user] -= 1
@@ -1068,6 +1071,8 @@ class BasicAuthProvider(AuthProvider):
                 user = user.decode('utf-8')
             elif self._allow_guest(request_handler.request.uri):
                 user = "guest"
+                for cookie in AUTH_COOKIES:
+                    request_handler.request.cookies.pop(cookie, None)
                 guest = request_handler.create_signed_value("is_guest", "1").decode('utf-8')
                 request_handler.request.cookies["is_guest"] = guest
                 if not is_websocket(request_handler):
@@ -1238,8 +1243,8 @@ class OAuthProvider(BasicAuthProvider):
         return handler
 
     def _remove_user(self, session_context):
-        cookies = session_context.request.cookies
-        user = 'guest' if state._is_guest(cookies) else state._signed_user(cookies)
+        request = session_context.request
+        user = 'guest' if state._is_guest(request) else state._signed_user(request.cookies)
         if not user:
             return
         state._active_users[user] -= 1
