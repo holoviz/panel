@@ -234,3 +234,52 @@ def test_tornado_guest_then_login_is_user(port):
         session.get(f'http://localhost:{port}/logout')
         assert session.get(f'http://localhost:{port}/app').status_code == 200
     assert users == ['guest', 'alice', 'guest']
+
+
+@pytest.mark.parametrize('encrypted', [False, True])
+def test_oauth_user_data_is_bound_to_user(encrypted, monkeypatch):
+    from panel.auth import _decode_user_data, _encode_user_data
+
+    if encrypted:
+        from cryptography.fernet import Fernet
+        monkeypatch.setattr(state, 'encryption', Fernet(Fernet.generate_key()))
+    user_data = {'access_token': 'a', 'refresh_token': 'r', 'expiry': None}
+    with config.set(cookie_secret=COOKIE_SECRET):
+        encoded = _encode_user_data('alice', user_data)
+        assert _decode_user_data(encoded, 'alice') == user_data
+        assert _decode_user_data(encoded, 'mallory') is None
+        assert _decode_user_data(encoded, 'guest') is None
+        assert _encode_user_data('guest', user_data) is None
+        assert _encode_user_data('alice', {}) is None
+        forged = create_signed_value(
+            'wrong-secret', 'oauth_user_data',
+            json.dumps({'user': 'alice', 'user_data': {'access_token': 'forged'}})
+        ).decode()
+        assert _decode_user_data(forged, 'alice') is None
+        assert _decode_user_data(json.dumps(user_data), 'alice') is None
+
+
+def test_oauth_unsigned_user_cookie_does_not_select_user_data():
+    from bokeh.server.request import Cookie
+
+    from panel.auth import _decode_user_data
+    from panel.io.application import Application
+
+    class Request:
+        def __init__(self, user):
+            self.cookies = {'user': Cookie(user)}
+
+    state._oauth_user_overrides['alice'] = {
+        'access_token': 'a', 'refresh_token': 'r', 'expiry': None
+    }
+    try:
+        with config.set(cookie_secret=COOKIE_SECRET):
+            app = Application()
+            assert 'user_data' not in app.process_request(Request('alice'))
+            forged = create_signed_value('wrong-secret', 'user', 'alice').decode()
+            assert 'user_data' not in app.process_request(Request(forged))
+            signed = create_signed_value(COOKIE_SECRET, 'user', 'alice').decode()
+            user_data = app.process_request(Request(signed))['user_data']
+            assert _decode_user_data(user_data, 'alice')['access_token'] == 'a'
+    finally:
+        state._oauth_user_overrides.clear()
