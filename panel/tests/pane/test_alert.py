@@ -43,11 +43,11 @@ def test_alert_escape_toggle(document, comm):
 
     model = alert.get_root(document, comm)
 
-    assert '<b>bold</b>' in alert._raw_html
+    assert escape('<b>bold</b>') in model.text
     alert.escape = True
     assert model.text == escape('<pre class="alert-text">&lt;b&gt;bold&lt;/b&gt;</pre>')
     alert.escape = False
-    assert '<b>bold</b>' in alert._raw_html
+    assert escape('<b>bold</b>') in model.text
 
 
 def test_alert_escape_none(document, comm):

@@ -71,7 +71,7 @@ class Alert(Markdown):
         if not self.escape:
             return super()._transform_object(obj)
         text = '' if obj is None else str(obj)
-        return self._escape_html(f'<pre class="alert-text">{html.escape(text)}</pre>')
+        return dict(object=html.escape(f'<pre class="alert-text">{html.escape(text)}</pre>'))
 
     def _process_param_change(self, params):
         if 'css_classes' in params or 'alert_type' in params:
