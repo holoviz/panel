@@ -58,6 +58,20 @@ def test_alert_escape_none(document, comm):
     assert model.text == escape('<pre class="alert-text"></pre>')
 
 
+def test_alert_escape_disables_math(document, comm):
+    alert = Alert("$$\\href{javascript:alert(1)}{x}$$", escape=True)
+
+    model = alert.get_root(document, comm)
+
+    assert model.disable_math
+    alert.disable_math = False
+    assert model.disable_math
+    alert.escape = False
+    assert not model.disable_math
+    alert.escape = True
+    assert model.disable_math
+
+
 def manualtest_all_view():
     """Test that we can construct and view all Alerts"""
     alerts = []
