@@ -479,7 +479,7 @@ class Perspective(ModelPane, ReactiveData):
         try:
             # Bypass the full-data notification; the browser only needs the batch.
             dict.update(data, updated)
-            hint = ColumnsStreamedEvent(source.document, source, 'data', added, rollover)
+            hint = ColumnsStreamedEvent(source.document, source, 'data', dict(added), rollover)
             source.trigger('data', old_data, data, hint=hint)
         finally:
             del self._changing[ref]
@@ -491,7 +491,10 @@ class Perspective(ModelPane, ReactiveData):
     ) -> bool:
         for col, batch in added.items():
             old, new = data[col], updated[col]
-            if not isinstance(old, np.ndarray) or old.dtype != batch.dtype or new.dtype != batch.dtype:
+            if (
+                not isinstance(old, np.ndarray) or not isinstance(new, np.ndarray) or
+                old.dtype != batch.dtype or new.dtype != batch.dtype
+            ):
                 return False
             size = len(old) + len(batch)
             if len(new) != (size if rollover is None else min(size, rollover)):
