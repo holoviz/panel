@@ -38,6 +38,12 @@ if t.TYPE_CHECKING:
 _URL_PREFIX = re.compile(r'^[A-Za-z][A-Za-z0-9+.\-]*://')
 
 
+def _normalize_url(path: str) -> str:
+    prefix = match.group() if (match := _URL_PREFIX.match(path)) else ''
+    path = path[len(prefix):]
+    return prefix + (posixpath.normpath(path) if path else '')
+
+
 def _scan_path(path: str, file_pattern: str = '*') -> tuple[list[str], list[str]]:
     """
     Scans the supplied path for files and directories and optionally
@@ -152,23 +158,23 @@ class RemoteFileProvider(BaseFileProvider):
 
     @staticmethod
     def normalize(path, root=None):
-        path = str(path)
-        prefix = match.group() if (match := _URL_PREFIX.match(path)) else ''
-        path = path[len(prefix):]
-        if path:
-            path = posixpath.normpath(path)
-        return prefix + path
+        # Chained URLs (e.g. simplecache::s3://bucket) are normalized per link
+        return '::'.join(_normalize_url(p) for p in str(path).split('::'))
 
     def is_within(self, path, root):
         # Compare the paths the filesystem actually resolves, so that
         # e.g. memory://root and memory:///root/sub are comparable.
-        path, root = (
+        stripped_path, stripped_root = (
             posixpath.normpath(self.fs._strip_protocol(p)) for p in (path, root)
         )
-        if root == '.':
-            return path != '..' and not path.startswith('../')
+        if stripped_root == '.':
+            if stripped_path == '..' or stripped_path.startswith('../'):
+                return False
+            # A URL without a path (e.g. s3://) is the top of the filesystem,
+            # while a bare relative root must not reach absolute paths.
+            return bool(_URL_PREFIX.match(root.rsplit('::', 1)[-1])) or not stripped_path.startswith('/')
         try:
-            return posixpath.commonpath([root, path]) == root
+            return posixpath.commonpath([stripped_root, stripped_path]) == stripped_root
         except ValueError:
             return False
 
@@ -221,10 +227,10 @@ class BaseFileSelector(param.Parameterized):
         self._provider = BaseFileProvider.from_filesystem(fs)
         if directory is not None:
             params["directory"] = self._provider.normalize(directory)
-        if 'root_directory' in params:
-            root = params['root_directory']
-            params['root_directory'] = self._provider.normalize(root)
-        elif directory:
+        if params.get('root_directory') is not None:
+            params['root_directory'] = self._provider.normalize(params['root_directory'])
+            params.setdefault('directory', params['root_directory'])
+        elif directory is not None:
             params['root_directory'] = params['directory']
         super().__init__(**params)
 
@@ -263,6 +269,10 @@ class BaseFileSelector(param.Parameterized):
         return self._provider.is_within(
             self._provider.normalize(path), self._provider.normalize(self.root_directory)
         )
+
+    def _is_root(self, path) -> bool:
+        root = self._provider.normalize(self._root_directory)
+        return self._provider.is_within(path, root) and self._provider.is_within(root, path)
 
 
 class BaseFileNavigator(BaseFileSelector, CompositeWidget):
@@ -315,7 +325,8 @@ class BaseFileNavigator(BaseFileSelector, CompositeWidget):
     def _dir_change(self, event: param.parameterized.Event):
         path = self._provider.normalize(event.new)
         if not self._within_root(path):
-            self.directory = self._provider.normalize(event.old)
+            old = self._provider.normalize(event.old)
+            self.directory = old if self._within_root(old) else self.root_directory
             return
         elif path != self.directory:
             self.directory = path
@@ -366,7 +377,7 @@ class BaseFileNavigator(BaseFileSelector, CompositeWidget):
         self._cwd = path
         if not refresh:
             self._go.disabled = True
-        self._up.disabled = path == self._root_directory
+        self._up.disabled = self._is_root(path)
         if self._position == len(self._stack)-1:
             self._forward.disabled = True
         if 0 <= self._position and len(self._stack) > 1:
