@@ -157,6 +157,42 @@ def test_basic_auth_invalid_credentials(basic_auth_client):
         assert 'user' not in r.cookies
 
 
+def set_cookies(response):
+    """
+    Maps the names of the cookies a response sets to their Set-Cookie header.
+    """
+    return {
+        header.split('=', 1)[0]: header for header in response.headers.get_list('set-cookie')
+    }
+
+
+@pytest.mark.parametrize('scheme', ['http', 'https'])
+def test_basic_auth_cookie_attributes(auth_apps, scheme):
+    asgi = auth_apps(basic_auth=PASSWORD)
+    with TestClient(asgi, base_url=f'{scheme}://testserver') as client:
+        r = client.get('/login?next=%2Fapp')
+        cookies = set_cookies(r)
+        r = login(client)
+        assert r.status_code == 302
+        cookies.update(set_cookies(r))
+        assert client.get('/app').status_code == 200
+    for name in ('next_url', 'user', 'id_token'):
+        attributes = cookies[name].split('; ')
+        assert 'SameSite=Lax' in attributes, name
+        assert 'HttpOnly' in attributes, name
+        assert ('Secure' in attributes) == (scheme == 'https'), name
+
+
+def test_basic_auth_cookies_respect_cookie_path(basic_auth_client):
+    with basic_auth_client(cookie_path='/app') as client:
+        cookies = set_cookies(login(client))
+        assert 'Path=/app' in cookies['user'].split('; ')
+        assert 'Path=/app' in cookies['is_guest'].split('; ')
+        cookies = set_cookies(client.get('/logout', follow_redirects=False))
+    for name in ('user', 'id_token', 'access_token', 'refresh_token', 'oauth_expiry'):
+        assert 'Path=/app' in cookies[name].split('; '), name
+
+
 OFFSITE_NEXT_URLS = [
     'https://evil.com', '//evil.com', '///evil.com', '////evil.com',
     ' ///evil.com', '/\\evil.com', '/\t//evil.com',
@@ -556,6 +592,31 @@ def test_oauth_code_flow(oauth_client):
     assert decode_signed_value(
         COOKIE_SECRET, 'user', client.cookies['user'].strip('"')
     ) == OAUTH_USER.encode()
+
+
+@pytest.mark.parametrize('scheme', ['http', 'https'])
+def test_oauth_cookie_attributes(oauth_client, auth_apps, scheme):
+    # The oauth_client fixture registers the stub provider
+    asgi = auth_apps(
+        oauth_provider='stub', oauth_key='client-id', oauth_secret='client-secret'
+    )
+    with TestClient(asgi, base_url=f'{scheme}://testserver') as client:
+        r = client.get('/login?next=%2Fapp', follow_redirects=False)
+        cookies = set_cookies(r)
+        r = oauth_login(client)
+        assert r.status_code == 302
+        assert r.headers['location'] == '/app'
+        # The callback clears the state cookie the login redirect set
+        cookies.update({k: v for k, v in set_cookies(r).items() if k != 'panel-oauth-state'})
+        assert client.get('/app').status_code == 200
+    assert 'Path=/' in cookies['panel-oauth-state'].split('; ')
+    for name in (
+        'panel-oauth-state', 'user', 'id_token', 'access_token', 'refresh_token', 'oauth_expiry'
+    ):
+        attributes = cookies[name].split('; ')
+        assert 'SameSite=Lax' in attributes, name
+        assert 'HttpOnly' in attributes, name
+        assert ('Secure' in attributes) == (scheme == 'https'), name
 
 
 def test_oauth_refreshes_expired_access_token(oauth_client):
