@@ -235,7 +235,8 @@ def add_liveness_handler(app, endpoint: str, applications: dict[str, BkApplicati
 def add_history_handler(app, endpoint):
     @app.get(endpoint, response_model=dict[str, int | dict[str, t.Any]])
     async def history_handler(request: Request):
-        return state.session_info
+        from .server import public_session_info
+        return public_session_info()
 
 #---------------------------------------------------------------------
 # Public API

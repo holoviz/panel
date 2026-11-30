@@ -39,7 +39,9 @@ from ..io.liveness import LivenessHandler
 from ..io.reload import record_modules, watch
 from ..io.resources import DIST_DIR
 from ..io.rest import REST_PROVIDERS
-from ..io.server import INDEX_HTML, get_static_routes, set_curdoc
+from ..io.server import (
+    INDEX_HTML, get_session_info_routes, get_static_routes, set_curdoc,
+)
 from ..io.state import state
 from ..util import edit_readonly, fullpath
 
@@ -534,7 +536,7 @@ class Serve(_BkServe):
         config.session_history = args.session_history
         if args.rest_session_info:
             pattern = REST_PROVIDERS['param'](files, 'rest')
-            patterns.extend(pattern)
+            patterns.extend(get_session_info_routes() + pattern)
             state.publish('session_info', state, ['session_info'])
 
         if args.num_threads is not None:

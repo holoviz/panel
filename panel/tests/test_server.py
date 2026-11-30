@@ -15,6 +15,7 @@ import pytest
 import requests
 
 from bokeh.events import ButtonClick
+from bokeh.util.token import get_session_id
 from packaging.version import Version
 
 from panel.config import config
@@ -24,7 +25,7 @@ from panel.io.resources import DIST_DIR, JS_VERSION
 from panel.io.server import (
     _MAX_APP_PATH_CHARS, _MAX_ROUTE_PARAM_VALUE_CHARS, INDEX_HTML, RootHandler,
     _normalize_app_path, _path_template_to_tornado_route, get_server,
-    set_curdoc,
+    public_session_info, set_curdoc,
 )
 from panel.layout import Row
 from panel.models import HTML as BkHTML
@@ -202,25 +203,42 @@ def _autoload_args(port, app):
     )
 
 
-def _page_token(port, app):
-    r = requests.get(f"http://localhost:{port}/{app}", timeout=10)
+AUTH_PASSWORD = 'secret-password'
+AUTH_COOKIE_SECRET = 'cookie-secret'
+
+
+def _login(port, user):
+    client = requests.Session()
+    client.post(
+        f"http://localhost:{port}/login", data={'username': user, 'password': AUTH_PASSWORD},
+        timeout=10
+    )
+    assert 'user' in client.cookies
+    return client
+
+
+def _page_token(port, app, client=requests, **params):
+    r = client.get(f"http://localhost:{port}/{app}", params=params, timeout=10)
     assert r.status_code == 200
     return r.text.split('"token":')[1].split('"')[1]
 
 
-async def _ws_open(port, app, token):
+async def _ws_open(port, app, token, client=None):
     """
     Opens the websocket of an app with the given session token and returns
     the HTTP status of a rejected handshake, 'ACK' if the session was opened
     or None if the server closed the connection.
     """
-    from tornado.httpclient import HTTPClientError
+    from tornado.httpclient import HTTPClientError, HTTPRequest
     from tornado.websocket import websocket_connect
 
+    headers = {}
+    if client is not None:
+        headers['Cookie'] = '; '.join(f'{k}={v}' for k, v in client.cookies.items())
     try:
         ws = await websocket_connect(
-            f"ws://localhost:{port}/{app}/ws", subprotocols=['bokeh', token],
-            connect_timeout=10
+            HTTPRequest(f"ws://localhost:{port}/{app}/ws", headers=headers, connect_timeout=10),
+            subprotocols=['bokeh', token]
         )
     except HTTPClientError as e:
         return e.code
@@ -569,6 +587,40 @@ def test_server_session_info():
     html._server_destroy(session_context)
     state._destroy_session(session_context)
     assert state.session_info['live'] == 0
+
+
+def test_server_session_info_endpoint_hides_session_ids():
+    try:
+        port = serve_and_wait({'app': Markdown('# Title')}, session_history=5)
+        session_id = get_session_id(_page_token(port, 'app'))
+        r = requests.get(f"http://127.0.0.1:{port}/rest/session_info", timeout=10)
+    finally:
+        config.session_history = 0
+    assert r.status_code == 200
+    assert r.json() == {'session_info': public_session_info()}
+    assert session_id in state.session_info['sessions']
+    assert session_id not in r.text
+    sessions = r.json()['session_info']['sessions']
+    assert len(sessions) == 1
+    assert list(sessions.values()) == list(state.session_info['sessions'].values())
+
+
+def test_server_session_info_endpoint_requires_authentication():
+    try:
+        port = serve_and_wait(
+            {'app': Markdown('# Title')}, session_history=5,
+            basic_auth=AUTH_PASSWORD, cookie_secret=AUTH_COOKIE_SECRET
+        )
+        url = f"http://localhost:{port}/rest/session_info"
+        r = requests.get(url, timeout=10, allow_redirects=False)
+        assert r.status_code == 302
+        assert 'login' in r.headers['location']
+        r = _login(port, 'alice').get(url, timeout=10)
+    finally:
+        config.session_history = 0
+    assert r.status_code == 200
+    assert r.headers['Content-Type'].startswith('application/json')
+    assert 'session_info' in r.json()
 
 
 def test_server_periodic_async_callback(server_implementation, threads):

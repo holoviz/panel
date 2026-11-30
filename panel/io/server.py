@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hashlib
 import inspect
+import json
 import logging
 import os
 import pathlib
@@ -37,6 +39,7 @@ from bokeh.embed.wrappers import wrap_in_script_tag
 from bokeh.server.contexts import _RequestProxy as BkRequestProxy
 from bokeh.server.server import Server as BokehServer
 from bokeh.server.urls import per_app_patterns, toplevel_patterns
+from bokeh.server.views.auth_request_handler import AuthRequestHandler
 from bokeh.server.views.autoload_js_handler import (
     AutoloadJsHandler as BkAutoloadJsHandler,
 )
@@ -282,6 +285,7 @@ def _initialize_session_info(session_context: SessionContext):
     state.param.trigger('session_info')
 
 state._on_session_created_internal.append(_initialize_session_info)
+
 
 #---------------------------------------------------------------------
 # Bokeh patches
@@ -1193,6 +1197,39 @@ class ProxyFallbackHandler(RequestHandler):
         self.on_finish()
 
 
+def public_session_info() -> dict[str, t.Any]:
+    """
+    Returns ``state.session_info`` with each session keyed by a digest of
+    its id, since a session id is all a client needs to connect to it.
+    """
+    info = state.session_info
+    sessions = {
+        hashlib.sha256(session_id.encode('utf-8')).hexdigest()[:16]: session
+        for session_id, session in info['sessions'].items()
+    }
+    return {**info, 'sessions': sessions}
+
+
+class SessionInfoHandler(AuthRequestHandler):
+    """
+    Serves ``state.session_info`` on ``/rest/session_info``, nested under a
+    ``session_info`` key as the param REST provider did.
+    """
+
+    @authenticated
+    def get(self):
+        self.set_header('Content-Type', 'application/json')
+        self.write(json.dumps({'session_info': public_session_info()}))
+
+
+def get_session_info_routes():
+    """
+    Returns the Tornado routes serving ``state.session_info``, which must
+    precede the param REST provider routes.
+    """
+    return [(r"/rest/session_info/?", SessionInfoHandler)]
+
+
 def get_static_routes(static_dirs):
     """
     Returns a list of tornado routes of StaticFileHandlers given a
@@ -1413,7 +1450,7 @@ def get_server(
         config.session_history = session_history
     if config.session_history != 0:
         pattern = REST_PROVIDERS['param']([], 'rest')
-        extra_patterns.extend(pattern)
+        extra_patterns.extend(get_session_info_routes() + pattern)
         state.publish('session_info', state, ['session_info'])
 
     if liveness:
