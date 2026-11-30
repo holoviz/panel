@@ -259,6 +259,35 @@ def test_oauth_user_data_is_bound_to_user(encrypted, monkeypatch):
         assert _decode_user_data(json.dumps(user_data), 'alice') is None
 
 
+def test_oauth_user_data_with_binary_encryption(monkeypatch):
+    from panel.auth import _decode_user_data, _encode_user_data
+
+    class XorEncryption:
+        def encrypt(self, value):
+            return bytes(b ^ 0xAA for b in value)
+
+        def decrypt(self, value):
+            return bytes(b ^ 0xAA for b in value)
+
+    monkeypatch.setattr(state, 'encryption', XorEncryption())
+    user_data = {'access_token': 'a', 'refresh_token': 'r', 'expiry': None}
+    with config.set(cookie_secret=COOKIE_SECRET):
+        encoded = _encode_user_data('alice', user_data)
+        assert _decode_user_data(encoded, 'alice') == user_data
+
+
+@pytest.mark.parametrize('value', [
+    '\ud800',
+    '2|1:0|10:1700000000|15:oauth_user_data|4:\ud800|' + '0' * 64,
+    None, 12, ['a'], {'a': 1},
+], ids=['surrogate', 'signed-shape-surrogate', 'none', 'int', 'list', 'dict'])
+def test_oauth_decode_user_data_ignores_malformed_values(value):
+    from panel.auth import _decode_user_data
+
+    with config.set(cookie_secret=COOKIE_SECRET):
+        assert _decode_user_data(value, 'alice') is None
+
+
 def test_oauth_unsigned_user_cookie_does_not_select_user_data():
     from http.cookies import Morsel
 
@@ -278,11 +307,12 @@ def test_oauth_unsigned_user_cookie_does_not_select_user_data():
     try:
         with config.set(cookie_secret=COOKIE_SECRET):
             app = Application()
-            assert 'user_data' not in app.process_request(Request('alice'))
+            assert 'oauth_user_data' not in app.process_request(Request('alice'))
             forged = create_signed_value('wrong-secret', 'user', 'alice').decode()
-            assert 'user_data' not in app.process_request(Request(forged))
+            assert 'oauth_user_data' not in app.process_request(Request(forged))
             signed = create_signed_value(COOKIE_SECRET, 'user', 'alice').decode()
-            user_data = app.process_request(Request(signed))['user_data']
-            assert _decode_user_data(user_data, 'alice')['access_token'] == 'a'
+            request_data = app.process_request(Request(signed))
+            assert 'user_data' not in request_data
+            assert _decode_user_data(request_data['oauth_user_data'], 'alice')['access_token'] == 'a'
     finally:
         state._oauth_user_overrides.clear()

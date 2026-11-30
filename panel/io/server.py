@@ -763,6 +763,7 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
                 signed=self.application.sign_sessions
             )
             extra_payload = get_token_payload(session.token)
+            extra_payload.pop('oauth_user_data', None)
             extra_payload.update(payload)
             del extra_payload['session_expiry']
             token = generate_jwt_token(
