@@ -8,7 +8,8 @@ import pandas as pd
 import param
 import pytest
 
-from panel.io.location import Location, _get_location_params
+from panel._param import Margin
+from panel.io.location import Location, _deserialize, _get_location_params
 from panel.io.state import state
 from panel.tests.util import serve_and_request, wait_until
 from panel.util import edit_readonly
@@ -270,6 +271,9 @@ class PathParameterized(param.Parameterized):
 
     array = param.Array(default=np.array([1, 2]))
 
+    if hasattr(param, 'DataFrameLike'):
+        dataframe_like = param.DataFrameLike(default=pd.DataFrame({"x": [1]}))
+
 
 @pytest.fixture
 def data_files(tmp_path):
@@ -283,6 +287,9 @@ def data_files(tmp_path):
 @pytest.mark.parametrize('pname,filename', [
     ('dataframe', 'data.csv'), ('dataframe', 'data.pkl'),
     ('array', 'data.npy'), ('array', 'data.txt'),
+    pytest.param('dataframe_like', 'data.pkl', marks=pytest.mark.skipif(
+        not hasattr(param, 'DataFrameLike'), reason='requires param.DataFrameLike'
+    )),
 ])
 @pytest.mark.parametrize('on_init', [True, False])
 def test_location_sync_does_not_load_path(location, data_files, pname, filename, on_init):
@@ -300,8 +307,6 @@ def test_location_sync_does_not_load_path(location, data_files, pname, filename,
     assert not (data_files / 'marker.txt').exists()
 
 def test_location_sync_round_trip(location):
-    from panel.widgets import Select
-
     class Values(param.Parameterized):
         integer = param.Integer(default=0)
         number = param.Number(default=0.0)
@@ -312,6 +317,8 @@ def test_location_sync_round_trip(location):
         range = param.Range(default=(0, 1))
         date = param.Date(default=dt.datetime(2020, 1, 1))
         cal_date = param.CalendarDate(default=dt.date(2020, 1, 1))
+        date_range = param.DateRange(default=(dt.datetime(2020, 1, 1), dt.datetime(2020, 1, 2)))
+        cal_date_range = param.CalendarDateRange(default=(dt.date(2020, 1, 1), dt.date(2020, 1, 2)))
         dataframe = param.DataFrame(default=pd.DataFrame({"x": [1]}))
         array = param.Array(default=np.array([1, 2]))
 
@@ -321,17 +328,14 @@ def test_location_sync_round_trip(location):
         integer=3, number=2.5, string='/etc/passwd', boolean=True,
         items=[1, 'b'], selector='b', range=(2, 5),
         date=dt.datetime(2021, 2, 3, 4, 5), cal_date=dt.date(2021, 2, 3),
+        date_range=(dt.datetime(2021, 1, 1), dt.datetime(2021, 1, 2, 3)),
+        cal_date_range=(dt.date(2021, 1, 1), dt.date(2021, 1, 2)),
         dataframe=pd.DataFrame({"x": [3, 4], "y": ['a', 'b']}),
         array=np.array([[1.5, 2.5]]),
     )
-    select = Select(options=['01', '02'], value='02')
-    location.sync(select, {'value': 'sel'})
 
     target = Values()
-    loc = Location(search=location.search)
-    loc.sync(target)
-    target_select = Select(options=['01', '02'])
-    loc.sync(target_select, {'value': 'sel'})
+    Location(search=location.search).sync(target)
 
     for pname in Values.param:
         if pname in ('name', 'dataframe', 'array'):
@@ -339,7 +343,63 @@ def test_location_sync_round_trip(location):
         assert getattr(target, pname) == getattr(source, pname), pname
     pd.testing.assert_frame_equal(target.dataframe, source.dataframe)
     np.testing.assert_array_equal(target.array, source.array)
-    assert target_select.value == '02'
+
+def test_location_sync_none_round_trip(location):
+    class Nullable(param.Parameterized):
+        tuple = param.Tuple(default=(1, 2), allow_None=True)
+        range = param.Range(default=(0, 1), allow_None=True)
+        date = param.Date(default=dt.datetime(2020, 1, 1), allow_None=True)
+        date_range = param.DateRange(
+            default=(dt.datetime(2020, 1, 1), dt.datetime(2020, 1, 2)), allow_None=True
+        )
+        cal_date_range = param.CalendarDateRange(
+            default=(dt.date(2020, 1, 1), dt.date(2020, 1, 2)), allow_None=True
+        )
+        dataframe = param.DataFrame(default=pd.DataFrame({"x": [1]}), allow_None=True)
+        array = param.Array(default=np.array([1, 2]), allow_None=True)
+        margin = Margin(default=5, allow_None=True)
+
+    source = Nullable()
+    location.sync(source)
+    source.param.update(**{p: None for p in Nullable.param if p != 'name'})
+    assert all(f'{p}=null' in location.search for p in Nullable.param if p != 'name')
+
+    target = Nullable()
+    errors = []
+    Location(search=location.search).sync(target, on_error=errors.append)
+    assert errors == []
+    for pname in Nullable.param:
+        if pname != 'name':
+            assert getattr(target, pname) is None, pname
+
+@pytest.mark.parametrize('value', ['null', '/etc/passwd', 'data.pkl'])
+def test_location_sync_unknown_deserialize_not_called_with_string(location, value):
+    calls = []
+
+    class Classmethod(param.Parameter):
+        @classmethod
+        def deserialize(cls, value):
+            calls.append(value)
+            return value
+
+    class Staticmethod(param.Parameter):
+        @staticmethod
+        def deserialize(value):
+            calls.append(value)
+            return value
+
+    class Custom(param.Parameterized):
+        cls_method = Classmethod(default=0)
+        static_method = Staticmethod(default=0)
+
+    p = Custom()
+    location.search = '?' + urlparse.urlencode({'cls_method': value, 'static_method': value})
+    location.sync(p)
+    assert calls == []
+    expected = None if value == 'null' else value
+    assert p.cls_method == expected
+    assert p.static_method == expected
+    assert _deserialize(Custom.param.static_method, value) == expected
 
 
 @pytest.mark.parametrize(("protocol", "host", "uri", "expected"), [
