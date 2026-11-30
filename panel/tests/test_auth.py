@@ -13,7 +13,7 @@ from tornado.httpclient import HTTPRequest, HTTPResponse
 from tornado.web import HTTPError
 
 from panel.auth import (
-    BasicAuthProvider, OAuthLoginHandler, decode_response_body,
+    BasicAuthProvider, OAuthLoginHandler, cookie_options, decode_response_body,
 )
 from panel.config import config
 
@@ -118,3 +118,16 @@ def test_basic_auth_provider_reads_custom_templates_as_utf8(tmp_path):
     assert provider._login_template.render() == '<p>login: 안녕하세요 ✅</p>'
     assert provider._logout_template.render() == '<p>logout: 안녕하세요 ✅</p>'
     assert provider._error_template.render() == '<p>error: 안녕하세요 ✅</p>'
+
+
+@pytest.mark.parametrize('protocol', ['http', 'https'])
+def test_cookie_options(protocol):
+    handler = Mock()
+    handler.request.protocol = protocol
+    with config.set(cookie_path='/app/'):
+        options = cookie_options(handler)
+        assert cookie_options(handler, path='/')['path'] == '/'
+    assert options == {
+        'httponly': True, 'samesite': 'Lax', 'path': '/app/',
+        **({'secure': True} if protocol == 'https' else {})
+    }

@@ -648,6 +648,134 @@ def test_autoload_js(port):
     assert f"http://localhost:{port}/static/extensions/panel/panel.min.js" in r.content.decode('utf-8')
 
 
+TRUSTED = 'http://trusted.example'
+EVIL = 'http://evil.example'
+
+# The headers of an autoload.js request and whether the token may carry the
+# credentials of the request.
+AUTOLOAD_CREDENTIAL_CASES = [
+    ({}, True),
+    ({'Sec-Fetch-Site': 'same-origin'}, True),
+    ({'Sec-Fetch-Site': 'none'}, True),
+    ({'Origin': TRUSTED, 'Sec-Fetch-Site': 'cross-site'}, True),
+    ({'Sec-Fetch-Site': 'cross-site', 'Referer': f'{TRUSTED}/page'}, True),
+    ({'Origin': EVIL, 'Sec-Fetch-Site': 'cross-site'}, False),
+    ({'Origin': EVIL}, False),
+    ({'Origin': 'null', 'Sec-Fetch-Site': 'cross-site'}, False),
+    ({'Sec-Fetch-Site': 'cross-site', 'Referer': f'{EVIL}/page'}, False),
+    ({'Sec-Fetch-Site': 'cross-site'}, False),
+    ({'Sec-Fetch-Site': 'same-site', 'Referer': 'http://sub.trusted.example/'}, False),
+]
+
+
+@pytest.mark.parametrize('headers, allowed', AUTOLOAD_CREDENTIAL_CASES)
+def test_credentials_allowed(headers, allowed):
+    from types import SimpleNamespace
+
+    from bokeh.server.request import Headers
+
+    from panel.io.server import credentials_allowed
+
+    request = SimpleNamespace(headers=Headers(headers), host='localhost:5006')
+    assert credentials_allowed(request, ['trusted.example:80']) is allowed
+
+
+def test_credentials_allowed_same_host_origin():
+    from types import SimpleNamespace
+
+    from bokeh.server.request import Headers
+
+    from panel.io.server import credentials_allowed
+
+    headers = Headers({'Origin': 'http://localhost:5006', 'Sec-Fetch-Site': 'cross-site'})
+    assert credentials_allowed(SimpleNamespace(headers=headers, host='localhost:5006'), [])
+
+
+def _token_payload(response):
+    from bokeh.util.token import get_token_payload
+
+    assert response.status_code == 200
+    return get_token_payload(re.search(r'"token":"([^"]+)"', response.text).group(1))
+
+
+def test_autoload_js_credentials_follow_websocket_allowlist(port, server_implementation):
+    serve_and_wait(
+        {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
+        cookie_secret="cookie-secret", websocket_origin=['trusted.example']
+    )
+    session = requests.Session()
+    r = session.post(
+        f"http://localhost:{port}/login",
+        data={'username': 'alice', 'password': 'secret-password'}
+    )
+    assert r.status_code == 200
+    url = f"http://localhost:{port}/app/autoload.js?{_autoload_args(port, 'app')}"
+    credentials = {
+        'Authorization': 'Bearer token', 'X-Forwarded-User': 'alice',
+        'X-Forwarded-For': '10.0.0.1',
+    }
+    for headers, allowed in AUTOLOAD_CREDENTIAL_CASES:
+        r = session.get(url, headers={**headers, **credentials}, timeout=10)
+        assert r.headers['Cache-Control'] == 'no-store'
+        payload = _token_payload(r)
+        assert ('user' in payload['cookies']) is allowed, headers
+        if not allowed:
+            assert payload['cookies'] == {}, headers
+            token_headers = {h.lower() for h in payload['headers']}
+            assert not {'authorization', 'cookie', 'x-forwarded-user'} & token_headers, headers
+            assert 'x-forwarded-for' in token_headers, headers
+            assert 'user_data' not in payload
+
+
+def test_autoload_js_cors_headers(port, server_implementation):
+    serve_and_wait(
+        {'app': Markdown('# App')}, port=port, websocket_origin=['trusted.example']
+    )
+    url = f"http://localhost:{port}/app/autoload.js?{_autoload_args(port, 'app')}"
+
+    r = requests.get(url, headers={'Origin': EVIL}, timeout=10)
+    assert r.headers['Access-Control-Allow-Origin'] == '*'
+    assert 'Access-Control-Allow-Credentials' not in r.headers
+
+    r = requests.get(url, headers={'Origin': TRUSTED}, timeout=10)
+    assert r.headers['Access-Control-Allow-Origin'] == TRUSTED
+    assert r.headers['Access-Control-Allow-Credentials'] == 'true'
+    assert 'Origin' in r.headers['Vary']
+
+    r = requests.options(url, headers={
+        'Origin': TRUSTED, 'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'x-custom'
+    }, timeout=10)
+    assert r.status_code in (200, 204)
+    assert r.headers['Access-Control-Allow-Origin'] == TRUSTED
+    assert r.headers['Access-Control-Allow-Credentials'] == 'true'
+    assert r.headers['Access-Control-Allow-Headers'] == 'x-custom'
+
+    r = requests.options(url, headers={
+        'Origin': EVIL, 'Access-Control-Request-Method': 'GET'
+    }, timeout=10)
+    assert r.headers['Access-Control-Allow-Origin'] == '*'
+    assert 'Access-Control-Allow-Credentials' not in r.headers
+
+
+def test_auth_cookies_secure_behind_tls_proxy(port):
+    serve_and_wait(
+        {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
+        cookie_secret="cookie-secret", use_xheaders=True
+    )
+    for proto, secure in (('http', False), ('https', True)):
+        r = requests.post(
+            f"http://localhost:{port}/login", allow_redirects=False,
+            data={'username': 'alice', 'password': 'secret-password'},
+            headers={'X-Forwarded-Proto': proto}, timeout=10
+        )
+        assert r.status_code == 302
+        user = next(c for c in r.raw.headers.getlist('Set-Cookie') if c.startswith('user='))
+        attributes = user.split('; ')
+        assert 'SameSite=Lax' in attributes
+        assert ('Secure' in attributes) is secure
+
+
 def test_server_async_callbacks(server_implementation):
     button = Button(label='Click')
 
