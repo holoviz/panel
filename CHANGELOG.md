@@ -2,11 +2,13 @@
 
 ## Version 1.9.6
 
-Panel 1.9.6 is a security release that backports the 1.11.2 fix for the Jupyter preview server extension to Python 3.10 and 3.11, which Panel 1.11 no longer supports. Panel 1.10.x is not patched, so users of 1.10.x should upgrade to 1.11.2. We recommend that everyone who runs a Jupyter server with Panel installed upgrades. The extension is enabled by default, and if you cannot upgrade right away you can turn it off with `jupyter server extension disable panel.io.jupyter_server_extension`.
+Panel 1.9.6 is a security release for Python 3.10 and 3.11 that backports the fixes in 1.11.2 and 1.10.2. We recommend that all users upgrade. The Jupyter preview server extension is enabled by default, and if you cannot upgrade right away you can turn it off with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), @NotAFlightRisk and @gistrec for reporting these issues responsibly.
 
 ### 🔒 Security
 
 * Harden the Jupyter preview server extension (`panel.io.jupyter_server_extension`) against code injection and cross-site requests ([GHSA-4jp4-79rh-q63h](https://github.com/holoviz/panel/security/advisories/GHSA-4jp4-79rh-q63h))
+* Escape the `Str` pane's text before rendering it as HTML ([GHSA-fwj9-wv8q-h7x9](https://github.com/holoviz/panel/security/advisories/GHSA-fwj9-wv8q-h7x9))
+* Reject OAuth logins with an empty `state` parameter ([GHSA-3349-j265-r4mf](https://github.com/holoviz/panel/security/advisories/GHSA-3349-j265-r4mf))
 * **Behaviour change:** A preview link opened from outside the Jupyter page, such as a link on another site, a bookmark or a typed URL, now shows a confirmation page before a kernel is started
 * **Behaviour change:** Preview paths must point to an existing file under the Jupyter server root; absolute paths and paths outside the root are rejected
 * **Behaviour change:** Only Python kernels can be selected with the `kernel` argument
