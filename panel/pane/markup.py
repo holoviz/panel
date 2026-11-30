@@ -209,7 +209,7 @@ class HTMLBasePane(ModelPane):
         self._stream_last[ref] = time.monotonic()
         with unlocked():
             self._update_object(ref, doc, root, self._models[ref][1], comm)
-        if comm and 'embedded' not in root.tags:
+        if comm and root not in state._embedded:
             push(doc, comm)
 
     def _update(self, ref: str, model: Model) -> None:

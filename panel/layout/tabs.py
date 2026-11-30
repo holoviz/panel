@@ -11,6 +11,7 @@ import param
 
 from bokeh.models import Spacer as BkSpacer, TabPanel as BkTabPanel
 
+from ..io.state import state
 from ..models.tabs import Tabs as BkTabs
 from ..viewable import Layoutable
 from .base import NamedListPanel
@@ -196,10 +197,7 @@ class Tabs(NamedListPanel):
             pref = id(pane)
             hidden = self.dynamic and i != self.active
             panel = panels.get(pref)
-            prev_hidden = (
-                hasattr(panel, 'child') and isinstance(panel.child, BkSpacer) and
-                panel.child.tags == ['hidden']
-            )
+            prev_hidden = hasattr(panel, 'child') and panel.child in state._hidden_tab_spacers
 
             # If object has not changed, we have not toggled between
             # hidden and unhidden state or the tabs are not
@@ -222,7 +220,7 @@ class Tabs(NamedListPanel):
                     if (v := getattr(pane, k)) is not None:
                         params[k] = v
                 child = BkSpacer(**params)
-                child.tags = ['hidden']
+                state._hidden_tab_spacers.add(child)
             else:
                 try:
                     rendered[pref] = child = pane._acquire_model(doc, root, model, comm)

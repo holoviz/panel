@@ -1,6 +1,9 @@
 # Developing custom models
 
 Panel ships with a number of custom Bokeh models, which have both Python and Javascript components.
+
+Panel reserves `Model.user_data` on the Bokeh models it creates for its own metadata. This includes notification roots and callbacks. Extensions can store their own data in `PanelMetadata.extra` on those models. Use a distinct key for each extension to avoid collisions. Panel leaves `user_data` on Bokeh models supplied by applications unchanged.
+
 When developing Panel these custom models have to be compiled.
 This happens automatically with `pip install -e .` or `pixi run install`, however when running actively developing you can rebuild the extension with `panel build panel` from the source directory. The `build` command is just an alias for `bokeh build`; see
 the [Bokeh developer guide](https://docs.bokeh.org/en/latest/docs/dev_guide/setup.html) for more information about developing bokeh models.

@@ -243,6 +243,7 @@ def create_linked_datamodel(obj, root=None):
     if root:
         props['name'] = f"{root.ref['id']}-{id(obj)}"
     model = model(**props)
+    state._data_model_refs[model] = []
     _changing = []
 
     def cb_bokeh(attr, old, new):
@@ -262,11 +263,11 @@ def create_linked_datamodel(obj, root=None):
         try:
             _changing.extend(list(update))
 
-            tags = [tag for tag in model.tags if tag.startswith('__ref:')]
+            refs = state._data_model_refs[model]
             if root:
                 ref = root.ref['id']
-            elif tags:
-                ref = tags[0].split('__ref:')[-1]
+            elif refs:
+                ref = refs[0]
             else:
                 ref = None
 
@@ -275,7 +276,7 @@ def create_linked_datamodel(obj, root=None):
                 if comm or state._unblocked(doc) or not doc.session_context:
                     with unlocked():
                         model.update(**update)
-                    if comm and 'embedded' not in root_model.tags:
+                    if comm and root_model not in state._embedded:
                         push(doc, comm)
                 else:
                     cb = partial(model.update, **update)

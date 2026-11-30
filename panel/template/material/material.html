@@ -43,7 +43,7 @@
           <div id="header-items">
             {% for doc in docs %}
             {% for root in doc.roots %}
-            {% if "header" in root.tags %}
+            {% if root.name in render_items_by_role["header"] %}
             {{ embed(root) | indent(8) }}
             {% endif %}
             {% endfor %}
@@ -65,7 +65,7 @@
       <div class="mdc-list">
 	{% for doc in docs %}
 	{% for root in doc.roots %}
-	{% if "nav" in root.tags %}
+	{% if root.name in render_items_by_role["nav"] %}
 	{{ embed(root) | indent(8) }}
 	{% endif %}
 	{% endfor %}
@@ -82,7 +82,7 @@
       {% endif %}
       {% for doc in docs %}
       {% for root in doc.roots %}
-      {% if "main" in root.tags %}
+      {% if root.name in render_items_by_role["main"] %}
       {{ embed(root) | indent(4) }}
       {% endif %}
       {% endfor %}
@@ -98,7 +98,7 @@
 	  <div class="mdc-dialog__content" id="my-dialog-content">
 	    {% for doc in docs %}
 	    {% for root in doc.roots %}
-	    {% if "modal" in root.tags %}
+	    {% if root.name in render_items_by_role["modal"] %}
 	    {{ embed(root) | indent(4) }}
 	    {% endif %}
 	    {% endfor %}

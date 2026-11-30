@@ -115,7 +115,7 @@ def push_on_root(ref: str):
     if ref not in state._views:
         return
     (self, root, doc, comm) = state._views[ref]
-    if comm and 'embedded' not in root.tags:
+    if comm and root not in state._embedded:
         push(doc, comm)
 
 DOC_NB_JS: Template = _env.get_template("doc_nb_js.js")

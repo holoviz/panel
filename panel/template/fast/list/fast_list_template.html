@@ -96,7 +96,7 @@ document.addEventListener('DOMContentLoaded', (event) => {
 	<div id="header-items">
 	  {% for doc in docs %}
 	  {% for root in doc.roots %}
-	  {% if "header" in root.tags %}
+	  {% if root.name in render_items_by_role["header"] %}
 	  {{ embed(root) | indent(8) }}
 	  {% endif %}
 	  {% endfor %}
@@ -145,7 +145,7 @@ document.addEventListener('DOMContentLoaded', (event) => {
 	  {% if nav %}
 	  {% for doc in docs %}
 	  {% for root in doc.roots %}
-	  {% if "nav" in root.tags %}
+	  {% if root.name in render_items_by_role["nav"] %}
 	  {{ embed(root) | indent(8) }}
 	  {% endif %}
 	  {% endfor %}
@@ -164,7 +164,7 @@ document.addEventListener('DOMContentLoaded', (event) => {
 	{% endif %}
 	{% for doc in docs %}
 	{% for root in doc.roots %}
-	{% if "main" in root.tags %}
+	{% if root.name in render_items_by_role["main"] %}
         <div class="card-margin {{ sizing_modes[root.id] }}">
 	  {% if main_layout %}
 	  <fast-card class="pn-wrapper">
@@ -196,7 +196,7 @@ document.addEventListener('DOMContentLoaded', (event) => {
       {% if right_nav %}
       {% for doc in docs %}
       {% for root in doc.roots %}
-      {% if "right_nav" in root.tags %}
+      {% if root.name in render_items_by_role["right_nav"] %}
       {{ embed(root) | indent(8) }}
       {% endif %}
       {% endfor %}
@@ -213,7 +213,7 @@ document.addEventListener('DOMContentLoaded', (event) => {
         <div class="pn-modal-content">
           {% for doc in docs %}
           {% for root in doc.roots %}
-          {% if "modal" in root.tags %}
+          {% if root.name in render_items_by_role["modal"] %}
           {{ embed(root) | indent(10) }}
           {% endif %}
           {% endfor %}

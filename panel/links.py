@@ -16,6 +16,7 @@ from bokeh.models import CustomJS, LayoutDOM, Model as BkModel
 from .io.datamodel import create_linked_datamodel
 from .io.loading import _item_loading_css_classes
 from .models import ReactiveESM, ReactiveHTML
+from .models.metadata import PanelMetadata
 from .reactive import Reactive
 from .util.warnings import PanelUserWarning, warn
 from .viewable import Viewable
@@ -540,7 +541,8 @@ class CallbackGenerator:
             list(src_model.js_event_callbacks.values()) # type: ignore
         )
         # Skip registering callback if already registered
-        if any(link_id in cb.tags for cbs in callbacks for cb in cbs):
+        if any(isinstance(cb.user_data, PanelMetadata) and cb.user_data.link_id == link_id
+               for cbs in callbacks for cb in cbs):
             return
 
         self._initialize_models(link, source, src_model, src_spec[1], target, tgt_model, tgt_spec[1])
@@ -551,7 +553,7 @@ class CallbackGenerator:
         else:
             code = f"try {{ {code} }} catch(err) {{ console.log(err) }}"
 
-        src_cb = CustomJS(args=references, code=code, tags=[link_id])
+        src_cb = CustomJS(args=references, code=code, user_data=PanelMetadata(link_id=link_id))
         changes, events = self._get_triggers(link, src_spec)
         properties = src_model.properties()
         for ch in changes:
@@ -575,7 +577,7 @@ class CallbackGenerator:
         reverse_references = dict(references)
         reverse_references['source'] = tgt_model
         reverse_references['target'] = src_model
-        tgt_cb = CustomJS(args=reverse_references, code=code, tags=[link_id])
+        tgt_cb = CustomJS(args=reverse_references, code=code, user_data=PanelMetadata(link_id=link_id))
         changes, events = self._get_triggers(link, (None, tgt_prop))
         properties = tgt_model.properties()
         for ch in changes:

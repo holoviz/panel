@@ -75,7 +75,7 @@ class VideoStream(Widget):
         for ref, (m, _) in self._models.copy().items():
             m.snapshot = not m.snapshot
             (self, root, doc, comm) = state._views[ref]
-            if comm and 'embedded' not in root.tags:
+            if comm and root not in state._embedded:
                 push(doc, comm)
 
 

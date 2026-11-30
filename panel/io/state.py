@@ -43,7 +43,7 @@ if t.TYPE_CHECKING:
 
     from bokeh.application.application import SessionContext
     from bokeh.document import Document
-    from bokeh.model import Model
+    from bokeh.model import DataModel, Model
     from bokeh.models import ImportedStyleSheet, InlineStyleSheet
     from bokeh.server.contexts import ApplicationContext, BokehSessionContext
     from bokeh.server.session import ServerSession
@@ -211,6 +211,9 @@ class _state(param.Parameterized):
 
     # An index of all currently active views
     _views: t.ClassVar[dict[str, tuple[Renderable, Model, Document, Comm | None]]] = {}
+    _embedded: t.ClassVar[WeakSet[Model]] = WeakSet()
+    _hidden_tab_spacers: t.ClassVar[WeakSet[Model]] = WeakSet()
+    _data_model_refs: t.ClassVar[WeakKeyDictionary[DataModel, list[str]]] = WeakKeyDictionary()
 
     # For templates to keep reference to their main root
     _fake_roots: t.ClassVar[list[str]] = []
@@ -1164,6 +1167,8 @@ class _state(param.Parameterized):
         self._locations.clear()
         self._templates.clear()
         self._views.clear()
+        self._embedded.clear()
+        self._hidden_tab_spacers.clear()
         self._connected.clear()
         self._loaded.clear()
         self.cache.clear()

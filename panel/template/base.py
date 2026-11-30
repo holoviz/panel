@@ -9,6 +9,7 @@ import sys
 import typing as t
 import uuid
 
+from collections import defaultdict
 from functools import partial
 from pathlib import Path, PurePath
 
@@ -144,6 +145,14 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         self._layout = self._build_layout()
         self._setup_design()
 
+    @property
+    def _render_items_by_role(self) -> defaultdict[str, set[str]]:
+        items_by_role = defaultdict(set)
+        for name, (_, roles) in self._render_items.items():
+            for role in roles:
+                items_by_role[role].add(name)
+        return items_by_role
+
     @param.depends('design', watch=True)
     def _setup_design(self):
         self._design = self.design(theme=self.theme)
@@ -230,7 +239,6 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
                 # Render root without pre-processing
                 model = obj.get_root(document, comm, preprocess=False)
                 model.name = name
-                model.tags = model.tags + [tag for tag in tags if tag not in model.tags]
                 mref = model.ref['id']
                 if isinstance(model, LayoutDOM):
                     sizing_modes[mref] = model.sizing_mode
@@ -294,6 +302,7 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         document._template_variables['template_resources'] = resources
         document._template_variables['sizing_modes'] = sizing_modes
         document._template_variables.update(self._render_variables)
+        document._template_variables['render_items_by_role'] = self._render_items_by_role
         return document
 
     def _repr_mimebundle_(
@@ -492,7 +501,8 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
 
         return save(
             self, filename, title, resources, self.template,
-            self._render_variables, embed, max_states, max_opts,
+            {**self._render_variables, 'render_items_by_role': self._render_items_by_role},
+            embed, max_states, max_opts,
             embed_json, json_prefix, save_path, load_path
         )
 

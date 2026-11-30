@@ -514,7 +514,7 @@ class Pane(PaneBase, Reactive):
             if comm or state._unblocked(doc) or not doc.session_context:
                 with unlocked():
                     self._update_object(ref, doc, root, parent, comm)
-                if comm and 'embedded' not in root.tags:
+                if comm and root not in state._embedded:
                     push(doc, comm)
             else:
                 cb = partial(self._update_object, ref, doc, root, parent, comm)

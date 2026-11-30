@@ -238,7 +238,7 @@ def embed_state(panel, model, doc, max_states=1000, max_opts=3,
         return
     _, _, _, comm = state._views[ref]
 
-    model.tags.append('embedded')
+    state._embedded.add(model)
 
     def is_embeddable(object):
         if not isinstance(object, Widget) or object.disabled:

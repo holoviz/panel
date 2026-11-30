@@ -216,10 +216,10 @@ def test_synced_params_cached_until_parameter_added():
 def test_drop_default_properties():
     properties = {
         'text': 'A', 'visible': True, 'disabled': False, 'width': 100,
-        'css_classes': [], 'styles': {}, 'tags': ['tag'], 'sizing_mode': None,
+        'css_classes': [], 'styles': {}, 'name': 'tag', 'sizing_mode': None,
     }
     assert drop_default_properties(Div, properties) == {
-        'text': 'A', 'width': 100, 'tags': ['tag']
+        'text': 'A', 'width': 100, 'name': 'tag'
     }
 
     # Values must match the type of the default to be dropped, bokeh

@@ -10,7 +10,7 @@ COVERAGE_CORE = "sysmon"
 
 [environments]
 default = [
-    "py312",
+    "py313",
     "required",
     "optional",
     "test-core",
@@ -22,10 +22,6 @@ default = [
     "doc",
     "dev",
 ]
-
-[environments.test-312]
-features = ["py312", "required", "test-core", "optional", "test-example", "test-unit-task"]
-no-default-feature = true
 
 [environments.test-313]
 features = ["py313", "required", "test-core", "optional", "test-example", "test-unit-task"]
@@ -48,11 +44,11 @@ features = ["py314", "required", "test-core", "test-unit-task"]
 no-default-feature = true
 
 [environments.test-type]
-features = ["py312", "required", "type", "optional"]
+features = ["py313", "required", "type", "optional"]
 no-default-feature = true
 
 [environments.docs]
-features = ["py312", "required", "optional", "doc"]
+features = ["py313", "required", "optional", "doc"]
 no-default-feature = true
 
 # The homepage builds with Node and deploys to the site root on a different schedule than
@@ -63,15 +59,15 @@ features = ["homepage"]
 no-default-feature = true
 
 [environments.build]
-features = ["py312", "required", "build"]
+features = ["py313", "required", "build"]
 no-default-feature = true
 
 [environments.lint]
-features = ["py312", "lint"]
+features = ["py313", "lint"]
 no-default-feature = true
 
 [environments.lite]
-features = ["py312", "required", "lite"]
+features = ["py313", "required", "lite"]
 no-default-feature = true
 
 [feature.required.dependencies]
@@ -81,7 +77,6 @@ nomkl = "*"
 pip = "*"
 # Required
 nh3 = "*"
-bokeh = ">=3.10.0,<3.11.0a0"
 panel-material-ui = ">=0.16.6,<0.18"
 linkify-it-py = "*"
 markdown = "*"
@@ -97,15 +92,15 @@ requests = "*"
 tqdm = ">=4.48.0"
 typing_extensions = "*"
 
+[feature.required.pypi-dependencies]
+bokeh = ">=4.0.0.dev11,<4.1.0"
+
 [feature.required.tasks]
 install = { cmd = 'python -m pip install --no-deps --disable-pip-version-check -e .', description = "Install Panel in editable mode" }
 # Rebuilds panel/dist/ui without a full reinstall; watch-ui additionally
 # recompiles on every JSX change for the `panel serve --dev` loop.
 build-ui = { cmd = 'panel compile panel.ui --file-loaders woff woff2', description = "Rebuild the panel.ui bundle" }
 watch-ui = { cmd = 'panel compile panel.ui --file-loaders woff woff2 --unminified --watch', description = "Rebuild the panel.ui bundle on every change" }
-
-[feature.py312.dependencies]
-python = "3.12.*"
 
 [feature.py313.dependencies]
 python = "3.13.*"
@@ -333,7 +328,6 @@ panel-material-ui = ">=0.16.6,<0.18"
 pip = "*"
 selenium = "*"
 numpydoc = "*"
-pydeck = ">=0.8"  # Add back to examples, when it support ipywidgets 8.0
 sphinx = ">=9"
 
 [feature.doc.tasks]
