@@ -21,6 +21,7 @@ Panel 1.9.6 is a security release for Python 3.10 and 3.11 that backports the fi
 * **Behaviour change:** The WebSocket, static and component routes of the extension require Jupyter authentication
 * **Behaviour change:** Remove the unused single-notebook mode of the extension, configured with the `notebook_path` handler argument
 * **Behaviour change:** `/rest/session_info` and the FastAPI `/session_info` endpoint key sessions by a digest of the session id instead of the id itself
+* **Behaviour change:** The `is_guest` cookie is now signed and only honoured on paths that allow guest access, and an unsigned one is ignored; check `pn.state.user == 'guest'` instead of reading the cookie
 
 ## Version 1.9.5
 
