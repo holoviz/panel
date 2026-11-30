@@ -1,3 +1,5 @@
+from urllib.parse import quote
+
 import pytest
 
 try:
@@ -44,3 +46,17 @@ def test_fast_list_template_updates(page):
     expect(page.locator(".markdown").locator("div")).to_have_text('Initial\n')
     md.object = 'Updated'
     expect(page.locator(".markdown").locator("div")).to_have_text('Updated\n')
+
+
+def test_fast_list_template_unknown_theme_query_arg(page):
+    payload = '<img src=x onerror="document.title=\'XSS\'">'
+
+    def app():
+        return FastListTemplate(main=[Markdown('Initial')])
+
+    serve_component(page, app, suffix=f'/?theme={quote(payload)}')
+
+    expect(page.locator(".markdown").locator("div")).to_have_text('Initial\n')
+    expect(page.locator('.alert')).to_have_count(0)
+    expect(page.locator('img[src="x"]')).to_have_count(0)
+    assert page.title() != 'XSS'

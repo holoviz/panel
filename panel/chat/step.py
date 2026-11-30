@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import traceback
 import typing as t
 
@@ -15,7 +16,8 @@ from ..util import edit_readonly
 from ..viewable import Child
 from ..widgets.indicators import BooleanStatus
 from .utils import (
-    avatar_lookup, build_avatar_pane, serialize_recursively, stream_to,
+    avatar_lookup, build_avatar_pane, code_fence, serialize_recursively,
+    stream_to,
 )
 
 if t.TYPE_CHECKING:
@@ -148,9 +150,9 @@ class ChatStep(Card):
                 # convert to str to wrap repr in apostrophes
                 self._failed_title = f"Error: {exc_type.__name__!r}"
                 if self.context_exception == "summary" or self.context_exception == "raise":
-                    exc_msg = f"{exc_value}"
+                    exc_msg = html.escape(f"{exc_value}", quote=False)
                 elif self.context_exception == "verbose":
-                    exc_msg = "```python\n" + "\n".join(traceback.format_exception(exc_type, exc_value, tb)) + "\n```"
+                    exc_msg = code_fence("\n".join(traceback.format_exception(exc_type, exc_value, tb)), block=True)
                 else:
                     exc_msg = None
 

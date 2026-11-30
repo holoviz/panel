@@ -119,6 +119,19 @@ class TestChatStep:
             raise ValueError("Testing")
         assert step.objects[0].object == "Testing"
 
+    def test_context_exception_summary_escapes_html(self):
+        step = ChatStep(context_exception="summary")
+        with step:
+            raise ValueError("<img src=x onerror=alert(1)>")
+        assert step.objects[0].object == "&lt;img src=x onerror=alert(1)&gt;"
+
+    def test_context_exception_verbose_escapes_fence(self):
+        step = ChatStep(context_exception="verbose")
+        with step:
+            raise ValueError("\n```\n<img src=x onerror=alert(1)>")
+        assert step.objects[0].object.startswith("````python\n")
+        assert step.objects[0].object.endswith("\n````")
+
     def test_context_exception_verbose(self):
         step = ChatStep(context_exception="verbose")
         with step:
