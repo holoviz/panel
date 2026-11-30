@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import gzip
+import hashlib
 import inspect
 import json
 import logging
@@ -46,6 +47,7 @@ from bokeh.server.session import (
 )
 from bokeh.server.urls import per_app_patterns, toplevel_patterns
 from bokeh.server.util import check_allowlist
+from bokeh.server.views.auth_request_handler import AuthRequestHandler
 from bokeh.server.views.autoload_js_handler import (
     AutoloadJsHandler as BkAutoloadJsHandler,
 )
@@ -1922,7 +1924,20 @@ class ProxyFallbackHandler(RequestHandler):
         self.on_finish()
 
 
-class SessionInfoHandler(RequestHandler):
+def public_session_info() -> dict[str, t.Any]:
+    """
+    Returns ``state.session_info`` with each session keyed by a digest of
+    its id, since a session id is all a client needs to connect to it.
+    """
+    info = state.session_info
+    sessions = {
+        hashlib.sha256(session_id.encode('utf-8')).hexdigest()[:16]: session
+        for session_id, session in info['sessions'].items()
+    }
+    return {**info, 'sessions': sessions}
+
+
+class SessionInfoHandler(LoginUrlMixin, AuthRequestHandler):
     """
     Serves ``state.session_info`` as JSON, matching ``PanelASGI``'s
     ``/session_info`` endpoint.
@@ -1933,12 +1948,22 @@ class SessionInfoHandler(RequestHandler):
         # REST provider, which nested the value under its parameter name.
         self.legacy = legacy
 
+    def _check_access(self):
+        if not check_admin_access(self.current_user, self.get_cookie(ADMIN_COOKIE)).allowed:
+            raise HTTPError(403)
+
+    @authenticated
     def get(self):
-        info = {'session_info': state.session_info} if self.legacy else state.session_info
+        self._check_access()
+        info = public_session_info()
+        if self.legacy:
+            info = {'session_info': info}
         self.set_header('Content-Type', 'application/json')
         self.write(json.dumps(info))
 
+    @authenticated
     def head(self):
+        self._check_access()
         self.set_header('Content-Type', 'application/json')
 
 
