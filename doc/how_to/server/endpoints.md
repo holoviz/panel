@@ -180,6 +180,8 @@ Panel can also serve information about the sessions it has created, i.e. the con
 panel serve app.py --rest-session-info --session-history 100
 ```
 
+The sessions are keyed by a digest of their session id rather than the id itself. When authentication is configured the endpoint requires it, and it applies the same `--admin-users` and `--admin-password` restrictions as the admin panel.
+
 The Tornado server also serves this on `/rest/session_info`, nested under a `session_info` key. That route is deprecated and will be removed in Panel 2.0.
 
 ## Using `pn.serve`

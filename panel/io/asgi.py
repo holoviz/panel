@@ -46,9 +46,9 @@ from .resources import COMPONENT_PATH, DIST_DIR, Resources
 from .server import (
     INDEX_HTML, _app_route_path, _sanitize_route_context,
     authorize_app_request, authorize_request, autoload_js_script,
-    compile_route_template, index_redirect, render_auth_error,
-    render_index_page, resolve_component_resource, resolve_session,
-    server_html_page_for_session, token_payload_for_request,
+    compile_route_template, index_redirect, public_session_info,
+    render_auth_error, render_index_page, resolve_component_resource,
+    resolve_session, server_html_page_for_session, token_payload_for_request,
     validate_static_dirs,
 )
 from .session import generate_session
@@ -542,7 +542,13 @@ class PanelASGI(BokehASGI):
         if not await self._check_method(request, send):
             return
         head = request.method.upper() == 'HEAD'
-        body = json.dumps(state.session_info).encode()
+        if not await self._authenticate_http(request, send, head=head):
+            return
+        token = request.cookies.get(ADMIN_COOKIE)
+        if not check_admin_access(request.user, token.value if token else None).allowed:
+            await self._respond(request, send, 403, b'Forbidden', 'text/plain', head=head)
+            return
+        body = json.dumps(public_session_info()).encode()
         await self._respond(request, send, 200, body, 'application/json', head=head)
 
     async def _component_resource(
