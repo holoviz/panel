@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from param.parameterized import discard_events
+
 from panel.models.widgets import DoubleClickEvent
 from panel.widgets.file_selector import (
     FileSelector, LocalFileProvider, RemoteFileProvider,
@@ -225,3 +227,114 @@ def test_file_selector_multiple_across_dirs(test_dir):
     }
     assert selector._selector._lists[False].options == ['⬆ ..', 'b']
     assert selector.value == [os.path.join(test_dir, 'subdir1', 'a')]
+
+
+@pytest.fixture
+def outside_dir(test_dir):
+    outside = Path(test_dir).parent / 'test_dir2'
+    outside.mkdir()
+    (outside / 'secret.txt').write_text("")
+    return str(outside)
+
+
+@pytest.mark.parametrize('suffix', [
+    'x://../..', 'x://../../test_dir2', '..', os.path.join('subdir1', '..', '..'),
+    os.path.join('..', 'test_dir2'),
+])
+def test_file_selector_directory_cannot_escape_root(test_dir, outside_dir, suffix):
+    selector = FileSelector(test_dir)
+
+    selector._directory.value = os.path.join(test_dir, suffix)
+
+    assert selector.directory == test_dir
+    assert selector._directory.value == test_dir
+
+    selector._go.clicks = 1
+
+    assert selector._cwd == test_dir
+    assert not any(outside_dir in str(p) for p in selector._selector.options.values())
+
+
+def test_file_selector_sibling_with_root_prefix(test_dir, outside_dir):
+    selector = FileSelector(test_dir, root_directory=test_dir)
+
+    selector._directory.value = outside_dir
+
+    assert selector.directory == test_dir
+
+
+def test_file_selector_update_files_rejects_path_outside_root(test_dir, outside_dir):
+    selector = FileSelector(test_dir)
+    options = dict(selector._selector.options)
+
+    with discard_events(selector._directory):
+        selector._directory.value = os.path.join(test_dir, 'x://..', '..')
+    selector._go.clicks = 1
+
+    assert selector._cwd == test_dir
+    assert selector._selector.options == options
+
+
+def test_file_selector_navigation_cannot_escape_root(test_dir, outside_dir):
+    selector = FileSelector(test_dir)
+
+    selector._up.clicks = 1
+    assert selector._cwd == test_dir
+
+    selector._back.clicks = 1
+    selector._forward.clicks = 1
+    assert selector._cwd == test_dir
+
+    selector._select_and_go(DoubleClickEvent(option='\U0001f4c1../test_dir2', model=None))
+    assert selector._cwd == test_dir
+
+    selector._selector._lists[False].value = ['\U0001f4c1../test_dir2']
+    assert selector._directory.value == test_dir
+
+
+def test_file_selector_value_outside_root_rejected(test_dir, outside_dir):
+    selector = FileSelector(test_dir)
+    inside = os.path.join(test_dir, 'subdir1', 'a')
+    outside = os.path.join(outside_dir, 'secret.txt')
+
+    selector._selector.value = [inside, outside, os.path.join(test_dir, 'x://..', '..', 'test_dir2', 'secret.txt')]
+
+    assert selector.value == [inside]
+
+
+@pytest.fixture
+def memory_fs():
+    pytest.importorskip("fsspec")
+    from fsspec.implementations.memory import MemoryFileSystem
+    fs = MemoryFileSystem()
+    fs.pipe('/root/sub/a.txt', b'')
+    fs.pipe('/root2/secret.txt', b'')
+    yield fs
+    fs.rm(['/root', '/root2'], recursive=True)
+
+
+@pytest.mark.parametrize('root', ['/root', 'memory://root'])
+@pytest.mark.parametrize('target', [
+    '{root}/x://../..', '{root}/../root2', '{root}/sub/../..', 'memory:///root2', '/root2',
+])
+def test_remote_file_selector_cannot_escape_root(memory_fs, root, target):
+    selector = FileSelector(root, fs=memory_fs)
+
+    selector._directory.value = target.format(root=root)
+
+    assert selector.directory == root
+
+    selector._go.clicks = 1
+
+    assert selector._cwd == root
+    assert not any('root2' in str(p) for p in selector._selector.options.values())
+
+
+def test_remote_file_selector_navigate_into_subdir(memory_fs):
+    selector = FileSelector('memory://root', fs=memory_fs)
+
+    selector._directory.value = selector._selector.options['\U0001f4c1sub']
+    selector._go.clicks = 1
+
+    assert selector._cwd == 'memory:///root/sub'
+    assert 'memory:///root/sub/a.txt' in selector._selector.options.values()
