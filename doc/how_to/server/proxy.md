@@ -12,6 +12,8 @@ To communicate cookies and headers across processes, Panel may include this info
 large_client_header_buffers 4 24k;
 ```
 
+Unless session ids are signed, a client can choose the content of this token, so when a WebSocket reaches a process that has not seen the page request and creates the session itself, Panel takes the headers and cookies from the WebSocket request instead. Behind a load balancer without sticky sessions that means headers your proxy only adds to the page request are missing from `pn.state.headers`. Sign the session ids with a secret shared by all processes (`--session-ids signed` together with `BOKEH_SECRET_KEY`) to carry the page request's headers over.
+
 ### Proxy with a stripped path prefixes
 
 Configuring a proxy with a stripped path prefix, which is one common use of a proxy, means that you might serve a Panel app on `/app`, but then configure the proxy to serve the app under a path prefix like `/api/v1`. Unless you configure the proxy to forward appropriate headers Panel will have no idea that it is being served on a path prefix and may incorrectly configure internal redirects. To avoid this provide `panel` with a `root_path` when serving:

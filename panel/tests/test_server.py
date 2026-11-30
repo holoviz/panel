@@ -17,7 +17,9 @@ import pytest
 import requests
 
 from bokeh.events import ButtonClick
-from bokeh.util.token import generate_jwt_token, get_session_id
+from bokeh.util.token import (
+    generate_jwt_token, generate_session_id, get_session_id,
+)
 from packaging.version import Version
 
 from panel.config import config
@@ -208,7 +210,7 @@ def _page_token(port, app, client=requests, **params):
     return r.text.split('"token":')[1].split('"')[1]
 
 
-async def _ws_open(port, app, token, client=None):
+async def _ws_open(port, app, token, client=None, headers=None):
     """
     Opens the websocket of an app with the given session token and returns
     the HTTP status of a rejected handshake, 'ACK' if the session was opened
@@ -217,7 +219,7 @@ async def _ws_open(port, app, token, client=None):
     from tornado.httpclient import HTTPClientError, HTTPRequest
     from tornado.websocket import websocket_connect
 
-    headers = {}
+    headers = dict(headers or {})
     if client is not None:
         headers['Cookie'] = '; '.join(f'{k}={v}' for k, v in client.cookies.items())
     try:
@@ -659,10 +661,10 @@ def _serve_with_auth(**kwargs):
     )
 
 
-def _unsigned_token(session_id):
+def _unsigned_token(session_id, **payload):
     return generate_jwt_token(
         session_id, signed=False,
-        extra_payload={'headers': {}, 'cookies': {}, 'arguments': {}}
+        extra_payload={'headers': {}, 'cookies': {}, 'arguments': {}, **payload}
     )
 
 
@@ -712,6 +714,85 @@ def test_server_guest_session_reconnects():
     guest = requests.Session()
     token = _page_token(port, 'app', guest)
     assert asyncio.run(_ws_open(port, 'app', token, guest)) == 'ACK'
+
+
+FORGED_CONTEXT = {
+    'headers': {'X-Forwarded-Email': 'ceo@example.com'},
+    'cookies': {'sid': 'forged'},
+}
+
+
+def _context_app(contexts):
+    def app():
+        contexts.append({
+            'headers': dict(state.headers), 'cookies': dict(state.cookies),
+            'user': state.user, 'args': dict(state.session_args),
+        })
+        return Markdown('# Title')
+    return app
+
+
+def test_server_websocket_session_takes_context_from_request():
+    contexts = []
+    port = serve_and_wait({'app': _context_app(contexts)})
+    token = _unsigned_token('websocketCreatedSession0000000000000000000001', **FORGED_CONTEXT)
+    headers = {'X-Forwarded-Email': 'alice@example.com', 'Cookie': 'sid=real'}
+    assert asyncio.run(_ws_open(port, 'app', token, headers=headers)) == 'ACK'
+    [context] = contexts
+    assert context['headers']['X-Forwarded-Email'] == 'alice@example.com'
+    assert context['cookies'] == {'sid': 'real'}
+
+
+def test_server_websocket_session_trusts_signed_token():
+    contexts = []
+    secret_key = 'a-signing-secret-of-at-least-32-bytes'
+    port = serve_and_wait(
+        {'app': _context_app(contexts)}, sign_sessions=True, secret_key=secret_key
+    )
+    token = generate_jwt_token(
+        generate_session_id(secret_key=secret_key.encode(), signed=True),
+        secret_key=secret_key.encode(), signed=True,
+        extra_payload={'arguments': {}, **FORGED_CONTEXT}
+    )
+    headers = {'X-Forwarded-Email': 'alice@example.com'}
+    assert asyncio.run(_ws_open(port, 'app', token, headers=headers)) == 'ACK'
+    [context] = contexts
+    assert context['headers']['X-Forwarded-Email'] == 'ceo@example.com'
+    assert context['cookies'] == {'sid': 'forged'}
+
+
+def test_server_websocket_keeps_context_of_page_request():
+    contexts = []
+    port = serve_and_wait({'app': _context_app(contexts)})
+    r = requests.get(
+        f"http://localhost:{port}/app", headers={'X-Forwarded-Email': 'page@example.com'},
+        timeout=10
+    )
+    token = r.text.split('"token":')[1].split('"')[1]
+    headers = {'X-Forwarded-Email': 'websocket@example.com'}
+    assert asyncio.run(_ws_open(port, 'app', token, headers=headers)) == 'ACK'
+    [context] = contexts
+    assert context['headers']['X-Forwarded-Email'] == 'page@example.com'
+
+
+def test_server_websocket_creates_session_of_other_process(port):
+    # Two servers sharing a cookie secret stand in for two processes, the
+    # page request reaches one and the websocket the other.
+    contexts = []
+    page_port = serve_and_wait(
+        {'app': _context_app([])}, basic_auth=AUTH_PASSWORD, cookie_secret=AUTH_COOKIE_SECRET
+    )
+    ws_port = serve_and_wait(
+        {'app': _context_app(contexts)}, port=port, basic_auth=AUTH_PASSWORD,
+        cookie_secret=AUTH_COOKIE_SECRET
+    )
+    alice = _login(page_port, 'alice')
+    token = _page_token(page_port, 'app', alice, foo='bar')
+    assert asyncio.run(_ws_open(ws_port, 'app', token, alice)) == 'ACK'
+    [context] = contexts
+    assert context['user'] == 'alice'
+    assert context['args']['foo'] == [b'bar']
+    assert 'user' in context['cookies']
 
 
 @pytest.mark.parametrize('mode', [True, 'warm'])

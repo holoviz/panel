@@ -14,7 +14,7 @@ Panel 1.10.2 is a security release. We recommend that all users upgrade, and use
 * Stop the `is_guest` cookie from replacing the logged-in identity ([GHSA-gfgq-cv3v-p4wc](https://github.com/holoviz/panel/security/advisories/GHSA-gfgq-cv3v-p4wc))
 * Bind OAuth tokens in `user_data` to the user they were issued for ([GHSA-8w8m-vpcr-jfr7](https://github.com/holoviz/panel/security/advisories/GHSA-8w8m-vpcr-jfr7))
 * Escape the error message shown when a function-served app fails ([GHSA-2qjx-pj4r-pgfg](https://github.com/holoviz/panel/security/advisories/GHSA-2qjx-pj4r-pgfg))
-* Require authentication for `/session_info` and bind sessions to the user that created them ([GHSA-4v47-xr5g-phqc](https://github.com/holoviz/panel/security/advisories/GHSA-4v47-xr5g-phqc))
+* Require authentication for `/session_info`, bind sessions to the user that created them and stop client-built session tokens from setting a session's headers and cookies ([GHSA-4v47-xr5g-phqc](https://github.com/holoviz/panel/security/advisories/GHSA-4v47-xr5g-phqc))
 * **Behaviour change:** A preview link opened from outside the Jupyter page, such as a link on another site, a bookmark or a typed URL, now shows a confirmation page before a kernel is started
 * **Behaviour change:** Preview paths must point to an existing file under the Jupyter server root; absolute paths and paths outside the root are rejected
 * **Behaviour change:** Only Python kernels can be selected with the `kernel` argument
@@ -24,6 +24,7 @@ Panel 1.10.2 is a security release. We recommend that all users upgrade, and use
 * **Behaviour change:** Error messages in the server error page, `ChatFeed` and `ChatStep` are rendered as plain text, and `Alert` gains an `escape` option to render its text this way
 * **Behaviour change:** `/session_info` keys sessions by a digest of the session id and, when authentication is configured, requires it and applies the `--admin-users` and `--admin-password` restrictions
 * **Behaviour change:** When authentication is configured, connecting to an existing session as a different user is rejected
+* **Behaviour change:** With unsigned session ids, a session created by the WebSocket takes its headers and cookies from the WebSocket request, so behind a load balancer without sticky sessions headers a proxy only adds to the page request are missing; use `--session-ids signed` with a shared `BOKEH_SECRET_KEY` to keep them
 
 ## Version 1.10.1
 
