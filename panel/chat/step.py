@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import html
 import traceback
 import typing as t
 
@@ -9,6 +8,7 @@ import param
 from .._param import Margin
 from ..io.resources import CDN_DIST
 from ..layout import Card, Row
+from ..pane.alert import Alert
 from ..pane.image import ImageBase
 from ..pane.markup import HTML, HTMLBasePane, Markdown
 from ..pane.placeholder import Placeholder
@@ -16,8 +16,7 @@ from ..util import edit_readonly
 from ..viewable import Child
 from ..widgets.indicators import BooleanStatus
 from .utils import (
-    avatar_lookup, build_avatar_pane, code_fence, serialize_recursively,
-    stream_to,
+    avatar_lookup, build_avatar_pane, serialize_recursively, stream_to,
 )
 
 if t.TYPE_CHECKING:
@@ -150,15 +149,20 @@ class ChatStep(Card):
                 # convert to str to wrap repr in apostrophes
                 self._failed_title = f"Error: {exc_type.__name__!r}"
                 if self.context_exception == "summary" or self.context_exception == "raise":
-                    exc_msg = html.escape(f"{exc_value}", quote=False)
+                    exc_msg = f"{exc_value}"
                 elif self.context_exception == "verbose":
-                    exc_msg = code_fence("\n".join(traceback.format_exception(exc_type, exc_value, tb)), block=True)
+                    exc_msg = "".join(traceback.format_exception(exc_type, exc_value, tb))
                 else:
                     exc_msg = None
 
-                if len(self.objects) == 1:
-                    exc_msg = f"\n{exc_msg}"
-                self.stream(exc_msg)
+                if exc_msg is not None:
+                    # Streaming into an arbitrary last object would let the
+                    # text interact with its markup, so errors get their own pane
+                    last = self.objects[-1] if self.objects else None
+                    if isinstance(last, Alert) and last.escape:
+                        last.object = f"{last.object}\n{exc_msg}"
+                    else:
+                        self.append(Alert(exc_msg, alert_type="danger", escape=True))
             self.status = "failed"
             if self.context_exception == "raise":
                 return False
