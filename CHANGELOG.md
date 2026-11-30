@@ -2,18 +2,25 @@
 
 ## Version 1.9.6
 
-Panel 1.9.6 is a security release for Python 3.10 and 3.11 that backports the fixes in 1.11.2 and 1.10.2. We recommend that all users upgrade. The Jupyter preview server extension is enabled by default, and if you cannot upgrade right away you can turn it off with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), Bin Luo (UESTC), @NotAFlightRisk and @gistrec for reporting these issues responsibly.
+Panel 1.9.6 is a security release for Python 3.10 and 3.11 that backports the fixes in 1.11.2 and 1.10.2. We recommend that all users upgrade. The Jupyter preview server extension is enabled by default, and if you cannot upgrade right away you can turn it off with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), Bin Luo (UESTC), @NotAFlightRisk and @gistrec for reporting these issues responsibly, and to our internal security audit for the rest.
 
 ### 🔒 Security
 
 * Harden the Jupyter preview server extension (`panel.io.jupyter_server_extension`) against code injection and cross-site requests ([GHSA-4jp4-79rh-q63h](https://github.com/holoviz/panel/security/advisories/GHSA-4jp4-79rh-q63h))
 * Escape the `Str` pane's text before rendering it as HTML ([GHSA-fwj9-wv8q-h7x9](https://github.com/holoviz/panel/security/advisories/GHSA-fwj9-wv8q-h7x9))
 * Reject OAuth logins with an empty `state` parameter ([GHSA-3349-j265-r4mf](https://github.com/holoviz/panel/security/advisories/GHSA-3349-j265-r4mf))
+* Confine `FileSelector` to its `root_directory` ([GHSA-44cr-qc94-4g5q](https://github.com/holoviz/panel/security/advisories/GHSA-44cr-qc94-4g5q))
+* Stop `pn.state.location.sync` from loading server files named in the URL into DataFrame and Array parameters ([GHSA-f4hp-c7jm-p858](https://github.com/holoviz/panel/security/advisories/GHSA-f4hp-c7jm-p858))
+* Stop the `is_guest` cookie from replacing the logged-in identity ([GHSA-gfgq-cv3v-p4wc](https://github.com/holoviz/panel/security/advisories/GHSA-gfgq-cv3v-p4wc))
+* Bind OAuth tokens in `user_data` to the user they were issued for ([GHSA-8w8m-vpcr-jfr7](https://github.com/holoviz/panel/security/advisories/GHSA-8w8m-vpcr-jfr7))
+* Escape the error message shown when a function-served app fails, using a new `escape` option on the `Alert` pane ([GHSA-2qjx-pj4r-pgfg](https://github.com/holoviz/panel/security/advisories/GHSA-2qjx-pj4r-pgfg))
+* Require authentication for `/rest/session_info` and bind sessions to the user that created them ([GHSA-4v47-xr5g-phqc](https://github.com/holoviz/panel/security/advisories/GHSA-4v47-xr5g-phqc))
 * **Behaviour change:** A preview link opened from outside the Jupyter page, such as a link on another site, a bookmark or a typed URL, now shows a confirmation page before a kernel is started
 * **Behaviour change:** Preview paths must point to an existing file under the Jupyter server root; absolute paths and paths outside the root are rejected
 * **Behaviour change:** Only Python kernels can be selected with the `kernel` argument
 * **Behaviour change:** The WebSocket, static and component routes of the extension require Jupyter authentication
 * **Behaviour change:** Remove the unused single-notebook mode of the extension, configured with the `notebook_path` handler argument
+* **Behaviour change:** `/rest/session_info` and the FastAPI `/session_info` endpoint key sessions by a digest of the session id instead of the id itself
 
 ## Version 1.9.5
 
