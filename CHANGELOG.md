@@ -2,7 +2,7 @@
 
 ## Version 1.9.6
 
-Panel 1.9.6 is a security release for Python 3.10 and 3.11 that backports the fixes in 1.11.2 and 1.10.2. We recommend that all users upgrade. The Jupyter preview server extension is enabled by default, and if you cannot upgrade right away you can turn it off with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), @NotAFlightRisk and @gistrec for reporting these issues responsibly.
+Panel 1.9.6 is a security release for Python 3.10 and 3.11 that backports the fixes in 1.11.2 and 1.10.2. We recommend that all users upgrade. The Jupyter preview server extension is enabled by default, and if you cannot upgrade right away you can turn it off with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), Bin Luo (UESTC), @NotAFlightRisk and @gistrec for reporting these issues responsibly.
 
 ### 🔒 Security
 
