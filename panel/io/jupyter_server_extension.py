@@ -133,8 +133,8 @@ def find_extension_dist(name: str) -> pathlib.Path | None:
     # Namespace packages match any directory of that name on sys.path.
     if spec is None or spec.origin in (None, 'namespace') or not spec.submodule_search_locations:
         return None
-    for location in spec.submodule_search_locations:
-        location = pathlib.Path(location).resolve()
+    for search_location in spec.submodule_search_locations:
+        location = pathlib.Path(search_location).resolve()
         if _implicit_cwd_package(location):
             continue
         dist = location / 'dist'
