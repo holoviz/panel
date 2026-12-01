@@ -343,15 +343,18 @@ class PanelJupyterHandler(PanelBaseHandler):
         which the executor code requires.
         """
         ksm = self.kernel_manager.kernel_spec_manager
-        available = list(await ensure_async(ksm.find_kernel_specs()))
+        available: list[str] = []
         python_kernels = []
-        for name in available:
-            try:
-                spec = await ensure_async(ksm.get_kernel_spec(name))
-            except Exception:
-                continue
-            if (getattr(spec, 'language', None) or '').lower() == 'python':
-                python_kernels.append(name)
+        # Without a spec manager no kernel can be verified, so fail closed
+        if ksm is not None:
+            available = list(await ensure_async(ksm.find_kernel_specs()))
+            for name in available:
+                try:
+                    spec = await ensure_async(ksm.get_kernel_spec(name))
+                except Exception:
+                    continue
+                if (getattr(spec, 'language', None) or '').lower() == 'python':
+                    python_kernels.append(name)
         if requested_kernel not in available:
             error = f"No such kernel '{requested_kernel}'"
         elif requested_kernel not in python_kernels:
