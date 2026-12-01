@@ -10,7 +10,9 @@ from panel.custom import Child, JSComponent
 from panel.layout import Column, Row
 from panel.models import HTML
 from panel.models.markup import HTMLStreamEvent
-from panel.pane import HTML as HTMLPane, Alert, Markdown, Str
+from panel.pane import (
+    HTML as HTMLPane, Alert, Markdown, Str,
+)
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import Button
 
