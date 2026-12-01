@@ -915,6 +915,28 @@ def test_server_websocket_session_takes_context_from_request():
     assert context['cookies'] == {'sid': 'real'}
 
 
+@pytest.mark.parametrize('origin, stripped', [
+    (None, False), ('http://evil.example', True),
+])
+def test_server_websocket_session_from_disallowed_origin_has_no_credentials(origin, stripped):
+    # The rebuilt payload of a client-built token must follow the
+    # autoload.js credential rules, also when '*' admits any websocket origin.
+    contexts = []
+    port = serve_and_wait({'app': _context_app(contexts)}, websocket_origin=['*'])
+    token = _unsigned_token('websocketCreatedSession0000000000000000000002')
+    headers = {'X-Forwarded-Email': 'alice@example.com', 'Cookie': 'sid=real'}
+    if origin:
+        headers['Origin'] = origin
+    assert asyncio.run(_ws_open(port, 'app', token, headers=headers)) == 'ACK'
+    [context] = contexts
+    if stripped:
+        assert context['cookies'] == {}
+        assert 'X-Forwarded-Email' not in context['headers']
+    else:
+        assert context['cookies'] == {'sid': 'real'}
+        assert context['headers']['X-Forwarded-Email'] == 'alice@example.com'
+
+
 def test_server_websocket_session_trusts_signed_token():
     contexts = []
     secret_key = 'a-signing-secret-of-at-least-32-bytes'
