@@ -520,7 +520,7 @@ def _token_payload(response):
     return get_token_payload(re.search(r'"token":"([^"]+)"', response.text).group(1))
 
 
-def _login(port):
+def _autoload_login(port):
     session = requests.Session()
     r = session.post(
         f"http://localhost:{port}/login",
@@ -537,7 +537,7 @@ def test_autoload_js_credentials_follow_websocket_allowlist(port, server_impleme
         {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
         cookie_secret="cookie-secret", websocket_origin=['trusted.example']
     )
-    session = _login(port)
+    session = _autoload_login(port)
     url = f"http://localhost:{port}/app/autoload.js?{_autoload_args(port, 'app')}"
     credentials = {
         'Authorization': 'Bearer token', 'X-Forwarded-User': 'alice',
@@ -551,7 +551,7 @@ def test_autoload_js_credentials_follow_websocket_allowlist(port, server_impleme
             assert r.headers['Cache-Control'] == 'no-store'
             payload = _token_payload(r)
             assert ('user' in payload['cookies']) is allowed, headers
-            assert ('user_data' in payload) is allowed, headers
+            assert ('oauth_user_data' in payload) is allowed, headers
             if not allowed:
                 assert payload['cookies'] == {}, headers
                 assert all(_is_public_header(h) for h in payload['headers']), headers
@@ -565,7 +565,7 @@ def test_autoload_js_wildcard_allowlist_does_not_grant_credentials(port, server_
         {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
         cookie_secret="cookie-secret", websocket_origin=['*']
     )
-    session = _login(port)
+    session = _autoload_login(port)
     url = f"http://localhost:{port}/app/autoload.js?{_autoload_args(port, 'app')}"
     r = session.get(url, headers={'Origin': EVIL, 'Sec-Fetch-Site': 'cross-site'}, timeout=10)
     assert r.headers['Access-Control-Allow-Origin'] == '*'
@@ -616,6 +616,8 @@ def test_autoload_js_cors_headers(port, server_implementation):
 
 
 def test_auth_cookies_secure_behind_tls_proxy(port, server_implementation):
+    if server_implementation != 'tornado':
+        pytest.skip('The ASGI server does not support use_xheaders on 1.10')
     serve_and_wait(
         {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
         cookie_secret="cookie-secret", use_xheaders=True
