@@ -357,6 +357,18 @@ def test_remote_file_selector_navigate_into_subdir(memory_fs):
     assert 'memory:///root/sub/a.txt' in selector._selector.options.values()
 
 
+def test_remote_file_selector_up_uses_provider_sep(memory_fs, monkeypatch):
+    selector = FileSelector('memory://root', fs=memory_fs)
+    selector._directory.value = selector._selector.options['\U0001f4c1sub']
+    selector._go.clicks = 1
+
+    with monkeypatch.context() as m:
+        m.setattr(os.path, 'sep', '\\')
+        selector._up.clicks = 1
+
+    assert selector._cwd == 'memory:///root'
+
+
 def test_remote_file_provider_relative_root_excludes_absolute_paths():
     pytest.importorskip("fsspec")
     from fsspec.spec import AbstractFileSystem
