@@ -5,7 +5,6 @@ inside the Jupyter notebook.
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 import typing as t
@@ -14,18 +13,15 @@ import warnings
 
 from contextlib import contextmanager
 from functools import partial
-from html import escape
+from types import SimpleNamespace
 
 import bokeh
 import bokeh.embed.notebook
 
-from bokeh.core.json_encoder import serialize_json
 from bokeh.core.templates import MACROS
 from bokeh.document import Document
-from bokeh.embed import embed_server
-from bokeh.embed.elements import div_for_render_item, script_for_render_items
-from bokeh.embed.util import standalone_docs_json_and_render_items
-from bokeh.embed.wrappers import wrap_in_script_tag
+from bokeh.embed import EmbedResult, EmbedRoot, embed_server
+from bokeh.embed.resources import requirements_for_objs
 from bokeh.models import (
     ImportedStyleSheet, InlineStyleSheet, Model, UIElement,
 )
@@ -118,7 +114,6 @@ def push_on_root(ref: str):
     if comm and root not in state._embedded:
         push(doc, comm)
 
-DOC_NB_JS: Template = _env.get_template("doc_nb_js.js")
 AUTOLOAD_NB_JS: Template = _env.get_template("autoload_panel_js.js")
 NB_TEMPLATE_BASE: Template = _env.get_template('nb_template.html')
 
@@ -196,26 +191,44 @@ def _autoload_js(
         version = bokeh.__version__
     )
 
-def html_for_render_items(docs_json, render_items, template=None, template_variables={}):
-    json_id = make_id()
-    json = escape(serialize_json(docs_json), quote=False)
-    json = wrap_in_script_tag(json, "application/json", json_id)
+class NotebookRoots(list):
 
-    script = wrap_in_script_tag(script_for_render_items(json_id, render_items))
+    def __getattr__(self, name):
+        for root in self:
+            if root.name == name:
+                return root
+        raise AttributeError(name)
 
-    context = template_variables.copy()
+
+def notebook_embed_result(document: Document, roots: list[Model]) -> EmbedResult:
+    positions = {root.id: i for i, root in enumerate(document.roots)}
+    return EmbedResult(
+        source={'kind': 'standalone', 'documents': [document.to_json(deferred=False)]},
+        roots=tuple(EmbedRoot(key=root.id, document=0, root=positions[root.id]) for root in roots),
+        requires=requirements_for_objs([document]),
+    )
+
+
+def html_for_embed_result(result: EmbedResult, models: list[Model], template=None, template_variables=None):
+    fragment = result.fragment(resources='none')
+    roots = NotebookRoots(
+        SimpleNamespace(id=model.id, name=model.name, html=mount.html)
+        for model, mount in zip(models, fragment.mounts)
+    )
+
+    context = dict(template_variables or {})
 
     context.update(dict(
         title = '',
-        plot_script = json + script,
-        docs = render_items,
+        plot_script = fragment.script,
+        docs = [SimpleNamespace(roots=roots, elementid=None)],
+        roots = roots,
         base = NB_TEMPLATE_BASE,
         macros = MACROS,
     ))
 
-    if len(render_items) == 1:
+    if len(roots) == 1:
         context["doc"] = context["docs"][0]
-        context["roots"] = context["doc"].roots
 
     if template is None:
         template = NB_TEMPLATE_BASE
@@ -228,27 +241,19 @@ def render_template(
     document: Document, comm: Comm | None = None, manager: CommManager | None = None
 ) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
     ref = document.roots[0].ref['id']
-    (docs_json, render_items) = standalone_docs_json_and_render_items(document, suppress_callback_warning=True)
-
-    # We do not want the CommManager to appear in the roots because
-    # the custom template may not reference it
-    if manager:
-        item = render_items[0]
-        item.roots._roots = dict(list(item.roots._roots.items())[:-1])
-
-    html = html_for_render_items(
-        docs_json, render_items, template=document.template,
+    roots = [root for root in document.roots if root is not manager]
+    result = notebook_embed_result(document, roots)
+    html = html_for_embed_result(
+        result, roots, template=document.template,
         template_variables=document.template_variables
     )
     return ({'text/html': html, EXEC_MIME: ''}, {EXEC_MIME: {'id': ref}})
 
 def render_model(
     model: Model, comm: Comm | None = None, resources: str = 'cdn'
-) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+) -> tuple[dict[str, t.Any], dict[str, dict[str, str]]]:
     if not isinstance(model, Model):
         raise ValueError("notebook_content expects a single Model instance")
-    from ..config import panel_extension as pnext
-
     target = model.ref['id']
 
     dist_url = None
@@ -262,27 +267,14 @@ def render_model(
         if model.document:
             model.document._template_variables['dist_url'] = dist_url
 
-    (docs_json, [render_item]) = standalone_docs_json_and_render_items([model], suppress_callback_warning=True)
-    div = div_for_render_item(render_item)
-    render_json = render_item.to_json()
-    requirements = [pnext._globals[ext] for ext in pnext._loaded_extensions
-                    if ext in pnext._globals]
-
-    ipywidget = 'ipywidgets_bokeh' in sys.modules
-    if not state._is_pyodide:
-        ipywidget &= "PANEL_IPYWIDGET" in os.environ
-
-    script = DOC_NB_JS.render(
-        docs_json=serialize_json(docs_json),
-        render_items=serialize_json([render_json]),
-        requirements=requirements,
-        ipywidget=ipywidget
-    )
-    bokeh_script, bokeh_div = script, div
-    html = f"<div id='{target}'>{bokeh_div}</div>"
-
-    data = {'text/html': html, 'application/javascript': bokeh_script}
-    return ({'text/html': mimebundle_to_html(data), EXEC_MIME: ''},
+    document = model.document or Document()
+    if model.document is None:
+        document.add_root(model)
+    result = notebook_embed_result(document, [model])
+    data = result._repr_mimebundle_()
+    data['text/html'] = f"<div id='{target}'>{data['text/html']}</div>"
+    data[EXEC_MIME] = ''
+    return (data,
             {EXEC_MIME: {'id': target}})
 
 
