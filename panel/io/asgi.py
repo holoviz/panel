@@ -43,7 +43,7 @@ from .document import _cleanup_doc, extra_socket_handlers
 from .logging import LOG_SESSION_CREATED
 from .proxy import forwarded_prefix
 from .reload import record_modules
-from .resources import COMPONENT_PATH, DIST_DIR, Resources
+from .resources import COMPONENT_PATH, DIST_DIR
 from .server import (
     INDEX_HTML, _app_route_path, _sanitize_route_context,
     authorize_app_request, authorize_request, autoload_js_script,
@@ -96,6 +96,7 @@ __all__ = ("PanelASGI", "build_asgi_app", "dispatch_asgi")
 _APP_SUFFIXES: tuple[str, ...] = (
     r'(?P<__suffix__>/ws)',
     r'(?P<__suffix__>/metadata)',
+    r'(?P<__suffix__>/embed\.json)',
     r'(?P<__suffix__>/autoload\.js)',
     r'(?P<__suffix__>/?)',
     r'(?P<__suffix__>/static/.*)',
@@ -467,6 +468,8 @@ class PanelASGI(BokehASGI):
                 await self._document(context, request, send)
             elif suffix == '/metadata':
                 await self._metadata(context, request, send)
+            elif suffix == '/embed.json':
+                await self._embed_json(context, request, send)
             elif suffix == '/autoload.js':
                 await self._autoload(context, request, send)
             elif suffix.startswith('/static/'):
@@ -791,7 +794,7 @@ class PanelASGI(BokehASGI):
 
         logger.info(LOG_SESSION_CREATED, id(session.document))
         with set_curdoc(session.document):
-            resources = Resources.from_bokeh(core.resources(root_path=request.root_path))
+            resources = core.resources(root_path=request.root_path)
             authorized, auth_error, redirect = self._authorize(request, session=True)
             if authorized:
                 page = server_html_page_for_session(
@@ -810,6 +813,46 @@ class PanelASGI(BokehASGI):
         await self._respond(
             request, send, status, page.encode(), 'text/html; charset=UTF-8', head=head
         )
+
+    async def _embed_json(
+        self, context: ApplicationContext, request: ServerRequest, send: Send
+    ) -> None:
+        if request.method.upper() == 'OPTIONS':
+            await super()._embed_json(context, request, send)
+            return
+        head = request.method.upper() == 'HEAD'
+        if not self._admin_access(context, request).allowed:
+            await self._respond(
+                request, send, 403, b'Not authorized to access the admin panel',
+                'text/plain', head=head
+            )
+            return
+        payload = t.cast('dict[str, t.Any]', token_payload_for_request(self._core, request))
+        payload.update(await context.application.process_request_async(request))
+        if not authorize_app_request(context.application, request, payload, '/embed.json').authorized:
+            await self._respond(
+                request, send, 403, b'Not authorized to access this application',
+                'text/plain', head=head
+            )
+            return
+        try:
+            session = await self._core.create_session(context, request)
+        except SessionError as error:
+            await self._respond(
+                request, send, error.status, error.reason.encode(), 'text/plain', head=head
+            )
+            return
+        with set_curdoc(session.document):
+            authorized = authorize_request(
+                _app_route_path(request.path, '/embed.json'), session=True
+            ).authorized
+        if not authorized:
+            await self._respond(
+                request, send, 403, b'Not authorized to access this application',
+                'text/plain', head=head
+            )
+            return
+        await super()._embed_json(context, request, send)
 
     async def _autoload(
         self, context: ApplicationContext, request: ServerRequest, send: Send
@@ -873,12 +916,9 @@ class PanelASGI(BokehASGI):
             )
             return
         with set_curdoc(session.document):
-            resources = Resources.from_bokeh(
-                self._core.resources(server_url, root_path=request.root_path), absolute=True
-            )
+            resources = self._core.resources(server_url, root_path=request.root_path)
             js = autoload_js_script(
-                session.document, resources, session.token, element_id,
-                app_path, absolute_url, absolute=True
+                resources, session.token, element_id, app_path, absolute_url
             )
         await self._respond(
             request, send, 200, js.encode(), 'application/javascript',

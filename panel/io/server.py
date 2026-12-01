@@ -20,7 +20,6 @@ import typing as t
 import uuid
 
 from functools import partial, wraps
-from html import escape
 from urllib.parse import quote, urlparse
 
 import bokeh
@@ -29,14 +28,11 @@ import param
 import tornado
 
 # Bokeh imports
-from bokeh.core.json_encoder import serialize_json
-from bokeh.core.templates import AUTOLOAD_JS, FILE, MACROS
+from bokeh.core.templates import FILE
 from bokeh.core.validation import silence
 from bokeh.core.validation.warnings import EMPTY_LAYOUT
-from bokeh.embed.bundle import Script
-from bokeh.embed.elements import script_for_render_items
-from bokeh.embed.util import RenderItem
-from bokeh.embed.wrappers import wrap_in_script_tag
+from bokeh.embed import embed_server
+from bokeh.embed.result import EmbedResult
 from bokeh.io.doc import patch_curdoc
 from bokeh.server.contexts import _RequestProxy as BkRequestProxy
 from bokeh.server.server import Server as BokehServer
@@ -44,18 +40,20 @@ from bokeh.server.session import (
     ServerSession, _needs_document_lock, _needs_document_lock_on_loop,
 )
 from bokeh.server.urls import per_app_patterns, toplevel_patterns
-from bokeh.server.views.autoload_js_handler import (
-    AutoloadJsHandler as BkAutoloadJsHandler,
-)
 from bokeh.server.views.doc_handler import DocHandler as BkDocHandler
+from bokeh.server.views.embed_json_handler import (
+    EmbedJsonHandler as BkEmbedJsonHandler,
+)
 from bokeh.server.views.metadata_handler import (
     MetadataHandler as BkMetadataHandler,
 )
 from bokeh.server.views.multi_root_static_handler import MultiRootStaticHandler
 from bokeh.server.views.root_handler import RootHandler as BkRootHandler
+from bokeh.server.views.session_handler import (
+    SessionHandler as BkSessionHandler,
+)
 from bokeh.server.views.static_handler import StaticHandler
 from bokeh.server.views.ws import WSHandler as BkWSHandler
-from bokeh.util.serialization import make_id
 from bokeh.util.token import (
     check_token_signature, generate_jwt_token, generate_session_id,
     get_session_id, get_token_payload,
@@ -93,8 +91,7 @@ from .proxy import login_redirect_url, normalize_root_path
 from .reload import record_modules
 from .resources import (
     BASE_TEMPLATE, CDN_DIST, COMPONENT_PATH, DIST_DIR, ERROR_TEMPLATE,
-    LOCAL_DIST, Resources, _env, bundle_resources, dedupe_template_resources,
-    patch_model_css, resolve_custom_path,
+    LOCAL_DIST, _env, patch_model_css, resolve_custom_path,
 )
 from .session import generate_session
 from .state import set_curdoc, state
@@ -111,9 +108,8 @@ if t.TYPE_CHECKING:
         Application as BkApplication, SessionContext,
     )
     from bokeh.core.types import ID
-    from bokeh.document.document import DocJson
     from bokeh.document.events import DocumentPatchedEvent
-    from bokeh.embed.bundle import Bundle
+    from bokeh.resources import Resources as BkResources
     from jinja2 import Template
 
     from .application import TViewableFuncOrPath
@@ -388,80 +384,9 @@ state._on_session_created_internal.append(_initialize_session_info)
 # Bokeh patches
 #---------------------------------------------------------------------
 
-def html_page_for_render_items(
-    bundle: Bundle | tuple[str, str], docs_json: dict[ID, DocJson],
-    render_items: list[RenderItem], title: str, template: Template | str | None = None,
-    template_variables: dict[str, t.Any] = {}
-) -> str:
-    """
-    Render an HTML page from a template and Bokeh render items.
-
-    Parameters
-    ----------
-    bundle (tuple):
-        A tuple containing (bokehjs, bokehcss)
-    docs_json (JSON-like):
-        Serialized Bokeh Document
-    render_items (RenderItems)
-        Specific items to render from the document and where
-    title (str or None)
-        A title for the HTML page. If None, DEFAULT_TITLE is used
-    template (str or Template or None, optional) :
-        A Template to be used for the HTML page. If None, FILE is used.
-    template_variables (dict, optional):
-        Any Additional variables to pass to the template
-
-    Returns
-    -------
-    str
-    """
-    if title is None:
-        title = DEFAULT_TITLE
-
-    bokeh_js, bokeh_css = bundle
-
-    json_id = make_id()
-    json = escape(serialize_json(docs_json), quote=False)
-    json = wrap_in_script_tag(json, "application/json", json_id)
-
-    script = wrap_in_script_tag(script_for_render_items(json_id, render_items))
-
-    from ..theme.base import design_template_variables
-    context = {**design_template_variables(), **template_variables}
-    if context.get('template_resources') and not isinstance(bundle, tuple):
-        context['template_resources'] = dedupe_template_resources(
-            context['template_resources'], bundle
-        )
-
-    context.update(dict(
-        title = title,
-        bokeh_js = bokeh_js,
-        bokeh_css = bokeh_css,
-        plot_script = json + script,
-        docs = render_items,
-        base = BASE_TEMPLATE,
-        macros = MACROS,
-    ))
-    if "app_favicon" not in context:
-        context["app_favicon"] = (f"{state.rel_path}/" if state.rel_path else "./") + "favicon.ico"
-
-    if len(render_items) == 1:
-        context["doc"] = context["docs"][0]
-        context["roots"] = context["doc"].roots
-
-    if template is None:
-        tmpl = BASE_TEMPLATE
-    elif isinstance(template, str):
-        tmpl = _env.from_string("{% extends base %}\n" + template)
-    else:
-        tmpl = template
-
-    html = tmpl.render(context)
-    return html
-
 def server_html_page_for_session(
     session: ServerSession,
-    resources: Resources,
+    resources: BkResources,
     title: str,
     token: str | None = None,
     template: str | Template = BASE_TEMPLATE,
@@ -481,23 +406,34 @@ def server_html_page_for_session(
     for root in doc.roots:
         patch_model_css(root, dist_url=dist_url)
 
-    render_item = RenderItem(
-        token = token or session.token,
-        roots = doc.roots,
-        use_for_title = False,
-    )
-
     if template_variables is None:
         template_variables = {}
 
     if template is FILE:
         template = BASE_TEMPLATE
 
+    from ..theme.base import design_template_variables
+    context = {**design_template_variables(), **template_variables}
+    context.setdefault(
+        'app_favicon', (f'{state.rel_path}/' if state.rel_path else './') + 'favicon.ico'
+    )
+    roots = {}
+    for root in doc.roots:
+        name = root.name or root.id
+        while name in roots:
+            name += '-1'
+        roots[name] = root
+    result = embed_server('.', token=token or session.token, roots=roots)
+    metadata = result.metadata
+    metadata['embedding']['full_document'] = True
+    result = EmbedResult(
+        source=result.source, roots=result.roots, requires=result.requires,
+        metadata=metadata, bokeh_version=result.bokeh_version,
+    )
     with set_curdoc(doc):
-        bundle = bundle_resources(doc.roots, resources)
-        html = html_page_for_render_items(
-            bundle, {}, [render_item], title, template=template,
-            template_variables=template_variables
+        html = result.page(
+            resources=resources, title=title, template=template,
+            template_variables=context,
         )
         if config.global_loading_spinner:
             html = html.replace(
@@ -506,14 +442,27 @@ def server_html_page_for_session(
     return html
 
 
-def autoload_js_script(doc, resources, token, element_id, app_path, absolute_url, absolute=False):
-    resources = Resources.from_bokeh(resources, absolute=absolute)
-    bundle = bundle_resources(doc.roots, resources)
-
-    render_items = [RenderItem(token=token, elementid=element_id, use_for_title=False)]
-    bundle.add(Script(script_for_render_items({}, render_items, app_path=app_path, absolute_url=absolute_url)))
-
-    return AUTOLOAD_JS.render(bundle=bundle, elementid=element_id)
+def autoload_js_script(resources, token, element_id, app_path, absolute_url):
+    fragment = embed_server(absolute_url or app_path, token=token).fragment(resources=resources)
+    markup = json.dumps(fragment.html)
+    target = json.dumps(element_id)
+    return f"""(() => {{
+  const target = document.getElementById({target})
+  if (target == null) throw new Error("Bokeh autoload target was not found")
+  const template = document.createElement("template")
+  template.innerHTML = {markup}
+  for (const node of template.content.childNodes) {{
+    if (node.nodeName != "SCRIPT") {{
+      target.append(node.cloneNode(true))
+      continue
+    }}
+    const script = document.createElement("script")
+    for (const attr of node.attributes) script.setAttribute(attr.name, attr.value)
+    script.async = false
+    script.text = node.text
+    target.append(script)
+  }}
+}})()"""
 
 
 #---------------------------------------------------------------------
@@ -1162,7 +1111,7 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
         _warn_if_ws_token_too_large(self.application_context.url, token)
         logger.info(LOG_SESSION_CREATED, id(session.document))
         with set_curdoc(session.document):
-            resources = Resources.from_bokeh(self.application.resources())
+            resources = self.application.resources()
             # Session authorization callback
             authorized, auth_error = self._authorize(session=True)
             if authorized:
@@ -1179,8 +1128,26 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
         self.set_header("Content-Type", 'text/html')
         self.write(page)
 
-# Patch Bokeh Autoload handler
-class AutoloadJsHandler(BkAutoloadJsHandler):
+class EmbedJsonHandler(BkEmbedJsonHandler):
+    async def get(self, *args, **kwargs):
+        _set_request_route_context(self, *args, suffix='/embed.json', **kwargs)
+        if not _admin_access(self).allowed:
+            self.send_error(status_code=403, reason='Not authorized to access the admin panel')
+            return
+        payload = token_payload_for_request(self.application, self.request)
+        payload.update(self.application_context.application.process_request(self.request))
+        if not authorize_app_request(self.application, self.request, payload, '/embed.json').authorized:
+            self.send_error(status_code=403, reason='Not authorized to access this application')
+            return
+        session = await self.get_session()
+        with set_curdoc(session.document):
+            if not authorize_request(_app_route_path(self.request.path, '/embed.json'), session=True).authorized:
+                self.send_error(status_code=403, reason='Not authorized to access this application')
+                return
+        await super().get(*args, **kwargs)
+
+
+class AutoloadJsHandler(BkSessionHandler):
     ''' Implements a custom Tornado handler for the autoload JS chunk
 
     '''
@@ -1215,12 +1182,9 @@ class AutoloadJsHandler(BkAutoloadJsHandler):
             if not authorize_request(_app_route_path(self.request.path, '/autoload.js'), session=True).authorized:
                 self.send_error(status_code=403, reason='Not authorized to access this application')
                 return
-            resources = Resources.from_bokeh(
-                self.application.resources(server_url), absolute=True
-            )
+            resources = self.application.resources(server_url)
             js = autoload_js_script(
-                session.document, resources, session.token, element_id,
-                app_path, absolute_url, absolute=True
+                resources, session.token, element_id, app_path, absolute_url
             )
 
         self.set_header("Content-Type", 'application/javascript')
@@ -1304,6 +1268,7 @@ _metadata_handler = per_app_patterns[2][1] if len(per_app_patterns) > 2 else BkM
 per_app_patterns[:] = [
     (r'/ws', WSHandler),
     (r'/metadata', _metadata_handler),
+    (r'/embed.json', EmbedJsonHandler),
     (r'/autoload.js', AutoloadJsHandler),
     (r'/?', DocHandler),
 ]
