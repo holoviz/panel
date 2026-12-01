@@ -23,8 +23,6 @@ from the server to the kernel.
 from __future__ import annotations
 
 import asyncio
-import calendar
-import datetime as dt
 import importlib.util
 import inspect
 import json
@@ -579,7 +577,7 @@ class PanelWSProxy(WSHandler, JupyterHandler):  # type: ignore
             self.close()
             raise ProtocolError("Invalid token signature")
 
-        now = calendar.timegm(dt.datetime.utcnow().utctimetuple())
+        now = int(time.time())
         payload = get_token_payload(token)
         if 'session_expiry' not in payload:
             self.close()
