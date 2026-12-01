@@ -190,22 +190,23 @@ class Application(BkApplication):
         app_path = getattr(request, 'app_path', None)
         if app_path:
             request_data['app_path'] = app_path
-        user = request.cookies.get('user')
-        if user and config.cookie_secret:
+        user_cookie = request.cookies.get('user')
+        if user_cookie and config.cookie_secret and state._oauth_user_overrides:
             from tornado.web import decode_signed_value
+
+            from ..auth import _encode_user_data
             try:
-                decoded = decode_signed_value(config.cookie_secret, 'user', user.value)
-                if decoded:
-                    user = decoded.decode('utf-8')
-                else:
-                    user = user.value
+                user = decode_signed_value(
+                    config.cookie_secret, 'user', user_cookie.value,
+                    max_age_days=config.oauth_expiry
+                )
             except Exception:
-                user = user.value
-            if user in state._oauth_user_overrides:
-                user_data = json.dumps(state._oauth_user_overrides[user])
-                if state.encryption:
-                    user_data = state.encryption.encrypt(user_data.encode('utf-8'))
-                request_data['user_data'] = user_data
+                user = None
+            if user:
+                user = user.decode('utf-8')
+                user_data = _encode_user_data(user, state._oauth_user_overrides.get(user, {}))
+                if user_data:
+                    request_data['oauth_user_data'] = user_data
         return request_data
 
     def process_request(self, request) -> dict[str, t.Any]:

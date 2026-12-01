@@ -778,7 +778,7 @@ def test_autoload_js_credentials_follow_websocket_allowlist(port, server_impleme
             assert r.headers['Cache-Control'] == 'no-store'
             payload = _token_payload(r)
             assert ('user' in payload['cookies']) is allowed, headers
-            assert ('user_data' in payload) is allowed, headers
+            assert ('oauth_user_data' in payload) is allowed, headers
             if not allowed:
                 assert payload['cookies'] == {}, headers
                 assert all(_is_public_header(h) for h in payload['headers']), headers

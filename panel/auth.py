@@ -19,7 +19,9 @@ from bokeh.server.auth_provider import AuthProvider
 from bokeh.util.token import get_token_payload
 from tornado.auth import OAuth2Mixin
 from tornado.httpclient import HTTPError as HTTPClientError, HTTPRequest
-from tornado.web import HTTPError, RequestHandler, decode_signed_value
+from tornado.web import (
+    HTTPError, RequestHandler, create_signed_value, decode_signed_value,
+)
 from tornado.websocket import WebSocketHandler
 
 from .config import config
@@ -116,6 +118,47 @@ def _deserialize_state(b64_state):
     except ValueError:
         log.error("Failed to json-decode state: %r", json_state)
         return {}
+
+
+def _encode_user_data(user: str, user_data: dict[str, t.Any]) -> str | None:
+    """
+    Serializes the OAuth tokens refreshed for a user so they can be handed
+    to the websocket connection through the session token. The payload is
+    bound to the user and signed with the cookie secret, since the session
+    token passes through the client.
+    """
+    if not (config.cookie_secret and user_data) or user == 'guest':
+        return None
+    payload = json.dumps({'user': user, 'user_data': user_data}).encode('utf-8')
+    if state.encryption:
+        payload = state.encryption.encrypt(payload)
+    return create_signed_value(config.cookie_secret, 'oauth_user_data', payload).decode('ascii')
+
+
+def _decode_user_data(value: t.Any, user: str) -> dict[str, t.Any] | None:
+    """
+    Validates and deserializes OAuth tokens encoded by _encode_user_data,
+    returning None unless they were issued for the given user.
+    """
+    if not (config.cookie_secret and isinstance(value, str)) or user == 'guest':
+        return None
+    try:
+        payload = decode_signed_value(
+            config.cookie_secret, 'oauth_user_data', value, max_age_days=config.oauth_expiry
+        )
+        if payload is None:
+            return None
+        if state.encryption:
+            payload = state.encryption.decrypt(payload)
+        decoded = json.loads(payload)
+    except Exception:
+        return None
+    if not isinstance(decoded, dict) or decoded.get('user') != user:
+        return None
+    user_data = decoded.get('user_data')
+    if not isinstance(user_data, dict) or not user_data.get('access_token'):
+        return None
+    return user_data
 
 
 @t.overload
@@ -1126,7 +1169,9 @@ class OAuthProvider(BasicAuthProvider):
     def get_user_async(self):
         async def get_user(handler):
             user = super(OAuthProvider, self).get_user(handler)
-            if not config.oauth_refresh_tokens or user is None:
+            # Guests share one name, so tokens refreshed for one guest
+            # must never be stored where every other guest would read them.
+            if not config.oauth_refresh_tokens or user is None or user == 'guest':
                 return user
 
             # Try to obtain user oauth overrides from WS headers
@@ -1136,11 +1181,8 @@ class OAuthProvider(BasicAuthProvider):
                 protocol_header = handler.request.headers['Sec-Websocket-Protocol']
                 _, token = protocol_header.split(', ')
                 payload = get_token_payload(token)
-                if 'user_data' in payload:
-                    user_data = payload['user_data']
-                    if state.encryption:
-                        user_data = state.encryption.decrypt(user_data).decode('utf-8')
-                    user_data = json.loads(user_data)
+                user_data = _decode_user_data(payload.get('oauth_user_data'), user)
+                if user_data is not None:
                     state._oauth_user_overrides[user] = user_data
 
             now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
