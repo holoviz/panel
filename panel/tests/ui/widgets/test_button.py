@@ -94,6 +94,52 @@ def test_button_tooltip(page, button_fn, button_locator, description_fn):
 
 
 @pytest.mark.parametrize(
+    ("box", "side", "repeats", "position"),
+    [
+        ((20, 50, 100, 40), "right", 1, None),
+        ((370, 50, 100, 40), "left", 1, None),
+        ((25, 50, 450, 40), "below", 1, None),
+        ((25, 252, 450, 40), "above", 1, None),
+        ((25, 50, 450, 40), "below", 4, None),
+        ((5, 5, 490, 290), "overlap", 60, None),
+        ((20, 50, 100, 40), "below", 1, "bottom"),
+    ],
+    ids=["preferred", "flip-left", "below", "above", "wrap", "overlap", "explicit"],
+)
+def test_button_tooltip_stays_in_viewport(page, box, side, repeats, position):
+    page.set_viewport_size({"width": 500, "height": 300})
+    left, top, width, height = box
+    text = " ".join(["Target pressure unit for the conversion."] * repeats)
+    button = Button(
+        label="Help", width=width, height=height, margin=0,
+        styles={"position": "fixed", "left": f"{left}px", "top": f"{top}px"},
+        description=Tooltip(content=text, position=position) if position else text,
+        description_delay=0,
+    )
+    serve_component(page, button)
+
+    trigger = page.get_by_role("button", name="Help")
+    trigger.hover()
+    tooltip = page.locator(".bk-tooltip-content")
+    expect(tooltip).to_have_text(text)
+    bounds = tooltip.evaluate("el => el.getRootNode().host.getBoundingClientRect().toJSON()")
+    target = trigger.evaluate("el => el.getRootNode().host.getBoundingClientRect().toJSON()")
+    assert 0 <= bounds["left"] < bounds["right"] <= 500
+    assert 0 <= bounds["top"] < bounds["bottom"] <= 300
+    if side == "right":
+        assert bounds["left"] >= target["right"]
+    elif side == "left":
+        assert bounds["right"] <= target["left"]
+    elif side == "below":
+        assert bounds["top"] >= target["bottom"]
+    elif side == "above":
+        assert bounds["bottom"] <= target["top"]
+    else:
+        assert bounds["left"] < target["right"] and bounds["right"] > target["left"]
+        assert bounds["top"] < target["bottom"] and bounds["bottom"] > target["top"]
+
+
+@pytest.mark.parametrize(
     "button_fn,button_locator",
     [
         (lambda **kw: Button(**kw), ".bk-btn"),

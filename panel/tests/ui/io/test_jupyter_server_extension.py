@@ -54,8 +54,8 @@ def test_jupyter_server_kernel_error(page, jupyter_preview):
 
 
 def test_jupyter_server_session_arg_theme(page, jupyter_preview):
-    page.goto(f"{jupyter_preview}/app.py?theme=dark")
-    page.wait_for_load_state('networkidle')
+    # Allow time for a fresh kernel without waiting for unrelated page resources.
+    page.goto(f"{jupyter_preview}/app.py?theme=dark", wait_until='commit', timeout=60_000)
 
     # The base template styles the body for the dark theme.
     expect(page.locator('body')).to_have_css('color', 'rgb(255, 255, 255)')

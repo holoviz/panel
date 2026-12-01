@@ -6,6 +6,7 @@ import param
 
 from bokeh.models import Tooltip as BkTooltip
 
+from ..models.tooltip import ViewportTooltip
 from .base import Widget
 from .indicators import TooltipIcon
 
@@ -33,5 +34,5 @@ class TooltipMixin(Widget):
         if isinstance(desc, TooltipIcon):
             params['description'] = TooltipIcon.value
         if isinstance(desc, str):
-            params['description'] = BkTooltip(content=desc, position='right')
+            params['description'] = ViewportTooltip(content=desc, position='right')
         return super()._process_param_change(params)
