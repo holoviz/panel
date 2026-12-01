@@ -138,6 +138,28 @@ def test_deckgl_append_layer(document, comm):
     assert np.array_equal(cds2.data['c'], np.array([1, 3]))
 
 
+def test_deckgl_multiple_layers_keep_source_order(document, comm):
+    first = {'id': 'first', 'data': [{'a': 1}, {'a': 2}]}
+    second = {'id': 'second', 'data': [{'a': 3}, {'a': 4}]}
+    pane = DeckGL({'layers': [
+        first, second,
+    ]})
+
+    model = pane.get_root(document, comm)
+
+    assert model.layers == [
+        {'id': 'first', 'data': 0},
+        {'id': 'second', 'data': 1},
+    ]
+
+    first['data'] = [{'a': 5}, {'a': 6}]
+    second['data'] = [{'a': 7}, {'a': 8}]
+    pane.param.trigger('object')
+
+    assert np.array_equal(model.data_sources[0].data['a'], np.array([5, 6]))
+    assert np.array_equal(model.data_sources[1].data['a'], np.array([7, 8]))
+
+
 def test_deckgl_insert_layer(document, comm):
     layer = {'data': [{'a': 1, 'b': 2}, {'a': 3, 'b': 7}]}
     pane = DeckGL({'layers': [layer]})
