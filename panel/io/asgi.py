@@ -47,10 +47,13 @@ from .resources import COMPONENT_PATH, DIST_DIR, Resources
 from .server import (
     INDEX_HTML, _app_route_path, _sanitize_route_context,
     authorize_app_request, authorize_request, autoload_cors_headers,
-    autoload_js_script, compile_route_template, credential_allowlist,
-    credentials_allowed, index_redirect, render_auth_error, render_index_page,
-    resolve_component_resource, resolve_session, server_html_page_for_session,
-    strip_request_credentials, token_payload_for_request, validate_static_dirs,
+    autoload_js_script, bind_request_user, client_token,
+    compile_route_template, credential_allowlist, credentials_allowed,
+    index_redirect, public_session_info, register_issued_token,
+    render_auth_error, render_index_page, resolve_component_resource,
+    resolve_session, sanitize_token_argument, server_html_page_for_session,
+    session_user_allowed, strip_request_credentials, token_payload_for_request,
+    validate_static_dirs,
 )
 from .session import generate_session
 from .state import set_curdoc, state
@@ -70,6 +73,7 @@ if t.TYPE_CHECKING:
     from bokeh.server.auth_provider import AuthProvider
     from bokeh.server.contexts import ApplicationContext
     from bokeh.server.request import ServerRequest
+    from bokeh.server.session import ServerSession
 
     from .application import TViewableFuncOrPath
     from .location import Location
@@ -582,7 +586,13 @@ class PanelASGI(BokehASGI):
         if not await self._check_method(request, send):
             return
         head = request.method.upper() == 'HEAD'
-        body = json.dumps(state.session_info).encode()
+        if not await self._authenticate_http(request, send, head=head):
+            return
+        token = request.cookies.get(ADMIN_COOKIE)
+        if not check_admin_access(request.user, token.value if token else None).allowed:
+            await self._respond(request, send, 403, b'Forbidden', 'text/plain', head=head)
+            return
+        body = json.dumps(public_session_info()).encode()
         await self._respond(request, send, 200, body, 'application/json', head=head)
 
     async def _component_resource(
@@ -667,6 +677,8 @@ class PanelASGI(BokehASGI):
     async def _authenticate(self, request: ServerRequest) -> bool:
         if not await super()._authenticate(request):
             return False
+        if self._auth_policy is not None:
+            bind_request_user(request, request.user)
         # HTTP routes check admin access themselves, so that they can
         # redirect to the admin login page.
         if not _is_websocket(request) or not (route := self._route_path_of(request)):
@@ -687,12 +699,24 @@ class PanelASGI(BokehASGI):
         token = getattr(request, 'websocket_token', None)
         if token is None:
             return True
+        token = client_token(self._core, context, request, token)
         session = await self._core.create_session_if_needed(
             context, get_session_id(token), request, token
         )
+        if not session_user_allowed(session, request):
+            return False
         with set_curdoc(session.document):
             result = authorize_request(_app_route_path(request.path, '/ws'), session=True)
         return bool(result.authorized)
+
+    async def _create_session(
+        self, context: ApplicationContext, request: ServerRequest
+    ) -> ServerSession:
+        sanitize_token_argument(self._core, context, request)
+        session = await self._core.create_session(context, request)
+        if not session_user_allowed(session, request):
+            raise SessionError(403, 'Not authorized to access this session')
+        return session
 
     def _route_path_of(self, request: ServerRequest) -> str | None:
         return self._route_path({'path': request.path, 'root_path': request.root_path})
@@ -763,7 +787,7 @@ class PanelASGI(BokehASGI):
         old_request = key_func(request) in state._sessions
         try:
             session = await resolve_session(
-                request, partial(core.create_session, context, request)
+                request, partial(self._create_session, context, request)
             )
         except SessionError as error:
             await self._respond(
@@ -793,6 +817,8 @@ class PanelASGI(BokehASGI):
                         context, t.cast('ID', session_id), request, token
                     )
                 )
+            elif not core.sign_sessions:
+                register_issued_token(token, core.session_token_expiration)
         else:
             token = session.token
 
@@ -870,7 +896,7 @@ class PanelASGI(BokehASGI):
             server_url = f'{uri.scheme}://{uri.netloc}'
 
         try:
-            session = await self._core.create_session(context, request)
+            session = await self._create_session(context, request)
         except SessionError as error:
             await self._respond(
                 request, send, error.status, error.reason.encode(), 'text/plain', head=head

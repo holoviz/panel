@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import gzip
+import hashlib
 import inspect
 import json
 import logging
@@ -38,6 +39,7 @@ from bokeh.embed.elements import script_for_render_items
 from bokeh.embed.util import RenderItem
 from bokeh.embed.wrappers import wrap_in_script_tag
 from bokeh.io.doc import patch_curdoc
+from bokeh.protocol.exceptions import ProtocolError
 from bokeh.server.contexts import _RequestProxy as BkRequestProxy
 from bokeh.server.request import Headers
 from bokeh.server.server import Server as BokehServer
@@ -46,6 +48,7 @@ from bokeh.server.session import (
 )
 from bokeh.server.urls import per_app_patterns, toplevel_patterns
 from bokeh.server.util import check_allowlist
+from bokeh.server.views.auth_request_handler import AuthRequestHandler
 from bokeh.server.views.autoload_js_handler import (
     AutoloadJsHandler as BkAutoloadJsHandler,
 )
@@ -387,6 +390,29 @@ def _initialize_session_info(session_context: SessionContext):
         state.session_info = {**info, 'total': info['total'] + 1, 'sessions': sessions}
 
 state._on_session_created_internal.append(_initialize_session_info)
+
+
+def bind_request_user(request: t.Any, user: t.Any) -> None:
+    """
+    Records the user a request was authenticated as on the request, so
+    that a session it creates is bound to that user.
+    """
+    # Only plain identifiers can be compared across requests, a provider
+    # returning another kind of object leaves its sessions unbound.
+    if isinstance(user, (str, bytes)):
+        request._panel_session_user = user
+
+
+def session_user_allowed(session: ServerSession, request: t.Any) -> bool:
+    """
+    Whether a request may connect to a session, i.e. it is authenticated
+    as the user whose request created the session. Sessions created without
+    an authenticated user, e.g. when authentication is not configured, are
+    not bound to a user.
+    """
+    session_context = session.document.session_context
+    owner = getattr(session_context and session_context.request, '_panel_session_user', None)
+    return owner is None or owner == getattr(request, '_panel_session_user', None)
 
 #---------------------------------------------------------------------
 # Bokeh patches
@@ -813,6 +839,106 @@ def autoload_cors_headers(
     return cors
 
 
+# Unsigned tokens the server handed out for sessions it has not created
+# yet, mapped to their expiry, see register_issued_token.
+_issued_tokens: dict[str, float] = {}
+
+
+def register_issued_token(token: str, expiration: int) -> None:
+    """
+    Records an unsigned token the server issued for a session that the
+    websocket will create, so that its payload is trusted when it does.
+    """
+    now = time.time()
+    for issued, expiry in list(_issued_tokens.items()):
+        if expiry <= now:
+            _issued_tokens.pop(issued, None)
+    _issued_tokens[token] = now + expiration
+
+
+def client_token_payload(
+    app: t.Any, context: t.Any, session_id: str, request: t.Any, token: str,
+    payload: dict[str, t.Any]
+) -> dict[str, t.Any]:
+    """
+    Returns the payload a request presenting a session token creates or
+    opens the session with.
+
+    An unsigned token can be built by the client, so when it creates the
+    session the headers and cookies are taken from the request itself
+    rather than from the token, unless the server issued the token.
+
+    Parameters
+    ----------
+    app:
+        The ``BokehTornado`` application or ``BokehServerCore``.
+    context:
+        The ``ApplicationContext`` the session belongs to.
+    session_id:
+        The id of the session the token refers to.
+    request:
+        The request presenting the token.
+    token:
+        The token the request presented.
+    payload:
+        The payload of the token.
+    """
+    if app.sign_sessions:
+        return payload
+    try:
+        context.get_session(session_id)
+    except ProtocolError:
+        if _issued_tokens.pop(token, 0) > time.time():
+            return payload
+        request_payload = token_payload_for_request(app, request)
+        headers, cookies = request_payload['headers'], request_payload['cookies']
+        # The same rule as autoload.js: a page that may not receive
+        # credentials must not get a session built from them either.
+        if not credentials_allowed(request, credential_allowlist(app.websocket_origins)):
+            headers = {k: v for k, v in headers.items() if _is_public_header(k)}
+            cookies = {}
+        return {**payload, 'headers': headers, 'cookies': cookies}
+    return payload
+
+
+def client_token(app: t.Any, context: t.Any, request: t.Any, token: str) -> str:
+    """
+    Returns the token a request presenting ``token`` creates or opens its
+    session with, see ``client_token_payload``.
+    """
+    if app.sign_sessions:
+        return token
+    try:
+        session_id = get_session_id(token)
+        payload = dict(get_token_payload(token))
+    except Exception:
+        # Malformed tokens are rejected when the session is resolved
+        return token
+    session_payload = client_token_payload(app, context, session_id, request, token, payload)
+    if session_payload is payload:
+        return token
+    expiry = session_payload.pop('session_expiry', None)
+    expires_in = app.session_token_expiration
+    if isinstance(expiry, int):
+        expires_in = min(expires_in, max(1, expiry - int(time.time())))
+    return generate_jwt_token(
+        t.cast("ID", session_id), signed=False, expiration=expires_in,
+        extra_payload=session_payload
+    )
+
+
+def sanitize_token_argument(app: t.Any, context: t.Any, request: t.Any) -> None:
+    """
+    Applies ``client_token`` to the ``bokeh-token`` argument of an HTTP
+    request, which creates the session when it does not exist yet.
+    """
+    values = request.arguments.get('bokeh-token')
+    if not values:
+        return
+    token = values[-1].decode('utf-8', errors='replace')
+    request.arguments['bokeh-token'] = [client_token(app, context, request, token).encode('utf-8')]
+
+
 async def resolve_session(
     request: t.Any,
     create_session: Callable[[], Awaitable[ServerSession]],
@@ -1141,6 +1267,9 @@ class RequestProxy(BkRequestProxy):
 
     def __init__(self, request, *args, route_params=None, app_path=None, **kwargs):
         super().__init__(request, *args, **kwargs)
+        # Every session context wraps its request in this proxy, whatever
+        # the type of Application, so it records the session's owner.
+        self._panel_session_user = getattr(request, '_panel_session_user', None)
         if route_params is None:
             route_params = getattr(request, 'route_params', None)
             if route_params is None and isinstance(request, dict):
@@ -1208,11 +1337,30 @@ def _admin_access(handler: t.Any) -> AdminAccess:
     return check_admin_access(handler.current_user, handler.get_cookie(ADMIN_COOKIE))
 
 
+def _bind_handler_user(handler: t.Any) -> None:
+    provider = handler.application.auth_provider
+    if provider.get_user is not None or provider.get_user_async is not None:
+        bind_request_user(handler.request, handler.current_user)
+
+
+async def _get_owned_session(
+    handler: t.Any, get_session: Callable[[], Awaitable[ServerSession]]
+) -> ServerSession:
+    sanitize_token_argument(handler.application, handler.application_context, handler.request)
+    session = await get_session()
+    if not session_user_allowed(session, handler.request):
+        raise HTTPError(403, reason='Not authorized to access this session')
+    return session
+
+
 class DocHandler(LoginUrlMixin, BkDocHandler):
 
     @authenticated  # type: ignore
     async def get_session(self) -> ServerSession:
-        return await resolve_session(self.request, partial(super().get_session))  # type: ignore
+        _bind_handler_user(self)
+        return await resolve_session(
+            self.request, partial(_get_owned_session, self, super().get_session)  # type: ignore
+        )
 
     def _generate_token_payload(self) -> TokenPayload:
         payload = token_payload_for_request(self.application, self.request)
@@ -1302,6 +1450,8 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
                         token
                     )
                 )
+            elif not app.sign_sessions:
+                register_issued_token(token, app.session_token_expiration)
         else:
             token = session.token
         _warn_if_ws_token_too_large(self.application_context.url, token)
@@ -1343,6 +1493,10 @@ class AutoloadJsHandler(BkAutoloadJsHandler):
         self.set_header('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS')
         for name, value in autoload_cors_headers(self.request, self._allowlist, preflight=True).items():
             self.set_header(name, value)
+
+    async def get_session(self) -> ServerSession:  # type: ignore[override]
+        _bind_handler_user(self)
+        return await _get_owned_session(self, super().get_session)  # type: ignore[arg-type]
 
     @authenticated
     async def get(self, *args, **kwargs) -> None:  # type: ignore[override]
@@ -1442,6 +1596,9 @@ class WSHandler(BkWSHandler):
             request_data['app_path'] = app_path
         payload.update(request_data)
         payload.pop('session_expiry', None)
+        payload = client_token_payload(
+            self.application, self.application_context, session_id, self.request, token, payload
+        )
         token = generate_jwt_token(
             t.cast("ID", session_id),
             secret_key=self.application.secret_key,
@@ -1449,9 +1606,14 @@ class WSHandler(BkWSHandler):
             expiration=min(self.application.session_token_expiration, expires_in),
             extra_payload=payload
         )
+        _bind_handler_user(self)
         session = await self.application_context.create_session_if_needed(
             t.cast("ID", session_id), self.request, token
         )
+        if not session_user_allowed(session, self.request):
+            logger.debug("Closing WebSocket connection to %r, the session belongs to another user.", self.request.path)
+            self.close(1008, 'Not authorized to access this session')
+            return
         with set_curdoc(session.document):
             result = authorize_request(_app_route_path(self.request.path, '/ws'), session=True)
         if not result.authorized:
@@ -1923,7 +2085,20 @@ class ProxyFallbackHandler(RequestHandler):
         self.on_finish()
 
 
-class SessionInfoHandler(RequestHandler):
+def public_session_info() -> dict[str, t.Any]:
+    """
+    Returns ``state.session_info`` with each session keyed by a digest of
+    its id, since a session id is all a client needs to connect to it.
+    """
+    info = state.session_info
+    sessions = {
+        hashlib.sha256(session_id.encode('utf-8')).hexdigest()[:16]: session
+        for session_id, session in info['sessions'].items()
+    }
+    return {**info, 'sessions': sessions}
+
+
+class SessionInfoHandler(LoginUrlMixin, AuthRequestHandler):
     """
     Serves ``state.session_info`` as JSON, matching ``PanelASGI``'s
     ``/session_info`` endpoint.
@@ -1934,12 +2109,22 @@ class SessionInfoHandler(RequestHandler):
         # REST provider, which nested the value under its parameter name.
         self.legacy = legacy
 
+    def _check_access(self):
+        if not check_admin_access(self.current_user, self.get_cookie(ADMIN_COOKIE)).allowed:
+            raise HTTPError(403)
+
+    @authenticated
     def get(self):
-        info = {'session_info': state.session_info} if self.legacy else state.session_info
+        self._check_access()
+        info = public_session_info()
+        if self.legacy:
+            info = {'session_info': info}
         self.set_header('Content-Type', 'application/json')
         self.write(json.dumps(info))
 
+    @authenticated
     def head(self):
+        self._check_access()
         self.set_header('Content-Type', 'application/json')
 
 

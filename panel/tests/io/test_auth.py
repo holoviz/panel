@@ -357,6 +357,149 @@ def test_authenticated_websocket_connects(basic_auth_client):
             assert 'ACK' in ws.receive_text()
 
 
+def _login_as(client, username):
+    client.cookies.clear()
+    login(client, username=username)
+
+
+def _unsigned_token(session_id, **payload):
+    from bokeh.util.token import generate_jwt_token
+    return generate_jwt_token(
+        session_id, signed=False,
+        extra_payload={'headers': {}, 'cookies': {}, 'arguments': {}, **payload}
+    )
+
+
+def _ws_acks(client, token):
+    from starlette.websockets import WebSocketDisconnect
+    try:
+        with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+            return 'ACK' in ws.receive_text()
+    except WebSocketDisconnect:
+        return False
+
+
+def test_websocket_rejects_session_of_other_user(basic_auth_client):
+    from bokeh.util.token import get_session_id
+
+    with basic_auth_client() as client:
+        _login_as(client, 'alice')
+        token = _token(client)
+        forged = _unsigned_token(get_session_id(token))
+        _login_as(client, 'bob')
+        assert not _ws_acks(client, forged)
+        _login_as(client, 'alice')
+        assert _ws_acks(client, token)
+        assert _ws_acks(client, forged)
+
+
+def test_client_chosen_session_id_is_bound_to_creator(basic_auth_client):
+    session_id = 'clientChosenSessionId000000000000000000000001'
+    with basic_auth_client() as client:
+        _login_as(client, 'bob')
+        assert _ws_acks(client, _unsigned_token(session_id))
+        _login_as(client, 'alice')
+        r = client.get('/app', params={'bokeh-session-id': session_id})
+        assert r.status_code == 403
+        assert not _ws_acks(client, _unsigned_token(session_id))
+
+
+@pytest.mark.parametrize('mode', [True, 'warm'])
+def test_reuse_sessions_with_auth(basic_auth_client, mode):
+    try:
+        with config.set(reuse_sessions=mode), basic_auth_client() as client:
+            for user in ('alice', 'bob'):
+                _login_as(client, user)
+                assert _ws_acks(client, _token(client))
+    finally:
+        state._sessions.clear()
+        state._session_key_funcs.clear()
+
+
+def test_guest_session_reconnects(basic_auth_client):
+    with basic_auth_client(oauth_optional=True) as client:
+        token = _token(client)
+        assert _ws_acks(client, token)
+        assert _ws_acks(client, token)
+
+
+def _context_app(contexts):
+    def app():
+        contexts.append({
+            'headers': {k.lower(): v for k, v in state.headers.items()},
+            'cookies': dict(state.cookies), 'user': state.user,
+            'access_token': state.access_token, 'args': dict(state.session_args),
+        })
+        return Markdown('# Test app')
+    return {'/app': app}
+
+
+@pytest.mark.parametrize('origin, stripped', [
+    ('http://testserver', False), ('http://evil.example', True),
+])
+def test_websocket_session_from_disallowed_origin_has_no_credentials(
+    basic_auth_client, origin, stripped
+):
+    # The rebuilt payload of a client-built token must follow the
+    # autoload.js credential rules, also when '*' admits any websocket origin.
+    contexts = []
+    token = _unsigned_token('websocketCreatedSession0000000000000000000002')
+    with basic_auth_client(_context_app(contexts), websocket_origin='*') as client:
+        _login_as(client, 'alice')
+        client.cookies.set('sid', 'real')
+        with client.websocket_connect(
+            '/app/ws', subprotocols=['bokeh', token],
+            headers={'Origin': origin, 'X-Forwarded-Email': 'alice@example.com'}
+        ) as ws:
+            assert 'ACK' in ws.receive_text()
+    [context] = contexts
+    if stripped:
+        assert context['cookies'] == {}
+        assert 'x-forwarded-email' not in context['headers']
+    else:
+        assert context['cookies']['sid'] == 'real'
+        assert context['headers']['x-forwarded-email'] == 'alice@example.com'
+
+
+def test_websocket_session_takes_context_from_request(basic_auth_client):
+    contexts = []
+    token = _unsigned_token(
+        'websocketCreatedSession0000000000000000000001',
+        headers={'X-Forwarded-Email': 'ceo@example.com'}, cookies={'sid': 'forged'}
+    )
+    with basic_auth_client(_context_app(contexts)) as client:
+        _login_as(client, 'alice')
+        client.cookies.set('sid', 'real')
+        with client.websocket_connect(
+            '/app/ws', subprotocols=['bokeh', token],
+            headers={'X-Forwarded-Email': 'alice@example.com'}
+        ) as ws:
+            assert 'ACK' in ws.receive_text()
+    [context] = contexts
+    assert context['headers']['x-forwarded-email'] == 'alice@example.com'
+    assert context['cookies']['sid'] == 'real'
+    assert context['user'] == 'alice'
+
+
+@pytest.mark.parametrize('cookie_path', ['/', '/app'])
+def test_websocket_creates_session_of_other_process(auth_apps, cookie_path):
+    # Two applications sharing a cookie secret stand in for two processes,
+    # the page request reaches one and the websocket the other.
+    contexts = []
+    page_app = auth_apps(_context_app([]), basic_auth=PASSWORD, cookie_path=cookie_path)
+    ws_app = auth_apps(_context_app(contexts), basic_auth=PASSWORD, cookie_path=cookie_path)
+    with TestClient(page_app) as page, TestClient(ws_app) as client:
+        login(page, username='alice')
+        token = _token(page, '/app?foo=bar')
+        for cookie in page.cookies.jar:
+            client.cookies.set(cookie.name, cookie.value, path=cookie.path)
+        with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+            assert 'ACK' in ws.receive_text()
+    [context] = contexts
+    assert context['user'] == 'alice'
+    assert context['args']['foo'] == [b'bar']
+
+
 #---------------------------------------------------------------------
 # Cookie interoperability
 #---------------------------------------------------------------------
@@ -1148,3 +1291,76 @@ def test_oauth_guest_does_not_share_refreshed_tokens(oauth_client, refreshes, gu
         assert r.status_code == 200
         assert 'access_token=' not in ''.join(r.headers.get_list('set-cookie'))
     assert users[-1] == ('guest', None)
+
+
+def test_oauth_websocket_creates_session_of_other_process(oauth_client):
+    contexts = []
+    with oauth_client(_context_app([]), oauth_refresh_tokens=True) as page, \
+         oauth_client(_context_app(contexts), oauth_refresh_tokens=True) as client:
+        oauth_login(page)
+        expire_access_token(page)
+        token = _token(page)
+        state._oauth_user_overrides.clear()
+        for cookie in page.cookies.jar:
+            client.cookies.set(cookie.name, cookie.value, path=cookie.path)
+        with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+            assert 'ACK' in ws.receive_text()
+    [context] = contexts
+    assert context['user'] == OAUTH_USER
+    assert context['access_token'] == 'refreshed-access-token'
+
+
+def test_websocket_rejects_plain_bokeh_session_of_other_user(auth_apps):
+    from bokeh.application import Application as BkApplication
+    from bokeh.application.handlers.function import FunctionHandler
+    from bokeh.models import Div
+    from bokeh.util.token import get_session_id
+
+    app = BkApplication(FunctionHandler(lambda doc: doc.add_root(Div(text='Test app'))))
+    with TestClient(auth_apps({'/app': app}, basic_auth=PASSWORD)) as client:
+        _login_as(client, 'alice')
+        forged = _unsigned_token(get_session_id(_token(client)))
+        _login_as(client, 'bob')
+        assert not _ws_acks(client, forged)
+        _login_as(client, 'alice')
+        assert _ws_acks(client, forged)
+
+
+def test_reuse_sessions_keeps_context_of_page_request(auth_apps):
+    contexts = []
+    try:
+        with config.set(reuse_sessions=True), TestClient(auth_apps(_context_app(contexts))) as client:
+            for visitor in ('first', 'second'):
+                r = client.get('/app', headers={'X-Forwarded-Email': f'{visitor}@example.com'})
+                token = r.text.split('"token":')[1].split('"')[1]
+                with client.websocket_connect(
+                    '/app/ws', subprotocols=['bokeh', token],
+                    headers={'X-Forwarded-Email': 'websocket@example.com'}
+                ) as ws:
+                    assert 'ACK' in ws.receive_text()
+    finally:
+        state._sessions.clear()
+        state._session_key_funcs.clear()
+    assert [c['headers']['x-forwarded-email'] for c in contexts] == [
+        'first@example.com', 'second@example.com'
+    ]
+
+
+def test_authorize_websocket_does_not_raise_on_expired_token(auth_apps):
+    # Bokeh rejects expired tokens before authenticating the websocket, so
+    # only a token expiring in between reaches the authorization.
+    from bokeh.util.token import generate_jwt_token
+
+    asgi = auth_apps()
+    token = generate_jwt_token(
+        'expiredSession00000000000000000000000000001', signed=False, expiration=-10,
+        extra_payload={'headers': {}, 'cookies': {}, 'arguments': {}}
+    )
+    scope = {
+        'type': 'websocket', 'path': '/app/ws', 'root_path': '', 'query_string': b'',
+        'headers': [], 'subprotocols': ['bokeh', token],
+    }
+    with TestClient(asgi) as client:
+        request = asgi._request(scope)
+        context = asgi._core.applications['/app']
+        assert isinstance(client.portal.call(asgi._authorize_websocket, context, request), bool)
