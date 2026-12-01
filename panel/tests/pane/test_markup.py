@@ -96,6 +96,27 @@ def test_markdown_pane(document, comm):
     pane._cleanup(model)
     assert pane._models == {}
 
+@pytest.mark.parametrize('disable_math', [False, True])
+def test_markdown_pane_disable_math_synced(document, comm, disable_math):
+    pane = Markdown("$$x^2$$", disable_math=disable_math)
+
+    model = pane.get_root(document, comm)
+
+    assert model.disable_math is disable_math
+    pane.disable_math = not disable_math
+    assert model.disable_math is not disable_math
+
+
+def test_markdown_pane_code_highlight_failure_escapes(document, comm):
+    pane = Markdown("```python\n<img src=x onerror=alert(1)>\n```")
+
+    with patch('markdown.extensions.codehilite.CodeHilite', side_effect=RuntimeError):
+        model = pane.get_root(document, comm)
+
+    assert '<img' not in html.unescape(model.text)
+    assert '&lt;img src=x onerror=alert(1)&gt;' in html.unescape(model.text)
+
+
 def test_markdown_pane_dedent(document, comm):
     pane = Markdown("    ABC")
 

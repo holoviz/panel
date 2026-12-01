@@ -4,9 +4,10 @@ import pytest
 hv = pytest.importorskip('holoviews')
 
 from panel.layout import Column, Row
+from panel.links import Callback
 from panel.pane import HoloViews
 from panel.param import ParamMethod
-from panel.pipeline import Pipeline, find_route
+from panel.pipeline import Pipeline, PipelineError, find_route
 from panel.widgets import Button, Select
 
 
@@ -648,3 +649,14 @@ def test_pipeline_multi_input_stage_ignores_abandoned_branch():
     assert pipeline._route == ['A', 'C']
     assert pipeline._state.x == 1
     assert pipeline._state.bout == 0
+
+
+def test_pipeline_error_button_passes_message_as_argument():
+    pipeline = Pipeline([('Stage 1', Stage1), ('Stage 2', Stage2)])
+    message = "`; document.title = 'XSS'; `${document.title}"
+
+    button = pipeline._get_error_button(PipelineError(message))
+
+    callback = Callback.registry[button][0]
+    assert callback.code == {'event:button_click': 'alert(traceback)'}
+    assert callback.args == {'traceback': message}

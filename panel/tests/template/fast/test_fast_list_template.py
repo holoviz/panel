@@ -1,7 +1,10 @@
+import pytest
+
 from bokeh.document import Document
 
+from panel.io.state import state
 from panel.template.fast.list import FastListTemplate
-from panel.theme.fast import FastDarkTheme
+from panel.theme.fast import FastDarkTheme, FastDefaultTheme
 from panel.widgets import Button
 
 
@@ -12,6 +15,24 @@ def test_template_theme_parameter():
     doc = template.server_doc(Document())
     assert doc.theme._json['attrs']['figure']['background_fill_color']=="#181818"
 
+    assert isinstance(template._design.theme, FastDarkTheme)
+
+
+@pytest.mark.parametrize('query, theme', [
+    (b'dark', FastDarkTheme),
+    (b'"dark"', FastDarkTheme),
+    (b'<img src=x onerror=alert(1)>', FastDefaultTheme),
+    (b'\xff', FastDefaultTheme),
+])
+def test_template_theme_query_arg(monkeypatch, query, theme):
+    monkeypatch.setattr(type(state), 'session_args', property(lambda self: {'theme': [query]}))
+    template = FastListTemplate(title="Fast")
+    assert isinstance(template._design.theme, theme)
+
+
+def test_template_unknown_theme_query_arg_keeps_theme_parameter(monkeypatch):
+    monkeypatch.setattr(type(state), 'session_args', property(lambda self: {'theme': [b'unknown']}))
+    template = FastListTemplate(title="Fast", theme="dark")
     assert isinstance(template._design.theme, FastDarkTheme)
 
 

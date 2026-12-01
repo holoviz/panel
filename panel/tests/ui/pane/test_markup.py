@@ -10,7 +10,7 @@ from panel.custom import Child, JSComponent
 from panel.layout import Column, Row
 from panel.models import HTML
 from panel.models.markup import HTMLStreamEvent
-from panel.pane import HTML as HTMLPane, Markdown, Str
+from panel.pane import HTML as HTMLPane, Alert, Markdown, Str
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import Button
 
@@ -407,4 +407,30 @@ def test_str_pane_renders_markup_as_text(page, enable_streaming):
 
     expect(page.locator('.str-pane pre')).to_have_text(payload)
     expect(page.locator('.str-pane img')).to_have_count(0)
+    assert page.title() == title
+
+
+@pytest.mark.parametrize('initial', [False, True])
+@pytest.mark.parametrize('enable_streaming', [False, True])
+def test_alert_escape_renders_text(page, enable_streaming, initial):
+    text = (
+        "Traceback (most recent call last):\n"
+        "# not a heading\n"
+        "    indented()\n"
+        "KeyError: '`<img src=x onerror=\"document.title=\\'XSS\\'\">` *not em* __not bold__'\n"
+        "re.error: $$\\href{javascript:document.title='XSS'}{x}$$ \\(a\\) \\[b\\]"
+    )
+    alert = Alert(text if initial else '', escape=True, enable_streaming=enable_streaming)
+
+    serve_component(page, alert)
+    title = page.title()
+
+    alert.object = text
+
+    pre = page.locator('.alert pre.alert-text')
+    expect(pre).to_have_text(text)
+    expect(page.locator('.alert img')).to_have_count(0)
+    expect(page.locator('.alert h1, .alert em, .alert strong, .alert code')).to_have_count(0)
+    expect(page.locator('.alert mjx-container, .alert a')).to_have_count(0)
+    assert pre.evaluate("el => getComputedStyle(el).whiteSpace") == 'pre-wrap'
     assert page.title() == title
