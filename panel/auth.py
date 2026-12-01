@@ -39,6 +39,7 @@ log = logging.getLogger(__name__)
 
 STATE_COOKIE_NAME = 'panel-oauth-state'
 CODE_COOKIE_NAME = 'panel-oauth-code'
+AUTH_COOKIES = ('user', 'id_token', 'access_token', 'refresh_token', 'oauth_expiry')
 
 # Keys in ``config.oauth_extra_params`` that the provider implementations
 # consume internally (to build provider URLs, scopes, etc.) and which must
@@ -1072,23 +1073,15 @@ class BasicAuthProvider(AuthProvider):
         self._login_endpoint = login_endpoint or '/login'
         self._logout_endpoint = logout_endpoint or '/logout'
         self._guest_endpoints = guest_endpoints or []
+        if guest_endpoints and not config.oauth_guest_endpoints:
+            config.oauth_guest_endpoints = guest_endpoints  # type: ignore
 
         state.on_session_destroyed(self._remove_user)
         super().__init__()
 
     def _remove_user(self, session_context):
-        guest_cookie = session_context.request.cookies.get('is_guest')
-        user_cookie = session_context.request.cookies.get('user')
-        if guest_cookie:
-            user = 'guest'
-        elif user_cookie:
-            user = decode_signed_value(
-                config.cookie_secret, 'user', user_cookie
-            )
-            if user:
-                user = user.decode('utf-8')
-        else:
-            user = None
+        request = session_context.request
+        user = 'guest' if state._is_guest(request) else state._signed_user(request.cookies)
         if not user:
             return
         state._active_users[user] -= 1
@@ -1121,10 +1114,13 @@ class BasicAuthProvider(AuthProvider):
                 user = user.decode('utf-8')
             elif self._allow_guest(request_handler.request.uri):
                 user = "guest"
-                request_handler.request.cookies["is_guest"] = "1"
+                for cookie in AUTH_COOKIES:
+                    request_handler.request.cookies.pop(cookie, None)
+                guest = request_handler.create_signed_value("is_guest", "1").decode('utf-8')
+                request_handler.request.cookies["is_guest"] = guest
                 if not is_websocket(request_handler):
                     request_handler.set_cookie(
-                        "is_guest", "1", expires_days=config.oauth_expiry,
+                        "is_guest", guest, expires_days=config.oauth_expiry,
                         **cookie_options(request_handler)
                     )
 
@@ -1289,18 +1285,8 @@ class OAuthProvider(BasicAuthProvider):
         return handler
 
     def _remove_user(self, session_context):
-        guest_cookie = session_context.request.cookies.get('is_guest')
-        user_cookie = session_context.request.cookies.get('user')
-        if guest_cookie:
-            user = 'guest'
-        elif user_cookie:
-            user = decode_signed_value(
-                config.cookie_secret, 'user', user_cookie
-            )
-            if user:
-                user = user.decode('utf-8')
-        else:
-            user = None
+        request = session_context.request
+        user = 'guest' if state._is_guest(request) else state._signed_user(request.cookies)
         if not user:
             return
         state._active_users[user] -= 1

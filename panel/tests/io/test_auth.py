@@ -3,6 +3,8 @@ Tests for authentication on ASGI transports, i.e. Panel's Tornado auth
 handlers run headlessly by panel.io.auth.PanelAuthPolicy.
 """
 import datetime as dt
+import json
+import time
 import typing as t
 
 from urllib.parse import parse_qs, urlparse
@@ -21,10 +23,12 @@ from panel.auth import (
     OAuthLoginHandler, OAuthProvider,
 )
 from panel.config import config
-from panel.io.asgi import build_asgi_app
+from panel.io.application import build_applications
+from panel.io.asgi import PanelASGI, build_asgi_app
 from panel.io.state import state
 from panel.pane import Markdown
 from panel.tests.util import serve_and_wait
+from panel.util import base64url_encode
 
 COOKIE_SECRET = 'cookie-secret'
 PASSWORD = 'secret-password'
@@ -418,8 +422,144 @@ def test_guest_endpoints_allow_unauthenticated_access(basic_auth_client):
     with basic_auth_client(apps, oauth_guest_endpoints=['/app']) as client:
         r = client.get('/app')
         assert r.status_code == 200
-        assert 'is_guest=1' in ''.join(r.headers.get_list('set-cookie'))
+        guest = client.cookies['is_guest'].strip('"')
+        assert decode_signed_value(COOKIE_SECRET, 'is_guest', guest) == b'1'
         assert client.get('/private', follow_redirects=False).status_code == 302
+    assert users == ['guest']
+
+
+def test_unsigned_guest_cookie_is_replaced_on_guest_endpoint(basic_auth_client):
+    users = []
+
+    def app():
+        users.append((state.user, decode_signed_value(COOKIE_SECRET, 'is_guest', state.cookies['is_guest'])))
+        return Markdown('# Test app')
+
+    with basic_auth_client({'/app': app}, oauth_guest_endpoints=['/app']) as client:
+        client.cookies.set('is_guest', '1')
+        assert client.get('/app').status_code == 200
+    assert users == [('guest', b'1')]
+
+
+@pytest.mark.parametrize('cookie_path', ['/', '/app'])
+def test_guest_then_login_is_user(basic_auth_client, cookie_path):
+    users = []
+
+    def app():
+        users.append((state.user, state.user_info))
+        return Markdown('# Test app')
+
+    with basic_auth_client({'/app': app}, oauth_optional=True, cookie_path=cookie_path) as client:
+        assert client.get('/app').status_code == 200
+        login(client, username='alice')
+        assert client.get('/app').status_code == 200
+    assert users == [
+        ('guest', {'user': 'guest', 'username': 'guest'}),
+        ('alice', {'user': 'alice'}),
+    ]
+
+
+@pytest.mark.parametrize('signed', [False, True])
+def test_guest_cookie_does_not_override_authenticated_user(basic_auth_client, signed):
+    authorized, users = [], []
+
+    def authorize(user_info):
+        authorized.append(user_info)
+        return user_info['user'] != 'mallory'
+
+    def app():
+        users.append((state.user, state.user_info))
+        return Markdown('# Test app')
+
+    guest = create_signed_value(COOKIE_SECRET, 'is_guest', '1').decode() if signed else '1'
+    with config.set(authorize_callback=authorize):
+        with basic_auth_client({'/app': app}, oauth_optional=True) as client:
+            login(client, username='mallory')
+            client.cookies.set('is_guest', guest)
+            assert client.get('/app').status_code == 403
+
+            client.cookies.clear()
+            login(client, username='alice')
+            client.cookies.set('is_guest', guest)
+            token = _token(client)
+            with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+                assert 'ACK' in ws.receive_text()
+    assert users == [('alice', {'user': 'alice'})]
+    assert {info['user'] for info in authorized} == {'mallory', 'alice'}
+    assert authorized[0] == {'user': 'mallory'}
+
+
+def _user_cookies(user, age_days=0):
+    clock = lambda: time.time() - age_days * 86400
+    id_token = base64url_encode(json.dumps({'user': user}))
+    return {
+        'user': create_signed_value(COOKIE_SECRET, 'user', user, clock=clock).decode(),
+        'id_token': create_signed_value(COOKIE_SECRET, 'id_token', id_token, clock=clock).decode(),
+    }
+
+
+def test_expired_user_on_guest_endpoint_is_guest(basic_auth_client):
+    authorized, users = [], []
+
+    def authorize(user_info):
+        authorized.append(user_info)
+        return True
+
+    def app():
+        users.append((state.user, state.user_info))
+        return Markdown('# Test app')
+
+    with config.set(authorize_callback=authorize):
+        with basic_auth_client({'/app': app}, oauth_optional=True) as client:
+            for name, value in _user_cookies('alice', age_days=2).items():
+                client.cookies.set(name, value)
+            assert client.get('/app').status_code == 200
+    guest = {'user': 'guest', 'username': 'guest'}
+    assert users == [('guest', guest)]
+    assert authorized == [guest]
+
+
+@pytest.mark.parametrize('sign_sessions', [False, True])
+def test_guest_token_replayed_on_other_app_is_not_guest(basic_auth_client, sign_sessions):
+    users = []
+
+    def app(name):
+        def create():
+            users.append((name, state.user))
+            return Markdown(name)
+        return create
+
+    apps = {'/public': app('public'), '/private': app('private')}
+    extra = {'sign_sessions': True, 'secret_key': 'x' * 32} if sign_sessions else {}
+    with basic_auth_client(apps, oauth_guest_endpoints=['/public'], **extra) as client:
+        token = _token(client, '/public')
+        client.cookies.clear()
+        for name, value in _user_cookies('mallory').items():
+            client.cookies.set(name, value)
+        with client.websocket_connect('/private/ws', subprotocols=['bokeh', token]) as ws:
+            assert 'ACK' in ws.receive_text()
+    assert users[0] == ('public', 'guest')
+    assert users[1][0] == 'private' and users[1][1] != 'guest'
+
+
+def test_directly_constructed_provider_guest_endpoints(auth_apps):
+    users = []
+
+    def app():
+        users.append(state.user)
+        return Markdown('# Test app')
+
+    config.cookie_secret = COOKIE_SECRET
+    provider = BasicAuthProvider(guest_endpoints=['/app'])
+    asgi = PanelASGI(
+        build_applications({'/app': app}), auth_provider=provider,
+        server_config={'basic_auth': PASSWORD}
+    )
+    try:
+        with TestClient(asgi) as client:
+            assert client.get('/app').status_code == 200
+    finally:
+        state._server_config.pop(asgi, None)
     assert users == ['guest']
 
 
