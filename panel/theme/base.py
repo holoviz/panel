@@ -26,6 +26,7 @@ if t.TYPE_CHECKING:
     from bokeh.document import Document
     from bokeh.model import Model
 
+    from ..io.notifications import NotificationAreaBase
     from ..io.resources import ResourceTypes
     from ..viewable import Viewable
 
@@ -139,6 +140,10 @@ class Design(param.Parameterized, ResourceComponent):
 
     # Defines the resources required to render this theme
     _resources = {}
+
+    # Notification area used by sessions rendered with this design, if
+    # it differs from the default.
+    _notification_area: t.ClassVar[type[NotificationAreaBase] | None] = None
 
     # Default variables for page templates.
     _template_variables: t.ClassVar[dict[str, t.Any]] = {}

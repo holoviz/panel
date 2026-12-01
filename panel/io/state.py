@@ -1528,13 +1528,53 @@ class _state(param.Parameterized):
             return None if is_session else self._notification
 
         js_events = self._notification_js_events()
+        notifications = self._notification_area_type()(js_events=js_events)
+        self._notifications[self.curdoc] = notifications
+        return notifications
 
+    def _notification_area_type(self) -> type[NotificationAreaBase]:
+        """
+        The notification area type for the current session, which is the one
+        its design declares or otherwise the default.
+        """
+        from panel.config import config
+        area_type = getattr(config.design, '_notification_area', None)
+        if area_type is not None:
+            return area_type
         if _state._notification_type is None:
             from panel.io.notifications import NotificationArea
             _state._notification_type = NotificationArea
-        notifications = _state._notification_type(js_events=js_events)
-        self._notifications[self.curdoc] = notifications
-        return notifications
+        return _state._notification_type
+
+    def _resolve_notifications(self) -> NotificationAreaBase | None:
+        """
+        Returns the session's notification area, replacing it if it does not
+        match the session's design. The area is often created before the
+        design is selected, e.g. when the application configures it before
+        creating any components, so this is resolved again at render time.
+        """
+        notifications = self.notifications
+        if notifications is None or self.curdoc is None:
+            return notifications
+        area_type = self._notification_area_type()
+        if isinstance(notifications, area_type):
+            return notifications
+        from panel.io.notifications import NotificationAreaBase
+        params = {
+            k: v for k, v in notifications.param.values().items()
+            if k in NotificationAreaBase.param and k not in ('name', 'notifications')
+        }
+        resolved = area_type(**params)
+        for notification in notifications.notifications:
+            values = notification if isinstance(notification, dict) else notification.param.values()
+            if not values.get('_destroyed'):
+                resolved.send(
+                    values.get('message', ''), values.get('duration', 3000),
+                    values.get('notification_type'), values.get('background'),
+                    values.get('icon')
+                )
+        self._notifications[self.curdoc] = resolved
+        return resolved
 
     @property
     def refresh_token(self) -> str | None:
