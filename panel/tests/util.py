@@ -220,6 +220,15 @@ def check_layoutable_properties(layoutable, model):
     assert model.height_policy == 'min'
 
 
+def open_jupyter_preview(page, url):
+    """
+    Navigates to a Jupyter preview URL and confirms the run prompt the
+    server shows for navigations not initiated by one of its own pages.
+    """
+    page.goto(url)
+    page.locator('#confirm-run').click()
+
+
 def wait_until(fn, page=None, timeout=5000, interval=100):
     """
     Exercise a test function in a loop until it evaluates to True
