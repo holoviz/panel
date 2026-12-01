@@ -243,6 +243,8 @@ filterwarnings = [
     "ignore:'asyncio.iscoroutinefunction' is deprecated and slated for removal in Python 3.16::starlette",
     "ignore:'asyncio.iscoroutinefunction' is deprecated and slated for removal in Python 3.16::fastapi",
     "ignore:Implicitly cleaning up <_TemporaryFileWrapper:ResourceWarning",
+    # 2026-12
+    "ignore:Module globals is missing a __spec__.loader:DeprecationWarning", # Python 3.15 linecache, Bokeh CodeRunner app modules have no __spec__
 ]
 
 [tool.coverage.run]
