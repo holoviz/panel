@@ -202,14 +202,14 @@ class Application(BkApplication):
 
             from ..auth import _encode_user_data
             try:
-                user = decode_signed_value(
+                raw_user = decode_signed_value(
                     config.cookie_secret, 'user', user_cookie.value,
                     max_age_days=config.oauth_expiry
                 )
             except Exception:
-                user = None
-            if user:
-                user = user.decode('utf-8')
+                raw_user = None
+            if raw_user:
+                user = raw_user.decode('utf-8')
                 user_data = _encode_user_data(user, state._oauth_user_overrides.get(user, {}))
                 if user_data:
                     request_data['oauth_user_data'] = user_data
