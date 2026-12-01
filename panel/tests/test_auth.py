@@ -370,7 +370,7 @@ def test_oauth_user_data_is_bound_to_user(encrypted, monkeypatch):
     from panel.auth import _decode_user_data, _encode_user_data
 
     if encrypted:
-        from cryptography.fernet import Fernet
+        Fernet = pytest.importorskip('cryptography.fernet').Fernet
         monkeypatch.setattr(state, 'encryption', Fernet(Fernet.generate_key()))
     user_data = {'access_token': 'a', 'refresh_token': 'r', 'expiry': None}
     with config.set(cookie_secret=COOKIE_SECRET):
