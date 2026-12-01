@@ -21,19 +21,17 @@ from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 
-import bokeh.embed.wrappers
-
 from bokeh.core.property.descriptors import UnsetValueError
-from bokeh.embed.bundle import (
-    CSS_RESOURCES as BkCSS_RESOURCES, URL, Bundle as BkBundle,
-    _bundle_extensions, _query_extensions, _use_mathjax, _use_tables,
-    bundle_models, extension_dirs,
+from bokeh.core.templates import CSS_RESOURCES as BkCSS_RESOURCES
+from bokeh.embed.resources import (
+    bundle_extensions, extension_dirs, use_mathjax as bokeh_uses_mathjax,
+    use_tables,
 )
-from bokeh.embed.util import contains_tex_string
 from bokeh.model import Model
 from bokeh.models import ImportedStyleSheet, InlineStyleSheet
 from bokeh.resources import Resources as BkResources, _get_server_urls
 from bokeh.settings import _Unset, settings as _settings
+from bokeh.util.compiler import bundle_models
 from jinja2.environment import Environment
 from jinja2.loaders import FileSystemLoader
 from markupsafe import Markup
@@ -85,16 +83,10 @@ def get_env():
 def conffilter(value):
     return json.dumps(dict(value)).replace('"', '\'')
 
-class json_dumps(json.JSONEncoder):
-    def default(self, obj):
-        if isinstance(obj, URL):
-            return str(obj)
-        return super().default(obj)
-
 _env = get_env()
 _env.trim_blocks = True
 _env.lstrip_blocks = True
-_env.filters['json'] = lambda obj: Markup(json.dumps(obj, cls=json_dumps))
+_env.filters['json'] = lambda obj: Markup(json.dumps(obj))
 _env.filters['conffilter'] = conffilter
 _env.filters['sorted'] = sorted
 # A global so that user supplied auth, logout and error templates can use the
@@ -173,16 +165,6 @@ JS_URLS = {
 }
 
 extension_dirs['panel'] = DIST_DIR
-
-bokeh.embed.wrappers._ONLOAD = """\
-(function() {
-  const fn = function() {
-%(code)s
-  };
-  if (document.readyState != "loading") fn();
-else document.addEventListener("DOMContentLoaded", fn, {once: true});
-})();\
-"""
 
 mimetypes.add_type("application/javascript", ".js")
 
@@ -778,7 +760,7 @@ def _panel_use_mathjax(models: set[HasProps]) -> bool:
             return True
         if (
             isinstance(obj, PanelHTML) and not obj.disable_math
-            and contains_tex_string(obj.text)
+            and re.search(r'\$\$.*?\$\$|\\\[.*?\\\]|\\\(.*?\\\)', obj.text, re.S)
         ):
             return True
     return False
@@ -792,8 +774,14 @@ def _panel_use_tables(models: set[HasProps]) -> bool:
     and so do extensions defining custom cell editors or formatters.
     """
     from bokeh.models.widgets.tables import CellEditor, CellFormatter
-    return _use_tables(models) or _query_extensions(
-        models, lambda cls: issubclass(cls, (CellEditor, CellFormatter))
+    extension_names = {
+        obj.__view_module__.split('.')[0] for obj in models
+        if not hasattr(obj, '__implementation__')
+    } - {'bokeh'}
+    return use_tables(models) or any(
+        issubclass(cls, (CellEditor, CellFormatter))
+        for cls in Model.model_class_reverse_map.values()
+        if cls.__module__.startswith(tuple(extension_names))
     )
 
 
@@ -806,14 +794,14 @@ def _extension_bundles(resources: BkResources) -> list:
     metadata from disk.
     """
     if config.autoreload:
-        return _bundle_extensions(None, resources)
+        return bundle_extensions(None, resources)
     key = (
         resources.mode, resources.root_url, resources.minified, _settings.dev,
         model_registry_key()
     )
     if key in _EXTENSION_BUNDLES:
         return list(_EXTENSION_BUNDLES[key])
-    return list(remember(_EXTENSION_BUNDLES, key, _bundle_extensions(None, resources)))
+    return list(remember(_EXTENSION_BUNDLES, key, bundle_extensions(None, resources)))
 
 
 
@@ -829,7 +817,7 @@ def _resource_key(url: str) -> str:
 
 
 def dedupe_template_resources(
-    template_resources: ResourcesType, bundle: BkBundle
+    template_resources: ResourcesType, bundle: Bundle
 ) -> ResourcesType:
     """
     Drops template resources the page already loads through the bundle,
@@ -883,7 +871,7 @@ def bundle_resources(
     elif roots:
         use_mathjax = (
             'mathjax' in ext._loaded_extensions or
-            _use_mathjax(models) or
+            bokeh_uses_mathjax(models) or
             _panel_use_mathjax(models)
         )
     else:
@@ -1006,10 +994,10 @@ def _build_bundle(
     hashes = js_resources.hashes if js_resources else {}
 
     return dict(
-        css_files=[URL(css_file) for css_file in css_files],
+        css_files=css_files,
         css_raw=css_raw,
         hashes=hashes,
-        js_files=[URL(js_file) for js_file in js_files],
+        js_files=js_files,
         js_raw=js_raw,
         js_module_exports=resources.js_module_exports,
         js_modules=resources.js_modules,
@@ -1494,14 +1482,20 @@ class Resources(BkResources):
         )
 
 
-class Bundle(BkBundle):
+class Bundle:
 
     def __init__(self, notebook=False, **kwargs):
         self.js_modules = kwargs.pop("js_modules", [])
         self.js_module_exports = kwargs.pop("js_module_exports", {})
         self.resource_declarations = kwargs.pop("resource_declarations", {})
         self.notebook = notebook
-        super().__init__(**kwargs)
+        self.js_files = kwargs.pop("js_files", [])
+        self.js_raw = kwargs.pop("js_raw", [])
+        self.css_files = kwargs.pop("css_files", [])
+        self.css_raw = kwargs.pop("css_raw", [])
+        self.hashes = kwargs.pop("hashes", {})
+        if kwargs:
+            raise TypeError(f"Unexpected bundle arguments: {', '.join(kwargs)}")
 
     @classmethod
     def from_bokeh(cls, bk_bundle, notebook=False):
