@@ -6,6 +6,8 @@ export class LocationView extends View {
   declare model: Location
 
   _hash_listener: any
+  _popstate_listener: any
+  private _updating_from_history = false
   private _idle_ready = false
   private _pending_url: string | null = null
   private _idle_connected = false
@@ -28,6 +30,21 @@ export class LocationView extends View {
     }
     window.addEventListener("hashchange", this._hash_listener)
 
+    this._popstate_listener = () => {
+      this._updating_from_history = true
+      try {
+        this.model.setv({
+          pathname: window.location.pathname,
+          search: window.location.search,
+          hash: window.location.hash,
+          href: window.location.href,
+        })
+      } finally {
+        this._updating_from_history = false
+      }
+    }
+    window.addEventListener("popstate", this._popstate_listener)
+
     this._has_finished = true
     this.notify_finished()
   }
@@ -45,6 +62,7 @@ export class LocationView extends View {
   override remove(): void {
     super.remove()
     window.removeEventListener("hashchange", this._hash_listener)
+    window.removeEventListener("popstate", this._popstate_listener)
   }
 
   private _ensure_idle_gate(): void {
@@ -81,6 +99,9 @@ export class LocationView extends View {
   }
 
   update(change: string): void {
+    if (this._updating_from_history) {
+      return
+    }
     const url = `${this.model.pathname}${this.model.search}${this.model.hash}`
 
     if (change === "reload") {

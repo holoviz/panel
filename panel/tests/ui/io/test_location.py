@@ -260,3 +260,60 @@ def test_disabling_reload_does_not_reload_page(page):
 
     time.sleep(1)
     assert page.evaluate("() => window.__marker") is True
+
+
+def test_browser_history_updates_synced_widget(page):
+    widget = TextInput(label='Text')
+
+    def app():
+        pn.state.location.sync(widget, {'value': 'text_value'})
+        return widget
+
+    serve_component(page, app)
+    page.evaluate("() => { window.__marker = true }")
+    widget.value = 'first'
+    wait_until(lambda: parse_query(page.evaluate('() => location.search')) == {'text_value': 'first'}, page)
+    widget.value = 'second'
+    wait_until(lambda: parse_query(page.evaluate('() => location.search')) == {'text_value': 'second'}, page)
+    history_length = page.evaluate('() => history.length')
+
+    page.go_back()
+    wait_until(lambda: widget.value == 'first', page)
+    expect(page.locator('input')).to_have_value('first')
+
+    page.go_forward()
+    wait_until(lambda: widget.value == 'second', page)
+    expect(page.locator('input')).to_have_value('second')
+    assert page.evaluate('() => history.length') == history_length
+    assert page.evaluate('() => window.__marker') is True
+
+
+def test_browser_history_updates_location_without_pushing_state(page):
+    locations = []
+
+    def app():
+        locations.append(pn.state.location)
+        return TextInput(label='Text')
+
+    _, port = serve_component(page, app)
+    page.evaluate("""() => {
+        window.__marker = true
+        history.pushState({}, '', '/first?value=one#first')
+        history.pushState({}, '', '/second?value=two#second')
+    }""")
+    history_length = page.evaluate('() => history.length')
+    location = locations[0]
+
+    for navigate, pathname, search, hash_value in [
+        (page.go_back, '/first', '?value=one', '#first'),
+        (page.go_forward, '/second', '?value=two', '#second'),
+    ]:
+        navigate()
+        expected_href = f'http://127.0.0.1:{port}{pathname}{search}{hash_value}'
+        wait_until(lambda: location.href == expected_href, page)  # noqa: B023
+        assert location.pathname == pathname
+        assert location.search == search
+        assert location.hash == hash_value
+        assert page.url == expected_href
+        assert page.evaluate('() => history.length') == history_length
+        assert page.evaluate('() => window.__marker') is True
