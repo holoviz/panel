@@ -1140,6 +1140,8 @@ def test_oauth_unsigned_user_cookie_does_not_select_user_data():
 
 @pytest.mark.parametrize('encrypted', [False, True])
 def test_oauth_websocket_rejects_user_data_issued_for_another_user(oauth_client, encrypted):
+    from starlette.websockets import WebSocketDisconnect
+
     kwargs = {}
     if encrypted:
         from cryptography.fernet import Fernet
@@ -1154,8 +1156,11 @@ def test_oauth_websocket_rejects_user_data_issued_for_another_user(oauth_client,
         client.cookies.set(
             'user', create_signed_value(COOKIE_SECRET, 'user', 'mallory@example.com').decode()
         )
-        with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
-            assert 'ACK' in ws.receive_text()
+        # The session is bound to the user that created it
+        with pytest.raises(WebSocketDisconnect) as excinfo:
+            with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+                ws.receive_text()
+        assert excinfo.value.code == 1008
 
         assert 'mallory@example.com' not in state._oauth_user_overrides
 
