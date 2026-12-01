@@ -209,9 +209,8 @@ def document(url: str, app: ApplicationLike) -> Routing:
 
 def autoload(url: str, app: ApplicationLike) -> Routing:
     """
-    Declares an application to embed in a Django view, i.e. it is served
-    on ``<url>/autoload.js`` and rendered by the script the
-    ``bokeh.embed.server_document`` helper generates.
+    Declares an application to embed in a Django view, served at
+    ``<url>/autoload.js``.
     """
     return Routing(url, app, autoload=True)
 
