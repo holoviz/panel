@@ -2,7 +2,7 @@
 
 ## Version 1.9.6
 
-Panel 1.9.6 is a security release for Python 3.10 and 3.11 that backports the fixes for the nine issues fixed in 1.11.2 and 1.10.2. It also includes the credential-handling, WSGI, bundler and `VTKJS` hardening from 1.11.2 for the Tornado server. We recommend that all users upgrade, and that users who can move to 1.11.2. If you cannot update right away to 1.9.6, 1.10.2 or 1.11.2 it is advised to disable the Jupyter panel preview extension with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), Bin Luo (UESTC), @NotAFlightRisk and @gistrec for reporting these issues responsibly, and to our internal security audit for the rest.
+Panel 1.9.6 is a security release for Python 3.10 and 3.11 that backports the fixes for the nine issues fixed in 1.11.2 and 1.10.2. It also includes the credential-handling, WSGI, bundler and `VTKJS` hardening from 1.11.2 for the Tornado server. We recommend that all users upgrade, and that users who can move to 1.11.2. If you cannot update right away to 1.9.6, 1.10.2 or 1.11.2 it is advised to disable the Jupyter panel preview extension with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to Claude and Anthropic Research (ANT-2026-KNCF6HP1), Bin Luo (UESTC), @NotAFlightRisk and @gistrec for reporting these issues responsibly, and to our internal security audit for the rest.
 
 ### 🔒 Security
 
