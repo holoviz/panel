@@ -2,7 +2,7 @@
 
 ## Version 1.11.2
 
-Panel 1.11.2 is a security release that fixes nine issues in Panel, and we recommend that all users upgrade. The Jupyter preview server extension is enabled by default, and if you cannot upgrade right away you can turn it off with `jupyter server extension disable panel.io.jupyter_server_extension`. The release also tightens how the server hands out credentials: auth cookies now carry `SameSite`, `autoload.js` only includes cookies and identity headers for pages allowed to embed the app, and WSGI apps can no longer be mounted on a server with authentication enabled. It also contains a few bug fixes and a performance improvement for pages with many `ReactComponent`s.
+Panel 1.11.2 is a security release that fixes nine issues in Panel, and we recommend that all users upgrade. If you cannot update right away to 1.9.6, 1.10.2 or 1.11.2 it is advised to disable the Jupyter panel preview extension with `jupyter server extension disable panel.io.jupyter_server_extension`. The release also tightens how the server hands out credentials: auth cookies now carry `SameSite`, `autoload.js` only includes cookies and identity headers for pages allowed to embed the app, and WSGI apps can no longer be mounted on a server with authentication enabled. It also contains a few bug fixes and a performance improvement for pages with many `ReactComponent`s.
 
 Many thanks to @folbricht-ant (Anthropic), Bin Luo (UESTC), @NotAFlightRisk and @gistrec for reporting these issues responsibly, and to our internal security audit for the rest. Thanks also to the contributors to this release: @philippjfr, @Adithya6721 and @chetansoni1569.
 
@@ -280,7 +280,7 @@ This release removes much of the fixed cost of serving a Panel app, from the byt
 
 ## Version 1.10.2
 
-Panel 1.10.2 is a security release that backports the fixes for the nine issues fixed in 1.11.2. We recommend that all users upgrade, and that users who can move to 1.11.2, which also contains further hardening of the server. The Jupyter preview server extension is enabled by default, and if you cannot upgrade right away you can turn it off with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), Bin Luo (UESTC), @NotAFlightRisk and @gistrec for reporting these issues responsibly, and to our internal security audit for the rest.
+Panel 1.10.2 is a security release that backports the fixes for the nine issues fixed in 1.11.2. We recommend that all users upgrade, and that users who can move to 1.11.2, which also contains further hardening of the server. If you cannot update right away to 1.9.6, 1.10.2 or 1.11.2 it is advised to disable the Jupyter panel preview extension with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), Bin Luo (UESTC), @NotAFlightRisk and @gistrec for reporting these issues responsibly, and to our internal security audit for the rest.
 
 ### 🔒 Security
 
@@ -473,7 +473,7 @@ Many thanks to the contributors to this release: @philippjfr, @hoxbro, @chiruu12
 
 ## Version 1.9.6
 
-Panel 1.9.6 is a security release for Python 3.10 and 3.11 that backports the fixes for the nine issues fixed in 1.11.2 and 1.10.2. We recommend that all users upgrade, and that users who can move to 1.11.2. The Jupyter preview server extension is enabled by default, and if you cannot upgrade right away you can turn it off with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), Bin Luo (UESTC), @NotAFlightRisk and @gistrec for reporting these issues responsibly, and to our internal security audit for the rest.
+Panel 1.9.6 is a security release for Python 3.10 and 3.11 that backports the fixes for the nine issues fixed in 1.11.2 and 1.10.2. We recommend that all users upgrade, and that users who can move to 1.11.2. If you cannot update right away to 1.9.6, 1.10.2 or 1.11.2 it is advised to disable the Jupyter panel preview extension with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), Bin Luo (UESTC), @NotAFlightRisk and @gistrec for reporting these issues responsibly, and to our internal security audit for the rest.
 
 ### 🔒 Security
 
