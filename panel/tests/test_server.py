@@ -345,7 +345,7 @@ AUTH_PASSWORD = 'secret-password'
 AUTH_COOKIE_SECRET = 'cookie-secret'
 
 
-def _login(port, user):
+def _login_user(port, user):
     client = requests.Session()
     client.post(
         f"http://localhost:{port}/login", data={'username': user, 'password': AUTH_PASSWORD},
@@ -1087,7 +1087,7 @@ def test_server_session_info_endpoint_requires_authentication(server_implementat
         r = requests.get(f"http://localhost:{port}{path}", timeout=10, allow_redirects=False)
         assert r.status_code == 302
         assert 'login' in r.headers['location']
-        r = _login(port, 'alice').get(f"http://localhost:{port}{path}", timeout=10)
+        r = _login_user(port, 'alice').get(f"http://localhost:{port}{path}", timeout=10)
     finally:
         config.session_history = 0
     assert r.status_code == 200
@@ -1101,8 +1101,8 @@ def test_server_session_info_endpoint_applies_admin_users(server_implementation)
                 {'app': Markdown('# Title')}, session_history=5,
                 basic_auth=AUTH_PASSWORD, cookie_secret=AUTH_COOKIE_SECRET
             )
-            bob = _login(port, 'bob').get(f"http://localhost:{port}/session_info", timeout=10)
-            alice = _login(port, 'alice').get(f"http://localhost:{port}/session_info", timeout=10)
+            bob = _login_user(port, 'bob').get(f"http://localhost:{port}/session_info", timeout=10)
+            alice = _login_user(port, 'alice').get(f"http://localhost:{port}/session_info", timeout=10)
     finally:
         config.session_history = 0
     assert bob.status_code == 403
@@ -1125,7 +1125,7 @@ def _unsigned_token(session_id, **payload):
 
 def test_server_websocket_rejects_session_of_other_user():
     port = _serve_with_auth()
-    alice, bob = _login(port, 'alice'), _login(port, 'bob')
+    alice, bob = _login_user(port, 'alice'), _login_user(port, 'bob')
     token = _page_token(port, 'app', alice)
     forged = _unsigned_token(get_session_id(token))
     assert asyncio.run(_ws_open(port, 'app', forged, bob)) != 'ACK'
@@ -1135,7 +1135,7 @@ def test_server_websocket_rejects_session_of_other_user():
 
 def test_server_document_rejects_session_of_other_user(server_implementation):
     port = _serve_with_auth()
-    alice, bob = _login(port, 'alice'), _login(port, 'bob')
+    alice, bob = _login_user(port, 'alice'), _login_user(port, 'bob')
     session_id = get_session_id(_page_token(port, 'app', alice))
     url = f"http://localhost:{port}/app"
     r = bob.get(url, params={'bokeh-session-id': session_id}, timeout=10)
@@ -1151,7 +1151,7 @@ def test_server_document_rejects_session_of_other_user(server_implementation):
 
 def test_server_client_chosen_session_id_is_bound_to_creator():
     port = _serve_with_auth()
-    alice, bob = _login(port, 'alice'), _login(port, 'bob')
+    alice, bob = _login_user(port, 'alice'), _login_user(port, 'bob')
     session_id = 'clientChosenSessionId000000000000000000000001'
     assert asyncio.run(_ws_open(port, 'app', _unsigned_token(session_id), bob)) == 'ACK'
     r = alice.get(f"http://localhost:{port}/app", params={'bokeh-session-id': session_id}, timeout=10)
@@ -1241,7 +1241,7 @@ def test_server_websocket_creates_session_of_other_process(port):
         {'app': _context_app(contexts)}, port=port, basic_auth=AUTH_PASSWORD,
         cookie_secret=AUTH_COOKIE_SECRET
     )
-    alice = _login(page_port, 'alice')
+    alice = _login_user(page_port, 'alice')
     token = _page_token(page_port, 'app', alice, foo='bar')
     assert asyncio.run(_ws_open(ws_port, 'app', token, alice)) == 'ACK'
     [context] = contexts
@@ -1255,7 +1255,7 @@ def test_server_reuse_sessions_with_auth(reuse_sessions, mode):
     config.reuse_sessions = mode
     port = _serve_with_auth()
     for user in ('alice', 'bob'):
-        client = _login(port, user)
+        client = _login_user(port, user)
         token = _page_token(port, 'app', client)
         assert asyncio.run(_ws_open(port, 'app', token, client)) == 'ACK'
 
@@ -1305,7 +1305,7 @@ def test_server_plain_bokeh_application_session_is_bound(server_implementation):
         {'app': BkApplication(FunctionHandler(_bokeh_app))}, basic_auth=AUTH_PASSWORD,
         cookie_secret=AUTH_COOKIE_SECRET
     )
-    alice, bob = _login(port, 'alice'), _login(port, 'bob')
+    alice, bob = _login_user(port, 'alice'), _login_user(port, 'bob')
     session_id = get_session_id(_page_token(port, 'app', alice))
     r = bob.get(f"http://localhost:{port}/app", params={'bokeh-session-id': session_id}, timeout=10)
     assert r.status_code == 403
