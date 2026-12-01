@@ -265,6 +265,9 @@ async def jupyter_server(tmp_path, monkeypatch):
     port = _free_port()
     app = ServerApp.instance()
     app.init_signal = lambda: None
+    # On Windows this swaps the global event loop policy, which leaks into
+    # later tests and uses asyncio APIs deprecated in Python 3.14.
+    app._init_asyncio_patch = lambda: None
     app.initialize(argv=[
         f'--port={port}', '--ip=127.0.0.1', f'--ServerApp.root_dir={root}',
         f'--IdentityProvider.token={TOKEN}', '--ServerApp.open_browser=False',
@@ -317,6 +320,7 @@ async def test_render_requires_confirmation(jupyter_server, open_spy, headers, p
     assert open_spy == []
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='< and > are not allowed in Windows filenames')
 async def test_render_confirmation_escapes_values(jupyter_server):
     name = '<img src=x onerror=alert(1)>.py'
     (jupyter_server.root / name).write_text('')
