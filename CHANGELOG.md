@@ -2,7 +2,7 @@
 
 ## Version 1.10.2
 
-Panel 1.10.2 is a security release that backports the fixes for the nine issues fixed in 1.11.2. It also includes the hardening of credential handling, WSGI mounts, the bundler and `VTKJS` from 1.11.2. We recommend that all users upgrade. The Jupyter preview server extension is enabled by default, and if you cannot upgrade right away you can turn it off with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), Bin Luo (UESTC), @NotAFlightRisk and @gistrec for reporting these issues responsibly, and to our internal security audit for the rest.
+Panel 1.10.2 is a security release that backports the fixes for the nine issues fixed in 1.11.2. It also includes the hardening of credential handling, WSGI mounts, the bundler and `VTKJS` from 1.11.2. We recommend that all users upgrade. If you cannot update right away to 1.9.6, 1.10.2 or 1.11.2 it is advised to disable the Jupyter panel preview extension with `jupyter server extension disable panel.io.jupyter_server_extension`. Many thanks to @folbricht-ant (Anthropic), Bin Luo (UESTC), @NotAFlightRisk and @gistrec for reporting these issues responsibly, and to our internal security audit for the rest.
 
 ### 🔒 Security
 
