@@ -22,7 +22,7 @@ import bokeh.embed.notebook
 from bokeh.core.json_encoder import serialize_json
 from bokeh.core.templates import MACROS
 from bokeh.document import Document
-from bokeh.embed import server_document
+from bokeh.embed import embed_server
 from bokeh.embed.elements import div_for_render_item, script_for_render_items
 from bokeh.embed.util import standalone_docs_json_and_render_items
 from bokeh.embed.wrappers import wrap_in_script_tag
@@ -759,10 +759,10 @@ def show_server(panel: t.Any, notebook_url: str, port: int = 0) -> Server:
     else:
         url = _server_url(notebook_url, server.port or port)
 
-    script = server_document(url, resources=None)
+    html = embed_server(url).fragment(resources="none").html
 
     publish_display_data({
-        HTML_MIME: script,
+        HTML_MIME: html,
         EXEC_MIME: ""
     }, metadata={
         EXEC_MIME: {"server_id": server_id}
