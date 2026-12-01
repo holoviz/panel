@@ -350,8 +350,8 @@ class BaseFileNavigator(BaseFileSelector, CompositeWidget):
         self._update_files()
 
     def _go_up(self, event: param.parameterized.Event | None = None):
-        path = self._cwd.split(os.path.sep)
-        parent = os.path.sep.join(path[:-1]) or os.path.sep
+        path = self._cwd.split(self._provider.sep)
+        parent = self._provider.sep.join(path[:-1]) or self._provider.sep
         if not self._within_root(parent):
             return
         self.directory = parent
