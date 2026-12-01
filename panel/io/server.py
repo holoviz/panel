@@ -38,7 +38,6 @@ from bokeh.embed.util import RenderItem
 from bokeh.embed.wrappers import wrap_in_script_tag
 from bokeh.protocol.exceptions import ProtocolError
 from bokeh.server.contexts import _RequestProxy as BkRequestProxy
-from bokeh.server.request import Headers
 from bokeh.server.server import Server as BokehServer
 from bokeh.server.urls import per_app_patterns, toplevel_patterns
 from bokeh.server.util import check_allowlist
@@ -60,7 +59,6 @@ from bokeh.util.token import (
     get_session_id, get_token_payload,
 )
 # Tornado imports
-from tornado.httputil import HTTPHeaders
 from tornado.ioloop import IOLoop
 from tornado.web import (
     HTTPError, RequestHandler, StaticFileHandler, authenticated,
@@ -557,19 +555,14 @@ def credentials_allowed(request: t.Any, allowlist: t.Sequence[str]) -> bool:
 
 def strip_request_credentials(request: t.Any) -> None:
     """
-    Removes the cookies, the authenticated user and all headers that may
-    carry credentials from a Tornado ``HTTPServerRequest`` or a Bokeh
-    ``ServerRequest`` so that a session created for it does not see them.
+    Removes the cookies and all headers that may carry credentials from a
+    Tornado ``HTTPServerRequest`` so that a session created for it does not
+    see them.
     """
     names = [name for name in request.headers if not _is_public_header(name)]
-    if isinstance(request.headers, HTTPHeaders):
-        for name in names:
-            del request.headers[name]
-        request.__dict__.pop('_cookies', None)
-    else:
-        request.headers = Headers({k: v for k, v in request.headers.items() if k not in names})
-        request.cookies = {}
-        request.user = None
+    for name in names:
+        del request.headers[name]
+    request.__dict__.pop('_cookies', None)
 
 
 def autoload_cors_headers(

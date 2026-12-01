@@ -508,7 +508,7 @@ SAME_HOST_CASES = [
 def test_credentials_allowed(headers, allowed):
     from types import SimpleNamespace
 
-    from bokeh.server.request import Headers
+    from tornado.httputil import HTTPHeaders as Headers
 
     from panel.io.server import credentials_allowed
 
@@ -535,24 +535,14 @@ def _token_payload(response):
     return get_token_payload(re.search(r'"token":"([^"]+)"', response.text).group(1))
 
 
-def _login(port):
-    session = requests.Session()
-    r = session.post(
-        f"http://localhost:{port}/login",
-        data={'username': 'alice', 'password': 'secret-password'}
-    )
-    assert r.status_code == 200
-    return session
-
-
 def test_autoload_js_credentials_follow_websocket_allowlist(port):
     from panel.io.server import _is_public_header
 
     serve_and_wait(
-        {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
+        {'app': Markdown('# App')}, port=port, basic_auth=AUTH_PASSWORD,
         cookie_secret="cookie-secret", websocket_origin=['trusted.example']
     )
-    session = _login(port)
+    session = _login(port, 'alice')
     url = f"http://localhost:{port}/app/autoload.js?{_autoload_args(port, 'app')}"
     credentials = {
         'Authorization': 'Bearer token', 'X-Forwarded-User': 'alice',
@@ -577,10 +567,10 @@ def test_autoload_js_credentials_follow_websocket_allowlist(port):
 
 def test_autoload_js_wildcard_allowlist_does_not_grant_credentials(port):
     serve_and_wait(
-        {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
+        {'app': Markdown('# App')}, port=port, basic_auth=AUTH_PASSWORD,
         cookie_secret="cookie-secret", websocket_origin=['*']
     )
-    session = _login(port)
+    session = _login(port, 'alice')
     url = f"http://localhost:{port}/app/autoload.js?{_autoload_args(port, 'app')}"
     r = session.get(url, headers={'Origin': EVIL, 'Sec-Fetch-Site': 'cross-site'}, timeout=10)
     assert r.headers['Access-Control-Allow-Origin'] == '*'
