@@ -130,8 +130,8 @@ def cleanup_jupyter():
 @pytest.fixture
 def jupyter_preview(request):
     path = pathlib.Path(request.fspath.dirname)
-    rel = path.relative_to(pathlib.Path(request.config.invocation_dir).absolute())
-    return f'http://127.0.0.1:{JUPYTER_PORT}/panel-preview/render/{str(rel)}'
+    rel = str(path.relative_to(pathlib.Path(request.config.invocation_dir).absolute())).replace(os.sep, "/")
+    return f'http://127.0.0.1:{JUPYTER_PORT}/panel-preview/render/{rel}'
 
 atexit.register(cleanup_jupyter)
 
