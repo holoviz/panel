@@ -258,6 +258,8 @@ filterwarnings = [
     # 2026-10
     "ignore:The inplace keyword in DataFrame.reset_index is deprecated::bokeh.models.sources", # pandas 3.1, Bokeh calls reset_index(inplace=True) in ColumnDataSource.from_df
     "ignore:The 'convert_dates' keyword in read_json is deprecated::vega_datasets.core", # pandas 3.1, vega_datasets passes convert_dates to read_json
+    # 2026-12
+    "ignore:Module globals is missing a __spec__.loader:DeprecationWarning", # Python 3.15 linecache, Bokeh CodeRunner app modules have no __spec__
 ]
 
 [tool.coverage.run]
