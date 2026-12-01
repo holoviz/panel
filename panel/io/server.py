@@ -891,7 +891,13 @@ def client_token_payload(
         if _issued_tokens.pop(token, 0) > time.time():
             return payload
         request_payload = token_payload_for_request(app, request)
-        return {**payload, 'headers': request_payload['headers'], 'cookies': request_payload['cookies']}
+        headers, cookies = request_payload['headers'], request_payload['cookies']
+        # The same rule as autoload.js: a page that may not receive
+        # credentials must not get a session built from them either.
+        if not credentials_allowed(request, credential_allowlist(app.websocket_origins)):
+            headers = {k: v for k, v in headers.items() if _is_public_header(k)}
+            cookies = {}
+        return {**payload, 'headers': headers, 'cookies': cookies}
     return payload
 
 

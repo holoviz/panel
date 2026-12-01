@@ -430,6 +430,33 @@ def _context_app(contexts):
     return {'/app': app}
 
 
+@pytest.mark.parametrize('origin, stripped', [
+    ('http://testserver', False), ('http://evil.example', True),
+])
+def test_websocket_session_from_disallowed_origin_has_no_credentials(
+    basic_auth_client, origin, stripped
+):
+    # The rebuilt payload of a client-built token must follow the
+    # autoload.js credential rules, also when '*' admits any websocket origin.
+    contexts = []
+    token = _unsigned_token('websocketCreatedSession0000000000000000000002')
+    with basic_auth_client(_context_app(contexts), websocket_origin='*') as client:
+        _login_as(client, 'alice')
+        client.cookies.set('sid', 'real')
+        with client.websocket_connect(
+            '/app/ws', subprotocols=['bokeh', token],
+            headers={'Origin': origin, 'X-Forwarded-Email': 'alice@example.com'}
+        ) as ws:
+            assert 'ACK' in ws.receive_text()
+    [context] = contexts
+    if stripped:
+        assert context['cookies'] == {}
+        assert 'x-forwarded-email' not in context['headers']
+    else:
+        assert context['cookies']['sid'] == 'real'
+        assert context['headers']['x-forwarded-email'] == 'alice@example.com'
+
+
 def test_websocket_session_takes_context_from_request(basic_auth_client):
     contexts = []
     token = _unsigned_token(
