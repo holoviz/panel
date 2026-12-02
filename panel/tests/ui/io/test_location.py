@@ -308,7 +308,7 @@ class _Route(param.Parameterized):
 
     project = param.String(default='alpha')
 
-    view = param.Selector(default='overview', objects=['overview', 'tasks', 'board'])
+    view: param.Selector[str] = param.Selector(default='overview', objects=['overview', 'tasks', 'board'])
 
     item = param.Integer(default=None, allow_None=True)
 
