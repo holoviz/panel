@@ -1,6 +1,6 @@
 """This module provides a Bokeh Location Model as a wrapper around the JS window.location api"""
 
-from bokeh.core.properties import Bool, String
+from bokeh.core.properties import Bool, Int, String
 from bokeh.models import Model
 
 
@@ -43,3 +43,7 @@ class Location(Model):
     replace = Bool(default=False, help="""
       Whether the URL update sent along with this property replaces the
       current entry in the browser history instead of adding one.""")
+
+    navigation = Int(default=0, help="""
+      The number of navigations in the browser history, i.e. Back and
+      Forward, sent along with the URL each one leads to.""")

@@ -369,3 +369,20 @@ def test_sync_path_restores_nested_path_on_load(page, route, server_implementati
     expect(page.locator('.markdown')).to_have_text('beta tasks 7')
     assert len(states) == 2 and states[1].view == 'tasks'
     assert failed == []
+
+
+def test_sync_path_follows_values_the_app_changes_while_loading(page):
+    states = []
+
+    def app():
+        state = _Route()
+        states.append(state)
+        pn.state.location.sync_path(state, '/{project}/{view}')
+        if state.project == 'unknown':
+            state.project = 'alpha'
+        return pn.pane.Markdown(pn.bind(lambda p, v: f'{p} {v}', state.param.project, state.param.view))
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app/unknown/tasks')
+    expect(page.locator('.markdown')).to_have_text('alpha tasks')
+    wait_until(lambda: page.evaluate('() => location.pathname') == '/app/alpha/tasks', page)
+    assert (states[0].project, states[0].view) == ('alpha', 'tasks')

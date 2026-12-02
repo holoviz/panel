@@ -41,6 +41,7 @@ export class LocationView extends View {
           search: window.location.search,
           hash: window.location.hash,
           href: window.location.href,
+          navigation: this.model.navigation + 1,
         })
       } finally {
         this._from_history = false
@@ -170,6 +171,7 @@ export namespace Location {
     hash: p.Property<string>
     reload: p.Property<boolean>
     replace: p.Property<boolean>
+    navigation: p.Property<number>
   }
 }
 
@@ -187,7 +189,7 @@ export class Location extends Model {
   static {
     this.prototype.default_view = LocationView
 
-    this.define<Location.Props>(({Bool, Str}) => ({
+    this.define<Location.Props>(({Bool, Int, Str}) => ({
       href:     [ Str,     "" ],
       hostname: [ Str,     "" ],
       pathname: [ Str,     "" ],
@@ -197,6 +199,7 @@ export class Location extends Model {
       hash:     [ Str,     "" ],
       reload:   [ Bool, false ],
       replace:  [ Bool, false ],
+      navigation: [ Int, 0 ],
     }))
   }
 }

@@ -227,6 +227,8 @@ class Location(Syncable):
         self._syncing = False
         # Whether the URL update being sent replaces the history entry
         self._replace = False
+        # Whether the URL change being processed is a browser navigation
+        self._navigating = False
         # Synced parameterized objects whose updates replace the history entry
         self._replacing: set[int] = set()
         self._path_route: _PathRoute | None = None
@@ -254,18 +256,29 @@ class Location(Syncable):
         finally:
             self._syncing, self._replace = False, False
 
+    @property
+    def _linked_properties(self) -> tuple[str, ...]:
+        return (*super()._linked_properties, 'navigation')
+
+    def _process_events(self, events: dict[str, t.Any]) -> None:
+        # The frontend counts the navigations in the browser history and
+        # sends the count along with the URL they lead to.
+        navigated = events.pop('navigation', None) is not None
+        if not events:
+            return
+        self._navigating = navigated
+        try:
+            super()._process_events(events)
+        finally:
+            self._navigating = False
+
     def _navigated(self) -> bool:
         """
         Whether the URL change being processed is a navigation in the
         browser, i.e. Back or Forward, rather than the frontend reporting
         the URL of the page it loaded.
         """
-        if 'pathname' not in self._param__private.syncing:
-            return False
-        try:
-            return state.loaded
-        except Exception:
-            return True
+        return self._navigating
 
     def _get_model(
         self, doc: Document, root: Model | None = None,
@@ -657,6 +670,12 @@ class Location(Syncable):
                 mapped[name] = value
         if not mapped:
             return
+        if event is not None and 'pathname' in self._param__private.syncing and not self._navigated():
+            # The frontend reports the URL it loaded, which the path was
+            # already applied from, so the parameters differ because the
+            # app changed them since and the URL has to follow them.
+            self._schedule_path_write()
+            return
         self._syncing = True
         try:
             obj.param.update(**mapped)
@@ -667,6 +686,22 @@ class Location(Syncable):
                 raise
         finally:
             self._syncing = False
+
+    def _schedule_path_write(self) -> None:
+        def write():
+            if self._path_route is None:
+                return
+            pathname = self._render_path()
+            if pathname != self.pathname:
+                with self._writing_url(True):
+                    self.pathname = pathname
+        doc = state.curdoc
+        if doc is not None and doc.session_context:
+            # Changes made while the frontend change is applied are not
+            # sent back to it.
+            doc.add_next_tick_callback(write)
+        else:
+            write()
 
     def sync_path(
         self, parameterized: param.Parameterized, route: str,
