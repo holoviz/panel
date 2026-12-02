@@ -74,7 +74,7 @@ def test_get_server(html_server_session):
         ('/', '/'),
         ('/app', '/app'),
         ('/user/{name}', '/user/(?P<name>[^/]+)'),
-        ('/files/{filepath:path}', '/files/(?P<filepath>.*)'),
+        ('/files/{filepath:path}', '/files(?:/(?P<filepath>.*))?'),
         ('/measure/{value:int}', '/measure/(?P<value>[+-]?[0-9]+)'),
         (
             '/measure/{value:float}',
@@ -2983,3 +2983,30 @@ def test_serve_threaded_after_main_thread_finishes():
         process.wait()
     assert response.status_code == 200
     assert roots
+
+
+def test_subpath_route_matches_bare_prefix():
+    import re
+
+    from panel.io.server import compile_route_template, subpath_param
+    pattern, params = compile_route_template('/app/{subpath:path}')
+    assert params == ('subpath',)
+    assert re.fullmatch(pattern, '/app').groupdict() == {'subpath': None}
+    assert re.fullmatch(pattern, '/app/a/b').groupdict() == {'subpath': 'a/b'}
+    assert re.fullmatch(pattern, '/application') is None
+    assert subpath_param('/app/{subpath:path}') == 'subpath'
+    assert subpath_param(pattern) == 'subpath'
+    assert subpath_param('/files/{fp:path}/x') is None
+
+
+def test_root_subpath_app_does_not_shadow_other_routes():
+    import requests
+
+    from panel.tests.util import serve_and_wait
+    port = serve_and_wait({'/other': lambda: 'other', '/{subpath:path}': lambda: 'root'})
+    get = lambda path: requests.get(f'http://127.0.0.1:{port}{path}', timeout=10)  # noqa: E731
+    assert get('/static/extensions/panel/panel.min.js').headers['Content-Type'].startswith('application/javascript')
+    assert get('/liveness').status_code == 200
+    for path in ('/', '/a/b'):
+        response = get(path)
+        assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']

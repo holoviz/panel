@@ -109,4 +109,38 @@ and loading that URL reconstructs the `Curve` objects. Keep synchronized data
 small and non-sensitive because query strings have practical length limits and
 are commonly retained in browser history and server logs.
 
+### Browser history
+
+Every change to a synced parameter adds an entry to the browser history, so the Back and Forward buttons step through the states of the app and the synced parameters follow them. Settings that should not be stepped through, such as a theme, can instead replace the current entry:
+
+```python
+pn.state.location.sync(settings, ['theme'], replace=True)
+```
+
+State an app writes to the URL while the page loads replaces the entry of the page that was loaded rather than adding a new one.
+
+## Sync the path
+
+An app with several pages usually reflects the page it shows in the path of the URL rather than in the query string, e.g. `/app/projects/alpha/tasks`. `sync_path` maps parameters to the segments of the path below the path the app is served on:
+
+```python
+class Navigation(param.Parameterized):
+    project = param.String(default='alpha')
+    view = param.Selector(default='overview', objects=['overview', 'tasks', 'board'])
+
+nav = Navigation()
+
+pn.state.location.sync_path(nav, '/projects/{project}/{view}')
+```
+
+Setting `nav.view = 'tasks'` now navigates to `/app/projects/alpha/tasks`, Back returns to the previous page and loading `/app/projects/beta/board` opens that page. Segments in braces stand for the value of a parameter, other segments are literal and a final `{name:path}` segment takes the remainder of the path, slashes included. The path ends before the first parameter that is `None` or empty, and parameters a path omits take the values they had when they were synced, so `/app` shows the page the app starts on.
+
+For a reload or a bookmarked link to find the app again the server has to serve it on all of its subpaths. Serve it on a route that ends in a `{name:path}` segment, which also matches the route without it:
+
+```python
+pn.serve({'/app/{subpath:path}': app})
+```
+
+or on `'/{subpath:path}'` to serve a single app on every path of the server. Static files and the other endpoints of the server still take precedence. `pn.state.location.root` is the path the app is served on, which the synced path is relative to, and `unsync_path()` stops syncing it.
+
 ## Related Resources

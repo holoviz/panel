@@ -4,8 +4,11 @@ Defines the Location  widget which allows changing the href of the window.
 from __future__ import annotations
 
 import json
+import re
 import typing as t
 import urllib.parse as urlparse
+
+from contextlib import contextmanager
 
 import param
 
@@ -17,6 +20,7 @@ from .cache import is_equal
 from .document import create_doc_if_none_exists
 from .proxy import normalize_root_path
 from .resources import LOCAL_DIST
+from .server import subpath_param
 from .state import state
 
 if t.TYPE_CHECKING:
@@ -89,6 +93,83 @@ def _deserialize(parameter: param.Parameter, value: t.Any) -> t.Any:
         return None if value == 'null' else value
     return deserialize(value)
 
+_SEGMENT = re.compile(r'^\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?::(?P<converter>path))?\}$')
+
+
+class _PathRoute(t.NamedTuple):
+    parameterized: param.Parameterized
+    # (name, is_parameter, is_path) for each segment of the route
+    segments: list[tuple[str, bool, bool]]
+    # The values of the parameters when the URL omits them
+    defaults: dict[str, t.Any]
+    # The number of trailing segments of the loaded pathname below the root
+    depth: int
+    watcher: t.Any
+    on_error: Callable[[dict[str, t.Any]], None] | None
+    replace: bool
+
+
+def _parse_route(route: str, parameterized: param.Parameterized) -> list[tuple[str, bool, bool]]:
+    parts = [part for part in route.strip('/').split('/') if part]
+    segments = []
+    for i, part in enumerate(parts):
+        match = _SEGMENT.fullmatch(part)
+        if match is None:
+            if '{' in part or '}' in part:
+                raise ValueError(f"Invalid segment {part!r} in route {route!r}.")
+            segments.append((part, False, False))
+            continue
+        name, is_path = match.group('name'), bool(match.group('converter'))
+        if name not in parameterized.param:
+            raise ValueError(
+                f"Route {route!r} refers to {name!r}, which is not a parameter "
+                f"of {type(parameterized).__name__}."
+            )
+        if parameterized.param[name].constant:
+            raise ValueError(f"Cannot sync constant parameter {name!r} with the URL.")
+        if is_path and i != len(parts) - 1:
+            raise ValueError(f"Only the last segment of route {route!r} can be a path.")
+        segments.append((name, True, is_path))
+    return segments
+
+
+def _path_value(parameter: param.Parameter, raw: str) -> t.Any:
+    if isinstance(parameter, param.String):
+        return raw
+    if isinstance(parameter, param.Selector):
+        try:
+            if is_in(raw, list(parameter.objects)):
+                return raw
+        except Exception:
+            pass
+    try:
+        value = json.loads(raw)
+    except Exception:
+        value = raw
+    try:
+        return parameter.deserialize(value)
+    except Exception:
+        return value
+
+
+def _path_segment(parameter: param.Parameter, value: t.Any) -> str:
+    if isinstance(value, str):
+        return value
+    try:
+        value = parameter.serialize(value)
+    except Exception:
+        pass
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def _app_route() -> str | None:
+    doc = state.curdoc
+    try:
+        return doc.session_context.server_context.application_context.url  # type: ignore[union-attr]
+    except Exception:
+        return None
+
+
 class Location(Syncable):
     """
     The Location component can be made available in a server context
@@ -144,10 +225,47 @@ class Location(Syncable):
         super().__init__(**params)
         self._synced = []
         self._syncing = False
+        # Whether the URL update being sent replaces the history entry
+        self._replace = False
+        # Synced parameterized objects whose updates replace the history entry
+        self._replacing: set[int] = set()
+        self._path_route: _PathRoute | None = None
+        # The pathname as the server received it when a path was synced
+        self._path_anchor: str | None = None
+        # The pathname of the page as the browser loaded it
+        self._loaded_pathname: str | None = None
         # The pathname and rel_path depth of the page as it was loaded
         self._anchor: tuple[int, int] | None = None
         self.param.watch(self._update_synced, ['search'])
         self.param.watch(self._sync_pathname, ['pathname'])
+        self.param.watch(self._update_path_synced, ['pathname'])
+
+    def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
+        msg = super()._process_param_change(params)
+        if any(p in msg for p in ('pathname', 'search', 'hash')):
+            msg['replace'] = self._replace
+        return msg
+
+    @contextmanager
+    def _writing_url(self, replace: bool):
+        self._syncing, self._replace = True, replace
+        try:
+            yield
+        finally:
+            self._syncing, self._replace = False, False
+
+    def _navigated(self) -> bool:
+        """
+        Whether the URL change being processed is a navigation in the
+        browser, i.e. Back or Forward, rather than the frontend reporting
+        the URL of the page it loaded.
+        """
+        if 'pathname' not in self._param__private.syncing:
+            return False
+        try:
+            return state.loaded
+        except Exception:
+            return True
 
     def _get_model(
         self, doc: Document, root: Model | None = None,
@@ -174,6 +292,8 @@ class Location(Syncable):
         variable in sync to ensure that resources are resolved relative to the new URL.
         Additionally we clear the stylesheets cache which holds now outdated URLs.
         """
+        if 'pathname' in self._param__private.syncing and not self._navigated():
+            self._loaded_pathname = event.new
         doc = state.curdoc
         if doc is None or not (doc.session_context and doc.session_context.server_context):
             return
@@ -187,7 +307,7 @@ class Location(Syncable):
         # of a proxy the server never sees), is the page rel_path was
         # computed for, not a navigation. Depths are taken relative to it,
         # so they do not depend on the prefix the app is served under.
-        if 'pathname' in self._param__private.syncing:
+        if 'pathname' in self._param__private.syncing and not self._navigated():
             rel_depth = len(rel_parts) if self._anchor is None else self._anchor[1]
             self._anchor = (self._pathname_depth(event.new), rel_depth)
             return
@@ -225,6 +345,8 @@ class Location(Syncable):
                 self.unsync(p, ps)
             except Exception:
                 pass
+        if self._path_route is not None:
+            self.unsync_path()
         super()._server_destroy(session_context)
 
     def _cleanup(self, root: Model | None = None) -> None:
@@ -273,11 +395,16 @@ class Location(Syncable):
 
                 if not equal:
                     mapped[pname] = v
+            # Applying the URL must not write it back, e.g. as a new
+            # history entry after the user navigated Back.
+            self._syncing = True
             try:
                 p.param.update(**mapped)
             except Exception:
                 if on_error:
                     on_error(mapped)
+            finally:
+                self._syncing = False
 
     def _update_query(
         self, *events: param.parameterized.Event, query: dict[str, t.Any] | None = None
@@ -285,6 +412,9 @@ class Location(Syncable):
         if self._syncing:
             return
         serialized = query or {}
+        # Writing the current state of a newly synced object to the URL
+        # does not navigate anywhere.
+        replace = query is not None
         for e in events:
             matches = [
                 ps for o, ps, _, _ in self._synced
@@ -293,6 +423,7 @@ class Location(Syncable):
             if not matches:
                 continue
             owner = e.cls if e.obj is None else e.obj
+            replace = id(owner) in self._replacing
             try:
                 val = owner.param[e.name].serialize(e.new)
             except Exception:
@@ -300,11 +431,8 @@ class Location(Syncable):
             if not isinstance(val, str):
                 val = json.dumps(val)
             serialized[matches[0][e.name]] = val
-        self._syncing = True
-        try:
+        with self._writing_url(replace):
             self.update_query(**{k: v for k, v in serialized.items() if v is not None})
-        finally:
-            self._syncing = False
 
     @property
     def query_params(self) -> dict[str, t.Any]:
@@ -319,7 +447,7 @@ class Location(Syncable):
 
     def sync(
         self, parameterized: param.Parameterized, parameters: list[str] | dict[str, str] | None = None,
-        on_error: Callable[[dict[str, t.Any]], None] | None = None
+        on_error: Callable[[dict[str, t.Any]], None] | None = None, replace: bool = False
     ) -> None:
         """
         Syncs the parameters of a Parameterized object with the query
@@ -339,6 +467,10 @@ class Location(Syncable):
           Callback when syncing Parameterized with URL parameters
           fails. The callback is passed a dictionary of parameter
           values, which could not be applied.
+        replace: (bool):
+          Whether changes to the parameters replace the current entry
+          in the browser history instead of adding one, e.g. for
+          settings such as a theme, which Back should not step through.
         """
         explicit = bool(parameters)
         parameters = parameters or [p for p in parameterized.param if p != 'name']
@@ -356,6 +488,8 @@ class Location(Syncable):
                 )
         watcher = parameterized.param.watch(self._update_query, list(parameters))
         self._synced.append((parameterized, parameters, watcher, on_error))
+        if replace:
+            self._replacing.add(id(parameterized))
         self._update_synced()
         query = {}
         for p, name in parameters.items():
@@ -404,8 +538,199 @@ class Location(Syncable):
                 new_watcher = parameterized.param.watch(watcher.fn, list(new_params))
                 synced.append((p, new_params, new_watcher, on_error))
         self._synced = synced
+        if not any(p is parameterized for p, *_ in synced):
+            self._replacing.discard(id(parameterized))
         query = {
             k: v for k, v in urlparse.parse_qsl(self.search[1:])
             if k not in unsynced
         }
         self.search = '?' + urlparse.urlencode(query) if query else ''
+
+    #----------------------------------------------------------------
+    # Path routing
+    #----------------------------------------------------------------
+
+    @property
+    def root(self) -> str:
+        """
+        The pathname the app is served on, without a trailing slash, which
+        paths synced with ``sync_path`` are relative to. For an app served
+        on a route ending in ``{name:path}``, e.g. ``/app/{subpath:path}``,
+        it excludes the subpath the page was loaded on.
+        """
+        pathname = self._loaded_pathname
+        if pathname is None:
+            pathname = self._path_anchor or self.pathname
+        depth = 0 if self._path_route is None else self._path_route.depth
+        parts = pathname.rstrip('/').split('/')
+        if depth:
+            parts = parts[:max(len(parts) - depth, 1)]
+        return '/'.join(parts)
+
+    def _subpath_depth(self) -> int:
+        name = subpath_param(_app_route())
+        if name is None:
+            return 0
+        subpath = state.route_params.get(name, '')
+        return len([part for part in subpath.split('/') if part])
+
+    def _route_values(self, pathname: str) -> dict[str, str] | None:
+        """
+        The raw values of the parameters a pathname encodes, or None if it
+        is not a path of the synced route.
+        """
+        route = self._path_route
+        assert route is not None
+        root = self.root
+        prefix = root.split('/') if root else ['']
+        parts = pathname.split('/')
+        if parts[:len(prefix)] != prefix:
+            return None
+        rel = [urlparse.unquote(part) for part in parts[len(prefix):]]
+        while rel and not rel[-1]:
+            rel.pop()
+        values = {}
+        for i, (name, is_param, is_path) in enumerate(route.segments):
+            if i >= len(rel):
+                break
+            if not is_param:
+                if rel[i] != name:
+                    return None
+            elif is_path:
+                values[name] = '/'.join(rel[i:])
+                break
+            else:
+                values[name] = rel[i]
+        else:
+            if len(rel) > len(route.segments):
+                return None
+        return values
+
+    def _render_path(self) -> str:
+        route = self._path_route
+        assert route is not None
+        obj = route.parameterized
+        parts: list[str] = []
+        literals: list[str] = []
+        for name, is_param, is_path in route.segments:
+            if not is_param:
+                literals.append(urlparse.quote(name, safe=''))
+                continue
+            value = getattr(obj, name)
+            if value is None or value == '':
+                break
+            segment = _path_segment(obj.param[name], value)
+            parts += literals + [urlparse.quote(segment, safe='/' if is_path else '')]
+            literals = []
+        root = self.root
+        return f"{root}/{'/'.join(parts)}" if parts else (root or '/')
+
+    def _update_path(self, *events: param.parameterized.Event) -> None:
+        if self._syncing or self._path_route is None:
+            return
+        pathname = self._render_path()
+        if pathname != self.pathname:
+            with self._writing_url(self._path_route.replace):
+                self.pathname = pathname
+
+    def _update_path_synced(self, event: param.parameterized.Event | None = None) -> None:
+        route = self._path_route
+        if self._syncing or route is None:
+            return
+        values = self._route_values(self.pathname)
+        if values is None:
+            return
+        obj = route.parameterized
+        mapped = {}
+        for name, is_param, _ in route.segments:
+            if not is_param:
+                continue
+            if name in values:
+                value = _path_value(obj.param[name], values[name])
+            else:
+                value = route.defaults[name]
+            try:
+                equal = is_equal(value, getattr(obj, name))
+            except Exception:
+                equal = False
+            if not equal:
+                mapped[name] = value
+        if not mapped:
+            return
+        self._syncing = True
+        try:
+            obj.param.update(**mapped)
+        except Exception:
+            if route.on_error:
+                route.on_error(mapped)
+            else:
+                raise
+        finally:
+            self._syncing = False
+
+    def sync_path(
+        self, parameterized: param.Parameterized, route: str,
+        on_error: Callable[[dict[str, t.Any]], None] | None = None, replace: bool = False
+    ) -> None:
+        """
+        Syncs parameters of a Parameterized object with the path of the
+        URL below the path the app is served on, so that e.g. the page
+        an app shows can be bookmarked, reloaded and navigated with the
+        Back and Forward buttons of the browser.
+
+        The route lists the segments of the path, where ``{name}`` stands
+        for the value of a parameter and other segments are literal, e.g.
+        ``'/{project}/{view}'`` or ``'/user/{user}'``. A final segment
+        ``{name:path}`` takes the remainder of the path, slashes included.
+        The path ends before the first parameter that is None or empty,
+        and parameters a path omits take the values they had when synced.
+
+        For a reload to find the app again, serve it on a route that
+        handles its subpaths, e.g. ``pn.serve({'/app/{subpath:path}': app})``.
+
+        Parameters
+        ----------
+        parameterized (param.Parameterized):
+          The Parameterized object to sync the path with.
+        route (str):
+          The segments of the path relative to the app.
+        on_error: (callable):
+          Callback when applying a path to the parameters fails. The
+          callback is passed a dictionary of the values that could not be
+          applied.
+        replace: (bool):
+          Whether changes to the parameters replace the current entry in
+          the browser history instead of adding one.
+        """
+        if self._path_route is not None:
+            raise ValueError(
+                "The location is already synced with a path, call unsync_path "
+                "before syncing another one."
+            )
+        segments = _parse_route(route, parameterized)
+        names = [name for name, is_param, _ in segments if is_param]
+        if self._loaded_pathname is None and self._path_anchor is None:
+            pathname = self.pathname
+            # Until the frontend reports it, the pathname is the one the
+            # server received, which lacks the root path of a proxy.
+            root = normalize_root_path(state._base_url)
+            if root and pathname != root and not pathname.startswith(f'{root}/'):
+                pathname = f'{root}{pathname}'
+            self._path_anchor = pathname
+        watcher = parameterized.param.watch(self._update_path, names)
+        self._path_route = _PathRoute(
+            parameterized, segments, {name: getattr(parameterized, name) for name in names},
+            self._subpath_depth(), watcher, on_error, replace
+        )
+        self._update_path_synced()
+
+    def unsync_path(self) -> None:
+        """
+        Stops syncing the path of the URL with the parameters it was
+        synced with by ``sync_path``.
+        """
+        route = self._path_route
+        if route is None:
+            raise ValueError("The location is not synced with a path.")
+        route.parameterized.param.unwatch(route.watcher)
+        self._path_route = None

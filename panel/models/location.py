@@ -39,3 +39,7 @@ class Location(Model):
       Reload the page when the location is updated. For multipage apps
       this should be set to True, For single page apps this should be
       set to False""")
+
+    replace = Bool(default=False, help="""
+      Whether the URL update sent along with this property replaces the
+      current entry in the browser history instead of adding one.""")

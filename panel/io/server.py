@@ -252,24 +252,48 @@ def compile_route_template(route: str) -> tuple[str, tuple[str, ...]]:
 
     Literal segments are escaped so that a mixed route such as
     ``/user/{name}/detail`` matches only the literal parts it declares.
+    A trailing ``{name:path}`` segment is optional, so that an app served
+    on ``/app/{subpath:path}`` handles ``/app`` itself as well as any
+    path below it.
     """
     if route == '/':
         return '/', ()
-    sources, params = [], []
-    for segment in route.lstrip('/').split('/'):
+    segments = route.lstrip('/').split('/')
+    source, params = '', []
+    for i, segment in enumerate(segments):
         match = _PATH_TEMPLATE_PATTERN.fullmatch(segment)
         if match:
             name = match.group('name')
             converter = match.group('converter') or 'str'
             params.append(name)
-            sources.append(f"(?P<{name}>{_PATH_TEMPLATE_CONVERTERS[converter]})")
+            group = f"(?P<{name}>{_PATH_TEMPLATE_CONVERTERS[converter]})"
+            if converter == 'path' and i == len(segments) - 1:
+                source += f"(?:/{group})?"
+            else:
+                source += f"/{group}"
             continue
         if '{' in segment or '}' in segment:
             raise ValueError(
                 f"Invalid path template segment {segment!r} in route {route!r}."
             )
-        sources.append(re.escape(segment))
-    return '/' + '/'.join(sources), tuple(params)
+        source += '/' + re.escape(segment)
+    return source, tuple(params)
+
+
+_SUBPATH_ROUTE = re.compile(r'\(\?:/\(\?P<(?P<name>[A-Za-z_][A-Za-z0-9_]*)>\.\*\)\)\?$')
+_SUBPATH_TEMPLATE = re.compile(r'(?:^|/)\{(?P<name>[A-Za-z_][A-Za-z0-9_]*):path\}$')
+
+
+def subpath_param(route: str | None) -> str | None:
+    """
+    The name of the route parameter capturing the subpath of an app
+    served on a route ending in ``{name:path}``, given either the route
+    template or the regex it compiles to.
+    """
+    if not route:
+        return None
+    match = _SUBPATH_TEMPLATE.search(route) or _SUBPATH_ROUTE.search(route)
+    return match.group('name') if match else None
 
 
 def _path_template_to_tornado_route(route: str) -> str:
@@ -1183,6 +1207,30 @@ if not getattr(ServerSession._document_patched, '_panel_skips_patch_connection',
     )
 
 
+def _match_subpath_routes_last(app: tornado.web.Application) -> None:
+    """
+    Bokeh matches the routes of applications before all other routes, so
+    an application handling the subpaths of its route, e.g. one served on
+    ``/{subpath:path}``, would otherwise shadow the static files and other
+    endpoints. Those routes are matched last instead, followed only by the
+    index page, which an application served on the root should replace.
+    """
+    rules = app.wildcard_router.rules
+    subpath, index, other = [], [], []
+    for rule in rules:
+        context = rule.target_kwargs.get('application_context')
+        if context is not None and subpath_param(context.url):
+            subpath.append(rule)
+        elif rule.target is RootHandler:
+            index.append(rule)
+        else:
+            other.append(rule)
+    if subpath:
+        # Routes with a longer prefix are more specific
+        subpath.sort(key=lambda rule: -len(rule.target_kwargs['application_context'].url))
+        rules[:] = other + subpath + index
+
+
 # Patch Server to attach task factory to asyncio loop and handle Admin server context
 class Server(BokehServer):
 
@@ -1192,6 +1240,7 @@ class Server(BokehServer):
         kwargs.setdefault('compress_response', True)
         super().__init__(*args, **kwargs)
         self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
+        _match_subpath_routes_last(self._tornado)
         self._autoreload_stop_event = None
         if state._admin_context:
             state._admin_context._loop = self._loop
@@ -1314,8 +1363,9 @@ def _normalize_app_path(path: str, prefix: str, suffix: str = '') -> str:
 
 
 def _route_params(args: tuple[t.Any, ...], kwargs: dict[str, t.Any]) -> dict[str, str]:
-    route_params = {str(i): value for i, value in enumerate(args)}
-    route_params.update({str(key): value for key, value in kwargs.items()})
+    # Optional groups that did not participate in the match are None
+    route_params = {str(i): value for i, value in enumerate(args) if value is not None}
+    route_params.update({str(key): value for key, value in kwargs.items() if value is not None})
     sanitized_params, _ = _sanitize_route_context(route_params, app_path=None)
     return sanitized_params
 
@@ -1837,6 +1887,9 @@ def _to_non_capturing_groups(route: str) -> str:
 # Copied from bokeh 2.4.0, to fix directly in bokeh at some point.
 def create_static_handler(prefix, key, app):
     # patch
+    # An app handling the subpaths of its route serves its static files
+    # below the route itself
+    key = _SUBPATH_ROUTE.sub('', key) or '/'
     is_root = key == '/'
     key = '/__patchedroot' if is_root else key
 

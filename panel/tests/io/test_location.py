@@ -8,11 +8,13 @@ import pandas as pd
 import param
 import pytest
 
+from bokeh.document import Document
+
 from panel._param import Margin
 from panel.io.location import Location, _deserialize, _get_location_params
 from panel.io.state import state
 from panel.tests.util import serve_and_request, wait_until
-from panel.util import edit_readonly
+from panel.util import edit_readonly, parse_query
 
 
 @pytest.fixture
@@ -448,3 +450,91 @@ def test_location_pathname_updates_rel_path(prefix, app_path, pathnames, expecte
 
     wait_until(lambda: len(rel_paths) == len(pathnames))
     assert rel_paths == expected
+
+
+class RouteParameterized(param.Parameterized):
+
+    project = param.String(default='alpha')
+
+    view = param.Selector(default='overview', objects=['overview', 'tasks', '02'])
+
+    item = param.Integer(default=None, allow_None=True)
+
+    path = param.String(default='')
+
+
+def test_location_sync_path_applies_and_renders_path(location):
+    location.pathname = '/app/beta/tasks/3'
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{project}/{view}/{item}')
+    # Outside a server the path is relative to the pathname when synced
+    assert location.root == '/app/beta/tasks/3'
+    location.unsync_path()
+
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{project}/{view}/{item}')
+    assert location.root == '/app'
+    obj.view = 'tasks'
+    assert location.pathname == '/app/alpha/tasks'
+    obj.item = 3
+    assert location.pathname == '/app/alpha/tasks/3'
+
+    location.pathname = '/app/gamma/02'
+    assert (obj.project, obj.view, obj.item) == ('gamma', '02', None)
+
+    # Omitted segments take the values the parameters had when synced
+    location.pathname = '/app'
+    assert (obj.project, obj.view, obj.item) == ('alpha', 'overview', None)
+
+    # Paths outside the route are ignored
+    location.pathname = '/elsewhere/x'
+    assert (obj.project, obj.view, obj.item) == ('alpha', 'overview', None)
+
+
+def test_location_sync_path_literals_and_path_segment(location):
+    location.pathname = '/'
+    obj = RouteParameterized()
+    location.sync_path(obj, '/project/{project}/files/{path:path}')
+    obj.path = 'a b/c.txt'
+    assert location.pathname == '/project/alpha/files/a%20b/c.txt'
+    location.pathname = '/project/beta/files/x/y%2Fz'
+    assert (obj.project, obj.path) == ('beta', 'x/y/z')
+    location.pathname = '/other/beta'
+    assert obj.project == 'beta'
+    obj.project = ''
+    assert location.pathname == '/'
+
+
+def test_location_sync_path_replace_flag(location):
+    obj = RouteParameterized()
+    location.pathname = '/'
+    location.sync_path(obj, '/{project}', replace=True)
+    model = location.get_root(Document())
+    obj.project = 'beta'
+    assert (model.pathname, model.replace) == ('/beta', True)
+    location.pathname = '/gamma'
+    assert (model.pathname, model.replace) == ('/gamma', False)
+
+
+def test_location_sync_path_validates_route(location):
+    obj = RouteParameterized()
+    with pytest.raises(ValueError, match='not a parameter'):
+        location.sync_path(obj, '/{missing}')
+    with pytest.raises(ValueError, match='last segment'):
+        location.sync_path(obj, '/{path:path}/{view}')
+    location.sync_path(obj, '/{view}')
+    with pytest.raises(ValueError, match='already synced'):
+        location.sync_path(obj, '/{view}')
+
+
+def test_location_sync_replace_flag(location):
+    obj = SyncParameterized()
+    location.sync(obj, ['string'], replace=True)
+    other = SyncParameterized()
+    location.sync(other, ['integer'])
+    model = location.get_root(Document())
+    obj.string = 'a'
+    assert model.replace is True
+    other.integer = 2
+    assert model.replace is False
+    assert parse_query(model.search) == {'string': 'a', 'integer': 2}

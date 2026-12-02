@@ -6,9 +6,12 @@ export class LocationView extends View {
   declare model: Location
 
   _hash_listener: any
+  _popstate_listener: any
   private _idle_ready = false
-  private _pending_url: string | null = null
   private _idle_connected = false
+  private _from_history = false
+  private _flush_scheduled = false
+  private _pending = false
 
   override initialize(): void {
     super.initialize()
@@ -28,6 +31,23 @@ export class LocationView extends View {
     }
     window.addEventListener("hashchange", this._hash_listener)
 
+    // Back and forward navigation moves between entries the app pushed,
+    // so the model follows the URL without writing it back.
+    this._popstate_listener = () => {
+      this._from_history = true
+      try {
+        this.model.setv({
+          pathname: window.location.pathname,
+          search: window.location.search,
+          hash: window.location.hash,
+          href: window.location.href,
+        })
+      } finally {
+        this._from_history = false
+      }
+    }
+    window.addEventListener("popstate", this._popstate_listener)
+
     this._has_finished = true
     this.notify_finished()
   }
@@ -45,6 +65,7 @@ export class LocationView extends View {
   override remove(): void {
     super.remove()
     window.removeEventListener("hashchange", this._hash_listener)
+    window.removeEventListener("popstate", this._popstate_listener)
   }
 
   private _ensure_idle_gate(): void {
@@ -61,40 +82,70 @@ export class LocationView extends View {
 
     doc.idle.connect(() => {
       this._idle_ready = true
-      if (this._pending_url != null) {
-        const url = this._pending_url
-        this._pending_url = null
-        window.history.pushState({}, "", url)
-        this.model.href = window.location.href
+      if (this._pending) {
+        this._pending = false
+        this._write_url(true)
       }
     })
   }
 
-  private _set_url_gated(url: string): void {
-    this._ensure_idle_gate()
-    if (this._idle_ready) {
-      window.history.pushState({}, "", url)
-      this.model.href = window.location.href
-    } else {
-      this._pending_url = url
+  get url(): string {
+    return `${this.model.pathname}${this.model.search}${this.model.hash}`
+  }
+
+  private _write_url(replace: boolean): void {
+    const url = this.url
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`
+    if (url === current) {
+      return
     }
+    if (!replace) {
+      window.history.pushState({}, "", url)
+    } else {
+      window.history.replaceState({}, "", url)
+    }
+    this.model.href = window.location.href
+  }
+
+  private _schedule_write(): void {
+    // Until the document is idle the URL must not change, since relative
+    // resource urls resolve against it. The state an app applies while
+    // the page loads describes the page that was requested, so it then
+    // replaces that page's history entry.
+    this._ensure_idle_gate()
+    if (!this._idle_ready) {
+      this._pending = true
+      return
+    }
+    // A single update may change the pathname, search and hash together,
+    // which should make a single history entry.
+    if (this._flush_scheduled) {
+      return
+    }
+    this._flush_scheduled = true
+    queueMicrotask(() => {
+      this._flush_scheduled = false
+      this._write_url(this.model.replace)
+    })
   }
 
   update(change: string): void {
-    const url = `${this.model.pathname}${this.model.search}${this.model.hash}`
+    if (this._from_history) {
+      return
+    }
 
     if (change === "reload") {
       if (!this.model.reload) {
         return
       }
-      window.history.pushState({}, "", url)
+      window.history.pushState({}, "", this.url)
       this.model.href = window.location.href
       window.location.reload()
       return
     }
 
     if (!this.model.reload) {
-      this._set_url_gated(url)
+      this._schedule_write()
       return
     }
 
@@ -103,7 +154,7 @@ export class LocationView extends View {
       return
     }
 
-    window.location.href = url
+    window.location.href = this.url
   }
 }
 
@@ -118,6 +169,7 @@ export namespace Location {
     search: p.Property<string>
     hash: p.Property<string>
     reload: p.Property<boolean>
+    replace: p.Property<boolean>
   }
 }
 
@@ -144,6 +196,7 @@ export class Location extends Model {
       search:   [ Str,     "" ],
       hash:     [ Str,     "" ],
       reload:   [ Bool, false ],
+      replace:  [ Bool, false ],
     }))
   }
 }
