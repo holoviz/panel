@@ -148,7 +148,7 @@ export class VTKSynchronizedPlot extends AbstractVTKPlot {
   static {
     this.prototype.default_view = VTKSynchronizedPlotView
 
-    this.define<VTKSynchronizedPlot.Props>(({Any, Array, Boolean, Bytes, Dict, String}) => ({
+    this.define<VTKSynchronizedPlot.Props>(({Any, List: Array, Bool: Boolean, Bytes, Dict, Str: String}) => ({
       arrays:               [ Dict(Bytes),        {} ],
       arrays_processed:     [ Array(String),      [] ],
       enable_keybindings:   [ Boolean,         false ],

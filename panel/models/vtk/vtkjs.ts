@@ -86,7 +86,7 @@ export class VTKJSPlot extends AbstractVTKPlot {
   static {
     this.prototype.default_view = VTKJSPlotView
 
-    this.define<VTKJSPlot.Props>(({Boolean, Bytes, Nullable, String}) => ({
+    this.define<VTKJSPlot.Props>(({Bool: Boolean, Bytes, Nullable, Str: String}) => ({
       data:               [ Nullable(Bytes),   null ],
       data_url:           [ Nullable(String), null ],
       enable_keybindings: [ Boolean, false    ],

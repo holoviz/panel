@@ -14,7 +14,11 @@ from .. import __version__
 from ..config import config
 from .bundle import Bundle
 from .compile import Compile
-from .convert import Convert
+
+try:
+    from .convert import Convert
+except ImportError:  # Bokeh 4: pyodide conversion relies on the removed render-item embed API
+    Convert = None
 from .migrate import Migrate
 from .oauth_secret import OAuthSecret
 from .serve import Serve
@@ -77,6 +81,8 @@ def main(args: list[str] | None = None):
         if command is not BkServe:
             subs.add_parser(command.name, help=command.help)
     for extra in (Bundle, Compile, Convert, Migrate, OAuthSecret, Serve):
+        if extra is None:
+            continue
         commands.append(extra)
         subparser = subs.add_parser(extra.name, help=extra.help)
         subcommand = extra(parser=subparser)

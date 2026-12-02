@@ -1220,7 +1220,7 @@ export class ReactiveESM extends HTMLBox {
 
   static {
     this.prototype.default_view = ReactiveESMView
-    this.define<ReactiveESM.Props>(({Any, Array, Bool, Nullable, Or, Ref, Str}) => ({
+    this.define<ReactiveESM.Props>(({Any, List: Array, Bool, Nullable, Or, Ref, Str}) => ({
       _defs:       [ Array(Any),          [] ],
       css_bundle:  [ Nullable(Str),     null ],
       bundle:      [ Nullable(Str),     null ],

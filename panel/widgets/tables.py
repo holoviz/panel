@@ -19,11 +19,21 @@ from bokeh.core.serialization import Serializer
 from bokeh.model import Model
 from bokeh.models import ColumnDataSource, ImportedStyleSheet
 from bokeh.models.widgets.tables import (
-    AvgAggregator, CellEditor, CellFormatter, CheckboxEditor, DataCube,
-    DataTable, DateEditor, DateFormatter, GroupingInfo, IntEditor,
-    MaxAggregator, MinAggregator, NumberEditor, NumberFormatter, RowAggregator,
-    StringEditor, StringFormatter, SumAggregator, TableColumn,
+    CellEditor, CellFormatter, CheckboxEditor, DataTable, DateEditor,
+    DateFormatter, IntEditor, NumberEditor, NumberFormatter, StringEditor,
+    StringFormatter, TableColumn,
 )
+
+try:
+    from bokeh.models.widgets.tables import (
+        AvgAggregator, DataCube, GroupingInfo, MaxAggregator, MinAggregator,
+        RowAggregator, SumAggregator,
+    )
+except ImportError:  # Bokeh 4 removed DataCube; hierarchical DataFrame is unsupported
+    class _Removed:
+        pass
+    AvgAggregator = DataCube = GroupingInfo = MaxAggregator = MinAggregator = _Removed
+    RowAggregator = SumAggregator = _Removed
 from bokeh.util.serialization import convert_datetime_array
 from packaging.version import Version
 from param.parameterized import transform_reference

@@ -752,8 +752,28 @@ def _dispatch_write_task(doc, func, *args, **kwargs):
         return
     _track_task(doc, loop.create_task(func(*args, **kwargs)))
 
+def _msg_frames(msg: Message) -> list[tuple[str | bytes, bool]]:
+    if hasattr(msg, 'fragments'):  # Bokeh 4
+        return msg.fragments()
+    frames: list[tuple[str | bytes, bool]] = [
+        (msg.header_json, False), (msg.metadata_json, False), (msg.content_json, False)
+    ]
+    for buffer in msg._buffers:
+        frames.extend([(json.dumps(buffer.ref), False), (buffer.to_bytes(), True)])
+    return frames
+
+def _patch_doc_msg(events):
+    # Bokeh 4 removed Protocol; PATCH-DOC messages are built directly
+    from bokeh.protocol.messages import patch_doc
+    return patch_doc(events)
+
+def _conn_socket(conn: ServerConnection) -> t.Any:
+    # Bokeh 4 renamed ServerConnection._socket to _transport
+    socket = getattr(conn, '_socket', None)
+    return conn._transport if socket is None else socket
+
 def _is_write_locked(conn: ServerConnection) -> bool:
-    return _is_write_blocked(conn._socket)
+    return _is_write_blocked(_conn_socket(conn))
 
 def _socket_dispatcher(socket: t.Any) -> Callable[..., Sequence[Future]]:
     """
@@ -855,11 +875,11 @@ async def _dispatch_msgs(doc):
         try:
             message = None
             for conn in connections:
-                lock = getattr(conn._socket, 'write_lock', None)
+                lock = getattr(_conn_socket(conn), 'write_lock', None)
                 with (await lock.acquire()) if lock is not None else nullcontext():
                     if message is None:
-                        message = conn.protocol.create('PATCH-DOC', events)
-                    await _await_writes(_socket_dispatcher(conn._socket)(conn, msg=message))
+                        message = _patch_doc_msg(events)
+                    await _await_writes(_socket_dispatcher(_conn_socket(conn))(conn, msg=message))
         except Exception as e:
             logger.warning(f"Failed sending message due to following error: {e}")
         finally:
@@ -977,11 +997,11 @@ def write_events(
     if not connections or not events:
         return []
 
-    msg = connections[0].protocol.create('PATCH-DOC', events)
+    msg = _patch_doc_msg(events)
 
     futures: list[Future] = []
     for conn in connections:
-        futures += _socket_dispatcher(conn._socket)(conn, msg=msg)
+        futures += _socket_dispatcher(_conn_socket(conn))(conn, msg=msg)
 
     if not run:
         return futures
@@ -1129,7 +1149,7 @@ def dispatch_tornado(
     msg: Message | None = None
 ) -> Sequence[Future]:
     from tornado.websocket import WebSocketClosedError, WebSocketHandler
-    socket = conn._socket
+    socket = _conn_socket(conn)
     # _socket_dispatcher only resolves to dispatch_tornado for a socket
     # that is a WebSocketHandler.
     assert isinstance(socket, WebSocketHandler)
@@ -1138,14 +1158,10 @@ def dispatch_tornado(
         return []
     elif msg is None:
         if events:
-            msg = conn.protocol.create('PATCH-DOC', events)
+            msg = _patch_doc_msg(events)
         else:
             return []
-    frames: list[tuple[str | bytes, bool]] = [
-        (msg.header_json, False), (msg.metadata_json, False), (msg.content_json, False)
-    ]
-    for buffer in msg._buffers:
-        frames.extend([(json.dumps(buffer.ref), False), (buffer.to_bytes(), True)])
+    frames = _msg_frames(msg)
     futures: list[Future] = []
     for frame, binary in frames:
         try:
@@ -1162,24 +1178,15 @@ def dispatch_django(
     events: list[DocumentPatchedEvent] | None = None,
     msg: Message | None = None
 ) -> Sequence[Future]:
-    socket = conn._socket
+    socket = _conn_socket(conn)
     if msg is None:
         if not events:
             return []
-        msg = conn.protocol.create('PATCH-DOC', events)
-    futures = [
-        socket.send(text_data=msg.header_json),
-        socket.send(text_data=msg.metadata_json),
-        socket.send(text_data=msg.content_json)
+        msg = _patch_doc_msg(events)
+    return [
+        socket.send(binary_data=frame) if binary else socket.send(text_data=frame)
+        for frame, binary in _msg_frames(msg)
     ]
-    for buffer in msg._buffers:
-        header = json.dumps(buffer.ref)
-        payload = buffer.to_bytes()
-        futures.extend([
-            socket.send(text_data=header),
-            socket.send(binary_data=payload)
-        ])
-    return futures
 
 def _release_held_events(doc: Document) -> None:
     """
@@ -1219,9 +1226,9 @@ async def _write_message(
 ) -> None:
     try:
         for conn in connections:
-            lock = getattr(conn._socket, 'write_lock', None)
+            lock = getattr(_conn_socket(conn), 'write_lock', None)
             with (await lock.acquire()) if lock is not None else nullcontext():
-                await _await_writes(_socket_dispatcher(conn._socket)(conn, msg=message))
+                await _await_writes(_socket_dispatcher(_conn_socket(conn))(conn, msg=message))
     except Exception as e:
         # Nothing awaits this task, so the error has to be handled here
         logger.warning(f"Failed sending message due to following error: {e}")
@@ -1263,7 +1270,7 @@ def _write_from_worker_thread(
     # Tracked before serializing, which marks the models it defines as sent
     record = _track_unwritten(doc, (model.id for model in unsent), patches)
     try:
-        message = connections[0].protocol.create('PATCH-DOC', patches)
+        message = _patch_doc_msg(patches)
     except Exception:
         _untrack_unwritten(doc, record)
         raise

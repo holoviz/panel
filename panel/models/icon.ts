@@ -4,7 +4,8 @@ import type {TablerIconView} from "@bokehjs/models/ui/icons/tabler_icon"
 import {TablerIcon} from "@bokehjs/models/ui/icons/tabler_icon"
 import type {SVGIconView} from "@bokehjs/models/ui/icons/svg_icon"
 import {SVGIcon} from "@bokehjs/models/ui/icons/svg_icon"
-import {Control, ControlView} from "@bokehjs/models/widgets/control"
+// Bokeh 4 removed Control; Widget is its closest replacement
+import {Widget as Control, WidgetView as ControlView} from "@bokehjs/models/widgets/widget"
 import type {IterViews} from "@bokehjs/core/build_views"
 import type * as p from "@bokehjs/core/properties"
 import {div} from "@bokehjs/core/dom"
@@ -121,9 +122,9 @@ export class ClickableIconView extends ControlView {
     const size = this.calculate_size()
     const icon_model = (() => {
       if (is_svg_icon) {
-        return new SVGIcon({svg: icon, size})
+        return SVGIcon.create({svg: icon, size})
       } else {
-        return new TablerIcon({icon_name: icon, size})
+        return TablerIcon.create({icon_name: icon, size})
       }
     })()
     const icon_view = await build_view(icon_model, {parent: this})

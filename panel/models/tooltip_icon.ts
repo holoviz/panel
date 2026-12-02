@@ -110,7 +110,7 @@ export class TooltipIcon extends LayoutDOM {
     this.prototype.default_view = TooltipIconView
 
     this.define<TooltipIcon.Props>(({Ref}) => ({
-      description: [Ref(Tooltip), new Tooltip()],
+      description: [Ref(Tooltip), () => Tooltip.create()],
     }))
   }
 }

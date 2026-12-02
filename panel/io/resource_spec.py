@@ -27,7 +27,7 @@ import typing as t
 
 from functools import lru_cache
 
-from bokeh.embed.bundle import extension_dirs
+from bokeh.embed.resources import extension_dirs
 
 from ..config import config
 from ..util import isurl

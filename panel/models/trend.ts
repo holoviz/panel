@@ -68,7 +68,7 @@ export class TrendIndicatorView extends HTMLBoxView {
   }
 
   private async setPlot() {
-    this.plot = new Plot({
+    this.plot = Plot.create({
       background_fill_color: null,
       border_fill_color: null,
       outline_line_color: null,
@@ -79,7 +79,7 @@ export class TrendIndicatorView extends HTMLBoxView {
 
     const source = this.model.source
     if (this.model.plot_type === "line") {
-      const line = new Line({
+      const line = Line.create({
         x: {field: this.model.plot_x},
         y: {field: this.model.plot_y},
         line_width: 4,
@@ -87,7 +87,7 @@ export class TrendIndicatorView extends HTMLBoxView {
       })
       this.plot.add_glyph(line, source)
     } else if (this.model.plot_type === "step") {
-      const step = new Step({
+      const step = Step.create({
         x: {field: this.model.plot_x},
         y: {field: this.model.plot_y},
         line_width: 3,
@@ -95,7 +95,7 @@ export class TrendIndicatorView extends HTMLBoxView {
       })
       this.plot.add_glyph(step, source)
     } else if (this.model.plot_type === "area") {
-      const varea = new VArea({
+      const varea = VArea.create({
         x: {field: this.model.plot_x},
         y1: {field: this.model.plot_y},
         y2: 0,
@@ -103,7 +103,7 @@ export class TrendIndicatorView extends HTMLBoxView {
         fill_alpha: 0.5,
       })
       this.plot.add_glyph(varea, source)
-      const line = new Line({
+      const line = Line.create({
         x: {field: this.model.plot_x},
         y: {field: this.model.plot_y},
         line_width: 3,
@@ -111,7 +111,7 @@ export class TrendIndicatorView extends HTMLBoxView {
       })
       this.plot.add_glyph(line, source)
     } else {
-      const vbar = new VBar({
+      const vbar = VBar.create({
         x: {field: this.model.plot_x},
         top: {field: this.model.plot_y},
         width: 0.9,

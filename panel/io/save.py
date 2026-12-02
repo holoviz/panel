@@ -10,11 +10,12 @@ import typing as t
 from contextlib import contextmanager
 
 from bokeh.document.document import Document
-from bokeh.embed.elements import html_page_for_render_items
-from bokeh.embed.util import (
-    OutputDocumentFor, standalone_docs_json_and_render_items,
-)
-from bokeh.io import browser as bk_browser, webdriver as bk_webdriver
+from bokeh.io import browser as bk_browser
+
+try:
+    from bokeh.io import webdriver as bk_webdriver
+except ImportError:  # removed in Bokeh 4
+    bk_webdriver = None
 from bokeh.io.export import get_screenshot_as_png
 from bokeh.model import Model
 from bokeh.models import UIElement
@@ -68,7 +69,7 @@ def _patch_export_html(get_layout_html: t.Callable[..., str]) -> Iterator[None]:
     # Since Bokeh 3.10 each export backend imports these from bokeh.io.util
     # into its own namespace, so that is where they have to be replaced.
     patches = {"get_layout_html": get_layout_html, "_WAIT_SCRIPT": _WAIT_SCRIPT}
-    originals = [(module, {attr: getattr(module, attr) for attr in patches}) for module in (bk_browser, bk_webdriver)]
+    originals = [(module, {attr: getattr(module, attr) for attr in patches}) for module in (bk_browser, bk_webdriver) if module is not None]
     for module, _ in originals:
         for attr, value in patches.items():
             setattr(module, attr, value)
@@ -213,6 +214,11 @@ def file_html(
         **design_template_variables(), **template_variables, 'dist_url': CDN_DIST
     }
 
+    # Bokeh 4 removed the render-item embed API; static save is not ported yet.
+    from bokeh.embed.elements import html_page_for_render_items
+    from bokeh.embed.util import (
+        OutputDocumentFor, standalone_docs_json_and_render_items,
+    )
     with OutputDocumentFor(models_seq, apply_theme=theme, always_new=_always_new):
         (docs_json, render_items) = standalone_docs_json_and_render_items(
             models_seq, suppress_callback_warning=True

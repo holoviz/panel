@@ -39,7 +39,7 @@ from .auth import (
     PanelAuthPolicy, _is_websocket, _read_body, configure_auth,
     pop_auth_kwargs,
 )
-from .document import _cleanup_doc, extra_socket_handlers
+from .document import _cleanup_doc, _conn_socket, _msg_frames, _patch_doc_msg, extra_socket_handlers
 from .logging import LOG_SESSION_CREATED
 from .proxy import forwarded_prefix, forwarded_proto
 from .reload import record_modules
@@ -111,12 +111,8 @@ _APP_SUFFIXES: tuple[str, ...] = (
 
 async def _write_unlocked(socket: _ASGIWebSocketTransport, msg: Message) -> None:
     try:
-        await socket.write_message(msg.header_json, locked=False)
-        await socket.write_message(msg.metadata_json, locked=False)
-        await socket.write_message(msg.content_json, locked=False)
-        for buffer in msg._buffers:
-            await socket.write_message(json.dumps(buffer.ref), locked=False)
-            await socket.write_message(buffer.to_bytes(), binary=True, locked=False)
+        for frame, binary in _msg_frames(msg):
+            await socket.write_message(frame, binary=binary, locked=False)
     except OSError:
         # ASGI servers raise OSError when the peer has disconnected
         socket.closed = True
@@ -134,8 +130,8 @@ def dispatch_asgi(
     non reentrant ``asyncio.Lock`` it would wait forever.
     """
     if msg is None:
-        msg = conn.protocol.create("PATCH-DOC", events)
-    return [_write_unlocked(conn._socket, msg)]
+        msg = _patch_doc_msg(events)
+    return [_write_unlocked(_conn_socket(conn), msg)]
 
 extra_socket_handlers[_ASGIWebSocketTransport] = dispatch_asgi
 

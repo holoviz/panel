@@ -26,6 +26,7 @@ from weakref import WeakKeyDictionary
 
 import jinja2
 import numpy as np
+import bokeh
 import param
 
 from bokeh.core.property.descriptors import UnsetValueError
@@ -128,13 +129,19 @@ def _reference_values(model: Model) -> list[t.Any]:
     ]
 
 
+_BOKEH4 = int(bokeh.__version__.split('.')[0]) >= 4
+
+# (model, property) pairs Panel tried to set that the installed Bokeh does not define
+_BK4_DROPPED: set[tuple[str, str]] = set()
+
+
 def _bokeh_defaults(model_type: type[Model]) -> dict[str, t.Any]:
     defaults = _BOKEH_DEFAULTS.get(model_type)
     if defaults is not None:
         return defaults
     defaults = {}
     overridden = model_type._overridden_defaults()
-    for name, prop in model_type.properties(_with_props=True).items():
+    for name, prop in model_type.properties().items():
         # Callable defaults are generated per model and cannot be compared against
         if prop.readonly or callable(overridden.get(name, prop._default)):
             continue
@@ -163,8 +170,13 @@ def drop_default_properties(model_type: type[Model], properties: dict[str, t.Any
     property to its default has to reach the frontend.
     """
     defaults = _bokeh_defaults(model_type)
+    known = model_type.properties()
     filtered = {}
     for name, value in properties.items():
+        if name not in known:
+            # Bokeh 4 removed or renamed some properties Panel still sets
+            _BK4_DROPPED.add((model_type.__name__, name))
+            continue
         if name in defaults:
             default = defaults[name]
             try:
@@ -184,7 +196,12 @@ def _on_change(model: Model, attr: str, callback: Callable[..., None]) -> None:
     the callback is appended directly when the property is known to exist.
     """
     callbacks = getattr(model, '_callbacks', None)
-    if callbacks is None or attr not in model.properties():
+    if model.lookup(attr, raises=False) is None:
+        _BK4_DROPPED.add((type(model).__name__, attr))
+        return
+    # Bokeh 4 tracks per-callback change policies in on_change, so the
+    # direct append fast path would skip that bookkeeping.
+    if _BOKEH4 or callbacks is None or attr not in model.properties():
         model.on_change(attr, callback)
         return
     attr_callbacks = callbacks.setdefault(attr, [])
@@ -201,7 +218,7 @@ def _on_event(model: Model, events: Sequence[str], callback: Callable[[Event], N
     bokeh does.
     """
     event_callbacks = getattr(model, '_event_callbacks', None)
-    if event_callbacks is None:
+    if _BOKEH4 or event_callbacks is None:
         for event in events:
             model.on_event(event, callback)
         return
@@ -528,6 +545,10 @@ class Syncable(Renderable):
         self._changing[ref] = attrs = []
         curdoc_events = self._in_process__events.get(doc, {})
         for attr, value in msg.copy().items():
+            if model.lookup(attr, raises=False) is None:
+                _BK4_DROPPED.add((type(model).__name__, attr))
+                del msg[attr]
+                continue
             if attr in curdoc_events and value is curdoc_events[attr]:
                 # Do not apply change that originated directly from
                 # the frontend since this may cause boomerang if a
@@ -827,8 +848,9 @@ class Reactive(Syncable, Viewable):
     # Parameter values which should not be treated like references
     _ignored_refs: t.ClassVar[tuple[str,...]] = ()
 
+    # Bokeh 4 dropped Model.tags; Panel's tags stay Python-side for now
     _rename: t.ClassVar[Mapping[str, str | None]] = {
-        'design': None, 'loading': None
+        'design': None, 'loading': None, 'tags': None
     }
 
     __abstract = True

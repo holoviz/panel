@@ -158,7 +158,7 @@ export function cell_formatter(spec: CellFormatterSpec): CellFormatterFn | null 
     case "ScientificFormatter":
       return (value, data) => string_format(spec, {value: scientific_value(spec, value), data})
     case "NumberFormatter": {
-      const numeral = new NumeralTickFormatter({format: spec.format, language: spec.language, rounding: spec.rounding})
+      const numeral = NumeralTickFormatter.create({format: spec.format, language: spec.language, rounding: spec.rounding})
       return (value, data) => {
         if (!Number.isNaN(value) && value != null) {
           value = numeral.doFormat([value], {loc: 0})[0]

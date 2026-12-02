@@ -59,7 +59,7 @@ export class VTKAxes extends Model {
   static override __module__ = "panel.models.vtk"
 
   static {
-    this.define<VTKAxes.Props>(({Any, Array, Boolean, Number}) => ({
+    this.define<VTKAxes.Props>(({Any, List: Array, Bool: Boolean, Float: Number}) => ({
       origin: [Array(Number), [0, 0, 0] ],
       xticker: [Any, null],
       yticker: [Any, null],

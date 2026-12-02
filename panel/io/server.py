@@ -1102,14 +1102,18 @@ def _serialize_patches(pending):
     """
     groups: list[tuple[t.Any, list[DocumentPatchedEvent]]] = []
     for patch in pending:
-        if groups and groups[-1][0].connections == patch.connections and groups[-1][0].protocol is patch.protocol:
+        if groups and groups[-1][0].connections == patch.connections and getattr(groups[-1][0], 'protocol', None) is getattr(patch, 'protocol', None):
             groups[-1][1].append(patch.event)
         else:
             groups.append((patch, [patch.event]))
     messages = []
     for patch, events in groups:
         with patch_curdoc(patch.event.document):
-            message = patch.protocol.create('PATCH-DOC', events)
+            if hasattr(patch, 'protocol'):
+                message = patch.protocol.create('PATCH-DOC', events)
+            else:
+                from bokeh.protocol.messages import patch_doc
+                message = patch_doc(events)
             message.prepare()
         messages.append((message, patch.connections))
     return messages

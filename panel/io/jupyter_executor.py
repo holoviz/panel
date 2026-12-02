@@ -11,9 +11,9 @@ from dataclasses import dataclass
 import tornado
 
 from bokeh.document import Document
-from bokeh.embed.bundle import extension_dirs
+from bokeh.embed.resources import extension_dirs
 from bokeh.io.doc import patch_curdoc
-from bokeh.protocol import Protocol
+from bokeh.protocol.messages import patch_doc as _patch_doc_msg
 from bokeh.protocol.receiver import Receiver
 from bokeh.server.connection import ServerConnection
 from bokeh.server.contexts import BokehSessionContext
@@ -64,7 +64,7 @@ class JupyterServerSession(ServerSession):
         if not connections:
             return
         with patch_curdoc(event.document):
-            message = connections[0].protocol.create('PATCH-DOC', [event])
+            message = _patch_doc_msg([event])
             message.prepare()
 
         def schedule() -> None:

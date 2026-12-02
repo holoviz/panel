@@ -518,7 +518,7 @@ export abstract class AbstractVTKPlot extends HTMLBox {
   }
 
   static {
-    this.define<AbstractVTKPlot.Props>(({Any, Ref, Array, Boolean, Nullable}) => ({
+    this.define<AbstractVTKPlot.Props>(({Any, Ref, List: Array, Bool: Boolean, Nullable}) => ({
       axes:                           [ Nullable(Ref(VTKAxes)),       null ],
       camera:                         [ Any,                            {} ],
       color_mappers:                  [ Array(Ref(ColorMapper)),        [] ],

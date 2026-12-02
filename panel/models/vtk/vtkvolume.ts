@@ -438,7 +438,7 @@ export class VTKVolumePlot extends AbstractVTKPlot {
   static {
     this.prototype.default_view = VTKVolumePlotView
 
-    this.define<VTKVolumePlot.Props>(({Any, Array, Boolean, Int, Number, String, Struct}) => ({
+    this.define<VTKVolumePlot.Props>(({Any, List: Array, Bool: Boolean, Int, Float: Number, Str: String, Struct}) => ({
       ambient:              [ Number,            0.2 ],
       colormap:             [ String                 ],
       data:                 [ Any                    ],

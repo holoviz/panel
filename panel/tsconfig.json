@@ -21,7 +21,7 @@
     "importHelpers": false,
     "experimentalDecorators": true,
     "module": "ES2022",
-    "moduleResolution": "node",
+    "moduleResolution": "bundler",
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "resolveJsonModule": true,
@@ -29,15 +29,14 @@
     "skipLibCheck": true,
     "target": "ES2022",
     "lib": ["es2022", "dom", "dom.iterable"],
-    "baseUrl": ".",
     "outDir": "./dist/lib",
     "rootDirs": [".", "./dist/dts/"],
     "paths": {
       "@bokehjs/*": [
-        "node_modules/@bokeh/bokehjs/build/js/lib/*"
+        "./node_modules/@bokeh/bokehjs/build/js/lib/*"
       ],
-      "react": ["node_modules/preact/compat"],
-      "react-dom": ["node_modules/preact/compat"]
+      "react": ["./node_modules/preact/compat"],
+      "react-dom": ["./node_modules/preact/compat"]
     }
   },
   "include": ["./*.ts", "./models/", "./dist/dts/styles/models/"]

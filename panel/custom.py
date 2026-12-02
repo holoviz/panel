@@ -450,7 +450,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
     @classmethod
     def _component_resource_path(cls, esm_path, compiled):
-        from bokeh.embed.bundle import extension_dirs
+        from bokeh.embed.resources import extension_dirs
 
         # The resolved path depends on the registered extensions and the
         # prefix the app is served under, so both are part of the key.
