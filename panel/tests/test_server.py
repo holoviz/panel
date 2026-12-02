@@ -3010,3 +3010,30 @@ def test_root_subpath_app_does_not_shadow_other_routes():
     for path in ('/', '/a/b'):
         response = get(path)
         assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
+
+
+def test_subpath_routes_selects_apps_and_their_index():
+    from panel.io.server import display_route, index_page_items, subpath_routes
+    hub, other, admin = object(), object(), object()
+    apps = {'/hub': hub, '/': hub, '/other': other, '/admin': admin, '/user/{name}': other}
+    assert subpath_routes(apps, True, skip=['/admin']) == {
+        '/hub/{subpath:path}': hub, '/{subpath:path}': hub, '/other/{subpath:path}': other,
+        '/admin': admin, '/user/{name}': other,
+    }
+    assert subpath_routes(apps, ['other']) == {
+        '/hub': hub, '/': hub, '/other/{subpath:path}': other, '/admin': admin, '/user/{name}': other,
+    }
+    assert subpath_routes(apps, False) == apps
+    assert display_route('/hub/{subpath:path}') == '/hub'
+    assert display_route('/hub(?:/(?P<subpath>.*))?') == '/hub'
+    assert display_route('(?:/(?P<subpath>.*))?') == '/'
+    assert index_page_items(['/hub(?:/(?P<subpath>.*))?', '/other'], '') == ['/hub', '/other']
+
+
+def test_serve_subpaths_keyword():
+    import requests
+
+    from panel.tests.util import serve_and_wait
+    port = serve_and_wait({'/hub': lambda: 'hub', '/other': lambda: 'other'}, subpaths=['hub'])
+    get = lambda path: requests.get(f'http://127.0.0.1:{port}{path}', timeout=10).status_code  # noqa: E731
+    assert [get(p) for p in ('/hub', '/hub/a/b', '/other', '/other/a')] == [200, 200, 200, 404]

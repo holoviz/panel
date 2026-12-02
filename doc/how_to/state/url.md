@@ -135,12 +135,12 @@ pn.state.location.sync_path(nav, '/projects/{project}/{view}')
 
 Setting `nav.view = 'tasks'` now navigates to `/app/projects/alpha/tasks`, Back returns to the previous page and loading `/app/projects/beta/board` opens that page. Segments in braces stand for the value of a parameter, other segments are literal and a final `{name:path}` segment takes the remainder of the path, slashes included. The path ends before the first parameter that is `None` or empty, and parameters a path omits take the values they had when they were synced, so `/app` shows the page the app starts on.
 
-For a reload or a bookmarked link to find the app again the server has to serve it on all of its subpaths. Serve it on a route that ends in a `{name:path}` segment, which also matches the route without it:
+For a reload or a bookmarked link to find the app again the server has to serve it on the paths below its route as well:
 
-```python
-pn.serve({'/app/{subpath:path}': app})
+```bash
+panel serve app.py --subpaths
 ```
 
-or on `'/{subpath:path}'` to serve a single app on every path of the server. Static files and the other endpoints of the server still take precedence. `pn.state.location.root` is the path the app is served on, which the synced path is relative to, and `unsync_path()` stops syncing it.
+or `pn.serve(app, subpaths=True)`. `--subpaths` takes the names of the apps that should handle their subpaths, e.g. `--subpaths app`, and combined with `--index app` the app also handles every path of the server that nothing else does. An app only ever handles the paths below its own route, static files and the other endpoints of the server take precedence, and where routes overlap the longer one wins. Equivalently, serve the app on a route ending in a `{name:path}` segment, e.g. `pn.serve({'/app/{subpath:path}': app})`, which also matches `/app` itself. `pn.state.location.root` is the path the app is served on, which the synced path is relative to, and `unsync_path()` stops syncing it.
 
 ## Related Resources

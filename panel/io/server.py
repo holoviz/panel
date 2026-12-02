@@ -296,6 +296,47 @@ def subpath_param(route: str | None) -> str | None:
     return match.group('name') if match else None
 
 
+def subpath_routes(
+    apps: dict[str, t.Any], subpaths: bool | Iterable[str] | None, skip: Iterable[str] = ()
+) -> dict[str, t.Any]:
+    """
+    Rewrite the routes of the selected applications, e.g. ``/app`` to
+    ``/app/{subpath:path}``, so that each also handles every path below
+    its route. ``subpaths`` is True to select every application or the
+    names of the applications to select, where selecting an application
+    also selects the root route if it serves the same application, as
+    ``--index`` does.
+    """
+    if not subpaths:
+        return dict(apps)
+    names = None if subpaths is True else {str(name).strip('/') for name in subpaths}
+    skip = set(skip)
+
+    def selected(route: str) -> bool:
+        return (
+            route not in skip and subpath_param(route) is None and is_concrete_route(route)
+            and (names is None or route.strip('/') in names)
+        )
+
+    chosen = {id(app) for route, app in apps.items() if selected(route)}
+    routes = {}
+    for route, app in apps.items():
+        if route not in skip and subpath_param(route) is None and is_concrete_route(route) and id(app) in chosen:
+            route = f"{route.rstrip('/')}/{{subpath:path}}"
+        routes[route] = app
+    return routes
+
+
+def display_route(route: str) -> str:
+    """
+    The path an application route is reached on, i.e. without the
+    subpath an application handling its subpaths captures.
+    """
+    if subpath_param(route) is None:
+        return route
+    return _SUBPATH_TEMPLATE.sub('', _SUBPATH_ROUTE.sub('', route)) or '/'
+
+
 def _path_template_to_tornado_route(route: str) -> str:
     """
     Convert FastAPI-style route templates into Tornado-compatible regex routes.
@@ -1015,8 +1056,8 @@ def index_redirect(app_paths: Mapping[str, t.Any] | Iterable[str], use_redirect:
     should redirect to the single served application instead of rendering
     an index page.
     """
-    routes = list(app_paths)
-    if use_redirect and len(routes) == 1 and is_concrete_route(routes[0]):
+    routes = [display_route(route) for route in app_paths]
+    if use_redirect and len(routes) == 1 and is_concrete_route(routes[0]) and routes[0] != '/':
         return f'.{routes[0]}'
     return None
 
@@ -1031,6 +1072,7 @@ def index_page_items(
     Bokeh's default template. With a custom index a sorted list of
     ``(slug, title)`` tuples is returned, applying ``config.index_titles``.
     """
+    app_paths = [display_route(route) for route in app_paths]
     if index is None:
         return sorted(app_paths)
     items = []
@@ -2081,6 +2123,11 @@ def serve(
       Whether to enable the admin panel
     compress: boolean (default=True)
       Whether to gzip HTTP responses for clients that accept it
+    subpaths: boolean or list(str) (default=False)
+      Whether the apps, or the apps with the given slugs, also handle
+      every path below their route, e.g. ``/app/projects/alpha`` as well
+      as ``/app``, so that an app can reflect the page it shows in the
+      path with ``pn.state.location.sync_path``.
     kwargs: dict
       Additional keyword arguments to pass to Server instance, e.g.
       `prefix` to serve everything under a URL prefix or
@@ -2242,6 +2289,7 @@ def get_server(
     liveness: bool | str = False,
     warm: bool = False,
     compress: bool = True,
+    subpaths: bool | list[str] = False,
     **kwargs
 ) -> Server:
     """
@@ -2346,6 +2394,10 @@ def get_server(
       Whether to gzip HTTP responses (pages, scripts, stylesheets and
       JSON) for clients that accept it. Disable when a reverse proxy
       compresses responses already.
+    subpaths: bool or list(str) (optional, default=False)
+      Whether the apps, or the apps with the given slugs, also handle
+      every path below their route, e.g. to sync it with
+      ``pn.state.location.sync_path``.
     kwargs: dict
       Additional keyword arguments to pass to Server instance.
 
@@ -2379,7 +2431,8 @@ def get_server(
         return True
 
     apps = build_applications(
-        panel, title=title, location=location, admin=admin, custom_handlers=(flask_handler,)
+        panel, title=title, location=location, admin=admin, custom_handlers=(flask_handler,),
+        subpaths=subpaths
     )
     normalized_apps: dict[str, BkApplication] = {}
     normalized_sources: dict[str, str] = {}

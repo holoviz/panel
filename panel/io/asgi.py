@@ -972,6 +972,7 @@ def build_asgi_app(
     admin: bool = False,
     warm: bool = False,
     websocket_origin: str | list[str] | None = None,
+    subpaths: bool | list[str] = False,
     **kwargs
 ) -> PanelASGI:
     """
@@ -995,6 +996,9 @@ def build_asgi_app(
         all imports and caches are fully warmed up.
     websocket_origin: str or list(str)
         A list of hosts that can connect to the websocket.
+    subpaths: bool or list(str)
+        Whether the applications, or the applications with the given
+        slugs, also handle every path below their route.
     kwargs: dict
         Additional keyword arguments to pass to ``PanelASGI``, including
         the authentication arguments applied by
@@ -1003,7 +1007,7 @@ def build_asgi_app(
     """
     auth_provider, server_config = configure_auth(**pop_auth_kwargs(kwargs))
     apps: dict[str, BkApplication] = build_applications(
-        panel, title=title, location=location, admin=admin
+        panel, title=title, location=location, admin=admin, subpaths=subpaths
     )
     if websocket_origin:
         if not isinstance(websocket_origin, list):

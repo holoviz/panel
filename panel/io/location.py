@@ -4,6 +4,7 @@ Defines the Location  widget which allows changing the href of the window.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import typing as t
 import urllib.parse as urlparse
@@ -92,6 +93,8 @@ def _deserialize(parameter: param.Parameter, value: t.Any) -> t.Any:
         # A None value is written to the URL as 'null'
         return None if value == 'null' else value
     return deserialize(value)
+
+log = logging.getLogger(__name__)
 
 _SEGMENT = re.compile(r'^\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?::(?P<converter>path))?\}$')
 
@@ -720,8 +723,9 @@ class Location(Syncable):
         The path ends before the first parameter that is None or empty,
         and parameters a path omits take the values they had when synced.
 
-        For a reload to find the app again, serve it on a route that
-        handles its subpaths, e.g. ``pn.serve({'/app/{subpath:path}': app})``.
+        For a reload to find the app again, serve it on the paths below
+        its route with ``panel serve app.py --subpaths`` or
+        ``pn.serve(app, subpaths=True)``.
 
         Parameters
         ----------
@@ -752,6 +756,15 @@ class Location(Syncable):
             if root and pathname != root and not pathname.startswith(f'{root}/'):
                 pathname = f'{root}{pathname}'
             self._path_anchor = pathname
+        app_route = _app_route()
+        if app_route is not None and subpath_param(app_route) is None:
+            log.warning(
+                "The app served on %r syncs its URL path, but is not served on the "
+                "paths below its route, so reloading a page it navigated to will "
+                "not find it. Serve it with `panel serve --subpaths`, "
+                "`pn.serve(..., subpaths=True)` or on a route ending in "
+                "'{subpath:path}'.", app_route
+            )
         watcher = parameterized.param.watch(self._update_path, names)
         self._path_route = _PathRoute(
             parameterized, segments, {name: getattr(parameterized, name) for name in names},
