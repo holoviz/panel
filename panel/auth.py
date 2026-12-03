@@ -1198,8 +1198,11 @@ class OAuthProvider(BasicAuthProvider):
             now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
             expiry = None
             if user in state._oauth_user_overrides:
-                while not state._oauth_user_overrides[user]:
+                while state._oauth_user_overrides.get(user) == {}:
                     await asyncio.sleep(0.1)
+                if user not in state._oauth_user_overrides:
+                    log.debug("Token refresh failed, forcing user to reauthenticate.")
+                    return
                 user_state = state._oauth_user_overrides[user]
                 access_token = user_state['access_token']
                 if user_state['expiry']:
@@ -1354,7 +1357,7 @@ class OAuthProvider(BasicAuthProvider):
         if user in state._oauth_user_overrides:
             if not state._oauth_user_overrides[user]:
                 # Token is already being refreshed await it
-                while not state._oauth_user_overrides[user]:
+                while state._oauth_user_overrides.get(user) == {}:
                     await asyncio.sleep(0.1)
                 return
             else:

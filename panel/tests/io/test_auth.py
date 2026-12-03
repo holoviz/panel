@@ -1101,6 +1101,27 @@ def test_oauth_failed_refresh_does_not_block_later_requests(oauth_client, monkey
         assert OAUTH_USER not in state._oauth_user_overrides
 
 
+async def test_oauth_refresh_waiting_on_failed_refresh_gives_up():
+    import asyncio
+
+    provider = OAuthProvider.__new__(OAuthProvider)
+    state._oauth_user_overrides[OAUTH_USER] = {}
+
+    async def fail():
+        await asyncio.sleep(0.2)
+        state._oauth_user_overrides.pop(OAUTH_USER, None)
+
+    try:
+        failure = asyncio.ensure_future(fail())
+        result = await asyncio.wait_for(
+            provider._scheduled_refresh(OAUTH_USER, 'refresh-token', None, None), 5
+        )
+        await failure
+    finally:
+        state._oauth_user_overrides.clear()
+    assert result == (None, None, None)
+
+
 @pytest.mark.parametrize('encrypted', [False, True])
 def test_oauth_websocket_adopts_tokens_refreshed_over_http(oauth_client, refreshes, encrypted):
     """
