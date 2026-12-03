@@ -436,3 +436,32 @@ def test_sync_path_under_a_server_prefix(page):
     expect(page.locator('.markdown')).to_have_text('gamma tasks None')
     page.reload()
     expect(page.locator('.markdown')).to_have_text('gamma tasks None')
+
+
+@pytest.mark.parametrize('pathname', ['/nested/page', '/a/b/c/'])
+def test_components_added_after_a_pathname_change_load_their_resources(page, pathname):
+    import pandas as pd
+
+    from panel.widgets import Tabulator
+
+    def app():
+        button = pn.widgets.Button(label='Navigate')
+        col = pn.Column(pn.pane.Markdown('Loaded'), button)
+
+        def navigate(event):
+            pn.state.location.pathname = pathname
+            # Component types the page has not loaded the scripts and
+            # stylesheets of yet
+            col.append(pn.Card(Tabulator(pd.DataFrame({'a': [1, 2]})), title='New'))
+
+        button.on_click(navigate)
+        return col
+
+    failed = []
+    page.on('response', lambda r: failed.append(r.url) if r.status >= 400 else None)
+    serve_component(page, app)
+    page.locator('.bk-btn').click()
+    page.wait_for_url(f'**{pathname}')
+    expect(page.locator('.tabulator-row')).to_have_count(2)
+    page.wait_for_function(_STYLESHEETS_SETTLED, timeout=15000)
+    assert failed == []
