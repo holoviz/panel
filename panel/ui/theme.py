@@ -15,6 +15,7 @@ from . import widgets as _widgets
 from .layout import (
     Alert, Card, Details, Paper,
 )
+from .notifications import NotificationArea
 from .pane import JSON, DataFrame, Markdown
 from .widgets import (
     Button, CodeEditor, DictInput, FileDropper, JSONEditor, ListInput,
@@ -48,6 +49,8 @@ class MaterialUIDesign(MaterialDesign):
     """
 
     component_mapping = _material_equivalents()
+
+    _notification_area = NotificationArea
 
     # The classic LiteralInputTyped builds untyped LiteralInput subclasses,
     # which the component_mapping cannot match.

@@ -1543,7 +1543,7 @@ class _state(param.Parameterized):
             return area_type
         if _state._notification_type is None:
             from panel.io.notifications import NotificationArea
-            _state._notification_type = NotificationArea
+            return NotificationArea
         return _state._notification_type
 
     def _resolve_notifications(self) -> NotificationAreaBase | None:

@@ -38,8 +38,9 @@ def _set_global_design(design):
 
 
 # Captured before panel-material-ui is imported below, since it assigns
-# config.design unconditionally at import time.
+# config.design and the notification area type unconditionally at import time.
 _prior_design = _global_design()
+_prior_notification_type = type(state)._notification_type
 
 from . import (  # noqa
     base, chat, indicators, layout, notifications, pane, template, theme,
@@ -319,6 +320,10 @@ class _DesignSelectingModule(types.ModuleType):
 
 if _global_design() is not _prior_design:
     _set_global_design(_prior_design)
+
+# The notification area follows each session's design instead, see
+# MaterialUIDesign._notification_area.
+type(state)._notification_type = _prior_notification_type
 
 if _prior_design is MaterialDesign:
     # panel-material-ui was imported first and selected its design globally.
