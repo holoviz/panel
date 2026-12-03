@@ -676,14 +676,13 @@ class NamedListLike(param.Parameterized):
         self.param.watchers['objects']['value'].reverse()
 
     @property
-    def labels(self) -> list[str]:
+    def labels(self) -> tuple[str, ...]:
         """
         The labels (e.g. tab or section titles) of the objects, in order.
 
-        Returns a copy, so mutating it does not change the layout. Assign
-        a list with one label per object to relabel them in place.
+        Assign a sequence with one label per object to relabel them in place.
         """
-        return list(self._names)
+        return tuple(self._names)
 
     @labels.setter
     def labels(self, labels: Iterable[str]) -> None:
