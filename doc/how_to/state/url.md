@@ -143,4 +143,25 @@ panel serve app.py --subpaths
 
 or `pn.serve(app, subpaths=True)`. `--subpaths` takes the names of the apps that should handle their subpaths, e.g. `--subpaths app`, and combined with `--index app` the app also handles every path of the server that nothing else does. An app only ever handles the paths below its own route, static files and the other endpoints of the server take precedence, and where routes overlap the longer one wins. Equivalently, serve the app on a route ending in a `{name:path}` segment, e.g. `pn.serve({'/app/{subpath:path}': app})`, which also matches `/app` itself. `pn.state.location.root` is the path the app is served on, which the synced path is relative to, and `unsync_path()` stops syncing it.
 
+### Navigate and link
+
+`pn.state.location.path` is the path relative to the root, `pn.state.location.url(path, query=None, hash='', absolute=False)` builds the URL of a page of the app, including any prefix the app is served under, e.g. for links or a link to share, and `navigate` moves to a page in a single step of the browser history and updates everything synced with the path and query:
+
+```python
+location = pn.state.location
+location.navigate('/projects/beta/board', query={'edit': 'true'})
+location.navigate('/projects/beta', replace=True)  # e.g. a redirect
+share = location.url('/projects/beta', absolute=True)
+```
+
+While the browser applies a Back or Forward navigation `location.navigating` is True, so a watcher of a synced parameter can tell it apart from a change the app made. Browsers do not let an app cancel such a navigation, but it can move back, e.g. to keep the user on a page with unsaved changes:
+
+```python
+def guard(event):
+    if location.navigating and has_unsaved_changes():
+        location.navigate(f'/projects/{nav.project}/{event.old}')
+
+nav.param.watch(guard, 'view')
+```
+
 ## Related Resources

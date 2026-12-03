@@ -386,3 +386,53 @@ def test_sync_path_follows_values_the_app_changes_while_loading(page):
     expect(page.locator('.markdown')).to_have_text('alpha tasks')
     wait_until(lambda: page.evaluate('() => location.pathname') == '/app/alpha/tasks', page)
     assert (states[0].project, states[0].view) == ('alpha', 'tasks')
+
+
+def test_navigating_tells_back_from_app_changes_and_can_undo_it(page):
+    states, seen = [], []
+
+    def app():
+        state = _Route()
+        states.append(state)
+        location = pn.state.location
+
+        def guard(event):
+            seen.append((event.new, location.navigating))
+            if location.navigating and event.new == 'overview':
+                # Keep the user on the page, e.g. after asking to discard changes
+                location.navigate(f'/{state.project}/{event.old}')
+
+        state.param.watch(guard, 'view')
+        location.sync_path(state, '/{project}/{view}')
+        return pn.pane.Markdown(pn.bind(lambda p, v: f'{p} {v}', state.param.project, state.param.view))
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app')
+    state = states[0]
+    expect(page.locator('.markdown')).to_have_text('alpha overview')
+    state.view = 'tasks'
+    wait_until(lambda: page.evaluate('() => location.pathname') == '/app/alpha/tasks', page)
+    page.go_back()
+    wait_until(lambda: page.evaluate('() => location.pathname') == '/app/alpha/tasks', page)
+    expect(page.locator('.markdown')).to_have_text('alpha tasks')
+    assert seen[0] == ('tasks', False)
+    assert seen[1] == ('overview', True)
+    assert seen[-1] == ('tasks', False)
+
+
+def test_sync_path_under_a_server_prefix(page):
+    states, locations = [], []
+
+    def app():
+        locations.append(pn.state.location)
+        return _route_app(states)()
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/pfx/app/beta/board/7', prefix='/pfx')
+    expect(page.locator('.markdown')).to_have_text('beta board 7')
+    location = locations[0]
+    assert (location.root, location.path) == ('/pfx/app', '/beta/board/7')
+    assert location.url('/x', absolute=True).endswith('/pfx/app/x')
+    location.navigate('/gamma/tasks')
+    wait_until(lambda: page.evaluate('() => location.pathname') == '/pfx/app/gamma/tasks', page)
+    expect(page.locator('.markdown')).to_have_text('gamma tasks None')
+    page.reload()
+    expect(page.locator('.markdown')).to_have_text('gamma tasks None')

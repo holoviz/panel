@@ -538,3 +538,30 @@ def test_location_sync_replace_flag(location):
     other.integer = 2
     assert model.replace is False
     assert parse_query(model.search) == {'string': 'a', 'integer': 2}
+
+
+def test_location_url_path_and_navigate():
+    location = Location(pathname='/app')
+    with edit_readonly(location):
+        location.param.update(protocol='http:', hostname='localhost', port='5006')
+    location._anchor_path()
+    assert location.root == '/app'
+    assert location.path == '/'
+    assert location.url() == '/app'
+    assert location.url('/dash/x', query={'edit': 'true'}, hash='top') == '/app/dash/x?edit=true#top'
+    assert location.url('dash/x', absolute=True) == 'http://localhost:5006/app/dash/x'
+
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{project}/{view}')
+    model = location.get_root(Document())
+    location.navigate('/beta/tasks', query={'edit': 'true'}, replace=True)
+    assert (model.pathname, model.search, model.replace) == ('/app/beta/tasks', '?edit=true', True)
+    assert location.path == '/beta/tasks'
+    assert (obj.project, obj.view) == ('beta', 'tasks')
+    location.navigate(query={})
+    assert (location.pathname, location.search, model.replace) == ('/app/beta/tasks', '', False)
+
+
+def test_location_root_without_server_is_the_pathname():
+    location = Location(pathname='/')
+    assert (location.root, location.path, location.url('/x')) == ('', '/', '/x')

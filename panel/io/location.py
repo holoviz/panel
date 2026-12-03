@@ -105,8 +105,6 @@ class _PathRoute(t.NamedTuple):
     segments: list[tuple[str, bool, bool]]
     # The values of the parameters when the URL omits them
     defaults: dict[str, t.Any]
-    # The number of trailing segments of the loaded pathname below the root
-    depth: int
     watcher: t.Any
     on_error: Callable[[dict[str, t.Any]], None] | None
     replace: bool
@@ -222,6 +220,7 @@ class Location(Syncable):
         loc = cls()
         with edit_readonly(loc):
             loc.param.update(params)
+        loc._anchor_path()
         return loc
 
     def __init__(self, **params):
@@ -235,8 +234,10 @@ class Location(Syncable):
         # Synced parameterized objects whose updates replace the history entry
         self._replacing: set[int] = set()
         self._path_route: _PathRoute | None = None
-        # The pathname as the server received it when a path was synced
+        # The pathname of the page as loaded, before the frontend reports it
         self._path_anchor: str | None = None
+        # The number of segments of that pathname below the root
+        self._depth = 0
         # The pathname of the page as the browser loaded it
         self._loaded_pathname: str | None = None
         # The pathname and rel_path depth of the page as it was loaded
@@ -566,22 +567,136 @@ class Location(Syncable):
     # Path routing
     #----------------------------------------------------------------
 
+    def _anchor_path(self) -> None:
+        pathname = self.pathname
+        # Until the frontend reports it, the pathname is the one the
+        # server received, which lacks the root path of a proxy.
+        root = normalize_root_path(state._base_url)
+        if root and pathname != root and not pathname.startswith(f'{root}/'):
+            pathname = f'{root}{pathname}'
+        self._path_anchor = pathname
+        self._depth = self._subpath_depth()
+
     @property
     def root(self) -> str:
         """
-        The pathname the app is served on, without a trailing slash, which
-        paths synced with ``sync_path`` are relative to. For an app served
-        on a route ending in ``{name:path}``, e.g. ``/app/{subpath:path}``,
-        it excludes the subpath the page was loaded on.
+        The pathname the app is served on, without a trailing slash, e.g.
+        ``/app``, or ``''`` for an app served on the root of the server.
+        For an app served on its subpaths it excludes the subpath the page
+        was loaded on, and it includes the prefix the server or a proxy
+        serves the app under.
         """
         pathname = self._loaded_pathname
         if pathname is None:
             pathname = self._path_anchor or self.pathname
-        depth = 0 if self._path_route is None else self._path_route.depth
         parts = pathname.rstrip('/').split('/')
-        if depth:
-            parts = parts[:max(len(parts) - depth, 1)]
+        if self._depth:
+            parts = parts[:max(len(parts) - self._depth, 1)]
         return '/'.join(parts)
+
+    @property
+    def path(self) -> str:
+        """
+        The pathname relative to the ``root`` the app is served on, e.g.
+        ``/projects/alpha`` for ``/app/projects/alpha``, or ``/`` on the
+        root itself.
+        """
+        root, pathname = self.root, self.pathname
+        if root and (pathname == root or pathname.startswith(f'{root}/')):
+            pathname = pathname[len(root):]
+        return pathname or '/'
+
+    @property
+    def navigating(self) -> bool:
+        """
+        Whether the URL change being applied is a navigation the user
+        made with the Back or Forward buttons of the browser, e.g. for a
+        watcher of a synced parameter to tell it apart from a change the
+        app made itself.
+        """
+        return self._navigating
+
+    def url(
+        self, path: str = '/', query: Mapping[str, t.Any] | str | None = None,
+        hash: str = '', absolute: bool = False
+    ) -> str:
+        """
+        The URL of a page of the app, i.e. the path relative to the ``root``
+        the app is served on, for links to the app that respect a prefix
+        or proxy the app is served under.
+
+        Parameters
+        ----------
+        path (str):
+          The path relative to the root of the app, e.g. ``/projects/alpha``.
+        query (dict or str):
+          The query parameters, as a dictionary or an encoded string.
+        hash (str):
+          The fragment, with or without the leading ``#``.
+        absolute (bool):
+          Whether to include the protocol, host and port, e.g. for a link
+          to share.
+        """
+        url = self.root + '/' + path.lstrip('/')
+        if url != '/' and path in ('', '/'):
+            url = url.rstrip('/')
+        if query:
+            query = query if isinstance(query, str) else urlparse.urlencode(query)
+            url += '?' + query.lstrip('?')
+        if hash:
+            url += '#' + hash.lstrip('#')
+        if absolute:
+            host = self.hostname + (f':{self.port}' if self.port else '')
+            url = f'{self.protocol}//{host}{url}'
+        return url
+
+    def navigate(
+        self, path: str | None = None, query: Mapping[str, t.Any] | str | None = None,
+        hash: str | None = None, replace: bool = False
+    ) -> None:
+        """
+        Navigates to a page of the app in a single step of the browser
+        history, updating the parameters synced with the path and query.
+
+        Parameters
+        ----------
+        path (str):
+          The path relative to the ``root`` the app is served on, e.g.
+          ``/projects/alpha``. The current path if None.
+        query (dict or str):
+          The query parameters, replacing the current ones. The current
+          query if None and none if empty.
+        hash (str):
+          The fragment, with or without the leading ``#``. The current
+          one if None.
+        replace (bool):
+          Whether to replace the current entry in the browser history
+          instead of adding one, e.g. to redirect.
+        """
+        changes = {}
+        if path is not None:
+            changes['pathname'] = self.url(path)
+        if query is not None:
+            query = query if isinstance(query, str) else urlparse.urlencode(query)
+            changes['search'] = '?' + query.lstrip('?') if query.lstrip('?') else ''
+        if hash is not None:
+            changes['hash'] = '#' + hash.lstrip('#') if hash.lstrip('#') else ''
+
+        def update():
+            self._replace = replace
+            try:
+                self.param.update(**changes)
+            finally:
+                self._replace = False
+
+        doc = state.curdoc
+        syncing = self._param__private.syncing
+        if doc is not None and doc.session_context and any(p in syncing for p in changes):
+            # Changes made while a change from the frontend is applied,
+            # e.g. undoing a Back navigation, are not sent back to it.
+            doc.add_next_tick_callback(update)
+        else:
+            update()
 
     def _subpath_depth(self) -> int:
         name = subpath_param(_app_route())
@@ -749,13 +864,7 @@ class Location(Syncable):
         segments = _parse_route(route, parameterized)
         names = [name for name, is_param, _ in segments if is_param]
         if self._loaded_pathname is None and self._path_anchor is None:
-            pathname = self.pathname
-            # Until the frontend reports it, the pathname is the one the
-            # server received, which lacks the root path of a proxy.
-            root = normalize_root_path(state._base_url)
-            if root and pathname != root and not pathname.startswith(f'{root}/'):
-                pathname = f'{root}{pathname}'
-            self._path_anchor = pathname
+            self._anchor_path()
         app_route = _app_route()
         if app_route is not None and subpath_param(app_route) is None:
             log.warning(
@@ -768,7 +877,7 @@ class Location(Syncable):
         watcher = parameterized.param.watch(self._update_path, names)
         self._path_route = _PathRoute(
             parameterized, segments, {name: getattr(parameterized, name) for name in names},
-            self._subpath_depth(), watcher, on_error, replace
+            watcher, on_error, replace
         )
         self._update_path_synced()
 
