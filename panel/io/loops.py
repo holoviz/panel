@@ -10,9 +10,17 @@ connection to a loop:
   ``Sec-WebSocket-Protocol: bokeh, <token>``; the session id in the token
   is looked up in the process-wide session registry and the connection is
   handed to the loop that owns the session;
-- any other request (page, static files, REST) goes to the loop with the
-  fewest sessions. A page request creates the session on that loop, which
-  claims the session id in the registry before the page is returned.
+- an HTTP request bound to a session (``Bokeh-Token``/``Bokeh-Session-Id``
+  headers or ``bokeh-token``/``bokeh-session-id`` query args, e.g. Bokeh's
+  ``embed.json``) is routed to the owner loop in the same way;
+- any other request (page, static files, REST) goes to the least loaded
+  loop (sessions plus recent page requests). A page request creates the
+  session on that loop, which claims the session id in the registry before
+  the page is returned.
+
+Since routing happens per connection, every response except a websocket
+upgrade carries ``Connection: close`` so a keep-alive connection cannot
+carry a later session-bound request to the wrong loop.
 
 The acceptor only peeks at the request head (``MSG_PEEK``) and then hands
 the socket to the target loop's ``HTTPServer``, which serves it through
