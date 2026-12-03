@@ -14,7 +14,7 @@ import threading
 import time
 import typing as t
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import (
     Awaitable, Callable, Coroutine, Hashable, Iterator, Iterator as TIterator,
 )
@@ -282,7 +282,8 @@ class _state(param.Parameterized):
 
     # Override user info
     _oauth_user_overrides: t.ClassVar[dict[str, dict[str, t.Any]]] = {}
-    _active_users: t.ClassVar[Counter[str]] = Counter()
+    # The IDs of the live sessions of each authenticated user
+    _active_users: t.ClassVar[dict[str, set[str]]] = {}
 
     # Paths
     _rel_paths: t.ClassVar[WeakKeyDictionary[Document, str]] = WeakKeyDictionary()
