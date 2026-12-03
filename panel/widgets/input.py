@@ -776,7 +776,9 @@ class _DatetimePickerBase(Widget):
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
         if 'value' in props:
-            props['value'] = self._deserialize_value(self._convert_to_datetime(props['value']))
+            # Flatpickr must receive the new limits before the selection.
+            value = props.pop('value')
+            props['value'] = self._deserialize_value(self._convert_to_datetime(value))
         if 'min_date' in props:
             props['min_date'] = self._convert_to_datetime(props['min_date'])
         if 'max_date' in props:
@@ -820,6 +822,20 @@ class DatetimePicker(_DatetimePickerBase):
         return value
 
 
+class _DatetimeRange(param.DateRange):
+
+    __slots__ = ()
+
+    def _validate(self, val):
+        if isinstance(self.owner, _DatetimePickerBase):
+            # Batched updates defer the watcher that copies start/end into bounds.
+            self.bounds = tuple(
+                self.owner._convert_to_datetime(value)
+                for value in (self.owner.start, self.owner.end)
+            )
+        super()._validate(val)
+
+
 class DatetimeRangePicker(_DatetimePickerBase):
     """
     The `DatetimeRangePicker` allows selecting selecting a `datetime` range
@@ -836,7 +852,7 @@ class DatetimeRangePicker(_DatetimePickerBase):
     ... )
     """
 
-    value = param.DateRange(default=None, doc="""
+    value = _DatetimeRange(default=None, doc="""
         The current value""")
 
     mode = param.String('range', constant=True, doc="""
