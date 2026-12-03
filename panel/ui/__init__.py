@@ -322,7 +322,7 @@ if _global_design() is not _prior_design:
     _set_global_design(_prior_design)
 
 # The notification area follows each session's design instead, see
-# MaterialUIDesign._notification_area.
+# panel.ui.notifications.
 type(state)._notification_type = _prior_notification_type
 
 if _prior_design is MaterialDesign:
