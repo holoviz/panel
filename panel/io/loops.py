@@ -37,6 +37,7 @@ import threading
 import time
 import typing as t
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from urllib.parse import parse_qs
 
@@ -125,7 +126,7 @@ class LoopWorker:
             context.run_load_hook = _noop  # type: ignore[method-assign]
             context.run_unload_hook = _noop  # type: ignore[method-assign]
         self.tornado.start()
-        state._install_thread_pool(aloop)
+        self.install_executor(aloop)
         self.io_loop.add_callback(self.ready.set)
         try:
             self.io_loop.start()
@@ -134,6 +135,19 @@ class LoopWorker:
                 aloop.run_until_complete(aloop.shutdown_asyncgens())
             except Exception:
                 pass
+
+    @property
+    def executor_prefix(self) -> str:
+        return f'panel-loop-{self.index}-exec'
+
+    def install_executor(self, aloop: asyncio.AbstractEventLoop) -> None:
+        # Bokeh offloads locked callbacks with asyncio.to_thread. Without a
+        # Panel pool each loop gets its own named executor, so off-loop work
+        # can be attributed to the loop that dispatched it.
+        if state._thread_pool is not None:
+            state._install_thread_pool(aloop)
+        else:
+            aloop.set_default_executor(ThreadPoolExecutor(thread_name_prefix=self.executor_prefix))
 
     def start_thread(self) -> None:
         self.thread = threading.Thread(target=self._run, name=f'panel-loop-{self.index}', daemon=True)
@@ -446,7 +460,10 @@ class LoopGroup:
 
     def start(self) -> None:
         """Called on the main thread from Server.start, before loop 0 runs."""
-        self.workers[0].ready.set()
+        primary = self.workers[0]
+        assert primary.io_loop is not None
+        primary.install_executor(primary.io_loop.asyncio_loop)  # type: ignore[attr-defined]
+        primary.ready.set()
         for worker in self.workers[1:]:
             worker.start_thread()
         for worker in self.workers[1:]:
