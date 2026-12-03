@@ -1324,7 +1324,7 @@ class SyncableData(Reactive):
 
     @updating
     def _stream(self, stream: DataDict, rollover: int | None = None) -> None:
-        self._processed, _ = self._get_data()
+        self._processed, self._data = self._get_data()
         for ref, (m, _) in self._models.copy().items():
             if ref not in state._views or ref in state._fake_roots:
                 continue
@@ -1444,7 +1444,7 @@ class SyncableData(Reactive):
                 self.stream(stream_value.to_dict(), rollover)  # type: ignore
                 return
             if reset_index:
-                value_index_start = self._processed.index.max() + 1
+                value_index_start = self._processed.index.max() + 1 if len(self._processed) else 0
                 stream_value = stream_value.reset_index(drop=True)
                 stream_value.index += value_index_start
             combined = pd.concat([self._processed, stream_value])
@@ -1462,7 +1462,7 @@ class SyncableData(Reactive):
             if isinstance(self._processed, dict):
                 self.stream({k: [v] for k, v in stream_value.to_dict().items()}, rollover)  # type: ignore
                 return
-            value_index_start = self._processed.index.max() + 1
+            value_index_start = self._processed.index.max() + 1 if len(self._processed) else 0
             self._processed.loc[value_index_start] = stream_value
             with param.discard_events(self):
                 self._update_data(self._processed)
@@ -1482,7 +1482,7 @@ class SyncableData(Reactive):
                     stream_value = pd.DataFrame(stream_value)
                 except ValueError:
                     stream_value = pd.Series(stream_value)
-                self.stream(stream_value)
+                self.stream(stream_value, rollover, reset_index)
         else:
             raise ValueError("The stream value provided is not a DataFrame, Series or Dict!")
 
