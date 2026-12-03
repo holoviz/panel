@@ -95,7 +95,7 @@ def test_is_dataframe(frame):
 
 
 def test_tabulator_lazy_frame_errors():
-    with pytest.raises(TypeError, match='Lazy frames such as LazyFrame are not supported'):
+    with pytest.raises(ValueError, match="eager dataframe-like object .* not 'LazyFrame'"):
         Tabulator(pl.LazyFrame(DATA))
 
 
