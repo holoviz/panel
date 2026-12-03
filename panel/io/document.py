@@ -17,10 +17,15 @@ import weakref
 from collections import deque
 from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial, wraps
+from types import SimpleNamespace
 from weakref import WeakKeyDictionary
 
+import bokeh.core.property.descriptors as _bk_descriptors
+
 from bokeh.application.application import SessionContext
-from bokeh.document.document import Document
+from bokeh.core.has_props import HasProps
+from bokeh.document.callbacks import DocumentCallbackManager
+from bokeh.document.document import Document, _no_op_callback
 from bokeh.document.events import (
     ColumnDataChangedEvent, ColumnsPatchedEvent, ColumnsStreamedEvent,
     DocumentChangedEvent, DocumentPatchedEvent, MessageSentEvent,
@@ -32,6 +37,7 @@ from bokeh.model.util import (
     collect_models, visit_value_and_its_immediate_references,
 )
 from bokeh.models import CustomJS
+from bokeh.server.callbacks import PeriodicCallback
 from bokeh.server.session import _needs_document_lock_on_loop
 
 from ..config import config
@@ -888,6 +894,71 @@ async def _dispatch_msgs(doc):
                 if _WRITE_EVENTS.get(doc) is batches:
                     for _ in range(merged):
                         batches.popleft()
+
+def _break_one_shot_cycle(remove_session_callback):
+    """
+    BOKEH UPSTREAM: DocumentCallbackManager.add_session_callback wraps a
+    one-shot (timeout or next-tick) callback in a closure that refers to
+    its callback object, and stores the wrapper on that object, so every
+    one-shot callback leaves a reference cycle that only the cyclic GC
+    frees. Panel schedules one per change event, and on a free-threaded
+    build each collection stops every thread. Once the object is removed
+    (just before a one-shot runs, or when it is cancelled) its callable is
+    no longer needed: the server scheduled its own copy, which holds the
+    callable directly, so dropping it breaks the cycle.
+    """
+    @wraps(remove_session_callback)
+    def wrapper(self, callback_obj):
+        remove_session_callback(self, callback_obj)
+        if not isinstance(callback_obj, PeriodicCallback):
+            callback_obj._callback = _no_op_callback
+    return wrapper
+
+DocumentCallbackManager.remove_session_callback = _break_one_shot_cycle(  # type: ignore[method-assign]
+    DocumentCallbackManager.remove_session_callback
+)
+
+def _value_has_ref(value: t.Any) -> bool:
+    """
+    BOKEH UPSTREAM: bokeh.core.property.descriptors._value_has_ref recurses
+    through a nested function that closes over itself, so every call leaves
+    a reference cycle (function, cells and the seen set) for the cyclic GC.
+    It runs for every unset property of every model that is serialized.
+    Same result, walked with an explicit stack.
+    """
+    if isinstance(value, HasProps):
+        return True
+    if not isinstance(value, (list, tuple, set, frozenset, dict, SimpleNamespace)) and (
+        not dataclasses.is_dataclass(value) or isinstance(value, type)
+    ):
+        return False
+    seen: set[int] = set()
+    stack = [value]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, HasProps):
+            return True
+        if not isinstance(value, (list, tuple, set, frozenset, dict, SimpleNamespace)) and (
+            not dataclasses.is_dataclass(value) or isinstance(value, type)
+        ):
+            continue
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, dict):
+            for key, item in value.items():
+                stack.append(key)
+                stack.append(item)
+        elif isinstance(value, SimpleNamespace):
+            stack.extend(vars(value).values())
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            stack.extend(value)
+        else:
+            stack.extend(getattr(value, field.name) for field in dataclasses.fields(value))
+    return False
+
+_bk_value_has_ref = _bk_descriptors._value_has_ref
+_bk_descriptors._value_has_ref = _value_has_ref
 
 def _garbage_collect():
     if (new_time:= time.monotonic()-_panel_last_cleanup) < GC_DEBOUNCE:
