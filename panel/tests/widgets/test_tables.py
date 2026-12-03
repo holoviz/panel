@@ -2829,6 +2829,34 @@ def test_tabulator_constant_tuple_filter(document, comm):
     for col, values in model.source.data.items():
         np.testing.assert_array_equal(values, expected[col])
 
+def test_tabulator_constant_filter_on_index(document, comm):
+    df = pd.DataFrame(
+        {'price': [10, 20, 30, 40]},
+        index=pd.Index(['AAPL', 'MSFT', 'GOOG', 'AMZN'], name='ticker')
+    )
+    table = Tabulator(df)
+
+    model = table.get_root(document, comm)
+
+    table.add_filter(['AAPL', 'GOOG'], 'ticker')
+
+    assert list(table.current_view.index) == ['AAPL', 'GOOG']
+    np.testing.assert_array_equal(model.source.data['ticker'], np.array(['AAPL', 'GOOG']))
+    np.testing.assert_array_equal(model.source.data['price'], np.array([10, 30]))
+
+def test_tabulator_constant_tuple_filter_on_multi_index_level():
+    df = pd.DataFrame(
+        {'value': [1, 2, 3, 4]},
+        index=pd.MultiIndex.from_tuples(
+            [('a', 1), ('a', 2), ('b', 3), ('b', 4)], names=['group', 'step']
+        )
+    )
+    table = Tabulator(df)
+
+    table.add_filter((2, 3), 'step')
+
+    assert list(table.current_view['value']) == [2, 3]
+
 def test_tabulator_stream_dataframe_with_filter(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(df)

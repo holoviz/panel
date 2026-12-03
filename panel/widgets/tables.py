@@ -626,7 +626,7 @@ class BaseTable(ReactiveData, Widget):
             return self._filter_indexless(df, header_filters, internal_filters)
         filters = []
         for col_name, filt in (self._filters if internal_filters else []):
-            if col_name is not None and col_name not in df.columns:
+            if col_name is not None and col_name not in df.columns and col_name not in df.index.names:
                 continue
             if isinstance(filt, (FunctionType, MethodType, partial)):
                 res = filt(df)
@@ -641,7 +641,10 @@ class BaseTable(ReactiveData, Widget):
                 val = getattr(filt.owner, filt.name)
             else:
                 val = filt
-            column = df[col_name]
+            if col_name in df.columns:
+                column = df[col_name]
+            else:
+                column = df.index.get_level_values(col_name).to_series(index=df.index)
             if val is None:
                 continue
             elif np.isscalar(val):
