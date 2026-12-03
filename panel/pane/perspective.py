@@ -374,6 +374,7 @@ class Perspective(ModelPane, ReactiveData):
         # cover both construction and later assignment to .object.
         if self.applies(self.object) is False:
             self._type_error(self.object)
+        processed = self.object
         if isinstance(self.object, dict):
             ncols = len(self.object)
             df = data = self.object
@@ -382,6 +383,9 @@ class Perspective(ModelPane, ReactiveData):
             data = self._indexless_data(df)
             ncols = len(data)
         else:
+            # stream() and patch() address the original frame, and keeping a
+            # reference makes pandas copy the shared columns before writing.
+            processed = self.object.copy(deep=False)
             df, kwargs = deconstruct_pandas(self.object)
             ncols = len(df.columns)
             data = {col: df[col].values for col in df.columns}
@@ -394,7 +398,7 @@ class Perspective(ModelPane, ReactiveData):
         if len(cols) != ncols:
             raise ValueError("Integer columns must be unique when "
                              "converted to strings.")
-        return df, {str(k): self._cow(v) for k, v in data.items()}
+        return processed, {str(k): v for k, v in data.items()}
 
     @staticmethod
     def _indexless_data(df) -> dict[str, np.ndarray]:
@@ -407,13 +411,17 @@ class Perspective(ModelPane, ReactiveData):
         ])
         return to_column_data(nw_df.to_native())
 
-    @staticmethod
-    def _cow(v):
-        # Makes a copy if an numpy array is set to not writeable
-        # this is done by Pandas 3.0 Copy-On-Write
-        if isinstance(v, np.ndarray) and not v.flags.writeable:
-            return v.copy()
-        return v
+    def _apply_stream(self, ref, model, stream, rollover):
+        super()._apply_stream(ref, model, stream, rollover)
+        # Bokeh concatenates onto its own copy of each column, share ours instead
+        dict.update(model.source.data, self._data)
+
+    def _apply_patch(self, ref, model, patch):
+        data = model.source.data
+        # Bokeh patches in place, which must not write into the shared columns
+        dict.update(data, {col: np.array(data[col]) for col in patch})
+        super()._apply_patch(ref, model, patch)
+        dict.update(data, self._data)
 
     def _filter_properties(self, properties):
         ignored = list(Viewable.param)
