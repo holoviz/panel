@@ -161,6 +161,49 @@ def test_bokeh_notebook_callback_can_remove_own_pane(document, comm, monkeypatch
     assert plot._event_callbacks['tap'] == [on_tap]
 
 
+def test_bokeh_notebook_callback_releases_hold(document, comm, monkeypatch):
+    monkeypatch.setattr(comm, '_comm', Mock())
+    plot = figure()
+    plot.on_event(Tap, lambda: None)
+    document.add_root(pn.Row(plot).get_root(document, comm=comm))
+
+    plot._trigger_event(Tap(model=plot))
+
+    assert document.callbacks.hold_value is None
+
+
+def test_bokeh_notebook_callback_keeps_existing_hold(document, comm, monkeypatch):
+    monkeypatch.setattr(comm, '_comm', Mock())
+    plot = figure()
+    plot.on_event(Tap, lambda: None)
+    document.add_root(pn.Row(plot).get_root(document, comm=comm))
+    document.hold('collect')
+
+    plot._trigger_event(Tap(model=plot))
+
+    assert document.callbacks.hold_value == 'collect'
+
+
+def test_bokeh_notebook_callback_error_pushes_and_releases_hold(document, comm, monkeypatch):
+    monkeypatch.setattr(comm, '_comm', Mock())
+    plot = figure()
+
+    def on_tap():
+        plot.title.text = 'Updated'
+        raise ValueError('Callback failed')
+
+    monkeypatch.setattr(comm, 'send', Mock())
+    plot.on_event(Tap, on_tap)
+    document.add_root(pn.Row(plot).get_root(document, comm=comm))
+
+    with pytest.raises(ValueError):
+        plot._trigger_event(Tap(model=plot))
+
+    assert document.callbacks.hold_value is None
+    assert comm.send.called
+    assert plot._event_callbacks['tap'][0] is not on_tap
+
+
 def test_bokeh_pane_theme_survives_attach(document, comm):
     fig = figure()
     pane = pn.pane.Bokeh(fig, theme='dark_minimal')
