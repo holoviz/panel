@@ -45,7 +45,7 @@ def _distribution_modules(distribution: str) -> tuple[set[str], set[str]]:
     modules = set()
     namespaces: set[str] = set()
     for file in metadata.files(distribution) or ():
-        if file.suffix not in ('.py', '.pyc', '.pyd', '.so'):
+        if file.suffix not in ('.py', '.pyd', '.so'):
             continue
         parents = file.parts[:-1]
         name = file.name.split('.', 1)[0]

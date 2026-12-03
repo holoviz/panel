@@ -70,6 +70,7 @@ def namespace_packages(tmp_path, monkeypatch):
     for name, module_file in (
         ('test-rpc', 'panel_test_namespace/api/rpc/__init__.py'),
         ('test-utilities', 'panel_test_namespace/api/utilities.py'),
+        ('test-renamed', 'panel_test_renamed/__init__.py'),
     ):
         module = tmp_path / module_file
         module.parent.mkdir(parents=True, exist_ok=True)
@@ -87,6 +88,7 @@ def namespace_packages(tmp_path, monkeypatch):
     ('import panel_test_namespace.api', ['panel_test_namespace']),
     ('from panel_test_namespace.api import unavailable', ['panel_test_namespace']),
     ('from .api import rpc', []),
+    ('import panel_test_renamed', ['test-renamed']),
 ])
 def test_find_namespace_requirements(namespace_packages, code, expected):
     assert find_requirements(code) == expected
