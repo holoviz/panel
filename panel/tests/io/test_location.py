@@ -430,12 +430,13 @@ def test_location_sync_select_numeric_looking_option(location, query, expected):
 
 
 @pytest.mark.parametrize('prefix,app_path,pathnames,expected', [
-    ('', '/', ['/foo/bar', '/foo/bar/', '/foo/', '/'], ['..', '../..', '..', '']),
-    ('', '/app', ['/foo/bar', '/app'], ['..', '']),
-    # Navigating above the root the app is served under and back
-    ('/pfx', '/app', ['/', '/pfx/a/b', '/pfx/app'], ['', '..', '']),
+    ('', '/', ['/foo/bar', '/'], ''),
+    ('', '/app', ['/foo/bar', '/app'], ''),
+    ('/pfx', '/app/sub', ['/', '/pfx/a/b'], '..'),
 ], ids=['root', 'app', 'prefix'])
-def test_location_pathname_updates_rel_path(prefix, app_path, pathnames, expected):
+def test_location_pathname_keeps_rel_path_of_the_loaded_page(prefix, app_path, pathnames, expected):
+    # The frontend resolves resource urls against the page it loaded, so
+    # they stay relative to that page however the app changes the URL.
     rel_paths = []
 
     def app():
@@ -447,4 +448,4 @@ def test_location_pathname_updates_rel_path(prefix, app_path, pathnames, expecte
     serve_and_request({app_path: app}, prefix=prefix, suffix=f'{prefix}{app_path}')
 
     wait_until(lambda: len(rel_paths) == len(pathnames))
-    assert rel_paths == expected
+    assert rel_paths == [expected] * len(pathnames)

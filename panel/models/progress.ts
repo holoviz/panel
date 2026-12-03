@@ -2,6 +2,7 @@ import type {StyleSheetLike} from "@bokehjs/core/dom"
 import {ImportedStyleSheet} from "@bokehjs/core/dom"
 import type * as p from "@bokehjs/core/properties"
 import {HTMLBox, HTMLBoxView} from "./layout"
+import {resource_url} from "./resources"
 
 export class ProgressView extends HTMLBoxView {
   declare model: Progress
@@ -43,7 +44,7 @@ export class ProgressView extends HTMLBoxView {
   override stylesheets(): StyleSheetLike[] {
     const styles = super.stylesheets()
     for (const css of this.model.css) {
-      styles.push(new ImportedStyleSheet(css))
+      styles.push(new ImportedStyleSheet(resource_url(css)))
     }
     return styles
   }
