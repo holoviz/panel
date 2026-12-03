@@ -1095,8 +1095,7 @@ class BasicAuthProvider(AuthProvider):
         the user if it was their last one.
         """
         user = self._session_user(session_context)
-        sessions = state._active_users.get(user) if user else None
-        if not sessions:
+        if not user or not (sessions := state._active_users.get(user)):
             return None
         sessions.discard(session_context.id)
         if sessions:
