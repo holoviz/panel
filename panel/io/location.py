@@ -20,7 +20,7 @@ from ..util import edit_readonly, isIn as is_in, parse_query
 from .cache import is_equal
 from .document import create_doc_if_none_exists
 from .proxy import normalize_root_path
-from .server import subpath_param
+from .routes import subpath_param
 from .state import state
 
 if t.TYPE_CHECKING:

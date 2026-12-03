@@ -103,6 +103,7 @@ from .resources import (
     LOCAL_DIST, Resources, _env, bundle_resources, dedupe_template_resources,
     patch_model_css, resolve_custom_path,
 )
+from .routes import _SUBPATH_ROUTE, _SUBPATH_TEMPLATE, subpath_param
 from .session import generate_session
 from .state import set_curdoc, state
 from .threads import StoppableThread
@@ -278,22 +279,6 @@ def compile_route_template(route: str) -> tuple[str, tuple[str, ...]]:
             )
         source += '/' + re.escape(segment)
     return source, tuple(params)
-
-
-_SUBPATH_ROUTE = re.compile(r'\(\?:/\(\?P<(?P<name>[A-Za-z_][A-Za-z0-9_]*)>\.\*\)\)\?$')
-_SUBPATH_TEMPLATE = re.compile(r'(?:^|/)\{(?P<name>[A-Za-z_][A-Za-z0-9_]*):path\}$')
-
-
-def subpath_param(route: str | None) -> str | None:
-    """
-    The name of the route parameter capturing the subpath of an app
-    served on a route ending in ``{name:path}``, given either the route
-    template or the regex it compiles to.
-    """
-    if not route:
-        return None
-    match = _SUBPATH_TEMPLATE.search(route) or _SUBPATH_ROUTE.search(route)
-    return match.group('name') if match else None
 
 
 def subpath_routes(
