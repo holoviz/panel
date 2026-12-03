@@ -681,6 +681,8 @@ class NamedListLike(param.Parameterized):
         The names (e.g. tab or section titles) of the objects, in order.
 
         Returns a copy, so mutating it does not change the layout.
+        To rename an object assign it with a new name, e.g.
+        ``layout[0] = ('New name', layout[0])``.
         """
         return list(self._names)
 
