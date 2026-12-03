@@ -676,15 +676,24 @@ class NamedListLike(param.Parameterized):
         self.param.watchers['objects']['value'].reverse()
 
     @property
-    def names(self) -> list[str]:
+    def labels(self) -> list[str]:
         """
-        The names (e.g. tab or section titles) of the objects, in order.
+        The labels (e.g. tab or section titles) of the objects, in order.
 
-        Returns a copy, so mutating it does not change the layout.
-        To rename an object assign it with a new name, e.g.
-        ``layout[0] = ('New name', layout[0])``.
+        Returns a copy, so mutating it does not change the layout. Assign
+        a list with one label per object to relabel them in place.
         """
         return list(self._names)
+
+    @labels.setter
+    def labels(self, labels: Iterable[str]) -> None:
+        labels = list(labels)
+        if len(labels) != len(self):
+            raise ValueError(
+                f'{type(self).__name__} has {len(self)} objects, but '
+                f'{len(labels)} labels were supplied.'
+            )
+        self[:] = list(zip(labels, self.objects, strict=True))
 
     def _to_object_and_name(self, item):
         from ..pane import panel

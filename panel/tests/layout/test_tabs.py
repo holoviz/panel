@@ -548,7 +548,7 @@ def test_tabs_clone_retains_params():
     assert clone.closable
     assert clone.tabs_location == 'left'
     assert clone.active == 1
-    assert clone.names == ['A', 'B']
+    assert clone.labels == ['A', 'B']
 
 
 def test_tabs_clone_kwargs_override_params():
@@ -682,7 +682,7 @@ def test_tabs_clear(document, comm):
     model = tabs.get_root(document, comm=comm)
 
     tabs.clear()
-    assert tabs.names == []
+    assert tabs.labels == []
     assert len(model.tabs) == 0
     assert p1._models == p2._models == {}
 
@@ -745,18 +745,38 @@ def test_tabs_clone_explicit_active():
     assert tabs.clone(objects=['x', 'y']).active == 1
 
 
-def test_tabs_names_follow_mutations():
+def test_tabs_labels_follow_mutations():
     tabs = Tabs(('A', Div()), ('B', Div()))
-    assert tabs.names == ['A', 'B']
+    assert tabs.labels == ['A', 'B']
 
     tabs.append(('C', Div()))
     tabs.insert(0, ('Z', Div()))
     tabs.pop(1)
     tabs.reverse()
-    assert tabs.names == ['C', 'B', 'Z']
+    assert tabs.labels == ['C', 'B', 'Z']
 
 
-def test_tabs_names_is_a_copy():
+def test_tabs_labels_is_a_copy():
     tabs = Tabs(('A', Div()), ('B', Div()))
-    tabs.names.append('C')
-    assert tabs.names == ['A', 'B']
+    tabs.labels.append('C')
+    assert tabs.labels == ['A', 'B']
+
+
+def test_tabs_set_labels(document, comm):
+    tabs = Tabs(('A', Div()), ('B', Div()), active=1)
+    objects = tabs.objects
+    model = tabs.get_root(document, comm=comm)
+
+    tabs.labels = ['X', 'Y']
+
+    assert tabs.labels == ['X', 'Y']
+    assert tabs.objects == objects
+    assert tabs.active == 1
+    assert [panel.title for panel in model.tabs] == ['X', 'Y']
+
+
+def test_tabs_set_labels_length_mismatch():
+    tabs = Tabs(('A', Div()), ('B', Div()))
+    with pytest.raises(ValueError):
+        tabs.labels = ['X']
+    assert tabs.labels == ['A', 'B']
