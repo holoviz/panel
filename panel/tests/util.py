@@ -105,6 +105,7 @@ def _pmui_patched_globals():
     import panel.io.resources
     import panel.io.server
 
+    from panel.io.state import _state
     from panel.pane import HoloViews
     from panel.param import Param
 
@@ -115,6 +116,7 @@ def _pmui_patched_globals():
         (panel.io.convert, 'BASE_TEMPLATE'),
         (panel.io.resources, 'BASE_TEMPLATE'),
         (panel.io.server, 'BASE_TEMPLATE'),
+        (_state, '_notification_type'),
     )
 
 
