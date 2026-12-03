@@ -378,6 +378,18 @@ class Serve(_BkServe):
             help    = "Whether to start a thread pool which events are dispatched to.",
             default = None
         )),
+        ('--num-loops', Argument(
+            action  = 'store',
+            type    = int,
+            help    = (
+                "Number of event loops to serve sessions from, each on its own "
+                "thread. Every session is owned by one loop for its lifetime and "
+                "an acceptor thread routes each connection to the loop owning its "
+                "session. Combine with --num-threads for blocking callbacks. TLS "
+                "must be terminated by a reverse proxy."
+            ),
+            default = None
+        )),
         ('--setup', Argument(
             action  = 'store',
             type    = str,
@@ -504,7 +516,30 @@ class Serve(_BkServe):
         '''
         kwargs = self._configure_panel(args, server_kwargs)
         self._tornado_routes(args, kwargs)
+        if args.num_loops and args.num_loops > 1:
+            self._validate_num_loops(args, kwargs)
+            kwargs['num_loops'] = args.num_loops
         return kwargs
+
+    def _validate_num_loops(self, args, kwargs):
+        if kwargs.get('ssl_certfile'):
+            raise ValueError(
+                "--num-loops does not support --ssl-certfile. Terminate TLS in "
+                "a reverse proxy in front of the server instead."
+            )
+        if kwargs.get('num_procs', 1) != 1:
+            raise ValueError(
+                "--num-loops cannot be combined with --num-procs: a websocket can "
+                "only be routed to the loop owning its session within one process."
+            )
+        unsupported = {
+            '--reuse-sessions': args.reuse_sessions,
+            '--autoreload/--dev': config.autoreload,
+            '--unix-socket': kwargs.get('unix_socket'),
+        }
+        for flag, value in unsupported.items():
+            if value:
+                raise ValueError(f"{flag} is not supported with --num-loops.")
 
     def _configure_panel(self, args, server_kwargs):
         '''Applies the transport neutral configuration.
@@ -1207,5 +1242,7 @@ class Serve(_BkServe):
         args.dev = None
         if getattr(args, 'server', 'tornado') == 'tornado':
             super().invoke(args)
+        elif args.num_loops and args.num_loops > 1:
+            raise ValueError("--num-loops is only supported with --server tornado.")
         else:
             self._invoke_asgi(args)

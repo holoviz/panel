@@ -1137,21 +1137,48 @@ if not getattr(ServerSession._document_patched, '_panel_skips_patch_connection',
     )
 
 
+def _validate_multi_loop(kwargs: dict[str, t.Any]) -> None:
+    if kwargs.get('ssl_certfile'):
+        raise ValueError(
+            "--num-loops does not support TLS (--ssl-certfile). Terminate TLS "
+            "in a reverse proxy in front of the server instead."
+        )
+    if kwargs.get('num_procs', 1) != 1:
+        raise ValueError(
+            "--num-loops cannot be combined with --num-procs: a websocket "
+            "can only be routed to the loop owning its session within one "
+            "process. Run several processes behind a sticky load balancer instead."
+        )
+    if kwargs.get('unix_socket'):
+        raise ValueError("--num-loops does not support --unix-socket.")
+
+
 # Patch Server to attach task factory to asyncio loop and handle Admin server context
 class Server(BokehServer):
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, num_loops: int = 1, **kwargs):
         # Tornado application setting; gzips the pages, scripts and
         # stylesheets served to clients accepting it.
         kwargs.setdefault('compress_response', True)
-        super().__init__(*args, **kwargs)
-        self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
+        self._loop_group = None
+        if num_loops and num_loops > 1:
+            _validate_multi_loop(kwargs)
+            from .loops import create_group, multi_loop_construction
+            with multi_loop_construction() as capture:
+                super().__init__(*args, **kwargs)
+            self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
+            self._loop_group = create_group(self, num_loops, capture)
+        else:
+            super().__init__(*args, **kwargs)
+            self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
         self._autoreload_stop_event = None
         if state._admin_context:
             state._admin_context._loop = self._loop
 
     def start(self) -> None:
         super().start()
+        if self._loop_group is not None:
+            self._loop_group.start()
         # Route Bokeh's asyncio.to_thread offloading (locked callbacks and
         # eligible Document initialization) through Panel's bounded thread
         # pool so --num-threads bounds it.
@@ -1179,6 +1206,8 @@ class Server(BokehServer):
             logger.exception('Autoreload watcher failed')
 
     def stop(self, wait: bool = True) -> None:
+        if self._loop_group is not None:
+            self._loop_group.stop()
         if self._autoreload_stop_event:
             # For the stop event to be processed we have to restart
             # the IOLoop briefly, ensuring an orderly cleanup
@@ -1191,6 +1220,8 @@ class Server(BokehServer):
             state._admin_context.run_unload_hook()
 
     async def stop_async(self) -> None:
+        if self._loop_group is not None:
+            await asyncio.get_running_loop().run_in_executor(None, self._loop_group.stop)
         if self._autoreload_stop_event:
             await self._stop_autoreload()
         await super().stop_async()
@@ -1589,6 +1620,13 @@ class WSHandler(BkWSHandler):
             logger.debug("Closing unauthorized WebSocket connection to %r.", self.request.path)
             self.close(1008, 'Not authorized to access this application')
             return
+        worker = getattr(self.application_context, '_panel_loop_worker', None)
+        if worker is not None:
+            worker.ws_opened += 1
+            from .loops import TRACE, trace
+            if TRACE:
+                trace('ws-open session=%s loop=%d thread=%s', session_id, worker.index,
+                            threading.current_thread().name)
         return await super()._async_open(token)
 
 
