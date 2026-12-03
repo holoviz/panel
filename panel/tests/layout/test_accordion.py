@@ -205,3 +205,11 @@ def test_accordion_clone_drops_out_of_range_active():
     assert accordion.clone(('A', 1), ('B', 2)).active == [0]
     assert accordion.clone().active == [0, 2]
     assert accordion.clone(('A', 1), active=[0]).active == [0]
+
+
+def test_accordion_names():
+    accordion = Accordion(('A', Div()), ('B', Div()))
+    assert accordion.names == ['A', 'B']
+
+    accordion[0] = ('C', Div())
+    assert accordion.names == ['C', 'B']

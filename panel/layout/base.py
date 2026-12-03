@@ -675,6 +675,15 @@ class NamedListLike(param.Parameterized):
         #        replaced by watch precedence support in param
         self.param.watchers['objects']['value'].reverse()
 
+    @property
+    def names(self) -> list[str]:
+        """
+        The names (e.g. tab or section titles) of the objects, in order.
+
+        Returns a copy, so mutating it does not change the layout.
+        """
+        return list(self._names)
+
     def _to_object_and_name(self, item):
         from ..pane import panel
         if isinstance(item, tuple):
