@@ -69,6 +69,16 @@ MAX_HEAD_BYTES = 64 * 1024
 #: How long a connection may take to send its request head before it is
 #: handed to an arbitrary loop.
 HEAD_TIMEOUT_S = 10.0
+#: Listen backlog of the acceptor's sockets. Tornado binds with 128, but
+#: every session opens a page and a websocket connection, so a burst of a
+#: few hundred sessions overflows it and the dropped connections only retry
+#: after 1 to 3 s. The kernel caps it at net.core.somaxconn.
+LISTEN_BACKLOG = 2048
+#: Threads in each loop's default executor (no --num-threads), where Bokeh
+#: applies patches, serializes replies and runs locked next-tick callbacks.
+#: Python's default of cpu_count + 4 per loop gives hundreds of threads that
+#: mostly preempt each other.
+LOOP_EXECUTOR_WORKERS = 4
 #: Window in which routed page requests count towards a loop's load, so a
 #: burst of new sessions is spread before the loops register them.
 RECENT_ROUTE_WINDOW_S = 2.0
@@ -155,7 +165,9 @@ class LoopWorker:
         if state._thread_pool is not None:
             state._install_thread_pool(aloop)
         else:
-            aloop.set_default_executor(ThreadPoolExecutor(thread_name_prefix=self.executor_prefix))
+            aloop.set_default_executor(ThreadPoolExecutor(
+                max_workers=LOOP_EXECUTOR_WORKERS, thread_name_prefix=self.executor_prefix
+            ))
 
     def start_thread(self) -> None:
         self.thread = threading.Thread(target=self._run, name=f'panel-loop-{self.index}', daemon=True)
@@ -245,6 +257,7 @@ class Acceptor:
     def start(self) -> None:
         for sock in self.sockets:
             sock.setblocking(False)
+            sock.listen(LISTEN_BACKLOG)
             self.selector.register(sock, selectors.EVENT_READ, None)
         self.selector.register(self._wake_r, selectors.EVENT_READ, 'wake')
         self.thread = threading.Thread(target=self._run, name='panel-acceptor', daemon=True)
