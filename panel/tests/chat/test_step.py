@@ -1,6 +1,9 @@
+from html import unescape
+
 import pytest
 
 from panel.chat.step import ChatStep
+from panel.pane import HTML, Alert, Str
 
 
 class TestChatStep:
@@ -118,6 +121,26 @@ class TestChatStep:
         with step:
             raise ValueError("Testing")
         assert step.objects[0].object == "Testing"
+
+    @pytest.mark.parametrize("context_exception", ["summary", "verbose"])
+    @pytest.mark.parametrize("objects", [
+        (), ("step 1",), ("step 1", "step 2"), ("```",), (HTML("Working..."),), (Str("Working..."),)
+    ])
+    def test_context_exception_renders_as_text(self, context_exception, objects):
+        payload = "\n```\n<img src=x onerror=alert(1)> $$\\href{javascript:alert(1)}{x}$$"
+        step = ChatStep(*objects, context_exception=context_exception)
+        with step:
+            raise ValueError(payload)
+        assert len(step.objects) == len(objects) + 1
+        for obj, pane in zip(objects, step.objects):
+            assert getattr(pane, 'object', pane) == getattr(obj, 'object', obj)
+        alert = step.objects[-1]
+        assert isinstance(alert, Alert)
+        assert alert.escape
+        assert payload in alert.object
+        model = alert.get_root()
+        assert model.disable_math
+        assert "<img" not in unescape(model.text)
 
     def test_context_exception_verbose(self):
         step = ChatStep(context_exception="verbose")

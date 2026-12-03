@@ -623,7 +623,7 @@ class Str(HTMLBasePane):
         if obj is None or (isinstance(obj, str) and obj == ''):
             text = '<pre> </pre>'
         else:
-            text = '<pre>'+str(obj)+'</pre>'
+            text = '<pre>' + escape(str(obj)) + '</pre>'
         return self._escape_html(text)
 
 
@@ -677,8 +677,8 @@ class Markdown(HTMLBasePane):
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
         'hard_line_break': None, 'disable_anchors': None,
-        'dedent': None, 'disable_math': None, 'extensions': None,
-        'plugins': None, 'renderer': None, 'renderer_options': None
+        'dedent': None, 'extensions': None, 'plugins': None,
+        'renderer': None, 'renderer_options': None
     }
 
     _rerender_params: t.ClassVar[list[str]] = [
@@ -719,7 +719,8 @@ class Markdown(HTMLBasePane):
                 from markdown.extensions.codehilite import CodeHilite
                 return CodeHilite(src=token, lang=langname).hilite()
             except Exception:
-                return token
+                # An empty result makes markdown-it escape the code itself
+                return ''
 
         if renderer == 'markdown-it':
             if hard_line_break and "breaks" not in renderer_options:

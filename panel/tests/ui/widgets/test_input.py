@@ -1,5 +1,4 @@
 import datetime
-import sys
 
 from pathlib import Path
 
@@ -725,19 +724,20 @@ def test_textinput_enter(page):
     wait_until(lambda: clicks[0] == 2)
     assert text_input.value == "H"
 
+def _text_payload(path):
+    # Chromium takes the mime type of a local path from the OS, which may not know .py
+    return {"name": path.name, "mimeType": "text/x-python", "buffer": path.read_bytes()}
+
 def test_filedropper_text_file(page):
     widget = pn.widgets.FileDropper()
     serve_component(page, widget)
 
     file = Path(__file__)
 
-    page.set_input_files('input[type="file"]', file)
+    page.set_input_files('input[type="file"]', _text_payload(file))
 
     wait_until(lambda: len(widget.value) == 1, page)
-    data = file.read_text()
-    if sys.platform == 'win32':
-        data = data.replace("\n", "\r\n")
-    assert widget.value == {file.name: data}
+    assert widget.value == {file.name: file.read_bytes().decode()}
 
 def test_filedropper_wrong_filetype_error(page):
     widget = pn.widgets.FileDropper(accepted_filetypes=["png"])
@@ -765,12 +765,10 @@ def test_filedropper_multiple_files(page):
     file1 = Path(__file__)
     file2 = file1.parent / '__init__.py'
 
-    page.set_input_files('input[type="file"]', [file1, file2])
-    data1 = file1.read_text()
-    data2 = file2.read_text()
-    if sys.platform == 'win32':
-        data1 = data1.replace("\n", "\r\n")
-        data2 = data2.replace("\n", "\r\n")
+    page.set_input_files('input[type="file"]', [_text_payload(file1), _text_payload(file2)])
 
     wait_until(lambda: len(widget.value) == 2)
-    assert widget.value == {file1.name: data1, file2.name: data2}
+    assert widget.value == {
+        file1.name: file1.read_bytes().decode(),
+        file2.name: file2.read_bytes().decode(),
+    }

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="same-origin">
+    <title>{{ title|default("Panel", true)|e }}</title>
+    <link rel="icon" href="{{ page.favicon or base_url|default("", true) ~ 'static/extensions/panel/images/favicon.ico' }}">
+    {{ page.head }}
+    <style>
+      #confirm-path, #confirm-kernel {
+        font-family: monospace;
+        overflow-wrap: anywhere;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="pn-appbar">
+      {{ page.brand(page.title or 'Panel') }}
+    </header>
+    <main class="pn-main pn-main--center">
+      <section class="pn-paper pn-dialog pn-dialog--wide" role="dialog" aria-labelledby="confirm-title">
+        <div class="pn-dialog-header">
+          <span class="pn-icon-badge pn-icon-badge--success">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+          </span>
+          <h1 id="confirm-title" class="pn-title">Run Panel application?</h1>
+          <p class="pn-subtitle">
+            Run <span id="confirm-path">{{ path|e }}</span> with
+            {% if kernel %}kernel <span id="confirm-kernel">{{ kernel|e }}</span>{% else %}the <span id="confirm-kernel">default</span> kernel{% endif %}?
+          </p>
+        </div>
+        <hr class="pn-divider">
+        <p class="pn-body">This executes the file on the Jupyter server. Only continue if you opened this link intentionally.</p>
+        <div class="pn-actions">
+          <a id="confirm-run" class="pn-button" href="{{ url|e }}">Run</a>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

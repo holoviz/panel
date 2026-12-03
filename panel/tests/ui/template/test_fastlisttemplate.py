@@ -1,3 +1,5 @@
+from urllib.parse import quote
+
 import pytest
 
 try:
@@ -156,3 +158,17 @@ def test_fast_template_bokeh_toolbar_active_tool_uses_accent(page):
     colors = page.evaluate(ACTIVE_TOOL_COLORS)
     assert colors['accent'] != 'rgb(101, 162, 203)'
     assert colors['accent'] in colors['borders']
+
+
+def test_fast_list_template_unknown_theme_query_arg(page):
+    payload = '<img src=x onerror="document.title=\'XSS\'">'
+
+    def app():
+        return FastListTemplate(main=[Markdown('Initial')])
+
+    serve_component(page, app, suffix=f'/?theme={quote(payload)}')
+
+    expect(page.locator(".markdown").locator("div")).to_have_text('Initial\n')
+    expect(page.locator('.alert')).to_have_count(0)
+    expect(page.locator('img[src="x"]')).to_have_count(0)
+    assert page.title() != 'XSS'

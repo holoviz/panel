@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ast
-import html
 import json
 import logging
 import os
@@ -42,6 +41,8 @@ if t.TYPE_CHECKING:
     from nbformat import NotebookNode
 
 log = logging.getLogger('panel.io.handlers')
+
+_ANSI_ESCAPE = re.compile(r'\033\[[0-9;]*m')
 
 CELL_DISPLAY: list = []
 
@@ -248,10 +249,6 @@ def autoreload_handle_exception(handler, module, e):
     except ValueError:
         pass
 
-    # Format error message and traceback
-    e_msg = str(e).replace('\033[1m', '<b>').replace('\033[0m', '</b>')
-    tb = html.escape(traceback.format_exc()).replace('\033[1m', '<b>').replace('\033[0m', '</b>')
-
     # Create full error text for copying
     full_error_text = f"{type(e).__name__}: {str(e)}\n\n{traceback.format_exc()}"
 
@@ -260,11 +257,12 @@ def autoreload_handle_exception(handler, module, e):
 
     # Create the main error alert with relative positioning
     error_alert = Alert(
-        f'<b>{type(e).__name__}</b>: {e_msg}\n<pre style="overflow-y: auto; margin-top: 20px;">{tb}</pre>',
+        _ANSI_ESCAPE.sub('', full_error_text),
         alert_type='danger',
+        escape=True,
         margin=5,
         sizing_mode='stretch_width',
-        styles={'position': 'relative'}
+        styles={'position': 'relative', 'padding-right': '2.5rem'}
     )
 
     # Create container with the alert and positioned button
@@ -370,8 +368,8 @@ def run_app(handler, module, doc: Document, post_run=None, allow_empty: bool = F
                     error_message = ''.join(traceback.format_exception(None, e, e.__traceback__))
                     print(error_message)  # noqa
                     Alert(
-                        f'<b>{type(e).__name__}</b>\n<pre style="overflow-y: auto">{str(error_message)}</pre>',
-                        alert_type='danger', margin=5, sizing_mode='stretch_width'
+                        error_message, alert_type='danger', escape=True,
+                        margin=5, sizing_mode='stretch_width'
                     ).servable()
             elif runner is None or runner.error:
                 from ..pane import Alert
@@ -380,8 +378,8 @@ def run_app(handler, module, doc: Document, post_run=None, allow_empty: bool = F
                 else:
                     error, detail = runner.error, runner.error_detail
                 Alert(
-                    f'<b>{error}</b>\n<pre style="overflow-y: auto">{detail}</pre>',
-                    alert_type='danger', margin=5, sizing_mode='stretch_width'
+                    f'{error}\n\n{detail}', alert_type='danger', escape=True,
+                    margin=5, sizing_mode='stretch_width'
                 ).servable()
             else:
                 handler._runner.run(module, post_check)

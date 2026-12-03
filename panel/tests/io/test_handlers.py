@@ -1,10 +1,17 @@
+from html import unescape
 from io import StringIO
 
 import pytest
 
+from bokeh.document import Document
+
+from panel.config import config
 from panel.io.handlers import (
-    _create_copy_button, capture_code_cell, extract_code, parse_notebook,
+    FunctionHandler, ScriptHandler, _create_copy_button, capture_code_cell,
+    extract_code, parse_notebook,
 )
+from panel.pane import Alert
+from panel.viewable import ServableMixin
 from panel.widgets import ButtonIcon
 
 try:
@@ -228,3 +235,66 @@ def test_create_copy_button():
     # Test the styling
     styles = copy_button.styles
     assert styles['position'] == 'absolute'
+
+
+XSS_PAYLOAD = '<img src=x onerror=alert(1)>'
+
+
+@pytest.fixture
+def served(monkeypatch):
+    objs = []
+    monkeypatch.setattr(ServableMixin, 'servable', lambda self, *args, **kwargs: objs.append(self))
+    return objs
+
+
+def test_function_handler_error_renders_escaped_text(served):
+    def app(doc):
+        raise KeyError(XSS_PAYLOAD)
+
+    FunctionHandler(app).modify_document(Document())
+
+    assert len(served) == 1
+    alert = served[0]
+    assert isinstance(alert, Alert)
+    assert alert.escape
+    assert alert.object.startswith('Traceback (most recent call last):')
+    assert alert.object.endswith(f"KeyError: {XSS_PAYLOAD!r}\n")
+    assert XSS_PAYLOAD not in unescape(alert._transform_object(alert.object)['object'])
+
+
+def test_autoreload_error_renders_escaped_text(served, tmp_path):
+    app = tmp_path / 'app.py'
+    app.write_text(f"raise KeyError({XSS_PAYLOAD!r})")
+    with config.set(autoreload=True):
+        ScriptHandler(filename=str(app)).modify_document(Document())
+
+    alert = served[0][0]
+    assert isinstance(alert, Alert)
+    assert alert.escape
+    assert alert.object.startswith(f"KeyError: {XSS_PAYLOAD!r}\n\nTraceback")
+    assert XSS_PAYLOAD not in unescape(alert._transform_object(alert.object)['object'])
+
+
+def test_autoreload_error_strips_ansi_codes(served, tmp_path):
+    app = tmp_path / 'app.py'
+    app.write_text("raise ValueError('\\033[1mbold\\033[0m')")
+    with config.set(autoreload=True):
+        ScriptHandler(filename=str(app)).modify_document(Document())
+
+    alert = served[0][0]
+    assert alert.object.startswith("ValueError: bold\n")
+    assert '\033' not in alert.object
+
+
+def test_script_syntax_error_renders_escaped_text(served, tmp_path):
+    app = tmp_path / 'app.py'
+    app.write_text(f"x = ({XSS_PAYLOAD}")
+    with config.set(autoreload=True):
+        ScriptHandler(filename=str(app)).modify_document(Document())
+
+    alert = served[0]
+    assert isinstance(alert, Alert)
+    assert alert.escape
+    assert alert.object.startswith('Invalid syntax in')
+    assert XSS_PAYLOAD in alert.object
+    assert XSS_PAYLOAD not in unescape(alert._transform_object(alert.object)['object'])

@@ -291,6 +291,10 @@ if hasattr(wrappers, 'Fullscreen'):
     from .wrappers import Fullscreen  # noqa: F401
     __all__ = tuple(sorted((*__all__, "Fullscreen"), key=str.lower))
 
+if hasattr(widgets, 'NavigationRail'):
+    from .widgets import NavigationRail  # noqa: F401
+    __all__ = tuple(sorted((*__all__, "NavigationRail"), key=str.lower))
+
 
 def _select_design():
     """
