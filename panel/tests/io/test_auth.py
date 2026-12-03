@@ -1649,3 +1649,70 @@ async def test_refresh_token_grant_omits_code_verifier():
     assert captured['body']['grant_type'] == ['refresh_token']
     assert 'code_verifier' not in captured['body']
     handler.get_secure_cookie.assert_not_called()
+
+
+@pytest.mark.parametrize('confidential', [True, False])
+def test_pkce_round_trip_confidential_and_public(auth_apps, caplog, confidential):
+    import logging
+    from types import SimpleNamespace
+
+    captured = {}
+
+    class StubPKCEHttpClient:
+        async def fetch(self, req, **kwargs):
+            if getattr(req, 'body', None):
+                captured['body'] = parse_qs(req.body.decode())
+                return SimpleNamespace(
+                    error=None,
+                    code=200,
+                    body=b'{"access_token": "tok"}',
+                )
+            return SimpleNamespace(
+                error=None,
+                code=200,
+                body=f'{{"email": "{OAUTH_USER}"}}'.encode(),
+            )
+
+    class StubRoundTripPKCEHandler(CodeChallengeLoginHandler):
+        _OAUTH_AUTHORIZE_URL = 'https://auth.example.com/authorize'
+        _OAUTH_ACCESS_TOKEN_URL = 'https://auth.example.com/token'
+        _OAUTH_USER_URL = 'https://auth.example.com/userinfo'
+        _USER_KEY = 'email'
+
+        def get_auth_http_client(self):
+            return StubPKCEHttpClient()
+
+    AUTH_PROVIDERS['stub_pkce_e2e'] = StubRoundTripPKCEHandler
+    provider_param = config.param.objects(False)['_oauth_provider']
+    provider_param.objects = list(AUTH_PROVIDERS)
+    try:
+        asgi = auth_apps(
+            oauth_provider='stub_pkce_e2e',
+            oauth_key='client-id',
+            oauth_secret='client-secret',
+        )
+        with config.set(oauth_confidential=confidential):
+            with caplog.at_level(logging.WARNING, logger='panel.auth'):
+                with TestClient(asgi) as client:
+                    r = client.get('/login?next=%2Fapp', follow_redirects=False)
+                    assert r.status_code == 302
+                    assert 'panel-oauth-code' in set_cookies(r)
+                    params = parse_qs(urlparse(r.headers['location']).query)
+                    r = client.get(
+                        f'/login?code=authorization-code&state={params["state"][0]}',
+                        follow_redirects=False,
+                    )
+                    assert r.status_code == 302
+                    assert client.get('/app').status_code == 200
+    finally:
+        del AUTH_PROVIDERS['stub_pkce_e2e']
+        provider_param.objects = list(AUTH_PROVIDERS)
+
+    assert captured['body']['code'] == ['authorization-code']
+    assert captured['body']['code_verifier'][0]
+    if confidential:
+        assert captured['body']['client_secret'] == ['client-secret']
+        assert 'oauth_confidential is False' not in caplog.text
+    else:
+        assert 'client_secret' not in captured['body']
+        assert 'oauth_confidential is False' in caplog.text
