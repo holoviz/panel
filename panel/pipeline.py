@@ -398,7 +398,7 @@ class Pipeline(Viewer):
             traceback = msg or "Undefined error, enable debug mode."
         button = Button(label='Error', color='danger', width=100,
                         align='center', margin=(0, 0, 0, 5))
-        button.js_on_click(code=f"alert(`{traceback}`)")
+        button.js_on_click(args={'traceback': traceback}, code="alert(traceback)")
         return button
 
     @param.depends('next', watch=True)

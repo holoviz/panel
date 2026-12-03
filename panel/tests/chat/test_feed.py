@@ -1,6 +1,8 @@
 import asyncio
 import time
 
+from html import unescape
+
 import pytest
 
 from panel.chat.feed import ChatFeed
@@ -9,6 +11,7 @@ from panel.chat.message import DEFAULT_AVATARS, ChatMessage
 from panel.chat.step import ChatStep
 from panel.chat.utils import avatar_lookup
 from panel.layout import Column, Row
+from panel.pane.alert import Alert
 from panel.pane.image import Image
 from panel.pane.markup import HTML
 from panel.tests.util import async_wait_until, wait_until
@@ -302,7 +305,8 @@ class TestChatFeed:
         with chat_feed.add_step("Object", title="Title") as step:
             assert step.callback_exception == "verbose"
             raise ValueError("Testing")
-        assert "Traceback" in step.objects[0].object
+        assert step.objects[0].object == "Object"
+        assert "Traceback" in step.objects[1].object
 
     async def test_add_step_last_messages(self, chat_feed):
         # create steps
@@ -1088,9 +1092,27 @@ class TestChatFeedCallback:
         chat_feed.callback_exception = callback_exception
         chat_feed.send("Message", respond=True)
         await async_wait_until(lambda: chat_feed.objects[-1].object.startswith(
-            "```python\nTraceback (most recent call last):"
+            "Traceback (most recent call last):"
         ))
         assert chat_feed.objects[-1].user == "Exception"
+
+    @pytest.mark.parametrize("callback_exception", ["summary", "verbose"])
+    async def test_callback_exception_renders_as_text(self, chat_feed, callback_exception):
+        payload = "`<img src=x onerror=alert(1)>`\n```\n<img src=x onerror=alert(1)>\n$$\\href{javascript:alert(1)}{x}$$"
+
+        def callback(msg, user, instance):
+            raise ValueError(payload)
+
+        chat_feed.callback = callback
+        chat_feed.callback_exception = callback_exception
+        chat_feed.send("Message", respond=True)
+        await async_wait_until(lambda: chat_feed.objects[-1].user == "Exception")
+        message = chat_feed.objects[-1]
+        assert isinstance(message._object_panel, Alert)
+        assert message._object_panel.escape
+        model = message._object_panel.get_root()
+        assert model.disable_math
+        assert "<img" not in unescape(model.text)
 
     async def test_callback_exception_ignore(self, chat_feed):
         def callback(msg, user, instance):

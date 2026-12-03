@@ -573,6 +573,10 @@ class Syncable(Renderable):
             elif ref in self._changing:
                 del self._changing[ref]
 
+    def _cleanup_model_callbacks(self, model: Model, ref: str) -> None:
+        model._callbacks = {}
+        model._event_callbacks = defaultdict(list)
+
     def _cleanup(self, root: Model | None = None) -> None:
         super()._cleanup(root)
         if root is None:
@@ -580,8 +584,7 @@ class Syncable(Renderable):
         ref = root.ref['id']
         if ref in self._models:
             model, _ = self._models.pop(ref, None)
-            model._callbacks = {}
-            model._event_callbacks = defaultdict(list)
+            self._cleanup_model_callbacks(model, ref)
         if not self._models and self._watching_stylesheets:
             self._watching_stylesheets.set()
             if self._watching_stylesheets in state._watch_events:

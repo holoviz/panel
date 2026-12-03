@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import gzip
+import hashlib
 import inspect
 import json
 import logging
@@ -38,12 +39,16 @@ from bokeh.embed.elements import script_for_render_items
 from bokeh.embed.util import RenderItem
 from bokeh.embed.wrappers import wrap_in_script_tag
 from bokeh.io.doc import patch_curdoc
+from bokeh.protocol.exceptions import ProtocolError
 from bokeh.server.contexts import _RequestProxy as BkRequestProxy
+from bokeh.server.request import Headers
 from bokeh.server.server import Server as BokehServer
 from bokeh.server.session import (
     ServerSession, _needs_document_lock, _needs_document_lock_on_loop,
 )
 from bokeh.server.urls import per_app_patterns, toplevel_patterns
+from bokeh.server.util import check_allowlist
+from bokeh.server.views.auth_request_handler import AuthRequestHandler
 from bokeh.server.views.autoload_js_handler import (
     AutoloadJsHandler as BkAutoloadJsHandler,
 )
@@ -55,12 +60,14 @@ from bokeh.server.views.multi_root_static_handler import MultiRootStaticHandler
 from bokeh.server.views.root_handler import RootHandler as BkRootHandler
 from bokeh.server.views.static_handler import StaticHandler
 from bokeh.server.views.ws import WSHandler as BkWSHandler
+from bokeh.settings import settings as bk_settings
 from bokeh.util.serialization import make_id
 from bokeh.util.token import (
     check_token_signature, generate_jwt_token, generate_session_id,
     get_session_id, get_token_payload,
 )
 # Tornado imports
+from tornado.httputil import HTTPHeaders
 from tornado.ioloop import IOLoop
 from tornado.process import task_id
 from tornado.web import (
@@ -384,6 +391,29 @@ def _initialize_session_info(session_context: SessionContext):
 
 state._on_session_created_internal.append(_initialize_session_info)
 
+
+def bind_request_user(request: t.Any, user: t.Any) -> None:
+    """
+    Records the user a request was authenticated as on the request, so
+    that a session it creates is bound to that user.
+    """
+    # Only plain identifiers can be compared across requests, a provider
+    # returning another kind of object leaves its sessions unbound.
+    if isinstance(user, (str, bytes)):
+        request._panel_session_user = user
+
+
+def session_user_allowed(session: ServerSession, request: t.Any) -> bool:
+    """
+    Whether a request may connect to a session, i.e. it is authenticated
+    as the user whose request created the session. Sessions created without
+    an authenticated user, e.g. when authentication is not configured, are
+    not bound to a user.
+    """
+    session_context = session.document.session_context
+    owner = getattr(session_context and session_context.request, '_panel_session_user', None)
+    return owner is None or owner == getattr(request, '_panel_session_user', None)
+
 #---------------------------------------------------------------------
 # Bokeh patches
 #---------------------------------------------------------------------
@@ -669,6 +699,246 @@ def token_payload_for_request(app: t.Any, request: t.Any) -> TokenPayload:
     return payload
 
 
+# The headers kept in the session token of a request whose origin may not
+# receive credentials. Proxies and gateways forward identities and tokens
+# under many names, so anything not known to be harmless is dropped.
+_PUBLIC_HEADERS = (
+    'accept', 'accept-encoding', 'accept-language', 'cache-control',
+    'connection', 'dnt', 'forwarded', 'host', 'origin', 'pragma', 'referer',
+    'upgrade-insecure-requests', 'user-agent', 'x-forwarded-for',
+    'x-forwarded-host', 'x-forwarded-port', 'x-forwarded-prefix',
+    'x-forwarded-proto', 'x-forwarded-scheme', 'x-forwarded-server',
+    'x-real-ip', 'x-script-name',
+)
+_PUBLIC_HEADER_PREFIXES = ('sec-ch-', 'sec-fetch-')
+
+_DEFAULT_PORTS = (':80', ':443')
+
+
+def _is_public_header(name: str) -> bool:
+    name = name.lower()
+    return name in _PUBLIC_HEADERS or name.startswith(_PUBLIC_HEADER_PREFIXES)
+
+
+def credential_allowlist(websocket_origins: t.Iterable[str]) -> list[str]:
+    """
+    The hosts whose pages may receive credentials from ``autoload.js``, i.e.
+    the hosts allowed to open a websocket (``--allow-websocket-origin`` or
+    ``BOKEH_ALLOW_WS_ORIGIN``) except catch-all ``*`` entries, which allow
+    connections from anywhere but do not vouch for any particular page.
+    """
+    hosts = bk_settings.allowed_ws_origin() or websocket_origins
+    return [host.lower() for host in hosts if host.split(':')[0] != '*']
+
+
+def _origin_host(origin: str) -> str | None:
+    """
+    The ``host[:port]`` of an ``Origin`` or ``Referer`` header value, or None
+    if it is not a well-formed http(s) URL without credentials.
+    """
+    if not origin.isascii() or any(c.isspace() or not c.isprintable() for c in origin):
+        return None
+    try:
+        parsed = urlparse(origin)
+        hostname, port = parsed.hostname, parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme not in ('http', 'https') or not hostname or '@' in parsed.netloc:
+        return None
+    if ':' in hostname:
+        hostname = f'[{hostname}]'
+    return hostname if port is None else f'{hostname}:{port}'
+
+
+def _strip_default_port(host: str) -> str:
+    return host[:host.rindex(':')] if host.endswith(_DEFAULT_PORTS) else host
+
+
+def origin_allowed(
+    origin: str, request: t.Any, allowlist: t.Sequence[str], same_host: bool = True
+) -> bool:
+    """
+    Whether ``origin``, the value of an ``Origin`` or ``Referer`` header, is
+    one of the ``allowlist`` hosts or, if ``same_host``, the host of
+    ``request`` itself.
+    """
+    origin_host = _origin_host(origin)
+    if origin_host is None:
+        return False
+    request_host = (request.host or '').lower()
+    if same_host and _strip_default_port(origin_host) == _strip_default_port(request_host):
+        return True
+    return check_allowlist(origin_host, allowlist)
+
+
+def credentials_allowed(request: t.Any, allowlist: t.Sequence[str]) -> bool:
+    """
+    Whether the session token generated for ``request`` may carry the
+    credentials it was sent with, i.e. its cookies and authorization headers.
+
+    A browser attaches cookies to requests for scripts included by any page,
+    so a script embedding a session token must only carry them when the page
+    including it is allowed to connect to the websocket anyway. The page is
+    identified by the ``Sec-Fetch-Site`` header when it reports a same-origin
+    request, and otherwise by the ``Origin`` header or, for a plain
+    ``<script>`` include which does not send one, the ``Referer`` header.
+    Browsers omit ``Sec-Fetch-Site`` for plain http servers, so its absence
+    does not prove anything. Requests without any of these headers do not
+    identify a page, e.g. those of non-browser clients, and are allowed.
+    """
+    headers = request.headers
+    fetch_site = (headers.get('Sec-Fetch-Site') or '').lower()
+    if fetch_site in ('same-origin', 'none'):
+        return True
+    cross_origin = fetch_site in ('cross-site', 'same-site')
+    origin = headers.get('Origin') or headers.get('Referer')
+    if origin is None:
+        return not cross_origin
+    # A request the browser marks as cross-site comes from another origin
+    # even if it names this host, e.g. from a sandboxed iframe.
+    return origin_allowed(origin, request, allowlist, same_host=not cross_origin)
+
+
+def strip_request_credentials(request: t.Any) -> None:
+    """
+    Removes the cookies, the authenticated user and all headers that may
+    carry credentials from a Tornado ``HTTPServerRequest`` or a Bokeh
+    ``ServerRequest`` so that a session created for it does not see them.
+    """
+    names = [name for name in request.headers if not _is_public_header(name)]
+    if isinstance(request.headers, HTTPHeaders):
+        for name in names:
+            del request.headers[name]
+        request.__dict__.pop('_cookies', None)
+    else:
+        request.headers = Headers({k: v for k, v in request.headers.items() if k not in names})
+        request.cookies = {}
+        request.user = None
+
+
+def autoload_cors_headers(
+    request: t.Any, allowlist: t.Sequence[str], preflight: bool = False
+) -> dict[str, str]:
+    """
+    The CORS headers of an ``autoload.js`` response. Credentialed requests,
+    e.g. the XHR ``server_document`` issues when given ``headers``, are only
+    allowed from the origin of the request itself and the credential allowlist.
+    """
+    cors = {'Vary': 'Origin'}
+    origin = request.headers.get('Origin')
+    if origin is None or not origin_allowed(origin, request, allowlist):
+        cors['Access-Control-Allow-Origin'] = '*'
+        if preflight:
+            cors['Access-Control-Allow-Headers'] = '*'
+        return cors
+    cors['Access-Control-Allow-Origin'] = origin
+    cors['Access-Control-Allow-Credentials'] = 'true'
+    # A wildcard does not cover the headers of a credentialed request
+    if preflight and (requested := request.headers.get('Access-Control-Request-Headers')):
+        cors['Access-Control-Allow-Headers'] = requested
+    return cors
+
+
+# Unsigned tokens the server handed out for sessions it has not created
+# yet, mapped to their expiry, see register_issued_token.
+_issued_tokens: dict[str, float] = {}
+
+
+def register_issued_token(token: str, expiration: int) -> None:
+    """
+    Records an unsigned token the server issued for a session that the
+    websocket will create, so that its payload is trusted when it does.
+    """
+    now = time.time()
+    for issued, expiry in list(_issued_tokens.items()):
+        if expiry <= now:
+            _issued_tokens.pop(issued, None)
+    _issued_tokens[token] = now + expiration
+
+
+def client_token_payload(
+    app: t.Any, context: t.Any, session_id: str, request: t.Any, token: str,
+    payload: dict[str, t.Any]
+) -> dict[str, t.Any]:
+    """
+    Returns the payload a request presenting a session token creates or
+    opens the session with.
+
+    An unsigned token can be built by the client, so when it creates the
+    session the headers and cookies are taken from the request itself
+    rather than from the token, unless the server issued the token.
+
+    Parameters
+    ----------
+    app:
+        The ``BokehTornado`` application or ``BokehServerCore``.
+    context:
+        The ``ApplicationContext`` the session belongs to.
+    session_id:
+        The id of the session the token refers to.
+    request:
+        The request presenting the token.
+    token:
+        The token the request presented.
+    payload:
+        The payload of the token.
+    """
+    if app.sign_sessions:
+        return payload
+    try:
+        context.get_session(session_id)
+    except ProtocolError:
+        if _issued_tokens.pop(token, 0) > time.time():
+            return payload
+        request_payload = token_payload_for_request(app, request)
+        headers, cookies = request_payload['headers'], request_payload['cookies']
+        # The same rule as autoload.js: a page that may not receive
+        # credentials must not get a session built from them either.
+        if not credentials_allowed(request, credential_allowlist(app.websocket_origins)):
+            headers = {k: v for k, v in headers.items() if _is_public_header(k)}
+            cookies = {}
+        return {**payload, 'headers': headers, 'cookies': cookies}
+    return payload
+
+
+def client_token(app: t.Any, context: t.Any, request: t.Any, token: str) -> str:
+    """
+    Returns the token a request presenting ``token`` creates or opens its
+    session with, see ``client_token_payload``.
+    """
+    if app.sign_sessions:
+        return token
+    try:
+        session_id = get_session_id(token)
+        payload = dict(get_token_payload(token))
+    except Exception:
+        # Malformed tokens are rejected when the session is resolved
+        return token
+    session_payload = client_token_payload(app, context, session_id, request, token, payload)
+    if session_payload is payload:
+        return token
+    expiry = session_payload.pop('session_expiry', None)
+    expires_in = app.session_token_expiration
+    if isinstance(expiry, int):
+        expires_in = min(expires_in, max(1, expiry - int(time.time())))
+    return generate_jwt_token(
+        t.cast("ID", session_id), signed=False, expiration=expires_in,
+        extra_payload=session_payload
+    )
+
+
+def sanitize_token_argument(app: t.Any, context: t.Any, request: t.Any) -> None:
+    """
+    Applies ``client_token`` to the ``bokeh-token`` argument of an HTTP
+    request, which creates the session when it does not exist yet.
+    """
+    values = request.arguments.get('bokeh-token')
+    if not values:
+        return
+    token = values[-1].decode('utf-8', errors='replace')
+    request.arguments['bokeh-token'] = [client_token(app, context, request, token).encode('utf-8')]
+
+
 async def resolve_session(
     request: t.Any,
     create_session: Callable[[], Awaitable[ServerSession]],
@@ -697,7 +967,7 @@ async def resolve_session(
         session = await create_session()
         with set_curdoc(session.document):
             if config.reuse_sessions:
-                key_func = config.session_key_func or (lambda r: (r.path, r.arguments.get('theme', [b'default'])[0].decode('utf-8')))
+                key_func = config.session_key_func or (lambda r: (r.path, r.arguments.get('theme', [b'default'])[0].decode('utf-8', 'replace')))
                 state._session_key_funcs[app_path] = key_func
                 key = key_func(request)
                 state._sessions[key] = session
@@ -997,6 +1267,9 @@ class RequestProxy(BkRequestProxy):
 
     def __init__(self, request, *args, route_params=None, app_path=None, **kwargs):
         super().__init__(request, *args, **kwargs)
+        # Every session context wraps its request in this proxy, whatever
+        # the type of Application, so it records the session's owner.
+        self._panel_session_user = getattr(request, '_panel_session_user', None)
         if route_params is None:
             route_params = getattr(request, 'route_params', None)
             if route_params is None and isinstance(request, dict):
@@ -1064,11 +1337,30 @@ def _admin_access(handler: t.Any) -> AdminAccess:
     return check_admin_access(handler.current_user, handler.get_cookie(ADMIN_COOKIE))
 
 
+def _bind_handler_user(handler: t.Any) -> None:
+    provider = handler.application.auth_provider
+    if provider.get_user is not None or provider.get_user_async is not None:
+        bind_request_user(handler.request, handler.current_user)
+
+
+async def _get_owned_session(
+    handler: t.Any, get_session: Callable[[], Awaitable[ServerSession]]
+) -> ServerSession:
+    sanitize_token_argument(handler.application, handler.application_context, handler.request)
+    session = await get_session()
+    if not session_user_allowed(session, handler.request):
+        raise HTTPError(403, reason='Not authorized to access this session')
+    return session
+
+
 class DocHandler(LoginUrlMixin, BkDocHandler):
 
     @authenticated  # type: ignore
     async def get_session(self) -> ServerSession:
-        return await resolve_session(self.request, partial(super().get_session))  # type: ignore
+        _bind_handler_user(self)
+        return await resolve_session(
+            self.request, partial(_get_owned_session, self, super().get_session)  # type: ignore
+        )
 
     def _generate_token_payload(self) -> TokenPayload:
         payload = token_payload_for_request(self.application, self.request)
@@ -1139,6 +1431,7 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
                 signed=self.application.sign_sessions
             )
             extra_payload = get_token_payload(session.token)
+            extra_payload.pop('oauth_user_data', None)
             extra_payload.update(payload)
             del extra_payload['session_expiry']
             token = generate_jwt_token(
@@ -1157,6 +1450,8 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
                         token
                     )
                 )
+            elif not app.sign_sessions:
+                register_issued_token(token, app.session_token_expiration)
         else:
             token = session.token
         _warn_if_ws_token_too_large(self.application_context.url, token)
@@ -1185,12 +1480,32 @@ class AutoloadJsHandler(BkAutoloadJsHandler):
 
     '''
 
+    def set_default_headers(self) -> None:
+        self.set_header("Cache-Control", "no-store")
+        for name, value in autoload_cors_headers(self.request, self._allowlist).items():
+            self.set_header(name, value)
+
+    @property
+    def _allowlist(self) -> list[str]:
+        return credential_allowlist(self.application.websocket_origins)
+
+    async def options(self, *args, **kwargs) -> None:
+        self.set_header('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS')
+        for name, value in autoload_cors_headers(self.request, self._allowlist, preflight=True).items():
+            self.set_header(name, value)
+
+    async def get_session(self) -> ServerSession:  # type: ignore[override]
+        _bind_handler_user(self)
+        return await _get_owned_session(self, super().get_session)  # type: ignore[arg-type]
+
     @authenticated
     async def get(self, *args, **kwargs) -> None:  # type: ignore[override]
         _set_request_route_context(self, *args, suffix='/autoload.js', **kwargs)
         if not _admin_access(self).allowed:
             self.send_error(status_code=403, reason='Not authorized to access the admin panel')
             return
+        if not credentials_allowed(self.request, self._allowlist):
+            strip_request_credentials(self.request)
         payload = token_payload_for_request(self.application, self.request)
         payload.update(self.application_context.application.process_request(self.request))  # type: ignore[attr-defined,typeddict-item]
         if not authorize_app_request(self.application, self.request, payload, '/autoload.js').authorized:
@@ -1281,6 +1596,9 @@ class WSHandler(BkWSHandler):
             request_data['app_path'] = app_path
         payload.update(request_data)
         payload.pop('session_expiry', None)
+        payload = client_token_payload(
+            self.application, self.application_context, session_id, self.request, token, payload
+        )
         token = generate_jwt_token(
             t.cast("ID", session_id),
             secret_key=self.application.secret_key,
@@ -1288,9 +1606,14 @@ class WSHandler(BkWSHandler):
             expiration=min(self.application.session_token_expiration, expires_in),
             extra_payload=payload
         )
+        _bind_handler_user(self)
         session = await self.application_context.create_session_if_needed(
             t.cast("ID", session_id), self.request, token
         )
+        if not session_user_allowed(session, self.request):
+            logger.debug("Closing WebSocket connection to %r, the session belongs to another user.", self.request.path)
+            self.close(1008, 'Not authorized to access this session')
+            return
         with set_curdoc(session.document):
             result = authorize_request(_app_route_path(self.request.path, '/ws'), session=True)
         if not result.authorized:
@@ -1762,7 +2085,20 @@ class ProxyFallbackHandler(RequestHandler):
         self.on_finish()
 
 
-class SessionInfoHandler(RequestHandler):
+def public_session_info() -> dict[str, t.Any]:
+    """
+    Returns ``state.session_info`` with each session keyed by a digest of
+    its id, since a session id is all a client needs to connect to it.
+    """
+    info = state.session_info
+    sessions = {
+        hashlib.sha256(session_id.encode('utf-8')).hexdigest()[:16]: session
+        for session_id, session in info['sessions'].items()
+    }
+    return {**info, 'sessions': sessions}
+
+
+class SessionInfoHandler(LoginUrlMixin, AuthRequestHandler):
     """
     Serves ``state.session_info`` as JSON, matching ``PanelASGI``'s
     ``/session_info`` endpoint.
@@ -1773,12 +2109,22 @@ class SessionInfoHandler(RequestHandler):
         # REST provider, which nested the value under its parameter name.
         self.legacy = legacy
 
+    def _check_access(self):
+        if not check_admin_access(self.current_user, self.get_cookie(ADMIN_COOKIE)).allowed:
+            raise HTTPError(403)
+
+    @authenticated
     def get(self):
-        info = {'session_info': state.session_info} if self.legacy else state.session_info
+        self._check_access()
+        info = public_session_info()
+        if self.legacy:
+            info = {'session_info': info}
         self.set_header('Content-Type', 'application/json')
         self.write(json.dumps(info))
 
+    @authenticated
     def head(self):
+        self._check_access()
         self.set_header('Content-Type', 'application/json')
 
 
@@ -1960,6 +2306,7 @@ def get_server(
     silence(EMPTY_LAYOUT, True)
     server_id = kwargs.pop('server_id', uuid.uuid4().hex)
     kwargs['extra_patterns'] = extra_patterns = list(kwargs.get('extra_patterns', []))
+    wsgi_slugs: list[str] = []
 
     def flask_handler(slug, app):
         if 'flask' not in sys.modules:
@@ -1975,6 +2322,7 @@ def get_server(
         extra_patterns.append((
             f'{slug}.*', ProxyFallbackHandler, dict(fallback=wsgi, proxy=slug)
         ))
+        wsgi_slugs.append(slug)
         return True
 
     apps = build_applications(
@@ -2065,6 +2413,14 @@ def get_server(
     )
     if provider is not None:
         opts['auth_provider'] = provider
+    if wsgi_slugs and opts.get('auth_provider') is not None:
+        raise ValueError(
+            f"WSGI applications ({', '.join(wsgi_slugs)}) cannot be served with "
+            "authentication enabled: apps mounted through pn.serve are not "
+            "covered by Panel's authentication and would be accessible without "
+            "logging in. Serve them separately or protect them with their own "
+            "authentication."
+        )
     if root_path:
         with edit_readonly(state):
             state.base_url = f'{normalize_root_path(root_path)}/'  # type: ignore

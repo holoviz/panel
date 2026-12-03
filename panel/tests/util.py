@@ -105,6 +105,7 @@ def _pmui_patched_globals():
     import panel.io.resources
     import panel.io.server
 
+    from panel.io.state import _state
     from panel.pane import HoloViews
     from panel.param import Param
 
@@ -115,6 +116,7 @@ def _pmui_patched_globals():
         (panel.io.convert, 'BASE_TEMPLATE'),
         (panel.io.resources, 'BASE_TEMPLATE'),
         (panel.io.server, 'BASE_TEMPLATE'),
+        (_state, '_notification_type'),
     )
 
 
@@ -218,6 +220,15 @@ def check_layoutable_properties(layoutable, model):
 
     layoutable.height_policy = 'min'
     assert model.height_policy == 'min'
+
+
+def open_jupyter_preview(page, url):
+    """
+    Navigates to a Jupyter preview URL and confirms the run prompt the
+    server shows for navigations not initiated by one of its own pages.
+    """
+    page.goto(url)
+    page.locator('#confirm-run').click()
 
 
 def wait_until(fn, page=None, timeout=5000, interval=100):
