@@ -30,7 +30,7 @@ from panel.tests.util import async_wait_until, mpl_available, mpl_figure
 from panel.widgets import (
     AutocompleteInput, Button, Checkbox, DatePicker, DatetimeInput,
     EditableFloatSlider, EditableRangeSlider, FloatInput, IntInput,
-    LiteralInput, NumberInput, RangeSlider,
+    LiteralInput, NumberInput, RangeSlider, Tabulator,
 )
 
 
@@ -1402,6 +1402,18 @@ def test_param_date_mapping():
         a = param.Date()
 
     assert isinstance(Param(Test().param).layout[1], DatetimeInput)
+
+
+def test_param_dataframe_like_mapping():
+    df = pd.DataFrame({'a': [1, 2]})
+
+    class Test(param.Parameterized):
+
+        a = param.DataFrameLike(default=df)
+
+    widget = Param(Test().param).layout[1]
+    assert isinstance(widget, Tabulator)
+    assert widget.value.equals(df)
 
 
 class View(param.Parameterized):
