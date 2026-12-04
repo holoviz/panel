@@ -1613,7 +1613,8 @@ def _recompute_with_refcounts(doc: Document) -> None:
     refcounts: dict[ID, int] = {}
     reachable: dict[ID, Model] = {}
     stack: list[Model] = []
-    for root in doc.roots:
+    # bokeh 4 also walks the Document config
+    for root in getattr(doc, '_all_roots', doc.roots):
         refcounts[root.id] = refcounts.get(root.id, 0) + 1
         if root.id not in reachable:
             reachable[root.id] = root
@@ -1659,10 +1660,11 @@ def _attach_models(
         if model.id in attached:
             # Everything an attached model references is attached too
             continue
+        # Raises if another Document owns the model, so attach first
+        model._attach_document(doc)
         attached[model.id] = model
         if model.name is not None:
             manager._models_by_name.add_value(model.name, model)
-        model._attach_document(doc)
         manager._new_models.add(model)
         refs = _model_references(model)
         if refcounts is not None:
@@ -1764,7 +1766,7 @@ def freeze_doc(doc: Document, model: HasProps, properties: dict[str, t.Any], for
         return
 
     changed_refs = 0
-    old_refs: dict[str, list[Model]] = {}
+    old_refs: dict[str, tuple[t.Any, list[Model]]] = {}
     added = removed = False
     for key, value in properties.items():
         old = getattr(model, key, None)
@@ -1772,7 +1774,7 @@ def freeze_doc(doc: Document, model: HasProps, properties: dict[str, t.Any], for
         new_refs = _immediate_references(value)
         if not (refs or new_refs):
             continue
-        old_refs[key] = refs
+        old_refs[key] = (old, refs)
         # bokeh only invalidates the graph for a property it actually changed
         descriptor = model.lookup(key, raises=False)
         if descriptor is not None and not descriptor.property.matches(value, old):
@@ -1809,25 +1811,48 @@ def freeze_doc(doc: Document, model: HasProps, properties: dict[str, t.Any], for
             del manager.invalidate
         else:
             manager.invalidate = outer  # type: ignore[method-assign]
-        if (failed or manager._freeze_count != 1 or _is_destroyed(doc) or
-            getattr(model, 'document', None) is not doc or doc.roots != roots):
+        if _is_destroyed(doc):
+            # Recomputing would read the deleted roots
+            manager._freeze_count -= 1
+        elif (failed or manager._freeze_count != 1 or
+              getattr(model, 'document', None) is not doc or doc.roots != roots):
             manager._pop_freeze()
         else:
-            _unfreeze_doc(doc, model, old_refs, invalidations, removed)
+            try:
+                _unfreeze_doc(doc, model, old_refs, invalidations, removed)
+            except BaseException:
+                # E.g. a new model owned by another Document. The counts
+                # may be partially updated, so drop them and let the next
+                # update recompute the index.
+                if isinstance(manager._models, _CountedModels):
+                    manager._models = dict(manager._models)
+                raise
 
 
 def _unfreeze_doc(
-    doc: Document, model: HasProps, old_refs: dict[str, list[Model]],
+    doc: Document, model: HasProps, old_refs: dict[str, tuple[t.Any, list[Model]]],
     invalidations: int, removed: bool
 ) -> None:
     manager = doc.models
     manager._freeze_count = 0
     changed = {}
-    for key, refs in old_refs.items():
-        new_refs = _immediate_references(getattr(model, key, None))
+    invalidating = set()
+    for key, (old, refs) in old_refs.items():
+        value = getattr(model, key, None)
+        new_refs = _immediate_references(value)
+        # bokeh invalidates for any change to a value holding references,
+        # even if the references themselves stay the same
+        descriptor = model.lookup(key, raises=False)
+        if (descriptor is not None and (refs or new_refs) and
+            not descriptor.property.matches(value, old)):
+            invalidating.add(key)
         if not _same_refs(refs, new_refs):
             changed[key] = (refs, new_refs)
-    if invalidations != len(changed):
+    # Only references bokeh walks count towards the graph
+    with_refs = model.properties_with_refs()
+    if invalidations != len(invalidating) or any(
+        key in with_refs and key not in invalidating for key in changed
+    ):
         # Something else changed the graph, so it has to be recomputed
         if removed:
             _recompute_with_refcounts(doc)
@@ -1835,8 +1860,6 @@ def _unfreeze_doc(
             manager.recompute()
         return
 
-    # Only references bokeh walks count towards the graph
-    with_refs = model.properties_with_refs()
     old = [ref for key, (refs, _) in changed.items() if key in with_refs for ref in refs]
     new = [ref for key, (_, refs) in changed.items() if key in with_refs for ref in refs]
     new_ids = {id(ref) for ref in new}

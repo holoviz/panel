@@ -1520,6 +1520,109 @@ def test_freeze_doc_removal_recomputes_when_graph_changed_while_frozen(full_reco
     _assert_graph_consistent(doc)
 
 
+def test_freeze_doc_value_change_with_same_references_does_not_recompute(full_recomputes):
+    from bokeh.models import GridBox, ImportedStyleSheet
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    a, b = Div(text='a'), Div(text='b')
+    sheet = ImportedStyleSheet(url='style.css')
+    grid = GridBox(children=[(a, 0, 0, 1, 1), (b, 0, 1, 1, 1)])
+    div = Div(stylesheets=[sheet, ':host { color: red; }'])
+    root = BkColumn(children=[grid, div])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    children = [(a, 1, 0, 1, 1), (b, 0, 1, 1, 1)]
+    with freeze_doc(doc, grid, {'children': children}):
+        grid.children = children
+    stylesheets = [sheet, ':host { color: blue; }']
+    with freeze_doc(doc, div, {'stylesheets': stylesheets}):
+        div.stylesheets = stylesheets
+
+    assert not full_recomputes
+    assert grid.children[0] == (a, 1, 0, 1, 1)
+    _assert_graph_consistent(doc)
+
+
+def test_recompute_with_refcounts_counts_all_roots():
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts
+
+    # bokeh 4 also walks the Document config, which is not a root
+    config = BkColumn(children=[Div(text='config')])
+    class ConfigDocument(Document):
+        @property
+        def _all_roots(self):
+            return [*self._roots, config]
+
+    doc = ConfigDocument()
+    root = BkColumn(children=[Div(text='root')])
+    root.js_on_change('children', CustomJS(args={'config': config}, code=''))
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+
+    assert doc.models._models[config.id] is config
+    assert config.children[0].document is doc
+    assert doc.models._models.refcounts[config.id] == 2
+    assert doc.models._models.refcounts[root.id] == 1
+
+
+def test_freeze_doc_drops_counts_when_attaching_fails(full_recomputes):
+    from panel.io.document import (
+        _CountedModels, _recompute_with_refcounts, freeze_doc,
+    )
+
+    doc, other = Document(), Document()
+    kept = Div(text='kept')
+    root = BkColumn(children=[kept])
+    doc.add_root(root)
+    foreign = Div(text='foreign')
+    other.add_root(foreign)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    added = BkColumn(children=[Div(text='added')])
+    children = [foreign, kept, added]
+    with pytest.raises(RuntimeError, match='single document'):
+        with freeze_doc(doc, root, {'children': children}):
+            root.children = children
+
+    assert foreign.document is other
+    assert foreign.id not in doc.models._models
+    assert not isinstance(doc.models._models, _CountedModels)
+    assert doc.models._freeze_count == 0
+
+    with freeze_doc(doc, root, {'children': [kept, added]}):
+        root.children = [kept, added]
+
+    assert len(full_recomputes) == 1
+    assert foreign.document is other
+    assert added.document is doc
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_document_destroyed_while_frozen(recompute_count):
+    from panel.io.document import freeze_doc
+
+    doc, column, root = _rendered_column()
+    recompute_count.clear()
+    manager = doc.models
+    def session(event):
+        pass
+    doc.on_change(session)
+
+    with freeze_doc(doc, root, {'children': root.children[1:]}):
+        root.children = root.children[1:]
+        doc.destroy(session)
+
+    assert not recompute_count
+    assert manager._freeze_count == 0
+
+
 def test_freeze_doc_incremental_updates_match_recompute(full_recomputes):
     import random
 
