@@ -594,6 +594,26 @@ def test_datetimerangepicker_no_value(page, datetime_start_end):
     wait_until(lambda: datetime_picker.input_value() == '', page)
 
 
+def test_datetimerangepicker_update_bounds_and_value(page):
+    start, end = datetime.datetime(2024, 1, 1), datetime.datetime(2024, 12, 31)
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+    load = pn.widgets.Button(label='Load next year')
+
+    def update(event):
+        year = picker.start.year + 1
+        start, end = datetime.datetime(year, 1, 1), datetime.datetime(year, 12, 31)
+        picker.param.update(start=start, end=end, value=(start, end))
+
+    load.on_click(update)
+    serve_component(page, pn.Column(picker, load))
+    input = page.locator('.flatpickr-input')
+    expect(input).to_have_value('2024-01-01 00:00:00 to 2024-12-31 00:00:00')
+
+    for year in (2025, 2026):
+        page.get_by_role('button', name='Load next year').click()
+        expect(input).to_have_value(f'{year}-01-01 00:00:00 to {year}-12-31 00:00:00')
+
+
 def test_datetimepicker_remove_value(page, datetime_start_end):
     datetime_picker_widget = DatetimePicker(value=datetime_start_end[0])
 
