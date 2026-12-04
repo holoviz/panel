@@ -1498,7 +1498,7 @@ def test_resolve_param_function_pane_when_defer_load(document, comm):
     def view():
         return Div(text='blah')
 
-    pane = panel(view, defer_load=True)
+    panel(view, defer_load=True)
 
 
 def test_param_function_pane_defer_load(document, comm):
