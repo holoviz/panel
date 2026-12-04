@@ -1318,3 +1318,45 @@ def test_refs_enabled_for_parameter_added_after_instantiation():
 
     source.value = '4'
     assert obj.other == '4'
+
+
+def test_reactive_html_class_selector_reactive_html(document, comm):
+    # Regression: https://github.com/holoviz/panel/issues/6907
+    class Foo(ReactiveHTML):
+        value = param.String()
+
+    class Bar(ReactiveHTML):
+        value = param.ClassSelector(class_=Foo)
+
+    foo1 = Foo(value='hello')
+    foo2 = Foo(value='world')
+    bar = Bar(value=foo1)
+    bar.get_root(document, comm)
+    bar.value = foo2
+    bar.value = None
+
+    class BarWithDefault(ReactiveHTML):
+        value = param.ClassSelector(class_=Foo, default=foo1)
+
+    bar_default = BarWithDefault()
+    bar_default.get_root(document, comm)
+
+    class BarGeneric(ReactiveHTML):
+        value = param.ClassSelector(class_=param.Parameterized)
+
+    bar_generic = BarGeneric(value=foo1)
+    bar_generic.get_root(document, comm)
+    bar_generic.value = foo2
+
+    class PlainData(param.Parameterized):
+        text = param.String(default='a')
+
+    class BarPlain(ReactiveHTML):
+        value = param.ClassSelector(class_=PlainData)
+
+    bar_plain = BarPlain(value=PlainData())
+    plain_root = bar_plain.get_root(document, comm)
+    assert plain_root.data.value.text == 'a'
+    bar_plain.value = PlainData(text='b')
+    assert plain_root.data.value.text == 'b'
+
