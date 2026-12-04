@@ -60,7 +60,7 @@ from .util.dataframe import (
     copy_data, has_index, is_indexless, patch_rows, set_values, to_column_data,
 )
 from .viewable import (
-    Child, Children, Layoutable, Renderable, Viewable,
+    Child, Children, Layoutable, Renderable, Viewable, is_viewable_param,
 )
 
 if t.TYPE_CHECKING:
@@ -1875,6 +1875,13 @@ class ReactiveHTMLMetaclass(ReactiveMetaBase):
                         )
 
         ignored = list(Reactive.param)
+        for pname, pobj in mcs.param.objects('existing').items():
+            if (
+                pname not in ignored and
+                mcs._child_config.get(pname) != 'literal' and
+                is_viewable_param(pobj)
+            ):
+                ignored.append(pname)
         types = {}
         for child in mcs._parser.children.values():
             cparam = mcs.param[child]
@@ -2257,8 +2264,9 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
             v = getattr(self, k)
             if (
                 (k in ignored and k != 'name') or
+                (k not in self._data_model.properties()) or
                 ((pobj.precedence or 0) < 0) or
-                (isinstance(v, Viewable) and not isinstance(pobj, param.ClassSelector))
+                isinstance(v, Viewable)
             ):
                 continue
             if isinstance(v, str):
@@ -2534,7 +2542,8 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
             elif (
                 (prop in self.param) and (
                     ((self.param[prop].precedence or 0) < 0) or
-                    (isinstance(v, Viewable) and not isinstance(self.param[prop], param.ClassSelector))
+                    (prop not in model.data.properties()) or
+                    isinstance(v, Viewable)
                 )
             ):
                 continue
