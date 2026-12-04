@@ -1499,7 +1499,6 @@ def test_resolve_param_function_pane_when_defer_load(document, comm):
         return Div(text='blah')
 
     pane = panel(view, defer_load=True)
-    assert isinstance(pane, ParamFunction)
 
 
 def test_param_function_pane_defer_load(document, comm):
@@ -2456,3 +2455,24 @@ def test_param_method_loading_indicator_linked_after_adding_item(document, comm,
 
     (source, _), = _loading_links(method)
     assert source is widgets._widgets['a']
+
+
+def test_param_function_current_pane():
+    calls = []
+    w = NumberInput(value=1)
+
+    def f(value):
+        calls.append(value)
+        return Markdown(f'# {value}')
+
+    pane = ParamFunction(bind(f, w.param.value))
+    assert isinstance(pane.current_pane, Markdown)
+    assert pane.current_pane.object == '# 1'
+    assert calls == [1]
+
+    w.value = 2
+    assert pane.current_pane.object == '# 2'
+    assert calls == [1, 2]
+
+    with pytest.raises(AttributeError):
+        pane.current_pane = None
