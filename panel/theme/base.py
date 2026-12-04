@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import functools
 import importlib
 import os
@@ -21,6 +22,7 @@ from ..io.resources import (
 )
 from ..io.state import set_curdoc, state
 from ..util import _descendents, relative_to
+from ..viewable import _added_subtrees
 
 if t.TYPE_CHECKING:
     from bokeh.document import Document
@@ -172,36 +174,63 @@ class Design(param.Parameterized, ResourceComponent):
         isolated: bool = True, cache=None, document: Document | None = None
     ) -> None:
         ref = root.ref['id']
+        theme = self.theme
+        old = {id(model) for model in old_models} if old_models else set()
         seen = set()
-        for o in viewable.select():
-            if o.design and not isolated:
-                continue
-            elif not o.design and not isolated:
-                o._design = self
-
-            if ref in o._models:
-                model = o._models[ref][0]
-                if (old_models and model in old_models) or model in seen:
+        objects = viewable.select()
+        # Theme hook may be applied during callback triggered from a different document
+        # we must set_curdoc to ensure style caches are not shared across documents
+        with set_curdoc(document) if document else contextlib.nullcontext():
+            for o in objects:
+                if o.design and not isolated:
                     continue
-                seen.add(model)
-            theme = self.theme
-            if theme is None:
-                continue
-            if document:
-                # Theme hook may be applied during callback triggered from a different document
-                # we must set_curdoc to ensure style caches are not shared across documents
-                with set_curdoc(document):
-                    self._apply_modifiers(o, ref, theme, isolated, cache, document)
-            else:
+                elif not o.design and not isolated:
+                    o._design = self
+
+                if ref in o._models:
+                    model_id = id(o._models[ref][0])
+                    if model_id in old or model_id in seen:
+                        continue
+                    seen.add(model_id)
+                if theme is None:
+                    continue
                 self._apply_modifiers(o, ref, theme, isolated, cache, document)
 
-    def _apply_hooks(self, viewable: Viewable, root: Model, changed: Viewable, old_models=None) -> None:
-        cache: dict[str, ImportedStyleSheet] = {} if root.document is None else _stylesheet_cache(root.document)
-        if root.document:
-            with root.document.models.freeze():
-                self._reapply(changed, root, old_models, isolated=False, cache=cache, document=root.document)
-        else:
-            self._reapply(changed, root, old_models, isolated=False, cache=cache)
+    def _apply_child_modifiers(
+        self, parent: Viewable, children: list[Viewable], ref: str,
+        cache: dict[str, ImportedStyleSheet], document: Document | None
+    ) -> None:
+        """
+        Applies the child modifiers of the parent to newly added
+        children, which is otherwise done when restyling the parent.
+        """
+        if parent.design or self.theme is None or ref not in parent._models:
+            return
+        _, child_modifiers = self._get_modifiers(parent, self.theme, False)
+        if not child_modifiers:
+            return
+        child_modifiers = dict(child_modifiers)
+        doc = parent._models[ref][0].document or document
+        self._patch_modifiers(doc, child_modifiers, cache)
+        with set_curdoc(document) if document else contextlib.nullcontext():
+            for child in children:
+                self._apply_params(child, ref, child_modifiers, document)
+
+    def _apply_hooks(self, viewable: Viewable, root: Model, changed: Viewable | None, old_models=None) -> None:
+        document = root.document
+        cache: dict[str, ImportedStyleSheet] = {} if document is None else _stylesheet_cache(document)
+        ref = root.ref['id']
+        changed = viewable if changed is None else changed
+        subtrees = _added_subtrees(viewable, changed, ref, old_models)
+        with document.models.freeze() if document else contextlib.nullcontext():
+            if old_models is None or (len(subtrees) == 1 and subtrees[0] is changed):
+                # Initial render, or the added children cannot be
+                # determined, so the whole changed subtree is restyled.
+                self._reapply(changed, root, old_models, isolated=False, cache=cache, document=document)
+                return
+            self._apply_child_modifiers(changed, subtrees, ref, cache, document)
+            for subtree in subtrees:
+                self._reapply(subtree, root, isolated=False, cache=cache, document=document)
 
     def _wrapper(self, viewable):
         return viewable
