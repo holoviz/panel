@@ -271,6 +271,13 @@ class Serve(_BkServe):
                 "or if they can access all applications as a guest."
             )
         )),
+        ('--oauth-confidential', Argument(
+            action  = 'store_true',
+            help    = (
+                "Whether the OAuth client is confidential and should send "
+                "oauth_secret during token exchange (e.g. for PKCE)."
+            )
+        )),
         ('--root-path', Argument(
             action  = 'store',
             type    = str,
@@ -761,8 +768,11 @@ class Serve(_BkServe):
             config.oauth_provider = args.oauth_provider
         if config.oauth_provider:
             is_pam = config.oauth_provider
+            is_auth_code = config.oauth_provider == 'auth_code'
             config.oauth_refresh_tokens = args.oauth_refresh_tokens
             config.oauth_expiry = args.oauth_expiry_days
+            if args.oauth_confidential:
+                config.oauth_confidential = args.oauth_confidential
             if config.oauth_key and args.oauth_key:
                 raise ValueError(
                     "Supply OAuth key either using environment variable "
@@ -793,12 +803,20 @@ class Serve(_BkServe):
                 )
             elif args.oauth_secret:
                 config.oauth_secret = args.oauth_secret
-            elif not (config.oauth_secret or is_pam):
+            elif not (config.oauth_secret or is_pam or is_auth_code):
                 raise ValueError(
                     "When enabling an OAuth provider you must supply "
                     "a valid OAuth secret either using the --oauth-secret "
                     "CLI argument or PANEL_OAUTH_SECRET environment "
                     "variable."
+                )
+
+            if is_auth_code and config.oauth_secret and not config.oauth_confidential:
+                log.warning(
+                    "oauth_secret is set for the auth_code (PKCE) provider, but "
+                    "oauth_confidential is False. client_secret will not be sent "
+                    "during token exchange unless --oauth-confidential / "
+                    "PANEL_OAUTH_CONFIDENTIAL is enabled."
                 )
 
             if args.oauth_extra_params:

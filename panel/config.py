@@ -371,6 +371,10 @@ class _config(_base_config):
     _oauth_secret = param.String(default=None, doc="""
         A client secret to provide to the OAuth provider.""")
 
+    _oauth_confidential = param.Boolean(default=False, doc="""
+        Whether the OAuth client is confidential and should send
+        oauth_secret during token exchange (e.g. for PKCE).""")
+
     _oauth_jwt_user = param.String(default=None, doc="""
         The key in the ID JWT token to consider the user.""")
 
@@ -421,7 +425,7 @@ class _config(_base_config):
     _globals: t.ClassVar[set[str]] = {
         'admin_plugins', 'autoreload', 'cdn_root', 'comms', 'cookie_path', 'cookie_secret',
         'nthreads', 'oauth_provider', 'oauth_expiry', 'oauth_key',
-        'oauth_secret', 'oauth_jwt_user', 'oauth_redirect_uri',
+        'oauth_secret', 'oauth_confidential', 'oauth_jwt_user', 'oauth_redirect_uri',
         'oauth_encryption_key', 'oauth_extra_params', 'npm_cdn',
         'layout_compatibility', 'oauth_refresh_tokens', 'oauth_guest_endpoints',
         'oauth_optional', 'admin', 'admin_password', 'admin_users',
@@ -770,6 +774,13 @@ class _config(_base_config):
     @property
     def oauth_secret(self):
         return os.environ.get('PANEL_OAUTH_SECRET', self._oauth_secret)
+
+    @property
+    def oauth_confidential(self):
+        confidential = os.environ.get('PANEL_OAUTH_CONFIDENTIAL', self._oauth_confidential)
+        if isinstance(confidential, bool):
+            return confidential
+        return confidential.lower() in ('1', 'true')
 
     @property
     def oauth_redirect_uri(self):
