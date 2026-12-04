@@ -4,13 +4,15 @@ from bokeh.document import Document
 from bokeh.models import ImportedStyleSheet, InlineStyleSheet
 
 from panel.config import config
+from panel.custom import ReactiveESM
 from panel.io.resources import CDN_DIST, stylesheet_url
 from panel.io.state import set_curdoc, state
+from panel.layout import Card, Column, Row
 from panel.theme import Bootstrap, Material, Native
 from panel.theme.base import (
     BOKEH_DARK, DefaultTheme, Design, Inherit,
 )
-from panel.viewable import Viewable
+from panel.viewable import Children, Viewable
 from panel.widgets import FloatSlider, IntSlider, TextInput
 
 
@@ -445,3 +447,153 @@ def test_theme_stylesheets_cached_per_theme():
     assert updated is not stylesheets
     assert len(updated) == 2
     assert updated[0] == stylesheets[0]
+
+
+class ChildModifierDesign(Design):
+
+    modifiers = {
+        Column: {'children': {'margin': (7, 7)}},
+        TextInput: {'styles': {'color': 'green'}},
+    }
+
+
+class ESMWithChildren(ReactiveESM):
+
+    objects = Children()
+
+
+def _render_with_hook(layout, design, document, comm):
+    layout._hooks.append(design._apply_hooks)
+    return layout.get_root(document, comm=comm)
+
+def _count_modifiers(monkeypatch):
+    styled = []
+    apply_modifiers = Design._apply_modifiers.__func__
+
+    def counting(cls, viewable, *args, **kwargs):
+        styled.append(viewable)
+        return apply_modifiers(cls, viewable, *args, **kwargs)
+
+    monkeypatch.setattr(Design, '_apply_modifiers', classmethod(counting))
+    return styled
+
+def _stylesheet_urls(model):
+    return [s.url for s in model.stylesheets if isinstance(s, ImportedStyleSheet)]
+
+def test_design_hooks_style_appended_children(document, comm):
+    design = DesignTest()
+    col = Column(TextInput())
+    root = _render_with_hook(col, design, document, comm)
+    ref = root.ref['id']
+
+    new = TextInput()
+    col.append(Row(new))
+
+    model = new._models[ref][0]
+    assert model.styles == {'color': 'green'}
+    assert any(url.endswith('foo.css') for url in _stylesheet_urls(model))
+    assert new._design is design
+    assert col[1]._design is design
+
+def test_design_hooks_skip_retained_children(document, comm, monkeypatch):
+    design = DesignTest()
+    rows = [Row(TextInput(), TextInput()) for _ in range(3)]
+    col = Column(*rows)
+    # Without a comm the stylesheets are not inlined on every update
+    root = _render_with_hook(col, design, document, None)
+    ref = root.ref['id']
+    retained = {id(o): list(o._models[ref][0].stylesheets) for o in col.select()}
+
+    styled = _count_modifiers(monkeypatch)
+    new = Row(TextInput())
+    col.append(new)
+    assert styled == [new, new[0]]
+
+    styled.clear()
+    col.pop(0)
+    assert styled == []
+
+    for o in col.select():
+        if id(o) in retained:
+            assert o._models[ref][0].stylesheets == retained[id(o)]
+
+def test_design_hooks_replace_child(document, comm, monkeypatch):
+    design = DesignTest()
+    col = Column(TextInput(), Row(TextInput()))
+    root = _render_with_hook(col, design, document, comm)
+    ref = root.ref['id']
+
+    styled = _count_modifiers(monkeypatch)
+    new = TextInput()
+    col[1] = new
+
+    assert styled == [new]
+    assert new._models[ref][0].styles == {'color': 'green'}
+
+def test_design_hooks_nested_layout(document, comm, monkeypatch):
+    design = DesignTest()
+    inner = Column(TextInput())
+    col = Column(Row(inner, TextInput()), TextInput())
+    root = _render_with_hook(col, design, document, comm)
+    ref = root.ref['id']
+
+    styled = _count_modifiers(monkeypatch)
+    new = Row(TextInput())
+    inner.append(new)
+
+    assert styled == [new, new[0]]
+    assert new[0]._models[ref][0].styles == {'color': 'green'}
+
+def test_design_hooks_apply_child_modifiers_to_appended_children(document, comm):
+    design = ChildModifierDesign()
+    col = Column(TextInput())
+    root = _render_with_hook(col, design, document, comm)
+    ref = root.ref['id']
+
+    new = TextInput()
+    col.append(new)
+
+    model = new._models[ref][0]
+    assert model.margin == (7, 7)
+    assert model.styles == {'color': 'green'}
+
+def test_design_hooks_fall_back_for_custom_select(document, comm, monkeypatch):
+    design = DesignTest()
+    card = Card(TextInput())
+    root = _render_with_hook(card, design, document, comm)
+    ref = root.ref['id']
+
+    styled = _count_modifiers(monkeypatch)
+    new = TextInput()
+    card.append(new)
+
+    assert card in styled and new in styled
+    assert new._models[ref][0].styles == {'color': 'green'}
+
+def test_design_hooks_reactive_esm_children(document, comm, monkeypatch):
+    design = DesignTest()
+    esm = ESMWithChildren(objects=[TextInput()])
+    root = _render_with_hook(esm, design, document, comm)
+    ref = root.ref['id']
+
+    styled = _count_modifiers(monkeypatch)
+    new = TextInput()
+    esm.objects = esm.objects + [new]
+
+    assert styled == [new]
+    assert new._models[ref][0].styles == {'color': 'green'}
+
+def test_design_hooks_without_document(document, comm):
+    design = DesignTest()
+    col = Column(TextInput())
+    root = col.get_root(document, comm=comm)
+    ref = root.ref['id']
+    new = TextInput()
+    col.objects = col.objects + [new]
+    document.remove_root(root)
+    assert root.document is None
+
+    design._apply_hooks(col, root, col, [col[0]._models[ref][0]])
+
+    assert new._models[ref][0].styles == {'color': 'green'}
+    assert col[0]._models[ref][0].styles == {}
