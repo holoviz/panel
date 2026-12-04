@@ -1654,6 +1654,7 @@ async def test_refresh_token_grant_omits_code_verifier():
 @pytest.mark.parametrize('confidential', [True, False])
 def test_pkce_round_trip_confidential_and_public(auth_apps, caplog, confidential):
     import logging
+
     from types import SimpleNamespace
 
     captured = {}
