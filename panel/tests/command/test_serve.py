@@ -527,3 +527,34 @@ def test_serve_asgi_rejects_tornado_only_args(args, tmp_path):
     assert proc.returncode != 0, output
     assert args[0] in output
     assert '--server tornado' in output or 'not supported' in output
+
+
+@pytest.mark.parametrize('server,root,app_route', [
+    ('tornado', '(?:/(?P<subpath>.*))?', '/hub(?:/(?P<subpath>.*))?'),
+    ('fastapi', '/{subpath:path}', '/hub/{subpath:path}'),
+])
+@pytest.mark.parametrize('cli,selected', [
+    ([], {'/', '/hub', '/other'}),
+    (['hub'], {'/', '/hub'}),
+    (['other'], {'/other'}),
+])
+def test_serve_customize_applications_subpaths(server, root, app_route, cli, selected):
+    import argparse
+
+    from panel.command.serve import Serve
+
+    parser = argparse.ArgumentParser()
+    subcommand = Serve(parser=parser)
+    args = parser.parse_args(['--server', server, '--index', 'hub', '--subpaths', *cli])
+    hub, other = object(), object()
+
+    applications = subcommand.customize_applications(args, {'/hub': hub, '/other': other})
+
+    expected = {
+        root if '/' in selected else '/': hub,
+        app_route if '/hub' in selected else '/hub': hub,
+        '/other/{subpath:path}' if '/other' in selected else '/other': other,
+    }
+    if server == 'tornado' and '/other' in selected:
+        expected['/other(?:/(?P<subpath>.*))?'] = expected.pop('/other/{subpath:path}')
+    assert applications == expected

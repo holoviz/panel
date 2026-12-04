@@ -13,7 +13,7 @@
  * carries a `v` field and must stay minimal and backwards compatible.
  */
 
-import {ImportedStyleSheet} from "@bokehjs/models/dom/stylesheets"
+import {GlobalImportedStyleSheet, ImportedStyleSheet} from "@bokehjs/models/dom/stylesheets"
 import * as dom from "@bokehjs/core/dom"
 
 export const REGISTRY_VERSION = 1
@@ -181,9 +181,34 @@ export function cdn_url(url: string): string | null {
 export function resource_url(url: string): string {
   const global = globalThis as any
   if (global.__panel_live_notebook__ === false || global.__panel_endpoint_failed__ === true) {
-    return cdn_url(url) ?? url
+    url = cdn_url(url) ?? url
   }
-  return url
+  return page_url(url)
+}
+
+// The URL of the page as it was loaded, before an app changed it, e.g.
+// with pn.state.location.
+const LOADED_URL: string | null = typeof document === "undefined" ? null : document.baseURI
+
+/**
+ * Resolves a relative url against the URL the page was loaded on.
+ *
+ * The server writes resource urls relative to the page that was loaded,
+ * but the browser resolves a relative url against the current URL when
+ * it requests it. Once an app changes the URL, e.g. to the path of the
+ * page it navigated to, a stylesheet or module requested from then on,
+ * including by a component rendered before, would otherwise miss.
+ */
+export function page_url(url: string): string {
+  // Urls with a scheme or an absolute path do not depend on the page
+  if (LOADED_URL == null || /^([a-z][a-z0-9+.-]*:|\/)/i.test(url)) {
+    return url
+  }
+  try {
+    return new URL(url, LOADED_URL).href
+  } catch (e) {
+    return url
+  }
 }
 
 /**
@@ -857,4 +882,17 @@ const underlying = ImportedStyleSheet.prototype.underlying
 ImportedStyleSheet.prototype.underlying = function(this: ImportedStyleSheet): dom.StyleSheet {
   const url = resource_url(this.url)
   return url === this.url ? underlying.call(this) : new dom.ImportedStyleSheet(url)
+}
+
+const global_underlying = GlobalImportedStyleSheet.prototype.underlying
+GlobalImportedStyleSheet.prototype.underlying = function(this: GlobalImportedStyleSheet): dom.StyleSheet {
+  const url = resource_url(this.url)
+  if (url === this.url) {
+    return global_underlying.call(this)
+  }
+  const self = this as any
+  if (self._underlying == null) {
+    self._underlying = new dom.GlobalImportedStyleSheet(url)
+  }
+  return self._underlying
 }

@@ -103,6 +103,7 @@ from .resources import (
     LOCAL_DIST, Resources, _env, bundle_resources, dedupe_template_resources,
     patch_model_css, resolve_custom_path,
 )
+from .routes import _SUBPATH_ROUTE, _SUBPATH_TEMPLATE, subpath_param
 from .session import generate_session
 from .state import set_curdoc, state
 from .threads import StoppableThread
@@ -252,24 +253,73 @@ def compile_route_template(route: str) -> tuple[str, tuple[str, ...]]:
 
     Literal segments are escaped so that a mixed route such as
     ``/user/{name}/detail`` matches only the literal parts it declares.
+    A trailing ``{name:path}`` segment is optional, so that an app served
+    on ``/app/{subpath:path}`` handles ``/app`` itself as well as any
+    path below it.
     """
     if route == '/':
         return '/', ()
-    sources, params = [], []
-    for segment in route.lstrip('/').split('/'):
+    segments = route.lstrip('/').split('/')
+    source, params = '', []
+    for i, segment in enumerate(segments):
         match = _PATH_TEMPLATE_PATTERN.fullmatch(segment)
         if match:
             name = match.group('name')
             converter = match.group('converter') or 'str'
             params.append(name)
-            sources.append(f"(?P<{name}>{_PATH_TEMPLATE_CONVERTERS[converter]})")
+            group = f"(?P<{name}>{_PATH_TEMPLATE_CONVERTERS[converter]})"
+            if converter == 'path' and i == len(segments) - 1:
+                source += f"(?:/{group})?"
+            else:
+                source += f"/{group}"
             continue
         if '{' in segment or '}' in segment:
             raise ValueError(
                 f"Invalid path template segment {segment!r} in route {route!r}."
             )
-        sources.append(re.escape(segment))
-    return '/' + '/'.join(sources), tuple(params)
+        source += '/' + re.escape(segment)
+    return source, tuple(params)
+
+
+def subpath_routes(
+    apps: dict[str, t.Any], subpaths: bool | Iterable[str] | None, skip: Iterable[str] = ()
+) -> dict[str, t.Any]:
+    """
+    Rewrite the routes of the selected applications, e.g. ``/app`` to
+    ``/app/{subpath:path}``, so that each also handles every path below
+    its route. ``subpaths`` is True to select every application or the
+    names of the applications to select, where selecting an application
+    also selects the root route if it serves the same application, as
+    ``--index`` does.
+    """
+    if not subpaths:
+        return dict(apps)
+    names = None if subpaths is True else {str(name).strip('/') for name in subpaths}
+    skip = set(skip)
+
+    def selected(route: str) -> bool:
+        return (
+            route not in skip and subpath_param(route) is None and is_concrete_route(route)
+            and (names is None or route.strip('/') in names)
+        )
+
+    chosen = {id(app) for route, app in apps.items() if selected(route)}
+    routes = {}
+    for route, app in apps.items():
+        if route not in skip and subpath_param(route) is None and is_concrete_route(route) and id(app) in chosen:
+            route = f"{route.rstrip('/')}/{{subpath:path}}"
+        routes[route] = app
+    return routes
+
+
+def display_route(route: str) -> str:
+    """
+    The path an application route is reached on, i.e. without the
+    subpath an application handling its subpaths captures.
+    """
+    if subpath_param(route) is None:
+        return route
+    return _SUBPATH_TEMPLATE.sub('', _SUBPATH_ROUTE.sub('', route)) or '/'
 
 
 def _path_template_to_tornado_route(route: str) -> str:
@@ -991,8 +1041,8 @@ def index_redirect(app_paths: Mapping[str, t.Any] | Iterable[str], use_redirect:
     should redirect to the single served application instead of rendering
     an index page.
     """
-    routes = list(app_paths)
-    if use_redirect and len(routes) == 1 and is_concrete_route(routes[0]):
+    routes = [display_route(route) for route in app_paths]
+    if use_redirect and len(routes) == 1 and is_concrete_route(routes[0]) and routes[0] != '/':
         return f'.{routes[0]}'
     return None
 
@@ -1007,6 +1057,7 @@ def index_page_items(
     Bokeh's default template. With a custom index a sorted list of
     ``(slug, title)`` tuples is returned, applying ``config.index_titles``.
     """
+    app_paths = [display_route(route) for route in app_paths]
     if index is None:
         return sorted(app_paths)
     items = []
@@ -1183,6 +1234,30 @@ if not getattr(ServerSession._document_patched, '_panel_skips_patch_connection',
     )
 
 
+def _match_subpath_routes_last(app: tornado.web.Application) -> None:
+    """
+    Bokeh matches the routes of applications before all other routes, so
+    an application handling the subpaths of its route, e.g. one served on
+    ``/{subpath:path}``, would otherwise shadow the static files and other
+    endpoints. Those routes are matched last instead, followed only by the
+    index page, which an application served on the root should replace.
+    """
+    rules = app.wildcard_router.rules
+    subpath, index, other = [], [], []
+    for rule in rules:
+        context = rule.target_kwargs.get('application_context')
+        if context is not None and subpath_param(context.url):
+            subpath.append(rule)
+        elif rule.target is RootHandler:
+            index.append(rule)
+        else:
+            other.append(rule)
+    if subpath:
+        # Routes with a longer prefix are more specific
+        subpath.sort(key=lambda rule: -len(rule.target_kwargs['application_context'].url))
+        rules[:] = other + subpath + index
+
+
 # Patch Server to attach task factory to asyncio loop and handle Admin server context
 class Server(BokehServer):
 
@@ -1192,6 +1267,7 @@ class Server(BokehServer):
         kwargs.setdefault('compress_response', True)
         super().__init__(*args, **kwargs)
         self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
+        _match_subpath_routes_last(self._tornado)
         self._autoreload_stop_event = None
         if state._admin_context:
             state._admin_context._loop = self._loop
@@ -1314,8 +1390,9 @@ def _normalize_app_path(path: str, prefix: str, suffix: str = '') -> str:
 
 
 def _route_params(args: tuple[t.Any, ...], kwargs: dict[str, t.Any]) -> dict[str, str]:
-    route_params = {str(i): value for i, value in enumerate(args)}
-    route_params.update({str(key): value for key, value in kwargs.items()})
+    # Optional groups that did not participate in the match are None
+    route_params = {str(i): value for i, value in enumerate(args) if value is not None}
+    route_params.update({str(key): value for key, value in kwargs.items() if value is not None})
     sanitized_params, _ = _sanitize_route_context(route_params, app_path=None)
     return sanitized_params
 
@@ -1837,6 +1914,9 @@ def _to_non_capturing_groups(route: str) -> str:
 # Copied from bokeh 2.4.0, to fix directly in bokeh at some point.
 def create_static_handler(prefix, key, app):
     # patch
+    # An app handling the subpaths of its route serves its static files
+    # below the route itself
+    key = _SUBPATH_ROUTE.sub('', key) or '/'
     is_root = key == '/'
     key = '/__patchedroot' if is_root else key
 
@@ -2028,6 +2108,11 @@ def serve(
       Whether to enable the admin panel
     compress: boolean (default=True)
       Whether to gzip HTTP responses for clients that accept it
+    subpaths: boolean or list(str) (default=False)
+      Whether the apps, or the apps with the given slugs, also handle
+      every path below their route, e.g. ``/app/projects/alpha`` as well
+      as ``/app``, so that an app can reflect the page it shows in the
+      path with ``pn.state.location.sync_path``.
     kwargs: dict
       Additional keyword arguments to pass to Server instance, e.g.
       `prefix` to serve everything under a URL prefix or
@@ -2189,6 +2274,7 @@ def get_server(
     liveness: bool | str = False,
     warm: bool = False,
     compress: bool = True,
+    subpaths: bool | list[str] = False,
     **kwargs
 ) -> Server:
     """
@@ -2293,6 +2379,10 @@ def get_server(
       Whether to gzip HTTP responses (pages, scripts, stylesheets and
       JSON) for clients that accept it. Disable when a reverse proxy
       compresses responses already.
+    subpaths: bool or list(str) (optional, default=False)
+      Whether the apps, or the apps with the given slugs, also handle
+      every path below their route, e.g. to sync it with
+      ``pn.state.location.sync_path``.
     kwargs: dict
       Additional keyword arguments to pass to Server instance.
 
@@ -2326,7 +2416,8 @@ def get_server(
         return True
 
     apps = build_applications(
-        panel, title=title, location=location, admin=admin, custom_handlers=(flask_handler,)
+        panel, title=title, location=location, admin=admin, custom_handlers=(flask_handler,),
+        subpaths=subpaths
     )
     normalized_apps: dict[str, BkApplication] = {}
     normalized_sources: dict[str, str] = {}

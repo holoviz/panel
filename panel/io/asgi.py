@@ -52,8 +52,8 @@ from .server import (
     index_redirect, public_session_info, register_issued_token,
     render_auth_error, render_index_page, resolve_component_resource,
     resolve_session, sanitize_token_argument, server_html_page_for_session,
-    session_user_allowed, strip_request_credentials, token_payload_for_request,
-    validate_static_dirs,
+    session_user_allowed, strip_request_credentials, subpath_param,
+    token_payload_for_request, validate_static_dirs,
 )
 from .session import generate_session
 from .state import set_curdoc, state
@@ -278,7 +278,13 @@ class PanelASGI(BokehASGI):
         application sub-route.
         """
         routes = []
-        for app_path in self._core.applications:
+        # An app handling the subpaths of its route must not shadow the
+        # routes of other apps.
+        app_paths = sorted(
+            self._core.applications,
+            key=lambda path: (subpath_param(path) is not None, -len(path) if subpath_param(path) else 0)
+        )
+        for app_path in app_paths:
             pattern, _ = compile_route_template(app_path)
             base = '' if app_path == '/' else pattern
             for suffix in _APP_SUFFIXES:
@@ -471,7 +477,15 @@ class PanelASGI(BokehASGI):
             await self._global_static(route, request, send)
             return
 
-        if (resolved := self._resolve_route(route)) is not None:
+        resolved = self._resolve_route(route)
+        if resolved is not None and subpath_param(resolved[0].url) is not None:
+            # Other endpoints, e.g. the liveness check, take precedence
+            # over the subpaths an app handles.
+            for pattern, handler in self._extra_routes:
+                if (match := pattern.match(route)) is not None:
+                    await handler(request, t.cast('Receive', receive), send, match.groupdict())
+                    return
+        if resolved is not None:
             context, suffix, _ = resolved
             if suffix in ('', '/'):
                 await self._document(context, request, send)
@@ -958,6 +972,7 @@ def build_asgi_app(
     admin: bool = False,
     warm: bool = False,
     websocket_origin: str | list[str] | None = None,
+    subpaths: bool | list[str] = False,
     **kwargs
 ) -> PanelASGI:
     """
@@ -981,6 +996,9 @@ def build_asgi_app(
         all imports and caches are fully warmed up.
     websocket_origin: str or list(str)
         A list of hosts that can connect to the websocket.
+    subpaths: bool or list(str)
+        Whether the applications, or the applications with the given
+        slugs, also handle every path below their route.
     kwargs: dict
         Additional keyword arguments to pass to ``PanelASGI``, including
         the authentication arguments applied by
@@ -989,7 +1007,7 @@ def build_asgi_app(
     """
     auth_provider, server_config = configure_auth(**pop_auth_kwargs(kwargs))
     apps: dict[str, BkApplication] = build_applications(
-        panel, title=title, location=location, admin=admin
+        panel, title=title, location=location, admin=admin, subpaths=subpaths
     )
     if websocket_origin:
         if not isinstance(websocket_origin, list):
