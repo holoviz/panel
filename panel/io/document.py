@@ -28,11 +28,10 @@ from bokeh.document.events import (
     SessionCallbackRemoved, TitleChangedEvent,
 )
 from bokeh.model import Model
-from bokeh.model.util import (
-    collect_models, visit_value_and_its_immediate_references,
-)
+from bokeh.model.util import visit_value_and_its_immediate_references
 from bokeh.models import CustomJS
 from bokeh.server.session import _needs_document_lock_on_loop
+from bokeh.util.datatypes import MultiValuedDict
 
 from ..config import config
 from .loading import _loading_css_classes
@@ -1580,21 +1579,170 @@ def _immediate_references(value: t.Any) -> list[Model]:
     return refs
 
 
-def _attach_models(doc: Document, models: Iterable[Model]) -> None:
+class _CountedModels(dict):
+    """
+    The model index of a Document along with the number of references
+    to each model, i.e. the references from other models in the Document
+    plus one per root.
+
+    bokeh replaces the index whenever it recomputes it, so the counts
+    are only current while ``doc.models._models`` is this instance.
+    """
+
+    __slots__ = ('refcounts',)
+
+    def __init__(self, models: dict[ID, Model], refcounts: dict[ID, int]):
+        super().__init__(models)
+        self.refcounts = refcounts
+
+
+def _model_references(model: Model) -> list[Model]:
+    refs: list[Model] = []
+    for attr in model.properties_with_refs():
+        refs.extend(_immediate_references(getattr(model, attr)))
+    return refs
+
+
+def _recompute_with_refcounts(doc: Document) -> None:
+    """
+    Equivalent to ``doc.models.recompute()`` but also counts the
+    references to each model, which lets later removals be applied
+    without visiting every model in the Document.
+    """
+    manager = doc.models
+    refcounts: dict[ID, int] = {}
+    reachable: dict[ID, Model] = {}
+    stack: list[Model] = []
+    for root in doc.roots:
+        refcounts[root.id] = refcounts.get(root.id, 0) + 1
+        if root.id not in reachable:
+            reachable[root.id] = root
+            stack.append(root)
+    while stack:
+        for ref in _model_references(stack.pop()):
+            ref_id = ref.id
+            refcounts[ref_id] = refcounts.get(ref_id, 0) + 1
+            if ref_id not in reachable:
+                reachable[ref_id] = ref
+                stack.append(ref)
+
+    old = manager._models
+    by_name: MultiValuedDict[str, Model] = MultiValuedDict()
+    for model in reachable.values():
+        if model.name is not None:
+            by_name.add_value(model.name, model)
+    for model_id, model in old.items():
+        if reachable.get(model_id) is not model:
+            manager._seen_model_ids.add(model_id)
+            model._detach_document()
+    for model_id, model in reachable.items():
+        if old.get(model_id) is not model:
+            model._attach_document(doc)
+            manager._new_models.add(model)
+    manager._models = _CountedModels(reachable, refcounts)
+    manager._models_by_name = by_name
+
+
+def _attach_models(
+    doc: Document, models: Iterable[Model], refcounts: dict[ID, int] | None = None
+) -> None:
     """
     Attaches the models reachable from the supplied models to the
     Document, mirroring what bokeh's recompute does for new models
     without visiting every model already in the Document.
     """
     manager = doc.models
-    for model in collect_models(*models):
-        if model.id in manager._models:
+    attached = manager._models
+    stack = list(models)
+    while stack:
+        model = stack.pop()
+        if model.id in attached:
+            # Everything an attached model references is attached too
             continue
-        manager._models[model.id] = model
+        attached[model.id] = model
         if model.name is not None:
             manager._models_by_name.add_value(model.name, model)
         model._attach_document(doc)
         manager._new_models.add(model)
+        refs = _model_references(model)
+        if refcounts is not None:
+            for ref in refs:
+                refcounts[ref.id] = refcounts.get(ref.id, 0) + 1
+        stack.extend(refs)
+
+
+def _update_counted_models(
+    doc: Document, models: _CountedModels, old_refs: list[Model],
+    new_refs: list[Model], removed: list[Model]
+) -> bool:
+    """
+    Applies a change of one model's references to the counted model
+    index, attaching the added models and detaching the removed models
+    nothing references anymore.
+
+    Only the models reachable from the removed references are visited:
+    each of them is still referenced from the rest of the Document if
+    it has more references than the candidates hold among themselves,
+    in which case it and everything it references stays attached.
+
+    Returns False if the counts turn out to be inconsistent, in which
+    case the index has to be recomputed.
+    """
+    refcounts = models.refcounts
+    _attach_models(doc, new_refs, refcounts)
+    for ref in old_refs:
+        refcounts[ref.id] = refcounts.get(ref.id, 0) - 1
+    for ref in new_refs:
+        refcounts[ref.id] = refcounts.get(ref.id, 0) + 1
+    if not removed:
+        return True
+
+    candidates: dict[ID, list[Model]] = {}
+    stack = list(removed)
+    while stack:
+        model = stack.pop()
+        if model.id in candidates:
+            continue
+        if models.get(model.id) is not model:
+            return False
+        candidates[model.id] = refs = _model_references(model)
+        stack.extend(refs)
+
+    internal: dict[ID, int] = {}
+    for refs in candidates.values():
+        for ref in refs:
+            internal[ref.id] = internal.get(ref.id, 0) + 1
+    referenced = []
+    for model_id in candidates:
+        count, inner = refcounts.get(model_id, 0), internal.get(model_id, 0)
+        if count < inner:
+            return False
+        elif count > inner:
+            referenced.append(model_id)
+    alive: set[ID] = set()
+    while referenced:
+        model_id = referenced.pop()
+        if model_id not in alive:
+            alive.add(model_id)
+            referenced.extend(ref.id for ref in candidates[model_id])
+
+    garbage = [model_id for model_id in candidates if model_id not in alive]
+    for model_id in garbage:
+        for ref in candidates[model_id]:
+            refcounts[ref.id] -= 1
+    manager = doc.models
+    for model_id in garbage:
+        model = models.pop(model_id)
+        del refcounts[model_id]
+        if model.name is not None:
+            manager._models_by_name.remove_value(model.name, model)
+        manager._seen_model_ids.add(model_id)
+        model._detach_document()
+    return True
+
+
+def _same_refs(old: list[Model], new: list[Model]) -> bool:
+    return len(old) == len(new) and all(o is n for o, n in zip(old, new, strict=True))
 
 
 @contextmanager
@@ -1605,38 +1753,41 @@ def freeze_doc(doc: Document, model: HasProps, properties: dict[str, t.Any], for
     recomputes the model graph once rather than per property.
 
     Recomputing visits every model in the Document, which makes
-    updating a large layout expensive, so when the properties only
-    add references (e.g. appending to a layout) and nothing else
-    changed the model graph while frozen the added models are
-    attached directly instead.
+    updating a large layout expensive. So when nothing but the frozen
+    properties changed the model graph, the added models are attached
+    directly and, once the references to each model have been counted
+    by a previous recompute, models that are no longer referenced
+    are detached by only visiting the removed references.
     """
     if _is_destroyed(doc):
         yield
         return
 
     changed_refs = 0
-    added: list[Model] = []
-    removed = False
+    old_refs: dict[str, list[Model]] = {}
+    added = removed = False
     for key, value in properties.items():
         old = getattr(model, key, None)
-        old_refs = _immediate_references(old)
+        refs = _immediate_references(old)
         new_refs = _immediate_references(value)
-        if not (old_refs or new_refs):
+        if not (refs or new_refs):
             continue
+        old_refs[key] = refs
         # bokeh only invalidates the graph for a property it actually changed
         descriptor = model.lookup(key, raises=False)
         if descriptor is not None and not descriptor.property.matches(value, old):
             changed_refs += 1
-        old_ids = {id(ref) for ref in old_refs}
+        old_ids = {id(ref) for ref in refs}
         new_ids = {id(ref) for ref in new_refs}
-        removed |= any(id(ref) not in new_ids for ref in old_refs)
-        added.extend(ref for ref in new_refs if id(ref) not in old_ids)
+        removed |= any(id(ref) not in new_ids for ref in refs)
+        added |= any(id(ref) not in old_ids for ref in new_refs)
 
     if not (force or changed_refs or added or removed):
         yield
         return
 
     manager = doc.models
+    roots = doc.roots
     invalidations = 0
     # Shadow invalidate on the instance while frozen so we learn whether
     # anything but the properties above changed the graph. Nested
@@ -1649,17 +1800,52 @@ def freeze_doc(doc: Document, model: HasProps, properties: dict[str, t.Any], for
             outer()
     manager._push_freeze()
     manager.invalidate = invalidate  # type: ignore[method-assign]
+    failed = True
     try:
         yield
+        failed = False
     finally:
         if outer is None:
             del manager.invalidate
         else:
             manager.invalidate = outer  # type: ignore[method-assign]
-        if (manager._freeze_count == 1 and not removed and
-            invalidations == changed_refs and getattr(model, 'document', None) is doc):
-            manager._freeze_count = 0
-            if added:
-                _attach_models(doc, added)
-        else:
+        if (failed or manager._freeze_count != 1 or _is_destroyed(doc) or
+            getattr(model, 'document', None) is not doc or doc.roots != roots):
             manager._pop_freeze()
+        else:
+            _unfreeze_doc(doc, model, old_refs, invalidations, removed)
+
+
+def _unfreeze_doc(
+    doc: Document, model: HasProps, old_refs: dict[str, list[Model]],
+    invalidations: int, removed: bool
+) -> None:
+    manager = doc.models
+    manager._freeze_count = 0
+    changed = {}
+    for key, refs in old_refs.items():
+        new_refs = _immediate_references(getattr(model, key, None))
+        if not _same_refs(refs, new_refs):
+            changed[key] = (refs, new_refs)
+    if invalidations != len(changed):
+        # Something else changed the graph, so it has to be recomputed
+        if removed:
+            _recompute_with_refcounts(doc)
+        else:
+            manager.recompute()
+        return
+
+    # Only references bokeh walks count towards the graph
+    with_refs = model.properties_with_refs()
+    old = [ref for key, (refs, _) in changed.items() if key in with_refs for ref in refs]
+    new = [ref for key, (_, refs) in changed.items() if key in with_refs for ref in refs]
+    new_ids = {id(ref) for ref in new}
+    gone = [ref for ref in old if id(ref) not in new_ids]
+    models = manager._models
+    if isinstance(models, _CountedModels):
+        if not _update_counted_models(doc, models, old, new, gone):
+            _recompute_with_refcounts(doc)
+    elif gone:
+        _recompute_with_refcounts(doc)
+    elif new:
+        _attach_models(doc, new)

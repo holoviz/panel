@@ -1322,21 +1322,231 @@ def test_freeze_doc_reorder_does_not_recompute(recompute_count):
     _assert_graph_matches_recompute(doc)
 
 
-def test_freeze_doc_recomputes_when_models_are_removed(recompute_count):
+@pytest.fixture
+def full_recomputes(monkeypatch, recompute_count):
+    from panel.io import document
+
+    recompute = document._recompute_with_refcounts
+    def counting_recompute(doc):
+        recompute_count.append(1)
+        recompute(doc)
+    monkeypatch.setattr(document, '_recompute_with_refcounts', counting_recompute)
+    return recompute_count
+
+
+def _assert_graph_consistent(doc):
+    """
+    Checks the model index, names and reference counts against the
+    roots without recomputing, which would discard the counts.
+    """
+    from bokeh.model.util import visit_immediate_value_references
+
+    from panel.io.document import _CountedModels
+
+    reachable = set()
+    for root in doc.roots:
+        reachable |= root.references()
+    models = doc.models._models
+    assert {m.id: m for m in reachable} == dict(models)
+    assert all(m.document is doc for m in reachable)
+    for model in reachable:
+        if model.name is not None:
+            assert model in doc.models.get_all_by_name(model.name)
+    if isinstance(models, _CountedModels):
+        counts = {root.id: 1 for root in doc.roots}
+        for model in reachable:
+            visit_immediate_value_references(
+                model, lambda ref: counts.__setitem__(ref.id, counts.get(ref.id, 0) + 1)
+            )
+        assert counts == models.refcounts
+
+
+def _serialized_new_child(doc, model):
+    msg = Protocol().create('PATCH-DOC', [ModelChangedEvent(doc, model, 'children', model.children)])
+    return msg.content['events'][0]['new'][-1]
+
+
+def test_freeze_doc_detaches_removed_models_without_recompute(full_recomputes):
     doc, column, root = _rendered_column()
-    recompute_count.clear()
-    removed = root.children[0]
+    full_recomputes.clear()
+    first, second = root.children[:2]
+    first.name = 'first'
 
     with set_curdoc(doc):
         column.pop(0)
 
-    assert len(recompute_count) == 1
-    assert removed.document is None
-    assert removed.id not in doc.models._models
+    # The references are counted once, while recomputing
+    assert len(full_recomputes) == 1
+    assert first.document is None
+    assert first.id not in doc.models._models
+    assert doc.models.seen(first.id)
+    assert doc.get_model_by_name('first') is None
+    _assert_graph_consistent(doc)
+
+    stylesheets = set(second.stylesheets)
     with set_curdoc(doc):
+        column.pop(0)
         column[0] = pn.pane.Markdown('replaced')
 
-    assert len(recompute_count) == 2
+    assert len(full_recomputes) == 1
+    assert second.document is None
+    assert doc.models.seen(second.id)
+    # Stylesheets shared with the remaining children stay attached
+    assert stylesheets
+    assert all(s.document is doc for s in stylesheets if not isinstance(s, str))
+    _assert_graph_consistent(doc)
+    _assert_graph_matches_recompute(doc)
+
+
+def test_freeze_doc_keeps_removed_models_referenced_elsewhere(full_recomputes):
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    shared, private = Div(text='shared', name='shared'), Div(text='private')
+    removed = BkColumn(children=[shared, private])
+    other = Div(text='other')
+    other.js_on_change('text', CustomJS(args={'target': shared}, code=''))
+    root = BkColumn(children=[removed, other])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    with freeze_doc(doc, root, {'children': [other]}):
+        root.children = [other]
+
+    assert not full_recomputes
+    assert removed.document is None
+    assert private.document is None
+    assert shared.document is doc
+    assert doc.get_model_by_name('shared') is shared
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_detaches_removed_reference_cycles(full_recomputes):
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    child = Div(text='child')
+    child.js_on_change('text', CustomJS(args={'self': child}, code=''))
+    callback = child.js_property_callbacks['change:text'][0]
+    removed = BkColumn(children=[child])
+    root = BkColumn(children=[removed, Div()])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    with freeze_doc(doc, root, {'children': root.children[1:]}):
+        root.children = root.children[1:]
+
+    assert not full_recomputes
+    assert child.document is None
+    assert callback.document is None
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_moved_model_stays_attached(full_recomputes):
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    moved, removed = Div(text='moved'), Div(text='removed')
+    root = BkColumn(children=[moved, removed])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+    wrapper = BkColumn(children=[moved])
+
+    with freeze_doc(doc, root, {'children': [wrapper]}):
+        root.children = [wrapper]
+
+    assert not full_recomputes
+    assert moved.document is doc
+    assert wrapper.document is doc
+    assert removed.document is None
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_readded_model_is_serialized_as_new(full_recomputes):
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    child = Div(text='child')
+    root = BkColumn(children=[child, Div()])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    doc.models.flush_synced()
+    full_recomputes.clear()
+    assert _serialized_new_child(doc, root) == {'id': root.children[-1].id}
+
+    with freeze_doc(doc, root, {'children': root.children[1:]}):
+        root.children = root.children[1:]
+    assert child.document is None
+    doc.models.flush_synced()
+
+    with freeze_doc(doc, root, {'children': root.children + [child]}):
+        root.children = root.children + [child]
+
+    assert not full_recomputes
+    assert child.document is doc
+    assert child in doc.models._new_models
+    serialized = _serialized_new_child(doc, root)
+    assert serialized['id'] == child.id
+    assert serialized['attributes']['text'] == 'child'
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_removal_recomputes_when_graph_changed_while_frozen(full_recomputes):
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    removed, kept = Div(text='removed'), Div(text='kept')
+    root = BkColumn(children=[removed, kept])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    with freeze_doc(doc, root, {'children': [kept]}):
+        root.children = [kept]
+        # Unseen by the counts, so the graph has to be recomputed
+        kept.js_on_change('text', CustomJS(args={'removed': removed}, code=''))
+
+    assert len(full_recomputes) == 1
+    assert removed.document is doc
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_incremental_updates_match_recompute(full_recomputes):
+    import random
+
+    rng = random.Random(0)
+    doc, column, root = _rendered_column(10)
+    shared = pn.pane.Markdown('shared')
+    with set_curdoc(doc):
+        column.pop(0)
+        full_recomputes.clear()
+        for i in range(60):
+            op = rng.choice(['append', 'pop', 'replace', 'nest', 'shuffle'])
+            if op == 'append' or len(column) < 3:
+                column.append(pn.Row(pn.pane.Markdown(f'new {i}'), pn.widgets.TextInput()))
+            elif op == 'pop':
+                column.pop(rng.randrange(len(column)))
+            elif op == 'replace':
+                column[rng.randrange(len(column))] = pn.Column(shared, pn.pane.Markdown(f'r {i}'))
+            elif op == 'nest':
+                index = rng.randrange(len(column))
+                column[index] = pn.Row(column[index])
+            else:
+                objects = list(column)
+                rng.shuffle(objects)
+                column.objects = objects
+            _assert_graph_consistent(doc)
+
+    assert not full_recomputes
     _assert_graph_matches_recompute(doc)
 
 
