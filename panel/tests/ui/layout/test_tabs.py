@@ -5,9 +5,9 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect
 
 from panel.layout import Tabs
-from panel.pane import Markdown
+from panel.pane import HoloViews, Markdown
 from panel.pane.image import PNG
-from panel.tests.util import serve_component, wait_until
+from panel.tests.util import hv_available, serve_component, wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -75,3 +75,35 @@ def test_tabs_rename_updates_header(page):
     content = page.locator('.bk-panel-models-markup-HTML').first
     expect(content).to_have_text("x")
     expect(content).to_be_visible()
+
+
+@hv_available
+def test_tabs_hidden_linked_plot_receives_range_on_activation(page):
+    import holoviews as hv
+
+    hv.extension('bokeh')
+
+    curve1 = hv.Curve([1, 2, 3]).opts(width=300, height=300, active_tools=['wheel_zoom'])
+    curve2 = hv.Curve([1, 2, 3]).opts(width=300, height=300)
+    ranges1, ranges2 = [], []
+    hv.streams.RangeXY(source=curve1).add_subscriber(lambda **kw: ranges1.append(kw['x_range']))
+    hv.streams.RangeXY(source=curve2).add_subscriber(lambda **kw: ranges2.append(kw['x_range']))
+    tabs = Tabs(('A', HoloViews(curve1)), ('B', HoloViews(curve2)))
+
+    serve_component(page, tabs)
+
+    canvas = page.locator('.bk-Canvas').first
+    expect(canvas).to_be_visible()
+    box = canvas.bounding_box()
+    page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+    page.mouse.wheel(0, -500)
+
+    # Switch only after the zoom has reached the first plot's stream,
+    # so the second plot is still hidden when the zoom ends
+    wait_until(lambda: len(ranges1) > 1, page)
+    zoomed = ranges1[-1]
+    assert ranges2[-1] != pytest.approx(zoomed)
+
+    page.locator('.bk-tab').last.click()
+
+    wait_until(lambda: ranges2[-1] == pytest.approx(zoomed), page)

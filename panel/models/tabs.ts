@@ -1,11 +1,14 @@
 import type * as p from "@bokehjs/core/properties"
 import * as tabs from "@bokehjs/styles/tabs.css"
 
+import {RangesUpdate} from "@bokehjs/core/bokeh_events"
+import type {Model} from "@bokehjs/model"
 import {Container} from "@bokehjs/core/layout/grid"
 import {Location} from "@bokehjs/core/enums"
 import {GridAlignmentLayout} from "@bokehjs/models/layouts/alignments"
 import {Tabs as BkTabs, TabsView as BkTabsView} from "@bokehjs/models/layouts/tabs"
 import {LayoutDOMView} from "@bokehjs/models/layouts/layout_dom"
+import {Plot} from "@bokehjs/models/plots/plot"
 import type {UIElementView} from "@bokehjs/models/ui/ui_element"
 
 function show(element: HTMLElement): void {
@@ -22,10 +25,23 @@ function hide(element: HTMLElement): void {
   element.setAttribute("aria-hidden", "true")
 }
 
+function plots(model: Model): Plot[] {
+  return [...model.references()].filter((ref): ref is Plot => ref instanceof Plot)
+}
+
+function range_values(plot: Plot): number[] {
+  const {x_range, y_range} = plot
+  return [x_range.start, x_range.end, y_range.start, y_range.end]
+}
+
 export class TabsView extends BkTabsView {
   declare model: Tabs
 
   private _children_update: Promise<void> = Promise.resolve()
+
+  // A plot in a hidden tab has no view, so it is not told when a plot
+  // in another tab changes the ranges they share.
+  private _hidden_ranges: Map<Plot, number[]> = new Map()
 
   // build_views is not reentrant
   override update_children(): Promise<void> {
@@ -53,6 +69,25 @@ export class TabsView extends BkTabsView {
     super.update_active()
     this._update_child_visibility()
     this.update_zindex()
+    this._update_hidden_ranges()
+  }
+
+  protected _update_hidden_ranges(): void {
+    const active = this.is_visible ? this.model.tabs[this.model.active]?.child : undefined
+    const hidden_ranges = new Map<Plot, number[]>()
+    for (const tab of this.model.tabs) {
+      for (const plot of plots(tab.child)) {
+        const previous = this._hidden_ranges.get(plot)
+        const current = range_values(plot)
+        if (tab.child !== active) {
+          hidden_ranges.set(plot, previous ?? current)
+        } else if (previous != null && previous.some((value, i) => value !== current[i])) {
+          const [x0, x1, y0, y1] = current
+          plot.trigger_event(new RangesUpdate(x0, x1, y0, y1))
+        }
+      }
+    }
+    this._hidden_ranges = hidden_ranges
   }
 
   protected _active_child_view(): UIElementView | undefined {
@@ -114,6 +149,7 @@ export class TabsView extends BkTabsView {
   override _after_layout(): void {
     (LayoutDOMView as any).prototype._after_layout.call(this)
     this._update_child_visibility()
+    this._update_hidden_ranges()
   }
 
   override _update_layout(): void {
