@@ -245,6 +245,7 @@ class BaseTable(ReactiveData, Widget):
     def __init__(self, value=None, **params):
         self._renamed_cols = {}
         self._filters = []
+        self._filter_watchers = {}
         self._edited_indexes = []
         super().__init__(value=value, **params)
         self._internal_callbacks.extend([
@@ -865,7 +866,8 @@ class BaseTable(ReactiveData, Widget):
                                  'declared.')
             deps = [filter]
         for dep in deps:
-            dep.owner.param.watch(self._update_cds, dep.name)
+            watcher = dep.owner.param.watch(self._update_cds, dep.name)
+            self._filter_watchers.setdefault(id(filter), []).append(watcher)
         self._filters.append((column, filter))
         self._update_cds()
 
@@ -873,8 +875,16 @@ class BaseTable(ReactiveData, Widget):
         """
         Removes a filter which was previously added.
         """
+        if not (
+            isinstance(filter, (tuple, list, set, FunctionType, MethodType, partial))
+            or np.isscalar(filter)
+        ):
+            filter = transform_reference(filter)
         self._filters = [(column, filt) for (column, filt) in self._filters
                          if filt is not filter]
+        for watcher in self._filter_watchers.pop(id(filter), []):
+            owner = watcher.cls if watcher.inst is None else watcher.inst
+            owner.param.unwatch(watcher)
         self._update_cds()
 
     def _process_column(self, values: TDataColumn, col: str, df: pd.DataFrame | None = None):

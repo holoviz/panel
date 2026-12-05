@@ -1,8 +1,10 @@
 import asyncio
 import datetime as dt
+import gc
 import random
 import string
 import warnings
+import weakref
 
 from zoneinfo import ZoneInfo
 
@@ -2666,6 +2668,119 @@ def test_tabulator_widget_scalar_filter(document, comm):
     }
     for col, values in model.source.data.items():
         np.testing.assert_array_equal(values, expected[col])
+
+@pytest.mark.parametrize('table_type', [DataFrame, Tabulator])
+@pytest.mark.parametrize('filter_type', ['widget', 'parameter', 'function'])
+def test_table_remove_reactive_filter(document, comm, table_type, filter_type):
+    df = makeMixedDataFrame()
+    table = table_type(df)
+    model = table.get_root(document, comm)
+    widget = TextInput(value='foo3')
+    if filter_type == 'widget':
+        filt = widget
+    elif filter_type == 'parameter':
+        filt = widget.param.value
+    else:
+        filt = bind(lambda df, value: df[df.C == value], value=widget)
+    table.add_filter(filt, 'C')
+    assert list(model.source.data['C']) == ['foo3']
+
+    table.remove_filter(filt)
+
+    pd.testing.assert_frame_equal(table.current_view, df)
+    np.testing.assert_array_equal(model.source.data['C'], df.C)
+    widget.value = 'foo1'
+    np.testing.assert_array_equal(model.source.data['C'], df.C)
+
+
+@pytest.mark.parametrize('filter_type', ['widget', 'parameter', 'function'])
+def test_table_remove_filter_releases_table(filter_type):
+    widget = TextInput(value='foo3')
+
+    def make_table():
+        df = makeMixedDataFrame()
+        table = Tabulator(df)
+        if filter_type == 'widget':
+            filt = widget
+        elif filter_type == 'parameter':
+            filt = widget.param.value
+        else:
+            filt = bind(lambda df, value: df[df.C == value], value=widget)
+        for _ in range(3):
+            table.add_filter(filt, 'C')
+            table.remove_filter(filt)
+        return weakref.ref(table), weakref.ref(df)
+
+    table_ref, df_ref = make_table()
+    gc.collect()
+
+    assert table_ref() is None
+    assert df_ref() is None
+    widget.value = 'foo1'
+
+
+def test_table_remove_filter_preserves_shared_dependency(document, comm):
+    table = Tabulator(makeMixedDataFrame())
+    model = table.get_root(document, comm)
+    widget = TextInput(value='foo3')
+    filt = bind(lambda df, value: df[df.C == value], value=widget)
+    other = bind(lambda df, value: df[df.C == value], value=widget)
+    table.add_filter(other)
+    table.add_filter(filt)
+
+    table.remove_filter(other)
+    widget.value = 'foo1'
+
+    assert list(model.source.data['C']) == ['foo1']
+    table.remove_filter(filt)
+    assert len(model.source.data['C']) == 5
+
+
+def test_table_remove_filter_repeated_registration():
+    widget = TextInput(value='foo3')
+
+    def make_table():
+        table = Tabulator(makeMixedDataFrame())
+        table.add_filter(widget, 'C')
+        table.add_filter(widget, 'C')
+        table.remove_filter(widget)
+        assert len(table.current_view) == 5
+        return weakref.ref(table)
+
+    table_ref = make_table()
+    gc.collect()
+    assert table_ref() is None
+
+
+def test_table_remove_filter_class_parameter():
+    class Filter(param.Parameterized):
+        value = param.String(default='foo3')
+
+    def make_table():
+        table = Tabulator(makeMixedDataFrame())
+        table.add_filter(Filter.param.value, 'C')
+        table.remove_filter(Filter.param.value)
+        assert len(table.current_view) == 5
+        return weakref.ref(table)
+
+    table_ref = make_table()
+    gc.collect()
+    assert table_ref() is None
+    Filter.value = 'foo1'
+
+
+def test_table_remove_filter_preserves_constant_identity():
+    table = Tabulator(makeMixedDataFrame())
+    first, second = ['foo1', 'foo3'], ['foo1', 'foo3']
+    table.add_filter(first, 'C')
+    table.add_filter(second, 'C')
+
+    table.remove_filter(first)
+
+    assert list(table.current_view.C) == second
+    table.remove_filter(second)
+    assert len(table.current_view) == 5
+
 
 @pytest.mark.parametrize('col', ['A', 'B', 'C', 'D'])
 def test_tabulator_constant_list_filter(document, comm, col):

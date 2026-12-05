@@ -32,7 +32,7 @@ from panel.models.tabulator import _TABULATOR_THEMES_MAPPING
 from panel.pane import Markdown
 from panel.tests.util import get_ctrl_modifier, serve_component, wait_until
 from panel.widgets import (
-    Select, Switch, Tabulator, TextInput,
+    Button, Select, Switch, Tabulator, TextInput,
 )
 
 pytestmark = pytest.mark.ui
@@ -2619,6 +2619,29 @@ def test_tabulator_pagination_programmatic_update(page, df_mixed):
     widget.page = 2
 
     expect(page.locator('.tabulator-page.active')).to_have_text('2')
+
+
+@pytest.mark.parametrize('pagination', [None, 'local', 'remote'])
+def test_tabulator_remove_widget_filter(page, pagination):
+    region = Select(options=['East', 'West'], value='East')
+    table = Tabulator(
+        pd.DataFrame({'region': ['East', 'West', 'East'], 'sales': [100, 200, 300]}),
+        pagination=pagination, page_size=10
+    )
+    table.add_filter(region, 'region')
+    remove = Button(label='Remove region filter')
+    remove.on_click(lambda event: table.remove_filter(region))
+    serve_component(page, Column(region, remove, table))
+
+    rows = page.locator('.tabulator-row')
+    expect(rows).to_have_count(2)
+    page.get_by_role('button', name='Remove region filter', exact=True).click()
+    expect(rows).to_have_count(3)
+
+    page.locator('select').select_option(label='West')
+    wait_until(lambda: region.value == 'West', page)
+    expect(rows).to_have_count(3)
+    pd.testing.assert_frame_equal(table.current_view, table.value)
 
 
 def test_tabulator_filter_constant_scalar(page, df_mixed):
