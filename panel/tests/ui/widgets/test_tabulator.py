@@ -1864,6 +1864,17 @@ def test_tabulator_theming(page, df_mixed, df_mixed_as_string, theme):
     assert response.status
 
 
+def test_tabulator_fast_theme_tick_cross_colors(page, df_mixed):
+    widget = Tabulator(df_mixed, theme='fast', formatters={'bool': 'tickCross'})
+
+    serve_component(page, widget)
+
+    icons = page.locator('.tabulator-cell[tabulator-field="bool"] svg path')
+    expect(icons).to_have_count(len(df_mixed))
+    expect(icons.first).to_have_css('fill', 'rgb(45, 194, 20)')
+    expect(icons.last).to_have_css('fill', 'rgb(206, 21, 21)')
+
+
 def test_tabulator_hidden_until_stylesheet_loads(page, df_mixed):
     # The theme CSS is also linked from the document head, and whether the
     # table then requests it again depends on the browser cache, so hold a
