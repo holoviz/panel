@@ -3,8 +3,9 @@ import pathlib
 import pytest
 
 from panel.custom import ReactiveESM
+from panel.io import compile as compile_module
 from panel.io.compile import (
-    find_module_bundles, generate_project, packages_from_code,
+    esbuild, find_module_bundles, generate_project, packages_from_code,
     packages_from_importmap, replace_imports,
 )
 
@@ -118,3 +119,53 @@ def test_generate_project_writes_non_ascii_code_as_utf8(tmp_path):
 
     assert '안녕하세요 ✅' in (tmp_path / 'NonAsciiESM.js').read_text(encoding='utf-8')
     assert 'café ✅' in (tmp_path / 'greeting.js').read_text(encoding='utf-8')
+
+
+def test_packages_from_importmap_skips_externals():
+    code, pkgs = packages_from_importmap(
+        'import * as React from "react"\nimport confetti from "confetti"',
+        {
+            'react': 'https://cdn.example.org/shims/react-shim.js',
+            'confetti': 'https://esm.sh/canvas-confetti@1.6.0',
+        },
+        externals=['react']
+    )
+    assert code == 'import * as React from "react"\nimport confetti from "canvas-confetti"'
+    assert pkgs == {'canvas-confetti': '^1.6.0'}
+
+
+@pytest.fixture
+def external_esm():
+    # Defined in a fixture, the module level components are compiled
+    # by the find_module_bundles tests.
+    class ExternalESM(ReactiveESM):
+        _esm = 'import * as React from "react"\nexport function render() { return React.version }'
+        _esm_externals = ['react', 'icons/']
+        _importmap = {'imports': {
+            'react': 'https://cdn.example.org/shims/react-shim.js',
+            'icons/': 'https://cdn.example.org/icons/',
+        }}
+    return ExternalESM
+
+
+def test_generate_project_leaves_externals_to_the_import_map(tmp_path, external_esm):
+    generate_project([external_esm], tmp_path)
+
+    assert 'from "react"' in (tmp_path / 'ExternalESM.js').read_text(encoding='utf-8')
+    assert '"dependencies": {}' in (tmp_path / 'package.json').read_text(encoding='utf-8')
+
+
+def test_esbuild_marks_externals(monkeypatch, external_esm):
+    commands = []
+
+    class Result:
+        stdout = ''
+        stderr = ''
+
+    monkeypatch.setattr(compile_module, 'check_cli_tool', lambda tool: tool)
+    monkeypatch.setattr(compile_module.subprocess, 'run', lambda cmd, **kwargs: commands.append(cmd) or Result())
+
+    esbuild([external_esm], None, False, False, None)
+
+    assert '--external:react' in commands[0]
+    assert '--external:icons/*' in commands[0]
