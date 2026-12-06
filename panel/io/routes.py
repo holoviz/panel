@@ -9,6 +9,18 @@ _SUBPATH_ROUTE = re.compile(r'\(\?:/\(\?P<(?P<name>[A-Za-z_][A-Za-z0-9_]*)>\.\*\
 _SUBPATH_TEMPLATE = re.compile(r'(?:^|/)\{(?P<name>[A-Za-z_][A-Za-z0-9_]*):path\}$')
 
 
+def route_specificity(route: str) -> tuple[int, int]:
+    """
+    How specific a route template or the regex it compiles to is, as the
+    number and the total length of the literal segments it starts with,
+    which is how overlapping routes are ordered: ``/app/{subpath:path}``
+    is more specific than ``/{user}/{subpath:path}``.
+    """
+    prefix = re.split(r'[({\[]', route, maxsplit=1)[0]
+    segments = [segment for segment in prefix.split('/') if segment]
+    return len(segments), sum(map(len, segments))
+
+
 def subpath_param(route: str | None) -> str | None:
     """
     The name of the route parameter capturing the subpath of an app

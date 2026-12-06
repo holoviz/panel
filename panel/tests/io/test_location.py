@@ -541,6 +541,40 @@ def test_location_sync_replace_flag(location):
     assert parse_query(model.search) == {'string': 'a', 'integer': 2}
 
 
+def test_location_sync_writes_back_values_corrected_while_applying_url(location):
+    class Corrects(param.Parameterized):
+        integer = param.Integer(default=None)
+        string = param.String(default=None)
+
+        @param.depends('string', watch=True)
+        def _correct(self):
+            self.integer = 7
+
+    obj = Corrects()
+    location.sync(obj, ['integer', 'string'])
+    model = location.get_root(Document())
+    model.replace = False
+
+    location.search = '?string=a'
+
+    assert obj.integer == 7
+    assert parse_query(location.search) == {'string': 'a', 'integer': 7}
+    assert model.replace is True
+
+
+def test_location_sync_does_not_write_back_applied_url(location):
+    obj = SyncParameterized()
+    location.sync(obj, ['integer', 'string'])
+    model = location.get_root(Document())
+    model.replace = False
+
+    location.search = '?string=a&integer=2'
+
+    assert (obj.string, obj.integer) == ('a', 2)
+    assert location.search == '?string=a&integer=2'
+    assert model.replace is False
+
+
 def test_location_url_path_and_navigate():
     location = Location(pathname='/app')
     with edit_readonly(location):
@@ -596,6 +630,14 @@ def test_location_root_with_encoded_slash_in_subpath(monkeypatch, pathname, subp
     assert location._depth == depth
     assert location.root == '/app'
     assert location.path == pathname[len('/app'):]
+
+
+def test_location_root_ignores_empty_segments(monkeypatch):
+    monkeypatch.setattr('panel.io.location._app_route', lambda: '/app/{subpath:path}')
+    monkeypatch.setattr(type(state), 'route_params', property(lambda self: {'subpath': 'x'}))
+    location = Location(pathname='/app//x')
+    location._anchor_path()
+    assert location.root == '/app'
 
 
 def test_location_sync_path_warns_for_reserved_segments(monkeypatch):

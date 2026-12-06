@@ -51,9 +51,10 @@ from .server import (
     compile_route_template, credential_allowlist, credentials_allowed,
     index_redirect, public_session_info, register_issued_token,
     render_auth_error, render_index_page, resolve_component_resource,
-    resolve_session, sanitize_token_argument, server_html_page_for_session,
-    session_user_allowed, strip_request_credentials, subpath_param,
-    token_payload_for_request, validate_static_dirs,
+    resolve_session, route_specificity, sanitize_token_argument,
+    server_html_page_for_session, session_user_allowed,
+    strip_request_credentials, subpath_param, token_payload_for_request,
+    validate_static_dirs,
 )
 from .session import generate_session
 from .state import set_curdoc, state
@@ -282,7 +283,10 @@ class PanelASGI(BokehASGI):
         # routes of other apps.
         app_paths = sorted(
             self._core.applications,
-            key=lambda path: (subpath_param(path) is not None, -len(path) if subpath_param(path) else 0)
+            key=lambda path: (
+                (True, *(-n for n in route_specificity(path))) if subpath_param(path)
+                else (False, 0, 0)
+            )
         )
         for app_path in app_paths:
             pattern, _ = compile_route_template(app_path)

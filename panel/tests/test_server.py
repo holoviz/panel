@@ -3037,3 +3037,15 @@ def test_serve_subpaths_keyword():
     port = serve_and_wait({'/hub': lambda: 'hub', '/other': lambda: 'other'}, subpaths=['hub'])
     get = lambda path: requests.get(f'http://127.0.0.1:{port}{path}', timeout=10).status_code  # noqa: E731
     assert [get(p) for p in ('/hub', '/hub/a/b', '/other', '/other/a')] == [200, 200, 200, 404]
+
+
+@pytest.mark.parametrize('more,less', [
+    ('/app/{subpath:path}', '/{user}/{subpath:path}'),
+    ('/app/{subpath:path}', '/{subpath:path}'),
+    ('/a/b/{subpath:path}', '/app/{subpath:path}'),
+    ('/app(?:/(?P<subpath>.*))?', '/(?P<user>[^/]+)(?:/(?P<subpath>.*))?'),
+    ('/a/b(?:/(?P<subpath>.*))?', '/app(?:/(?P<subpath>.*))?'),
+])
+def test_route_specificity_orders_overlapping_routes(more, less):
+    from panel.io.routes import route_specificity
+    assert route_specificity(more) > route_specificity(less)

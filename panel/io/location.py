@@ -10,6 +10,7 @@ import typing as t
 import urllib.parse as urlparse
 
 from contextlib import contextmanager
+from functools import partial
 
 import param
 
@@ -176,6 +177,10 @@ _RESERVED_FIRST_SEGMENT = 'static'
 _RESERVED_DOC = 'its websocket, autoload script and static files'
 
 _UNSAFE_PATH_CHARS = re.compile(r'[\\?#\x00-\x1f\x7f]')
+
+
+def _collect_names(names: list[str], *events: param.parameterized.Event) -> None:
+    names.extend(e.name for e in events)
 
 
 def _validate_path(path: str) -> None:
@@ -396,7 +401,10 @@ class Location(Syncable):
                 if not equal:
                     mapped[pname] = v
             # Applying the URL must not write it back, e.g. as a new
-            # history entry after the user navigated Back.
+            # history entry after the user navigated Back. Values a watcher
+            # changes in response still reach the URL, as a replacement.
+            touched: list[str] = []
+            watcher = p.param.watch(partial(_collect_names, touched), list(parameters))
             self._syncing = True
             try:
                 p.param.update(**mapped)
@@ -405,6 +413,8 @@ class Location(Syncable):
                     on_error(mapped)
             finally:
                 self._syncing = False
+                p.param.unwatch(watcher)
+            self._write_corrections(p, parameters, touched, mapped)
 
     def _update_query(
         self, *events: param.parameterized.Event, query: dict[str, t.Any] | None = None
@@ -424,15 +434,36 @@ class Location(Syncable):
                 continue
             owner = e.cls if e.obj is None else e.obj
             replace = id(owner) in self._replacing
-            try:
-                val = owner.param[e.name].serialize(e.new)
-            except Exception:
-                val = e.new
-            if not isinstance(val, str):
-                val = json.dumps(val)
-            serialized[matches[0][e.name]] = val
+            serialized[matches[0][e.name]] = self._serialize_query_value(owner, e.name, e.new)
         with self._writing_url(replace):
             self.update_query(**{k: v for k, v in serialized.items() if v is not None})
+
+    def _write_corrections(
+        self, owner: param.Parameterized, parameters: Mapping[str, str],
+        touched: list[str], applied: Mapping[str, t.Any]
+    ) -> None:
+        corrections = {}
+        for name in dict.fromkeys(touched):
+            value = getattr(owner, name)
+            try:
+                if name in applied and is_equal(value, applied[name]):
+                    continue
+            except Exception:
+                pass
+            corrections[parameters[name]] = self._serialize_query_value(owner, name, value)
+        if corrections:
+            with self._writing_url(True):
+                self.update_query(**corrections)
+
+    @staticmethod
+    def _serialize_query_value(owner: param.Parameterized, name: str, value: t.Any) -> t.Any:
+        try:
+            val = owner.param[name].serialize(value)
+        except Exception:
+            val = value
+        if not isinstance(val, str):
+            val = json.dumps(val)
+        return val
 
     @property
     def query_params(self) -> dict[str, t.Any]:
@@ -573,8 +604,11 @@ class Location(Syncable):
         if pathname is None:
             pathname = self._path_anchor or self.pathname
         parts = pathname.rstrip('/').split('/')
-        if self._depth:
-            parts = parts[:max(len(parts) - self._depth, 1)]
+        removed = 0
+        while len(parts) > 1 and removed < self._depth:
+            removed += bool(parts.pop())
+        while len(parts) > 1 and not parts[-1]:
+            parts.pop()
         return '/'.join(parts)
 
     @property
@@ -595,7 +629,8 @@ class Location(Syncable):
         Whether the URL change being applied is a navigation the user
         made with the Back or Forward buttons of the browser, e.g. for a
         watcher of a synced parameter to tell it apart from a change the
-        app made itself.
+        app made itself. The browser reports a click on a link to an
+        anchor of the page the same way, so it counts as one.
         """
         return self._navigating
 

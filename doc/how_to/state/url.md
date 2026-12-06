@@ -156,7 +156,7 @@ location.navigate('/projects/beta', replace=True)  # e.g. a redirect
 share = location.url('/projects/beta', absolute=True)
 ```
 
-While the browser applies a Back or Forward navigation `location.navigating` is True, so a watcher of a synced parameter can tell it apart from a change the app made. Browsers do not let an app cancel such a navigation, but it can move back, e.g. to keep the user on a page with unsaved changes:
+While the browser applies a Back or Forward navigation `location.navigating` is True, as it is for a click on a link to an anchor on the page, which the browser reports the same way, so a watcher of a synced parameter can tell it apart from a change the app made. Browsers do not let an app cancel such a navigation, but it can move back, e.g. to keep the user on a page with unsaved changes:
 
 ```python
 def guard(event):

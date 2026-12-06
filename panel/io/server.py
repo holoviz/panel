@@ -103,7 +103,9 @@ from .resources import (
     LOCAL_DIST, Resources, _env, bundle_resources, dedupe_template_resources,
     patch_model_css, resolve_custom_path,
 )
-from .routes import _SUBPATH_ROUTE, _SUBPATH_TEMPLATE, subpath_param
+from .routes import (
+    _SUBPATH_ROUTE, _SUBPATH_TEMPLATE, route_specificity, subpath_param,
+)
 from .session import generate_session
 from .state import set_curdoc, state
 from .threads import StoppableThread
@@ -1253,8 +1255,9 @@ def _match_subpath_routes_last(app: tornado.web.Application) -> None:
         else:
             other.append(rule)
     if subpath:
-        # Routes with a longer prefix are more specific
-        subpath.sort(key=lambda rule: -len(rule.target_kwargs['application_context'].url))
+        subpath.sort(key=lambda rule: tuple(
+            -n for n in route_specificity(rule.target_kwargs['application_context'].url)
+        ))
         rules[:] = other + subpath + index
 
 
