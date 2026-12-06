@@ -189,7 +189,13 @@ class DataTabulator(HTMLBox):
 
     page_size = Nullable(Int)
 
+    page_size_options = List(Int)
+
     max_page = Int()
+
+    placeholder = Nullable(String)
+
+    row_count = Int(default=0)
 
     sorters = List(Dict(String, String))
 
