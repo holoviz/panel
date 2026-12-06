@@ -50,6 +50,37 @@ function url_key(url: string): string {
 }
 
 /**
+ * Resolves the relative addresses of an import map against the document.
+ *
+ * es-module-shims resolves them against the url the page was loaded at,
+ * whereas the server emits them relative to the route the session is on
+ * (`state.rel_path`), which follows in-page navigation. Resolving them
+ * here keeps both in agreement, as `module_url` does for modules.
+ */
+function absolute_import_map(map: any): any {
+  const relative = (address: string) => /^(\/|\.\/|\.\.\/)/.test(address)
+  const absolute_url = (address: string) => new URL(address, document.baseURI).href
+  const resolve = (addresses: any) => {
+    const resolved: {[key: string]: any} = {}
+    for (const [key, address] of Object.entries(addresses ?? {})) {
+      resolved[key] = typeof address === "string" && relative(address) ? absolute_url(address) : address
+    }
+    return resolved
+  }
+  const absolute = {...map}
+  if (map.imports != null) {
+    absolute.imports = resolve(map.imports)
+  }
+  if (map.scopes != null) {
+    absolute.scopes = {}
+    for (const [scope, addresses] of Object.entries(map.scopes)) {
+      absolute.scopes[relative(scope) ? absolute_url(scope) : scope] = resolve(addresses)
+    }
+  }
+  return absolute
+}
+
+/**
  * Absolutizes a module url.
  *
  * `importShim` resolves anything that does not start with a scheme, `/`,
@@ -669,7 +700,7 @@ export class ResourceRegistry {
 
   add_import_map(map: any): void {
     try {
-      (globalThis as any).importShim.addImportMap({...map})
+      (globalThis as any).importShim.addImportMap(absolute_import_map(map))
     } catch (e) {
       console.warn(`Failed to add import map: ${e}`)
     }

@@ -260,3 +260,46 @@ def test_disabling_reload_does_not_reload_page(page):
 
     time.sleep(1)
     assert page.evaluate("() => window.__marker") is True
+
+
+class RelativeImportMap(pn.custom.JSComponent):
+
+    _esm = """
+    import {value} from "relative-module"
+
+    export function render({el}) {
+      el.innerHTML = `<span class="relative-module">${value}</span>`
+    }
+    """
+
+    @classmethod
+    def _process_importmap(cls):
+        rel_path = pn.state.rel_path or '.'
+        return {'imports': {'relative-module': f'{rel_path}/assets/module.js'}}
+
+
+@pytest.mark.parametrize('prefix', ['', '/prefix'], ids=['root', 'prefix'])
+def test_import_map_resolves_against_the_route_after_in_page_navigation(page, tmp_path, prefix):
+    (tmp_path / 'module.js').write_text('export const value = "loaded"', encoding='utf-8')
+
+    def app():
+        layout = pn.Column()
+
+        def navigate():
+            pn.state.location.pathname = f'{prefix}/data'
+            layout.append(RelativeImportMap())
+
+        pn.state.onload(navigate)
+        return layout
+
+    failed = []
+    page.on('response', lambda r: r.status >= 400 and failed.append(r.url))
+
+    serve_component(
+        page, {'admin/[^/]+': app, 'data': app}, suffix=f'{prefix}/admin/users',
+        prefix=prefix, static_dirs={'assets': str(tmp_path)}
+    )
+
+    expect(page.locator('.relative-module')).to_have_text('loaded')
+    assert page.evaluate('window.location.pathname') == f'{prefix}/data'
+    assert [url for url in failed if 'favicon' not in url] == []
