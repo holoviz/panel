@@ -4150,3 +4150,20 @@ def test_tabulator_header_align_index_stays_left(document, comm):
 
     aligns = {c['field']: c.get('headerHozAlign') for c in model.configuration['columns']}
     assert aligns == {'id': None, 'value': 'right'}
+
+
+def test_tabulator_theme_change_keeps_native_design_stylesheets(document, comm):
+    from bokeh.models import ImportedStyleSheet
+
+    from panel.theme import Native
+
+    table = Tabulator(pd.DataFrame({'a': [1, 2]}), design=Native)
+    model = table.get_root(document, comm)
+
+    table.theme = 'midnight'
+
+    urls = [s.url for s in model.stylesheets if isinstance(s, ImportedStyleSheet)]
+    assert any('/css/loading.css' in url for url in urls)
+    assert any(url.endswith('native.css') for url in urls)
+    assert any(url.endswith('tabulator_midnight.min.css') for url in urls)
+    assert not any(url.endswith('tabulator_simple.min.css') for url in urls)

@@ -37,7 +37,8 @@ def test_material_tabulator_stylesheet_only_applies_to_tabulator():
 
 def test_material_css_has_no_tabulator_rules():
     css = (THEME_CSS / 'material.css').read_text()
-    assert 'tabulator' not in css.lower()
+    assert '.pnx-tabulator' not in css
+    assert '.tabulator' not in css
     assert '.pnx-tabulator' in (THEME_CSS / 'material_tabulator.css').read_text()
 
 

@@ -421,8 +421,12 @@ def test_tabulator_buttons_class_and_no_sort(page, df_mixed):
     expect(header).to_have_count(1)
     expect(header).not_to_have_class(re.compile('tabulator-sortable'))
 
+    first_index = page.locator('.tabulator-row').first.locator('.tabulator-cell[tabulator-field="index"]')
+    expect(first_index).to_have_text(str(df_mixed.index[0]))
+
     header.click()
-    page.wait_for_timeout(200)
+    expect(header).not_to_have_attribute('aria-sort', re.compile('ascending|descending'))
+    expect(first_index).to_have_text(str(df_mixed.index[0]))
     assert widget.sorters == []
 
 
