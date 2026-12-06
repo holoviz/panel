@@ -361,7 +361,7 @@ def _is_destroyed(doc: Document) -> bool:
     # bokeh has no destroyed flag, Document.destroy deletes the roots
     return not hasattr(doc, '_roots')
 
-def _clear_document_state(doc: Document) -> None:
+def _clear_document_state(doc: Document, *, keep_notifications: bool = False) -> None:
     """
     Drops the Document from the per-Document registries on ``state``.
 
@@ -373,6 +373,8 @@ def _clear_document_state(doc: Document) -> None:
     for attr in dir(state):
         # _param_watchers is deprecated in Param 2.0 and will raise a warning
         if not attr.startswith('_') or attr == "_param_watchers":
+            continue
+        if keep_notifications and attr == '_notifications':
             continue
         state_obj = getattr(state, attr)
         if isinstance(state_obj, weakref.WeakKeyDictionary) and doc in state_obj:
@@ -934,7 +936,13 @@ def _destroy_document(self, session):
         task.cancel()
 
     # Clean up pn.state to avoid tasks getting executed on dead session
-    _clear_document_state(self)
+    # The session-destroyed callback still needs the notification lookup.
+    _clear_document_state(
+        self,
+        keep_notifications=(
+            session is not None and state._destroy_session in self.session_destroyed_callbacks
+        ),
+    )
 
     # Schedule GC
     global _panel_last_cleanup

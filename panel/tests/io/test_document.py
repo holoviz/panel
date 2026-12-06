@@ -1242,9 +1242,11 @@ def test_destroy_document_releases_document_held_by_model():
     assert ref() is None
 
 
-def test_server_session_destroyed_releases_document():
+@pytest.mark.parametrize('notifications', [False, True])
+def test_server_session_destroyed_releases_document(notifications):
     refs = []
     def app():
+        pn.config.notifications = notifications
         refs.append(weakref.ref(state.curdoc))
         return pn.Column(IntSlider(), pn.pane.Markdown('# Title'))
 

@@ -536,7 +536,9 @@ export class DataTabulatorView extends HTMLBoxView {
       for (const row of this.tabulator.rowManager.getRows()) {
         if (row.cells.length > 1) {
           row.cells[0].layoutElement()
-          row.cells[1].element.innerText = expanded.has(row.data._index) ? "▼" : "►"
+          const is_expanded = expanded.has(row.data._index)
+          row.cells[1].element.innerText = is_expanded ? "▼" : "►"
+          row.cells[1].element.setAttribute("aria-expanded", String(is_expanded))
         }
       }
       // If content is embedded, views may not have been
@@ -1258,7 +1260,9 @@ export class DataTabulatorView extends HTMLBoxView {
 
   _expand_render(cell: any): string {
     const index = cell._cell.row.data._index
-    return as_set(this.model.expanded).has(index) ? "▼" : "►"
+    const expanded = as_set(this.model.expanded).has(index)
+    cell.getElement().setAttribute("aria-expanded", String(expanded))
+    return expanded ? "▼" : "►"
   }
 
   _update_expand(cell: any): void {
@@ -1320,6 +1324,8 @@ export class DataTabulatorView extends HTMLBoxView {
         if (column.formatter === "expand") {
           const expand = {
             hozAlign: "center",
+            cssClass: "pnx-expand",
+            headerSort: false,
             cellClick: (_: any, cell: any) => {
               this._update_expand(cell)
             },
@@ -1428,6 +1434,8 @@ export class DataTabulatorView extends HTMLBoxView {
       const button_column = {
         formatter: button_formatter,
         hozAlign: "center",
+        cssClass: "pnx-button",
+        headerSort: false,
         cellClick: (_: any, cell: any) => {
           const index = cell.getData()._index
           const event = new CellClickEvent(col, index)
