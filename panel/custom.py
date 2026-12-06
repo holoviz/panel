@@ -300,6 +300,11 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
     _esm: t.ClassVar[str | os.PathLike] = ""
 
+    # Imports `panel compile` leaves out of the bundle, which resolve
+    # through the import map when the bundle is loaded, e.g. to share the
+    # React of another bundle. A trailing slash marks a prefix.
+    _esm_externals: t.ClassVar[list[str]] = []
+
     _esm_shared: t.ClassVar[dict[str, str | os.PathLike]] = {}
 
     # Specifies exports to make available to JS in a bundled file

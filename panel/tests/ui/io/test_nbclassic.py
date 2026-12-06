@@ -187,7 +187,9 @@ def _enable_jupyter_bokeh(page):
         ('jsoneditor', "pn.widgets.JSONEditor(value={'answer': 42}, height=160)", '.jsoneditor'),
         ('echarts', "pn.pane.ECharts({'xAxis': {}, 'yAxis': {}, 'series': []}, height=180)", '[_echarts_instance_]'),
         ('vega', "pn.pane.Vega({'$schema': 'https://vega.github.io/schema/vega-lite/v5.json', 'mark': 'bar', 'data': {'values': []}}, height=180)", '.vega-embed'),
-        ('deckgl', "pn.pane.DeckGL({'initialViewState': {'longitude': 0, 'latitude': 0, 'zoom': 1}, 'layers': []}, height=180)", '.deckgl canvas'),
+        # Without WebGL2, e.g. on Linux CI, the pane renders a message instead
+        ('deckgl', "pn.pane.DeckGL({'initialViewState': {'longitude': 0, 'latitude': 0, 'zoom': 1}, 'layers': []}, height=180)",
+         '.deckgl canvas, .deckgl-unavailable'),
         ('terminal', 'pn.widgets.Terminal(height=100)', '.xterm'),
         ('katex', "pn.pane.LaTeX(r'$E = mc^2$')", '.katex'),
         ('plotly', "pn.pane.Plotly({'data': [{'type': 'bar', 'y': [1, 2, 3]}], 'layout': {}}, height=200)", '.js-plotly-plot'),

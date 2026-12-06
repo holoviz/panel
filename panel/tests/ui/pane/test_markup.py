@@ -1,5 +1,6 @@
 from html import escape
 
+import pandas as pd
 import pytest
 
 pytest.importorskip("playwright")
@@ -11,12 +12,29 @@ from panel.layout import Column, Row
 from panel.models import HTML
 from panel.models.markup import HTMLStreamEvent
 from panel.pane import (
-    HTML as HTMLPane, Alert, Markdown, Str,
+    HTML as HTMLPane, Alert, DataFrame, Markdown, Str,
 )
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import Button
 
 pytestmark = pytest.mark.ui
+
+
+@pytest.mark.parametrize(('justify', 'alignment'), [
+    (None, 'right'), ('left', 'left'), ('center', 'center'), ('right', 'right'),
+])
+def test_dataframe_header_justify(page, justify, alignment):
+    pane = DataFrame(
+        pd.DataFrame({'A': [100000000000000000], 'B': [2]}), justify=justify, width=400
+    )
+    serve_component(page, pane)
+
+    expect(page.locator('.panel-df thead th').nth(1)).to_have_css('text-align', alignment)
+    expect(page.locator('.panel-df tbody td').first).to_have_css('text-align', 'right')
+
+    pane.text_align = 'center'
+    expect(page.locator('.panel-df tbody td').first).to_have_css('text-align', 'center')
+    expect(page.locator('.panel-df thead th').nth(1)).to_have_css('text-align', alignment)
 
 
 def test_update_markdown_pane(page):

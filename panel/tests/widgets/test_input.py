@@ -12,8 +12,8 @@ from panel.models.widgets import EnterEvent
 from panel.widgets import (
     ArrayInput, Checkbox, ColorPicker, DatePicker, DateRangePicker,
     DatetimeInput, DatetimePicker, DatetimeRangeInput, DatetimeRangePicker,
-    FileInput, FloatInput, IntInput, LiteralInput, PasswordInput, StaticText,
-    TextAreaInput, TextInput, TimePicker,
+    DatetimeRangeSlider, FileInput, FloatInput, IntInput, LiteralInput,
+    PasswordInput, StaticText, TextAreaInput, TextInput, TimePicker,
 )
 
 
@@ -186,6 +186,119 @@ def test_datetime_range_picker(document, comm):
     # Check end value
     with pytest.raises(ValueError):
         datetime_range_picker._process_events({'value': '2018-09-10 00:00:01'})
+
+
+@pytest.mark.parametrize('convert', [lambda v: v, lambda v: v.date(), np.datetime64], ids=['datetime', 'date', 'numpy'])
+@pytest.mark.parametrize('old_bounds,new_bounds', [
+    ((2024, 2024), (2024, 2025)),
+    ((2024, 2024), (2023, 2024)),
+    ((2024, 2024), (2025, 2025)),
+    ((2024, 2024), (2023, 2023)),
+    ((2023, 2025), (2024, 2024)),
+], ids=['extend-end', 'extend-start', 'shift-forward', 'shift-backward', 'shrink'])
+def test_datetime_range_picker_update_bounds_and_value(document, comm, convert, old_bounds, new_bounds):
+    start = datetime(old_bounds[0], 1, 1)
+    end = datetime(old_bounds[1], 12, 31)
+    new_start = datetime(new_bounds[0], 1, 1)
+    new_end = datetime(new_bounds[1], 12, 31)
+    picker = DatetimeRangePicker(
+        start=convert(start), end=convert(end), value=(convert(start), convert(end))
+    )
+    model = picker.get_root(document, comm=comm)
+
+    picker.param.update(
+        start=convert(new_start), end=convert(new_end), value=(convert(new_start), convert(new_end))
+    )
+
+    assert picker.value == (convert(new_start), convert(new_end))
+    assert picker.param.value.bounds == (new_start, new_end)
+    assert model.min_date == new_start.isoformat()
+    assert model.max_date == new_end.isoformat()
+    assert model.value == f'{new_start:%Y-%m-%d %H:%M:%S} to {new_end:%Y-%m-%d %H:%M:%S}'
+
+
+@pytest.mark.parametrize('bound', ['start', 'end'])
+def test_datetime_range_picker_invalid_batched_value(document, comm, bound):
+    start = datetime(2024, 1, 1)
+    end = datetime(2024, 12, 31)
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+    model = picker.get_root(document, comm=comm)
+    new_bound = datetime(2023, 1, 1) if bound == 'start' else datetime(2025, 12, 31)
+    outside = datetime(2022, 1, 1) if bound == 'start' else datetime(2026, 12, 31)
+    value = (outside, end) if bound == 'start' else (start, outside)
+
+    with pytest.raises(ValueError):
+        picker.param.update(**{bound: new_bound, 'value': value})
+
+    assert picker.value == (start, end)
+    assert model.value == '2024-01-01 00:00:00 to 2024-12-31 00:00:00'
+
+
+def test_datetime_range_picker_temporary_bounds_and_value():
+    start, end = datetime(2024, 1, 1), datetime(2024, 12, 31)
+    new_start, new_end = datetime(2025, 1, 1), datetime(2025, 12, 31)
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+
+    with picker.param.update(start=new_start, end=new_end, value=(new_start, new_end)):
+        assert picker.value == (new_start, new_end)
+
+    assert picker.value == (start, end)
+    assert picker.param.value.bounds == (start, end)
+
+
+@pytest.mark.parametrize('value', [
+    (datetime(2023, 1, 1), datetime(2024, 12, 31)),
+    (datetime(2024, 1, 1), datetime(2025, 12, 31)),
+])
+def test_datetime_range_picker_rejects_outside_value(value):
+    start, end = datetime(2024, 1, 1), datetime(2024, 12, 31)
+    with pytest.raises(ValueError):
+        DatetimeRangePicker(start=start, end=end, value=value)
+
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+    with pytest.raises(ValueError):
+        picker.value = value
+    assert picker.value == (start, end)
+
+
+def test_datetime_range_picker_controls_follow_bounds():
+    start, end = datetime(2024, 1, 1), datetime(2024, 12, 31)
+    new_start, new_end = datetime(2025, 1, 1), datetime(2025, 12, 31)
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+    controls = picker.controls(parameters=['value'], jslink=False)
+    control = controls.select(DatetimeRangeSlider)[0]
+
+    picker.param.update(start=new_start, end=new_end, value=(new_start, new_end))
+
+    assert control.start == new_start
+    assert control.end == new_end
+    assert control.value == (new_start, new_end)
+
+
+def test_datetime_range_picker_bounds_are_per_instance():
+    start, end = datetime(2024, 1, 1), datetime(2024, 12, 31)
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+    other = picker.clone()
+    new_end = datetime(2025, 12, 31)
+
+    picker.param.update(end=new_end, value=(start, new_end))
+
+    assert other.value == (start, end)
+    assert other.param.value.bounds == (start, end)
+    assert picker.param.value.bounds == (start, new_end)
+
+
+def test_datetime_range_picker_value_before_bounds_is_rejected():
+    start, end = datetime(2024, 1, 1), datetime(2024, 12, 31)
+    new_end = datetime(2025, 12, 31)
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+
+    with pytest.raises(ValueError):
+        picker.param.update(value=(start, new_end), end=new_end)
+
+    assert picker.value == (start, end)
+    assert picker.end == end
+    assert picker.param.value.bounds == (start, end)
 
 
 def test_time_picker(document, comm):

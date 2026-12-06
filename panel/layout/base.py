@@ -675,6 +675,25 @@ class NamedListLike(param.Parameterized):
         #        replaced by watch precedence support in param
         self.param.watchers['objects']['value'].reverse()
 
+    @property
+    def labels(self) -> tuple[str, ...]:
+        """
+        The labels (e.g. tab or section titles) of the objects, in order.
+
+        Assign a sequence with one label per object to relabel them in place.
+        """
+        return tuple(self._names)
+
+    @labels.setter
+    def labels(self, labels: Iterable[str]) -> None:
+        labels = list(labels)
+        if len(labels) != len(self):
+            raise ValueError(
+                f'{type(self).__name__} has {len(self)} objects, but '
+                f'{len(labels)} labels were supplied.'
+            )
+        self[:] = list(zip(labels, self.objects, strict=True))
+
     def _to_object_and_name(self, item):
         from ..pane import panel
         if isinstance(item, tuple):

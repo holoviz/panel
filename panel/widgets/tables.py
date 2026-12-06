@@ -245,6 +245,7 @@ class BaseTable(ReactiveData, Widget):
     def __init__(self, value=None, **params):
         self._renamed_cols = {}
         self._filters = []
+        self._filter_watchers = {}
         self._edited_indexes = []
         super().__init__(value=value, **params)
         self._internal_callbacks.extend([
@@ -626,7 +627,7 @@ class BaseTable(ReactiveData, Widget):
             return self._filter_indexless(df, header_filters, internal_filters)
         filters = []
         for col_name, filt in (self._filters if internal_filters else []):
-            if col_name is not None and col_name not in df.columns:
+            if col_name is not None and col_name not in df.columns and col_name not in df.index.names:
                 continue
             if isinstance(filt, (FunctionType, MethodType, partial)):
                 res = filt(df)
@@ -641,7 +642,10 @@ class BaseTable(ReactiveData, Widget):
                 val = getattr(filt.owner, filt.name)
             else:
                 val = filt
-            column = df[col_name]
+            if col_name in df.columns:
+                column = df[col_name]
+            else:
+                column = df.index.get_level_values(col_name).to_series(index=df.index)
             if val is None:
                 continue
             elif np.isscalar(val):
@@ -862,7 +866,8 @@ class BaseTable(ReactiveData, Widget):
                                  'declared.')
             deps = [filter]
         for dep in deps:
-            dep.owner.param.watch(self._update_cds, dep.name)
+            watcher = dep.owner.param.watch(self._update_cds, dep.name)
+            self._filter_watchers.setdefault(id(filter), []).append(watcher)
         self._filters.append((column, filter))
         self._update_cds()
 
@@ -870,8 +875,16 @@ class BaseTable(ReactiveData, Widget):
         """
         Removes a filter which was previously added.
         """
+        if not (
+            isinstance(filter, (tuple, list, set, FunctionType, MethodType, partial))
+            or np.isscalar(filter)
+        ):
+            filter = transform_reference(filter)
         self._filters = [(column, filt) for (column, filt) in self._filters
                          if filt is not filter]
+        for watcher in self._filter_watchers.pop(id(filter), []):
+            owner = watcher.cls if watcher.inst is None else watcher.inst
+            owner.param.unwatch(watcher)
         self._update_cds()
 
     def _process_column(self, values: TDataColumn, col: str, df: pd.DataFrame | None = None):
@@ -1599,7 +1612,9 @@ class Tabulator(BaseTable):
 
     header_align = param.ClassSelector(default={}, nested_refs=True, class_=(dict, str), doc="""
         A mapping from column name to alignment or a fixed column
-        alignment, which should be one of 'left', 'center', 'right'.""")
+        alignment, which should be one of 'left', 'center', 'right'.
+        A header without an alignment follows the alignment of its
+        column, e.g. numbers are right aligned.""")
 
     header_filters = param.ClassSelector(class_=(bool, dict), nested_refs=True, doc="""
         Whether to enable filters in the header or dictionary
@@ -1721,6 +1736,7 @@ class Tabulator(BaseTable):
     _manual_params: t.ClassVar[list[str]] = BaseTable._manual_params + _config_params
 
     _priority_changes: t.ClassVar[list[str]] = ['data', 'filters']
+    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'theme')
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
         'selection': None, 'row_content': None, 'row_height': None,
@@ -2709,6 +2725,18 @@ class Tabulator(BaseTable):
             elif index in self.header_align or field in self.header_align:
                 col_dict['headerHozAlign'] = _get_value_from_keys(self.header_align, index, field)  # type: ignore
             formatter = _get_value_from_keys(self.formatters, index, field)
+            if 'headerHozAlign' not in col_dict:
+                if 'hozAlign' in col_dict:
+                    col_dict['headerHozAlign'] = col_dict['hozAlign']
+                elif not isinstance(formatter, (str, dict, JSCode)):
+                    # A Tabulator formatter given by name renders the cell itself,
+                    # so the default Bokeh formatter's alignment does not apply.
+                    spec = column.formatter
+                    align = spec.get('text_align') if isinstance(spec, dict) else getattr(spec, 'text_align', None)
+                    if isinstance(align, dict):
+                        align = align.get('value')
+                    if align in ('center', 'right'):
+                        col_dict['headerHozAlign'] = align
             if isinstance(formatter, (str, JSCode)):
                 col_dict['formatter'] = formatter
             elif isinstance(formatter, dict):

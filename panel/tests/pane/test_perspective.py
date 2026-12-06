@@ -178,6 +178,83 @@ def test_perspective_pandas_stream_does_not_duplicate(document, comm):
     assert list(model.source.data['a']) == [1, 2, 3]
 
 
+@pytest.mark.parametrize('rollover', [None, 2])
+def test_perspective_pandas_stream_shares_columns(document, comm, rollover):
+    pd = pytest.importorskip('pandas', minversion='3.0.0')
+    psp = Perspective(pd.DataFrame({'a': [1, 2], 'b': [np.nan, 2.5]}))
+    model = psp.get_root(document, comm)
+
+    psp.stream({'a': [3], 'b': [3.5]}, rollover=rollover)
+
+    assert list(psp.object.columns) == ['a', 'b']
+    assert list(model.source.data['a']) == [1, 2, 3][-(rollover or 3):]
+    for col in psp.object.columns:
+        assert np.shares_memory(psp.object[col].to_numpy(), model.source.data[col])
+
+
+def test_perspective_pandas_stream_keeps_index(document, comm):
+    psp = Perspective(_pandas_frame({'a': [1, 2]}))
+    psp.get_root(document, comm)
+
+    psp.stream({'a': [3]})
+
+    assert list(psp.object.columns) == ['a']
+    model = psp.get_root(document, comm)
+    assert list(model.source.data['index']) == [0, 1, 2]
+
+
+@pytest.mark.parametrize('stream', [{'a': [1]}, {'a': 1}])
+def test_perspective_pandas_stream_into_empty(document, comm, stream):
+    pd = pytest.importorskip('pandas')
+    psp = Perspective(pd.DataFrame({'a': []}, dtype='int64'))
+    model = psp.get_root(document, comm)
+
+    psp.stream(stream)
+
+    assert list(model.source.data['index']) == [0]
+    assert list(model.source.data['a']) == [1]
+
+
+def test_perspective_pandas_patch_does_not_write_streamed_columns(document, comm):
+    psp = Perspective(_pandas_frame({'a': [1, 2]}))
+    model = psp.get_root(document, comm)
+    psp.stream({'a': [3]})
+    old = model.source.data['a']
+
+    psp.patch({'a': [(1, 20)]})
+
+    assert list(old) == [1, 2, 3]
+    assert list(model.source.data['a']) == [1, 20, 3]
+    assert list(psp.object['a']) == [1, 20, 3]
+
+
+def test_perspective_pandas_queued_updates(server_document):
+    from bokeh.document import Document
+    from bokeh.document.events import ColumnsPatchedEvent, ColumnsStreamedEvent
+
+    from panel.io.state import set_curdoc
+
+    psp = Perspective(_pandas_frame({'a': [10, 11]}))
+    server_document.session_context.session = None
+    model = psp.get_root(server_document)
+    server_document.add_root(model)
+    events = []
+    server_document.on_change(events.append)
+
+    with set_curdoc(Document()):
+        psp.stream({'a': [12]}, rollover=3)
+        psp.patch({'a': [(1, 20)]})
+        psp.stream({'a': [13]}, rollover=3)
+    callback, = server_document.session_callbacks
+    callback.callback()
+
+    events = [e for e in events if isinstance(e, (ColumnsStreamedEvent, ColumnsPatchedEvent))]
+    assert [type(e) for e in events] == [ColumnsStreamedEvent, ColumnsPatchedEvent, ColumnsStreamedEvent]
+    assert [e.rollover for e in events if isinstance(e, ColumnsStreamedEvent)] == [3, 3]
+    assert list(model.source.data['a']) == [20, 12, 13]
+    assert list(model.source.data['index']) == [1, 2, 3]
+
+
 @pytest.mark.parametrize('backend', [_pandas_frame, _polars_frame, _pyarrow_frame])
 def test_perspective_stream_new_view(backend, document, comm):
     psp = Perspective(backend({'a': [1, 2]}))
