@@ -278,16 +278,40 @@ class RelativeImportMap(pn.custom.JSComponent):
         return {'imports': {'relative-module': f'{rel_path}/assets/module.js'}}
 
 
+class ScopedImportMap(RelativeImportMap):
+
+    @classmethod
+    def _process_importmap(cls):
+        rel_path = pn.state.rel_path or '.'
+        return {
+            'imports': {'relative-module': f'{rel_path}/assets/scoped.js'},
+            'scopes': {cls._scope(rel_path): {'inner-module': f'{rel_path}/assets/module.js'}}
+        }
+
+    @classmethod
+    def _scope(cls, rel_path):
+        return f'{rel_path}/assets/'
+
+
+class BareScopeImportMap(ScopedImportMap):
+
+    @classmethod
+    def _scope(cls, rel_path):
+        return 'assets/'
+
+
+@pytest.mark.parametrize('component', [RelativeImportMap, ScopedImportMap, BareScopeImportMap], ids=['imports', 'scopes', 'bare-scope'])
 @pytest.mark.parametrize('prefix', ['', '/prefix'], ids=['root', 'prefix'])
-def test_import_map_resolves_against_the_route_after_in_page_navigation(page, tmp_path, prefix):
+def test_import_map_resolves_against_the_route_after_in_page_navigation(page, tmp_path, prefix, component):
     (tmp_path / 'module.js').write_text('export const value = "loaded"', encoding='utf-8')
+    (tmp_path / 'scoped.js').write_text('export {value} from "inner-module"', encoding='utf-8')
 
     def app():
         layout = pn.Column()
 
         def navigate():
             pn.state.location.pathname = f'{prefix}/data'
-            layout.append(RelativeImportMap())
+            layout.append(component())
 
         pn.state.onload(navigate)
         return layout

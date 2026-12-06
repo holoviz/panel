@@ -49,33 +49,38 @@ function url_key(url: string): string {
   }
 }
 
+type ImportMap = {
+  imports?: {[specifier: string]: string}
+  scopes?: {[scope: string]: {[specifier: string]: string}}
+}
+
 /**
- * Resolves the relative addresses of an import map against the document.
- *
- * es-module-shims resolves them against the url the page was loaded at,
- * whereas the server emits them relative to the route the session is on
- * (`state.rel_path`), which follows in-page navigation. Resolving them
- * here keeps both in agreement, as `module_url` does for modules.
+ * es-module-shims resolves import map urls against the url the page was
+ * loaded at, but the server emits them relative to the current route
+ * (`state.rel_path`), which follows in-page navigation.
  */
-function absolute_import_map(map: any): any {
-  const relative = (address: string) => /^(\/|\.\/|\.\.\/)/.test(address)
-  const absolute_url = (address: string) => new URL(address, document.baseURI).href
-  const resolve = (addresses: any) => {
-    const resolved: {[key: string]: any} = {}
-    for (const [key, address] of Object.entries(addresses ?? {})) {
-      resolved[key] = typeof address === "string" && relative(address) ? absolute_url(address) : address
+function absolute_import_map(map: ImportMap): ImportMap {
+  const absolute_url = (url: string) => new URL(url, document.baseURI).href
+  // Bare addresses are invalid, but every scope key is a url
+  const relative_address = (address: string) => /^(\/|\.\/|\.\.\/)/.test(address)
+  const relative_scope = (scope: string) => !/^[a-z][a-z0-9+.-]*:/i.test(scope)
+  const resolve = (addresses: {[specifier: string]: string}) => {
+    const resolved: {[specifier: string]: string} = {}
+    for (const [specifier, address] of Object.entries(addresses)) {
+      resolved[specifier] = typeof address === "string" && relative_address(address) ? absolute_url(address) : address
     }
     return resolved
   }
-  const absolute = {...map}
+  const absolute: ImportMap = {...map}
   if (map.imports != null) {
     absolute.imports = resolve(map.imports)
   }
   if (map.scopes != null) {
-    absolute.scopes = {}
+    const scopes: {[scope: string]: {[specifier: string]: string}} = {}
     for (const [scope, addresses] of Object.entries(map.scopes)) {
-      absolute.scopes[relative(scope) ? absolute_url(scope) : scope] = resolve(addresses)
+      scopes[relative_scope(scope) ? absolute_url(scope) : scope] = resolve(addresses)
     }
+    absolute.scopes = scopes
   }
   return absolute
 }
