@@ -308,7 +308,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
     # 3. Named export (`{ <export>, ... }`): ("<export>", ...)
     _exports__: t.ClassVar[ExportSpec] = {}
 
-    _importmap: t.ClassVar[dict[t.Literal['imports', 'scopes'], dict[str,str]]] = {}
+    _importmap: t.ClassVar[dict[t.Literal['imports', 'scopes'], dict[str, t.Any]]] = {}
 
     _render_policy: t.Literal['manual', 'children'] = "children"
 

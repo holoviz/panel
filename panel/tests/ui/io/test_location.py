@@ -465,3 +465,82 @@ def test_components_added_after_a_pathname_change_load_their_resources(page, pat
     expect(page.locator('.tabulator-row')).to_have_count(2)
     page.wait_for_function(_STYLESHEETS_SETTLED, timeout=15000)
     assert failed == []
+
+
+class RelativeImportMap(pn.custom.JSComponent):
+
+    _esm = """
+    import {value} from "relative-module"
+
+    export function render({el}) {
+      el.innerHTML = `<span class="relative-module">${value}</span>`
+    }
+    """
+
+    @classmethod
+    def _process_importmap(cls):
+        rel_path = pn.state.rel_path or '.'
+        return {'imports': {'relative-module': f'{rel_path}/assets/module.js'}}
+
+
+class ScopedImportMap(RelativeImportMap):
+
+    @classmethod
+    def _process_importmap(cls):
+        rel_path = pn.state.rel_path or '.'
+        return {
+            'imports': {'relative-module': f'{rel_path}/assets/scoped.js'},
+            'scopes': {cls._scope(rel_path): {'inner-module': f'{rel_path}/assets/module.js'}}
+        }
+
+    @classmethod
+    def _scope(cls, rel_path):
+        return f'{rel_path}/assets/'
+
+
+class BareScopeImportMap(ScopedImportMap):
+
+    @classmethod
+    def _scope(cls, rel_path):
+        return 'assets/'
+
+
+# A relative scope like 'assets/' resolves against the loaded page, so it
+# only matches the modules under /assets/ when the page loaded at the top.
+@pytest.mark.parametrize('loaded, target, component', [
+    ('/admin/users', '/', RelativeImportMap),
+    ('/admin/users', '/', ScopedImportMap),
+    ('/', '/a/b/c', RelativeImportMap),
+    ('/', '/a/b/c', ScopedImportMap),
+    ('/', '/a/b/c', BareScopeImportMap),
+], ids=[
+    'deep-to-shallow-imports', 'deep-to-shallow-scopes', 'shallow-to-deep-imports',
+    'shallow-to-deep-scopes', 'shallow-to-deep-bare-scope',
+])
+@pytest.mark.parametrize('prefix', ['', '/prefix'], ids=['root', 'prefix'])
+def test_import_map_resolves_against_the_loaded_page_after_in_page_navigation(page, tmp_path, prefix, loaded, target, component):
+    (tmp_path / 'module.js').write_text('export const value = "loaded"', encoding='utf-8')
+    (tmp_path / 'scoped.js').write_text('export {value} from "inner-module"', encoding='utf-8')
+
+    def app():
+        layout = pn.Column()
+
+        def navigate():
+            pn.state.location.navigate(target)
+            layout.append(component())
+
+        pn.state.onload(navigate)
+        return layout
+
+    failed = []
+    page.on('response', lambda r: r.status >= 400 and failed.append(r.url))
+
+    serve_component(
+        page, {'/app/{subpath:path}': app}, suffix=f'{prefix}/app{loaded.rstrip("/")}',
+        prefix=prefix, static_dirs={'assets': str(tmp_path)}
+    )
+
+    expect(page.locator('.relative-module')).to_have_text('loaded')
+    expected = f'{prefix}/app{target.rstrip("/")}'
+    wait_until(lambda: page.evaluate('window.location.pathname').rstrip('/') == expected, page)
+    assert [url for url in failed if 'favicon' not in url] == []
