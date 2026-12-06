@@ -2529,6 +2529,18 @@ class Tabulator(BaseTable):
             properties['select_mode'] = self.selectable
         return properties
 
+    def _update_properties(self, *events: param.parameterized.Event, doc: Document) -> dict[str, t.Any]:
+        changes = {event.name: event.new for event in events}
+        # The theme is sent as a stylesheet, so a theme change has to
+        # resend the design's stylesheets along with it.
+        if 'theme' in changes and 'stylesheets' not in changes:
+            changes['stylesheets'] = self.stylesheets
+        if 'stylesheets' in changes and self._design:
+            params, _ = self._design.params(self, doc)
+            if 'stylesheets' in params:
+                changes['stylesheets'] = params['stylesheets'] + changes['stylesheets']
+        return self._process_param_change(changes)
+
     def _process_param_change(self, params):
         if 'theme' in params or 'stylesheets' in params:
             theme_url = self._get_theme(params.pop('theme', self.theme))

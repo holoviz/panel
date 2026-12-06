@@ -47,3 +47,18 @@ def test_material_subclass_replaces_tabulator_stylesheet():
     assert TABULATOR_CSS not in urls
     assert MATERIAL_CSS in urls
     assert params['theme'] == 'default'
+
+
+def test_material_tabulator_theme_change_keeps_design_stylesheets(document, comm):
+    import pandas as pd
+
+    table = Tabulator(pd.DataFrame({'a': [1, 2]}), design=Material)
+    model = table.get_root(document, comm)
+
+    table.theme = 'midnight'
+
+    urls = [s.url for s in model.stylesheets if isinstance(s, ImportedStyleSheet)]
+    assert MATERIAL_CSS in urls
+    assert TABULATOR_CSS in urls
+    assert any(url.endswith('tabulator_midnight.min.css') for url in urls)
+    assert not any(url.endswith('tabulator_materialize.min.css') for url in urls)
