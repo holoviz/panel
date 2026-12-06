@@ -1612,7 +1612,9 @@ class Tabulator(BaseTable):
 
     header_align = param.ClassSelector(default={}, nested_refs=True, class_=(dict, str), doc="""
         A mapping from column name to alignment or a fixed column
-        alignment, which should be one of 'left', 'center', 'right'.""")
+        alignment, which should be one of 'left', 'center', 'right'.
+        A header without an alignment follows the alignment of its
+        column, e.g. numbers are right aligned.""")
 
     header_filters = param.ClassSelector(class_=(bool, dict), nested_refs=True, doc="""
         Whether to enable filters in the header or dictionary
@@ -1734,6 +1736,7 @@ class Tabulator(BaseTable):
     _manual_params: t.ClassVar[list[str]] = BaseTable._manual_params + _config_params
 
     _priority_changes: t.ClassVar[list[str]] = ['data', 'filters']
+    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'theme')
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
         'selection': None, 'row_content': None, 'row_height': None,
@@ -2722,6 +2725,18 @@ class Tabulator(BaseTable):
             elif index in self.header_align or field in self.header_align:
                 col_dict['headerHozAlign'] = _get_value_from_keys(self.header_align, index, field)  # type: ignore
             formatter = _get_value_from_keys(self.formatters, index, field)
+            if 'headerHozAlign' not in col_dict:
+                if 'hozAlign' in col_dict:
+                    col_dict['headerHozAlign'] = col_dict['hozAlign']
+                elif not isinstance(formatter, (str, dict, JSCode)):
+                    # A Tabulator formatter given by name renders the cell itself,
+                    # so the default Bokeh formatter's alignment does not apply.
+                    spec = column.formatter
+                    align = spec.get('text_align') if isinstance(spec, dict) else getattr(spec, 'text_align', None)
+                    if isinstance(align, dict):
+                        align = align.get('value')
+                    if align in ('center', 'right'):
+                        col_dict['headerHozAlign'] = align
             if isinstance(formatter, (str, JSCode)):
                 col_dict['formatter'] = formatter
             elif isinstance(formatter, dict):
