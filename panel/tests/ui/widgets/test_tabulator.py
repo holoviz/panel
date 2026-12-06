@@ -1282,9 +1282,13 @@ def test_tabulator_alignment_header_default(page, df_mixed):
 
     serve_component(page, widget)
 
-    # The default header alignment is left
-    for col in df_mixed.columns:
-        expect(page.locator(f'text="{col}"')).to_have_css('text-align', 'left')
+    # Headers follow the alignment of their column
+    expected = {
+        'int': 'right', 'float': 'right', 'str': 'left', 'bool': 'center',
+        'date': 'right', 'datetime': 'right'
+    }
+    for col, align in expected.items():
+        expect(page.locator(f'text="{col}"')).to_have_css('text-align', align)
 
 
 def test_tabulator_alignment_text_default(page, df_mixed):
