@@ -48,8 +48,8 @@ from ..io.resources import DIST_DIR
 from ..io.rest import REST_PROVIDERS
 from ..io.server import (
     INDEX_HTML, _path_template_to_tornado_route, _quote_non_ascii,
-    admin_auth_patterns, get_session_info_routes, get_static_routes,
-    set_curdoc, subpath_routes,
+    admin_auth_patterns, display_route, get_session_info_routes,
+    get_static_routes, set_curdoc, subpath_routes,
 )
 from ..io.state import state
 from ..util import edit_readonly, fullpath
@@ -480,6 +480,14 @@ class Serve(_BkServe):
             if f'/{index}' in applications:
                 applications['/'] = applications[f'/{index}']
         if getattr(args, 'subpaths', None) is not None:
+            known = {display_route(route).strip('/') for route in applications}
+            for name in args.subpaths:
+                if name.strip('/') not in known:
+                    log.warning(
+                        "--subpaths %r does not match a served application, "
+                        "the applications are: %s", name,
+                        ', '.join(sorted(repr(r) for r in known)) or 'none'
+                    )
             applications = subpath_routes(applications, args.subpaths or True)
         if getattr(args, 'server', 'tornado') == 'tornado':
             # Starlette matches the decoded path, so ASGI routes stay raw
@@ -1221,6 +1229,12 @@ class Serve(_BkServe):
         if "DASK_DISTRIBUTED__LOGGING__BOKEH" not in os.environ:
             os.environ["DASK_DISTRIBUTED__LOGGING__BOKEH"] = "info"
         args.dev = None
+        subpaths = getattr(args, 'subpaths', None)
+        if subpaths:
+            # nargs='*' makes --subpaths take the files that follow it
+            files = [name for name in subpaths if os.path.isfile(name)]
+            args.files = [*args.files, *files]
+            args.subpaths = [name for name in subpaths if name not in files]
         if getattr(args, 'server', 'tornado') == 'tornado':
             super().invoke(args)
         else:

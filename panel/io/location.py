@@ -170,6 +170,36 @@ def _app_route() -> str | None:
         return None
 
 
+# Paths below an app that the server handles itself, e.g. the websocket
+_RESERVED_LAST_SEGMENTS = ('ws', 'autoload.js')
+_RESERVED_FIRST_SEGMENT = 'static'
+_RESERVED_DOC = 'its websocket, autoload script and static files'
+
+_UNSAFE_PATH_CHARS = re.compile(r'[\\?#\x00-\x1f\x7f]')
+
+
+def _validate_path(path: str) -> None:
+    """
+    Rejects a path that could leave the root of the app or that a browser
+    would read differently than it is written: backslashes and control
+    characters, which browsers turn into slashes or drop, ``.`` and ``..``
+    segments, including encoded ones, and ``?`` or ``#``, which would end
+    the path.
+    """
+    if _UNSAFE_PATH_CHARS.search(path):
+        raise ValueError(
+            f'The path {path!r} contains a backslash, a control '
+            'character, "?" or "#". Pass the query and fragment as the '
+            'query and hash arguments.'
+        )
+    for segment in path.split('/'):
+        if urlparse.unquote(segment) in ('.', '..'):
+            raise ValueError(
+                f'The path {path!r} contains a "." or ".." segment, which '
+                'could leave the root of the app.'
+            )
+
+
 class Location(Syncable):
     """
     The Location component can be made available in a server context
@@ -237,6 +267,7 @@ class Location(Syncable):
         self._path_anchor: str | None = None
         # The number of segments of that pathname below the root
         self._depth = 0
+        self._reserved_warned: set[str] = set()
         # The pathname of the page as the browser loaded it
         self._loaded_pathname: str | None = None
         self.param.watch(self._update_synced, ['search'])
@@ -527,7 +558,7 @@ class Location(Syncable):
         if root and pathname != root and not pathname.startswith(f'{root}/'):
             pathname = f'{root}{pathname}'
         self._path_anchor = pathname
-        self._depth = self._subpath_depth()
+        self._depth = self._subpath_depth(pathname)
 
     @property
     def root(self) -> str:
@@ -581,6 +612,9 @@ class Location(Syncable):
         ----------
         path (str):
           The path relative to the root of the app, e.g. ``/projects/alpha``.
+          It may not contain ``.`` or ``..`` segments, backslashes, control
+          characters, ``?`` or ``#``, so that it cannot leave the root of
+          the app; use ``query`` and ``hash`` for the latter two.
         query (dict or str):
           The query parameters, as a dictionary or an encoded string.
         hash (str):
@@ -589,6 +623,7 @@ class Location(Syncable):
           Whether to include the protocol, host and port, e.g. for a link
           to share.
         """
+        _validate_path(path)
         url = self.root + '/' + path.lstrip('/')
         if url != '/' and path in ('', '/'):
             url = url.rstrip('/')
@@ -614,7 +649,8 @@ class Location(Syncable):
         ----------
         path (str):
           The path relative to the ``root`` the app is served on, e.g.
-          ``/projects/alpha``. The current path if None.
+          ``/projects/alpha``. The current path if None. See ``url`` for
+          the characters it may not contain.
         query (dict or str):
           The query parameters, replacing the current ones. The current
           query if None and none if empty.
@@ -650,12 +686,28 @@ class Location(Syncable):
         else:
             update()
 
-    def _subpath_depth(self) -> int:
+    def _subpath_depth(self, pathname: str) -> int:
+        """
+        The number of segments of the pathname the route captured as its
+        subpath. The route parameters are decoded, so an encoded slash
+        in the pathname, e.g. ``/app/a%2Fb``, is one segment there but two
+        in the parameter.
+        """
         name = subpath_param(_app_route())
         if name is None:
             return 0
-        subpath = state.route_params.get(name, '')
-        return len([part for part in subpath.split('/') if part])
+        decoded = [part for part in state.route_params.get(name, '').split('/') if part]
+        if not decoded:
+            return 0
+        raw = [part for part in pathname.split('/') if part]
+        for depth in range(1, len(raw) + 1):
+            tail = [
+                piece for part in raw[-depth:]
+                for piece in urlparse.unquote(part).split('/') if piece
+            ]
+            if tail == decoded:
+                return depth
+        return len(decoded)
 
     def _route_values(self, pathname: str) -> dict[str, str] | None:
         """
@@ -712,9 +764,24 @@ class Location(Syncable):
         if self._syncing or self._path_route is None:
             return
         pathname = self._render_path()
+        self._warn_reserved(pathname)
         if pathname != self.pathname:
             with self._writing_url(self._path_route.replace):
                 self.pathname = pathname
+
+    def _warn_reserved(self, pathname: str) -> None:
+        segments = [seg for seg in pathname[len(self.root):].split('/') if seg]
+        if not segments or pathname in self._reserved_warned:
+            return
+        if segments[-1] in _RESERVED_LAST_SEGMENTS or segments[0] == _RESERVED_FIRST_SEGMENT:
+            self._reserved_warned.add(pathname)
+            log.warning(
+                "The path %r is handled by the server rather than the app, "
+                "which serves %s, so reloading it does not show the app. "
+                "Avoid a path that ends in %s or starts with %r.",
+                pathname, _RESERVED_DOC, ' or '.join(map(repr, _RESERVED_LAST_SEGMENTS)),
+                _RESERVED_FIRST_SEGMENT
+            )
 
     def _update_path_synced(self, event: param.parameterized.Event | None = None) -> None:
         route = self._path_route

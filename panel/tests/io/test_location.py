@@ -563,6 +563,59 @@ def test_location_url_path_and_navigate():
     assert (location.pathname, location.search, model.replace) == ('/app/beta/tasks', '', False)
 
 
+@pytest.mark.parametrize('path', [
+    '/\\evil.com', '/a\\b', '/../other', '/a/../../other', '/./x', '/%2e%2E/x',
+    '/a?b=1', '/a#top', '/a\tb', '/\t/evil.com',
+])
+def test_location_url_rejects_unsafe_path(path):
+    location = Location(pathname='/app')
+    location._anchor_path()
+    with pytest.raises(ValueError):
+        location.url(path)
+    with pytest.raises(ValueError):
+        location.navigate(path)
+    assert location.pathname == '/app'
+
+
+def test_location_url_keeps_double_slash_under_root():
+    location = Location(pathname='/')
+    assert location.url('//evil.com') == '/evil.com'
+    assert location.url('/my project') == '/my project'
+
+
+@pytest.mark.parametrize('pathname,subpath,depth', [
+    ('/app/p%2Fq', 'p/q', 1),
+    ('/app/p/q%2Fr', 'p/q/r', 2),
+    ('/app/p/q', 'p/q', 2),
+])
+def test_location_root_with_encoded_slash_in_subpath(monkeypatch, pathname, subpath, depth):
+    monkeypatch.setattr('panel.io.location._app_route', lambda: '/app/{subpath:path}')
+    monkeypatch.setattr(type(state), 'route_params', property(lambda self: {'subpath': subpath}))
+    location = Location(pathname=pathname)
+    location._anchor_path()
+    assert location._depth == depth
+    assert location.root == '/app'
+    assert location.path == pathname[len('/app'):]
+
+
+def test_location_sync_path_warns_for_reserved_segments(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        'panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args)
+    )
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{path:path}')
+    obj.path = 'tasks/ws'
+    obj.path = 'tasks/ws'
+    obj.path = 'static/x'
+    obj.path = 'tasks'
+    warnings = [w for w in warnings if 'handled by the server' in w]
+    assert len(warnings) == 2
+    assert "'/app/tasks/ws'" in warnings[0] and "'/app/static/x'" in warnings[1]
+
+
 def test_location_root_without_server_is_the_pathname():
     location = Location(pathname='/')
     assert (location.root, location.path, location.url('/x')) == ('', '/', '/x')
