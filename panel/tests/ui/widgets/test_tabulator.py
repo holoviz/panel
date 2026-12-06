@@ -2583,6 +2583,18 @@ def test_tabulator_cell_click_event(page, df_mixed):
     assert values[-1] == ('str', 0, 'A')
 
 
+def test_tabulator_cell_click_event_disabled(page, df_mixed):
+    widget = Tabulator(df_mixed, disabled=True)
+
+    values = []
+    widget.on_click(lambda e: values.append((e.column, e.row, e.value)))
+
+    serve_component(page, widget)
+
+    page.locator('text="B"').click()
+    wait_until(lambda: values == [('str', 1, 'B')], page)
+
+
 def test_tabulator_edit_event(page, df_mixed):
     widget = Tabulator(df_mixed)
 
