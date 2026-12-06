@@ -5657,6 +5657,28 @@ def test_tabulator_page_size_options(page, pagination):
     expect(counter).to_have_text('1–10 of 12')
 
 
+@pytest.mark.parametrize('pagination', ['local', 'remote'])
+def test_tabulator_page_size_options_list_only_the_current_size(page, pagination):
+    df = pd.DataFrame({'a': range(100)})
+    widget = Tabulator(df, pagination=pagination, height=300, page_size_options=[10, 25])
+
+    serve_component(page, widget)
+
+    options = page.locator('.tabulator-page-size option')
+    wait_until(lambda: widget.page_size is not None, page)
+    expected = sorted({10, 25, widget.page_size})
+    expect(options).to_have_text([str(size) for size in expected])
+
+    widget.page_size = 7
+    expect(options).to_have_text(['7', '10', '25'])
+
+    widget.page_size = 13
+    expect(options).to_have_text(['10', '13', '25'])
+
+    widget.page_size = 25
+    expect(options).to_have_text(['10', '25'])
+
+
 def test_tabulator_theme_classes_redraw_rows(page):
     df = pd.DataFrame({'a': range(3)})
     widget = Tabulator(df, stylesheets=['.tall .tabulator-row .tabulator-cell { padding: 20px 4px; }'])

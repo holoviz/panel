@@ -1329,6 +1329,16 @@ def test_tabulator_placeholder_and_page_size_options(document, comm):
     assert model.page_size_options == [5, 10]
 
 
+def test_tabulator_page_size_options_must_be_positive():
+    with pytest.raises(ValueError, match='at least 1'):
+        Tabulator(pd.DataFrame({'a': [1]}), page_size_options=[0, 10])
+
+    table = Tabulator(pd.DataFrame({'a': [1]}), page_size_options=[10])
+    with pytest.raises(ValueError, match='at least 1'):
+        table.page_size_options = [-5]
+    assert table.page_size_options == [10]
+
+
 def test_tabulator_page_size_from_frontend(document, comm):
     df = pd.DataFrame({'a': range(30)})
     table = Tabulator(df, pagination='remote', page_size=10, page_size_options=[10, 25])

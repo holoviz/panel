@@ -949,6 +949,8 @@ export class DataTabulatorView extends HTMLBoxView {
       this.updatePage(pageno)
     })
     this.tabulator.on("pageSizeChanged", (size: number) => {
+      // Fired just before Tabulator rebuilds the selector from this list.
+      this.setPageSizeSelector(size)
       if (this._initializing || this.model.page_size_options.length === 0 || size === this.model.page_size) {
         return
       }
@@ -1149,8 +1151,7 @@ export class DataTabulatorView extends HTMLBoxView {
       configuration.sortMode = "remote"
     }
     if (this.model.pagination != null && this.model.page_size_options.length > 0) {
-      // Tabulator adds the current size to the list it is given, so pass a copy.
-      configuration.paginationSizeSelector = [...this.model.page_size_options]
+      configuration.paginationSizeSelector = this.pageSizeSelector(configuration.paginationSize)
       configuration.paginationCounter = page_counter
     }
     if (this.model.placeholder != null) {
@@ -1774,6 +1775,22 @@ export class DataTabulatorView extends HTMLBoxView {
     this.tabulator.setPage(Math.min(this.model.max_page, this.model.page))
     if (this.model.pagination === "local") {
       this.setStyles()
+    }
+  }
+
+  pageSizeSelector(size: number): number[] {
+    // Tabulator prepends a missing current size to the list in place, so build a
+    // new list each time, holding the options plus only the current size.
+    const sizes = [...this.model.page_size_options]
+    if (!sizes.includes(size)) {
+      sizes.push(size)
+    }
+    return sizes.sort((a, b) => a - b)
+  }
+
+  setPageSizeSelector(size: number): void {
+    if (this.model.pagination != null && this.model.page_size_options.length > 0) {
+      this.tabulator.options.paginationSizeSelector = this.pageSizeSelector(size)
     }
   }
 

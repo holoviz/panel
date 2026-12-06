@@ -1549,6 +1549,16 @@ class _ListValidateWithCallable(param.List):
                   )
 
 
+class _PageSizeList(param.List):
+
+    def _validate(self, val):
+        super()._validate(val)
+        if val and any(size < 1 for size in val):
+            raise ValueError(
+                f"{self.name!r} page sizes must be at least 1, got {val!r}."
+            )
+
+
 class Tabulator(BaseTable):
     """
     The `Tabulator` widget wraps the [Tabulator js](http://tabulator.info/)
@@ -1651,7 +1661,7 @@ class Tabulator(BaseTable):
     page_size = param.Integer(default=None, bounds=(1, None), doc="""
         Number of rows to render per page, if pagination is enabled.""")
 
-    page_size_options = param.List(default=[], item_type=int, doc="""
+    page_size_options = _PageSizeList(default=[], item_type=int, doc="""
         Page sizes to offer in a selector in the footer, if pagination
         is enabled. The selected size is synced with page_size and the
         footer shows which rows of how many are on the page.""")
@@ -2749,7 +2759,7 @@ class Tabulator(BaseTable):
                 col_dict['sorter'] = 'number'
             elif kind == 'b':
                 col_dict['sorter'] = 'boolean'
-                if formatter is None and not (index in self.formatters or field in self.formatters):
+                if not (index in self.formatters or field in self.formatters):
                     col_dict['formatter'] = 'tickCross'
                     col_dict['formatterParams'] = {'crossElement': False}
                     col_dict.setdefault('hozAlign', 'center')
