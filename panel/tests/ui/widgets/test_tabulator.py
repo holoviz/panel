@@ -410,6 +410,58 @@ def test_tabulator_buttons_display(page, df_mixed):
         assert 'text-align: center' in icons.nth(i).get_attribute('style')
 
 
+def test_tabulator_buttons_class_and_no_sort(page, df_mixed):
+    widget = Tabulator(df_mixed, buttons={'Print': 'icon'})
+
+    serve_component(page, widget)
+
+    cells = page.locator('.tabulator-cell.pnx-button')
+    expect(cells).to_have_count(len(df_mixed))
+    header = page.locator('.tabulator-col.pnx-button')
+    expect(header).to_have_count(1)
+    expect(header).not_to_have_class(re.compile('tabulator-sortable'))
+
+    header.click()
+    page.wait_for_timeout(200)
+    assert widget.sorters == []
+
+
+def test_tabulator_header_align_follows_text_align(page):
+    df = pd.DataFrame({'int': [1, 2], 'str': ['a', 'b'], 'bool': [True, False]})
+    widget = Tabulator(df, show_index=False, text_align={'str': 'center'})
+
+    serve_component(page, widget)
+
+    def title_align(field):
+        title = page.locator(f'.tabulator-col[tabulator-field="{field}"] .tabulator-col-title')
+        expect(title).to_have_count(1)
+        return title.evaluate('el => getComputedStyle(el).textAlign')
+
+    assert title_align('int') == 'right'
+    assert title_align('str') == 'center'
+    assert title_align('bool') == 'center'
+
+
+def test_tabulator_material_design_stylesheet(page):
+    from panel.theme import Material
+
+    df = pd.DataFrame({'int': [1, 2, 3]})
+    widget = Tabulator(df, design=Material)
+
+    serve_component(page, widget)
+
+    rows = page.locator('.tabulator-row')
+    expect(rows).to_have_count(3)
+    odd, even = (
+        rows.nth(i).evaluate('el => getComputedStyle(el).backgroundColor') for i in (0, 1)
+    )
+    assert odd != even
+    sheets = page.locator('.pnx-tabulator').evaluate(
+        "el => [...el.getRootNode().adoptedStyleSheets, ...el.getRootNode().styleSheets].map(s => s.href).filter(Boolean)"
+    )
+    assert any(href.split('?')[0].endswith('bundled/theme/material_tabulator.css') for href in sheets)
+
+
 def test_tabulator_buttons_event(page, df_mixed):
     button_col_name = 'Print'
     widget = Tabulator(df_mixed, buttons={button_col_name: 'icon'})
@@ -2249,6 +2301,31 @@ def test_tabulator_row_content(page, df_mixed, embed_content):
 
         expected_expanded.remove(i)
         wait_until(lambda: widget.expanded == expected_expanded, page)
+
+
+def test_tabulator_row_content_expand_cell_class_and_aria(page, df_mixed):
+    widget = Tabulator(
+        df_mixed,
+        row_content=lambda i: f"{i['str']}-row-content",
+        expanded=[1],
+    )
+
+    serve_component(page, widget)
+
+    cells = page.locator('.tabulator-cell.pnx-expand')
+    expect(cells).to_have_count(len(df_mixed))
+    expect(cells.nth(0)).to_have_attribute('aria-expanded', 'false')
+    expect(cells.nth(1)).to_have_attribute('aria-expanded', 'true')
+
+    header = page.locator('.tabulator-col.pnx-expand')
+    expect(header).not_to_have_class(re.compile('tabulator-sortable'))
+
+    cells.nth(0).click()
+    expect(cells.nth(0)).to_have_attribute('aria-expanded', 'true')
+    wait_until(lambda: sorted(widget.expanded) == [0, 1], page)
+
+    widget.expanded = []
+    expect(page.locator('.tabulator-cell.pnx-expand[aria-expanded="true"]')).to_have_count(0)
 
 
 @pytest.mark.parametrize('embed_content', [False, True])
