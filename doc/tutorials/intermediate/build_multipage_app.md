@@ -174,23 +174,27 @@ The overview page of a state shows a few key numbers and the manufacturers of it
 ### 6. Switch States
 
 ```python
-    @param.depends("state", watch=True)
-    def _clear_unknown_project(self):
-        if self.project not in self._projects(self.state):
-            self.project = None
+    def _select_state(self, event):
+        if event.new != self.state:
+            self.param.update(state=event.new, project=None)
 ```
 
-When the user picks another state, the page should switch to the overview of that state rather than look for the current project there. This is the third and last callback, since changing one parameter has to change another. It clears `project` unless the new state has a project of that name, so that a deep link like `/app/CA/Alta%20II` keeps its project while a project of Texas does not survive a switch to California. The two changes happen in one step, so the browser history gets a single entry. The state selector we create in the next step is linked to `state` with `from_param`, so it also follows the Back and Forward buttons.
+When the user picks another state, the page should switch to the overview of that state rather than look for the current project there, so changing one parameter has to change another. We update `state` and `project` together with `param.update`, so the browser history gets a single entry. The handler only reacts to a state the user picked: when the URL changes `state`, for example on a deep link or with the Back button, the selector already shows the new value and `event.new == self.state`, so the project from the URL is left alone. That is why `/app/CA/Alta%20II` opens that project, and `/app/CA/Nowhere` still shows "Project not found". The selector we create in the next step takes its value from `state`, so it follows the Back and Forward buttons too. This is the third and last callback.
 
 ### 7. Serve the Application
 
 ```python
+    def _state_select(self):
+        select = pn.ui.Select(label="State", options=STATES, value=self.param.state)
+        select.param.watch(self._select_state, "value")
+        return select
+
     def __panel__(self):
         return pn.ui.Page(
             title="Wind Turbine Explorer",
             site_url=self._location.url("/"),
             sidebar=[
-                pn.ui.Select.from_param(self.param.state, label="State"),
+                self._state_select(),
                 pn.bind(self._project_menu, self.param.state),
             ],
             main=[self._content],
@@ -200,7 +204,7 @@ When the user picks another state, the page should switch to the overview of tha
 WindTurbineExplorer().servable()
 ```
 
-`__panel__` builds the page. `Select.from_param` creates a selector that is linked in both directions to `state`, and `pn.bind` rebuilds the project menu whenever the state changes. Setting `site_url` makes the title of the page link back to the start page of our app.
+`__panel__` builds the page. The `Select` takes its value from `state` and calls `_select_state` when the user picks another one, and `pn.bind` rebuilds the project menu whenever the state changes. Setting `site_url` makes the title of the page link back to the start page of our app.
 
 Now serve the app with the `--subpaths` flag:
 
@@ -362,17 +366,21 @@ class WindTurbineExplorer(pn.viewable.Viewer):
             return self._project_page(self.state, self.project)
         return self._state_page(self.state)
 
-    @param.depends("state", watch=True)
-    def _clear_unknown_project(self):
-        if self.project not in self._projects(self.state):
-            self.project = None
+    def _select_state(self, event):
+        if event.new != self.state:
+            self.param.update(state=event.new, project=None)
+
+    def _state_select(self):
+        select = pn.ui.Select(label="State", options=STATES, value=self.param.state)
+        select.param.watch(self._select_state, "value")
+        return select
 
     def __panel__(self):
         return pn.ui.Page(
             title="Wind Turbine Explorer",
             site_url=self._location.url("/"),
             sidebar=[
-                pn.ui.Select.from_param(self.param.state, label="State"),
+                self._state_select(),
                 pn.bind(self._project_menu, self.param.state),
             ],
             main=[self._content],
