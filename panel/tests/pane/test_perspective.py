@@ -335,3 +335,54 @@ def test_perspective_dict_patch(document, comm):
 
     assert list(psp.object['a']) == [5, 2]
     assert list(model.source.data['a']) == [5, 2]
+
+
+def test_perspective_theme_follows_config_theme():
+    from panel.config import config
+    config.theme = 'dark'
+    try:
+        assert Perspective(data).theme == 'pro-dark'
+        assert Perspective(data, theme='nord').theme == 'nord'
+    finally:
+        config.theme = 'default'
+    assert Perspective(data).theme == 'pro'
+
+
+@pytest.mark.parametrize('theme, expected', [
+    ('material', 'pro'), ('material-dark', 'pro-dark'), ('velvet', 'velvet'),
+])
+def test_perspective_theme_on_model(document, comm, theme, expected):
+    psp = Perspective(data, theme=theme)
+
+    model = psp.get_root(document, comm)
+
+    assert model.theme == expected
+
+
+def test_perspective_theme_stylesheet(document, comm):
+    from panel.models.perspective import PERSPECTIVE_VERSION
+
+    model = Perspective(data).get_root(document, comm)
+
+    assert any(
+        f'@perspective-dev/viewer@{PERSPECTIVE_VERSION}/dist/css/themes.css' in ss.url
+        for ss in model.stylesheets if hasattr(ss, 'url')
+    )
+
+
+@pytest.mark.parametrize('plugin', ['d3_y_bar', 'box', 'density', 'map_scatter'])
+def test_perspective_plugin(document, comm, plugin):
+    psp = Perspective(data, plugin=plugin)
+
+    model = psp.get_root(document, comm)
+
+    assert model.plugin == plugin
+
+
+def test_perspective_unset_columns(document, comm):
+    psp = Perspective(data, columns=['year'])
+
+    model = psp.get_root(document, comm)
+    psp.columns = None
+
+    assert model.columns is None

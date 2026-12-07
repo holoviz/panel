@@ -13,6 +13,7 @@ import param
 from bokeh.models import ColumnDataSource
 from pyviz_comms import JupyterComm
 
+from ..config import config
 from ..io.resources import imported_stylesheet
 from ..io.state import state
 from ..reactive import ReactiveData
@@ -37,8 +38,9 @@ if t.TYPE_CHECKING:
 DEFAULT_THEME = "pro"
 
 THEMES = [
-    'material', 'material-dark', 'monokai', 'solarized', 'solarized-dark',
-    'vaporwave', 'pro', 'pro-dark'
+    'blueprint', 'botanical', 'dracula', 'eggplant', 'gruvbox', 'gruvbox-dark',
+    'ledger', 'material', 'material-dark', 'monokai', 'nord', 'phosphor', 'pro',
+    'pro-dark', 'solarized', 'solarized-dark', 'vaporwave', 'velvet',
 ]
 
 class Plugin(Enum):
@@ -46,22 +48,29 @@ class Plugin(Enum):
     the `plugin` arg in `PerspectiveWidget` or `PerspectiveViewer`.
     """
 
-    HYPERGRID = "hypergrid"  # hypergrid
-    GRID = "datagrid"  # hypergrid
-    YBAR_D3 = "d3_y_bar"  # d3fc
-    XBAR_D3 = "d3_x_bar"  # d3fc
-    XYLINE_D3 = "d3_xy_line"  # d3fc
-    YLINE_D3 = "d3_y_line"  # d3fc
-    YAREA_D3 = "d3_y_area"  # d3fc
-    YSCATTER_D3 = "d3_y_scatter"  # d3fc
-    XYSCATTER_D3 = "d3_xy_scatter"  # d3fc
-    TREEMAP_D3 = "d3_treemap"  # d3fc
-    SUNBURST_D3 = "d3_sunburst"  # d3fc
-    HEATMAP_D3 = "d3_heatmap"  # d3fc
-    CANDLESTICK = "d3_candlestick"  # d3fc
-    CANDLESTICK_D3 = "d3_candlestick"  # noqa: PIE796, d3fc
-    OHLC = "d3_ohlc"  # d3fc
-    OHLC_D3 = "d3_ohlc"  # noqa: PIE796, d3fc
+    HYPERGRID = "hypergrid"
+    GRID = "datagrid"
+    # The d3_ names predate the WebGL charts that replaced d3fc upstream and
+    # are kept so existing code keeps working.
+    YBAR_D3 = "d3_y_bar"
+    XBAR_D3 = "d3_x_bar"
+    XYLINE_D3 = "d3_xy_line"
+    YLINE_D3 = "d3_y_line"
+    YAREA_D3 = "d3_y_area"
+    YSCATTER_D3 = "d3_y_scatter"
+    XYSCATTER_D3 = "d3_xy_scatter"
+    TREEMAP_D3 = "d3_treemap"
+    SUNBURST_D3 = "d3_sunburst"
+    HEATMAP_D3 = "d3_heatmap"
+    CANDLESTICK = "d3_candlestick"
+    CANDLESTICK_D3 = "d3_candlestick"  # noqa: PIE796
+    OHLC = "d3_ohlc"
+    OHLC_D3 = "d3_ohlc"  # noqa: PIE796
+    BOX = "box"
+    DENSITY = "density"
+    MAP_SCATTER = "map_scatter"
+    MAP_LINE = "map_line"
+    MAP_DENSITY = "map_density"
 
     @staticmethod
     def options():
@@ -270,7 +279,7 @@ class Perspective(ModelPane, ReactiveData):
 
     :Example:
 
-    >>> Perspective(df, plugin='hypergrid', theme='pro-dark')
+    >>> Perspective(df, plugin='datagrid', theme='pro-dark')
     """
 
     aggregates = param.Dict(default=None, nested_refs=True, doc="""
@@ -284,7 +293,8 @@ class Perspective(ModelPane, ReactiveData):
       and a variety of other attributes for each column.""")
 
     editable = param.Boolean(default=True, allow_None=True, doc="""
-      Whether items are editable.""")
+      Whether the cells of the datagrid can be edited. Edits are applied
+      to the data in the browser and are not synced back to Python.""")
 
     expressions = param.ClassSelector(class_=(dict, list), default=None, nested_refs=True, doc="""
       A list of expressions computing new columns from existing columns.
@@ -307,7 +317,7 @@ class Perspective(ModelPane, ReactiveData):
       A list of source columns to group by. For example ["x", "y"]""")  # type: ignore[assignment, ty:invalid-assignment]
 
     selectable = param.Boolean(default=True, allow_None=True, doc="""
-      Whether items are selectable.""")
+      Whether rows of the datagrid can be selected, when it is not editable.""")
 
     sort: list[str | int | tuple[str, SortLiteral] | list[str]] | None = param.List(
         default=None, item_type=(str, int, tuple, list), doc="""
@@ -316,7 +326,8 @@ class Perspective(ModelPane, ReactiveData):
     plugin: t.Literal[
         'hypergrid', 'datagrid', 'd3_y_bar', 'd3_x_bar', 'd3_xy_line', 'd3_y_line',
         'd3_y_area', 'd3_y_scatter', 'd3_xy_scatter', 'd3_treemap', 'd3_sunburst',
-        'd3_heatmap', 'd3_candlestick', 'd3_ohlc',
+        'd3_heatmap', 'd3_candlestick', 'd3_ohlc', 'box', 'density',
+        'map_scatter', 'map_line', 'map_density',
     ] = param.Selector(default=Plugin.GRID.value, objects=Plugin.options(), doc="""
       The name of a plugin to display the data. For example hypergrid or d3_xy_scatter.""")  # type: ignore[assignment, ty:invalid-assignment]
 
@@ -327,10 +338,13 @@ class Perspective(ModelPane, ReactiveData):
       Whether to show the settings menu.""")
 
     theme: t.Literal[
-        'material', 'material-dark', 'monokai', 'solarized', 'solarized-dark',
-        'vaporwave', 'pro', 'pro-dark',
-    ] = param.Selector(default='pro', objects=THEMES, doc="""
-      The style of the PerspectiveViewer. For example pro-dark""")  # type: ignore[assignment, ty:invalid-assignment]
+        'blueprint', 'botanical', 'dracula', 'eggplant', 'gruvbox', 'gruvbox-dark',
+        'ledger', 'material', 'material-dark', 'monokai', 'nord', 'phosphor', 'pro',
+        'pro-dark', 'solarized', 'solarized-dark', 'vaporwave', 'velvet',
+    ] = param.Selector(default=DEFAULT_THEME, objects=THEMES, doc="""
+      The style of the PerspectiveViewer. For example pro-dark. If not
+      provided it follows pn.config.theme, as specified in the
+      Perspective.THEME_CONFIGURATION dictionary.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     title = param.String(default=None, doc="""
       Title for the Perspective viewer.""")
@@ -347,6 +361,8 @@ class Perspective(ModelPane, ReactiveData):
 
     _updates: t.ClassVar[bool] = True
 
+    THEME_CONFIGURATION: t.ClassVar[dict[str, str]] = {"default": "pro", "dark": "pro-dark"}
+
     @classmethod
     def applies(cls, object):
         if isinstance(object, dict) and all(isinstance(v, (list, np.ndarray)) for v in object.values()):
@@ -362,6 +378,8 @@ class Perspective(ModelPane, ReactiveData):
     def __init__(self, object=None, **params):
         click_handler = params.pop('on_click', None)
         self._on_click_callbacks = []
+        if 'theme' not in params:
+            params['theme'] = self.THEME_CONFIGURATION.get(config.theme, DEFAULT_THEME)
         super().__init__(object, **params)
         if click_handler:
             self.on_click(click_handler)
@@ -429,8 +447,6 @@ class Perspective(ModelPane, ReactiveData):
 
     def _get_properties(self, doc, source=None):
         props = super()._get_properties(doc)
-        if 'theme' in props and 'material' in props['theme']:
-            props['theme'] = props['theme'].replace('material', 'pro')
         del props['object']
         if source is None:
             source = ColumnDataSource(data=self._data)
@@ -471,17 +487,8 @@ class Perspective(ModelPane, ReactiveData):
                     schema[col] = 'string'
         return props
 
-    def _get_theme(self, theme, resources=None):
-        from ..models.perspective import THEME_URL
-        theme = theme.replace('material', 'pro')
-        theme_url = f'{THEME_URL}{theme}.css'
-        if self._bokeh_model is not None:
-            self._bokeh_model.__css_raw__ = self._bokeh_model.__css_raw__[:5] + [theme_url]
-        return theme_url
-
     def _process_param_change(self, params):
-        if 'stylesheets' in params or 'theme' in params:
-            self._get_theme(params.get('theme', self.theme))
+        if 'stylesheets' in params:
             css = getattr(self._bokeh_model, '__css__', [])
             params['stylesheets'] = [
                 imported_stylesheet(ss) for ss in css
