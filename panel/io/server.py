@@ -1706,7 +1706,7 @@ bokeh.server.tornado.RootHandler = RootHandler  # type: ignore
 
 
 # A directory named after an exact package version, e.g.
-# bundled/datatabulator/tabulator-tables@6.4.0/, never changes its contents
+# bundled/datatabulator/tabulator-tables@6.7.1/, never changes its contents
 # while a range such as @^1.10.0 may be upgraded in place.
 # Tornado hands get_cache_time the path with native separators
 _VERSIONED_PATH_RE = re.compile(r'@v?\d+\.\d+\.\d+[\w.+-]*[\\/]')

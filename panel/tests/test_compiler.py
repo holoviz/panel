@@ -10,6 +10,7 @@ from bokeh.model import Model
 from panel import compiler
 from panel.config import config
 from panel.io.resources import CDN_DIST
+from panel.models.tabulator import TABULATOR_VERSION
 from panel.theme.bootstrap import Bootstrap
 
 NPM_CDN = config.npm_cdn.rstrip('/')
@@ -164,7 +165,7 @@ def test_bundled_resource_tarballs_have_a_cdn_dir():
 
 
 @pytest.mark.parametrize('url, expected', [
-    (f'{NPM_CDN}/tabulator-tables@6.4.0/dist/js/tabulator.min.js', 'tabulator-tables@6.4.0'),
+    (f'{NPM_CDN}/tabulator-tables@{TABULATOR_VERSION}/dist/js/tabulator.min.js', f'tabulator-tables@{TABULATOR_VERSION}'),
     (f'{NPM_CDN}/@finos/perspective@3.8.0/dist/cdn/perspective.js', '@finos/perspective@3.8.0'),
     # A range or a bare name is left as declared, so the license comes from
     # whichever release the CDN resolves the code from.

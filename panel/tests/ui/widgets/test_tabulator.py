@@ -1864,6 +1864,17 @@ def test_tabulator_theming(page, df_mixed, df_mixed_as_string, theme):
     assert response.status
 
 
+def test_tabulator_fast_theme_tick_cross_colors(page, df_mixed):
+    widget = Tabulator(df_mixed, theme='fast', formatters={'bool': 'tickCross'})
+
+    serve_component(page, widget)
+
+    icons = page.locator('.tabulator-cell[tabulator-field="bool"] svg path')
+    expect(icons).to_have_count(len(df_mixed))
+    expect(icons.first).to_have_css('fill', 'rgb(45, 194, 20)')
+    expect(icons.last).to_have_css('fill', 'rgb(206, 21, 21)')
+
+
 def test_tabulator_hidden_until_stylesheet_loads(page, df_mixed):
     # The theme CSS is also linked from the document head, and whether the
     # table then requests it again depends on the browser cache, so hold a
@@ -2572,6 +2583,18 @@ def test_tabulator_cell_click_event(page, df_mixed):
     assert values[-1] == ('str', 0, 'A')
 
 
+def test_tabulator_cell_click_event_disabled(page, df_mixed):
+    widget = Tabulator(df_mixed, disabled=True)
+
+    values = []
+    widget.on_click(lambda e: values.append((e.column, e.row, e.value)))
+
+    serve_component(page, widget)
+
+    page.locator('text="B"').click()
+    wait_until(lambda: values == [('str', 1, 'B')], page)
+
+
 def test_tabulator_edit_event(page, df_mixed):
     widget = Tabulator(df_mixed)
 
@@ -2967,6 +2990,25 @@ def test_tabulator_header_filters_multiselect(page, df_mixed):
     expect(page.locator('.tabulator-row')).to_have_count(len(expected_filter_df))
     wait_until(lambda: widget.filters == [expected_filter], page)
     wait_until(lambda: widget.current_view.equals(expected_filter_df), page)
+
+
+def test_tabulator_header_filters_list_choose_selected_value_clears_filter(page):
+    df = pd.DataFrame({'str': ['AAA', 'AA', 'BBB', 'BB']})
+    editors = {'str': {'type': 'list', 'valuesLookup': True, 'clearable': True}}
+    widget = Tabulator(df, editors=editors, header_filters=True, widths=200)
+
+    serve_component(page, widget)
+
+    header = page.locator('.tabulator-col[tabulator-field="str"] .tabulator-header-filter input')
+    header.click()
+    page.locator('.tabulator-edit-list-item', has_text='AAA').click()
+    expect(page.locator('.tabulator-row')).to_have_count(1)
+    wait_until(lambda: len(widget.current_view) == 1, page)
+
+    header.click()
+    page.locator('.tabulator-edit-list-item.active', has_text='AAA').click()
+    expect(page.locator('.tabulator-row')).to_have_count(4)
+    wait_until(lambda: len(widget.current_view) == 4, page)
 
 
 def test_tabulator_download(page, df_mixed, df_mixed_as_string):

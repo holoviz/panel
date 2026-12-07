@@ -16,7 +16,7 @@ from ..util import classproperty
 from .layout import HTMLBox
 
 # tabulator.ts reaches into the Page module (setRowCount, pageSizeSelector); recheck them on upgrade.
-TABULATOR_VERSION = "6.4.0"
+TABULATOR_VERSION = "6.7.1"
 
 JS_SRC = f"{config.npm_cdn}/tabulator-tables@{TABULATOR_VERSION}/dist/js/tabulator.min.js"
 MOMENT_SRC = f"{config.npm_cdn}/luxon/build/global/luxon.min.js"

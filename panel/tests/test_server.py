@@ -646,8 +646,8 @@ def test_server_caches_versioned_resources():
 
 
 @pytest.mark.parametrize('path', [
-    'bundled/datatabulator/tabulator-tables@6.4.0/dist/js/tabulator.min.js',
-    'bundled\\datatabulator\\tabulator-tables@6.4.0\\dist\\js\\tabulator.min.js',
+    f'bundled/datatabulator/tabulator-tables@{TABULATOR_VERSION}/dist/js/tabulator.min.js',
+    f'bundled\\datatabulator\\tabulator-tables@{TABULATOR_VERSION}\\dist\\js\\tabulator.min.js',
 ])
 def test_versioned_path_matches_native_separators(path):
     from panel.io.server import _VERSIONED_PATH_RE
