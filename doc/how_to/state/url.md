@@ -147,6 +147,8 @@ A path the route does not match, such as `/app/projects/alpha/tasks/extra`, or o
 
 The server handles a few paths below an app itself, so a page whose path ends in `ws`, `metadata` or `autoload.js`, or starts with `static`, cannot be reloaded and `sync_path` logs a warning when it writes one. Avoid parameter values that produce them.
 
+For a complete app with a menu, a page per path and a fallback for unknown paths, see [Build a Multi-Page App with URL Routing](multipage.md).
+
 ### Navigate and link
 
 `pn.state.location.path` is the path relative to the root, `pn.state.location.url(path, query=None, hash='', absolute=False)` builds the URL of a page of the app, including any prefix the app is served under, e.g. for links or a link to share, and `navigate` moves to a page in a single step of the browser history and updates everything synced with the path and query. A path may not contain `.` or `..` segments, backslashes, control characters, `?` or `#`, so it cannot leave the root of the app; pass the query and fragment as `query` and `hash`:

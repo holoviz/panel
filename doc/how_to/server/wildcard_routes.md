@@ -53,7 +53,7 @@ Then `pn.state.route_params` contains:
 
 - `{"filepath": "a/b/c.txt"}`
 
-A final `path` segment is optional, so the route above also serves `/files` itself, in which case `pn.state.route_params` is empty. An app served this way handles every path below its route, which lets it reflect the page it shows in the URL with [`pn.state.location.sync_path`](../state/url.md#sync-the-path). Static files and the other endpoints of the server take precedence over such a route, so it can even be served on `/{subpath:path}`.
+A final `path` segment is optional, so the route above also serves `/files` itself, in which case `pn.state.route_params` is empty. An app served this way handles every path below its route, which lets it reflect the page it shows in the URL with [`pn.state.location.sync_path`](../state/url.md#sync-the-path), as shown in [Build a Multi-Page App with URL Routing](../state/multipage.md). Static files and the other endpoints of the server take precedence over such a route, so it can even be served on `/{subpath:path}`.
 
 Template converters currently supported are:
 
