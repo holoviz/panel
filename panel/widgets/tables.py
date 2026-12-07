@@ -228,7 +228,7 @@ class BaseTable(ReactiveData, Widget):
         A mapping from column name to column width or a fixed column
         width.""")
 
-    value = param.Parameter(default=None)
+    value = param.DataFrameLike(default=None)
 
     _data_params: t.ClassVar[list[str]] = ['value']
 
@@ -1559,6 +1559,16 @@ class _ListValidateWithCallable(param.List):
                   )
 
 
+class _PageSizeList(param.List):
+
+    def _validate(self, val):
+        super()._validate(val)
+        if val and any(size < 1 for size in val):
+            raise ValueError(
+                f"{self.name!r} page sizes must be at least 1, got {val!r}."
+            )
+
+
 class Tabulator(BaseTable):
     """
     The `Tabulator` widget wraps the [Tabulator js](http://tabulator.info/)
@@ -1662,6 +1672,14 @@ class Tabulator(BaseTable):
 
     page_size = param.Integer(default=None, bounds=(1, None), doc="""
         Number of rows to render per page, if pagination is enabled.""")
+
+    page_size_options = _PageSizeList(default=[], item_type=int, doc="""
+        Page sizes to offer in a selector in the footer, if pagination
+        is enabled. The selected size is synced with page_size and the
+        footer shows which rows of how many are on the page.""")
+
+    placeholder = param.String(default=None, allow_None=True, doc="""
+        Text to show in place of the rows when the table is empty.""")
 
     row_content = param.Callable(allow_refs=False, doc="""
         A function which is given the DataFrame row and should return
@@ -2391,7 +2409,7 @@ class Tabulator(BaseTable):
         max_page = max(length//nrows + bool(length%nrows), 1)
         self.param.page.bounds = (1, max_page)
         for ref, (model, _) in self._models.copy().items():
-            self._apply_update([], {'max_page': max_page}, model, ref)
+            self._apply_update([], {'max_page': max_page, 'row_count': length}, model, ref)
 
     def _clear_selection_remote_pagination(self, event):
         if not self._updating and self.selection and event.new is not event.old and self.pagination == 'remote':
@@ -2534,6 +2552,7 @@ class Tabulator(BaseTable):
             length = self._length
             page_size = self.page_size or self.initial_page_size
             properties['max_page'] = max(length//page_size + bool(length % page_size), 1)
+            properties['row_count'] = length
         if isinstance(self.selectable, str) and self.selectable.startswith('checkbox'):
             properties['select_mode'] = 'checkbox'
         else:
@@ -2765,6 +2784,10 @@ class Tabulator(BaseTable):
                 col_dict['sorter'] = 'number'
             elif kind == 'b':
                 col_dict['sorter'] = 'boolean'
+                if not (index in self.formatters or field in self.formatters):
+                    col_dict['formatter'] = 'tickCross'
+                    col_dict['formatterParams'] = {'crossElement': False}
+                    col_dict.setdefault('hozAlign', 'center')
             if index in self.editables or field in self.editables:
                 col_dict['editable'] = _get_value_from_keys(self.editables, index, field)
             editor = _get_value_from_keys(self.editors, index, field)

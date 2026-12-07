@@ -218,6 +218,7 @@ class Param(Pane):
         param.DateRange:         DatetimeRangeSlider,
         param.CalendarDateRange: DateRangeSlider,
         param.DataFrame:         Tabulator,
+        param.DataFrameLike:     Tabulator,
         param.Dict:              LiteralInputTyped,
         param.FileSelector:      SingleFileSelector,
         param.Filename:          TextInput,
@@ -480,7 +481,7 @@ class Param(Pane):
         if value is not None or allow_None:
             kw['value'] = value
 
-        if hasattr(p_obj, 'get_range'):
+        if hasattr(p_obj, 'get_range') and 'options' in widget_class.param:
             options = p_obj.get_range()
             # This applies to widgets whose `options` Parameter is a List type,
             # such as AutoCompleteInput.

@@ -15,9 +15,9 @@ import pytest
 
 from bokeh.models import LinearColorMapper
 from bokeh.models.widgets.tables import (
-    AvgAggregator, CellEditor, DataCube, DateFormatter, HTMLTemplateFormatter,
-    IntEditor, MinAggregator, NumberEditor, NumberFormatter, SelectEditor,
-    StringFormatter, SumAggregator,
+    AvgAggregator, BooleanFormatter, CellEditor, DataCube, DateFormatter,
+    HTMLTemplateFormatter, IntEditor, MinAggregator, NumberEditor,
+    NumberFormatter, SelectEditor, StringFormatter, SumAggregator,
 )
 from bokeh.transform import transform
 from packaging.version import Version
@@ -234,6 +234,22 @@ def test_dataframe_process_data_no_unsync(dataframe, widget):
 
     table1.value = dataframe.copy()
     pd.testing.assert_frame_equal(table2.value, dataframe)
+
+
+@pytest.mark.parametrize('widget', [DataFrame, Tabulator])
+@pytest.mark.parametrize('value', [{'A': [1, 2]}, [1, 2], pd.Series([1, 2]), 'hello', 42])
+def test_table_rejects_non_dataframes(widget, value):
+    with pytest.raises(ValueError, match=f"eager dataframe-like object .* not '{type(value).__name__}'"):
+        widget(value)
+
+
+@pytest.mark.parametrize('widget', [DataFrame, Tabulator])
+def test_table_rejected_update_keeps_value(widget):
+    df = pd.DataFrame({'A': [1, 2]})
+    table = widget(df)
+    with pytest.raises(ValueError, match="not 'Series'"):
+        table.value = pd.Series([1, 2])
+    assert table.value is df
 
 
 def test_dataframe_duplicate_column_name(document, comm):
@@ -1289,6 +1305,93 @@ def test_tabulator_config_editor_dict(document, comm):
     assert model.configuration['columns'][2] == {
         'field': 'B', 'sorter': 'number', 'editor': 'list', 'editorParams': {'valuesLookup': True}, 'headerHozAlign': 'right'
     }
+
+
+def test_tabulator_bool_column_formatted_with_tick(document, comm):
+    df = pd.DataFrame({'flag': [True, False], 'other': [False, True]})
+    table = Tabulator(df, show_index=False, formatters={'other': BooleanFormatter()})
+
+    model = table.get_root(document, comm)
+
+    flag, other = model.configuration['columns']
+    assert flag['formatter'] == 'tickCross'
+    assert flag['formatterParams'] == {'crossElement': False}
+    assert flag['hozAlign'] == 'center'
+    assert 'formatter' not in other
+
+
+def test_tabulator_bool_column_formatter_overrides_tick(document, comm):
+    df = pd.DataFrame({'flag': [True, False], 'text': [True, False]})
+    table = Tabulator(
+        df, show_index=False, formatters={'flag': {'type': 'tickCross'}},
+        text_align={'flag': 'left'},
+        configuration={'columns': [{'field': 'text', 'formatter': 'plaintext'}]}
+    )
+
+    model = table.get_root(document, comm)
+
+    flag, text = model.configuration['columns']
+    assert flag['formatter'] == 'tickCross'
+    assert flag['formatterParams'] == {}
+    assert flag['hozAlign'] == 'left'
+    assert text['formatter'] == 'plaintext'
+
+
+def test_tabulator_placeholder_and_page_size_options(document, comm):
+    table = Tabulator(
+        pd.DataFrame({'a': []}), placeholder='No rows', pagination='local',
+        page_size=10, page_size_options=[10, 25, 50]
+    )
+
+    model = table.get_root(document, comm)
+
+    assert model.placeholder == 'No rows'
+    assert model.page_size_options == [10, 25, 50]
+
+    table.placeholder = 'Nothing here'
+    table.page_size_options = [5, 10]
+
+    assert model.placeholder == 'Nothing here'
+    assert model.page_size_options == [5, 10]
+
+
+def test_tabulator_page_size_options_must_be_positive():
+    with pytest.raises(ValueError, match='at least 1'):
+        Tabulator(pd.DataFrame({'a': [1]}), page_size_options=[0, 10])
+
+    table = Tabulator(pd.DataFrame({'a': [1]}), page_size_options=[10])
+    with pytest.raises(ValueError, match='at least 1'):
+        table.page_size_options = [-5]
+    assert table.page_size_options == [10]
+
+
+def test_tabulator_page_size_from_frontend(document, comm):
+    df = pd.DataFrame({'a': range(30)})
+    table = Tabulator(df, pagination='remote', page_size=10, page_size_options=[10, 25])
+
+    model = table.get_root(document, comm)
+    assert model.max_page == 3
+
+    table._process_events({'page_size': 25})
+
+    assert table.page_size == 25
+    assert model.max_page == 2
+    assert len(model.source.data['a']) == 25
+
+
+@pytest.mark.parametrize('pagination', ['local', 'remote'])
+def test_tabulator_row_count(document, comm, pagination):
+    df = pd.DataFrame({'a': range(30)})
+    table = Tabulator(df, pagination=pagination, page_size=10)
+
+    model = table.get_root(document, comm)
+    assert model.row_count == 30
+
+    table.add_filter(lambda df: df[df.a < 12])
+    assert model.row_count == 12
+
+    table.value = df.iloc[:5]
+    assert model.row_count == 5
 
 
 def test_tabulator_sortable_bool(dataframe, document, comm):
@@ -3746,7 +3849,10 @@ def test_save_user_columns_configuration(document, comm):
     configuration={"columns": [{"field": "header", "headerTooltip": True}]}
     tabulator = Tabulator(df, configuration=configuration, show_index=False)
 
-    expected = [{'field': 'header', 'sorter': 'boolean', 'headerTooltip': True, 'headerHozAlign': 'center'}]
+    expected = [{
+        'field': 'header', 'sorter': 'boolean', 'headerTooltip': True, 'formatter': 'tickCross',
+        'formatterParams': {'crossElement': False}, 'hozAlign': 'center', 'headerHozAlign': 'center'
+    }]
     model = tabulator.get_root(document, comm)
     assert model.configuration["columns"] == expected
 
