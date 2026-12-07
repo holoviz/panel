@@ -1,11 +1,10 @@
 import param
 import pytest
 
-hv = pytest.importorskip('holoviews')
-
+from panel.config import config
 from panel.layout import Column, Row
 from panel.links import Callback
-from panel.pane import HoloViews
+from panel.pane import HTML
 from panel.param import ParamMethod
 from panel.pipeline import Pipeline, PipelineError, find_route
 from panel.widgets import Button, Select
@@ -104,15 +103,9 @@ def test_pipeline_from_classes():
     assert isinstance(error, Row)
     assert isinstance(prev_button, Button)
     assert isinstance(next_button, Button)
-    assert isinstance(progress, HoloViews)
-
-    hv_obj = progress.object
-    graph = hv_obj.get(0)
-    assert isinstance(graph, hv.Graph)
-    assert len(graph) == 1
-    labels = hv_obj.get(1)
-    assert isinstance(labels, hv.Labels)
-    assert list(labels['Stage']) == ['Stage 1', 'Stage 2']
+    assert progress is pipeline.network
+    assert isinstance(progress, Row)
+    assert [b.label for b in progress.select(Button)] == ['Stage 1', 'Stage 2']
 
     stage = layout[1][0]
     assert isinstance(stage, Row)
@@ -144,15 +137,9 @@ def test_pipeline_from_instances():
     assert isinstance(error, Row)
     assert isinstance(prev_button, Button)
     assert isinstance(next_button, Button)
-    assert isinstance(progress, HoloViews)
-
-    hv_obj = progress.object
-    graph = hv_obj.get(0)
-    assert isinstance(graph, hv.Graph)
-    assert len(graph) == 1
-    labels = hv_obj.get(1)
-    assert isinstance(labels, hv.Labels)
-    assert list(labels['Stage']) == ['Stage 1', 'Stage 2']
+    assert progress is pipeline.network
+    assert isinstance(progress, Row)
+    assert [b.label for b in progress.select(Button)] == ['Stage 1', 'Stage 2']
 
     stage = layout[1][0]
     assert isinstance(stage, Row)
@@ -187,15 +174,9 @@ def test_pipeline_from_add_stages():
     assert isinstance(error, Row)
     assert isinstance(prev_button, Button)
     assert isinstance(next_button, Button)
-    assert isinstance(progress, HoloViews)
-
-    hv_obj = progress.object
-    graph = hv_obj.get(0)
-    assert isinstance(graph, hv.Graph)
-    assert len(graph) == 1
-    labels = hv_obj.get(1)
-    assert isinstance(labels, hv.Labels)
-    assert list(labels['Stage']) == ['Stage 1', 'Stage 2']
+    assert progress is pipeline.network
+    assert isinstance(progress, Row)
+    assert [b.label for b in progress.select(Button)] == ['Stage 1', 'Stage 2']
 
     stage = layout[1][0]
     assert isinstance(stage, Row)
@@ -261,7 +242,11 @@ def test_pipeline_define_graph():
     assert isinstance(pipeline._state, Stage2b)
 
 
-def test_pipeline_set_stage():
+def _click_stage(pipeline, stage):
+    pipeline._progress_buttons[stage].clicks += 1
+
+
+def test_pipeline_network_click_jumps_to_stage():
     pipeline = Pipeline()
     pipeline.add_stage('Stage 2', Stage2)
     pipeline.add_stage('Stage 2b', Stage2b)
@@ -270,17 +255,124 @@ def test_pipeline_set_stage():
 
     pipeline.define_graph({'Stage 1': ('Stage 2', 'Stage 2b'), 'Stage 2b': 'Final'})
 
-    pipeline._set_stage([2])
+    _click_stage(pipeline, 'Stage 2')
 
     assert pipeline._stage == 'Stage 2'
 
-    pipeline._set_stage([0])
+    _click_stage(pipeline, 'Stage 1')
 
     assert pipeline._stage == 'Stage 1'
 
-    pipeline._set_stage([3])
+    _click_stage(pipeline, 'Final')
 
     assert pipeline._stage == 'Final'
+    assert pipeline._route == ['Stage 1', 'Stage 2b', 'Final']
+
+
+def test_pipeline_network_click_back_to_intermediate_stage():
+    pipeline = Pipeline([('A', DummyStage()), ('B', Stage1), ('C', Stage2), ('D', DummyStage())])
+
+    _click_stage(pipeline, 'D')
+
+    assert pipeline._route == ['A', 'B', 'C', 'D']
+
+    _click_stage(pipeline, 'B')
+
+    assert pipeline._stage == 'B'
+    assert pipeline._route == ['A', 'B']
+
+
+def test_pipeline_network_states_and_reachability():
+    pipeline = Pipeline()
+    pipeline.add_stage('Stage 1', Stage1)
+    pipeline.add_stage('Stage 2', Stage2)
+    pipeline.add_stage('Stage 2b', Stage2b)
+    pipeline.define_graph({'Stage 1': ('Stage 2', 'Stage 2b')})
+
+    pipeline.param.trigger('next')
+
+    assert pipeline._stage == 'Stage 2'
+    buttons = pipeline._progress_buttons
+    assert buttons['Stage 2'].variant == 'solid'
+    assert not buttons['Stage 2'].disabled
+    assert buttons['Stage 1'].variant == 'outline'
+    assert buttons['Stage 1'].icon == 'check'
+    assert not buttons['Stage 1'].disabled
+    assert buttons['Stage 2b'].disabled
+
+
+def test_pipeline_network_layers_branching_graph():
+    pipeline = Pipeline([
+        ('A', DummyStage()), ('B', DummyStage()), ('C', DummyStage()), ('D', DummyStage())
+    ], graph={'A': ('B', 'C'), 'B': 'D', 'C': 'D'})
+
+    labels = [
+        [b.label for b in item.select(Button)]
+        for item in pipeline.network if not isinstance(item, HTML)
+    ]
+
+    assert labels == [['A'], ['B', 'C'], ['D']]
+
+
+def test_pipeline_network_unreachable_when_not_ready():
+    pipeline = Pipeline(ready_parameter='ready')
+    pipeline.add_stage('Stage 1', Stage1)
+    pipeline.add_stage('Stage 2', Stage2)
+
+    assert pipeline._progress_buttons['Stage 2'].disabled
+
+    pipeline._state.ready = True
+
+    assert not pipeline._progress_buttons['Stage 2'].disabled
+
+    _click_stage(pipeline, 'Stage 2')
+
+    assert pipeline._stage == 'Stage 2'
+
+
+def test_pipeline_navigation_button_variants():
+    pipeline = Pipeline([('Stage 1', Stage1), ('Stage 2', Stage2)])
+
+    assert pipeline.prev_button.variant == 'outline'
+    assert pipeline.prev_button.color == 'primary'
+    assert pipeline.prev_button.disabled
+    assert pipeline.next_button.variant == 'solid'
+    assert pipeline.next_button.color == 'primary'
+    assert not pipeline.next_button.disabled
+
+
+def test_pipeline_controls_follow_design(panel_ui):
+    pmui = pytest.importorskip('panel_material_ui')
+
+    with config.set(design=panel_ui.MaterialUIDesign):
+        pipeline = Pipeline([('Stage 1', Stage1), ('Stage 2', Stage2)])
+
+    assert isinstance(pipeline.next_button, pmui.Button)
+    assert isinstance(pipeline.prev_selector, pmui.Select)
+    assert all(isinstance(b, pmui.Button) for b in pipeline._progress_buttons.values())
+
+
+def test_pipeline_controls_resolved_on_render(panel_ui):
+    pmui = pytest.importorskip('panel_material_ui')
+
+    with config.set(design=None):
+        pipeline = Pipeline([('Stage 1', Stage1), ('Stage 2', Stage2)])
+        pipeline.param.trigger('next')
+
+    assert not isinstance(pipeline.next_button, pmui.Button)
+
+    with config.set(design=panel_ui.MaterialUIDesign):
+        layout = pipeline.__panel__()
+
+    assert layout is pipeline.layout
+    assert isinstance(pipeline.next_button, pmui.Button)
+    assert list(pipeline.buttons) == [pipeline.prev_button, pipeline.next_button]
+    assert not pipeline.prev_button.disabled
+    assert pipeline.next_button.disabled
+
+    pipeline.prev_button.param.trigger('value')
+
+    assert pipeline._stage == 'Stage 1'
 
 
 def test_pipeline_define_next_parameter_respected():
@@ -381,27 +473,21 @@ def test_pipeline_network_diagram_states():
 
     pipeline.define_graph({'Stage 1': ('Stage 2', 'Stage 2b')})
 
-    [s1, s2, s2b] = pipeline.network.object.get(0).nodes['State']
-
-    assert s1 == 'active'
-    assert s2 == 'inactive'
-    assert s2b == 'next'
+    assert pipeline._progress_states() == {
+        'Stage 1': 'active', 'Stage 2': 'next', 'Stage 2b': 'inactive'
+    }
 
     pipeline._next()
 
-    [s1, s2, s2b] = pipeline.network.object.get(0).nodes['State']
-
-    assert s1 == 'inactive'
-    assert s2 == 'inactive'
-    assert s2b == 'active'
+    assert pipeline._progress_states() == {
+        'Stage 1': 'visited', 'Stage 2': 'active', 'Stage 2b': 'inactive'
+    }
 
     pipeline._previous()
 
-    [s1, s2, s2b] = pipeline.network.object.get(0).nodes['State']
-
-    assert s1 == 'active'
-    assert s2 == 'inactive'
-    assert s2b == 'next'
+    assert pipeline._progress_states() == {
+        'Stage 1': 'active', 'Stage 2': 'next', 'Stage 2b': 'inactive'
+    }
 
 
 def test_pipeline_add_stage_validate_wrong_type():

@@ -7,9 +7,9 @@ This guide addresses how to customize the visual layout of the Panel `Pipeline` 
 A `Pipeline` object has the following components that you can customize to display in any configuration.
 
 - `layout`: The overall layout of the header and stage.
-- `header`: The navigation components and network diagram.
+- `header`: The navigation components and the stage indicator.
 - `title`: The name of the current stage.
-- `network`: A network diagram representing the pipeline.
+- `network`: A row of buttons showing every stage, which can be clicked to jump to any stage reachable from the current one.
 - `stage`: The contents of the current pipeline stage.
 - `buttons`: All navigation buttons and selectors.
 - `prev_button`: The button to go to the previous stage.

@@ -5,14 +5,19 @@ import traceback as tb
 import typing as t
 
 from collections import defaultdict
+from functools import partial
 
 import param
 
 from .layout import Column, Row
-from .pane import HoloViews, Markdown
+from .pane import HTML, Markdown
+from .theme.base import resolve_component
 from .util import param_reprs
 from .viewable import Viewer
 from .widgets import Button, Select
+
+if t.TYPE_CHECKING:
+    from .viewable import Viewable
 
 
 class PipelineError(RuntimeError):
@@ -103,6 +108,21 @@ def get_breadths(node, graph, depth=0, breadths=None):
     return breadths
 
 
+def get_layers(root, graph) -> list[list[str]]:
+    """
+    Groups the nodes reachable from the root into layers, placing each
+    node in the layer after its deepest predecessor so that every edge
+    points to a later layer.
+    """
+    depths = {root: 0}
+    for depth, nodes in sorted(get_breadths(root, graph).items()):
+        for node in nodes:
+            depths[node] = depth
+    layers: dict[int, list[str]] = defaultdict(list)
+    for node, depth in depths.items():
+        layers[depth].append(node)
+    return [layers[depth] for depth in sorted(layers)]
+
 
 class Pipeline(Viewer):
     """
@@ -116,7 +136,8 @@ class Pipeline(Viewer):
 
       * title: The name of the current stage.
       * error: A field to display the error state.
-      * network: A network diagram representing the pipeline.
+      * network: A stepper showing the stages of the pipeline,
+        which allows jumping to any reachable stage.
       * buttons: All navigation buttons and selectors.
       * prev_button: The button to go to the previous stage.
       * prev_selector: The selector widget to select between
@@ -166,12 +187,24 @@ class Pipeline(Viewer):
 
     _ignored_refs: t.ClassVar[tuple[str, ...]] = ('next_parameter', 'ready_parameter')
 
-    def __init__(self, stages=[], graph={}, **params):
-        try:
-            import holoviews as hv
-        except Exception:
-            raise ImportError('Pipeline requires holoviews to be installed') from None
+    _connector_stylesheet: t.ClassVar[str] = """
+    :host {
+      align-self: center;
+      opacity: 0.5;
+    }
+    .pn-pipeline-connector {
+      font-size: 1.5em;
+      line-height: 1;
+      padding: 0 0.25em;
+    }
+    """
 
+    _stage_colors: t.ClassVar[dict[str, str]] = {
+        'active': 'primary', 'error': 'danger', 'next': 'primary',
+        'visited': 'primary', 'inactive': 'default',
+    }
+
+    def __init__(self, stages=[], graph={}, **params):
         super().__init__(**params)
 
         # Initialize internal state
@@ -183,29 +216,23 @@ class Pipeline(Viewer):
         self._error = None
         self._graph = {}
         self._route = []
+        self._progress_buttons: dict[str, Button] = {}
 
         # Declare UI components
-        self._progress_sel = hv.streams.Selection1D()
-        self._progress_sel.add_subscriber(self._set_stage)
-        self.prev_button = Button.from_param(self.param.previous)
-        self.prev_button.width = 125
-        self.prev_selector = Select(width=125)
-        self.next_button = Button.from_param(self.param.next)
-        self.next_button.width = 125
-        self.next_selector = Select(width=125)
-        self.prev_button.disabled = True
-        self.next_selector.param.watch(self._update_progress, 'value')
-        self.network = HoloViews(backend='bokeh')
+        self.network = Row(
+            align='center', sizing_mode='stretch_width', margin=(5, 10),
+            css_classes=['pn-pipeline-network']
+        )
         self.title = Markdown('# Header', margin=(0, 0, 0, 5))
         self.error = Row(width=100)
-        self.buttons = Row(self.prev_button, self.next_button)
+        self.buttons = Row()
+        self._create_controls()
         self.header = Row(
             Column(self.title, self.error),
             self.network,
             self.buttons,
             sizing_mode='stretch_width'
         )
-        self.network.object = self._make_progress()
         self.stage = Row()
         self.layout = Column(self.header, self.stage, sizing_mode='stretch_width')
 
@@ -219,8 +246,40 @@ class Pipeline(Viewer):
             self.add_stage(name, stage, **kwargs)
         self.define_graph(graph)
 
-    def __panel__(self):
+    def __panel__(self) -> Viewable:
+        # The controls are resolved against the design active at
+        # construction, which may predate the selection of a design
+        # system, e.g. a Pipeline created before a Material UI Page.
+        if type(self.next_button) is not resolve_component(Button):
+            self._create_controls()
+            if self._stages:
+                self._update_button()
+                self._update_progress()
         return self.layout
+
+    def _create_controls(self):
+        button_type = resolve_component(Button)
+        select_type = resolve_component(Select)
+        self.prev_button = button_type.from_param(
+            self.param.previous, color='primary', variant='outline', width=125,
+            disabled=True
+        )
+        self.next_button = button_type.from_param(
+            self.param.next, color='primary', variant='solid', width=125
+        )
+        self.prev_selector = select_type(width=125)
+        self.next_selector = select_type(width=125)
+        self.next_selector.param.watch(self._update_progress, 'value')
+        self._layout_buttons()
+
+    def _layout_buttons(self):
+        if self._linear:
+            self.buttons[:] = [self.prev_button, self.next_button]
+        else:
+            self.buttons[:] = [
+                Column(self.prev_selector, self.prev_button),
+                Column(self.next_selector, self.next_button)
+            ]
 
     def _validate(self, stage):
         if any(stage is s for n, (s, kw) in self._stages.items()):
@@ -248,6 +307,7 @@ class Pipeline(Viewer):
 
     def _unblock(self, event):
         self.next_button.disabled = not event.new
+        self._update_progress()
         if not event.new:
             return
 
@@ -314,19 +374,32 @@ class Pipeline(Viewer):
         self._states[self._stage] = self._state
         return self._state.panel()
 
-    def _set_stage(self, index):
-        if not index:
+    def _reachable(self, stage: str) -> bool:
+        if stage in self._route or stage in self.prev_selector.options:
+            return True
+        return (
+            not self.next_button.disabled and
+            find_route(self._graph, self._stage, stage) is not None
+        )
+
+    def _on_stage_click(self, stage: str, event: param.parameterized.Event):
+        self._jump_to(stage)
+
+    def _jump_to(self, stage: str):
+        if stage == self._stage:
             return
-        stage = self._progress_sel.source.iloc[index[0], 2]
-        if stage in self.next_selector.options:
+        elif stage in self.next_selector.options:
             self.next_selector.value = stage
             self.param.trigger('next')
         elif stage in self.prev_selector.options:
             self.prev_selector.value = stage
             self.param.trigger('previous')
         elif stage in self._route:
-            while len(self._route) > 1:
+            while self._stage != stage and len(self._route) > 1:
+                current = self._stage
                 self.param.trigger('previous')
+                if self._stage == current:
+                    break
         else:
             # Try currently selected route
             route = find_route(self._graph, self._next_stage, stage)
@@ -338,11 +411,13 @@ class Pipeline(Viewer):
             else:
                 route = [self._next_stage] + route
             for r in route:
-                if r not in self.next_selector.options:
+                if r not in self.next_selector.options or self.next_button.disabled:
                     break
+                current = self._stage
                 self.next_selector.value = r
                 self.param.trigger('next')
-
+                if self._stage == current:
+                    break
 
     @property
     def _next_stage(self):
@@ -396,8 +471,10 @@ class Pipeline(Viewer):
                          (msg, ''.join(tb_list[-5:-1]), tb_list[-1]))
         else:
             traceback = msg or "Undefined error, enable debug mode."
-        button = Button(label='Error', color='danger', width=100,
-                        align='center', margin=(0, 0, 0, 5))
+        button = resolve_component(Button)(
+            label='Error', color='danger', width=100, align='center',
+            margin=(0, 0, 0, 5)
+        )
         button.js_on_click(args={'traceback': traceback}, code="alert(traceback)")
         return button
 
@@ -466,74 +543,68 @@ class Pipeline(Viewer):
 
     def _update_progress(self, *args):
         self.title.object = '## Stage: ' + self._stage
-        self.network.object = self._make_progress()
+        self.network.objects = self._make_progress()
 
-    def _make_progress(self):
-        import holoviews as hv
-        import holoviews.plotting.bokeh  # noqa
+    def _progress_states(self) -> dict[str, str]:
+        """
+        Returns the state of each stage, one of 'active', 'error',
+        'next', 'visited' or 'inactive'.
+        """
+        states = {}
+        for stage in self._stages:
+            if stage == self._stage:
+                state = 'active'
+            elif stage == self._error:
+                state = 'error'
+            elif stage == self._next_stage:
+                state = 'next'
+            elif stage in self._route:
+                state = 'visited'
+            else:
+                state = 'inactive'
+            states[stage] = state
+        return states
 
+    def _make_progress(self) -> list[Viewable]:
         if self._graph:
-            root = get_root(self._graph)
-            depth = get_depth(root, self._graph)
-            breadths = get_breadths(root, self._graph)
-            max_breadth = max(len(v) for v in breadths.values())
+            layers = get_layers(get_root(self._graph), self._graph)
+        elif self._stage is not None:
+            layers = [[self._stage]]
         else:
-            root = None
-            max_breadth, depth = 0, 0
-            breadths = {}
+            return []
 
-        height = 80 + (max_breadth-1) * 20
-
-        edges = []
-        for src, tgts in self._graph.items():
-            for tgt in tgts:
-                edges.append((src, tgt))
-
-        nodes = []
-        for depth, subnodes in breadths.items():
-            breadth = len(subnodes)
-            step = 1./breadth
-            for i, n in enumerate(subnodes[::-1]):
-                if n == self._stage:
-                    state = 'active'
-                elif n == self._error:
-                    state = 'error'
-                elif n == self._next_stage:
-                    state = 'next'
-                else:
-                    state = 'inactive'
-                nodes.append((depth, step/2.+i*step, n, state))
-
-        cmap = {'inactive': 'white', 'active': '#5cb85c', 'error': 'red',
-                'next': 'yellow'}
-
-        def tap_renderer(plot, element):
-            from bokeh.models import TapTool
-            gr = plot.handles['glyph_renderer']
-            tap = plot.state.select_one(TapTool)
-            tap.renderers = [gr]
-
-        nodes = hv.Nodes(nodes, ['x', 'y', 'Stage'], 'State').opts(
-            alpha=0, default_tools=['tap'], hooks=[tap_renderer],
-            hover_alpha=0, selection_alpha=0, nonselection_alpha=0,
-            axiswise=True, size=10, backend='bokeh'
-        )
-        self._progress_sel.source = nodes
-        graph = hv.Graph((edges, nodes)).opts(
-            edge_hover_line_color='black', node_color='State', cmap=cmap,
-            tools=[], default_tools=['hover'], selection_policy=None,
-            node_hover_fill_color='gray', axiswise=True, backend='bokeh')
-        labels = hv.Labels(nodes, ['x', 'y'], 'Stage').opts(
-            yoffset=-.30, default_tools=[], axiswise=True, backend='bokeh'
-        )
-        plot = (graph * labels * nodes) if self._linear else (graph * nodes)
-        xlim = (-0.25, depth + 0.25)
-        plot.opts(
-            xaxis=None, yaxis=None, min_width=400, responsive=True,
-            show_frame=False, height=height, xlim=xlim, shared_axes=False,
-            ylim=(0, 1), default_tools=['hover'], toolbar=None, backend='bokeh'
-        )
-        return plot
+        button_type = resolve_component(Button)
+        states = self._progress_states()
+        self._progress_buttons = {}
+        items: list[Viewable] = []
+        for i, layer in enumerate(layers):
+            if i:
+                items.append(HTML(
+                    '<div class="pn-pipeline-connector">&rsaquo;</div>',
+                    margin=0, stylesheets=[self._connector_stylesheet]
+                ))
+            column = []
+            for stage in layer:
+                state = states[stage]
+                current = state in ('active', 'error')
+                button = button_type(
+                    label=stage,
+                    color=self._stage_colors[state],
+                    variant='solid' if current else 'outline',
+                    icon='check' if state == 'visited' else None,
+                    disabled=not (current or self._reachable(stage)),
+                    margin=(2, 5),
+                    css_classes=['pn-pipeline-stage', f'pn-pipeline-stage-{state}'],
+                )
+                button.on_click(partial(self._on_stage_click, stage))
+                self._progress_buttons[stage] = button
+                column.append(button)
+            if len(column) == 1:
+                column[0].align = 'center'
+                items.append(column[0])
+            else:
+                items.append(Column(*column, align='center', margin=0))
+        return items
 
     #----------------------------------------------------------------
     # Public API
@@ -569,8 +640,8 @@ class Pipeline(Viewer):
         else:
             previous = [s for s in self._stages if s not in self._graph][0]
             self._graph[previous] = (name,)
-        self._update_progress()
         self._update_button()
+        self._update_progress()
 
     def define_graph(self, graph, force=False):
         """
@@ -620,15 +691,11 @@ class Pipeline(Viewer):
         self._stage = root
         self._graph = graph
         self._route = [root]
-        if not self._linear:
-            self.buttons[:] = [
-                Column(self.prev_selector, self.prev_button),
-                Column(self.next_selector, self.next_button)
-            ]
+        self._layout_buttons()
         if reinit:
             self.stage[:] = [self._init_stage()]
-        self._update_progress()
         self._update_button()
+        self._update_progress()
 
 
 __all__ = (
