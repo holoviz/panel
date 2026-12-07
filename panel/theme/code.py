@@ -106,6 +106,8 @@ def code_theme_css(theme: str | tuple[str, str]) -> str:
     for both color schemes, or a tuple of a light and a dark Pygments
     style.
     """
+    light: str | dict[str, str] | None
+    dark: str | dict[str, str] | None
     if isinstance(theme, (tuple, list)):
         light, dark = theme
     elif theme in CODE_THEMES:
