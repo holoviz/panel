@@ -907,6 +907,7 @@ class ParamRef(ReplacementPane):
 
     loading_indicator = param.Boolean(default=config.loading_indicator, doc="""
         Whether to show a loading indicator while the pane is updating.
+        For generators, the indicator is cleared after the first output.
         Can be set as parameter or by setting panel.config.loading_indicator.""")
 
     priority: t.ClassVar[float | bool | None] = 0
@@ -963,7 +964,9 @@ class ParamRef(ReplacementPane):
                         try:
                             self._update_inner(new_obj)
                         except Skip:
-                            pass
+                            continue
+                    if self._async_task is task:
+                        self._inner_layout.loading = False
             else:
                 try:
                     new = await awaitable

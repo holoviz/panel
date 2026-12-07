@@ -39,6 +39,11 @@ pn.ui.Row(run, pn.bind(runner, run))
 
 This provides a powerful mechanism for providing incrememental updates as we load some data, perform some data processing, etc.
 
+With `loading_indicator=True`, Panel shows a loading indicator until the generator
+yields its first output. The output remains visible while the generator produces
+further updates. To show a loading indicator on a yielded component, set that
+component's `loading=True` explicitly.
+
 This can also be combined with asynchronous processing, e.g. to dynamically stream in new data as it arrives:
 
 ```{pyodide}

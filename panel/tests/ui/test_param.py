@@ -1,3 +1,5 @@
+import asyncio
+import threading
 import time
 
 import pytest
@@ -6,10 +8,55 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
+from panel import Column, Row
 from panel.pane import panel
+from panel.param import ParamFunction
 from panel.tests.util import serve_component
+from panel.widgets import Button
+from panel.widgets.indicators import Progress
 
 pytestmark = pytest.mark.ui
+
+
+@pytest.mark.parametrize('generator_type', ['sync', 'async'])
+def test_param_generator_progress_is_not_loading(page, panel_ui, generator_type):
+    event_type = threading.Event if generator_type == 'sync' else asyncio.Event
+    first, finish = event_type(), event_type()
+    show_progress = Button(label='Show progress')
+    complete = Button(label='Finish')
+    show_progress.on_click(lambda event: first.set())
+    complete.on_click(lambda event: finish.set())
+
+    def sync_function():
+        first.wait()
+        yield panel_ui.Column('Processing: 50%', Progress(value=50))
+        finish.wait()
+        yield 'Done'
+
+    async def async_function():
+        await first.wait()
+        yield panel_ui.Column('Processing: 50%', Progress(value=50))
+        await finish.wait()
+        yield 'Done'
+
+    function = sync_function if generator_type == 'sync' else async_function
+    pane = ParamFunction(function, loading_indicator=True)
+
+    try:
+        serve_component(page, Column(Row(show_progress, complete), pane))
+        expect(page.locator('.pn-loading')).to_have_count(1)
+        show_progress_button = page.get_by_role('button', name='Show progress', exact=True)
+        show_progress_button.click()
+        expect(page.get_by_text('Processing: 50%', exact=True)).to_be_visible()
+        expect(page.locator('.pn-loading')).to_have_count(0)
+        assert pane._async_task is not None
+
+        page.get_by_role('button', name='Finish', exact=True).click()
+        expect(page.get_by_text('Done', exact=True)).to_be_visible()
+        expect(page.locator('.pn-loading')).to_have_count(0)
+    finally:
+        first.set()
+        finish.set()
 
 
 def test_param_defer_load(page):
