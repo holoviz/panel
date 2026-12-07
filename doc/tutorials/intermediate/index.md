@@ -47,7 +47,11 @@ Ready to transition from being a *basic* to an *intermediate* Panel user? Let's 
 
 ## Enhancing Performance
 
-Supercharge your app's performance through asynchronous programming, threaded operations, and efficient task scheduling. Tutorials on these topics are not available yet. In the meantime, the how-to guides cover them:
+Supercharge your app's performance through asynchronous programming, threaded operations, and efficient task scheduling:
+
+- **[Async and Concurrency](async_concurrency.md):** Keep every session responsive with `async` callbacks, threads, progressive results and scheduled tasks.
+
+The how-to guides go into more detail:
 
 - **[Schedule Tasks](../../how_to/callbacks/index.md):** Leverage functionalities such as `pn.state.onload`, `pn.state.schedule_task`, `pn.state.add_periodic_callback`, `pn.state.on_session_created`, `pn.state.on_session_destroyed`, `async` generators, and `pn.state.execute`.
 - **[Concurrent Execution](../../how_to/concurrency/index.md):** Unleash the full potential of Panel by embracing threads and async operations to execute tasks concurrently.
@@ -85,4 +89,5 @@ create_form
 build_todo
 test_todo
 build_server_video_stream
+async_concurrency
 ```
