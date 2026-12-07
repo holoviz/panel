@@ -591,3 +591,18 @@ def test_sync_path_writes_back_values_a_watcher_corrects(page, server_implementa
     wait_until(lambda: page.evaluate('() => location.pathname + location.search') == '/app/alpha/overview?page=5', page)
     assert (state.project, state.view, state.page) == ('alpha', 'overview', 5)
     assert page.evaluate('() => history.length') == loaded + 1
+
+
+def test_sync_path_does_not_write_dot_segments(page):
+    states = []
+    serve_component(page, {'/app/{subpath:path}': _route_app(states)}, suffix='/app/beta/board')
+    expect(page.locator('.markdown')).to_have_text('beta board None')
+    state = states[0]
+    state.project = '..'
+    expect(page.locator('.markdown')).to_have_text('.. board None')
+    state.view = 'tasks'
+    expect(page.locator('.markdown')).to_have_text('.. tasks None')
+    time.sleep(0.5)
+    assert page.evaluate('() => location.pathname') == '/app/beta/board'
+    state.project = 'gamma'
+    wait_until(lambda: page.evaluate('() => location.pathname') == '/app/gamma/tasks', page)

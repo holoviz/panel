@@ -736,3 +736,54 @@ def test_location_sync_writes_back_path_corrected_while_applying_query():
 
     assert (obj.view, obj.page) == ('overview', 3)
     assert (location.pathname, location.search) == ('/overview', '?page=3')
+
+
+
+@pytest.mark.parametrize('route,values', [
+    ('/search/{project}', {'project': '..'}),
+    ('/search/{project}', {'project': '.'}),
+    ('/search/{path:path}', {'path': 'a/../../../evil'}),
+    ('/search/{path:path}', {'path': './x'}),
+    ('/search/{path:path}', {'path': '..'}),
+])
+def test_location_sync_path_does_not_render_dot_segments(monkeypatch, route, values):
+    warnings = []
+    monkeypatch.setattr(
+        'panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args)
+    )
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, route)
+    obj.param.update(project='ok', path='ok')
+    assert location.pathname == '/app/search/ok'
+    obj.param.update(**values)
+    assert location.pathname == '/app/search/ok'
+    assert any('"." or ".."' in w for w in warnings)
+
+
+def test_location_sync_path_renders_dots_within_segments():
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{project}/{path:path}')
+    obj.param.update(project='...', path='a/..b/c.d')
+    assert location.pathname == '/app/.../a/..b/c.d'
+    location.pathname = '/app/x'
+    location.pathname = '/app/.../a/..b/c.d'
+    assert (obj.project, obj.path) == ('...', 'a/..b/c.d')
+
+
+def test_location_sync_path_renders_trailing_literals():
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized(project='')
+    location.sync_path(obj, '/user/{project}/settings')
+    obj.project = 'bob'
+    assert location.pathname == '/app/user/bob/settings'
+    obj.project = ''
+    assert location.pathname == '/app'
+    location.pathname = '/app/user/carol/settings'
+    assert obj.project == 'carol'
+    location.pathname = '/app/user/dave'
+    assert obj.project == 'dave'

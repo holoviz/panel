@@ -824,7 +824,12 @@ class Location(Syncable):
                 return None
         return values
 
-    def _render_path(self) -> str:
+    def _render_path(self) -> str | None:
+        """
+        The pathname the synced parameters encode, or None if a value
+        would be a ``.`` or ``..`` segment, which a browser removes from
+        the path, so that it could leave the root of the app.
+        """
         route = self._path_route
         assert route is not None
         obj = route.parameterized
@@ -838,8 +843,17 @@ class Location(Syncable):
             if value is None or value == '':
                 break
             segment = _path_segment(obj.param[name], value)
+            if any(piece in ('.', '..') for piece in (segment.split('/') if is_path else [segment])):
+                log.warning(
+                    "The value %r of %r is not written to the path because it "
+                    'contains a "." or ".." segment, which could leave the root of '
+                    "the app.", value, name
+                )
+                return None
             parts += literals + [urlparse.quote(segment, safe='/' if is_path else '')]
             literals = []
+        else:
+            parts += literals
         root = self.root
         return f"{root}/{'/'.join(parts)}" if parts else (root or '/')
 
@@ -847,6 +861,8 @@ class Location(Syncable):
         if self._syncing or self._path_route is None:
             return
         pathname = self._render_path()
+        if pathname is None:
+            return
         self._warn_reserved(pathname)
         if pathname != self.pathname:
             with self._writing_url(self._path_route.replace):
@@ -911,7 +927,7 @@ class Location(Syncable):
             if self._path_route is None:
                 return
             pathname = self._render_path()
-            if pathname != self.pathname:
+            if pathname is not None and pathname != self.pathname:
                 with self._writing_url(True):
                     self.pathname = pathname
         doc = state.curdoc
@@ -937,7 +953,11 @@ class Location(Syncable):
         ``'/{project}/{view}'`` or ``'/user/{user}'``. A final segment
         ``{name:path}`` takes the remainder of the path, slashes included.
         The path ends before the first parameter that is None or empty,
-        and parameters a path omits take the values they had when synced.
+        and literal segments after the last parameter are only included
+        when every parameter is set. Parameters a path omits take the
+        values they had when synced. A value that would be a ``.`` or
+        ``..`` segment, which browsers remove from a path, is not written
+        to the URL.
 
         For a reload to find the app again, serve it on the paths below
         its route with ``panel serve app.py --subpaths`` or
