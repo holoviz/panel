@@ -69,6 +69,7 @@ Now that you've mastered the more advanced concepts of Panel, it's time to put y
 - **[Test a Todo App](test_todo.md):** Learn how to test a class based Panel app.
 - **[Build a Server Video Stream](build_server_video_stream.md):** Utilize threading to set up a video stream from a camera connected to a server without blocking the UI.
 - **[Add Authentication](add_authentication.md):** Put an app behind a login and show each user only what they may see.
+- **[Deploy Your App](deploy_your_app.md):** Serve an app in production, with Docker, on Hugging Face Spaces, in the browser with Pyodide and from FastAPI.
 
 ```{toctree}
 :titlesonly:
@@ -87,4 +88,5 @@ build_todo
 test_todo
 build_server_video_stream
 add_authentication
+deploy_your_app
 ```
