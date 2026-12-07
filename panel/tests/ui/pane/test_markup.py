@@ -471,3 +471,17 @@ def test_markdown_code_block_theme(page):
 
     themed.code_theme = None
     expect(blocks.nth(1)).to_have_css('background-color', 'rgb(246, 248, 250)')
+
+
+def test_markdown_code_block_follows_color_scheme(page):
+    code = '```python\nimport numpy as np\n```'
+    light = Markdown(code)
+    dark = Markdown(code, styles={'color-scheme': 'dark'})
+    serve_component(page, Column(light, dark))
+
+    blocks = page.locator('.codehilite')
+    expect(blocks.nth(0)).to_have_css('background-color', 'rgb(246, 248, 250)')
+    expect(blocks.nth(1)).to_have_css('background-color', 'rgb(38, 50, 56)')
+
+    dark.styles = {'color-scheme': 'light'}
+    expect(blocks.nth(1)).to_have_css('background-color', 'rgb(246, 248, 250)')
