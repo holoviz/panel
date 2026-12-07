@@ -2992,6 +2992,25 @@ def test_tabulator_header_filters_multiselect(page, df_mixed):
     wait_until(lambda: widget.current_view.equals(expected_filter_df), page)
 
 
+def test_tabulator_header_filters_list_choose_selected_value_clears_filter(page):
+    df = pd.DataFrame({'str': ['AAA', 'AA', 'BBB', 'BB']})
+    editors = {'str': {'type': 'list', 'valuesLookup': True, 'clearable': True}}
+    widget = Tabulator(df, editors=editors, header_filters=True, widths=200)
+
+    serve_component(page, widget)
+
+    header = page.locator('.tabulator-col[tabulator-field="str"] .tabulator-header-filter input')
+    header.click()
+    page.locator('.tabulator-edit-list-item', has_text='AAA').click()
+    expect(page.locator('.tabulator-row')).to_have_count(1)
+    wait_until(lambda: len(widget.current_view) == 1, page)
+
+    header.click()
+    page.locator('.tabulator-edit-list-item.active', has_text='AAA').click()
+    expect(page.locator('.tabulator-row')).to_have_count(4)
+    wait_until(lambda: len(widget.current_view) == 4, page)
+
+
 def test_tabulator_download(page, df_mixed, df_mixed_as_string):
     widget = Tabulator(df_mixed)
 
