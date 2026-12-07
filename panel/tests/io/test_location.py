@@ -661,3 +661,19 @@ def test_location_sync_path_warns_for_reserved_segments(monkeypatch):
 def test_location_root_without_server_is_the_pathname():
     location = Location(pathname='/')
     assert (location.root, location.path, location.url('/x')) == ('', '/', '/x')
+
+
+@pytest.mark.parametrize('pname,filename', [
+    ('dataframe', 'data.csv'), ('dataframe', 'data.pkl'),
+    ('array', 'data.npy'), ('array', 'data.txt'),
+])
+def test_location_sync_path_does_not_load_path(data_files, pname, filename):
+    p = PathParameterized()
+    original = getattr(p, pname)
+    errors = []
+    location = Location(pathname='/')
+    location.sync_path(p, f'/{{{pname}:path}}', on_error=errors.append)
+    location.pathname = '/' + urlparse.quote(str(data_files / filename), safe='')
+    assert getattr(p, pname) is original
+    assert errors == [{pname: str(data_files / filename)}]
+    assert not (data_files / 'marker.txt').exists()

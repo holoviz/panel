@@ -148,7 +148,7 @@ def _path_value(parameter: param.Parameter, raw: str) -> t.Any:
     except Exception:
         value = raw
     try:
-        return parameter.deserialize(value)
+        return _deserialize(parameter, value)
     except Exception:
         return value
 
