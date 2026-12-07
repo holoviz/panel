@@ -819,3 +819,25 @@ def test_location_root_with_truncated_subpath(monkeypatch, root, segment):
     location._anchor_path()
     assert location.root == root
     assert location.path == f'/{subpath}'
+
+
+def test_location_sync_path_warns_once_in_pyodide(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        'panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args)
+    )
+    monkeypatch.setattr('panel.io.location._WARNED', set())
+    monkeypatch.setattr(type(state), '_is_pyodide', property(lambda self: True))
+    for _ in range(2):
+        Location(pathname='/app.html').sync_path(RouteParameterized(), '/{view}')
+    assert len([w for w in warnings if 'not served by a Panel server' in w]) == 1
+
+
+def test_location_sync_path_does_not_warn_outside_pyodide(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        'panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args)
+    )
+    monkeypatch.setattr('panel.io.location._WARNED', set())
+    Location(pathname='/app').sync_path(RouteParameterized(), '/{view}')
+    assert warnings == []

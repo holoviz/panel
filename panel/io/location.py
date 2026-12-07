@@ -189,6 +189,9 @@ _RESERVED_LAST_SEGMENTS = ('ws', 'metadata', 'autoload.js')
 _RESERVED_FIRST_SEGMENT = 'static'
 _RESERVED_DOC = 'its websocket, metadata, autoload script and static files'
 
+# Warnings logged once per process
+_WARNED: set[str] = set()
+
 _UNSAFE_PATH_CHARS = re.compile(r'[\\?#\x00-\x1f\x7f]')
 
 
@@ -1037,6 +1040,15 @@ class Location(Syncable):
                 "not find it. Serve it with `panel serve --subpaths`, "
                 "`pn.serve(..., subpaths=True)` or on a route ending in "
                 "'{subpath:path}'.", app_route
+            )
+        elif app_route is None and state._is_pyodide and 'pyodide' not in _WARNED:
+            _WARNED.add('pyodide')
+            log.warning(
+                "The app syncs its URL path in the browser, where it is not "
+                "served by a Panel server, so the path is appended to the URL of "
+                "the page, e.g. /app.html/projects/alpha, which the web server "
+                "will not find on a reload. Sync the state with the query instead "
+                "using pn.state.location.sync."
             )
         watcher = parameterized.param.watch(self._update_path, names)
         self._path_route = _PathRoute(
