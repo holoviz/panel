@@ -419,6 +419,46 @@ def test_navigating_tells_back_from_app_changes_and_can_undo_it(page):
     assert seen[-1] == ('tasks', False)
 
 
+class _MissingRoute(_Route):
+
+    missing = param.String(default=None)
+
+
+def test_sync_path_on_error_shows_a_fallback_until_the_path_changes(page):
+    states, locations = [], []
+
+    def app():
+        state = _MissingRoute()
+        states.append(state)
+        location = pn.state.location
+        locations.append(location)
+
+        def not_found(values):
+            state.missing = location.path
+
+        def clear(event):
+            if location.path != state.missing:
+                state.missing = None
+
+        location.sync_path(state, '/{project}/{view}', on_error=not_found)
+        location.param.watch(clear, 'pathname')
+        return pn.pane.Markdown(pn.bind(
+            lambda p, v, m: f'missing {m}' if m else f'{p} {v}',
+            state.param.project, state.param.view, state.param.missing
+        ))
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app/beta/nope')
+    expect(page.locator('.markdown')).to_have_text('missing /beta/nope')
+    locations[0].navigate('/beta/board')
+    expect(page.locator('.markdown')).to_have_text('beta board')
+    wait_until(lambda: page.evaluate('() => location.pathname') == '/app/beta/board', page)
+    page.go_back()
+    expect(page.locator('.markdown')).to_have_text('missing /beta/nope')
+    page.go_forward()
+    expect(page.locator('.markdown')).to_have_text('beta board')
+    assert (states[0].project, states[0].view, states[0].missing) == ('beta', 'board', None)
+
+
 def test_sync_path_under_a_server_prefix(page):
     states, locations = [], []
 
