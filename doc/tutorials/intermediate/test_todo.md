@@ -121,7 +121,7 @@ class TaskInput(pn.viewable.Viewer):
     def _submit(self, *_):
         if self.text_input.value_input:
             self.value = Task(value=self.text_input.value_input)
-            self.text_input.value = self.text_input.value_input = ""
+            self.text_input.value = ""
 
     def __panel__(self):
         return self._layout
@@ -216,6 +216,8 @@ if pn.state.served:
 
 ```python
 """Test of the Todo App components"""
+from panel.util import edit_readonly
+
 from app import (
     Task,
     TaskInput,
@@ -320,13 +322,15 @@ def test_enter_text_into_task_input():
     """When we enter text into a TaskInput a Task is created"""
     task_input = TaskInput()
 
-    task_input.text_input.value_input = "some value"
+    with edit_readonly(task_input.text_input):
+        task_input.text_input.value_input = "some value"
     assert not task_input.submit_task.disabled
 
     task_input.text_input.value = "some value"
     assert task_input.value
     assert task_input.value.value == "some value"
     assert task_input.text_input.value == ""
+    assert task_input.text_input.value_input == ""
     assert task_input.submit_task.disabled
 
 
@@ -349,8 +353,7 @@ def test_task_list_editor_can_add_and_remove_tasks():
     task_list = TaskList(value=[Task(value="Inspect the blades", completed=True)])
     task_list_editor = TaskListEditor(value=task_list)
 
-    task_list_editor.task_input.text_input.value_input = "Tighten the bolts"
-    task_list_editor.task_input.submit_task.clicks += 1
+    task_list_editor.task_input.text_input.value = "Tighten the bolts"
 
     assert [task.value for task in task_list.value] == ["Inspect the blades", "Tighten the bolts"]
     assert len(task_list_editor.task_column) == 2
@@ -366,32 +369,25 @@ def test_task_list_editor_can_add_and_remove_tasks():
 
 :::
 
-Run the tests with `pytest test_app.py`. It should look like this:
+Run the tests with `pytest test_app.py -v`. The output should end like this:
 
 ```bash
-$ pytest test_app.py
-============================================ test session starts =============================================
-platform linux -- Python 3.10.13, pytest-8.1.1, pluggy-1.4.0 -- /home/jovyan/panel/.venv/bin/python
-cachedir: .pytest_cache
-rootdir: /home/jovyan/panel
-configfile: pyproject.toml
-plugins: dash-2.14.2, anyio-3.7.1
+$ pytest test_app.py -v
+...
 collected 10 items
 
-test_app.py::test_create_task PASSED                                                             [ 10%]
-test_app.py::test_can_create_task_list_without_tasks PASSED                                      [ 20%]
-test_app.py::test_can_create_task_list_with_tasks PASSED                                         [ 30%]
-test_app.py::test_can_add_new_task_to_task_list PASSED                                           [ 40%]
-test_app.py::test_can_replace_tasks PASSED                                                       [ 50%]
-test_app.py::test_can_remove_tasks PASSED                                                        [ 60%]
-test_app.py::test_create_task_input PASSED                                                       [ 70%]
-test_app.py::test_enter_text_into_task_input PASSED                                              [ 80%]
-test_app.py::test_can_create_task_list_editor PASSED                                             [ 90%]
-test_app.py::test_task_list_editor_can_add_and_remove_tasks PASSED                               [100%]
+test_app.py::test_create_task PASSED                                     [ 10%]
+test_app.py::test_can_create_task_list_without_tasks PASSED              [ 20%]
+test_app.py::test_can_create_task_list_with_tasks PASSED                 [ 30%]
+test_app.py::test_can_add_new_task_to_task_list PASSED                   [ 40%]
+test_app.py::test_can_replace_tasks PASSED                               [ 50%]
+test_app.py::test_can_remove_tasks PASSED                                [ 60%]
+test_app.py::test_create_task_input PASSED                               [ 70%]
+test_app.py::test_enter_text_into_task_input PASSED                      [ 80%]
+test_app.py::test_can_create_task_list_editor PASSED                     [ 90%]
+test_app.py::test_task_list_editor_can_add_and_remove_tasks PASSED       [100%]
 
-============================================== warnings summary ==============================================
-...
-======================================= 10 passed, 2 warnings in 1.43s ========================================
+============================== 10 passed in 1.61s ==============================
 ```
 
 ## Explanation
@@ -530,17 +526,21 @@ def test_enter_text_into_task_input():
     """When we enter text into a TaskInput a Task is created"""
     task_input = TaskInput()
 
-    task_input.text_input.value_input = "some value"
+    with edit_readonly(task_input.text_input):
+        task_input.text_input.value_input = "some value"
     assert not task_input.submit_task.disabled
 
     task_input.text_input.value = "some value"
     assert task_input.value
     assert task_input.value.value == "some value"
     assert task_input.text_input.value == ""
+    assert task_input.text_input.value_input == ""
     assert task_input.submit_task.disabled
 ```
 
-This test verifies the behavior of entering text into the `TaskInput` widget. Because the `TaskInput` exposes its widgets as the `text_input` and `submit_task` attributes, the test can interact with them directly without depending on how they are laid out. Typing enables the *Add* button. Setting the value, which is what happens when the user presses <kbd>Enter</kbd>, creates a task whose value matches the entered text. Additionally, it ensures that the input field is cleared and the button disabled again afterwards.
+This test verifies the behavior of entering text into the `TaskInput` widget. Because the `TaskInput` exposes its widgets as the `text_input` and `submit_task` attributes, the test can interact with them directly without depending on how they are laid out.
+
+While the user types, the browser updates `value_input` on every keystroke. The parameter is read-only because only the browser is supposed to change it, so the test uses `edit_readonly` to play the browser's part and checks that typing enables the *Add* button. Setting `value` is what happens when the user presses <kbd>Enter</kbd> or clicks *Add* (the text input commits its value when it loses focus). It creates a task whose value matches the entered text, and the test checks that the input field is cleared and the button disabled again afterwards.
 
 ### `test_can_create_task_list_editor`
 
@@ -569,8 +569,7 @@ def test_task_list_editor_can_add_and_remove_tasks():
     task_list = TaskList(value=[Task(value="Inspect the blades", completed=True)])
     task_list_editor = TaskListEditor(value=task_list)
 
-    task_list_editor.task_input.text_input.value_input = "Tighten the bolts"
-    task_list_editor.task_input.submit_task.clicks += 1
+    task_list_editor.task_input.text_input.value = "Tighten the bolts"
 
     assert [task.value for task in task_list.value] == ["Inspect the blades", "Tighten the bolts"]
     assert len(task_list_editor.task_column) == 2
@@ -584,7 +583,7 @@ def test_task_list_editor_can_add_and_remove_tasks():
     assert task_list.status == "0 of 0 tasks completed"
 ```
 
-This test simulates a user working with the `TaskListEditor`. It types a new task and clicks the *Add* button by incrementing its `clicks`, then checks that the task was added to the task list and displayed. Then it clicks the *Remove All* button and checks that all tasks are removed, the column of tasks is empty and the button is hidden.
+This test simulates a user working with the `TaskListEditor`. It enters a new task by setting the `value` of the text input, just like pressing <kbd>Enter</kbd>, then checks that the task was added to the task list and displayed. Then it clicks the *Remove All* button and checks that all tasks are removed, the column of tasks is empty and the button is hidden.
 
 ## Recap
 

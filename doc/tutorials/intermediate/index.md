@@ -69,10 +69,6 @@ Now that you've mastered the more advanced concepts of Panel, it's time to put y
 - **[Test a Todo App](test_todo.md):** Learn how to test a class based Panel app.
 - **[Build a Server Video Stream](build_server_video_stream.md):** Utilize threading to set up a video stream from a camera connected to a server without blocking the UI.
 
-## Community Tutorials
-
-- [Adding user authentication to a Panel application](https://ploomber.io/blog/panel-auth/) (blog post)
-
 ```{toctree}
 :titlesonly:
 :hidden:

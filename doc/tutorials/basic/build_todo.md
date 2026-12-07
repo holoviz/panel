@@ -100,7 +100,7 @@ clear = pn.ui.Button(
 )
 
 def reset_text_input(*args):
-    text_input.value = text_input.value_input = ""
+    text_input.value = ""
 
 pn.bind(add_task, text_input, submit_task, watch=True)
 pn.bind(reset_text_input, text_input, submit_task, watch=True)

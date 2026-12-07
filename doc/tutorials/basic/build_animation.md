@@ -78,11 +78,11 @@ year = pn.ui.Player(
     align="center",
 )
 
-def pause_player_at_max_year(value):
-    if year.value==max_year:
+def pause_player_at_max_year(event):
+    if event.new == max_year:
         year.pause()
 
-pn.bind(pause_player_at_max_year, year, watch=True) # Stops the player when max_year is reached.
+year.param.watch(pause_player_at_max_year, "value")
 
 # Bind the plot to the Player widget
 
@@ -215,14 +215,16 @@ year = pn.ui.Player(
     align="center",
 )
 
-def pause_player_at_max_year(value):
-    if year.value==max_year:
+def pause_player_at_max_year(event):
+    if event.new == max_year:
         year.pause()
 
-pn.bind(pause_player_at_max_year, year, watch=True); # semi-colon is only needed when line is run at end of cell
+year.param.watch(pause_player_at_max_year, "value")
+
+year
 ```
 
-Let's make it interactive! We introduce a [`Player`](../../reference/widgets/Player.md) widget to loop continuously through the years.
+Let's make it interactive! We introduce a [`Player`](../../reference/widgets/Player.md) widget to loop continuously through the years. Watching its `value` with `year.param.watch` pauses the player once it reaches the latest year, so the race ends on the final standings.
 
 ---
 

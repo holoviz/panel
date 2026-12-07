@@ -130,7 +130,7 @@ class TaskInput(pn.viewable.Viewer):
     def _submit(self, *_):
         if self.text_input.value_input:
             self.value = Task(value=self.text_input.value_input)
-            self.text_input.value = self.text_input.value_input = ""
+            self.text_input.value = ""
 
     def __panel__(self):
         return self._layout
@@ -370,7 +370,7 @@ class TaskInput(pn.viewable.Viewer):
     def _submit(self, *_):
         if self.text_input.value_input:
             self.value = Task(value=self.text_input.value_input)
-            self.text_input.value = self.text_input.value_input = ""
+            self.text_input.value = ""
 
     def __panel__(self):
         return self._layout
