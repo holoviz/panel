@@ -550,7 +550,7 @@ class _Resets(param.Parameterized):
 
     project = param.String(default='alpha')
 
-    view = param.Selector(default='overview', objects=['overview', 'settings'])
+    view: param.Selector[str] = param.Selector(default='overview', objects=['overview', 'settings'])
 
     page = param.Integer(default=1)
 

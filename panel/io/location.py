@@ -805,7 +805,7 @@ class Location(Syncable):
         from .server import _MAX_ROUTE_PARAM_VALUE_CHARS, display_route
         app_route = _app_route()
         name = subpath_param(app_route)
-        if name is None:
+        if app_route is None or name is None:
             return 0
         value = state.route_params.get(name, '')
         decoded = [part for part in value.split('/') if part]
