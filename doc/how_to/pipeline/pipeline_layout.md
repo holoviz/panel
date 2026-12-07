@@ -6,16 +6,19 @@ This guide addresses how to customize the visual layout of the Panel `Pipeline` 
 
 A `Pipeline` object has the following components that you can customize to display in any configuration.
 
-- `layout`: The overall layout of the header and stage.
-- `header`: The navigation components and the stage indicator.
+- `layout`: The overall layout of the header and the stage card.
+- `header`: The stepper showing the route through the pipeline.
+- `network`: The stepper itself. It shows the stages visited so far and the stages ahead along the selected branch, can be clicked to jump to any stage reachable from the current one and, for graphs that branch, opens a view of all routes.
+- `card`: The card holding the error alert, the title, the stage, the route choice and the buttons.
 - `title`: The name of the current stage.
-- `network`: A row of buttons showing every stage, which can be clicked to jump to any stage reachable from the current one.
+- `error`: The alert shown if a stage fails to initialize.
 - `stage`: The contents of the current pipeline stage.
-- `buttons`: All navigation buttons and selectors.
+- `routes`: Cards to choose the route at a stage that branches.
+- `buttons`: The Back and Next buttons and the reason why Next is not available.
 - `prev_button`: The button to go to the previous stage.
-- `prev_selector`: The selector widget to select between previous branching stages.
-- `next_button`:   The button to go to the previous stage
-- `next_selector`: The selector widget to select the next branching stages.
+- `prev_selector`: The selector widget holding the previous stage.
+- `next_button`: The button to go to the next stage.
+- `next_selector`: The selector widget holding the next stage, which the route cards and `next_parameter` set.
 
 For instance, let's rearrange the layout of a simple non-linear pipeline. For a walk-through of this type of pipeline, refer to the [Create a Non-Linear Pipeline](./complex_pipeline.md) How-to Guide.
 

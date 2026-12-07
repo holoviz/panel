@@ -1,14 +1,15 @@
 from __future__ import annotations
 
+import html
 import sys
 import traceback as tb
 import typing as t
 
 from collections import defaultdict
-from functools import partial
 
 import param
 
+from ._pipeline_ui import PipelineAlert, PipelineRoutes, PipelineStepper
 from .layout import Column, Row
 from .pane import HTML, Markdown
 from .theme.base import resolve_component
@@ -108,20 +109,58 @@ def get_breadths(node, graph, depth=0, breadths=None):
     return breadths
 
 
-def get_layers(root, graph) -> list[list[str]]:
+def get_lanes(root, graph) -> dict[str, t.Any]:
     """
-    Groups the nodes reachable from the root into layers, placing each
-    node in the layer after its deepest predecessor so that every edge
-    points to a later layer.
+    Arranges the nodes reachable from the root into lanes, one per
+    route through the graph. A node belongs to the lane of the first
+    route that reaches it, so shared stages appear once, and its
+    column is its longest distance from the root so that every edge
+    points to a later column.
+
+    Returns the `nodes` as (lane, column) tuples by name, the
+    `edges` and the number of lanes.
     """
     depths = {root: 0}
     for depth, nodes in sorted(get_breadths(root, graph).items()):
         for node in nodes:
             depths[node] = depth
-    layers: dict[int, list[str]] = defaultdict(list)
-    for node, depth in depths.items():
-        layers[depth].append(node)
-    return [layers[depth] for depth in sorted(layers)]
+    lanes: dict[str, int] = {}
+    n_lanes = 0
+
+    def visit(node, lane):
+        nonlocal n_lanes
+        lanes[node] = lane
+        n_lanes = max(n_lanes, lane + 1)
+        continued = False
+        for child in graph.get(node, ()):
+            if child in lanes:
+                continue
+            if continued:
+                visit(child, n_lanes)
+            else:
+                continued = True
+                visit(child, lane)
+
+    visit(root, 0)
+    return {
+        'nodes': {node: (lanes[node], depths[node]) for node in lanes},
+        'edges': [(src, dst) for src in lanes for dst in graph.get(src, ())],
+        'n_lanes': n_lanes,
+    }
+
+
+def get_route_ahead(graph, start, taken) -> list[str]:
+    """
+    Follows the first successor of every stage from the start until a
+    stage without successors is reached.
+    """
+    ahead = []
+    node = start
+    while node is not None and node not in taken and node not in ahead:
+        ahead.append(node)
+        successors = graph.get(node)
+        node = successors[0] if successors else None
+    return ahead
 
 
 class Pipeline(Viewer):
@@ -134,19 +173,24 @@ class Pipeline(Viewer):
 
     * header:
 
-      * title: The name of the current stage.
-      * error: A field to display the error state.
-      * network: A stepper showing the stages of the pipeline,
-        which allows jumping to any reachable stage.
-      * buttons: All navigation buttons and selectors.
-      * prev_button: The button to go to the previous stage.
-      * prev_selector: The selector widget to select between
-        previous branching stages.
-      * next_button: The button to go to the previous stage
-      * next_selector: The selector widget to select the next
-        branching stages.
+      * network: A stepper showing the route through the pipeline,
+        i.e. the stages visited so far and the stages ahead along the
+        selected branch. It allows jumping to any reachable stage and
+        opens a view of all routes if the graph branches.
 
-    * stage: The contents of the current pipeline stage.
+    * card, which contains:
+
+      * error: An alert displayed if a stage failed to initialize.
+      * title: The name of the current stage.
+      * stage: The contents of the current pipeline stage.
+      * routes: Cards to choose the route at a stage that branches.
+      * buttons: The navigation buttons and the reason why the
+        next stage is not available.
+      * prev_button: The button to go to the previous stage.
+      * next_button: The button to go to the next stage.
+
+    The selectors prev_selector and next_selector hold the previous
+    and next stage and can be set programmatically.
 
     By default any outputs of one stage annotated with the
     param.output decorator are fed into the next stage. Additionally,
@@ -187,22 +231,37 @@ class Pipeline(Viewer):
 
     _ignored_refs: t.ClassVar[tuple[str, ...]] = ('next_parameter', 'ready_parameter')
 
-    _connector_stylesheet: t.ClassVar[str] = """
+    _card_stylesheet: t.ClassVar[str] = """
     :host {
-      align-self: center;
-      opacity: 0.5;
-    }
-    .pn-pipeline-connector {
-      font-size: 1.5em;
-      line-height: 1;
-      padding: 0 0.25em;
+      background: var(--panel-surface-color, transparent);
+      color: var(--panel-on-surface-color, inherit);
+      border: 1px solid var(--divider-color, var(--border-color, var(--panel-border-color, rgba(128, 128, 128, 0.4))));
+      border-radius: 8px;
+      overflow: hidden;
     }
     """
 
-    _stage_colors: t.ClassVar[dict[str, str]] = {
-        'active': 'primary', 'error': 'danger', 'next': 'primary',
-        'visited': 'primary', 'inactive': 'default',
+    _footer_stylesheet: t.ClassVar[str] = """
+    :host {
+      border-top: 1px solid var(--divider-color, var(--border-color, var(--panel-border-color, rgba(128, 128, 128, 0.4))));
+      padding: 12px 16px;
     }
+    """
+
+    _hint_stylesheet: t.ClassVar[str] = """
+    :host {
+      font-size: 13px;
+      color: color-mix(in srgb, var(--panel-on-surface-color, currentColor) 62%, transparent);
+    }
+    .pn-pipeline-hint { display: inline-flex; align-items: center; gap: 6px; }
+    .pn-pipeline-hint svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
+    @media (max-width: 600px) { :host { display: none; } }
+    """
+
+    _title_stylesheet: t.ClassVar[str] = """
+    h2 { margin: 0 0 4px 0; font-size: 1.25rem; font-weight: 500; }
+    @media (max-width: 600px) { :host { display: none; } }
+    """
 
     def __init__(self, stages=[], graph={}, **params):
         super().__init__(**params)
@@ -216,25 +275,41 @@ class Pipeline(Viewer):
         self._error = None
         self._graph = {}
         self._route = []
-        self._progress_buttons: dict[str, Button] = {}
 
         # Declare UI components
-        self.network = Row(
-            align='center', sizing_mode='stretch_width', margin=(5, 10),
-            css_classes=['pn-pipeline-network']
+        self.network = PipelineStepper(
+            margin=(5, 0), css_classes=['pn-pipeline-network']
         )
-        self.title = Markdown('# Header', margin=(0, 0, 0, 5))
-        self.error = Row(width=100)
-        self.buttons = Row()
+        self.network.on_select(self._on_stage_click)
+        self.title = Markdown(
+            '## Header', margin=(0, 0, 4, 0), stylesheets=[self._title_stylesheet]
+        )
+        self.error = Row(sizing_mode='stretch_width', margin=0)
+        self.routes = PipelineRoutes(visible=False, margin=0)
+        self.routes.param.watch(self._on_route_choice, 'value')
+        self._hint = HTML(
+            '', margin=(0, 12, 0, 0), stylesheets=[self._hint_stylesheet], align='center'
+        )
+        self._dots = PipelineStepper(mode='dots', margin=0)
+        self.buttons = Row(
+            sizing_mode='stretch_width', margin=0, align='center',
+            stylesheets=[self._footer_stylesheet]
+        )
         self._create_controls()
-        self.header = Row(
-            Column(self.title, self.error),
-            self.network,
+        self.header = Column(self.network, sizing_mode='stretch_width', margin=0)
+        self.stage = Row(sizing_mode='stretch_width', margin=0)
+        self.card = Column(
+            Column(
+                self.error, self.title, self.stage, self.routes,
+                sizing_mode='stretch_width', margin=(16, 24)
+            ),
             self.buttons,
-            sizing_mode='stretch_width'
+            sizing_mode='stretch_width', margin=0, stylesheets=[self._card_stylesheet],
+            css_classes=['pn-pipeline-card']
         )
-        self.stage = Row()
-        self.layout = Column(self.header, self.stage, sizing_mode='stretch_width')
+        self.layout = Column(
+            self.header, self.card, sizing_mode='stretch_width', margin=(10, 20)
+        )
 
         # Initialize stages and the graph
         for stage in stages:
@@ -261,11 +336,11 @@ class Pipeline(Viewer):
         button_type = resolve_component(Button)
         select_type = resolve_component(Select)
         self.prev_button = button_type.from_param(
-            self.param.previous, color='primary', variant='outline', width=125,
-            disabled=True
+            self.param.previous, label='Back', color='primary', variant='outline',
+            disabled=True, margin=0
         )
         self.next_button = button_type.from_param(
-            self.param.next, color='primary', variant='solid', width=125
+            self.param.next, label='Next', color='primary', variant='solid', margin=0
         )
         self.prev_selector = select_type(width=125)
         self.next_selector = select_type(width=125)
@@ -273,13 +348,11 @@ class Pipeline(Viewer):
         self._layout_buttons()
 
     def _layout_buttons(self):
-        if self._linear:
-            self.buttons[:] = [self.prev_button, self.next_button]
-        else:
-            self.buttons[:] = [
-                Column(self.prev_selector, self.prev_button),
-                Column(self.next_selector, self.next_button)
-            ]
+        self.buttons[:] = [self.prev_button, self._dots, self._hint, self.next_button]
+
+    def _on_route_choice(self, event):
+        if event.new is not None and self.next_selector.value != event.new:
+            self.next_selector.value = event.new
 
     def _validate(self, stage):
         if any(stage is s for n, (s, kw) in self._stages.items()):
@@ -382,8 +455,9 @@ class Pipeline(Viewer):
             find_route(self._graph, self._stage, stage) is not None
         )
 
-    def _on_stage_click(self, stage: str, event: param.parameterized.Event):
-        self._jump_to(stage)
+    def _on_stage_click(self, stage: str):
+        if stage in self._stages:
+            self._jump_to(stage)
 
     def _jump_to(self, stage: str):
         if stage == self._stage:
@@ -462,7 +536,7 @@ class Pipeline(Viewer):
             disabled = (not getattr(self._state, ready)) if ready in self._state.param else False
             self.next_button.disabled = disabled
 
-    def _get_error_button(self, e):
+    def _get_error_alert(self, stage, e):
         msg = str(e) if isinstance(e, PipelineError) else ""
         if self.debug:
             type, value, trb = sys.exc_info()
@@ -471,12 +545,10 @@ class Pipeline(Viewer):
                          (msg, ''.join(tb_list[-5:-1]), tb_list[-1]))
         else:
             traceback = msg or "Undefined error, enable debug mode."
-        button = resolve_component(Button)(
-            label='Error', color='danger', width=100, align='center',
-            margin=(0, 0, 0, 5)
+        return PipelineAlert(
+            title=f'Could not start "{stage}"', message=msg, details=traceback,
+            margin=(0, 0, 16, 0)
         )
-        button.js_on_click(args={'traceback': traceback}, code="alert(traceback)")
-        return button
 
     @param.depends('next', watch=True)
     def _next(self):
@@ -491,7 +563,7 @@ class Pipeline(Viewer):
             self._stage = prev_stage
             self._state = prev_state
             self.stage[0] = prev_state.panel()
-            self.error[:] = [self._get_error_button(e)]
+            self.error[:] = [self._get_error_alert(self._error, e)]
             if self.debug:
                 raise e
             return e
@@ -520,8 +592,8 @@ class Pipeline(Viewer):
             else:
                 self.stage[0] = self._init_stage()
         except Exception as e:
-            self.error[:] = [self._get_error_button(e)]
             self._error = self._stage
+            self.error[:] = [self._get_error_alert(self._error, e)]
             self._stage = prev_stage
             self._state = prev_state
             if self.debug:
@@ -542,69 +614,146 @@ class Pipeline(Viewer):
             self._update_progress()
 
     def _update_progress(self, *args):
-        self.title.object = '## Stage: ' + self._stage
-        self.network.objects = self._make_progress()
+        if self._stage is None:
+            return
+        self.title.object = '## ' + self._stage
+        steps = self._make_steps()
+        self.network.param.update(
+            steps=steps, lanes=self._make_lanes(steps), **self._mobile_caption()
+        )
+        self._dots.steps = steps
+        self._update_routes()
+        self._update_hint()
+        self._update_next_label()
 
-    def _progress_states(self) -> dict[str, str]:
+    def _chosen_route(self) -> list[str]:
         """
-        Returns the state of each stage, one of 'active', 'error',
-        'next', 'visited' or 'inactive'.
+        The stages visited so far followed by the stages ahead along
+        the selected branch.
         """
-        states = {}
-        for stage in self._stages:
-            if stage == self._stage:
-                state = 'active'
-            elif stage == self._error:
+        route = list(self._route)
+        if self._next_stage is not None:
+            route += get_route_ahead(self._graph, self._next_stage, route)
+        return route
+
+    def _make_steps(self) -> list[dict[str, t.Any]]:
+        blocked = self.next_button.disabled
+        steps: list[dict[str, t.Any]] = []
+        for stage in self._chosen_route():
+            if stage == self._error:
                 state = 'error'
-            elif stage == self._next_stage:
-                state = 'next'
+            elif stage == self._stage:
+                state = 'active'
             elif stage in self._route:
-                state = 'visited'
+                state = 'completed'
             else:
-                state = 'inactive'
-            states[stage] = state
-        return states
+                state = 'disabled' if blocked else 'upcoming'
+            caption = {
+                'completed': 'Completed', 'active': 'In progress', 'error': 'Failed'
+            }.get(state, '')
+            up_next = (
+                state == 'upcoming' and bool(steps) and steps[-1]['state'] == 'active'
+            )
+            if up_next:
+                caption = 'Up next'
+            steps.append({
+                'name': stage,
+                'state': state,
+                'caption': caption,
+                'next': up_next,
+                'routes': len(self._graph.get(stage, ())),
+                'clickable': state != 'active' and state != 'disabled' and (
+                    state == 'completed' or self._reachable(stage)
+                ),
+            })
+        return steps
 
-    def _make_progress(self) -> list[Viewable]:
-        if self._graph:
-            layers = get_layers(get_root(self._graph), self._graph)
-        elif self._stage is not None:
-            layers = [[self._stage]]
+    def _make_lanes(self, steps) -> dict[str, t.Any]:
+        if not self._graph:
+            return {}
+        layout = get_lanes(get_root(self._graph), self._graph)
+        states = {step['name']: step for step in steps}
+        chosen = list(states)
+        leaves = [n for n in layout['nodes'] if not self._graph.get(n)]
+        branching = len(leaves) > 1
+        nodes = []
+        for name, (lane, col) in layout['nodes'].items():
+            step = states.get(name)
+            end = branching and name in leaves
+            nodes.append({
+                'name': name, 'lane': lane, 'col': col,
+                'state': step['state'] if step else 'other',
+                'next': bool(step and step['next']),
+                'end': end,
+                'dead': end and step is None,
+                'clickable': name != self._stage and (
+                    step['clickable'] if step else self._reachable(name)
+                ),
+            })
+        edges = []
+        for src, dst in layout['edges']:
+            if (src in self._route and dst in self._route
+                and self._route.index(dst) == self._route.index(src) + 1):
+                kind = 'taken'
+            elif (src in chosen and dst in chosen
+                  and chosen.index(dst) == chosen.index(src) + 1):
+                kind = 'ahead'
+            elif branching and dst in leaves and dst not in chosen:
+                kind = 'dead'
+            else:
+                kind = 'other'
+            edges.append({'src': src, 'dst': dst, 'kind': kind})
+        return {'nodes': nodes, 'edges': edges, 'n_lanes': layout['n_lanes']}
+
+    def _update_routes(self):
+        options = []
+        for stage in self.next_selector.options:
+            route = [stage] + get_route_ahead(self._graph, (self._graph.get(stage) or (None,))[0], [stage])
+            options.append({'value': stage, 'label': ' \u203a '.join(route)})
+        self.routes.param.update(
+            options=options if len(options) > 1 else [],
+            value=self.next_selector.value,
+            visible=len(options) > 1
+        )
+
+    def _not_ready_reason(self) -> str:
+        if self._next_stage is None or not self.next_button.disabled:
+            return ''
+        stage, kwargs = self._stages[self._stage]
+        ready = kwargs.get('ready_parameter', self.ready_parameter)
+        if ready and ready in stage.param:
+            parameter = stage.param[ready]
+            if parameter.doc:
+                return ' '.join(parameter.doc.split())
+            if parameter.label:
+                return f'Waiting for "{parameter.label}"'
+        return 'This step is not ready yet'
+
+    def _update_hint(self):
+        reason = self._not_ready_reason()
+        self._hint.object = (
+            '<span class="pn-pipeline-hint"><svg viewBox="0 0 24 24" aria-hidden="true">'
+            '<path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 '
+            '10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/>'
+            f'</svg>{html.escape(reason)}</span>'
+        ) if reason else ''
+        self._hint.visible = bool(reason)
+
+    def _mobile_caption(self) -> dict[str, t.Any]:
+        if self._error is not None:
+            return {'caption': f'{self._error} failed', 'warn': True}
+        reason = self._not_ready_reason()
+        if reason:
+            return {'caption': reason, 'warn': False}
+        if self._next_stage is not None:
+            return {'caption': f'Next: {self._next_stage}', 'warn': False}
+        return {'caption': '', 'warn': False}
+
+    def _update_next_label(self):
+        if self._next_stage is not None and len(self.next_selector.options) > 1:
+            self.next_button.label = f'Next: {self._next_stage}'
         else:
-            return []
-
-        button_type = resolve_component(Button)
-        states = self._progress_states()
-        self._progress_buttons = {}
-        items: list[Viewable] = []
-        for i, layer in enumerate(layers):
-            if i:
-                items.append(HTML(
-                    '<div class="pn-pipeline-connector">&rsaquo;</div>',
-                    margin=0, stylesheets=[self._connector_stylesheet]
-                ))
-            column = []
-            for stage in layer:
-                state = states[stage]
-                current = state in ('active', 'error')
-                button = button_type(
-                    label=stage,
-                    color=self._stage_colors[state],
-                    variant='solid' if current else 'outline',
-                    icon='check' if state == 'visited' else None,
-                    disabled=not (current or self._reachable(stage)),
-                    margin=(2, 5),
-                    css_classes=['pn-pipeline-stage', f'pn-pipeline-stage-{state}'],
-                )
-                button.on_click(partial(self._on_stage_click, stage))
-                self._progress_buttons[stage] = button
-                column.append(button)
-            if len(column) == 1:
-                column[0].align = 'center'
-                items.append(column[0])
-            else:
-                items.append(Column(*column, align='center', margin=0))
-        return items
+            self.next_button.label = 'Next'
 
     #----------------------------------------------------------------
     # Public API
