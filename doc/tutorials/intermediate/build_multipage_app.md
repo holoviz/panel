@@ -8,7 +8,7 @@ The URL of a page will look like `/app/TX/Amadeus`, where `TX` is the state and 
 
 ## Key Objectives
 
-- **Give Every Page a URL**: Describe the page the app shows with a `Parameterized` class and sync it with the path of the URL.
+- **Give Every Page a URL**: Describe the page the app shows with the parameters of a `Viewer` class and sync them with the path of the URL.
 - **Link and Navigate Between Pages**: Build a menu of links to the pages that switches pages within the app when clicked.
 - **Handle Unknown URLs**: Fall back gracefully when a URL does not match a page.
 
@@ -16,7 +16,7 @@ The URL of a page will look like `/app/TX/Amadeus`, where `TX` is the state and 
 
 ## Implementation
 
-Below is a step-by-step breakdown of the code. Copy the snippets into a file named `app.py` in order as we go, or grab the full code at the end.
+Below is a step-by-step breakdown of the code. Copy the snippets into a file named `app.py` in order as we go, or grab the full code at the end. From step 2 on, the snippets are the members of one class, so paste each of them below the previous one with its indentation intact.
 
 ### 1. Import Dependencies and Load the Data
 
@@ -47,152 +47,160 @@ We load the wind turbine dataset once and cache it with `pn.cache`, just like in
 ### 2. Describe the Current Page
 
 ```python
-class Navigation(param.Parameterized):
+class WindTurbineExplorer(pn.viewable.Viewer):
     state = param.Selector(default="TX", objects=STATES, doc="The state to show.")
 
     project = param.String(default=None, doc="The wind project to show, if any.")
+
+    show_overview = param.Action(
+        lambda self: self.param.update(project=None),
+        doc="Return to the overview of the state.",
+    )
 ```
 
-The `Navigation` class holds everything that identifies a page: the `state` and, optionally, the wind `project`. A `Selector` only accepts the states in `STATES`, while the `project` is a free-form `String` that is `None` on the overview page of a state. Each session gets its own `Navigation` instance, so every user navigates independently.
+We write the app as a `Viewer`, a class that holds the state of the app and returns the component to display from its `__panel__` method. Its parameters hold everything that identifies a page: the `state` and, optionally, the wind `project`. A `Selector` only accepts the states in `STATES`, while the `project` is a free-form `String` that is `None` on the overview page of a state. `show_overview` is a `param.Action`, a parameter that holds a function, which we turn into a button in step 5. Each session gets its own instance of the class, so every user navigates independently.
 
-### 3. Sync the Navigation with the URL
+### 3. Sync the Explorer with the URL
 
 ```python
-location = pn.state.location
-nav = Navigation()
+    def __init__(self, **params):
+        super().__init__(**params)
+        self._location = pn.state.location
+        self._location.sync_path(self, "/{state}/{project}", on_error=self._redirect_home)
 
-
-def redirect_home(values):
-    pn.state.notifications.warning(f"There is no page at {location.path}.")
-    location.navigate("/", replace=True)
-
-
-location.sync_path(nav, "/{state}/{project}", on_error=redirect_home)
+    def _redirect_home(self, values):
+        pn.state.notifications.warning(f"There is no page at {self._location.path}.")
+        self._location.navigate("/", replace=True)
 ```
 
-`sync_path` maps the parameters of `nav` to the segments of the path below the route the app is served on. In the route `/{state}/{project}`, each `{name}` stands for the value of a parameter. Setting `nav.project = "Amadeus"` now moves the browser to `/app/TX/Amadeus` and adds an entry to its history, and opening `/app/CA` sets `nav.state` to `"CA"`. Since `nav.project` is `None` on an overview page, the path simply ends after the state. A path that leaves out a parameter, like `/app`, gives it the value it had when we synced it, so the app starts on the overview of Texas.
+`sync_path` maps the parameters of the explorer to the segments of the path below the route the app is served on. In the route `/{state}/{project}`, each `{name}` stands for the value of a parameter. Setting `self.project = "Amadeus"` now moves the browser to `/app/TX/Amadeus` and adds an entry to its history, and opening `/app/CA` sets `self.state` to `"CA"`. Since `self.project` is `None` on an overview page, the path simply ends after the state. A path that leaves out a parameter, like `/app`, gives it the value it had when we synced it, so the app starts on the overview of Texas.
 
-If the URL holds a value a parameter rejects, like `/app/ZZ` for a state that does not exist, `sync_path` calls `on_error`. We show a notification and send the user to the start page with `location.navigate`. Passing `replace=True` replaces the broken URL in the browser history instead of adding a new entry, so the Back button does not lead back to it.
+If the URL holds a value a parameter rejects, like `/app/ZZ` for a state that does not exist, `sync_path` calls `on_error`. This is the first of the few places where we need a callback, because there is no parameter that could express a failed URL. We show a notification and send the user to the start page with `navigate`. Passing `replace=True` replaces the broken URL in the browser history instead of adding a new entry, so the Back button does not lead back to it.
 
 ### 4. Link to the Pages
 
 ```python
-def project_url(state, name, absolute=False):
-    return location.url(f"/{state}/{quote(name, safe='')}", absolute=absolute)
+    def _projects(self, state):
+        return sorted(turbines[turbines.t_state == state].p_name.unique())
 
+    def _project_url(self, state, name, absolute=False):
+        return self._location.url(f"/{state}/{quote(name, safe='')}", absolute=absolute)
 
-def project_menu(state):
-    names = sorted(turbines[turbines.t_state == state].p_name.unique())
-    menu = pn.ui.MenuList(
-        items=[
-            {"label": name, "icon": None, "href": project_url(state, name), "disable_link": True}
-            for name in names
-        ],
-        highlight=False,
-    )
-    menu.on_click(lambda item: nav.param.update(project=item["label"]))
-    return menu
+    def _select_project(self, item):
+        self.project = item["label"]
+
+    def _project_menu(self, state):
+        return pn.ui.MenuList(
+            items=[
+                {
+                    "label": name,
+                    "icon": None,
+                    "href": self._project_url(state, name),
+                    "disable_link": True,
+                }
+                for name in self._projects(state)
+            ],
+            highlight=False,
+            on_click=self._select_project,
+        )
 ```
 
-`location.url` returns the URL of a page of our app, including the route the app is served on, so `project_url("TX", "Amadeus")` returns `/app/TX/Amadeus`. With `absolute=True` it also includes the protocol and host, which is handy for a link to share. Some project names contain characters with a special meaning in URLs, e.g. `Indian Mesa / Aeolus` or `DeWind Little Pringle #1`, so we quote the name with `urllib.parse.quote` before putting it in the path.
+`location.url` returns the URL of a page of our app, including the route the app is served on, so `_project_url("TX", "Amadeus")` returns `/app/TX/Amadeus`. With `absolute=True` it also includes the protocol and host, which is handy for a link to share. Some project names contain characters with a special meaning in URLs, e.g. `Indian Mesa / Aeolus` or `DeWind Little Pringle #1`, so we quote the name with `urllib.parse.quote` before putting it in the path.
 
-The `MenuList` lists the wind projects of a state. Every item has an `href`, so it is a real link that can be opened in a new tab. Setting `disable_link` keeps a plain click from loading the page anew, and our `on_click` handler sets `nav.project` instead, which switches the page within the session and updates the URL.
+The `MenuList` lists the wind projects of a state. Every item has an `href`, so it is a real link that can be opened in a new tab. Setting `disable_link` keeps a plain click from loading the page anew, and a click calls `_select_project` instead. This is the second callback, because a click on a menu is an event rather than a parameter value. All it does is set `self.project`, which switches the page within the session and updates the URL.
 
 ### 5. Build the Pages
 
 ```python
-def state_page(state):
-    data = turbines[turbines.t_state == state]
-    by_manufacturer = data.groupby("t_manu").size().nlargest(10).sort_values()
-    indicators = pn.ui.Row(
-        pn.ui.Number(name="Turbines", value=len(data), format="{value:,}", font_size="28pt"),
-        pn.ui.Number(name="Projects", value=data.p_name.nunique(), font_size="28pt"),
-        pn.ui.Number(
-            name="Capacity (MW)", value=round(data.t_cap.sum() / 1000), format="{value:,}",
-            font_size="28pt",
-        ),
-    )
-    chart = by_manufacturer.hvplot.barh(
-        title="Turbines by manufacturer", xlabel="", ylabel="", height=350, responsive=True
-    )
-    return pn.ui.Column(
-        pn.ui.Typography(f"Wind turbines in {state}", variant="h4"), indicators, chart
-    )
-
-
-def project_page(state, name):
-    data = turbines[(turbines.t_state == state) & (turbines.p_name == name)]
-    if data.empty:
-        return pn.ui.Alert(
-            f"There is no wind project called {name!r} in {state}.",
-            title="Project not found",
-            severity="warning",
+    def _state_page(self, state):
+        data = turbines[turbines.t_state == state]
+        by_manufacturer = data.groupby("t_manu").size().nlargest(10).sort_values()
+        indicators = pn.ui.Row(
+            pn.ui.Number(name="Turbines", value=len(data), format="{value:,}", font_size="28pt"),
+            pn.ui.Number(name="Projects", value=data.p_name.nunique(), font_size="28pt"),
+            pn.ui.Number(
+                name="Capacity (MW)", value=round(data.t_cap.sum() / 1000), format="{value:,}",
+                font_size="28pt",
+            ),
         )
-    year = data.p_year.iloc[0]
-    back = pn.ui.Button(
-        label=f"All projects in {state}",
-        icon="arrow_back",
-        variant="text",
-        align="start",
-        sizing_mode=None,
-        on_click=lambda event: nav.param.update(project=None),
-    )
-    facts = pn.ui.Markdown(
-        f"""
+        chart = by_manufacturer.hvplot.barh(
+            title="Turbines by manufacturer", xlabel="", ylabel="", height=350, responsive=True
+        )
+        return pn.ui.Column(
+            pn.ui.Typography(f"Wind turbines in {state}", variant="h4"), indicators, chart
+        )
+
+    def _project_page(self, state, name):
+        data = turbines[(turbines.t_state == state) & (turbines.p_name == name)]
+        if data.empty:
+            return pn.ui.Alert(
+                f"There is no wind project called {name!r} in {state}.",
+                title="Project not found",
+                severity="warning",
+            )
+        year = data.p_year.iloc[0]
+        back = pn.ui.Button.from_param(
+            self.param.show_overview,
+            label=f"All projects in {state}",
+            icon="arrow_back",
+            variant="text",
+            align="start",
+            sizing_mode=None,
+        )
+        facts = pn.ui.Markdown(
+            f"""
 - **County**: {data.t_county.iloc[0]}
 - **Online since**: {int(year) if pd.notna(year) else "unknown"}
 - **Turbines**: {len(data)}
 - **Capacity**: {data.p_cap.iloc[0]} MW
 - **Manufacturers**: {", ".join(data.t_manu.dropna().unique()) or "unknown"}
 
-[Link to this page]({project_url(state, name, absolute=True)})
+[Link to this page]({self._project_url(state, name, absolute=True)})
 """
-    )
-    return pn.ui.Column(back, pn.ui.Typography(name, variant="h4"), facts)
+        )
+        return pn.ui.Column(back, pn.ui.Typography(name, variant="h4"), facts)
+
+    @param.depends("state", "project")
+    def _content(self):
+        if self.project:
+            return self._project_page(self.state, self.project)
+        return self._state_page(self.state)
 ```
 
-The overview page of a state shows a few key numbers and the manufacturers of its turbines, and the page of a project shows its details and a link to share. Since `project` is a free-form `String`, any name in the URL is accepted, so `project_page` checks that the project exists and otherwise shows a "Project not found" message.
+The overview page of a state shows a few key numbers and the manufacturers of its turbines, and the page of a project shows its details and a link to share. Since `project` is a free-form `String`, any name in the URL is accepted, so `_project_page` checks that the project exists and otherwise shows a "Project not found" message.
 
-The "All projects" button returns to the overview by setting `nav.project` back to `None`. Notice that none of these functions know about URLs: they only read and write `nav`.
+`Button.from_param` renders the `show_overview` action as a button, so we do not need to write a click handler for it. Clicking it runs the action, which sets `project` back to `None` and returns to the overview. `_content` depends on `state` and `project`, so Panel re-renders it whenever one of them changes. Notice that none of these methods know about URLs: they only read and write the parameters.
 
 ### 6. Switch States
 
 ```python
-state_select = pn.ui.Select(label="State", options=STATES, value=nav.param.state)
-
-
-def select_state(event):
-    if event.new != nav.state:
-        nav.param.update(state=event.new, project=None)
-
-
-state_select.param.watch(select_state, "value")
+    @param.depends("state", watch=True)
+    def _clear_unknown_project(self):
+        if self.project not in self._projects(self.state):
+            self.project = None
 ```
 
-When the user picks another state, the page should switch to the overview of that state rather than look for the current project there. We update `state` and `project` together with `nav.param.update`, so that the change makes a single step in the browser history. The `Select` takes its value from `nav.param.state`, so it also follows the Back and Forward buttons. In that case the value already matches `nav.state` and `select_state` leaves the project alone.
+When the user picks another state, the page should switch to the overview of that state rather than look for the current project there. This is the third and last callback, since changing one parameter has to change another. It clears `project` unless the new state has a project of that name, so that a deep link like `/app/CA/Alta%20II` keeps its project while a project of Texas does not survive a switch to California. The two changes happen in one step, so the browser history gets a single entry. The state selector we create in the next step is linked to `state` with `from_param`, so it also follows the Back and Forward buttons.
 
 ### 7. Serve the Application
 
 ```python
-@param.depends(nav.param.state, nav.param.project)
-def content(state, project):
-    if project:
-        return project_page(state, project)
-    return state_page(state)
+    def __panel__(self):
+        return pn.ui.Page(
+            title="Wind Turbine Explorer",
+            site_url=self._location.url("/"),
+            sidebar=[
+                pn.ui.Select.from_param(self.param.state, label="State"),
+                pn.bind(self._project_menu, self.param.state),
+            ],
+            main=[self._content],
+        )
 
 
-pn.ui.Page(
-    title="Wind Turbine Explorer",
-    site_url=location.url("/"),
-    sidebar=[
-        state_select,
-        pn.bind(project_menu, nav.param.state),
-    ],
-    main=[content],
-).servable()
+WindTurbineExplorer().servable()
 ```
 
-`content` picks the page to show from `nav`, and `pn.bind` rebuilds the project menu whenever the state changes. Setting `site_url` makes the title of the page link back to the start page of our app.
+`__panel__` builds the page. `Select.from_param` creates a selector that is linked in both directions to `state`, and `pn.bind` rebuilds the project menu whenever the state changes. Setting `site_url` makes the title of the page link back to the start page of our app.
 
 Now serve the app with the `--subpaths` flag:
 
@@ -215,12 +223,12 @@ Open [http://localhost:5006/app](http://localhost:5006/app) and try it out:
 
 In this tutorial, we built a multi-page app with the following features:
 
-1. **A URL for Every Page**: `pn.state.location.sync_path` keeps the path of the URL in sync with a `Navigation` object, so pages can be bookmarked, shared and reloaded.
+1. **A URL for Every Page**: `pn.state.location.sync_path` keeps the path of the URL in sync with the parameters of a `Viewer` class, so pages can be bookmarked, shared and reloaded.
 2. **Links and In-App Navigation**: `location.url` builds the links to our pages, and clicking them switches pages within the session.
 3. **Browser History**: The Back and Forward buttons move between the pages we visited, and changes that belong together make a single step.
 4. **Graceful Fallbacks**: An unknown state redirects to the start page with a notification, and an unknown project shows a message.
 
-Because the app only reads and writes `nav`, adding another page is a matter of adding a parameter or a value and a function that renders it.
+The app uses three callbacks, one for a failed URL, one for a menu click and one to reset the project when the state changes. Everything else is expressed with parameters and `pn.bind`. Because the pages only read and write the parameters of the explorer, adding another page is a matter of adding a parameter or a value and a method that renders it.
 
 ---
 
@@ -257,116 +265,119 @@ turbines = get_turbines()
 STATES = sorted(turbines.t_state.unique())
 
 
-class Navigation(param.Parameterized):
+class WindTurbineExplorer(pn.viewable.Viewer):
     state = param.Selector(default="TX", objects=STATES, doc="The state to show.")
 
     project = param.String(default=None, doc="The wind project to show, if any.")
 
-
-location = pn.state.location
-nav = Navigation()
-
-
-def redirect_home(values):
-    pn.state.notifications.warning(f"There is no page at {location.path}.")
-    location.navigate("/", replace=True)
-
-
-location.sync_path(nav, "/{state}/{project}", on_error=redirect_home)
-
-
-def project_url(state, name, absolute=False):
-    return location.url(f"/{state}/{quote(name, safe='')}", absolute=absolute)
-
-
-def project_menu(state):
-    names = sorted(turbines[turbines.t_state == state].p_name.unique())
-    menu = pn.ui.MenuList(
-        items=[
-            {"label": name, "icon": None, "href": project_url(state, name), "disable_link": True}
-            for name in names
-        ],
-        highlight=False,
-    )
-    menu.on_click(lambda item: nav.param.update(project=item["label"]))
-    return menu
-
-
-def state_page(state):
-    data = turbines[turbines.t_state == state]
-    by_manufacturer = data.groupby("t_manu").size().nlargest(10).sort_values()
-    indicators = pn.ui.Row(
-        pn.ui.Number(name="Turbines", value=len(data), format="{value:,}", font_size="28pt"),
-        pn.ui.Number(name="Projects", value=data.p_name.nunique(), font_size="28pt"),
-        pn.ui.Number(
-            name="Capacity (MW)", value=round(data.t_cap.sum() / 1000), format="{value:,}",
-            font_size="28pt",
-        ),
-    )
-    chart = by_manufacturer.hvplot.barh(
-        title="Turbines by manufacturer", xlabel="", ylabel="", height=350, responsive=True
-    )
-    return pn.ui.Column(
-        pn.ui.Typography(f"Wind turbines in {state}", variant="h4"), indicators, chart
+    show_overview = param.Action(
+        lambda self: self.param.update(project=None),
+        doc="Return to the overview of the state.",
     )
 
+    def __init__(self, **params):
+        super().__init__(**params)
+        self._location = pn.state.location
+        self._location.sync_path(self, "/{state}/{project}", on_error=self._redirect_home)
 
-def project_page(state, name):
-    data = turbines[(turbines.t_state == state) & (turbines.p_name == name)]
-    if data.empty:
-        return pn.ui.Alert(
-            f"There is no wind project called {name!r} in {state}.",
-            title="Project not found",
-            severity="warning",
+    def _redirect_home(self, values):
+        pn.state.notifications.warning(f"There is no page at {self._location.path}.")
+        self._location.navigate("/", replace=True)
+
+    def _projects(self, state):
+        return sorted(turbines[turbines.t_state == state].p_name.unique())
+
+    def _project_url(self, state, name, absolute=False):
+        return self._location.url(f"/{state}/{quote(name, safe='')}", absolute=absolute)
+
+    def _select_project(self, item):
+        self.project = item["label"]
+
+    def _project_menu(self, state):
+        return pn.ui.MenuList(
+            items=[
+                {
+                    "label": name,
+                    "icon": None,
+                    "href": self._project_url(state, name),
+                    "disable_link": True,
+                }
+                for name in self._projects(state)
+            ],
+            highlight=False,
+            on_click=self._select_project,
         )
-    year = data.p_year.iloc[0]
-    back = pn.ui.Button(
-        label=f"All projects in {state}",
-        icon="arrow_back",
-        variant="text",
-        align="start",
-        sizing_mode=None,
-        on_click=lambda event: nav.param.update(project=None),
-    )
-    facts = pn.ui.Markdown(
-        f"""
+
+    def _state_page(self, state):
+        data = turbines[turbines.t_state == state]
+        by_manufacturer = data.groupby("t_manu").size().nlargest(10).sort_values()
+        indicators = pn.ui.Row(
+            pn.ui.Number(name="Turbines", value=len(data), format="{value:,}", font_size="28pt"),
+            pn.ui.Number(name="Projects", value=data.p_name.nunique(), font_size="28pt"),
+            pn.ui.Number(
+                name="Capacity (MW)", value=round(data.t_cap.sum() / 1000), format="{value:,}",
+                font_size="28pt",
+            ),
+        )
+        chart = by_manufacturer.hvplot.barh(
+            title="Turbines by manufacturer", xlabel="", ylabel="", height=350, responsive=True
+        )
+        return pn.ui.Column(
+            pn.ui.Typography(f"Wind turbines in {state}", variant="h4"), indicators, chart
+        )
+
+    def _project_page(self, state, name):
+        data = turbines[(turbines.t_state == state) & (turbines.p_name == name)]
+        if data.empty:
+            return pn.ui.Alert(
+                f"There is no wind project called {name!r} in {state}.",
+                title="Project not found",
+                severity="warning",
+            )
+        year = data.p_year.iloc[0]
+        back = pn.ui.Button.from_param(
+            self.param.show_overview,
+            label=f"All projects in {state}",
+            icon="arrow_back",
+            variant="text",
+            align="start",
+            sizing_mode=None,
+        )
+        facts = pn.ui.Markdown(
+            f"""
 - **County**: {data.t_county.iloc[0]}
 - **Online since**: {int(year) if pd.notna(year) else "unknown"}
 - **Turbines**: {len(data)}
 - **Capacity**: {data.p_cap.iloc[0]} MW
 - **Manufacturers**: {", ".join(data.t_manu.dropna().unique()) or "unknown"}
 
-[Link to this page]({project_url(state, name, absolute=True)})
+[Link to this page]({self._project_url(state, name, absolute=True)})
 """
-    )
-    return pn.ui.Column(back, pn.ui.Typography(name, variant="h4"), facts)
+        )
+        return pn.ui.Column(back, pn.ui.Typography(name, variant="h4"), facts)
+
+    @param.depends("state", "project")
+    def _content(self):
+        if self.project:
+            return self._project_page(self.state, self.project)
+        return self._state_page(self.state)
+
+    @param.depends("state", watch=True)
+    def _clear_unknown_project(self):
+        if self.project not in self._projects(self.state):
+            self.project = None
+
+    def __panel__(self):
+        return pn.ui.Page(
+            title="Wind Turbine Explorer",
+            site_url=self._location.url("/"),
+            sidebar=[
+                pn.ui.Select.from_param(self.param.state, label="State"),
+                pn.bind(self._project_menu, self.param.state),
+            ],
+            main=[self._content],
+        )
 
 
-state_select = pn.ui.Select(label="State", options=STATES, value=nav.param.state)
-
-
-def select_state(event):
-    if event.new != nav.state:
-        nav.param.update(state=event.new, project=None)
-
-
-state_select.param.watch(select_state, "value")
-
-
-@param.depends(nav.param.state, nav.param.project)
-def content(state, project):
-    if project:
-        return project_page(state, project)
-    return state_page(state)
-
-
-pn.ui.Page(
-    title="Wind Turbine Explorer",
-    site_url=location.url("/"),
-    sidebar=[
-        state_select,
-        pn.bind(project_menu, nav.param.state),
-    ],
-    main=[content],
-).servable()
+WindTurbineExplorer().servable()
 ```
