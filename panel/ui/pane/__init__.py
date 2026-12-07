@@ -77,7 +77,7 @@ def panel(obj, **kwargs):
     return pane.layout
 
 
-__all__ = (
+__all__: tuple[str, ...] = (
     "Audio",
     "AVIF",
     "Bokeh",
