@@ -234,6 +234,20 @@ def test_design_alias_resolves(ui):
     assert resolve_design('Material-UI') is ui.MaterialUIDesign
 
 
+def test_material_design_renders_tracebacks_with_material_component(ui, pmui):
+    if not hasattr(pmui, 'Traceback'):
+        pytest.skip('panel-material-ui does not provide a Traceback')
+    from panel.theme.base import resolve_role
+
+    try:
+        raise ValueError('bad')
+    except ValueError as e:
+        error = resolve_role('traceback', ui.MaterialUIDesign)(e, title='Failed', margin=5)
+    assert isinstance(error, ui.Traceback)
+    assert error.title == 'Failed'
+    assert error.margin == 5
+
+
 def test_material_dataframe_stylesheet_uses_dist(ui):
     from panel.io.resources import CDN_DIST, stylesheet_url
 

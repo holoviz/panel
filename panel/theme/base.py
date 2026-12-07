@@ -34,6 +34,31 @@ if t.TYPE_CHECKING:
 
 T = t.TypeVar('T', bound=type)
 
+_ALERT_TYPES = {'error': 'danger', 'warning': 'warning', 'info': 'info'}
+
+
+def _traceback_alert(
+    object: BaseException | str | None = None, *, title: str | None = None,
+    message: str | None = None, traceback: str | None = None,
+    severity: str = 'error', **params: t.Any
+) -> Viewable:
+    """
+    The classic 'traceback' role: an Alert with the title, message and
+    traceback separated by blank lines.
+    """
+    import traceback as tb
+
+    from ..pane import Alert
+    if isinstance(object, BaseException):
+        if title is None:
+            title = f"{type(object).__name__}: {object}"
+        if traceback is None and object.__traceback__ is not None:
+            traceback = ''.join(tb.format_exception(type(object), object, object.__traceback__))
+    elif object is not None and traceback is None:
+        traceback = str(object)
+    text = '\n\n'.join(part for part in (title, message, traceback) if part)
+    return Alert(text, alert_type=_ALERT_TYPES[severity], escape=True, **params)
+
 
 class Inherit:
     """
@@ -134,6 +159,13 @@ class Design(param.Parameterized, ResourceComponent):
 
     # Substitutes for classic components in generated widgets.
     component_mapping: t.ClassVar[dict[type, type]] = {}
+
+    # Components that Panel itself builds by role rather than by class, so a
+    # design can supply its own without a classic counterpart. Each entry
+    # is a callable returning a Viewable; see resolve_role for the roles.
+    component_roles: t.ClassVar[dict[str, t.Callable[..., Viewable]]] = {
+        'traceback': _traceback_alert,
+    }
 
     # Parameter type -> widget type (or callable returning one). Takes
     # precedence over component_mapping since a design may split or merge
@@ -466,6 +498,35 @@ class Design(param.Parameterized, ResourceComponent):
         return t.cast('T', cls.component_mapping.get(component, component))
 
     @classmethod
+    def resolve_role(cls, role: str) -> t.Callable[..., Viewable]:
+        """
+        Resolves the component factory this design declares for a role.
+
+        Roles and the signature of their factories:
+
+        - 'traceback': ``(object=None, *, title=None, message=None,
+          traceback=None, severity='error', **params)`` displays an error.
+          ``object`` is an exception or a formatted traceback, from which
+          the title and traceback are derived unless given; ``severity``
+          is one of 'error', 'warning' or 'info' and ``params`` are layout
+          parameters.
+
+        Parameters
+        ----------
+        role: str
+            The name of the role.
+
+        Returns
+        -------
+        The callable that creates the component for the role.
+        """
+        for klass in cls.__mro__:
+            roles = klass.__dict__.get('component_roles', {})
+            if role in roles:
+                return roles[role]
+        raise KeyError(f'{cls.__name__} does not declare a component for the {role!r} role.')
+
+    @classmethod
     def loading_options(cls) -> dict[str, t.Any]:
         """
         Resolves the options that control the appearance of the loading
@@ -792,6 +853,26 @@ def resolve_component(component: T, design: type[Design] | None = None) -> T:
     if design is None:
         return component
     return design.resolve_component(component)
+
+
+def resolve_role(role: str, design: type[Design] | None = None) -> t.Callable[..., Viewable]:
+    """
+    Resolves the component factory for a role given the currently active
+    design system, see `Design.resolve_role`.
+
+    Parameters
+    ----------
+    role: str
+        The name of the role, e.g. 'traceback'.
+    design: type[Design] | None
+        The design to resolve against, defaults to the active design.
+
+    Returns
+    -------
+    The callable that creates the component for the role.
+    """
+    design = design or config.design or Design
+    return design.resolve_role(role)
 
 
 def design_template_variables() -> dict[str, t.Any]:
