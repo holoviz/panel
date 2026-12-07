@@ -153,6 +153,10 @@ gallery_url = f'https://{gallery_endpoint}.holoviz-demo.anaconda.com'
 jlite_url = 'https://holoviz-dev.github.io/panelite-dev/lab' if is_dev else 'https://panelite.holoviz.org/lab'
 
 rediraffe_redirects = {
+    **{
+        f'reference/classic/custom_components/{name}': f'reference/custom_components/{name}'
+        for name in ('AnyWidgetComponent', 'JSComponent', 'PyComponent', 'ReactComponent', 'Viewer')
+    },
     # Removal of the developer testing page
     'developer_guide/testing': 'developer_guide/index',
     'user_guide/APIs': 'explanation/api/index',
@@ -186,7 +190,6 @@ nbsite_gallery_conf = {
                 'global',
                 'indicators',
                 'templates',
-                'custom_components',
                 {
                     'path': 'extensions',
                     'title': 'Extensions',
