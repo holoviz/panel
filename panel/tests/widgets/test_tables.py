@@ -236,6 +236,22 @@ def test_dataframe_process_data_no_unsync(dataframe, widget):
     pd.testing.assert_frame_equal(table2.value, dataframe)
 
 
+@pytest.mark.parametrize('widget', [DataFrame, Tabulator])
+@pytest.mark.parametrize('value', [{'A': [1, 2]}, [1, 2], pd.Series([1, 2]), 'hello', 42])
+def test_table_rejects_non_dataframes(widget, value):
+    with pytest.raises(ValueError, match=f"eager dataframe-like object .* not '{type(value).__name__}'"):
+        widget(value)
+
+
+@pytest.mark.parametrize('widget', [DataFrame, Tabulator])
+def test_table_rejected_update_keeps_value(widget):
+    df = pd.DataFrame({'A': [1, 2]})
+    table = widget(df)
+    with pytest.raises(ValueError, match="not 'Series'"):
+        table.value = pd.Series([1, 2])
+    assert table.value is df
+
+
 def test_dataframe_duplicate_column_name(document, comm):
     df = pd.DataFrame([[1, 1], [2, 2]], columns=['col', 'col'])
     with pytest.raises(ValueError):

@@ -228,7 +228,7 @@ class BaseTable(ReactiveData, Widget):
         A mapping from column name to column width or a fixed column
         width.""")
 
-    value = param.Parameter(default=None)
+    value = param.DataFrameLike(default=None)
 
     _data_params: t.ClassVar[list[str]] = ['value']
 
