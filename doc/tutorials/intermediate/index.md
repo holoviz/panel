@@ -72,6 +72,7 @@ Now that you've mastered the more advanced concepts of Panel, it's time to put y
 - **[Create a Todo App](build_todo.md):** Create a Todo App using a class based approach.
 - **[Test a Todo App](test_todo.md):** Learn how to test a class based Panel app.
 - **[Build a Server Video Stream](build_server_video_stream.md):** Utilize threading to set up a video stream from a camera connected to a server without blocking the UI.
+- **[Build a Streaming LLM Chat App](build_llm_chat.md):** Build a chat that streams answers about the wind turbine dataset, remembers the conversation and can be stopped.
 
 ```{toctree}
 :titlesonly:
@@ -90,4 +91,5 @@ build_todo
 test_todo
 build_server_video_stream
 async_concurrency
+build_llm_chat
 ```
