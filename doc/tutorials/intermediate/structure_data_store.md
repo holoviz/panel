@@ -15,8 +15,6 @@ import panel as pn
 pn.extension('tabulator', 'vega', throttled=True)
 ```
 
-<div class="header-box" style="box-shadow: rgba(50, 50, 93, 0.25) 0px 6px 12px -2px, rgba(0, 0, 0, 0.3) 0px 3px 7px -3px; padding: 5px 10px; border-left: 4px solid green;">
-
 ## Build the App
 
 ### The Data Store

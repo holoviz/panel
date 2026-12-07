@@ -171,4 +171,4 @@ pn.ui.FlexBox(
 
 ## References
 
-- [PyComponent](../../../reference/custom_components/PyComponent.md)
+- [PyComponent](../../../reference/classic/custom_components/PyComponent.md)

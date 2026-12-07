@@ -251,7 +251,7 @@ We should now be able to write reusable `Parameterized` and `Viewer` classes tha
 
 ### Reference Guide
 
-- [`Viewer`](../../reference/custom_components/Viewer.md)
+- [`Viewer`](../../reference/classic/custom_components/Viewer.md)
 
 ### How-To
 

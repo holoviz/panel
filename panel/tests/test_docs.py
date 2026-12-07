@@ -4,10 +4,19 @@ represented in the reference gallery.
 
 The doc_available tests check that python in markdown files can be run top to bottom.
 
+The tutorial tests check the apps in examples/tutorials that the tutorial pages include:
+each app.py builds without errors or warnings, each test_app.py passes, and the code
+blocks on the pages agree with the files they include.
+
 """
 import ast
+import logging
+import os
 import re
 import runpy
+import subprocess
+import sys
+import warnings
 
 from inspect import isclass
 from pathlib import Path
@@ -31,6 +40,18 @@ doc_files = [df for df in sorted(DOC_PATH.rglob("*.md")) if not any(ig in str(df
 doc_available = pytest.mark.skipif(not DOC_PATH.is_dir(), reason="folder 'doc' not found")
 
 ALLOWED_NO_DOCS_MODULES = ("scipy", ) # TODO(3.15): Until release
+
+TUTORIALS_PATH = REPO_PATH / "examples" / "tutorials"
+tutorial_apps = sorted(TUTORIALS_PATH.rglob("app.py"))
+tutorial_tests = sorted(TUTORIALS_PATH.rglob("test_app.py"))
+tutorials_available = pytest.mark.skipif(
+    not TUTORIALS_PATH.is_dir(), reason="folder 'examples/tutorials' not found"
+)
+
+FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+LITERALINCLUDE_RE = re.compile(
+    r"^(`{3,})\{literalinclude\}\s+(\S+)\s*\n((?::\w[\w-]*:.*\n)*)\1[ \t]*$", re.M
+)
 
 @ref_available
 def test_layouts_are_in_reference_gallery():
@@ -188,3 +209,150 @@ def test_colon_blocks_symmetric(file):
             else:
                 stack.pop()
     assert not stack, 'Colon blocks were not symmetric, ensure all blocks were closed'
+
+
+@doc_available
+@pytest.mark.parametrize(
+    "file", doc_files, ids=[str(f.relative_to(DOC_PATH)) for f in doc_files]
+)
+def test_code_fences_closed(file):
+    open_fence = None
+    for i, line in enumerate(file.read_text(encoding='utf-8').splitlines(), 1):
+        if not (m := FENCE_RE.match(line)):
+            continue
+        fence, info = m.groups()
+        if open_fence is None:
+            open_fence = (fence, i)
+        elif fence[0] == open_fence[0][0] and len(fence) >= len(open_fence[0]) and not info.strip():
+            open_fence = None
+    assert open_fence is None, f'Code fence opened on line {open_fence[1]} is never closed'
+
+
+def _literalincludes(file):
+    for m in LITERALINCLUDE_RE.finditer(file.read_text(encoding='utf-8')):
+        options = dict(
+            re.match(r":([\w-]+):\s*(.*)", line).groups()
+            for line in m[3].splitlines()
+        )
+        yield (file.parent / m[2]).resolve(), options
+
+
+def _code_blocks(file):
+    from markdown_it import MarkdownIt
+
+    for node in MarkdownIt().parse(file.read_text(encoding="utf-8")):
+        info = (node.info or '').strip().lower()
+        if node.tag == "code" and info in ("python", "{pyodide}"):
+            yield node.content
+
+
+tutorial_pages = [
+    f for f in doc_files
+    if 'tutorials' in f.parts and '{literalinclude}' in f.read_text(encoding='utf-8')
+]
+
+
+@doc_available
+@pytest.mark.parametrize(
+    "file", tutorial_pages, ids=[str(f.relative_to(DOC_PATH)) for f in tutorial_pages]
+)
+def test_tutorial_includes_match_files(file):
+    definitions = {}
+    for path, options in _literalincludes(file):
+        assert path.is_file(), f"{file.name} includes {path}, which does not exist"
+        if path.suffix != '.py':
+            continue
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        nodes = {
+            node.name: node for node in tree.body
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        if 'pyobject' in options:
+            assert options['pyobject'] in nodes, f"{path.name} has no {options['pyobject']}"
+        else:
+            definitions.update(nodes)
+
+    # Snippets that walk through the included code must not drift from it
+    for block in _code_blocks(file):
+        try:
+            tree = ast.parse(block)
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            name = getattr(node, 'name', None)
+            if name in definitions:
+                assert ast.dump(node) == ast.dump(definitions[name]), (
+                    f"The code block defining {name!r} differs from the included file"
+                )
+
+
+def _app_id(path):
+    return path.parent.relative_to(TUTORIALS_PATH).as_posix()
+
+
+@tutorials_available
+@pytest.mark.parametrize("app", tutorial_apps, ids=[_app_id(a) for a in tutorial_apps])
+def test_tutorial_app_builds(app, panel_ui, caplog, monkeypatch):
+    from bokeh.document import Document
+
+    from panel.io.application import build_single_handler_application
+    from panel.io.document import MockSessionContext
+    from panel.io.state import set_curdoc, state
+
+    monkeypatch.chdir(app.parent)
+    monkeypatch.syspath_prepend(str(app.parent))
+    modules = set(sys.modules)
+    prior_design = global_design()
+    application = build_single_handler_application(app)
+    handler = application.handlers[0]
+    doc = Document()
+    # The same mock session that `panel convert` builds apps in
+    doc._session_context = lambda: MockSessionContext(document=doc)
+    try:
+        # Other doc tests may leave a global template behind
+        with (
+            warnings.catch_warnings(), caplog.at_level(logging.WARNING),
+            pn.config.set(template=None), set_curdoc(doc)
+        ):
+            warnings.simplefilter('error')
+            application.initialize_document(doc)
+            state._on_load(None)
+    finally:
+        set_global_design(prior_design)
+        # Apps in different folders may have helper modules of the same name
+        for name in set(sys.modules) - modules:
+            module_file = getattr(sys.modules[name], '__file__', None) or ''
+            if module_file.startswith(str(app.parent)):
+                del sys.modules[name]
+
+    assert not handler.failed, handler.error_detail
+    assert doc.roots, f"{_app_id(app)} did not mark anything as servable"
+    # Bokeh's layout validation, e.g. a fixed sizing mode without a height, does not make an app wrong
+    messages = [
+        r.getMessage() for r in caplog.records
+        if r.levelno >= logging.WARNING and not r.name.startswith('bokeh.core.validation')
+    ]
+    assert not messages, f"{_app_id(app)} logged: {messages}"
+
+
+@tutorials_available
+@pytest.mark.parametrize("test_file", tutorial_tests, ids=[_app_id(t) for t in tutorial_tests])
+def test_tutorial_app_tests(test_file):
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [str(REPO_PATH), os.environ.get('PYTHONPATH')])))
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "pytest", test_file.name, "-p", "no:cacheprovider",
+            "--rootdir", str(test_file.parent), "--confcutdir", str(test_file.parent),
+            "-W", "error", "-q", "--color=no",
+        ],
+        cwd=test_file.parent, env=env, capture_output=True, text=True, timeout=300,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@tutorials_available
+@doc_available
+def test_tutorial_apps_are_included():
+    included = {path for page in doc_files for path, _ in _literalincludes(page)}
+    orphans = [_app_id(app) for app in tutorial_apps if app.resolve() not in included]
+    assert not orphans, f"No tutorial page includes the app.py of {orphans}"
