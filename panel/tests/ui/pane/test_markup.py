@@ -485,3 +485,15 @@ def test_markdown_code_block_follows_color_scheme(page):
 
     dark.styles = {'color-scheme': 'light'}
     expect(blocks.nth(1)).to_have_css('background-color', 'rgb(246, 248, 250)')
+
+
+def test_markdown_code_theme_preset_follows_color_scheme(page):
+    pytest.importorskip('pygments')
+    code = '```python\nimport numpy as np\n```'
+    pane = Markdown(code, code_theme='solarized')
+    serve_component(page, pane)
+
+    block = page.locator('.codehilite')
+    expect(block).to_have_css('background-color', 'rgb(253, 246, 227)')
+    pane.styles = {'color-scheme': 'dark'}
+    expect(block).to_have_css('background-color', 'rgb(0, 43, 54)')

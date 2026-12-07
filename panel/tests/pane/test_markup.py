@@ -108,7 +108,7 @@ def test_markdown_pane_disable_math_synced(document, comm, disable_math):
 
 
 def _code_theme_sheets(model):
-    return [sheet for sheet in model.stylesheets if isinstance(sheet, str) and '.codehilite' in sheet]
+    return [sheet for sheet in model.stylesheets if isinstance(sheet, str) and '--code-' in sheet]
 
 
 def test_markdown_pane_code_theme(document, comm):
@@ -121,9 +121,13 @@ def test_markdown_pane_code_theme(document, comm):
     sheets = _code_theme_sheets(model)
     assert len(sheets) == 1 and '#272822' in sheets[0]
 
-    pane.code_theme = 'friendly'
+    pane.code_theme = 'solarized'
     sheets = _code_theme_sheets(model)
-    assert len(sheets) == 1 and '#272822' not in sheets[0]
+    assert len(sheets) == 1 and '--code-block-bg: light-dark(#fdf6e3, #002b36);' in sheets[0]
+
+    pane.code_theme = ('friendly', 'monokai')
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and 'light-dark(#f0f0f0, #272822)' in sheets[0]
 
     pane.code_theme = None
     assert not _code_theme_sheets(model)
@@ -132,7 +136,7 @@ def test_markdown_pane_code_theme(document, comm):
 def test_markdown_pane_code_theme_unknown(document, comm):
     pytest.importorskip('pygments')
     pane = Markdown('```python\nx = 1\n```', code_theme='not-a-style')
-    with pytest.raises(ValueError, match='Unknown code theme'):
+    with pytest.raises(ValueError, match="Unknown code theme 'not-a-style'"):
         pane.get_root(document, comm=comm)
 
 

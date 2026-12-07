@@ -91,23 +91,6 @@ _MATH_FENCE = re.compile(r'^ {0,3}\$\$', re.MULTILINE)
 _HEADING_ID = re.compile(r'<h[1-6][^>]*?\sid="([^"]*)"')
 
 
-@functools.cache
-def _code_theme_css(name: str) -> str:
-    try:
-        from pygments.formatters import HtmlFormatter
-        from pygments.util import ClassNotFound
-    except ImportError as e:
-        raise ImportError('Setting a code_theme requires pygments to be installed.') from e
-    try:
-        formatter = HtmlFormatter(style=name)
-    except ClassNotFound:
-        from pygments.styles import get_all_styles
-        raise ValueError(
-            f'Unknown code theme {name!r}, choose one of {sorted(get_all_styles())}.'
-        ) from None
-    return formatter.get_style_defs('.codehilite')
-
-
 class HTMLBasePane(ModelPane):
     """
     Baseclass for Panes which render HTML inside a Bokeh Div.
@@ -658,10 +641,13 @@ class Markdown(HTMLBasePane):
     >>> Markdown("# This is a header")
     """
 
-    code_theme = param.String(default=None, allow_None=True, doc="""
-        Name of the Pygments style, e.g. 'github-dark' or 'monokai', used
-        to highlight code blocks. By default the colors follow the
-        theme of the page.""")
+    code_theme = param.ClassSelector(default=None, class_=(str, tuple), doc="""
+        Colors used to highlight code blocks. By default they come from
+        the theme of the page. A named code theme, e.g. 'github' or
+        'solarized', has a palette for the light and the dark color
+        scheme and follows the color scheme of the page. The name of a
+        Pygments style, e.g. 'monokai', applies that style in both, and
+        a (light, dark) tuple of Pygments styles one in each.""")
 
     dedent = param.Boolean(default=True, doc="""
         Whether to dedent common whitespace across all lines.""")
@@ -890,7 +876,8 @@ class Markdown(HTMLBasePane):
             params.setdefault('stylesheets', list(self.stylesheets))
         params = super()._process_param_change(params)
         if self.code_theme and 'stylesheets' in params:
-            params['stylesheets'] = [*params['stylesheets'], _code_theme_css(self.code_theme)]
+            from ..theme.code import code_theme_css
+            params['stylesheets'] = [*params['stylesheets'], code_theme_css(self.code_theme)]
         return params
 
 class JSON(HTMLBasePane):
