@@ -2,7 +2,8 @@
   background-color: var(--code-highlight-bg, #2c3b41);
 }
 .codehilite {
-  background: var(--code-bg-color);
+  background: var(--code-block-bg, var(--code-bg-color));
+  color: var(--code-name, #eeffff);
 }
 .codehilite .c {
   color: var(--code-comment, #546e7a);
