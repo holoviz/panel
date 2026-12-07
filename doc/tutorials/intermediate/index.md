@@ -68,6 +68,7 @@ Now that you've mastered the more advanced concepts of Panel, it's time to put y
 - **[Create a Todo App](build_todo.md):** Create a Todo App using a class based approach.
 - **[Test a Todo App](test_todo.md):** Learn how to test a class based Panel app.
 - **[Build a Server Video Stream](build_server_video_stream.md):** Utilize threading to set up a video stream from a camera connected to a server without blocking the UI.
+- **[Add Authentication](add_authentication.md):** Put an app behind a login and show each user only what they may see.
 
 ```{toctree}
 :titlesonly:
@@ -85,4 +86,5 @@ create_form
 build_todo
 test_todo
 build_server_video_stream
+add_authentication
 ```
