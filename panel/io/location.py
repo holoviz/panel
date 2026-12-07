@@ -172,9 +172,9 @@ def _app_route() -> str | None:
 
 
 # Paths below an app that the server handles itself, e.g. the websocket
-_RESERVED_LAST_SEGMENTS = ('ws', 'autoload.js')
+_RESERVED_LAST_SEGMENTS = ('ws', 'metadata', 'autoload.js')
 _RESERVED_FIRST_SEGMENT = 'static'
-_RESERVED_DOC = 'its websocket, autoload script and static files'
+_RESERVED_DOC = 'its websocket, metadata, autoload script and static files'
 
 _UNSAFE_PATH_CHARS = re.compile(r'[\\?#\x00-\x1f\x7f]')
 

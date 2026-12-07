@@ -787,3 +787,18 @@ def test_location_sync_path_renders_trailing_literals():
     assert obj.project == 'carol'
     location.pathname = '/app/user/dave'
     assert obj.project == 'dave'
+
+
+def test_location_sync_path_warns_for_metadata_segment(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        'panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args)
+    )
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{path:path}')
+    obj.path = 'projects/metadata'
+    warnings = [w for w in warnings if 'handled by the server' in w]
+    assert len(warnings) == 1
+    assert "'/app/projects/metadata'" in warnings[0] and "'metadata'" in warnings[0]

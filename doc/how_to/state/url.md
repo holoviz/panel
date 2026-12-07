@@ -143,7 +143,7 @@ panel serve app.py --subpaths
 
 or `pn.serve(app, subpaths=True)`. `--subpaths` takes the names of the apps that should handle their subpaths, e.g. `--subpaths app`, and combined with `--index app` the app also handles every path of the server that nothing else does. An app only ever handles the paths below its own route, static files and the other endpoints of the server take precedence, and where routes overlap the longer one wins. Equivalently, serve the app on a route ending in a `{name:path}` segment, e.g. `pn.serve({'/app/{subpath:path}': app})`, which also matches `/app` itself. `pn.state.location.root` is the path the app is served on, which the synced path is relative to, and `unsync_path()` stops syncing it. When `--subpaths` is given after the files to serve, as in `panel serve app.py --subpaths`, it applies to every app; `--subpaths app.py` also serves the file, and `--subpaths` logs a warning for a name that matches no app.
 
-The server handles a few paths below an app itself, so a page whose path ends in `ws` or `autoload.js`, or starts with `static`, cannot be reloaded and `sync_path` logs a warning when it writes one. Avoid parameter values that produce them.
+The server handles a few paths below an app itself, so a page whose path ends in `ws`, `metadata` or `autoload.js`, or starts with `static`, cannot be reloaded and `sync_path` logs a warning when it writes one. Avoid parameter values that produce them.
 
 ### Navigate and link
 
