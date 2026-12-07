@@ -55,8 +55,9 @@ def test_param_generator_progress_is_not_loading(page, panel_ui, generator_type)
         expect(page.get_by_text('Done', exact=True)).to_be_visible()
         expect(page.locator('.pn-loading')).to_have_count(0)
     finally:
-        first.set()
-        finish.set()
+        if generator_type == 'sync':
+            first.set()
+            finish.set()
 
 
 def test_param_defer_load(page):

@@ -2215,16 +2215,15 @@ async def test_param_async_generator_error_clears_loading(document, comm):
     event = asyncio.Event()
 
     async def function():
+        yield Markdown("first")
         await event.wait()
         raise ValueError("boom")
-        yield
 
     pane = ParamFunction(function, loading_indicator=True)
     pane.get_root(document, comm)
 
-    await async_wait_until(lambda: pane._async_task is not None)
+    await async_wait_until(lambda: pane._pane.object == "first")
     task = pane._async_task
-    assert pane._inner_layout.loading
     event.set()
     with pytest.raises(ValueError, match="boom"):
         await task
@@ -2265,6 +2264,38 @@ async def test_param_async_generator_replaced_keeps_loading(document, comm):
         resume.set()
         finish.set()
         await async_wait_until(lambda: pane._async_task is None)
+
+
+async def test_param_busy_generator_replaced_keeps_loading(document, comm):
+    resume = asyncio.Event()
+    checkbox = Checkbox(value=False)
+
+    async def function(value):
+        if not value:
+            i = 0
+            while True:
+                i += 1
+                yield Markdown(f"old {i}")
+                await asyncio.sleep(0)
+        else:
+            await resume.wait()
+            yield Markdown("new")
+
+    pane = ParamFunction(bind(function, checkbox), loading_indicator=True)
+    pane.get_root(document, comm)
+
+    await async_wait_until(lambda: str(pane._pane.object).startswith("old"))
+    assert not pane._inner_layout.loading
+
+    checkbox.value = True
+    assert pane._inner_layout.loading
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert pane._inner_layout.loading
+
+    resume.set()
+    await async_wait_until(lambda: pane._pane.object == "new")
+    assert not pane._inner_layout.loading
 
 
 async def test_param_async_function_replaced_keeps_loading(document, comm):
