@@ -91,6 +91,23 @@ _MATH_FENCE = re.compile(r'^ {0,3}\$\$', re.MULTILINE)
 _HEADING_ID = re.compile(r'<h[1-6][^>]*?\sid="([^"]*)"')
 
 
+@functools.cache
+def _code_theme_css(name: str) -> str:
+    try:
+        from pygments.formatters import HtmlFormatter
+        from pygments.util import ClassNotFound
+    except ImportError as e:
+        raise ImportError('Setting a code_theme requires pygments to be installed.') from e
+    try:
+        formatter = HtmlFormatter(style=name)
+    except ClassNotFound:
+        from pygments.styles import get_all_styles
+        raise ValueError(
+            f'Unknown code theme {name!r}, choose one of {sorted(get_all_styles())}.'
+        ) from None
+    return formatter.get_style_defs('.codehilite')
+
+
 class HTMLBasePane(ModelPane):
     """
     Baseclass for Panes which render HTML inside a Bokeh Div.
@@ -641,6 +658,11 @@ class Markdown(HTMLBasePane):
     >>> Markdown("# This is a header")
     """
 
+    code_theme = param.String(default=None, allow_None=True, doc="""
+        Name of the Pygments style, e.g. 'github-dark' or 'monokai', used
+        to highlight code blocks. By default the colors follow the
+        theme of the page.""")
+
     dedent = param.Boolean(default=True, doc="""
         Whether to dedent common whitespace across all lines.""")
 
@@ -676,7 +698,7 @@ class Markdown(HTMLBasePane):
     priority: t.ClassVar[float | bool | None] = None
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
-        'hard_line_break': None, 'disable_anchors': None,
+        'code_theme': None, 'hard_line_break': None, 'disable_anchors': None,
         'dedent': None, 'extensions': None, 'plugins': None,
         'renderer': None, 'renderer_options': None
     }
@@ -692,6 +714,8 @@ class Markdown(HTMLBasePane):
     _stylesheets: t.ClassVar[list[str]] = [
         f'{CDN_DIST}css/markdown.css'
     ]
+
+    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'code_theme')
 
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
@@ -862,7 +886,12 @@ class Markdown(HTMLBasePane):
     def _process_param_change(self, params):
         if 'css_classes' in params:
             params['css_classes'] = ['markdown'] + params['css_classes']
-        return super()._process_param_change(params)
+        if 'code_theme' in params:
+            params.setdefault('stylesheets', list(self.stylesheets))
+        params = super()._process_param_change(params)
+        if self.code_theme and 'stylesheets' in params:
+            params['stylesheets'] = [*params['stylesheets'], _code_theme_css(self.code_theme)]
+        return params
 
 class JSON(HTMLBasePane):
     """

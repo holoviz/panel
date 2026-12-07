@@ -107,6 +107,35 @@ def test_markdown_pane_disable_math_synced(document, comm, disable_math):
     assert model.disable_math is not disable_math
 
 
+def _code_theme_sheets(model):
+    return [sheet for sheet in model.stylesheets if isinstance(sheet, str) and '.codehilite' in sheet]
+
+
+def test_markdown_pane_code_theme(document, comm):
+    pytest.importorskip('pygments')
+    pane = Markdown('```python\nx = 1\n```')
+    model = pane.get_root(document, comm=comm)
+    assert not _code_theme_sheets(model)
+
+    pane.code_theme = 'monokai'
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and '#272822' in sheets[0]
+
+    pane.code_theme = 'friendly'
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and '#272822' not in sheets[0]
+
+    pane.code_theme = None
+    assert not _code_theme_sheets(model)
+
+
+def test_markdown_pane_code_theme_unknown(document, comm):
+    pytest.importorskip('pygments')
+    pane = Markdown('```python\nx = 1\n```', code_theme='not-a-style')
+    with pytest.raises(ValueError, match='Unknown code theme'):
+        pane.get_root(document, comm=comm)
+
+
 def test_markdown_pane_code_highlight_failure_escapes(document, comm):
     pane = Markdown("```python\n<img src=x onerror=alert(1)>\n```")
 

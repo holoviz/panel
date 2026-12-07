@@ -454,3 +454,20 @@ def test_alert_escape_renders_text(page, enable_streaming, initial):
     expect(page.locator('.alert mjx-container, .alert a')).to_have_count(0)
     assert pre.evaluate("el => getComputedStyle(el).whiteSpace") == 'pre-wrap'
     assert page.title() == title
+
+
+def test_markdown_code_block_theme(page):
+    pytest.importorskip('pygments')
+    code = '```python\nimport numpy as np\n```'
+    default, themed = Markdown(code), Markdown(code, code_theme='monokai')
+    serve_component(page, Column(default, themed))
+
+    blocks = page.locator('.codehilite')
+    expect(blocks).to_have_count(2)
+    expect(blocks.nth(0)).to_have_css('background-color', 'rgb(246, 248, 250)')
+    expect(blocks.nth(1)).to_have_css('background-color', 'rgb(39, 40, 34)')
+    keyword = page.locator('.codehilite .kn')
+    expect(keyword.nth(0)).to_have_css('color', 'rgb(5, 80, 174)')
+
+    themed.code_theme = None
+    expect(blocks.nth(1)).to_have_css('background-color', 'rgb(246, 248, 250)')

@@ -13,6 +13,18 @@
   --panel-shadow-color: rgba(10, 14, 18, 0.6);
   --code-bg-color: #263238;
   --code-text-color: #82aaff;
+  --code-highlight-bg: #2c3b41;
+  --code-comment: #546e7a;
+  --code-constant: #89ddff;
+  --code-operator: #89ddff;
+  --code-generic: #efffff;
+  --code-keyword: #bb80b3;
+  --code-string: #c3e88d;
+  --code-name: #eeffff;
+  --code-error: #ff5370;
+  --code-class: #ffcb6b;
+  --code-number: #f78c6c;
+  --code-function: #82aaff;
   --primary-bg-color: #0d6efd;
   --secondary-bg-color: #6c757d;
   --success-bg-color: #198754;
