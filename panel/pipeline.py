@@ -6,19 +6,28 @@ import traceback as tb
 import typing as t
 
 from collections import defaultdict
+from functools import partial
 
 import param
 
-from ._pipeline_ui import PipelineAlert, PipelineRoutes, PipelineStepper
-from .layout import Column, Row
-from .pane import HTML, Markdown
+from .io.resources import CDN_DIST
+from .layout import (
+    Column, Divider, Modal, Row, Spacer,
+)
+from .pane import (
+    HTML, Alert, Markdown, Str,
+)
 from .theme.base import resolve_component
 from .util import param_reprs
 from .viewable import Viewer
-from .widgets import Button, Select
+from .widgets import (
+    Button, Progress, RadioBoxGroup, Select,
+)
 
 if t.TYPE_CHECKING:
     from .viewable import Viewable
+
+_STYLESHEET = f'{CDN_DIST}css/pipeline.css'
 
 
 class PipelineError(RuntimeError):
@@ -163,6 +172,235 @@ def get_route_ahead(graph, start, taken) -> list[str]:
     return ahead
 
 
+def _css_string(text: str) -> str:
+    """
+    Quotes text as a CSS string, e.g. for use in a `content` rule.
+    """
+    escaped = text.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\A ')
+    return f'"{escaped}"'
+
+
+class PipelineStepper(Viewer):
+    """
+    A horizontal stepper of the route through a Pipeline, built from
+    Buttons separated by connectors. For graphs that branch it offers
+    a dialog with every route laid out in lanes, and at 600px or less
+    it turns into a step counter with a progress bar and step dots.
+    """
+
+    steps = param.List(default=[], doc="""
+        The steps along the route, each a dictionary with the stage
+        `name`, its `state` (one of 'completed', 'active', 'error',
+        'upcoming' or 'disabled'), a `caption`, the number of `routes`
+        leaving the stage, whether it is the `next` stage and whether
+        it is `clickable`.""")
+
+    lanes = param.Dict(default={}, doc="""
+        The whole graph arranged in lanes as `nodes`, `edges` and the
+        number of lanes (`n_lanes`), shown in the All routes dialog.""")
+
+    caption = param.String(default='', doc="""
+        Text shown opposite the step counter in the phone layout.""")
+
+    warn = param.Boolean(default=False, doc="""
+        Whether the caption is shown as a warning.""")
+
+    clicked = param.String(default=None, allow_None=True, doc="""
+        The stage that was clicked last. It is set on every click, so
+        watch it with onlychanged=False to see repeated clicks.""")
+
+    # Geometry of the lanes in the All routes dialog, in pixels
+    _node_height: t.ClassVar[int] = 32
+    _lane_height: t.ClassVar[int] = 52
+    _gutter: t.ClassVar[int] = 44
+    _padding: t.ClassVar[int] = 8
+
+    def __init__(self, **params):
+        super().__init__(**params)
+        styled = dict(margin=0, stylesheets=[_STYLESHEET])
+        self._steps = Row(css_classes=['pn-pipeline-steps'], sizing_mode='stretch_width', **styled)
+        self._heading = HTML(css_classes=['pn-pipeline-mobile-heading'], sizing_mode='stretch_width', **styled)
+        self._mobile = Column(css_classes=['pn-pipeline-mobile'], sizing_mode='stretch_width', **styled)
+        self.dots = HTML(css_classes=['pn-pipeline-dots'], align='center', **styled)
+        self._lanes = Column(css_classes=['pn-pipeline-lanes'], **styled)
+        self._edges = HTML(
+            css_classes=['pn-pipeline-edges'], styles={'position': 'absolute', 'left': '0', 'top': '0'},
+            **styled
+        )
+        self._dialog = Modal(
+            HTML('<h3>All routes</h3>', css_classes=['pn-pipeline-dialog-title'], **styled),
+            self._lanes, css_classes=['pn-pipeline-dialog'], **styled
+        )
+        self._layout = Column(
+            self._mobile, self._steps, self._dialog, css_classes=['pn-pipeline-network'],
+            sizing_mode='stretch_width', margin=(5, 0)
+        )
+        self._create_controls()
+        self.param.watch(self._update, ['steps', 'lanes', 'caption', 'warn'])
+        self._update()
+
+    def __panel__(self) -> Viewable:
+        self._refresh_design()
+        return self._layout
+
+    def _refresh_design(self):
+        """
+        Rebuilds the steps if the design changed since they were built,
+        e.g. for a Pipeline created before a Material UI Page.
+        """
+        if resolve_component(Button) is not self._button_type:
+            self._create_controls()
+            self._update()
+
+    def _create_controls(self):
+        # Steps, nodes and connectors are reused across updates, so
+        # that navigating only updates their properties.
+        self._button_type = resolve_component(Button)
+        self._buttons: dict[tuple[str, str], t.Any] = {}
+        self._connectors: list[Divider] = []
+        self._all_routes = self._button_type(
+            label='All routes', css_classes=['pn-pipeline-all'], align='center',
+            margin=(0, 0, 0, 16), stylesheets=[_STYLESHEET]
+        )
+        self._all_routes.on_click(self._show_routes)
+        progress_type = resolve_component(Progress)
+        color = {'bar_color': 'primary'} if 'bar_color' in progress_type.param else {'color': 'primary'}
+        self._progress = progress_type(max=100, sizing_mode='stretch_width', margin=0, **color)
+        self._mobile[:] = [self._heading, self._progress]
+
+    def _click(self, stage: str, event=None):
+        if self._dialog.open:
+            self._dialog.open = False
+        self.clicked = stage
+
+    def _show_routes(self, event=None):
+        self._dialog.open = True
+
+    def _step_button(self, step: dict[str, t.Any], number: int, kind: str, **params):
+        state = step['state']
+        css_classes = [f'pn-pipeline-{kind}', f'pn-pipeline-{state}']
+        if step.get('next'):
+            css_classes.append('pn-pipeline-next')
+        if step.get('dead'):
+            css_classes.append('pn-pipeline-dead')
+        icon = {'completed': '\u2713', 'error': '!'}.get(state, str(number))
+        caption = step.get('caption', '')
+        if step.get('routes', 0) > 1:
+            caption = f"{caption}\n{step['routes']} routes".lstrip()
+        params.update(
+            label=step['name'], disabled=not step['clickable'], css_classes=css_classes,
+            styles={
+                **params.pop('styles', {}),
+                '--pn-pipeline-icon': _css_string(icon),
+                '--pn-pipeline-caption': _css_string(caption),
+            }
+        )
+        key = (kind, step['name'])
+        button = self._buttons.get(key)
+        if button is None:
+            button = self._buttons[key] = self._button_type(stylesheets=[_STYLESHEET], **params)
+            button.on_click(partial(self._click, step['name']))
+        else:
+            button.param.update(**params)
+        return button
+
+    def _update(self, *events):
+        steps = self.steps
+        objects: list[t.Any] = []
+        for i, step in enumerate(steps):
+            if i:
+                if len(self._connectors) < i:
+                    self._connectors.append(Divider(
+                        sizing_mode='stretch_width', align='center', margin=(0, 8),
+                        stylesheets=[_STYLESHEET]
+                    ))
+                connector = self._connectors[i - 1]
+                done = step['state'] in ('completed', 'active')
+                connector.css_classes = ['pn-pipeline-connector'] + (['pn-pipeline-connector-done'] if done else [])
+                objects.append(connector)
+            objects.append(self._step_button(step, i + 1, 'step', margin=0, align='center'))
+        if self.lanes.get('n_lanes', 0) > 1:
+            objects.append(self._all_routes)
+        self._steps[:] = objects
+        self._update_mobile()
+        self._update_lanes()
+
+    def _update_mobile(self):
+        steps = self.steps
+        index = next((i for i, s in enumerate(steps) if s['state'] == 'active'), 0)
+        name = steps[index]['name'] if steps else ''
+        caption_class = 'pn-pipeline-warn' if self.warn else ''
+        self._heading.object = (
+            f'<div class="pn-pipeline-overline"><span>Step {index + 1} of {len(steps)}</span>'
+            f'<span class="{caption_class}">{html.escape(self.caption)}</span></div>'
+            f'<h2>{html.escape(name)}</h2>'
+        )
+        self._progress.value = round(100 * (index + 0.5) / len(steps)) if steps else 0
+        self.dots.object = '<div class="pn-pipeline-dot-list">{}</div>'.format(''.join(
+            f'<span class="pn-pipeline-{step["state"]}"></span>' for step in steps
+        ))
+
+    def _update_lanes(self):
+        lanes = self.lanes
+        if lanes.get('n_lanes', 0) < 2:
+            self._lanes[:] = []
+            return
+        node_h, row, gutter, pad = self._node_height, self._lane_height, self._gutter, self._padding
+        nodes = {node['name']: node for node in lanes['nodes']}
+        widths: dict[int, int] = {}
+        first_col: dict[int, int] = {}
+        for node in nodes.values():
+            # Approximates the width of the label, so that every node in a column is equally wide
+            widths[node['col']] = max(widths.get(node['col'], 0), min(240, 58 + 7 * len(node['name'])))
+            first_col[node['lane']] = min(first_col.get(node['lane'], node['col']), node['col'])
+        xs, x = {}, pad
+        for col in sorted(widths):
+            xs[col] = x
+            x += widths[col] + gutter
+        width = x - gutter + pad + 16
+        height = (lanes['n_lanes'] - 1) * row + node_h + 2 * pad
+
+        def top(node):
+            return pad + node['lane'] * row
+
+        def mid(node):
+            return top(node) + node_h // 2
+
+        order = {'other': 0, 'dead': 0, 'ahead': 1, 'taken': 2}
+        shapes = []
+        for edge in sorted(lanes['edges'], key=lambda e: order[e['kind']]):
+            src, dst = nodes[edge['src']], nodes[edge['dst']]
+            sx, sy = xs[src['col']] + widths[src['col']], mid(src)
+            dx, dy = xs[dst['col']], mid(dst)
+            path = f'M{sx},{sy}'
+            if src['lane'] == dst['lane']:
+                path += f' H{dx}'
+            else:
+                # The vertical segment sits in the gutter after the source
+                # when the edge starts a lane, else before the target.
+                vx = sx + gutter // 2 if dst['col'] == first_col[dst['lane']] else dx - gutter // 2
+                path += f' H{vx} V{dy} H{dx}'
+            kind = edge['kind']
+            shapes.append(f'<path d="{path}" class="{kind}"/>')
+            shapes.append(f'<polygon points="{dx},{dy} {dx - 7},{dy - 4} {dx - 7},{dy + 4}" class="{kind}"/>')
+        for node in nodes.values():
+            if node['end']:
+                ex = xs[node['col']] + widths[node['col']] + 8
+                shapes.append(f'<line x1="{ex}" x2="{ex}" y1="{mid(node) - 8}" y2="{mid(node) + 8}"/>')
+        self._edges.param.update(
+            object=f'<svg width="{width}" height="{height}">{"".join(shapes)}</svg>',
+            width=width, height=height
+        )
+        buttons = [
+            self._step_button(
+                node, node['col'] + 1, 'node', width=widths[node['col']], height=node_h, margin=0,
+                styles={'position': 'absolute', 'left': f"{xs[node['col']]}px", 'top': f'{top(node)}px'}
+            )
+            for node in nodes.values()
+        ]
+        self._lanes.param.update(objects=[self._edges, *buttons], width=width, height=height)
+
+
 class Pipeline(Viewer):
     """
     A Pipeline represents a directed graph of stages, which each
@@ -183,7 +421,8 @@ class Pipeline(Viewer):
       * error: An alert displayed if a stage failed to initialize.
       * title: The name of the current stage.
       * stage: The contents of the current pipeline stage.
-      * routes: Cards to choose the route at a stage that branches.
+      * routes: A RadioBoxGroup to choose the route at a stage that
+        branches, kept in sync with next_selector.
       * buttons: The navigation buttons and the reason why the
         next stage is not available.
       * prev_button: The button to go to the previous stage.
@@ -231,38 +470,6 @@ class Pipeline(Viewer):
 
     _ignored_refs: t.ClassVar[tuple[str, ...]] = ('next_parameter', 'ready_parameter')
 
-    _card_stylesheet: t.ClassVar[str] = """
-    :host {
-      background: var(--panel-surface-color, transparent);
-      color: var(--panel-on-surface-color, inherit);
-      border: 1px solid var(--divider-color, var(--border-color, var(--panel-border-color, rgba(128, 128, 128, 0.4))));
-      border-radius: 8px;
-      overflow: hidden;
-    }
-    """
-
-    _footer_stylesheet: t.ClassVar[str] = """
-    :host {
-      border-top: 1px solid var(--divider-color, var(--border-color, var(--panel-border-color, rgba(128, 128, 128, 0.4))));
-      padding: 12px 16px;
-    }
-    """
-
-    _hint_stylesheet: t.ClassVar[str] = """
-    :host {
-      font-size: 13px;
-      color: color-mix(in srgb, var(--panel-on-surface-color, currentColor) 62%, transparent);
-    }
-    .pn-pipeline-hint { display: inline-flex; align-items: center; gap: 6px; }
-    .pn-pipeline-hint svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
-    @media (max-width: 600px) { :host { display: none; } }
-    """
-
-    _title_stylesheet: t.ClassVar[str] = """
-    h2 { margin: 0 0 4px 0; font-size: 1.25rem; font-weight: 500; }
-    @media (max-width: 600px) { :host { display: none; } }
-    """
-
     def __init__(self, stages=[], graph={}, **params):
         super().__init__(**params)
 
@@ -277,35 +484,30 @@ class Pipeline(Viewer):
         self._route = []
 
         # Declare UI components
-        self.network = PipelineStepper(
-            margin=(5, 0), css_classes=['pn-pipeline-network']
-        )
-        self.network.on_select(self._on_stage_click)
-        self.title = Markdown(
-            '## Header', margin=(0, 0, 4, 0), stylesheets=[self._title_stylesheet]
-        )
+        styled = dict(margin=0, stylesheets=[_STYLESHEET])
+        self.network = PipelineStepper()
+        self.network.param.watch(self._on_stage_click, 'clicked', onlychanged=False)
+        self.title = Markdown('## Header', css_classes=['pn-pipeline-title'], **styled)
         self.error = Row(sizing_mode='stretch_width', margin=0)
-        self.routes = PipelineRoutes(visible=False, margin=0)
-        self.routes.param.watch(self._on_route_choice, 'value')
+        self._routes_heading = HTML(
+            'Choose a route', css_classes=['pn-pipeline-routes-heading'], visible=False, **styled
+        )
         self._hint = HTML(
-            '', margin=(0, 12, 0, 0), stylesheets=[self._hint_stylesheet], align='center'
+            css_classes=['pn-pipeline-hint'], align='center', margin=(0, 12, 0, 0),
+            stylesheets=[_STYLESHEET]
         )
-        self._dots = PipelineStepper(mode='dots', margin=0)
+        self._spacer = Spacer(css_classes=['pn-pipeline-spacer'], sizing_mode='stretch_width', **styled)
+        self._dots = self.network.dots
         self.buttons = Row(
-            sizing_mode='stretch_width', margin=0, align='center',
-            stylesheets=[self._footer_stylesheet]
+            sizing_mode='stretch_width', align='center', css_classes=['pn-pipeline-footer'], **styled
         )
-        self._create_controls()
+        self._body = Column(sizing_mode='stretch_width', margin=(16, 24))
         self.header = Column(self.network, sizing_mode='stretch_width', margin=0)
         self.stage = Row(sizing_mode='stretch_width', margin=0)
+        self._create_controls()
         self.card = Column(
-            Column(
-                self.error, self.title, self.stage, self.routes,
-                sizing_mode='stretch_width', margin=(16, 24)
-            ),
-            self.buttons,
-            sizing_mode='stretch_width', margin=0, stylesheets=[self._card_stylesheet],
-            css_classes=['pn-pipeline-card']
+            self._body, self.buttons, sizing_mode='stretch_width',
+            css_classes=['pn-pipeline-card'], **styled
         )
         self.layout = Column(
             self.header, self.card, sizing_mode='stretch_width', margin=(10, 20)
@@ -330,6 +532,7 @@ class Pipeline(Viewer):
             if self._stages:
                 self._update_button()
                 self._update_progress()
+        self.network._refresh_design()
         return self.layout
 
     def _create_controls(self):
@@ -345,10 +548,16 @@ class Pipeline(Viewer):
         self.prev_selector = select_type(width=125)
         self.next_selector = select_type(width=125)
         self.next_selector.param.watch(self._update_progress, 'value')
+        self.routes = resolve_component(RadioBoxGroup)(
+            inline=True, visible=False, css_classes=['pn-pipeline-routes'],
+            sizing_mode='stretch_width', margin=0, stylesheets=[_STYLESHEET]
+        )
+        self.routes.param.watch(self._on_route_choice, 'value')
+        self._body[:] = [self.error, self.title, self.stage, self._routes_heading, self.routes]
         self._layout_buttons()
 
     def _layout_buttons(self):
-        self.buttons[:] = [self.prev_button, self._dots, self._hint, self.next_button]
+        self.buttons[:] = [self.prev_button, self._spacer, self._dots, self._hint, self.next_button]
 
     def _on_route_choice(self, event):
         if event.new is not None and self.next_selector.value != event.new:
@@ -455,9 +664,9 @@ class Pipeline(Viewer):
             find_route(self._graph, self._stage, stage) is not None
         )
 
-    def _on_stage_click(self, stage: str):
-        if stage in self._stages:
-            self._jump_to(stage)
+    def _on_stage_click(self, event):
+        if event.new in self._stages:
+            self._jump_to(event.new)
 
     def _jump_to(self, stage: str):
         if stage == self._stage:
@@ -545,9 +754,32 @@ class Pipeline(Viewer):
                          (msg, ''.join(tb_list[-5:-1]), tb_list[-1]))
         else:
             traceback = msg or "Undefined error, enable debug mode."
-        return PipelineAlert(
-            title=f'Could not start "{stage}"', message=msg, details=traceback,
-            margin=(0, 0, 16, 0)
+        text = f'Could not start "{stage}"' + (f'\n{msg}' if msg else '')
+        alert = Alert(
+            text, alert_type='danger', escape=True, css_classes=['pn-pipeline-alert'],
+            sizing_mode='stretch_width', margin=0, stylesheets=[_STYLESHEET]
+        )
+        details = Str(
+            traceback, visible=False, css_classes=['pn-pipeline-traceback'],
+            sizing_mode='stretch_width', margin=(8, 0, 0, 0), stylesheets=[_STYLESHEET]
+        )
+        toggle = resolve_component(Button)(
+            label='Details', color='danger', variant='outline', align='center',
+            css_classes=['pn-pipeline-details'], margin=0, stylesheets=[_STYLESHEET]
+        )
+
+        def toggle_details(event):
+            details.visible = not details.visible
+            toggle.label = 'Hide details' if details.visible else 'Details'
+
+        toggle.on_click(toggle_details)
+        return Column(
+            Row(
+                alert, toggle, css_classes=['pn-pipeline-error'], sizing_mode='stretch_width',
+                margin=0, stylesheets=[_STYLESHEET]
+            ),
+            details,
+            sizing_mode='stretch_width', margin=(0, 0, 16, 0)
         )
 
     @param.depends('next', watch=True)
@@ -621,7 +853,6 @@ class Pipeline(Viewer):
         self.network.param.update(
             steps=steps, lanes=self._make_lanes(steps), **self._mobile_caption()
         )
-        self._dots.steps = steps
         self._update_routes()
         self._update_hint()
         self._update_next_label()
@@ -706,15 +937,17 @@ class Pipeline(Viewer):
         return {'nodes': nodes, 'edges': edges, 'n_lanes': layout['n_lanes']}
 
     def _update_routes(self):
-        options = []
+        options = {}
         for stage in self.next_selector.options:
             route = [stage] + get_route_ahead(self._graph, (self._graph.get(stage) or (None,))[0], [stage])
-            options.append({'value': stage, 'label': ' \u203a '.join(route)})
+            options[' \u203a '.join(route)] = stage
+        branching = len(options) > 1
         self.routes.param.update(
-            options=options if len(options) > 1 else [],
-            value=self.next_selector.value,
-            visible=len(options) > 1
+            options=options if branching else {},
+            value=self.next_selector.value if branching else None,
+            visible=branching
         )
+        self._routes_heading.visible = branching
 
     def _not_ready_reason(self) -> str:
         if self._next_stage is None or not self.next_button.disabled:
@@ -732,11 +965,8 @@ class Pipeline(Viewer):
     def _update_hint(self):
         reason = self._not_ready_reason()
         self._hint.object = (
-            '<span class="pn-pipeline-hint"><svg viewBox="0 0 24 24" aria-hidden="true">'
-            '<path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 '
-            '10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/>'
-            f'</svg>{html.escape(reason)}</span>'
-        ) if reason else ''
+            f'<span class="pn-pipeline-hint-text">{html.escape(reason)}</span>' if reason else ''
+        )
         self._hint.visible = bool(reason)
 
     def _mobile_caption(self) -> dict[str, t.Any]:

@@ -1,14 +1,15 @@
 import param
 import pytest
 
-from panel._pipeline_ui import PipelineAlert, PipelineRoutes, PipelineStepper
 from panel.config import config
-from panel.layout import Column, Row
+from panel.layout import Column, Modal, Row
+from panel.pane import Alert, Str
 from panel.param import ParamMethod
 from panel.pipeline import (
-    Pipeline, PipelineError, find_route, get_lanes, get_route_ahead,
+    Pipeline, PipelineError, PipelineStepper, find_route, get_lanes,
+    get_route_ahead,
 )
-from panel.widgets import Button, Select
+from panel.widgets import Button, RadioBoxGroup, Select
 
 
 class Stage1(param.Parameterized):
@@ -99,7 +100,7 @@ def test_pipeline_from_classes():
 
     assert isinstance(layout, Column)
     assert isinstance(layout[0], Column)
-    assert layout[0][0] is pipeline.network
+    assert layout[0][0] is pipeline.network.__panel__()
     assert isinstance(pipeline.network, PipelineStepper)
     assert isinstance(pipeline.error, Row)
     assert isinstance(pipeline.prev_button, Button)
@@ -131,7 +132,7 @@ def test_pipeline_from_instances():
 
     assert isinstance(layout, Column)
     assert isinstance(layout[0], Column)
-    assert layout[0][0] is pipeline.network
+    assert layout[0][0] is pipeline.network.__panel__()
     assert isinstance(pipeline.network, PipelineStepper)
     assert isinstance(pipeline.error, Row)
     assert isinstance(pipeline.prev_button, Button)
@@ -166,7 +167,7 @@ def test_pipeline_from_add_stages():
 
     assert isinstance(layout, Column)
     assert isinstance(layout[0], Column)
-    assert layout[0][0] is pipeline.network
+    assert layout[0][0] is pipeline.network.__panel__()
     assert isinstance(pipeline.network, PipelineStepper)
     assert isinstance(pipeline.error, Row)
     assert isinstance(pipeline.prev_button, Button)
@@ -238,8 +239,21 @@ def test_pipeline_define_graph():
     assert isinstance(pipeline._state, Stage2b)
 
 
-def _click_stage(pipeline, stage):
-    pipeline.network._handle_msg({'stage': stage})
+def _step_buttons(pipeline, kind='step'):
+    container = pipeline.network._steps if kind == 'step' else pipeline.network._lanes
+    return {
+        b.label: b for b in container
+        if f'pn-pipeline-{kind}' in b.css_classes
+    }
+
+
+def _click_stage(pipeline, stage, kind='step'):
+    button = _step_buttons(pipeline, kind).get(stage)
+    if button is None:
+        pipeline.network.clicked = stage
+    else:
+        assert not button.disabled
+        button.clicks += 1
 
 
 def _steps(pipeline):
@@ -300,6 +314,13 @@ def test_pipeline_network_is_stepper():
 
     assert isinstance(pipeline.network, PipelineStepper)
     assert pipeline.title.object == '## Stage 1'
+    buttons = _step_buttons(pipeline)
+    assert list(buttons) == ['Stage 1', 'Stage 2']
+    assert 'pn-pipeline-active' in buttons['Stage 1'].css_classes
+    assert buttons['Stage 1'].disabled
+    assert 'pn-pipeline-next' in buttons['Stage 2'].css_classes
+    assert buttons['Stage 2'].styles['--pn-pipeline-icon'] == '"2"'
+    assert buttons['Stage 2'].styles['--pn-pipeline-caption'] == '"Up next"'
 
 
 def test_pipeline_network_states_and_captions():
@@ -447,11 +468,88 @@ def test_pipeline_network_lanes_click_behaves_like_stepper():
     nodes = {n['name']: n for n in pipeline.network.lanes['nodes']}
     assert nodes['C']['clickable']
     assert nodes['Q']['clickable']
+    buttons = _step_buttons(pipeline, 'node')
+    assert list(buttons) == ['A', 'B', 'C', 'Q']
+    assert 'pn-pipeline-dead' in buttons['Q'].css_classes
 
-    _click_stage(pipeline, 'Q')
+    _click_stage(pipeline, 'Q', 'node')
 
     assert pipeline._stage == 'Q'
     assert pipeline._route == ['A', 'Q']
+
+
+def test_pipeline_network_all_routes_opens_dialog():
+    pipeline = _branching({'A': ('B', 'Q'), 'B': 'C'})
+    pipeline.layout.get_root()
+
+    routes = [b for b in pipeline.network._steps if 'pn-pipeline-all' in b.css_classes]
+    assert len(routes) == 1
+    assert isinstance(pipeline.network._dialog, Modal)
+    assert not pipeline.network._dialog.open
+
+    routes[0].clicks += 1
+
+    assert pipeline.network._dialog.open
+
+    _click_stage(pipeline, 'Q', 'node')
+
+    assert not pipeline.network._dialog.open
+    assert pipeline._stage == 'Q'
+
+
+def test_pipeline_network_linear_has_no_all_routes():
+    pipeline = Pipeline([('A', DummyStage()), ('B', DummyStage())])
+
+    assert not [b for b in pipeline.network._steps if 'pn-pipeline-all' in b.css_classes]
+    assert len(pipeline.network._lanes) == 0
+
+
+def test_pipeline_network_lane_edges():
+    pipeline = _branching({'A': ('B', 'Q'), 'B': 'C'})
+
+    edges = pipeline.network._lanes[0].object
+
+    assert edges.count('<path') == 3
+    assert 'class="taken"' not in edges
+    assert edges.count('class="ahead"') == 4
+    assert edges.count('class="dead"') == 2
+    assert edges.count('<line') == 2
+
+
+def test_pipeline_network_phone_heading_and_dots():
+    pipeline = _branching({'A': ('B', 'D'), 'B': 'C', 'D': 'E'})
+    pipeline.param.trigger('next')
+
+    heading = pipeline.network._heading.object
+    assert 'Step 2 of 3' in heading
+    assert '<h2>B</h2>' in heading
+    assert 'Next: C' in heading
+    assert pipeline.network.dots.object.count('<span') == 3
+    assert 'pn-pipeline-active' in pipeline.network.dots.object
+    assert pipeline.network.dots in pipeline.buttons
+
+
+def test_pipeline_network_phone_heading_is_escaped():
+    pipeline = Pipeline([('<b>A</b>', DummyStage()), ('B', DummyStage())])
+
+    assert '<b>A</b>' not in pipeline.network._heading.object
+    assert '&lt;b&gt;A&lt;/b&gt;' in pipeline.network._heading.object
+
+
+def test_pipeline_network_refreshes_design(panel_ui):
+    pmui = pytest.importorskip('panel_material_ui')
+
+    with config.set(design=None):
+        pipeline = Pipeline([('Stage 1', Stage1), ('Stage 2', Stage2)])
+
+    assert not any(isinstance(b, pmui.Button) for b in pipeline.network._steps)
+
+    with config.set(design=panel_ui.MaterialUIDesign):
+        pipeline.__panel__()
+
+    buttons = _step_buttons(pipeline)
+    assert all(isinstance(b, pmui.Button) for b in buttons.values())
+    assert list(buttons) == ['Stage 1', 'Stage 2']
 
 
 def test_pipeline_network_click_ignores_unknown_stage():
@@ -465,11 +563,10 @@ def test_pipeline_network_click_ignores_unknown_stage():
 def test_pipeline_fork_routes_follow_selector():
     pipeline = _branching({'A': ('B', 'D'), 'B': 'C', 'D': 'E'})
 
-    assert isinstance(pipeline.routes, PipelineRoutes)
+    assert isinstance(pipeline.routes, RadioBoxGroup)
     assert pipeline.routes.visible
-    assert pipeline.routes.options == [
-        {'value': 'B', 'label': 'B › C'}, {'value': 'D', 'label': 'D › E'}
-    ]
+    assert pipeline._routes_heading.visible
+    assert pipeline.routes.options == {'B › C': 'B', 'D › E': 'D'}
     assert pipeline.routes.value == 'B'
     assert pipeline.next_button.label == 'Next: B'
 
@@ -483,6 +580,7 @@ def test_pipeline_fork_routes_follow_selector():
 
     assert pipeline._stage == 'D'
     assert not pipeline.routes.visible
+    assert not pipeline._routes_heading.visible
     assert pipeline.next_button.label == 'Next'
 
 
@@ -589,7 +687,7 @@ def test_pipeline_layout_structure():
     pipeline = Pipeline([('Stage 1', Stage1), ('Stage 2', Stage2)])
 
     assert pipeline.layout[0] is pipeline.header
-    assert pipeline.header[0] is pipeline.network
+    assert pipeline.header[0] is pipeline.network.__panel__()
     assert pipeline.prev_button in pipeline.buttons
     assert pipeline.next_button in pipeline.buttons
     assert pipeline.next_selector not in pipeline.buttons
@@ -657,10 +755,9 @@ def test_pipeline_error_condition():
     pipeline.next_selector.value = 'Stage 2b'
     pipeline._next()
 
-    alert = pipeline.error[0]
-    assert isinstance(alert, PipelineAlert)
-    assert alert.title == 'Could not start "Stage 2b"'
-    assert alert.details
+    alert, _, details = _alert_parts(pipeline.error[0])
+    assert alert.object.startswith('Could not start "Stage 2b"')
+    assert details.object
     assert _steps(pipeline)['Stage 2b']['state'] == 'error'
     assert _steps(pipeline)['Stage 2b']['caption'] == 'Failed'
     assert _steps(pipeline)['Stage 1']['state'] == 'active'
@@ -994,25 +1091,32 @@ def test_pipeline_multi_input_stage_ignores_abandoned_branch():
     assert pipeline._state.bout == 0
 
 
+def _alert_parts(component):
+    (alert, toggle), details = component[0], component[1]
+    assert isinstance(alert, Alert)
+    assert isinstance(details, Str)
+    return alert, toggle, details
+
+
 def test_pipeline_error_alert_passes_message_as_text():
     pipeline = Pipeline([('Stage 1', Stage1), ('Stage 2', Stage2)])
     message = "`; document.title = 'XSS'; `${document.title}"
 
-    alert = pipeline._get_error_alert('Stage 2', PipelineError(message))
+    alert, _, details = _alert_parts(pipeline._get_error_alert('Stage 2', PipelineError(message)))
 
-    assert isinstance(alert, PipelineAlert)
-    assert alert.title == 'Could not start "Stage 2"'
-    assert alert.message == message
-    assert alert.details == message
+    assert alert.object == f'Could not start "Stage 2"\n{message}'
+    assert alert.escape
+    assert alert.alert_type == 'danger'
+    assert details.object == message
 
 
 def test_pipeline_error_alert_hides_unexpected_error_without_debug():
     pipeline = Pipeline([('Stage 1', Stage1), ('Stage 2', Stage2)])
 
-    alert = pipeline._get_error_alert('Stage 2', ValueError('secret'))
+    alert, _, details = _alert_parts(pipeline._get_error_alert('Stage 2', ValueError('secret')))
 
-    assert alert.message == ''
-    assert alert.details == 'Undefined error, enable debug mode.'
+    assert alert.object == 'Could not start "Stage 2"'
+    assert details.object == 'Undefined error, enable debug mode.'
 
 
 def test_pipeline_error_alert_shows_traceback_in_debug():
@@ -1021,7 +1125,25 @@ def test_pipeline_error_alert_shows_traceback_in_debug():
     try:
         raise ValueError('boom')
     except ValueError as e:
-        alert = pipeline._get_error_alert('Stage 2', e)
+        _, _, details = _alert_parts(pipeline._get_error_alert('Stage 2', e))
 
-    assert 'Traceback' in alert.details
-    assert 'boom' in alert.details
+    assert 'Traceback' in details.object
+    assert 'boom' in details.object
+
+
+def test_pipeline_error_alert_details_toggle():
+    pipeline = Pipeline([('Stage 1', Stage1), ('Stage 2', Stage2)])
+
+    alert, toggle, details = _alert_parts(pipeline._get_error_alert('Stage 2', PipelineError('bad')))
+
+    assert not details.visible
+    assert toggle.label == 'Details'
+
+    toggle.clicks += 1
+
+    assert details.visible
+    assert toggle.label == 'Hide details'
+
+    toggle.clicks += 1
+
+    assert not details.visible

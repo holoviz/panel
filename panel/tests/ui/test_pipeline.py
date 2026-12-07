@@ -14,8 +14,8 @@ pytestmark = pytest.mark.ui
 
 TRANSPARENT = 'rgba(0, 0, 0, 0)'
 
-BUTTON_STYLE = """el => {
-  const style = getComputedStyle(el)
+BUTTON_STYLE = """(el, pseudo) => {
+  const style = getComputedStyle(el, pseudo || null)
   return {
     background: style.backgroundColor,
     borderStyle: style.borderTopStyle,
@@ -34,8 +34,8 @@ VAR_COLOR = """(el, name) => {
   return color
 }"""
 
-STYLE = """el => {
-  const style = getComputedStyle(el)
+STYLE = """(el, pseudo) => {
+  const style = getComputedStyle(el, pseudo || null)
   return {
     background: style.backgroundColor,
     color: style.color,
@@ -107,9 +107,15 @@ def nxt(page):
 
 
 def step_names(page):
-    return page.locator('.pn-pipeline-network .step .lbl').evaluate_all(
-        "els => els.map(e => e.firstChild.textContent)"
-    )
+    return page.locator('.pn-pipeline-steps .pn-pipeline-step button').all_inner_texts()
+
+
+def step(page, name):
+    return page.locator('.pn-pipeline-step', has_text=name).locator('button')
+
+
+def icon_style(locator):
+    return locator.evaluate(STYLE, '::before')
 
 
 @pytest.mark.parametrize('dark', [False, True])
@@ -131,6 +137,7 @@ def test_pipeline_in_page_follows_theme(page, panel_ui, dark):
     assert network.evaluate("el => getComputedStyle(el).backgroundColor") == TRANSPARENT
     expect(network.locator('canvas')).to_have_count(0)
     assert step_names(page) == ['Stage 1', 'Stage 2']
+    assert 'MuiButton-root' in step(page, 'Stage 1').get_attribute('class')
 
     prev_button = back(page)
     next_button = nxt(page)
@@ -142,30 +149,32 @@ def test_pipeline_in_page_follows_theme(page, panel_ui, dark):
     next_style = next_button.evaluate(BUTTON_STYLE)
     assert next_style['background'] not in (TRANSPARENT, 'rgb(255, 255, 255)')
 
-    icon = network.locator('.step.s-active .icon')
-    primary = icon.evaluate(VAR_COLOR, '--panel-primary-color')
-    surface = icon.evaluate(VAR_COLOR, '--panel-surface-color')
-    on_primary = icon.evaluate(VAR_COLOR, '--panel-on-primary-color')
-    active_icon = network.locator('.step.s-active .icon').evaluate(STYLE)
+    active = step(page, 'Stage 1')
+    primary = active.evaluate(VAR_COLOR, '--panel-primary-color')
+    surface = active.evaluate(VAR_COLOR, '--panel-surface-color')
+    on_primary = active.evaluate(VAR_COLOR, '--panel-on-primary-color')
+    active_icon = icon_style(active)
     assert active_icon['background'] == primary
     assert active_icon['color'] == on_primary
     assert active_icon['height'] == 24
-    upcoming = network.locator('.step.s-upcoming .icon').evaluate(STYLE)
+    assert active.evaluate(STYLE)['background'] == TRANSPARENT
+    upcoming = icon_style(step(page, 'Stage 2'))
     assert upcoming['borderColor'] == primary
     assert upcoming['background'] == TRANSPARENT
-    assert network.locator('.conn').first.evaluate(STYLE)['background'] != TRANSPARENT
+    connector = page.locator('.pn-pipeline-connector hr').first
+    assert connector.evaluate(STYLE)['borderColor'] != TRANSPARENT
 
     card_style = page.locator('.pn-pipeline-card').evaluate(STYLE)
     assert card_style['background'] == surface
     assert card_style['borderWidth'] == 1
     assert card_style['borderColor'] != TRANSPARENT
 
-    network.locator('.step', has_text='Stage 2').click()
+    step(page, 'Stage 2').click()
 
     wait_until(lambda: pipelines[0]._stage == 'Stage 2', page)
     expect(prev_button).to_be_enabled()
     expect(next_button).to_be_disabled()
-    expect(network.locator('.step.s-completed')).to_have_count(1)
+    expect(page.locator('.pn-pipeline-step.pn-pipeline-completed')).to_have_count(1)
 
     prev_style = prev_button.evaluate(BUTTON_STYLE)
     assert prev_style['background'] == TRANSPARENT
@@ -185,15 +194,21 @@ def test_pipeline_classic_stepper(page):
     network = page.locator('.pn-pipeline-network')
     assert network.evaluate("el => getComputedStyle(el).backgroundColor") == TRANSPARENT
     assert step_names(page) == ['Stage 1', 'Stage 2']
-    icon = network.locator('.step.s-active .icon')
-    primary = icon.evaluate(VAR_COLOR, '--panel-primary-color')
-    assert network.locator('.step.s-active .icon').evaluate(STYLE)['background'] == primary
+    active = step(page, 'Stage 1')
+    primary = active.evaluate(VAR_COLOR, '--panel-primary-color')
+    assert icon_style(active)['background'] == primary
+    assert active.evaluate(STYLE)['background'] == TRANSPARENT
     expect(back(page)).to_be_disabled()
 
-    network.locator('.step', has_text='Stage 2').click()
+    step(page, 'Stage 2').click()
 
     wait_until(lambda: pipeline._stage == 'Stage 2', page)
-    expect(network.locator('.step.s-completed', has_text='Stage 1')).to_be_enabled()
+    expect(step(page, 'Stage 1')).to_be_enabled()
+    expect(page.locator('.pn-pipeline-step.pn-pipeline-completed')).to_contain_text('Stage 1')
+
+    step(page, 'Stage 1').click()
+
+    wait_until(lambda: pipeline._stage == 'Stage 1', page)
 
 
 def test_pipeline_stepper_shows_only_chosen_route(page):
@@ -202,8 +217,9 @@ def test_pipeline_stepper_shows_only_chosen_route(page):
     serve_component(page, pipeline)
 
     assert step_names(page) == ['Load', 'Clean', 'Fit']
-    expect(page.locator('.pn-pipeline-network .forkb')).to_have_text('2 routes')
-    expect(page.locator('.pn-pipeline-network .step', has_text='Sample')).to_have_count(0)
+    caption = step(page, 'Load').evaluate("el => getComputedStyle(el, '::after').content")
+    assert '2 routes' in caption
+    expect(page.locator('.pn-pipeline-step', has_text='Sample')).to_have_count(0)
 
 
 def test_pipeline_fork_cards_switch_route_and_next_label(page):
@@ -211,26 +227,29 @@ def test_pipeline_fork_cards_switch_route_and_next_label(page):
 
     serve_component(page, pipeline)
 
-    cards = page.locator('.choice')
+    expect(page.locator('.pn-pipeline-routes-heading')).to_have_text('Choose a route')
+    cards = page.locator('.pn-pipeline-routes label')
     expect(cards).to_have_count(2)
     expect(cards.nth(0)).to_contain_text('Clean › Fit')
     expect(cards.nth(1)).to_contain_text('Sample › Explore')
-    expect(cards.nth(0)).to_have_class('choice sel')
+    expect(cards.nth(0).locator('input')).to_be_checked()
     next_button = nxt(page)
     expect(next_button).to_have_text('Next: Clean')
 
     cards.nth(1).click()
 
     wait_until(lambda: pipeline.next_selector.value == 'Sample', page)
+    expect(page.locator('.pn-pipeline-steps .pn-pipeline-step')).to_have_count(3)
+    expect(step(page, 'Sample')).to_have_count(1)
     assert step_names(page) == ['Load', 'Sample', 'Explore']
     expect(next_button).to_have_text('Next: Sample')
-    expect(cards.nth(1)).to_have_class('choice sel')
+    expect(cards.nth(1).locator('input')).to_be_checked()
 
     next_button.click()
 
     wait_until(lambda: pipeline._stage == 'Sample', page)
-    expect(page.locator('.choice')).to_have_count(0)
-    expect(page.locator('.pn-pipeline-network .step.s-active')).to_contain_text('Sample')
+    expect(page.locator('.pn-pipeline-routes')).not_to_be_visible()
+    expect(page.locator('.pn-pipeline-step.pn-pipeline-active')).to_contain_text('Sample')
 
 
 def test_pipeline_all_routes_lists_every_lane(page):
@@ -240,23 +259,23 @@ def test_pipeline_all_routes_lists_every_lane(page):
 
     serve_component(page, pipeline)
 
-    expect(page.locator('dialog')).not_to_be_visible()
-    page.locator('.pn-pipeline-network .all').click()
+    lanes = page.locator('.pn-pipeline-lanes')
+    expect(lanes).not_to_be_visible()
+    page.locator('.pn-pipeline-all button').click()
 
-    dialog = page.locator('.pn-pipeline-network dialog')
-    expect(dialog).to_be_visible()
-    nodes = dialog.locator('.node')
+    expect(lanes).to_be_visible()
+    nodes = lanes.locator('.pn-pipeline-node')
     expect(nodes).to_have_count(5)
-    tops = dialog.locator('.node').evaluate_all("els => [...new Set(els.map(e => e.style.top))]")
+    tops = nodes.evaluate_all("els => [...new Set(els.map(e => e.style.top))]")
     assert len(tops) == 2
-    expect(dialog.locator('.node.s-active')).to_contain_text('Load')
-    expect(dialog.locator('.node.dead')).to_contain_text('Quick')
-    assert dialog.locator('svg.edges path').count() == 4
+    expect(lanes.locator('.pn-pipeline-node.pn-pipeline-active')).to_contain_text('Load')
+    expect(lanes.locator('.pn-pipeline-node.pn-pipeline-dead')).to_contain_text('Quick')
+    assert lanes.locator('.pn-pipeline-edges path').count() == 4
 
-    dialog.locator('.node', has_text='Quick').click()
+    lanes.locator('.pn-pipeline-node', has_text='Quick').locator('button').click()
 
     wait_until(lambda: pipeline._stage == 'Quick', page)
-    expect(dialog).not_to_be_visible()
+    expect(lanes).not_to_be_visible()
 
 
 def test_pipeline_linear_has_no_all_routes_button(page):
@@ -264,8 +283,9 @@ def test_pipeline_linear_has_no_all_routes_button(page):
 
     serve_component(page, pipeline)
 
-    expect(page.locator('.pn-pipeline-network .all')).to_have_count(0)
-    expect(page.locator('.choice')).to_have_count(0)
+    expect(page.locator('.pn-pipeline-step')).to_have_count(2)
+    expect(page.locator('.pn-pipeline-all')).to_have_count(0)
+    expect(page.locator('.pn-pipeline-routes')).not_to_be_visible()
 
 
 def test_pipeline_not_ready_shows_reason(page):
@@ -276,15 +296,19 @@ def test_pipeline_not_ready_shows_reason(page):
     serve_component(page, pipeline)
 
     expect(nxt(page)).to_be_disabled()
-    expect(page.locator('.pn-pipeline-hint')).to_have_text('Select a target column')
-    expect(page.locator('.pn-pipeline-network .step.s-disabled')).to_have_count(1)
+    hint = page.locator('.pn-pipeline-hint')
+    expect(hint).to_have_text('Select a target column')
+    expect(page.locator('.pn-pipeline-step.pn-pipeline-disabled')).to_have_count(1)
 
     pipeline._state.ready = True
 
-    expect(page.locator('.pn-pipeline-hint')).to_have_count(0)
+    expect(page.locator('.pn-pipeline-hint')).not_to_be_visible()
     expect(nxt(page)).to_be_enabled()
 
 
+# Clicking a Button added after the page loaded emits this warning, which
+# pn.extension ignores in applications.
+@pytest.mark.filterwarnings('ignore:reference already known:bokeh.util.warnings.BokehUserWarning')
 def test_pipeline_error_alert_with_details(page):
     pipeline = Pipeline([('Stage 1', Stage1), ('Stage 2', Broken)])
 
@@ -292,16 +316,23 @@ def test_pipeline_error_alert_with_details(page):
 
     nxt(page).click()
 
-    alert = page.locator('.alert')
+    alert = page.locator('.pn-pipeline-alert')
     expect(alert).to_be_visible()
     expect(alert).to_contain_text('Could not start "Stage 2"')
     expect(alert).to_contain_text('Input contains NaN')
-    expect(page.locator('.pn-pipeline-network .step.s-error')).to_have_count(1)
-    expect(alert.locator('pre')).to_have_count(0)
+    expect(page.locator('.pn-pipeline-step.pn-pipeline-error')).to_have_count(1)
+    traceback = page.locator('.pn-pipeline-traceback')
+    expect(traceback).not_to_be_visible()
 
-    alert.locator('button', has_text='Details').click()
+    details = page.locator('.pn-pipeline-details button')
+    alert_box = alert.bounding_box()
+    details_box = details.bounding_box()
+    assert alert_box['x'] < details_box['x'] < alert_box['x'] + alert_box['width']
+    details.click()
 
-    expect(alert.locator('pre')).to_contain_text('Input contains NaN')
+    expect(traceback).to_be_visible()
+    expect(traceback).to_contain_text('Input contains NaN')
+    expect(details).to_have_text('Hide details')
 
 
 def test_pipeline_phone_layout(page):
@@ -312,14 +343,16 @@ def test_pipeline_phone_layout(page):
 
     serve_component(page, pipeline)
 
-    network = page.locator('.pn-pipeline-network')
-    expect(network.locator('.mhead')).to_be_visible()
-    expect(network.locator('.mhead .over')).to_have_text('Step 1 of 3')
-    expect(network.locator('.mhead h2')).to_have_text('Load')
-    expect(network.locator('.mhead .bar')).to_be_visible()
-    expect(network.locator('.ps-steps')).not_to_be_visible()
-    expect(page.locator('.dots')).to_be_visible()
-    expect(page.locator('.dots span')).to_have_count(3)
+    mobile = page.locator('.pn-pipeline-mobile')
+    expect(mobile).to_be_visible()
+    expect(mobile.locator('.pn-pipeline-overline span').first).to_have_text('Step 1 of 3')
+    expect(mobile.locator('h2')).to_have_text('Load')
+    expect(mobile.locator('.pn-pipeline-overline span').last).to_have_text('Next: Clean')
+    expect(page.locator('.pn-pipeline-steps')).not_to_be_visible()
+    expect(page.locator('.pn-pipeline-title')).not_to_be_visible()
+    dots = page.locator('.pn-pipeline-dots')
+    expect(dots).to_be_visible()
+    expect(dots.locator('span')).to_have_count(3)
     expect(back(page)).to_be_visible()
     expect(nxt(page)).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
@@ -327,7 +360,7 @@ def test_pipeline_phone_layout(page):
     nxt(page).click()
 
     wait_until(lambda: pipeline._stage == 'Clean', page)
-    expect(network.locator('.mhead .over')).to_have_text('Step 2 of 3')
+    expect(mobile.locator('.pn-pipeline-overline span').first).to_have_text('Step 2 of 3')
 
 
 def test_pipeline_desktop_hides_phone_elements(page):
@@ -336,6 +369,7 @@ def test_pipeline_desktop_hides_phone_elements(page):
 
     serve_component(page, pipeline)
 
-    expect(page.locator('.pn-pipeline-network .mhead')).not_to_be_visible()
-    expect(page.locator('.pn-pipeline-network .ps-steps')).to_be_visible()
-    expect(page.locator('.dots')).not_to_be_visible()
+    expect(page.locator('.pn-pipeline-mobile')).not_to_be_visible()
+    expect(page.locator('.pn-pipeline-steps')).to_be_visible()
+    expect(page.locator('.pn-pipeline-title')).to_be_visible()
+    expect(page.locator('.pn-pipeline-dots')).not_to_be_visible()

@@ -13,12 +13,12 @@ A `Pipeline` object has the following components that you can customize to displ
 - `title`: The name of the current stage.
 - `error`: The alert shown if a stage fails to initialize.
 - `stage`: The contents of the current pipeline stage.
-- `routes`: Cards to choose the route at a stage that branches.
+- `routes`: A `RadioBoxGroup` to choose the route at a stage that branches, listing each route as its stages in order.
 - `buttons`: The Back and Next buttons and the reason why Next is not available.
 - `prev_button`: The button to go to the previous stage.
 - `prev_selector`: The selector widget holding the previous stage.
 - `next_button`: The button to go to the next stage.
-- `next_selector`: The selector widget holding the next stage, which the route cards and `next_parameter` set.
+- `next_selector`: The selector widget holding the next stage, which `routes` and `next_parameter` set.
 
 For instance, let's rearrange the layout of a simple non-linear pipeline. For a walk-through of this type of pipeline, refer to the [Create a Non-Linear Pipeline](./complex_pipeline.md) How-to Guide.
 
