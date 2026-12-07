@@ -162,7 +162,8 @@ def _material_codes(cells, ui):
                 spans.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset, replacement))
                 has_import = True
             elif isinstance(node, ast.ImportFrom) and node.module and node.module.startswith('panel_material_ui.'):
-                raise ValueError('Unsupported PMUI submodule import')
+                if any(alias.name in ui.__all__ or alias.asname for alias in node.names):
+                    raise ValueError('Unsupported PMUI submodule import')
             elif isinstance(node, ast.Name) and node.id in imported and isinstance(node.ctx, ast.Load):
                 spans.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset, f'pn.ui.{node.id}'))
                 used.add(node.id)
