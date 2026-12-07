@@ -555,7 +555,8 @@ def test_location_sync_writes_back_values_corrected_while_applying_url(location)
     model = location.get_root(Document())
     model.replace = False
 
-    location.search = '?string=a'
+    # The browser reports the URL, e.g. after Back
+    location._process_events({'search': '?string=a', 'navigation': 1})
 
     assert obj.integer == 7
     assert parse_query(location.search) == {'string': 'a', 'integer': 7}
@@ -677,3 +678,61 @@ def test_location_sync_path_does_not_load_path(data_files, pname, filename):
     assert getattr(p, pname) is original
     assert errors == [{pname: str(data_files / filename)}]
     assert not (data_files / 'marker.txt').exists()
+
+
+def test_location_sync_path_writes_back_values_corrected_while_applying_path():
+    class Resets(param.Parameterized):
+        project = param.String(default='')
+        view = param.Selector(default='overview', objects=['overview', 'settings'])
+        page = param.Integer(default=1)
+
+        @param.depends('project', watch=True)
+        def _reset(self):
+            self.view = 'overview'
+            self.page = 1
+
+    obj = Resets()
+    location = Location(pathname='/')
+    location.sync_path(obj, '/{project}/{view}')
+    location.sync(obj, ['page'])
+    obj.project = 'alpha'
+    obj.param.update(view='settings', page=5)
+    assert (location.pathname, location.search) == ('/alpha/settings', '?page=5')
+    model = location.get_root(Document())
+    model.replace = False
+
+    # A navigation of the app goes to the corrected URL
+    location.navigate('/beta/settings')
+
+    assert (obj.project, obj.view, obj.page) == ('beta', 'overview', 1)
+    assert (location.pathname, location.search) == ('/beta/overview', '?page=1')
+    assert model.replace is False
+
+    # A URL the browser reports, e.g. after Back, is corrected in place
+    location._process_events({'pathname': '/alpha/settings', 'search': '?page=5', 'navigation': 1})
+
+    assert (obj.project, obj.view, obj.page) == ('alpha', 'overview', 5)
+    assert (location.pathname, location.search) == ('/alpha/overview', '?page=5')
+    assert model.replace is True
+
+
+def test_location_sync_writes_back_path_corrected_while_applying_query():
+    class Resets(param.Parameterized):
+        view = param.Selector(default='overview', objects=['overview', 'settings'])
+        page = param.Integer(default=1)
+
+        @param.depends('page', watch=True)
+        def _reset(self):
+            self.view = 'overview'
+
+    obj = Resets()
+    location = Location(pathname='/')
+    location.sync_path(obj, '/{view}')
+    location.sync(obj, ['page'])
+    location.pathname = '/settings'
+    assert obj.view == 'settings'
+
+    location.search = '?page=3'
+
+    assert (obj.view, obj.page) == ('overview', 3)
+    assert (location.pathname, location.search) == ('/overview', '?page=3')

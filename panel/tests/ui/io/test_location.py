@@ -544,3 +544,50 @@ def test_import_map_resolves_against_the_loaded_page_after_in_page_navigation(pa
     expected = f'{prefix}/app{target.rstrip("/")}'
     wait_until(lambda: page.evaluate('window.location.pathname').rstrip('/') == expected, page)
     assert [url for url in failed if 'favicon' not in url] == []
+
+
+class _Resets(param.Parameterized):
+
+    project = param.String(default='alpha')
+
+    view = param.Selector(default='overview', objects=['overview', 'settings'])
+
+    page = param.Integer(default=1)
+
+    @param.depends('project', watch=True)
+    def _reset(self):
+        self.view = 'overview'
+        self.page = 1
+
+
+@pytest.mark.filterwarnings("ignore:remove second argument of ws_handler:DeprecationWarning")
+def test_sync_path_writes_back_values_a_watcher_corrects(page, server_implementation):
+    states, locations = [], []
+
+    def app():
+        state = _Resets()
+        states.append(state)
+        locations.append(pn.state.location)
+        pn.state.location.sync_path(state, '/{project}/{view}')
+        pn.state.location.sync(state, ['page'])
+        return pn.pane.Markdown(pn.bind(
+            lambda p, v, n: f'{p} {v} {n}', state.param.project, state.param.view, state.param.page
+        ))
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app/alpha/settings?page=5')
+    expect(page.locator('.markdown')).to_have_text('alpha settings 5')
+    state, location = states[0], locations[0]
+
+    loaded = page.evaluate('() => history.length')
+    location.navigate('/beta/settings')
+    expect(page.locator('.markdown')).to_have_text('beta overview 1')
+    wait_until(lambda: page.evaluate('() => location.pathname + location.search') == '/app/beta/overview?page=1', page)
+    assert page.evaluate('() => history.length') == loaded + 1
+
+    # The watcher resets the view of the page Back returns to, which
+    # replaces its history entry
+    page.go_back()
+    expect(page.locator('.markdown')).to_have_text('alpha overview 5')
+    wait_until(lambda: page.evaluate('() => location.pathname + location.search') == '/app/alpha/overview?page=5', page)
+    assert (state.project, state.view, state.page) == ('alpha', 'overview', 5)
+    assert page.evaluate('() => history.length') == loaded + 1

@@ -25,7 +25,7 @@ from .routes import subpath_param
 from .state import state
 
 if t.TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from bokeh.document import Document
     from bokeh.model import Model
@@ -287,11 +287,12 @@ class Location(Syncable):
 
     @contextmanager
     def _writing_url(self, replace: bool):
+        previous = self._syncing, self._replace
         self._syncing, self._replace = True, replace
         try:
             yield
         finally:
-            self._syncing, self._replace = False, False
+            self._syncing, self._replace = previous
 
     @property
     def _linked_properties(self) -> tuple[str, ...]:
@@ -400,21 +401,13 @@ class Location(Syncable):
 
                 if not equal:
                     mapped[pname] = v
-            # Applying the URL must not write it back, e.g. as a new
-            # history entry after the user navigated Back. Values a watcher
-            # changes in response still reach the URL, as a replacement.
-            touched: list[str] = []
-            watcher = p.param.watch(partial(_collect_names, touched), list(parameters))
-            self._syncing = True
-            try:
-                p.param.update(**mapped)
-            except Exception:
-                if on_error:
-                    on_error(mapped)
-            finally:
-                self._syncing = False
-                p.param.unwatch(watcher)
-            self._write_corrections(p, parameters, touched, mapped)
+            with self._applying_url() as touched:
+                try:
+                    p.param.update(**mapped)
+                except Exception:
+                    if on_error:
+                        on_error(mapped)
+            self._write_corrections(touched, {id(p): mapped})
 
     def _update_query(
         self, *events: param.parameterized.Event, query: dict[str, t.Any] | None = None
@@ -438,22 +431,77 @@ class Location(Syncable):
         with self._writing_url(replace):
             self.update_query(**{k: v for k, v in serialized.items() if v is not None})
 
+    @contextmanager
+    def _applying_url(self):
+        """
+        Applies values from the URL to the synced parameters without
+        writing them back, e.g. as a new history entry after the user
+        navigated Back, and collects the names of the synced parameters
+        that change meanwhile, keyed by the id of their owner, so that
+        values a watcher changes in response still reach the URL.
+        """
+        watched: dict[int, tuple[param.Parameterized, set[str]]] = {}
+        for p, parameters, _, _ in self._synced:
+            watched.setdefault(id(p), (p, set()))[1].update(parameters)
+        if (route := self._path_route) is not None:
+            names = {name for name, is_param, _ in route.segments if is_param}
+            watched.setdefault(id(route.parameterized), (route.parameterized, set()))[1].update(names)
+        touched: dict[int, list[str]] = {key: [] for key in watched}
+        watchers = [
+            (obj, obj.param.watch(partial(_collect_names, touched[key]), list(names)))
+            for key, (obj, names) in watched.items()
+        ]
+        self._syncing = True
+        try:
+            yield touched
+        finally:
+            self._syncing = False
+            for obj, watcher in watchers:
+                obj.param.unwatch(watcher)
+
     def _write_corrections(
-        self, owner: param.Parameterized, parameters: Mapping[str, str],
-        touched: list[str], applied: Mapping[str, t.Any]
+        self, touched: Mapping[int, list[str]], applied: Mapping[int, Mapping[str, t.Any]]
     ) -> None:
-        corrections = {}
-        for name in dict.fromkeys(touched):
-            value = getattr(owner, name)
-            try:
-                if name in applied and is_equal(value, applied[name]):
+        """
+        Writes the synced parameters a watcher changed while the URL was
+        applied back to the URL. A URL the browser reports, e.g. after
+        Back, keeps its history entry, which the corrections replace,
+        while a navigation of the app goes to the corrected URL, since the
+        browser writes the changes of one update as a single entry.
+        """
+        def corrected(owner: param.Parameterized, names: Iterable[str]) -> list[str]:
+            done = applied.get(id(owner), {})
+            changed = []
+            for name in dict.fromkeys(touched.get(id(owner), [])):
+                if name not in names:
                     continue
-            except Exception:
-                pass
-            corrections[parameters[name]] = self._serialize_query_value(owner, name, value)
-        if corrections:
-            with self._writing_url(True):
-                self.update_query(**corrections)
+                try:
+                    if name in done and is_equal(getattr(owner, name), done[name]):
+                        continue
+                except Exception:
+                    pass
+                changed.append(name)
+            return changed
+
+        query = {}
+        for owner, parameters, _, _ in self._synced:
+            for name in corrected(owner, parameters):
+                query[parameters[name]] = self._serialize_query_value(owner, name, getattr(owner, name))
+        reported = any(p in self._param__private.syncing for p in ('pathname', 'search', 'hash'))
+        replace = reported or self._replace
+        if query:
+            with self._writing_url(replace):
+                self.update_query(**query)
+        route = self._path_route
+        if route is None or not corrected(
+            route.parameterized, [name for name, is_param, _ in route.segments if is_param]
+        ):
+            return
+        if reported:
+            self._schedule_path_write()
+        elif (pathname := self._render_path()) is not None and pathname != self.pathname:
+            with self._writing_url(replace):
+                self.pathname = pathname
 
     @staticmethod
     def _serialize_query_value(owner: param.Parameterized, name: str, value: t.Any) -> t.Any:
@@ -848,16 +896,15 @@ class Location(Syncable):
             # app changed them since and the URL has to follow them.
             self._schedule_path_write()
             return
-        self._syncing = True
-        try:
-            obj.param.update(**mapped)
-        except Exception:
-            if route.on_error:
-                route.on_error(mapped)
-            else:
-                raise
-        finally:
-            self._syncing = False
+        with self._applying_url() as touched:
+            try:
+                obj.param.update(**mapped)
+            except Exception:
+                if route.on_error:
+                    route.on_error(mapped)
+                else:
+                    raise
+        self._write_corrections(touched, {id(obj): mapped})
 
     def _schedule_path_write(self) -> None:
         def write():
