@@ -15,7 +15,7 @@ from pyviz_comms import JupyterComm
 
 from ..io.resources import imported_stylesheet
 from ..io.state import state
-from ..reactive import ReactiveData
+from ..reactive import ReactiveData, SessionThemed
 from ..util import datetime_types, lazy_load
 from ..util.dataframe import (
     column_names, is_dataframe, is_indexless, to_column_data, to_narwhals,
@@ -261,7 +261,7 @@ def deconstruct_pandas(data, kwargs=None):
     return data, kwargs
 
 
-class Perspective(ModelPane, ReactiveData):
+class Perspective(SessionThemed, ModelPane, ReactiveData):
     """
     The `Perspective` pane provides an interactive visualization component for
     large, real-time datasets built on the Perspective project.
@@ -330,7 +330,10 @@ class Perspective(ModelPane, ReactiveData):
         'material', 'material-dark', 'monokai', 'solarized', 'solarized-dark',
         'vaporwave', 'pro', 'pro-dark',
     ] = param.Selector(default='pro', objects=THEMES, doc="""
-      The style of the PerspectiveViewer. For example pro-dark""")  # type: ignore[assignment, ty:invalid-assignment]
+      The style of the PerspectiveViewer. For example pro-dark. If no
+      value is provided, it follows the theme of the session set by
+      pn.config.theme, as specified in the
+      Perspective.THEME_CONFIGURATION dictionary.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     title = param.String(default=None, doc="""
       Title for the Perspective viewer.""")
@@ -346,6 +349,8 @@ class Perspective(ModelPane, ReactiveData):
     }
 
     _updates: t.ClassVar[bool] = True
+
+    THEME_CONFIGURATION: t.ClassVar[dict[str, str]] = {'default': 'pro', 'dark': 'pro-dark'}
 
     @classmethod
     def applies(cls, object):
@@ -480,8 +485,9 @@ class Perspective(ModelPane, ReactiveData):
         return theme_url
 
     def _process_param_change(self, params):
+        params = self._resolve_session_theme(params)
         if 'stylesheets' in params or 'theme' in params:
-            self._get_theme(params.get('theme', self.theme))
+            self._get_theme(self._resolve_session_theme({'theme': params.get('theme', self.theme)})['theme'])
             css = getattr(self._bokeh_model, '__css__', [])
             params['stylesheets'] = [
                 imported_stylesheet(ss) for ss in css

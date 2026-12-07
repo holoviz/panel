@@ -9,8 +9,8 @@ import param
 
 from pyviz_comms import JupyterComm
 
-from ..config import config
 from ..models.enums import ace_themes
+from ..reactive import SessionThemed
 from ..util import lazy_load
 from .base import Widget
 
@@ -50,7 +50,7 @@ if t.TYPE_CHECKING:
     from bokeh.model import Model
     from pyviz_comms import Comm
 
-class CodeEditor(Widget):
+class CodeEditor(SessionThemed, Widget):
     """
     The CodeEditor widget allows displaying and editing code in the
     powerful Ace editor.
@@ -104,10 +104,11 @@ class CodeEditor(Widget):
 
     theme: str = param.Selector(
         default="github_light_default", objects=list(ace_themes), doc="""
-        If no value is provided, it defaults to the current theme
+        If no value is provided, it follows the theme of the session
         set by pn.config.theme, as specified in the
-        CodeEditor.THEME_CONFIGURATION dictionary. If not defined there, it
-        falls back to the default parameter value.""")  # type: ignore[assignment, ty:invalid-assignment]
+        CodeEditor.THEME_CONFIGURATION dictionary, including changes made
+        after the editor was created. If not defined there, it falls back
+        to the default parameter value.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     value = param.String(default="", doc="""
         State of the current code in the editor if `on_keyup`. Otherwise, only upon loss of focus,
@@ -127,8 +128,6 @@ class CodeEditor(Widget):
             params['disabled'] = params['readonly']
         elif 'disabled' in params:
             params['readonly'] = params['disabled']
-        if "theme" not in params:
-            params["theme"]=self._get_theme(config.theme)
         super().__init__(**params)
         self._internal_callbacks.append(
             self.param.watch(self._update_disabled, ['disabled', 'readonly'])
@@ -158,4 +157,4 @@ class CodeEditor(Widget):
 
     @classmethod
     def _get_theme(cls, config_theme: str)->str:
-        return cls.THEME_CONFIGURATION.get(config_theme, cls.param.theme.default)
+        return cls._session_theme(config_theme)

@@ -18,11 +18,12 @@ import typing as t
 import uuid
 
 from collections import Counter, defaultdict, namedtuple
+from contextvars import ContextVar
 from functools import lru_cache, partial
 from html import escape
 from pprint import pformat
 from types import MappingProxyType
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakSet
 
 import jinja2
 import numpy as np
@@ -1201,6 +1202,133 @@ class Reactive(Syncable, Viewable):
             else:
                 cb = partial(doc.callbacks.send_event, event)
                 doc.add_next_tick_callback(cb)
+
+
+_SESSION_THEME_UPDATE: ContextVar[bool] = ContextVar('_SESSION_THEME_UPDATE', default=False)
+
+
+class SessionThemed(Syncable):
+    """
+    Mixin for components whose appearance depends on the light or dark
+    theme of the session they are rendered in (``config.theme``) and
+    that have to follow changes made after they were created, e.g. by
+    a dark mode toggle.
+
+    If ``_session_theme_param`` names a parameter, its value follows
+    the session theme as mapped by ``THEME_CONFIGURATION`` unless it
+    was set explicitly. The value is resolved per Document, so a
+    component shared between sessions follows the theme of each session
+    independently. Components without such a parameter implement
+    ``_restyle`` to update a model when the theme of its session changes.
+    """
+
+    THEME_CONFIGURATION: t.ClassVar[Mapping[str, t.Any]] = {}
+
+    _session_theme_param: t.ClassVar[str | None] = 'theme'
+
+    __abstract = True
+
+    def __init__(self, *args, **params):
+        from .config import config
+        name = self._session_theme_param
+        self._theme_explicit = name is not None and name in params
+        if name is not None and not self._theme_explicit:
+            params[name] = self._session_theme(config.theme)
+        super().__init__(*args, **params)
+        if name is not None:
+            self._internal_callbacks.append(
+                self.param._watch(self._theme_set, [name], onlychanged=False)
+            )
+
+    @classmethod
+    def _session_theme(cls, theme: str) -> t.Any:
+        name = cls._session_theme_param
+        default = None if name is None else cls.param[name].default
+        return cls.THEME_CONFIGURATION.get(theme, default)
+
+    def _theme_set(self, event: param.parameterized.Event) -> None:
+        # Values synced back from the frontend, e.g. a theme applied by
+        # the design in the browser, do not pin the theme.
+        if not (_SESSION_THEME_UPDATE.get() or event.name in self._param__private.syncing):
+            self._theme_explicit = True
+
+    def _resolve_session_theme(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
+        """
+        Replaces the theme in a set of parameter values with the theme
+        of the current session unless it was set explicitly.
+        """
+        name = self._session_theme_param
+        if name is None or name not in params or self._theme_explicit:
+            return params
+        from .config import config
+        return dict(params, **{name: self._session_theme(config.theme)})
+
+    def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
+        return super()._process_param_change(self._resolve_session_theme(params))
+
+    def _get_properties(self, doc: Document | None, *args, **kwargs) -> dict[str, t.Any]:
+        with set_curdoc(doc):
+            properties = super()._get_properties(doc, *args, **kwargs)
+        if doc is not None and not self._theme_explicit:
+            state._session_themed.setdefault(doc, WeakSet()).add(self)
+        return properties
+
+    def _restyle(self, model: Model, doc: Document) -> None:
+        """
+        Updates a model rendered in doc to the theme of its session.
+        """
+
+    def _apply_session_theme(self, doc: Document) -> None:
+        """
+        Applies a change of the theme of the session rendering doc.
+        """
+        if self._theme_explicit:
+            state._session_themed.get(doc, WeakSet()).discard(self)
+            return
+        name = self._session_theme_param
+        if name is None:
+            self._restyle_session(doc)
+            return
+        from .config import config
+        with set_curdoc(doc):
+            value = self._session_theme(config.theme)
+        token = _SESSION_THEME_UPDATE.set(True)
+        try:
+            if getattr(self, name) == value:
+                # Another session may already have set the same value,
+                # the models of this session still have to be updated.
+                self.param.trigger(name)
+            else:
+                self.param.update({name: value})
+        finally:
+            _SESSION_THEME_UPDATE.reset(token)
+
+    def _restyle_session(self, doc: Document) -> None:
+        for ref, (model, _) in self._models.copy().items():
+            if ref not in state._views or ref in state._fake_roots:
+                continue
+            _, root, vdoc, comm = state._views[ref]
+            if vdoc is not doc:
+                continue
+            if comm or state._unblocked(doc) or not doc.session_context:
+                with unlocked(), set_curdoc(doc):
+                    self._restyle(model, doc)
+                if comm and 'embedded' not in root.tags:
+                    push(doc, comm)
+            else:
+                with set_curdoc(doc):
+                    state.execute(partial(self._restyle, model, doc), schedule=True)
+
+    def _cleanup(self, root: Model | None = None) -> None:
+        doc = None
+        if root is not None:
+            ref = root.ref['id']
+            doc = state._views[ref][2] if ref in state._views else root.document
+        super()._cleanup(root)
+        if doc is None or doc not in state._session_themed:
+            return
+        if not any(state._views[ref][2] is doc for ref in self._models if ref in state._views):
+            state._session_themed[doc].discard(self)
 
 
 class SyncableData(Reactive):

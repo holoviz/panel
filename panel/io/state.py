@@ -234,6 +234,10 @@ class _state(param.Parameterized):
     _loaded: t.ClassVar[WeakKeyDictionary[Document, bool]] = WeakKeyDictionary()
     _connected: t.ClassVar[WeakKeyDictionary[Document, bool]] = WeakKeyDictionary()
 
+    # Components rendered in a Document whose theme follows the theme of
+    # that session, see panel.reactive.SessionThemed
+    _session_themed: t.ClassVar[WeakKeyDictionary[Document, WeakSet[t.Any]]] = WeakKeyDictionary()
+
     # Module that was run during setup and the callback that runs its
     # server lifecycle hooks once the server is started
     _setup_module: ModuleType | None = None
@@ -462,6 +466,24 @@ class _state(param.Parameterized):
     def _thread_id(self, thread_id: int) -> None:
         if self.curdoc:
             self._thread_id_[self.curdoc] = thread_id
+
+    def _session_theme_changed(self, doc: Document | None = None) -> None:
+        """
+        Notifies the components rendered in a session that its theme
+        changed. Without a Document the global theme changed, which
+        applies to every Document that does not override it.
+        """
+        from ..config import config
+        if doc is None:
+            docs = [
+                d for d in list(self._session_themed)
+                if 'theme' not in config._session_config.get(d, {})
+            ]
+        else:
+            docs = [doc]
+        for d in docs:
+            for component in list(self._session_themed.get(d, ())):
+                component._apply_session_theme(d)
 
     def _unblocked(self, doc: Document) -> bool:
         """

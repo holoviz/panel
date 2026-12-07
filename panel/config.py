@@ -536,6 +536,7 @@ class _config(_base_config):
         if not init or (attr.startswith('_') and attr.endswith('_')) or attr == '_validating':
             return super().__setattr__(attr, value)
         value = getattr(self, f'_{attr}_hook', lambda x: x)(value)
+        theme_changed = attr == 'theme' and self.theme != value
         if (
             attr in _config._globals
             or (attr.startswith("_") and attr[1:] in _config._globals)
@@ -555,9 +556,13 @@ class _config(_base_config):
             watchers = self.param.watchers.get(attr, {}).get('value', [])
             for w in watchers:
                 w.fn()
+            if theme_changed:
+                state._session_theme_changed(state.curdoc)
         elif f'_{attr}' in _config._parameter_set and hasattr(self, f'_{attr}_'):
             validate_config(self, f'_{attr}', value)
             super().__setattr__(f'_{attr}_', value)
+            if theme_changed:
+                state._session_theme_changed()
         else:
             super().__setattr__(attr, value)
 

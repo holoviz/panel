@@ -41,7 +41,7 @@ from ..models import (
     TrendIndicator as _BkTrendIndicator,
 )
 from ..pane.markup import Str
-from ..reactive import SyncableData
+from ..reactive import SessionThemed, SyncableData
 from ..util import PARAM_NAME_PATTERN, updating
 from ..viewable import Viewable
 from .base import Widget
@@ -611,7 +611,7 @@ class Gauge(ValueIndicator):
         return props
 
 
-class Dial(ValueIndicator):
+class Dial(SessionThemed, ValueIndicator):
     """
     A `Dial` represents a value in some range as a position on an
     annular dial. It is similar to a `Gauge` but more minimal
@@ -693,6 +693,8 @@ class Dial(ValueIndicator):
     ]
 
     _data_params: t.ClassVar[list[str]] = _manual_params
+
+    _session_theme_param = None
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
         'background': 'background_fill_color'
@@ -950,12 +952,21 @@ class Dial(ValueIndicator):
             if event.name in self._data_params:
                 update_data = True
             if event.name == 'needle_color':
-                needle_r = model.select_one({'name': 'needle_renderer'})
-                needle_r.glyph.line_color = self._needle_color
-                needle_r.glyph.fill_color = self._needle_color
-                model.select_one({'name': 'needle_hub_renderer'}).glyph.fill_color = self._needle_color
-        if not update_data:
-            return
+                self._update_needle_color(model)
+        if update_data:
+            self._update_data(model, doc)
+
+    def _update_needle_color(self, model):
+        needle_r = model.select_one({'name': 'needle_renderer'})
+        needle_r.glyph.line_color = self._needle_color
+        needle_r.glyph.fill_color = self._needle_color
+        model.select_one({'name': 'needle_hub_renderer'}).glyph.fill_color = self._needle_color
+
+    def _restyle(self, model, doc):
+        self._update_needle_color(model)
+        self._update_data(model, doc)
+
+    def _update_data(self, model, doc):
         properties = self._get_properties(doc)
         (x0, x1), (y0, y1) = self._get_ranges()
         model.x_range.update(start=x0, end=x1)
@@ -967,7 +978,7 @@ class Dial(ValueIndicator):
         model.select(name='label_source').data.update(labels)
 
 
-class LinearGauge(ValueIndicator):
+class LinearGauge(SessionThemed, ValueIndicator):
     """
     A LinearGauge represents a value in some range as a position on an
     linear scale. It is similar to a Dial/Gauge but visually more
@@ -1038,6 +1049,8 @@ class LinearGauge(ValueIndicator):
     ]
 
     _rerender_params = ['horizontal']
+
+    _session_theme_param = None
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
         'background': 'background_fill_color',
@@ -1258,6 +1271,9 @@ class LinearGauge(ValueIndicator):
         data, needle_data = self._get_data(properties)
         model.select(name='bar_source').data.update(data)
         model.select(name='needle_source').data.update(needle_data)
+
+    def _restyle(self, model, doc):
+        self._update_renderers(model)
 
 
 class Trend(SyncableData, Indicator):

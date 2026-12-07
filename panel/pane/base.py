@@ -512,7 +512,7 @@ class Pane(PaneBase, Reactive):
                 continue
             viewable, root, doc, comm = state._views[ref]
             if comm or state._unblocked(doc) or not doc.session_context:
-                with unlocked():
+                with unlocked(), set_curdoc(doc):
                     self._update_object(ref, doc, root, parent, comm)
                 if comm and 'embedded' not in root.tags:
                     push(doc, comm)
