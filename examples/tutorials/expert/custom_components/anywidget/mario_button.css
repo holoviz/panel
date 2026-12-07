@@ -1,10 +1,15 @@
 .ipymario > canvas {
-    animation-fill-mode: both;
-    image-rendering: pixelated; /* Ensures the image stays pixelated */
-    image-rendering: crisp-edges; /* For additional support in some browsers */
+  animation-fill-mode: both;
+  image-rendering: pixelated; /* Ensures the image stays pixelated */
+  image-rendering: crisp-edges; /* For additional support in some browsers */
 }
 
 @keyframes ipymario-bounce {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-12px); }
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-12px);
+  }
 }
