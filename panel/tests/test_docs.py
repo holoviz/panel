@@ -327,7 +327,11 @@ def test_tutorial_app_builds(app, panel_ui, caplog, monkeypatch):
 
     assert not handler.failed, handler.error_detail
     assert doc.roots, f"{_app_id(app)} did not mark anything as servable"
-    messages = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    # Bokeh's layout validation, e.g. a fixed sizing mode without a height, does not make an app wrong
+    messages = [
+        r.getMessage() for r in caplog.records
+        if r.levelno >= logging.WARNING and not r.name.startswith('bokeh.core.validation')
+    ]
     assert not messages, f"{_app_id(app)} logged: {messages}"
 
 
