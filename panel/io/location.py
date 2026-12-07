@@ -934,6 +934,7 @@ class Location(Syncable):
             return
         values = self._route_values(self.pathname)
         if values is None:
+            self._not_found()
             return
         obj = route.parameterized
         mapped = {}
@@ -961,12 +962,19 @@ class Location(Syncable):
         with self._applying_url() as touched:
             try:
                 obj.param.update(**mapped)
-            except Exception:
+            except Exception as e:
+                self._not_found()
                 if route.on_error:
                     route.on_error(mapped)
                 else:
-                    raise
+                    log.warning("The path %r does not map to the parameters: %s", self.pathname, e)
         self._write_corrections(touched, {id(obj): mapped})
+
+    def _not_found(self) -> None:
+        try:
+            state.set_response_status(404)
+        except RuntimeError:
+            pass
 
     def _schedule_path_write(self) -> None:
         def write():
@@ -1018,10 +1026,18 @@ class Location(Syncable):
         on_error: (callable):
           Callback when applying a path to the parameters fails. The
           callback is passed a dictionary of the values that could not be
-          applied.
+          applied. Without it the parameters keep their values and a
+          warning is logged.
         replace: (bool):
           Whether changes to the parameters replace the current entry in
           the browser history instead of adding one.
+
+        A path the route does not match, e.g. ``/app/projects/alpha/extra``,
+        or that holds a value a parameter rejects, e.g. a project that is
+        not one of the objects of a ``Selector``, sets the status of the
+        response serving the page to 404 with
+        ``pn.state.set_response_status``. The app is still rendered, so it
+        can show its own not-found page.
         """
         if self._path_route is not None:
             raise ValueError(

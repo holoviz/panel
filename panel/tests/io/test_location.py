@@ -12,7 +12,7 @@ from bokeh.document import Document
 
 from panel._param import Margin
 from panel.io.location import Location, _deserialize, _get_location_params
-from panel.io.state import state
+from panel.io.state import set_curdoc, state
 from panel.tests.util import serve_and_request, wait_until
 from panel.util import edit_readonly, parse_query
 
@@ -657,6 +657,49 @@ def test_location_sync_path_warns_for_reserved_segments(monkeypatch):
     warnings = [w for w in warnings if 'handled by the server' in w]
     assert len(warnings) == 2
     assert "'/app/tasks/ws'" in warnings[0] and "'/app/static/x'" in warnings[1]
+
+
+@pytest.fixture
+def served_location(monkeypatch):
+    def make(pathname):
+        subpath = pathname[len('/app'):].strip('/')
+        monkeypatch.setattr('panel.io.location._app_route', lambda: '/app/{subpath:path}')
+        monkeypatch.setattr(type(state), 'route_params', property(lambda self: {'subpath': subpath}))
+        location = Location(pathname=pathname)
+        location._anchor_path()
+        return location
+    return make
+
+
+@pytest.mark.parametrize('pathname,status', [
+    ('/app', 200), ('/app/tasks', 200), ('/app/nonsense', 404), ('/app/tasks/extra', 404),
+])
+def test_location_sync_path_not_found_sets_status(served_location, pathname, status):
+    doc = Document()
+    with set_curdoc(doc):
+        location = served_location(pathname)
+        location.sync_path(RouteParameterized(), '/{view}')
+    assert state._response_status.get(doc, 200) == status
+
+
+def test_location_sync_path_invalid_value_without_on_error_keeps_values(served_location):
+    doc = Document()
+    obj = RouteParameterized()
+    with set_curdoc(doc):
+        location = served_location('/app/missing')
+        location.sync_path(obj, '/{view}')
+    assert state._response_status[doc] == 404
+    assert obj.view == 'overview'
+
+
+def test_location_sync_path_invalid_value_calls_on_error_and_sets_status(served_location):
+    errors = []
+    doc = Document()
+    with set_curdoc(doc):
+        location = served_location('/app/missing')
+        location.sync_path(RouteParameterized(), '/{view}', on_error=errors.append)
+    assert state._response_status[doc] == 404
+    assert errors == [{'view': 'missing'}]
 
 
 def test_location_root_without_server_is_the_pathname():

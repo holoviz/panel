@@ -3037,6 +3037,23 @@ def test_server_response_status_set_by_app(server_implementation):
     assert requests.get(f'http://127.0.0.1:{port}/found', timeout=10).status_code == 200
 
 
+def test_server_sync_path_not_found_status(server_implementation):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+
+    class Nav(param.Parameterized):
+        view = param.Selector(default='overview', objects=['overview', 'tasks'])
+
+    def app():
+        state.location.sync_path(Nav(), '/{view}')
+        return 'app'
+
+    port = serve_and_wait({'/app': app}, subpaths=True)
+    get = lambda path: requests.get(f'http://127.0.0.1:{port}{path}', timeout=10).status_code  # noqa: E731
+    assert [get(p) for p in ('/app', '/app/tasks', '/app/nonsense', '/app/tasks/extra')] == [200, 200, 404, 404]
+
+
 def test_set_response_status_validates():
     from bokeh.document import Document
 
