@@ -801,7 +801,8 @@ class PanelASGI(BokehASGI):
         old_request = key_func(request) in state._sessions
         try:
             session = await resolve_session(
-                request, partial(self._create_session, context, request)
+                request, partial(self._create_session, context, request),
+                app_route=context.url
             )
         except SessionError as error:
             await self._respond(

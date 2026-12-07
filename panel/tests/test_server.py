@@ -3097,3 +3097,19 @@ def test_subpath_directory_app_serves_its_static_files(server_implementation, tm
     for path in ('/dirapp', '/dirapp/a/b'):
         response = get(path)
         assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
+
+
+def test_server_reuse_sessions_with_subpaths(reuse_sessions, server_implementation):
+    from panel.tests.util import serve_and_wait
+    served = []
+
+    def app():
+        served.append(dict(state.route_params))
+        return 'app'
+
+    port = serve_and_wait({'app': app}, subpaths=True)
+    for path in ('/app', '/app', '/app/r0', '/app/r1', '/app/r1', '/app/r2'):
+        assert requests.get(f'http://127.0.0.1:{port}{path}', timeout=10).status_code == 200
+    assert list(state._sessions) == [('/app', 'default')]
+    assert list(state._session_key_funcs) == ['/app']
+    assert served == [{}, {'subpath': 'r0'}, {'subpath': 'r1'}, {'subpath': 'r1'}, {'subpath': 'r2'}]

@@ -994,7 +994,7 @@ def sanitize_token_argument(app: t.Any, context: t.Any, request: t.Any) -> None:
 async def resolve_session(
     request: t.Any,
     create_session: Callable[[], Awaitable[ServerSession]],
-    path: str | None = None
+    path: str | None = None, app_route: str | None = None
 ) -> ServerSession:
     """
     Resolve the session for a request, reusing an existing session if
@@ -1008,22 +1008,32 @@ async def resolve_session(
         Zero-argument coroutine function creating a new session.
     path: str
         The application path, defaults to the request path.
+    app_route: str
+        The route of the application serving the request.
     """
     from ..config import config
     app_path: str = request.path if path is None else path
+    # A reused session keeps the page it rendered first, and an app
+    # handling its subpaths renders a different page on each of them,
+    # which would each be cached for good, so only its root is reused.
+    subpath = subpath_param(app_route)
+    reuse = config.reuse_sessions and not (
+        subpath and getattr(request, 'route_params', {}).get(subpath)
+    )
+    if not reuse:
+        return await create_session()
     session = None
-    if config.reuse_sessions and app_path in state._session_key_funcs:
+    if app_path in state._session_key_funcs:
         key = state._session_key_funcs[app_path](request)
         session = state._sessions.get(key)
     if session is None:
         session = await create_session()
         with set_curdoc(session.document):
-            if config.reuse_sessions:
-                key_func = config.session_key_func or (lambda r: (r.path, r.arguments.get('theme', [b'default'])[0].decode('utf-8', 'replace')))
-                state._session_key_funcs[app_path] = key_func
-                key = key_func(request)
-                state._sessions[key] = session
-                session.block_expiration()
+            key_func = config.session_key_func or (lambda r: (r.path, r.arguments.get('theme', [b'default'])[0].decode('utf-8', 'replace')))
+            state._session_key_funcs[app_path] = key_func
+            key = key_func(request)
+            state._sessions[key] = session
+            session.block_expiration()
     return session
 
 
@@ -1449,7 +1459,8 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
     async def get_session(self) -> ServerSession:
         _bind_handler_user(self)
         return await resolve_session(
-            self.request, partial(_get_owned_session, self, super().get_session)  # type: ignore
+            self.request, partial(_get_owned_session, self, super().get_session),  # type: ignore
+            app_route=self.application_context.url
         )
 
     def _generate_token_payload(self) -> TokenPayload:
