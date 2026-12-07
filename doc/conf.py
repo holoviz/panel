@@ -159,6 +159,9 @@ rediraffe_redirects = {
     'user_guide/Pipelines': 'how_to/pipeline/index',
     'user_guide/Templates': 'how_to/templates/index',
     'user_guide/Server_Configuration': 'how_to/server/index',
+    # The JSComponent and AnyWidgetComponent tutorials were merged
+    'tutorials/expert/custom_js_components': 'tutorials/expert/custom_components',
+    'tutorials/expert/custom_anywidget_components': 'tutorials/expert/custom_components',
 }
 
 nbsite_analytics = {
