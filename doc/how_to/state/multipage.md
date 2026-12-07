@@ -30,7 +30,7 @@ PROJECTS = {
 VIEWS = ['overview', 'tasks', 'board']
 
 
-class Navigation(param.Parameterized):
+class ProjectApp(pn.viewable.Viewer):
 
     project = param.Selector(default='alpha', objects=list(PROJECTS))
 
@@ -39,103 +39,94 @@ class Navigation(param.Parameterized):
     missing = param.String(default=None, doc="""
         The path the user requested if it does not match a page.""")
 
+    def __init__(self, **params):
+        super().__init__(**params)
+        self.location = pn.state.location
+        self.location.sync_path(
+            self, '/projects/{project}/{view}', on_error=self._mark_missing
+        )
 
-location = pn.state.location
-nav = Navigation()
+    def _mark_missing(self, values):
+        self.missing = self.location.path
 
+    def _select_project(self, item):
+        self.project = item['slug']
 
-def mark_missing(values):
-    nav.missing = location.path
+    def _menu(self):
+        menu = pn.ui.MenuList(
+            items=[
+                {
+                    'label': project['title'],
+                    'icon': 'folder',
+                    'href': self.location.url(f'/projects/{slug}'),
+                    'disable_link': True,
+                    'slug': slug,
+                }
+                for slug, project in PROJECTS.items()
+            ],
+            active=pn.bind(list(PROJECTS).index, self.param.project),
+            sizing_mode='stretch_width',
+        )
+        menu.on_click(self._select_project)
+        return menu
 
+    def _overview(self, slug):
+        project = PROJECTS[slug]
+        links = ', '.join(
+            f"[{view}]({self.location.url(f'/projects/{slug}/{view}')})"
+            for view in VIEWS[1:]
+        )
+        return pn.ui.Markdown(
+            f"## {project['title']}\n\n{project['summary']}\n\nJump to the {links}."
+        )
 
-def clear_missing(event):
-    if location.path != nav.missing:
-        nav.missing = None
+    def _tasks(self, slug):
+        project = PROJECTS[slug]
+        rows = '\n'.join(f'| {task} | {status} |' for task, status in project['tasks'].items())
+        return pn.ui.Markdown(f"## {project['title']} tasks\n\n| Task | Status |\n| --- | --- |\n{rows}")
 
+    def _board(self, slug):
+        project = PROJECTS[slug]
+        columns = []
+        for status in ('todo', 'doing', 'done'):
+            cards = [
+                pn.ui.Card(task, collapsible=False)
+                for task, task_status in project['tasks'].items() if task_status == status
+            ]
+            columns.append(pn.ui.Column(pn.ui.Typography(status.title(), variant='h6'), *cards))
+        return pn.ui.Row(*columns)
 
-location.sync_path(nav, '/projects/{project}/{view}', on_error=mark_missing)
-location.param.watch(clear_missing, 'pathname')
+    def _not_found(self, path):
+        return pn.ui.Alert(
+            pn.ui.Markdown(
+                f"There is no page at `{path}`. Pick a project from the menu or "
+                f"[go to the start page]({self.location.url('/')})."
+            ),
+            title='Page not found',
+            severity='warning',
+        )
 
-menu = pn.ui.MenuList(
-    items=[
-        {
-            'label': project['title'],
-            'icon': 'folder',
-            'href': location.url(f'/projects/{slug}'),
-            'disable_link': True,
-            'slug': slug,
-        }
-        for slug, project in PROJECTS.items()
-    ],
-    active=list(PROJECTS).index(nav.project),
-    sizing_mode='stretch_width',
-)
-menu.on_click(lambda item: location.navigate(f"/projects/{item['slug']}"))
+    def _content(self, project, view, missing, pathname):
+        if missing is not None and missing == self.location.path:
+            return self._not_found(missing)
+        return getattr(self, f'_{view}')(project)
 
-
-@param.depends(nav.param.project, watch=True)
-def highlight_project(project):
-    menu.active = list(PROJECTS).index(project)
-
-
-tabs = pn.ui.RadioButtonGroup.from_param(nav.param.view)
-
-
-def overview(slug):
-    project = PROJECTS[slug]
-    links = ', '.join(
-        f"[{view}]({location.url(f'/projects/{slug}/{view}')})" for view in VIEWS[1:]
-    )
-    return pn.ui.Markdown(
-        f"## {project['title']}\n\n{project['summary']}\n\nJump to the {links}."
-    )
-
-
-def tasks(slug):
-    project = PROJECTS[slug]
-    rows = '\n'.join(f'| {task} | {status} |' for task, status in project['tasks'].items())
-    return pn.ui.Markdown(f"## {project['title']} tasks\n\n| Task | Status |\n| --- | --- |\n{rows}")
-
-
-def board(slug):
-    project = PROJECTS[slug]
-    columns = []
-    for status in ('todo', 'doing', 'done'):
-        cards = [
-            pn.ui.Card(task, collapsible=False)
-            for task, task_status in project['tasks'].items() if task_status == status
-        ]
-        columns.append(pn.ui.Column(pn.ui.Typography(status.title(), variant='h6'), *cards))
-    return pn.ui.Row(*columns)
-
-
-def not_found_page(path):
-    return pn.ui.Alert(
-        pn.ui.Markdown(
-            f"There is no page at `{path}`. Pick a project from the menu or "
-            f"[go to the start page]({location.url('/')})."
-        ),
-        title='Page not found',
-        severity='warning',
-    )
-
-
-PAGES = {'overview': overview, 'tasks': tasks, 'board': board}
-
-
-@param.depends(nav.param.project, nav.param.view, nav.param.missing)
-def content(project, view, missing):
-    if missing is not None:
-        return not_found_page(missing)
-    return PAGES[view](project)
+    def __panel__(self):
+        return pn.ui.Page(
+            title='Projects',
+            site_url=self.location.url('/'),
+            sidebar=[self._menu()],
+            main=[
+                pn.ui.RadioButtonGroup.from_param(self.param.view),
+                pn.bind(
+                    self._content, self.param.project, self.param.view,
+                    self.param.missing, self.location.param.pathname
+                ),
+            ],
+        )
 
 
-pn.ui.Page(
-    title='Projects',
-    site_url=location.url('/'),
-    sidebar=[menu],
-    main=[tabs, content],
-).servable()
+ProjectApp().servable()
 ```
 
 Save the code as `app.py` and serve it with `--subpaths`:
@@ -148,13 +139,13 @@ Open [http://localhost:5006/app](http://localhost:5006/app) and click through th
 
 ## How it works
 
-`pn.state.location.sync_path(nav, '/projects/{project}/{view}')` maps the `project` and `view` parameters of `nav` to the segments of the URL path below the route the app is served on, `/app`. When a parameter changes, the app writes the new path to the URL and adds an entry to the browser history. When the URL changes, because the page was loaded on a deep link or the user pressed Back or Forward, the parameters are set from the path. A path that stops early, like `/app` or `/app/projects/beta`, leaves out parameters, which then take the values they had when they were synced, so `/app/projects/beta` shows the overview.
+`pn.state.location.sync_path(self, '/projects/{project}/{view}')` maps the `project` and `view` parameters of `ProjectApp` to the segments of the URL path below the route the app is served on, `/app`. When a parameter changes, the app writes the new path to the URL and adds an entry to the browser history. When the URL changes, because the page was loaded on a deep link or the user pressed Back or Forward, the parameters are set from the path. A path that stops early, like `/app` or `/app/projects/beta`, leaves out parameters, which then take the values they had when they were synced, so `/app/projects/beta` shows the overview.
 
-Everything else in the app depends only on `nav`. The `content` function picks the page from `nav.project` and `nav.view`, the view toggle is linked to `nav.view` with `from_param`, and a watcher keeps the highlighted menu item in sync with `nav.project`. Since the browser history drives `nav` and `nav` drives the app, nothing in the app has to know whether a change came from a click or from the Back button.
+Everything else in the app is derived from the parameters of `ProjectApp`. The `_content` method picks the page from `project` and `view` through `pn.bind`, the view toggle is linked to `view` with `from_param`, and the highlighted menu item is bound to `project`, so none of them needs a callback. Since the browser history drives the parameters and the parameters drive the app, nothing in the app has to know whether a change came from a click or from the Back button.
 
-The menu items are real links: `location.url('/projects/gamma')` returns the URL of that page including the route of the app (and any prefix it is served under), so the links can be opened in a new tab or copied. `disable_link` stops a plain click from loading the page anew and calls the `on_click` handler instead, which uses `location.navigate` to move to the page within the session. The links in the overview are plain Markdown links built with `location.url`. Clicking one of those loads the page from scratch, which also works because the server handles every path below `/app`.
+The menu items are real links: `location.url('/projects/gamma')` returns the URL of that page including the route of the app (and any prefix it is served under), so the links can be opened in a new tab or copied. `disable_link` stops a plain click from loading the page anew and calls `_select_project` instead, which sets `project` and lets `sync_path` update the URL. The links in the overview are plain Markdown links built with `location.url`. Clicking one of those loads the page from scratch, which also works because the server handles every path below `/app`.
 
-When the path holds a value a parameter rejects, here a project that is not one of the `objects` of the `Selector`, `sync_path` calls `on_error` with the values it tried to apply. The app records the path in `nav.missing` and shows the "Page not found" message until the path changes again, which is why `clear_missing` watches the `pathname` of the location rather than `nav`. A parameter without a fixed set of values, such as a `param.String`, accepts any path segment, so in that case check the value where you use it, as the [tutorial](../../tutorials/intermediate/build_multipage_app.md) does for unknown wind projects.
+When the path holds a value a parameter rejects, here a project that is not one of the `objects` of the `Selector`, `sync_path` calls `on_error` with the values it tried to apply. The app records the path in `missing` and shows the "Page not found" message while the location is still on that path. `sync_path` also sets the status of the response to 404 when the path does not match, so a bookmarked or reloaded URL that matches no page is answered with a 404 that search engines and link checkers understand, while the app still renders and shows its own message. The status only has an effect while the page is being served, so it does not change anything when the user follows a link inside the app. An app can set the status itself with `pn.state.set_response_status`, for example for a project that exists in the URL but is not accessible to the user. A parameter without a fixed set of values, such as a `param.String`, accepts any path segment, so in that case check the value where you use it, as the [tutorial](../../tutorials/intermediate/build_multipage_app.md) does for unknown wind projects.
 
 ## Serving on subpaths
 

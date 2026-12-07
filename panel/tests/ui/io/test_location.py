@@ -424,7 +424,7 @@ class _MissingRoute(_Route):
     missing = param.String(default=None)
 
 
-def test_sync_path_on_error_shows_a_fallback_until_the_path_changes(page):
+def test_sync_path_on_error_shows_a_fallback_while_on_the_path(page):
     states, locations = [], []
 
     def app():
@@ -436,15 +436,10 @@ def test_sync_path_on_error_shows_a_fallback_until_the_path_changes(page):
         def not_found(values):
             state.missing = location.path
 
-        def clear(event):
-            if location.path != state.missing:
-                state.missing = None
-
         location.sync_path(state, '/{project}/{view}', on_error=not_found)
-        location.param.watch(clear, 'pathname')
         return pn.pane.Markdown(pn.bind(
-            lambda p, v, m: f'missing {m}' if m else f'{p} {v}',
-            state.param.project, state.param.view, state.param.missing
+            lambda p, v, m, pathname: f'missing {m}' if m == location.path else f'{p} {v}',
+            state.param.project, state.param.view, state.param.missing, location.param.pathname
         ))
 
     serve_component(page, {'/app/{subpath:path}': app}, suffix='/app/beta/nope')
@@ -456,7 +451,7 @@ def test_sync_path_on_error_shows_a_fallback_until_the_path_changes(page):
     expect(page.locator('.markdown')).to_have_text('missing /beta/nope')
     page.go_forward()
     expect(page.locator('.markdown')).to_have_text('beta board')
-    assert (states[0].project, states[0].view, states[0].missing) == ('beta', 'board', None)
+    assert (states[0].project, states[0].view) == ('beta', 'board')
 
 
 def test_sync_path_under_a_server_prefix(page):
