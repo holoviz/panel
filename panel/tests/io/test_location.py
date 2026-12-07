@@ -802,3 +802,20 @@ def test_location_sync_path_warns_for_metadata_segment(monkeypatch):
     warnings = [w for w in warnings if 'handled by the server' in w]
     assert len(warnings) == 1
     assert "'/app/projects/metadata'" in warnings[0] and "'metadata'" in warnings[0]
+
+
+
+@pytest.mark.parametrize('root,segment', [('/prefix/app', 'abcdefghi'), ('/a', 'a')])
+def test_location_root_with_truncated_subpath(monkeypatch, root, segment):
+    from panel.io.server import _MAX_ROUTE_PARAM_VALUE_CHARS
+    subpath = '/'.join([segment] * 2000)
+    app = root.split('/')[-1]
+    monkeypatch.setattr('panel.io.location._app_route', lambda: f'/{app}/{{subpath:path}}')
+    monkeypatch.setattr(
+        type(state), 'route_params',
+        property(lambda self: {'subpath': subpath[:_MAX_ROUTE_PARAM_VALUE_CHARS]})
+    )
+    location = Location(pathname=f'{root}/{subpath}')
+    location._anchor_path()
+    assert location.root == root
+    assert location.path == f'/{subpath}'

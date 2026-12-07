@@ -774,22 +774,44 @@ class Location(Syncable):
         The number of segments of the pathname the route captured as its
         subpath. The route parameters are decoded, so an encoded slash
         in the pathname, e.g. ``/app/a%2Fb``, is one segment there but two
-        in the parameter.
+        in the parameter. The server truncates long route parameters, so
+        that the subpath then only starts with the parameter and the
+        deepest match below the route of the app is taken.
         """
-        name = subpath_param(_app_route())
+        from .server import _MAX_ROUTE_PARAM_VALUE_CHARS, display_route
+        app_route = _app_route()
+        name = subpath_param(app_route)
         if name is None:
             return 0
-        decoded = [part for part in state.route_params.get(name, '').split('/') if part]
+        value = state.route_params.get(name, '')
+        decoded = [part for part in value.split('/') if part]
         if not decoded:
             return 0
-        raw = [part for part in pathname.split('/') if part]
-        for depth in range(1, len(raw) + 1):
-            tail = [
-                piece for part in raw[-depth:]
-                for piece in urlparse.unquote(part).split('/') if piece
-            ]
-            if tail == decoded:
+        pieces = [
+            [piece for piece in urlparse.unquote(part).split('/') if piece]
+            for part in pathname.split('/') if part
+        ]
+
+        def tail(depth: int) -> list[str]:
+            return [piece for part in pieces[len(pieces)-depth:] for piece in part]
+
+        if len(value) >= _MAX_ROUTE_PARAM_VALUE_CHARS:
+            *head, last = decoded
+            route_depth = len([part for part in display_route(app_route).split('/') if part])
+            for depth in reversed(range(1, len(pieces) - route_depth + 1)):
+                candidate = tail(depth)
+                if (
+                    len(candidate) >= len(decoded) and candidate[:len(head)] == head
+                    and candidate[len(head)].startswith(last)
+                ):
+                    return depth
+        count = 0
+        for depth in range(1, len(pieces) + 1):
+            count += len(pieces[-depth])
+            if count == len(decoded) and tail(depth) == decoded:
                 return depth
+            elif count > len(decoded):
+                break
         return len(decoded)
 
     def _route_values(self, pathname: str) -> dict[str, str] | None:
