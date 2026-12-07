@@ -3113,3 +3113,34 @@ def test_server_reuse_sessions_with_subpaths(reuse_sessions, server_implementati
     assert list(state._sessions) == [('/app', 'default')]
     assert list(state._session_key_funcs) == ['/app']
     assert served == [{}, {'subpath': 'r0'}, {'subpath': 'r1'}, {'subpath': 'r1'}, {'subpath': 'r2'}]
+
+
+@pytest.mark.parametrize('headers,root_path,root', [
+    ({'X-Forwarded-Prefix': '/proxy'}, None, '/proxy/app'),
+    ({}, '/proxy/', '/proxy/app'),
+    ({}, None, '/app'),
+])
+def test_server_sync_path_initial_render_behind_proxy(headers, root_path, root):
+    from panel.tests.util import serve_and_wait
+    from panel.util import edit_readonly
+
+    class Nav(param.Parameterized):
+        project = param.String(default='')
+
+    seen = []
+
+    def app():
+        nav = Nav()
+        location = state.location
+        location.sync_path(nav, '/projects/{project}')
+        seen.append((location.root, location.path, location.url('/projects/x'), nav.project))
+        return 'app'
+
+    try:
+        port = serve_and_wait({'app': app}, subpaths=True, use_xheaders=True, root_path=root_path)
+        response = requests.get(f'http://127.0.0.1:{port}/app/projects/alpha', headers=headers, timeout=10)
+    finally:
+        with edit_readonly(state):
+            state.base_url = '/'
+    assert response.status_code == 200
+    assert seen == [(root, '/projects/alpha', f'{root}/projects/x', 'alpha')]

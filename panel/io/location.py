@@ -171,6 +171,19 @@ def _app_route() -> str | None:
         return None
 
 
+def _proxy_root_path() -> str:
+    """
+    The path a proxy serves the server on, as the server handling the
+    request of the current session resolved it.
+    """
+    try:
+        request = state.curdoc.session_context.request  # type: ignore[union-attr]
+    except Exception:
+        request = None
+    root = getattr(request, 'proxy_root_path', None)
+    return state._base_url if root is None else root
+
+
 # Paths below an app that the server handles itself, e.g. the websocket
 _RESERVED_LAST_SEGMENTS = ('ws', 'metadata', 'autoload.js')
 _RESERVED_FIRST_SEGMENT = 'static'
@@ -250,7 +263,15 @@ class Location(Syncable):
         except ImportError:
             return cls()
 
-        params = _get_location_params(request.protocol, request.host, request.uri)
+        uri = request.uri
+        # The path a proxy serves the server on, which a Tornado request
+        # lacks, is part of the URL the browser loaded.
+        root = normalize_root_path(getattr(request, 'proxy_root_path', None))
+        if root and uri and uri.startswith('/') and not (
+            uri == root or uri.startswith((f'{root}/', f'{root}?', f'{root}#'))
+        ):
+            uri = root + uri
+        params = _get_location_params(request.protocol, request.host, uri)
         loc = cls()
         with edit_readonly(loc):
             loc.param.update(params)
@@ -633,7 +654,7 @@ class Location(Syncable):
         pathname = self.pathname
         # Until the frontend reports it, the pathname is the one the
         # server received, which lacks the root path of a proxy.
-        root = normalize_root_path(state._base_url)
+        root = normalize_root_path(_proxy_root_path())
         if root and pathname != root and not pathname.startswith(f'{root}/'):
             pathname = f'{root}{pathname}'
         self._path_anchor = pathname

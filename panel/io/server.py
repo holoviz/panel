@@ -96,7 +96,9 @@ from .liveness import LivenessHandler
 from .loading import _loading_css_classes
 from .logging import LOG_SESSION_CREATED
 from .pages import page_theme
-from .proxy import login_redirect_url, normalize_root_path
+from .proxy import (
+    login_redirect_url, normalize_root_path, root_path as proxy_root_path,
+)
 from .reload import record_modules
 from .resources import (
     BASE_TEMPLATE, CDN_DIST, COMPONENT_PATH, DIST_DIR, ERROR_TEMPLATE,
@@ -1425,6 +1427,8 @@ def _set_request_route_context(handler: t.Any, *args, suffix: str = '', **kwargs
     raw_route_params = _route_params(args, kwargs)
     raw_app_path = _normalize_app_path(request.path, handler.application.prefix, suffix=suffix)
     request.route_params, request.app_path = _sanitize_route_context(raw_route_params, raw_app_path)
+    # The path a proxy serves the server on, which the request path lacks
+    request.proxy_root_path = proxy_root_path(handler)
 
 
 def _admin_access(handler: t.Any) -> AdminAccess:
