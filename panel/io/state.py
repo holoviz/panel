@@ -205,6 +205,9 @@ class _state(param.Parameterized):
     _notification: t.ClassVar[NotificationAreaBase | None] = None # Global location, e.g. for notebook context
     _notifications: t.ClassVar[WeakKeyDictionary[Document, NotificationAreaBase]] = WeakKeyDictionary() # Server notifications indexed by document
 
+    # Status code of the response serving a document, set by the app
+    _response_status: t.ClassVar[WeakKeyDictionary[Document, int]] = WeakKeyDictionary()
+
     # Templates
     _template: t.ClassVar[BaseTemplate | None] = None
     _templates: t.ClassVar[WeakKeyDictionary[Document, BaseTemplate]] = WeakKeyDictionary() # Server templates indexed by document
@@ -1452,6 +1455,25 @@ class _state(param.Parameterized):
             self._base_urls[self.curdoc] = value
         else:
             self._base_url = value
+
+    def set_response_status(self, status: int) -> None:
+        """
+        Sets the HTTP status code of the response serving the page of the
+        current session, e.g. 404 when the app shows a page that does not
+        exist. The app is still rendered, so it can show its own page. It
+        has no effect once the page was served.
+
+        Parameters
+        ----------
+        status: int
+          The HTTP status code, e.g. 404.
+        """
+        doc = self.curdoc
+        if doc is None:
+            raise RuntimeError("The response status can only be set while serving a session.")
+        if not isinstance(status, int) or isinstance(status, bool) or not 100 <= status <= 599:
+            raise ValueError(f"The response status must be an HTTP status code, not {status!r}.")
+        self._response_status[doc] = status
 
     @property
     def rel_path(self) -> str | None:

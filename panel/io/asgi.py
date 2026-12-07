@@ -838,6 +838,7 @@ class PanelASGI(BokehASGI):
             token = session.token
 
         logger.info(LOG_SESSION_CREATED, id(session.document))
+        status = state._response_status.get(session.document, 200)
         with set_curdoc(session.document):
             resources = Resources.from_bokeh(core.resources(root_path=request.root_path))
             authorized, auth_error, redirect = self._authorize(request, session=True)
@@ -847,7 +848,6 @@ class PanelASGI(BokehASGI):
                     token=token, template=session.document.template,
                     template_variables=session.document.template_variables,
                 )
-                status = 200
             elif redirect is not None:
                 await self._redirect(request, send, redirect)
                 return

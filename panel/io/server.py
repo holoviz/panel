@@ -1561,6 +1561,7 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
             token = session.token
         _warn_if_ws_token_too_large(self.application_context.url, token)
         logger.info(LOG_SESSION_CREATED, id(session.document))
+        status = state._response_status.get(session.document, 200)
         with set_curdoc(session.document):
             resources = Resources.from_bokeh(self.application.resources())
             # Session authorization callback
@@ -1575,7 +1576,9 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
                 return
             else:
                 page = self._render_auth_error(auth_error)
+                status = 403
 
+        self.set_status(status)
         self.set_header("Content-Type", 'text/html')
         self.write(page)
 

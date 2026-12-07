@@ -3021,6 +3021,38 @@ def test_root_subpath_app_does_not_shadow_other_routes(server_implementation):
     assert served == ['root', 'root', 'other']
 
 
+def test_server_response_status_set_by_app(server_implementation):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+
+    def app():
+        state.set_response_status(404)
+        return Markdown('# Not found')
+
+    port = serve_and_wait({'/missing': app, '/found': lambda: 'found'})
+    missing = requests.get(f'http://127.0.0.1:{port}/missing', timeout=10)
+    assert missing.status_code == 404 and 'text/html' in missing.headers['Content-Type']
+    assert 'bokeh' in missing.text.lower()
+    assert requests.get(f'http://127.0.0.1:{port}/found', timeout=10).status_code == 200
+
+
+def test_set_response_status_validates():
+    from bokeh.document import Document
+
+    from panel.io.state import set_curdoc
+
+    with pytest.raises(RuntimeError):
+        state.set_response_status(404)
+    doc = Document()
+    with set_curdoc(doc):
+        for bad in (99, 600, '404', True):
+            with pytest.raises(ValueError):
+                state.set_response_status(bad)
+        state.set_response_status(404)
+    assert state._response_status[doc] == 404
+
+
 def test_subpath_routes_selects_apps_and_their_index():
     from panel.io.server import display_route, index_page_items, subpath_routes
     hub, other, admin = object(), object(), object()
