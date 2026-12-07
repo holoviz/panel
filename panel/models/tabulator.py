@@ -15,6 +15,7 @@ from ..io.resources import bundled_files
 from ..util import classproperty
 from .layout import HTMLBox
 
+# tabulator.ts reaches into the Page module (setRowCount, pageSizeSelector); recheck them on upgrade.
 TABULATOR_VERSION = "6.4.0"
 
 JS_SRC = f"{config.npm_cdn}/tabulator-tables@{TABULATOR_VERSION}/dist/js/tabulator.min.js"
@@ -189,7 +190,13 @@ class DataTabulator(HTMLBox):
 
     page_size = Nullable(Int)
 
+    page_size_options = List(Int)
+
     max_page = Int()
+
+    placeholder = Nullable(String)
+
+    row_count = Int(default=0)
 
     sorters = List(Dict(String, String))
 
