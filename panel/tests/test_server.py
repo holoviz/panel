@@ -2999,17 +2999,26 @@ def test_subpath_route_matches_bare_prefix():
     assert subpath_param('/files/{fp:path}/x') is None
 
 
-def test_root_subpath_app_does_not_shadow_other_routes():
+def test_root_subpath_app_does_not_shadow_other_routes(server_implementation):
     import requests
 
     from panel.tests.util import serve_and_wait
-    port = serve_and_wait({'/other': lambda: 'other', '/{subpath:path}': lambda: 'root'})
+    served = []
+
+    def app(name):
+        def view():
+            served.append(name)
+            return name
+        return view
+
+    port = serve_and_wait({'/other': app('other'), '/{subpath:path}': app('root')})
     get = lambda path: requests.get(f'http://127.0.0.1:{port}{path}', timeout=10)  # noqa: E731
     assert get('/static/extensions/panel/panel.min.js').headers['Content-Type'].startswith('application/javascript')
     assert get('/liveness').status_code == 200
-    for path in ('/', '/a/b'):
+    for path in ('/', '/a/b', '/other'):
         response = get(path)
         assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
+    assert served == ['root', 'root', 'other']
 
 
 def test_subpath_routes_selects_apps_and_their_index():
@@ -3049,3 +3058,42 @@ def test_serve_subpaths_keyword():
 def test_route_specificity_orders_overlapping_routes(more, less):
     from panel.io.routes import route_specificity
     assert route_specificity(more) > route_specificity(less)
+
+
+def test_subpath_app_takes_precedence_over_less_specific_template(server_implementation):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+    served = []
+
+    def user():
+        served.append(('user', dict(state.route_params)))
+        return 'user'
+
+    def app():
+        served.append(('app', dict(state.route_params)))
+        return 'app'
+
+    port = serve_and_wait({'/{user}': user, '/app': app}, subpaths=['app'])
+    for path in ('/app', '/app/x', '/bob'):
+        assert requests.get(f'http://127.0.0.1:{port}{path}', timeout=10).status_code == 200
+    assert served == [('app', {}), ('app', {'subpath': 'x'}), ('user', {'user': 'bob'})]
+
+
+def test_subpath_directory_app_serves_its_static_files(server_implementation, tmp_path):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+    app_dir = tmp_path / 'dirapp'
+    (app_dir / 'static').mkdir(parents=True)
+    (app_dir / 'main.py').write_text("import panel as pn\npn.panel('dir app').servable()\n")
+    (app_dir / 'static' / 'style.css').write_text('.dirapp { color: red; }')
+    from panel.io.application import build_single_handler_application
+    port = serve_and_wait({'dirapp': build_single_handler_application(str(app_dir))}, subpaths=True)
+    get = lambda path: requests.get(f'http://127.0.0.1:{port}{path}', timeout=10)  # noqa: E731
+    response = get('/dirapp/static/style.css')
+    assert response.status_code == 200
+    assert response.text == '.dirapp { color: red; }'
+    for path in ('/dirapp', '/dirapp/a/b'):
+        response = get(path)
+        assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']

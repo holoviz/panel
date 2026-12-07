@@ -1236,29 +1236,39 @@ if not getattr(ServerSession._document_patched, '_panel_skips_patch_connection',
     )
 
 
+def app_route_order(route: str) -> tuple[int, int, bool]:
+    """
+    The key ordering overlapping application routes, so that the more
+    specific route is matched first, e.g. ``/app/{subpath:path}`` before
+    ``/{user}``, and an application handling the subpaths of its route
+    after one of the same specificity that does not.
+    """
+    count, length = route_specificity(route)
+    return -count, -length, subpath_param(route) is not None
+
+
 def _match_subpath_routes_last(app: tornado.web.Application) -> None:
     """
     Bokeh matches the routes of applications before all other routes, so
     an application handling the subpaths of its route, e.g. one served on
     ``/{subpath:path}``, would otherwise shadow the static files and other
-    endpoints. Those routes are matched last instead, followed only by the
-    index page, which an application served on the root should replace.
+    endpoints. When an application handles its subpaths the application
+    routes are matched after those instead, ordered by how specific they
+    are, followed only by the index page, which an application served on
+    the root should replace.
     """
     rules = app.wildcard_router.rules
-    subpath, index, other = [], [], []
+    apps, index, other = [], [], []
     for rule in rules:
-        context = rule.target_kwargs.get('application_context')
-        if context is not None and subpath_param(context.url):
-            subpath.append(rule)
+        if rule.target_kwargs.get('application_context') is not None:
+            apps.append(rule)
         elif rule.target is RootHandler:
             index.append(rule)
         else:
             other.append(rule)
-    if subpath:
-        subpath.sort(key=lambda rule: tuple(
-            -n for n in route_specificity(rule.target_kwargs['application_context'].url)
-        ))
-        rules[:] = other + subpath + index
+    if any(subpath_param(rule.target_kwargs['application_context'].url) for rule in apps):
+        apps.sort(key=lambda rule: app_route_order(rule.target_kwargs['application_context'].url))
+        rules[:] = other + apps + index
 
 
 # Patch Server to attach task factory to asyncio loop and handle Admin server context
