@@ -907,6 +907,7 @@ class ParamRef(ReplacementPane):
 
     loading_indicator = param.Boolean(default=config.loading_indicator, doc="""
         Whether to show a loading indicator while the pane is updating.
+        For generators, the indicator is cleared after the first output.
         Can be set as parameter or by setting panel.config.loading_indicator.""")
 
     priority: t.ClassVar[float | bool | None] = 0
@@ -918,6 +919,7 @@ class ParamRef(ReplacementPane):
             params['loading_indicator'] = ParamMethod.loading_indicator
         super().__init__(object, **params)
         self._async_task = None
+        self._run = 0
         self._evaled = not (self.lazy or self.defer_load)
         self._link_object_params()
         if object is not None:
@@ -942,7 +944,7 @@ class ParamRef(ReplacementPane):
     def eval(cls, ref):
         return resolve_value(ref)
 
-    async def _eval_async(self, awaitable):
+    async def _eval_async(self, awaitable, run):
         if self._async_task:
             self._async_task.cancel()
         self._async_task = task = asyncio.current_task()
@@ -956,6 +958,8 @@ class ParamRef(ReplacementPane):
                 if append_mode:
                     self._inner_layout[:] = []
                 async for new_obj in awaitable:
+                    if self._run != run:
+                        break
                     if append_mode:
                         self._inner_layout.append(new_obj)
                         self._pane = self._inner_layout[-1]
@@ -963,7 +967,8 @@ class ParamRef(ReplacementPane):
                         try:
                             self._update_inner(new_obj)
                         except Skip:
-                            pass
+                            continue
+                    self._inner_layout.loading = False
             else:
                 try:
                     new = await awaitable
@@ -980,6 +985,7 @@ class ParamRef(ReplacementPane):
         finally:
             if self._async_task is task:
                 self._async_task = None
+            if self._run == run:
                 self._inner_layout.loading = False
 
     def _replace_pane(self, *args, force=False):
@@ -989,6 +995,7 @@ class ParamRef(ReplacementPane):
         self._evaled |= force or not (self.lazy or deferred)
         if not self._evaled:
             return
+        self._run += 1
         scheduled = False
         try:
             if self.object is None:
@@ -1007,7 +1014,7 @@ class ParamRef(ReplacementPane):
             if isinstance(new_object, Generator):
                 new_object = to_async_gen(new_object)
             if inspect.isawaitable(new_object) or isinstance(new_object, types.AsyncGeneratorType):
-                param.parameterized.async_executor(partial(self._eval_async, new_object))
+                param.parameterized.async_executor(partial(self._eval_async, new_object, self._run))
                 scheduled = True
                 return
             else:

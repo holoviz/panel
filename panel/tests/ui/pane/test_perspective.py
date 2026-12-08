@@ -1,10 +1,18 @@
 import pandas as pd
 import pytest
 
+pytest.importorskip("playwright")
+
+from playwright.sync_api import expect
+
+from panel.config import config
+from panel.layout import Column, Row
+from panel.models.perspective import PERSPECTIVE_VERSION
 from panel.pane import Perspective
 from panel.tests.util import serve_component, wait_until
 
 pytestmark = pytest.mark.ui
+
 
 @pytest.fixture
 def perspective_data():
@@ -16,14 +24,51 @@ def perspective_data():
     }
     return pd.DataFrame(data)
 
+
+def _save(page, nth=0):
+    return page.locator('perspective-viewer').nth(nth).evaluate("""async (viewer) => {
+      try { return await viewer.save() } catch (e) { return null }
+    }""")
+
+
+def _restore(page, config, nth=0):
+    page.locator('perspective-viewer').nth(nth).evaluate(
+        "async (viewer, config) => await viewer.restore(config)", config
+    )
+
+
+def _view_data(page, nth=0):
+    return page.locator('perspective-viewer').nth(nth).evaluate("""async (viewer) => {
+      const view = await viewer.getView()
+      return await view.to_columns()
+    }""")
+
+
+def _num_rows(page, nth=0):
+    return page.locator('perspective-viewer').nth(nth).evaluate("""async (viewer) => {
+      const table = await viewer.getTable()
+      return await table.size()
+    }""")
+
+
+def wait_for_viewer(page, count=1):
+    expect(page.locator('perspective-viewer')).to_have_count(count, timeout=20000)
+    for i in range(count):
+        wait_until(lambda i=i: (_save(page, i) or {}).get('table') is not None, page, timeout=20000)
+
+
+def _console_errors(msgs):
+    return [msg for msg in msgs if msg.type == 'error' and 'favicon' not in msg.location['url']]
+
+
 def test_perspective_no_console_errors(page, perspective_data):
     perspective = Perspective(perspective_data)
 
     msgs, _ = serve_component(page, perspective)
 
-    page.wait_for_timeout(1000)
+    wait_for_viewer(page)
 
-    assert [msg for msg in msgs if msg.type == 'error' and 'favicon' not in msg.location['url']] == []
+    assert _console_errors(msgs) == []
 
 
 def test_perspective_no_console_errors_with_nested_path(page, perspective_data):
@@ -31,9 +76,25 @@ def test_perspective_no_console_errors_with_nested_path(page, perspective_data):
 
     msgs, _ = serve_component(page, {'/foo/perspective': perspective}, suffix='/foo/perspective')
 
-    page.wait_for_timeout(1000)
+    wait_for_viewer(page)
 
-    assert [msg for msg in msgs if msg.type == 'error' and 'favicon' not in msg.location['url']] == []
+    assert _console_errors(msgs) == []
+
+
+def test_perspective_renders_version_and_data(page, perspective_data):
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    saved = _save(page)
+    assert saved['version'] == PERSPECTIVE_VERSION
+    assert saved['plugin'] == 'Datagrid'
+    assert saved['theme'] == 'Pro Light'
+    assert saved['columns'] == ['index', 'A', 'B', 'C', 'D']
+    expect(page.locator('perspective-viewer td', has_text='foo3')).to_have_count(1)
+    assert _view_data(page)['C'] == ['foo1', 'foo2', 'foo3', 'foo4', 'foo5']
 
 
 def test_perspective_click_event(page, perspective_data):
@@ -44,7 +105,9 @@ def test_perspective_click_event(page, perspective_data):
 
     serve_component(page, perspective)
 
-    page.locator('.pnx-perspective-viewer').locator('tr').nth(4).locator('td').nth(3).click(force=True)
+    wait_for_viewer(page)
+
+    page.locator('perspective-viewer td', has_text='foo3').click(force=True)
 
     wait_until(lambda: len(events) == 1, page)
 
@@ -53,3 +116,444 @@ def test_perspective_click_event(page, perspective_data):
     assert event.config == {'filter': []}
     assert event.column_names == ['C']
     assert event.row == {'index': 2, 'A': 2, 'B': 0, 'C': 'foo3', 'D': 1231113600000}
+
+
+def test_perspective_click_event_grouped(page, perspective_data):
+    perspective = Perspective(perspective_data, group_by=['C'], columns=['A'])
+
+    events = []
+    perspective.on_click(lambda e: events.append(e))
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    page.locator('perspective-viewer td').filter(has_text='3').last.click(force=True)
+
+    wait_until(lambda: len(events) == 1, page)
+
+    assert events[0].config == {'filter': [['C', '==', 'foo4']]}
+    assert events[0].column_names == ['A']
+
+
+def test_perspective_config_from_python(page, perspective_data):
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    perspective.param.update(
+        group_by=['B'],
+        split_by=['C'],
+        columns=['A', 'expr'],
+        aggregates={'A': 'avg'},
+        filters=[['A', '>', 0]],
+        sort=[['A', 'desc']],
+        expressions={'expr': '"A" * 2'},
+        title='Sales',
+    )
+
+    def config_applied():
+        saved = _save(page)
+        assert saved['group_by'] == ['B']
+        assert saved['split_by'] == ['C']
+        assert saved['columns'] == ['A', 'expr']
+        assert saved['aggregates']['A'] == 'avg'
+        assert saved['filter'] == [['A', '>', 0]]
+        assert saved['sort'] == [['A', 'desc']]
+        assert saved['expressions'] == {'expr': '"A" * 2'}
+        assert saved['title'] == 'Sales'
+
+    wait_until(config_applied, page)
+
+    perspective.param.update(group_by=None, split_by=None, filters=None, sort=None, columns=None)
+
+    def config_reset():
+        saved = _save(page)
+        assert saved['group_by'] == []
+        assert saved['split_by'] == []
+        assert saved['filter'] == []
+        assert saved['sort'] == []
+        assert saved['columns'] == ['index', 'A', 'B', 'C', 'D']
+
+    wait_until(config_reset, page)
+
+
+def test_perspective_config_from_ui(page, perspective_data):
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    _restore(page, {
+        'group_by': ['B'],
+        'split_by': ['C'],
+        'columns': ['A', 'expr'],
+        'aggregates': {'A': 'avg'},
+        'filter': [['A', '>', 0]],
+        'sort': [['A', 'desc']],
+        'expressions': {'expr': '"A" * 2'},
+    })
+
+    def synced():
+        assert perspective.group_by == ['B']
+        assert perspective.split_by == ['C']
+        assert perspective.columns == ['A', 'expr']
+        assert perspective.aggregates['A'] == 'avg'
+        assert perspective.filters == [['A', '>', 0]]
+        assert perspective.sort == [['A', 'desc']]
+        assert perspective.expressions == {'expr': '"A" * 2'}
+
+    wait_until(synced, page)
+
+
+def test_perspective_plugin_from_python(page, perspective_data):
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    perspective.plugin = 'd3_y_bar'
+
+    wait_until(lambda: _save(page)['plugin'] == 'Y Bar', page)
+    expect(page.locator('perspective-viewer-charts-y-bar')).to_have_count(1)
+
+    perspective.plugin = 'box'
+
+    wait_until(lambda: _save(page)['plugin'] == 'Box', page)
+
+
+def test_perspective_plugin_from_ui(page, perspective_data):
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    _restore(page, {'plugin': 'X/Y Scatter'})
+
+    wait_until(lambda: perspective.plugin == 'd3_xy_scatter', page)
+
+    _restore(page, {'plugin': 'Datagrid'})
+
+    wait_until(lambda: perspective.plugin == 'datagrid', page)
+
+
+def test_perspective_stream(page, perspective_data):
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    perspective.stream({
+        'A': [5.0], 'B': [1.0], 'C': ['foo6'], 'D': [pd.Timestamp('2009-01-08')]
+    })
+
+    wait_until(lambda: _num_rows(page) == 6, page)
+    expect(page.locator('perspective-viewer td', has_text='foo6')).to_have_count(1)
+
+    perspective.stream({
+        'A': [6.0], 'B': [0.0], 'C': ['foo7'], 'D': [pd.Timestamp('2009-01-09')]
+    }, rollover=3)
+
+    wait_until(lambda: _view_data(page)['C'] == ['foo5', 'foo6', 'foo7'], page)
+
+
+def test_perspective_patch(page, perspective_data):
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    perspective.patch({'A': [(0, 10.0)], 'C': [(4, 'bar')]})
+
+    wait_until(lambda: _view_data(page)['A'][0] == 10, page)
+    assert _view_data(page)['C'][4] == 'bar'
+
+
+def test_perspective_update_object_keeps_config(page, perspective_data):
+    perspective = Perspective(perspective_data, group_by=['B'])
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    perspective.object = perspective_data.iloc[:3]
+
+    wait_until(lambda: _num_rows(page) == 3, page)
+    wait_until(lambda: _save(page)['group_by'] == ['B'], page)
+
+
+def test_perspective_update_object_new_schema(page, perspective_data):
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    perspective.object = pd.DataFrame({'X': [1, 2], 'Y': ['a', 'b']})
+
+    wait_until(lambda: _save(page)['columns'] == ['index', 'X', 'Y'], page)
+    assert _view_data(page)['Y'] == ['a', 'b']
+
+
+@pytest.mark.parametrize('editable, selectable, mode', [
+    (True, True, 'EDIT'),
+    (False, True, 'SELECT_ROW'),
+    (False, False, 'READ_ONLY'),
+])
+def test_perspective_edit_mode(page, perspective_data, editable, selectable, mode):
+    perspective = Perspective(perspective_data, editable=editable, selectable=selectable)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    assert _save(page)['plugin_config'].get('edit_mode', 'READ_ONLY') == mode
+
+
+def test_perspective_editable_from_python(page, perspective_data):
+    perspective = Perspective(perspective_data, editable=False, selectable=False)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    perspective.editable = True
+
+    wait_until(lambda: _save(page)['plugin_config']['edit_mode'] == 'EDIT', page)
+
+    perspective.param.update(editable=False, selectable=True)
+
+    wait_until(lambda: _save(page)['plugin_config']['edit_mode'] == 'SELECT_ROW', page)
+
+
+def test_perspective_edit_mode_from_ui(page, perspective_data):
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    _restore(page, {'plugin_config': {'edit_mode': 'SELECT_REGION'}})
+
+    wait_until(lambda: not perspective.editable and perspective.selectable, page)
+
+    _restore(page, {'plugin_config': {'edit_mode': 'READ_ONLY'}})
+
+    wait_until(lambda: not perspective.editable and not perspective.selectable, page)
+
+
+def test_perspective_edit_cell(page, perspective_data):
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    page.locator('perspective-viewer td', has_text='foo3').click()
+    page.keyboard.press('ControlOrMeta+a')
+    page.keyboard.type('edited')
+    page.keyboard.press('Enter')
+
+    wait_until(lambda: _view_data(page)['C'][2] == 'edited', page)
+
+
+def _background(page):
+    return page.locator('perspective-viewer').evaluate(
+        "viewer => getComputedStyle(viewer).getPropertyValue('--psp--background-color')"
+    )
+
+
+def _is_dark(color):
+    rgb = [float(c) for c in color[color.index('(')+1:color.index(')')].split(',')[:3]]
+    return sum(rgb) / 3 < 128
+
+
+def test_perspective_theme_light_and_dark(page, perspective_data):
+    perspective = Perspective(perspective_data, theme='pro-dark')
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    assert _save(page)['theme'] == 'Pro Dark'
+    wait_until(lambda: _is_dark(_background(page)), page)
+
+    perspective.theme = 'pro'
+
+    wait_until(lambda: _save(page)['theme'] == 'Pro Light', page)
+    wait_until(lambda: not _is_dark(_background(page)), page)
+
+    perspective.theme = 'material-dark'
+
+    wait_until(lambda: _save(page)['theme'] == 'Pro Dark', page)
+
+
+def test_perspective_theme_from_ui(page, perspective_data):
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    _restore(page, {'theme': 'Nord'})
+
+    wait_until(lambda: perspective.theme == 'nord', page)
+
+
+def test_perspective_theme_follows_config(page, perspective_data):
+    with config.set(theme='dark'):
+        perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    assert _save(page)['theme'] == 'Pro Dark'
+
+
+def test_perspective_settings(page, perspective_data):
+    perspective = Perspective(perspective_data, settings=False)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    assert _save(page)['settings'] is False
+
+    perspective.settings = True
+
+    wait_until(lambda: _save(page)['settings'] is True, page)
+
+    _restore(page, {'settings': False})
+
+    wait_until(lambda: perspective.settings is False, page)
+
+
+def test_perspective_multiple_viewers(page, perspective_data):
+    p1 = Perspective(perspective_data, height=300)
+    p2 = Perspective(perspective_data.iloc[:2], plugin='d3_y_line', height=300)
+
+    msgs, _ = serve_component(page, Row(p1, p2))
+
+    wait_for_viewer(page, count=2)
+
+    assert _num_rows(page, 0) == 5
+    assert _num_rows(page, 1) == 2
+    assert _save(page, 1)['plugin'] == 'Y Line'
+    assert _save(page, 0)['table'] != _save(page, 1)['table']
+
+    p1.stream({
+        'A': [5.0], 'B': [1.0], 'C': ['foo6'], 'D': [pd.Timestamp('2009-01-08')]
+    })
+
+    wait_until(lambda: _num_rows(page, 0) == 6, page)
+    assert _num_rows(page, 1) == 2
+    assert _console_errors(msgs) == []
+
+
+def test_perspective_plugin_select_in_ui(page, perspective_data):
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    page.locator('perspective-viewer #plugin_selector_container').click()
+    page.locator('perspective-viewer .plugin-select-item[data-plugin="Treemap"]').click()
+
+    wait_until(lambda: perspective.plugin == 'd3_treemap', page)
+
+
+def test_perspective_group_by_in_ui(page, perspective_data):
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    page.locator('perspective-viewer #group_by input').fill('C')
+    page.keyboard.press('Enter')
+
+    wait_until(lambda: perspective.group_by == ['C'], page)
+
+
+def test_perspective_legacy_columns_config(page, perspective_data):
+    perspective = Perspective(perspective_data, columns_config={
+        'A': {'number_fg_mode': 'bar', 'neg_fg_color': '#880808', 'pos_fg_color': '#008000'},
+        'B': {'fixed': 0},
+        'C': {'string_color_mode': 'series', 'format': 'italics'},
+        'D': {'dateStyle': 'long', 'timeZone': 'UTC'},
+    })
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    columns_config = _save(page)['columns_config']
+    assert columns_config['A']['fg_mode'] == 'bar'
+    assert columns_config['A']['fg_color'] == 'linear-gradient(to right, #880808 0%, #008000 100%)'
+    assert columns_config['B'] == {'number_format': {'minimumFractionDigits': 0, 'maximumFractionDigits': 0}}
+    assert columns_config['C'] == {'bg_mode': 'series', 'italic': True}
+    assert columns_config['D']['date_format']['dateStyle'] == 'long'
+    assert columns_config['D']['date_format']['timeZone'] == 'UTC'
+    wait_until(lambda: perspective.columns_config == columns_config, page)
+
+
+def test_perspective_columns_config(page, perspective_data):
+    columns_config = {
+        'A': {'fg_mode': 'bar', 'fg_color': 'linear-gradient(to right, #ff0000 0%, #0000ff 100%)'},
+        'C': {'bold': True},
+    }
+    perspective = Perspective(perspective_data)
+
+    serve_component(page, perspective)
+
+    wait_for_viewer(page)
+
+    perspective.columns_config = columns_config
+
+    wait_until(lambda: _save(page)['columns_config'] == columns_config, page)
+
+    perspective.columns_config = {'C': {'string_color_mode': 'foreground', 'format': 'bold'}}
+
+    def updated():
+        config = _save(page)['columns_config']
+        return 'A' not in config and config.get('C', {}).get('bold') is True
+
+    wait_until(updated, page)
+
+
+def test_perspective_remove_frees_table(page, perspective_data):
+    p1 = Perspective(perspective_data, height=300)
+    p2 = Perspective(perspective_data, height=300)
+    col = Column(p1, p2)
+
+    msgs, _ = serve_component(page, col)
+
+    wait_for_viewer(page, count=2)
+
+    def hosted_tables():
+        return page.locator('perspective-viewer').first.evaluate("""async (viewer) => {
+          const client = await viewer.getClient()
+          return await client.get_hosted_table_names()
+        }""")
+
+    assert len(hosted_tables()) == 2
+
+    col.remove(p2)
+
+    expect(page.locator('perspective-viewer')).to_have_count(1)
+    wait_until(lambda: len(hosted_tables()) == 1, page)
+
+    col.append(p2)
+
+    wait_for_viewer(page, count=2)
+    assert _num_rows(page, 1) == 5
+    assert _console_errors(msgs) == []

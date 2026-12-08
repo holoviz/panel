@@ -1,6 +1,6 @@
 # Build a Custom Component
 
-In this tutorial we will build a *[Mario](https://mario.nintendo.com/) style button* with sounds and animations. Panel lets you write such a component with a few lines of Python plus your own JavaScript and CSS, and we will do it twice: with [`JSComponent`](../../reference/classic/custom_components/JSComponent.md), Panel's own base class, and with [`AnyWidgetComponent`](../../reference/classic/custom_components/AnyWidgetComponent.md), which follows the [AnyWidget](https://anywidget.dev/) API so that you can reuse or port code written for AnyWidget. The two versions differ in only a handful of lines, which the tabs below highlight.
+In this tutorial we will build a *[Mario](https://mario.nintendo.com/) style button* with sounds and animations. Panel lets you write such a component with a few lines of Python plus your own JavaScript and CSS, and we will do it twice: with [`JSComponent`](../../reference/custom_components/JSComponent.md), Panel's own base class, and with [`AnyWidgetComponent`](../../reference/custom_components/AnyWidgetComponent.md), which follows the [AnyWidget](https://anywidget.dev/) API so that you can reuse or port code written for AnyWidget. The two versions differ in only a handful of lines, which the tabs below highlight.
 
 ![Mario chime button](https://assets.holoviz.org/panel/tutorials/ipymario.gif)
 
@@ -148,6 +148,6 @@ You've now created a custom `MarioButton` component with both `JSComponent` and 
 
 ### Reference Guides
 
-- [`AnyWidgetComponent`](../../reference/classic/custom_components/AnyWidgetComponent.md)
-- [`JSComponent`](../../reference/classic/custom_components/JSComponent.md)
-- [`ReactComponent`](../../reference/classic/custom_components/ReactComponent.md)
+- [`AnyWidgetComponent`](../../reference/custom_components/AnyWidgetComponent.md)
+- [`JSComponent`](../../reference/custom_components/JSComponent.md)
+- [`ReactComponent`](../../reference/custom_components/ReactComponent.md)

@@ -18,7 +18,7 @@ The high-level steps needed for converting `AnyWidgets` components to Panel comp
 
 #### Step 1: Base Class Conversion
 
-Convert from the `AnyWidget` base class to the Panel [`JSComponent`](../../../reference/classic/custom_components/JSComponent) base class. If the `_esm` script is based on [React](https://react.dev/), use the [`ReactComponent`](../../../reference/classic/custom_components/ReactComponent).
+Convert from the `AnyWidget` base class to the Panel [`JSComponent`](../../../reference/custom_components/JSComponent.md) base class. If the `_esm` script is based on [React](https://react.dev/), use the [`ReactComponent`](../../../reference/custom_components/ReactComponent.md).
 
 #### Step 2: Attribute Conversion
 
@@ -185,8 +185,8 @@ Check out our [Custom Components Tutorial](../../../tutorials/expert/custom_comp
 
 ### Reference Guides
 
-- [`JSComponent`](../../../reference/classic/custom_components/JSComponent)
-- [`ReactComponent`](../../../reference/classic/custom_components/ReactComponent)
-- [`AnyWidgetComponent`](../../../reference/classic/custom_components/AnyWidgetComponent)
+- [`JSComponent`](../../../reference/custom_components/JSComponent.md)
+- [`ReactComponent`](../../../reference/custom_components/ReactComponent.md)
+- [`AnyWidgetComponent`](../../../reference/custom_components/AnyWidgetComponent.md)
 
 With these skills, you are now equipped to pioneer and push the boundaries of what can be achieved with Panel. Happy coding!

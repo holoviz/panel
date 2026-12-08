@@ -8,11 +8,13 @@ import pandas as pd
 import param
 import pytest
 
+from bokeh.document import Document
+
 from panel._param import Margin
 from panel.io.location import Location, _deserialize, _get_location_params
-from panel.io.state import state
+from panel.io.state import set_curdoc, state
 from panel.tests.util import serve_and_request, wait_until
-from panel.util import edit_readonly
+from panel.util import edit_readonly, parse_query
 
 
 @pytest.fixture
@@ -430,12 +432,13 @@ def test_location_sync_select_numeric_looking_option(location, query, expected):
 
 
 @pytest.mark.parametrize('prefix,app_path,pathnames,expected', [
-    ('', '/', ['/foo/bar', '/foo/bar/', '/foo/', '/'], ['..', '../..', '..', '']),
-    ('', '/app', ['/foo/bar', '/app'], ['..', '']),
-    # Navigating above the root the app is served under and back
-    ('/pfx', '/app', ['/', '/pfx/a/b', '/pfx/app'], ['', '..', '']),
+    ('', '/', ['/foo/bar', '/'], ''),
+    ('', '/app', ['/foo/bar', '/app'], ''),
+    ('/pfx', '/app/sub', ['/', '/pfx/a/b'], '..'),
 ], ids=['root', 'app', 'prefix'])
-def test_location_pathname_updates_rel_path(prefix, app_path, pathnames, expected):
+def test_location_pathname_keeps_rel_path_of_the_loaded_page(prefix, app_path, pathnames, expected):
+    # The frontend resolves resource urls against the page it loaded, so
+    # they stay relative to that page however the app changes the URL.
     rel_paths = []
 
     def app():
@@ -447,4 +450,437 @@ def test_location_pathname_updates_rel_path(prefix, app_path, pathnames, expecte
     serve_and_request({app_path: app}, prefix=prefix, suffix=f'{prefix}{app_path}')
 
     wait_until(lambda: len(rel_paths) == len(pathnames))
-    assert rel_paths == expected
+    assert rel_paths == [expected] * len(pathnames)
+
+
+class RouteParameterized(param.Parameterized):
+
+    project = param.String(default='alpha')
+
+    view: param.Selector[str] = param.Selector(default='overview', objects=['overview', 'tasks', '02'])
+
+    item = param.Integer(default=None, allow_None=True)
+
+    path = param.String(default='')
+
+
+def test_location_sync_path_applies_and_renders_path(location):
+    location.pathname = '/app/beta/tasks/3'
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{project}/{view}/{item}')
+    # Outside a server the path is relative to the pathname when synced
+    assert location.root == '/app/beta/tasks/3'
+    location.unsync_path()
+
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{project}/{view}/{item}')
+    assert location.root == '/app'
+    obj.view = 'tasks'
+    assert location.pathname == '/app/alpha/tasks'
+    obj.item = 3
+    assert location.pathname == '/app/alpha/tasks/3'
+
+    location.pathname = '/app/gamma/02'
+    assert (obj.project, obj.view, obj.item) == ('gamma', '02', None)
+
+    # Omitted segments take the values the parameters had when synced
+    location.pathname = '/app'
+    assert (obj.project, obj.view, obj.item) == ('alpha', 'overview', None)
+
+    # Paths outside the route are ignored
+    location.pathname = '/elsewhere/x'
+    assert (obj.project, obj.view, obj.item) == ('alpha', 'overview', None)
+
+
+def test_location_sync_path_literals_and_path_segment(location):
+    location.pathname = '/'
+    obj = RouteParameterized()
+    location.sync_path(obj, '/project/{project}/files/{path:path}')
+    obj.path = 'a b/c.txt'
+    assert location.pathname == '/project/alpha/files/a%20b/c.txt'
+    location.pathname = '/project/beta/files/x/y%2Fz'
+    assert (obj.project, obj.path) == ('beta', 'x/y/z')
+    location.pathname = '/other/beta'
+    assert obj.project == 'beta'
+    obj.project = ''
+    assert location.pathname == '/'
+
+
+def test_location_sync_path_replace_flag(location):
+    obj = RouteParameterized()
+    location.pathname = '/'
+    location.sync_path(obj, '/{project}', replace=True)
+    model = location.get_root(Document())
+    obj.project = 'beta'
+    assert (model.pathname, model.replace) == ('/beta', True)
+    location.pathname = '/gamma'
+    assert (model.pathname, model.replace) == ('/gamma', False)
+
+
+def test_location_sync_path_validates_route(location):
+    obj = RouteParameterized()
+    with pytest.raises(ValueError, match='not a parameter'):
+        location.sync_path(obj, '/{missing}')
+    with pytest.raises(ValueError, match='last segment'):
+        location.sync_path(obj, '/{path:path}/{view}')
+    location.sync_path(obj, '/{view}')
+    with pytest.raises(ValueError, match='already synced'):
+        location.sync_path(obj, '/{view}')
+
+
+def test_location_sync_replace_flag(location):
+    obj = SyncParameterized()
+    location.sync(obj, ['string'], replace=True)
+    other = SyncParameterized()
+    location.sync(other, ['integer'])
+    model = location.get_root(Document())
+    obj.string = 'a'
+    assert model.replace is True
+    other.integer = 2
+    assert model.replace is False
+    assert parse_query(model.search) == {'string': 'a', 'integer': 2}
+
+
+def test_location_sync_writes_back_values_corrected_while_applying_url(location):
+    class Corrects(param.Parameterized):
+        integer = param.Integer(default=None)
+        string = param.String(default=None)
+
+        @param.depends('string', watch=True)
+        def _correct(self):
+            self.integer = 7
+
+    obj = Corrects()
+    location.sync(obj, ['integer', 'string'])
+    model = location.get_root(Document())
+    model.replace = False
+
+    # The browser reports the URL, e.g. after Back
+    location._process_events({'search': '?string=a', 'navigation': 1})
+
+    assert obj.integer == 7
+    assert parse_query(location.search) == {'string': 'a', 'integer': 7}
+    assert model.replace is True
+
+
+def test_location_sync_does_not_write_back_applied_url(location):
+    obj = SyncParameterized()
+    location.sync(obj, ['integer', 'string'])
+    model = location.get_root(Document())
+    model.replace = False
+
+    location.search = '?string=a&integer=2'
+
+    assert (obj.string, obj.integer) == ('a', 2)
+    assert location.search == '?string=a&integer=2'
+    assert model.replace is False
+
+
+def test_location_url_path_and_navigate():
+    location = Location(pathname='/app')
+    with edit_readonly(location):
+        location.param.update(protocol='http:', hostname='localhost', port='5006')
+    location._anchor_path()
+    assert location.root == '/app'
+    assert location.path == '/'
+    assert location.url() == '/app'
+    assert location.url('/dash/x', query={'edit': 'true'}, hash='top') == '/app/dash/x?edit=true#top'
+    assert location.url('dash/x', absolute=True) == 'http://localhost:5006/app/dash/x'
+
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{project}/{view}')
+    model = location.get_root(Document())
+    location.navigate('/beta/tasks', query={'edit': 'true'}, replace=True)
+    assert (model.pathname, model.search, model.replace) == ('/app/beta/tasks', '?edit=true', True)
+    assert location.path == '/beta/tasks'
+    assert (obj.project, obj.view) == ('beta', 'tasks')
+    location.navigate(query={})
+    assert (location.pathname, location.search, model.replace) == ('/app/beta/tasks', '', False)
+
+
+@pytest.mark.parametrize('path', [
+    '/\\evil.com', '/a\\b', '/../other', '/a/../../other', '/./x', '/%2e%2E/x',
+    '/a?b=1', '/a#top', '/a\tb', '/\t/evil.com',
+])
+def test_location_url_rejects_unsafe_path(path):
+    location = Location(pathname='/app')
+    location._anchor_path()
+    with pytest.raises(ValueError):
+        location.url(path)
+    with pytest.raises(ValueError):
+        location.navigate(path)
+    assert location.pathname == '/app'
+
+
+def test_location_url_keeps_double_slash_under_root():
+    location = Location(pathname='/')
+    assert location.url('//evil.com') == '/evil.com'
+    assert location.url('/my project') == '/my project'
+
+
+@pytest.mark.parametrize('pathname,subpath,depth', [
+    ('/app/p%2Fq', 'p/q', 1),
+    ('/app/p/q%2Fr', 'p/q/r', 2),
+    ('/app/p/q', 'p/q', 2),
+])
+def test_location_root_with_encoded_slash_in_subpath(monkeypatch, pathname, subpath, depth):
+    monkeypatch.setattr('panel.io.location._app_route', lambda: '/app/{subpath:path}')
+    monkeypatch.setattr(type(state), 'route_params', property(lambda self: {'subpath': subpath}))
+    location = Location(pathname=pathname)
+    location._anchor_path()
+    assert location._depth == depth
+    assert location.root == '/app'
+    assert location.path == pathname[len('/app'):]
+
+
+def test_location_root_ignores_empty_segments(monkeypatch):
+    monkeypatch.setattr('panel.io.location._app_route', lambda: '/app/{subpath:path}')
+    monkeypatch.setattr(type(state), 'route_params', property(lambda self: {'subpath': 'x'}))
+    location = Location(pathname='/app//x')
+    location._anchor_path()
+    assert location.root == '/app'
+
+
+def test_location_sync_path_warns_for_reserved_segments(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        'panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args)
+    )
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{path:path}')
+    obj.path = 'tasks/ws'
+    obj.path = 'tasks/ws'
+    obj.path = 'static/x'
+    obj.path = 'tasks'
+    warnings = [w for w in warnings if 'handled by the server' in w]
+    assert len(warnings) == 2
+    assert "'/app/tasks/ws'" in warnings[0] and "'/app/static/x'" in warnings[1]
+
+
+@pytest.fixture
+def served_location(monkeypatch):
+    def make(pathname):
+        subpath = pathname[len('/app'):].strip('/')
+        monkeypatch.setattr('panel.io.location._app_route', lambda: '/app/{subpath:path}')
+        monkeypatch.setattr(type(state), 'route_params', property(lambda self: {'subpath': subpath}))
+        location = Location(pathname=pathname)
+        location._anchor_path()
+        return location
+    return make
+
+
+@pytest.mark.parametrize('pathname,status', [
+    ('/app', 200), ('/app/tasks', 200), ('/app/nonsense', 404), ('/app/tasks/extra', 404),
+])
+def test_location_sync_path_not_found_sets_status(served_location, pathname, status):
+    doc = Document()
+    with set_curdoc(doc):
+        location = served_location(pathname)
+        location.sync_path(RouteParameterized(), '/{view}')
+    assert state._response_status.get(doc, 200) == status
+
+
+def test_location_sync_path_invalid_value_without_on_error_keeps_values(served_location):
+    doc = Document()
+    obj = RouteParameterized()
+    with set_curdoc(doc):
+        location = served_location('/app/missing')
+        location.sync_path(obj, '/{view}')
+    assert state._response_status[doc] == 404
+    assert obj.view == 'overview'
+
+
+def test_location_sync_path_invalid_value_calls_on_error_and_sets_status(served_location):
+    errors = []
+    doc = Document()
+    with set_curdoc(doc):
+        location = served_location('/app/missing')
+        location.sync_path(RouteParameterized(), '/{view}', on_error=errors.append)
+    assert state._response_status[doc] == 404
+    assert errors == [{'view': 'missing'}]
+
+
+def test_location_root_without_server_is_the_pathname():
+    location = Location(pathname='/')
+    assert (location.root, location.path, location.url('/x')) == ('', '/', '/x')
+
+
+@pytest.mark.parametrize('pname,filename', [
+    ('dataframe', 'data.csv'), ('dataframe', 'data.pkl'),
+    ('array', 'data.npy'), ('array', 'data.txt'),
+])
+def test_location_sync_path_does_not_load_path(data_files, pname, filename):
+    p = PathParameterized()
+    original = getattr(p, pname)
+    errors = []
+    location = Location(pathname='/')
+    location.sync_path(p, f'/{{{pname}:path}}', on_error=errors.append)
+    location.pathname = '/' + urlparse.quote(str(data_files / filename), safe='')
+    assert getattr(p, pname) is original
+    assert errors == [{pname: str(data_files / filename)}]
+    assert not (data_files / 'marker.txt').exists()
+
+
+def test_location_sync_path_writes_back_values_corrected_while_applying_path():
+    class Resets(param.Parameterized):
+        project = param.String(default='')
+        view = param.Selector(default='overview', objects=['overview', 'settings'])
+        page = param.Integer(default=1)
+
+        @param.depends('project', watch=True)
+        def _reset(self):
+            self.view = 'overview'
+            self.page = 1
+
+    obj = Resets()
+    location = Location(pathname='/')
+    location.sync_path(obj, '/{project}/{view}')
+    location.sync(obj, ['page'])
+    obj.project = 'alpha'
+    obj.param.update(view='settings', page=5)
+    assert (location.pathname, location.search) == ('/alpha/settings', '?page=5')
+    model = location.get_root(Document())
+    model.replace = False
+
+    # A navigation of the app goes to the corrected URL
+    location.navigate('/beta/settings')
+
+    assert (obj.project, obj.view, obj.page) == ('beta', 'overview', 1)
+    assert (location.pathname, location.search) == ('/beta/overview', '?page=1')
+    assert model.replace is False
+
+    # A URL the browser reports, e.g. after Back, is corrected in place
+    location._process_events({'pathname': '/alpha/settings', 'search': '?page=5', 'navigation': 1})
+
+    assert (obj.project, obj.view, obj.page) == ('alpha', 'overview', 5)
+    assert (location.pathname, location.search) == ('/alpha/overview', '?page=5')
+    assert model.replace is True
+
+
+def test_location_sync_writes_back_path_corrected_while_applying_query():
+    class Resets(param.Parameterized):
+        view = param.Selector(default='overview', objects=['overview', 'settings'])
+        page = param.Integer(default=1)
+
+        @param.depends('page', watch=True)
+        def _reset(self):
+            self.view = 'overview'
+
+    obj = Resets()
+    location = Location(pathname='/')
+    location.sync_path(obj, '/{view}')
+    location.sync(obj, ['page'])
+    location.pathname = '/settings'
+    assert obj.view == 'settings'
+
+    location.search = '?page=3'
+
+    assert (obj.view, obj.page) == ('overview', 3)
+    assert (location.pathname, location.search) == ('/overview', '?page=3')
+
+
+
+@pytest.mark.parametrize('route,values', [
+    ('/search/{project}', {'project': '..'}),
+    ('/search/{project}', {'project': '.'}),
+    ('/search/{path:path}', {'path': 'a/../../../evil'}),
+    ('/search/{path:path}', {'path': './x'}),
+    ('/search/{path:path}', {'path': '..'}),
+])
+def test_location_sync_path_does_not_render_dot_segments(monkeypatch, route, values):
+    warnings = []
+    monkeypatch.setattr(
+        'panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args)
+    )
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, route)
+    obj.param.update(project='ok', path='ok')
+    assert location.pathname == '/app/search/ok'
+    obj.param.update(**values)
+    assert location.pathname == '/app/search/ok'
+    assert any('"." or ".."' in w for w in warnings)
+
+
+def test_location_sync_path_renders_dots_within_segments():
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{project}/{path:path}')
+    obj.param.update(project='...', path='a/..b/c.d')
+    assert location.pathname == '/app/.../a/..b/c.d'
+    location.pathname = '/app/x'
+    location.pathname = '/app/.../a/..b/c.d'
+    assert (obj.project, obj.path) == ('...', 'a/..b/c.d')
+
+
+def test_location_sync_path_renders_trailing_literals():
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized(project='')
+    location.sync_path(obj, '/user/{project}/settings')
+    obj.project = 'bob'
+    assert location.pathname == '/app/user/bob/settings'
+    obj.project = ''
+    assert location.pathname == '/app'
+    location.pathname = '/app/user/carol/settings'
+    assert obj.project == 'carol'
+    location.pathname = '/app/user/dave'
+    assert obj.project == 'dave'
+
+
+def test_location_sync_path_warns_for_metadata_segment(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        'panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args)
+    )
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{path:path}')
+    obj.path = 'projects/metadata'
+    warnings = [w for w in warnings if 'handled by the server' in w]
+    assert len(warnings) == 1
+    assert "'/app/projects/metadata'" in warnings[0] and "'metadata'" in warnings[0]
+
+
+
+@pytest.mark.parametrize('root,segment', [('/prefix/app', 'abcdefghi'), ('/a', 'a')])
+def test_location_root_with_truncated_subpath(monkeypatch, root, segment):
+    from panel.io.server import _MAX_ROUTE_PARAM_VALUE_CHARS
+    subpath = '/'.join([segment] * 2000)
+    app = root.split('/')[-1]
+    monkeypatch.setattr('panel.io.location._app_route', lambda: f'/{app}/{{subpath:path}}')
+    monkeypatch.setattr(
+        type(state), 'route_params',
+        property(lambda self: {'subpath': subpath[:_MAX_ROUTE_PARAM_VALUE_CHARS]})
+    )
+    location = Location(pathname=f'{root}/{subpath}')
+    location._anchor_path()
+    assert location.root == root
+    assert location.path == f'/{subpath}'
+
+
+def test_location_sync_path_warns_once_in_pyodide(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        'panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args)
+    )
+    monkeypatch.setattr('panel.io.location._WARNED', set())
+    monkeypatch.setattr(type(state), '_is_pyodide', property(lambda self: True))
+    for _ in range(2):
+        Location(pathname='/app.html').sync_path(RouteParameterized(), '/{view}')
+    assert len([w for w in warnings if 'not served by a Panel server' in w]) == 1
+
+
+def test_location_sync_path_does_not_warn_outside_pyodide(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        'panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args)
+    )
+    monkeypatch.setattr('panel.io.location._WARNED', set())
+    Location(pathname='/app').sync_path(RouteParameterized(), '/{view}')
+    assert warnings == []
