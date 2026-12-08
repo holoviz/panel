@@ -111,3 +111,15 @@ def recursive_parameterized(parameterized: param.Parameterized, objects=None) ->
         if isinstance(p, param.Parameterized) and not any(p is o for o in objects):
             recursive_parameterized(p, objects)
     return objects
+
+
+class CodeTheme(param.ClassSelector):
+    """
+    A code theme, validated when it is set rather than when it renders.
+    """
+
+    def _validate(self, val):
+        super()._validate(val)
+        if val is not None:
+            from ..theme.code import code_theme_css
+            code_theme_css(val)
