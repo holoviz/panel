@@ -22,7 +22,7 @@ from .cache import is_equal
 from .document import create_doc_if_none_exists
 from .proxy import normalize_root_path
 from .routes import subpath_param
-from .state import state
+from .state import set_curdoc, state
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -790,8 +790,22 @@ class Location(Syncable):
             # Changes made while a change from the frontend is applied,
             # e.g. undoing a Back navigation, are not sent back to it.
             doc.add_next_tick_callback(update)
-        else:
-            update()
+            return
+        session_docs = {
+            model.document for model, _ in self._models.values()
+            if model.document is not None and model.document.session_context
+        }
+        if len(session_docs) == 1:
+            session_doc = session_docs.pop()
+            if not state._unblocked(session_doc):
+                # Called outside the session, e.g. from a thread, the
+                # navigation and the corrections synced parameters make to
+                # it have to reach the browser in one message, which writes
+                # them as a single history entry.
+                with set_curdoc(session_doc):
+                    state.execute(update, schedule=True)
+                return
+        update()
 
     def _subpath_depth(self, pathname: str) -> int:
         """
