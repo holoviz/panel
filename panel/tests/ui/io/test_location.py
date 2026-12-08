@@ -1,6 +1,7 @@
 import os
 import time
 
+import param
 import pytest
 
 try:
@@ -21,9 +22,9 @@ from panel.widgets import FloatSlider, RangeSlider, TextInput
 
 
 def verify_document_location(expected_location, page):
-    for param in expected_location:
-        wait_until(lambda: param in page.evaluate('() => document.location'), page)  # noqa: B023
-        wait_until(lambda: page.evaluate('() => document.location')[param] == expected_location[param], page)  # noqa: B023
+    for key in expected_location:
+        wait_until(lambda: key in page.evaluate('() => document.location'), page)  # noqa: B023
+        wait_until(lambda: page.evaluate('() => document.location')[key] == expected_location[key], page)  # noqa: B023
 
 
 def test_set_url_params_update_document(page):
@@ -260,3 +261,348 @@ def test_disabling_reload_does_not_reload_page(page):
 
     time.sleep(1)
     assert page.evaluate("() => window.__marker") is True
+
+
+def test_back_and_forward_update_synced_widget(page):
+    widget = TextInput(label='Text')
+
+    def app():
+        pn.state.location.sync(widget, {'value': 'text_value'})
+        return widget
+
+    serve_component(page, app)
+    page.evaluate("() => { window.__marker = true }")
+    widget.value = 'first'
+    wait_until(lambda: parse_query(page.evaluate('() => location.search')) == {'text_value': 'first'}, page)
+    widget.value = 'second'
+    wait_until(lambda: parse_query(page.evaluate('() => location.search')) == {'text_value': 'second'}, page)
+    history_length = page.evaluate('() => history.length')
+
+    page.go_back()
+    wait_until(lambda: widget.value == 'first', page)
+    expect(page.locator('input')).to_have_value('first')
+
+    page.go_forward()
+    wait_until(lambda: widget.value == 'second', page)
+    expect(page.locator('input')).to_have_value('second')
+    assert page.evaluate('() => history.length') == history_length
+    assert page.evaluate('() => window.__marker') is True
+
+
+def test_sync_replace_keeps_history_length(page):
+    widget = TextInput(label='Text')
+
+    def app():
+        pn.state.location.sync(widget, {'value': 'theme'}, replace=True)
+        return widget
+
+    serve_component(page, app)
+    history_length = page.evaluate('() => history.length')
+    for value in ('dark', 'light'):
+        widget.value = value
+        wait_until(lambda: parse_query(page.evaluate('() => location.search')) == {'theme': value}, page)  # noqa: B023
+    assert page.evaluate('() => history.length') == history_length
+
+
+class _Route(param.Parameterized):
+
+    project = param.String(default='alpha')
+
+    view: param.Selector[str] = param.Selector(default='overview', objects=['overview', 'tasks', 'board'])
+
+    item = param.Integer(default=None, allow_None=True)
+
+
+def _route_app(states):
+    def app():
+        state = _Route()
+        states.append(state)
+        pn.state.location.sync_path(state, '/{project}/{view}/{item}')
+        return pn.pane.Markdown(pn.bind(lambda p, v, i: f'{p} {v} {i}', state.param.project, state.param.view, state.param.item))
+    return app
+
+
+@pytest.mark.filterwarnings("ignore:remove second argument of ws_handler:DeprecationWarning")
+@pytest.mark.parametrize('route', ['/app/{subpath:path}', '/{subpath:path}'])
+def test_sync_path_navigates_with_back_and_forward(page, route, server_implementation):
+    states = []
+    root = route.split('{')[0].rstrip('/')
+    serve_component(page, {route: _route_app(states)}, suffix=root or '/')
+    state = states[0]
+    expect(page.locator('.markdown')).to_have_text('alpha overview None')
+    loaded = page.evaluate('() => history.length')
+
+    state.view = 'tasks'
+    wait_until(lambda: page.evaluate('() => location.pathname') == f'{root}/alpha/tasks', page)
+    state.param.update(project='beta', item=3)
+    wait_until(lambda: page.evaluate('() => location.pathname') == f'{root}/beta/tasks/3', page)
+    expect(page.locator('.markdown')).to_have_text('beta tasks 3')
+    assert page.evaluate('() => history.length') == loaded + 2
+
+    page.go_back()
+    expect(page.locator('.markdown')).to_have_text('alpha tasks None')
+    page.go_back()
+    expect(page.locator('.markdown')).to_have_text('alpha overview None')
+    page.go_forward()
+    page.go_forward()
+    expect(page.locator('.markdown')).to_have_text('beta tasks 3')
+    assert page.evaluate('() => history.length') == loaded + 2
+    assert (state.project, state.view, state.item) == ('beta', 'tasks', 3)
+
+
+@pytest.mark.filterwarnings("ignore:remove second argument of ws_handler:DeprecationWarning")
+@pytest.mark.parametrize('route', ['/app/{subpath:path}', '/{subpath:path}'])
+def test_sync_path_restores_nested_path_on_load(page, route, server_implementation):
+    states = []
+    root = route.split('{')[0].rstrip('/')
+    failed = []
+    page.on('response', lambda r: failed.append(r.url) if r.status >= 400 else None)
+    serve_component(page, {route: _route_app(states)}, suffix=f'{root}/beta/board/7')
+    expect(page.locator('.markdown')).to_have_text('beta board 7')
+    state = states[0]
+    assert (state.project, state.view, state.item) == ('beta', 'board', 7)
+    assert page.url.endswith(f'{root}/beta/board/7')
+
+    state.view = 'tasks'
+    wait_until(lambda: page.evaluate('() => location.pathname') == f'{root}/beta/tasks/7', page)
+    page.reload()
+    expect(page.locator('.markdown')).to_have_text('beta tasks 7')
+    assert len(states) == 2 and states[1].view == 'tasks'
+    assert failed == []
+
+
+def test_sync_path_follows_values_the_app_changes_while_loading(page):
+    states = []
+
+    def app():
+        state = _Route()
+        states.append(state)
+        pn.state.location.sync_path(state, '/{project}/{view}')
+        if state.project == 'unknown':
+            state.project = 'alpha'
+        return pn.pane.Markdown(pn.bind(lambda p, v: f'{p} {v}', state.param.project, state.param.view))
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app/unknown/tasks')
+    expect(page.locator('.markdown')).to_have_text('alpha tasks')
+    wait_until(lambda: page.evaluate('() => location.pathname') == '/app/alpha/tasks', page)
+    assert (states[0].project, states[0].view) == ('alpha', 'tasks')
+
+
+def test_navigating_tells_back_from_app_changes_and_can_undo_it(page):
+    states, seen = [], []
+
+    def app():
+        state = _Route()
+        states.append(state)
+        location = pn.state.location
+
+        def guard(event):
+            seen.append((event.new, location.navigating))
+            if location.navigating and event.new == 'overview':
+                # Keep the user on the page, e.g. after asking to discard changes
+                location.navigate(f'/{state.project}/{event.old}')
+
+        state.param.watch(guard, 'view')
+        location.sync_path(state, '/{project}/{view}')
+        return pn.pane.Markdown(pn.bind(lambda p, v: f'{p} {v}', state.param.project, state.param.view))
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app')
+    state = states[0]
+    expect(page.locator('.markdown')).to_have_text('alpha overview')
+    state.view = 'tasks'
+    wait_until(lambda: page.evaluate('() => location.pathname') == '/app/alpha/tasks', page)
+    page.go_back()
+    wait_until(lambda: page.evaluate('() => location.pathname') == '/app/alpha/tasks', page)
+    expect(page.locator('.markdown')).to_have_text('alpha tasks')
+    assert seen[0] == ('tasks', False)
+    assert seen[1] == ('overview', True)
+    assert seen[-1] == ('tasks', False)
+
+
+def test_sync_path_under_a_server_prefix(page):
+    states, locations = [], []
+
+    def app():
+        locations.append(pn.state.location)
+        return _route_app(states)()
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/pfx/app/beta/board/7', prefix='/pfx')
+    expect(page.locator('.markdown')).to_have_text('beta board 7')
+    location = locations[0]
+    assert (location.root, location.path) == ('/pfx/app', '/beta/board/7')
+    assert location.url('/x', absolute=True).endswith('/pfx/app/x')
+    location.navigate('/gamma/tasks')
+    wait_until(lambda: page.evaluate('() => location.pathname') == '/pfx/app/gamma/tasks', page)
+    expect(page.locator('.markdown')).to_have_text('gamma tasks None')
+    page.reload()
+    expect(page.locator('.markdown')).to_have_text('gamma tasks None')
+
+
+@pytest.mark.parametrize('pathname', ['/nested/page', '/a/b/c/'])
+def test_components_added_after_a_pathname_change_load_their_resources(page, pathname):
+    import pandas as pd
+
+    from panel.widgets import Tabulator
+
+    def app():
+        button = pn.widgets.Button(label='Navigate')
+        col = pn.Column(pn.pane.Markdown('Loaded'), button)
+
+        def navigate(event):
+            pn.state.location.pathname = pathname
+            # Component types the page has not loaded the scripts and
+            # stylesheets of yet
+            col.append(pn.Card(Tabulator(pd.DataFrame({'a': [1, 2]})), title='New'))
+
+        button.on_click(navigate)
+        return col
+
+    failed = []
+    page.on('response', lambda r: failed.append(r.url) if r.status >= 400 else None)
+    serve_component(page, app)
+    page.locator('.bk-btn').click()
+    page.wait_for_url(f'**{pathname}')
+    expect(page.locator('.tabulator-row')).to_have_count(2)
+    page.wait_for_function(_STYLESHEETS_SETTLED, timeout=15000)
+    assert failed == []
+
+
+class RelativeImportMap(pn.custom.JSComponent):
+
+    _esm = """
+    import {value} from "relative-module"
+
+    export function render({el}) {
+      el.innerHTML = `<span class="relative-module">${value}</span>`
+    }
+    """
+
+    @classmethod
+    def _process_importmap(cls):
+        rel_path = pn.state.rel_path or '.'
+        return {'imports': {'relative-module': f'{rel_path}/assets/module.js'}}
+
+
+class ScopedImportMap(RelativeImportMap):
+
+    @classmethod
+    def _process_importmap(cls):
+        rel_path = pn.state.rel_path or '.'
+        return {
+            'imports': {'relative-module': f'{rel_path}/assets/scoped.js'},
+            'scopes': {cls._scope(rel_path): {'inner-module': f'{rel_path}/assets/module.js'}}
+        }
+
+    @classmethod
+    def _scope(cls, rel_path):
+        return f'{rel_path}/assets/'
+
+
+class BareScopeImportMap(ScopedImportMap):
+
+    @classmethod
+    def _scope(cls, rel_path):
+        return 'assets/'
+
+
+# A relative scope like 'assets/' resolves against the loaded page, so it
+# only matches the modules under /assets/ when the page loaded at the top.
+@pytest.mark.parametrize('loaded, target, component', [
+    ('/admin/users', '/', RelativeImportMap),
+    ('/admin/users', '/', ScopedImportMap),
+    ('/', '/a/b/c', RelativeImportMap),
+    ('/', '/a/b/c', ScopedImportMap),
+    ('/', '/a/b/c', BareScopeImportMap),
+], ids=[
+    'deep-to-shallow-imports', 'deep-to-shallow-scopes', 'shallow-to-deep-imports',
+    'shallow-to-deep-scopes', 'shallow-to-deep-bare-scope',
+])
+@pytest.mark.parametrize('prefix', ['', '/prefix'], ids=['root', 'prefix'])
+def test_import_map_resolves_against_the_loaded_page_after_in_page_navigation(page, tmp_path, prefix, loaded, target, component):
+    (tmp_path / 'module.js').write_text('export const value = "loaded"', encoding='utf-8')
+    (tmp_path / 'scoped.js').write_text('export {value} from "inner-module"', encoding='utf-8')
+
+    def app():
+        layout = pn.Column()
+
+        def navigate():
+            pn.state.location.navigate(target)
+            layout.append(component())
+
+        pn.state.onload(navigate)
+        return layout
+
+    failed = []
+    page.on('response', lambda r: r.status >= 400 and failed.append(r.url))
+
+    serve_component(
+        page, {'/app/{subpath:path}': app}, suffix=f'{prefix}/app{loaded.rstrip("/")}',
+        prefix=prefix, static_dirs={'assets': str(tmp_path)}
+    )
+
+    expect(page.locator('.relative-module')).to_have_text('loaded')
+    expected = f'{prefix}/app{target.rstrip("/")}'
+    wait_until(lambda: page.evaluate('window.location.pathname').rstrip('/') == expected, page)
+    assert [url for url in failed if 'favicon' not in url] == []
+
+
+class _Resets(param.Parameterized):
+
+    project = param.String(default='alpha')
+
+    view: param.Selector[str] = param.Selector(default='overview', objects=['overview', 'settings'])
+
+    page = param.Integer(default=1)
+
+    @param.depends('project', watch=True)
+    def _reset(self):
+        self.view = 'overview'
+        self.page = 1
+
+
+@pytest.mark.filterwarnings("ignore:remove second argument of ws_handler:DeprecationWarning")
+def test_sync_path_writes_back_values_a_watcher_corrects(page, server_implementation):
+    states, locations = [], []
+
+    def app():
+        state = _Resets()
+        states.append(state)
+        locations.append(pn.state.location)
+        pn.state.location.sync_path(state, '/{project}/{view}')
+        pn.state.location.sync(state, ['page'])
+        return pn.pane.Markdown(pn.bind(
+            lambda p, v, n: f'{p} {v} {n}', state.param.project, state.param.view, state.param.page
+        ))
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app/alpha/settings?page=5')
+    expect(page.locator('.markdown')).to_have_text('alpha settings 5')
+    state, location = states[0], locations[0]
+
+    loaded = page.evaluate('() => history.length')
+    location.navigate('/beta/settings')
+    expect(page.locator('.markdown')).to_have_text('beta overview 1')
+    wait_until(lambda: page.evaluate('() => location.pathname + location.search') == '/app/beta/overview?page=1', page)
+    assert page.evaluate('() => history.length') == loaded + 1
+
+    # The watcher resets the view of the page Back returns to, which
+    # replaces its history entry
+    page.go_back()
+    expect(page.locator('.markdown')).to_have_text('alpha overview 5')
+    wait_until(lambda: page.evaluate('() => location.pathname + location.search') == '/app/alpha/overview?page=5', page)
+    assert (state.project, state.view, state.page) == ('alpha', 'overview', 5)
+    assert page.evaluate('() => history.length') == loaded + 1
+
+
+def test_sync_path_does_not_write_dot_segments(page):
+    states = []
+    serve_component(page, {'/app/{subpath:path}': _route_app(states)}, suffix='/app/beta/board')
+    expect(page.locator('.markdown')).to_have_text('beta board None')
+    state = states[0]
+    state.project = '..'
+    expect(page.locator('.markdown')).to_have_text('.. board None')
+    state.view = 'tasks'
+    expect(page.locator('.markdown')).to_have_text('.. tasks None')
+    time.sleep(0.5)
+    assert page.evaluate('() => location.pathname') == '/app/beta/board'
+    state.project = 'gamma'
+    wait_until(lambda: page.evaluate('() => location.pathname') == '/app/gamma/tasks', page)
