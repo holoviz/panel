@@ -12,6 +12,7 @@ from pyviz_comms import JupyterComm
 from ..config import config
 from ..models.enums import ace_themes
 from ..util import lazy_load
+from ..util.parameters import CodeTheme
 from .base import Widget
 
 _MARKER_TYPES = ('fullLine', 'screenLine', 'text')
@@ -65,6 +66,17 @@ class CodeEditor(Widget):
     annotations: list[dict[str, t.Any]] = param.List(default=[], item_type=dict, doc="""
         List of annotations to add to the editor.""")  # type: ignore[assignment, ty:invalid-assignment]
 
+    code_theme = CodeTheme(default=None, class_=(str, tuple), doc="""
+        Colors the editor like the code blocks of a Markdown pane with
+        the same code_theme, overriding the Ace theme. A named code
+        theme, e.g. 'github' or 'solarized', has a palette for the light
+        and the dark color scheme and follows the color scheme of the
+        page. The name of a Pygments style, e.g. 'monokai', applies that
+        style in both. A (light, dark) tuple of names uses each in one
+        color scheme. 'default' colors the editor from the code palette
+        of the theme, Panel's dark palette unless the design defines its
+        own. When unset the editor uses the Ace theme.""")
+
     filename = param.String(doc="Filename from which to deduce language")
 
     language = param.String(default='text', doc="Language of the editor")
@@ -104,10 +116,12 @@ class CodeEditor(Widget):
 
     theme: str = param.Selector(
         default="github_light_default", objects=list(ace_themes), doc="""
-        If no value is provided, it defaults to the current theme
-        set by pn.config.theme, as specified in the
+        The Ace theme. If no value is provided, it defaults to the current
+        theme set by pn.config.theme, as specified in the
         CodeEditor.THEME_CONFIGURATION dictionary. If not defined there, it
-        falls back to the default parameter value.""")  # type: ignore[assignment, ty:invalid-assignment]
+        falls back to the default parameter value. 'panel' colors the
+        editor from the code palette of the theme, like code_theme='default'.
+        Ignored while a code_theme is set.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     value = param.String(default="", doc="""
         State of the current code in the editor if `on_keyup`. Otherwise, only upon loss of focus,
@@ -117,8 +131,11 @@ class CodeEditor(Widget):
         State of the current code updated on every key press. Identical to `value` if `on_keyup`.""")
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
-        "value": "code", "value_input": "code_input", "name": None, "label": None,
+        "code_theme": None, "value": "code", "value_input": "code_input",
+        "name": None, "label": None,
     }
+
+    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'code_theme')
 
     THEME_CONFIGURATION: t.ClassVar[dict[str,str]] = {"dark": "github_dark", "default": "github_light_default"}
 
@@ -148,6 +165,19 @@ class CodeEditor(Widget):
             root, ext='codeeditor'
         )
         return super()._get_model(doc, root, parent, comm)
+
+    def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
+        if 'code_theme' in params:
+            params.setdefault('stylesheets', list(self.stylesheets))
+            params.setdefault('theme', self.theme)
+        if self.code_theme is not None and 'theme' in params:
+            params['theme'] = 'panel'
+        params = super()._process_param_change(params)
+        if self.code_theme is not None and 'stylesheets' in params:
+            from ..theme.code import code_theme_css
+            if css := code_theme_css(self.code_theme):
+                params['stylesheets'] = [*params['stylesheets'], css]
+        return params
 
     def _update_disabled(self, *events: param.parameterized.Event):
         for event in events:

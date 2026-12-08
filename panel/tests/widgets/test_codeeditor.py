@@ -85,3 +85,76 @@ def test_ace_markers_invalid_not_stored():
     with pytest.raises(ValueError):
         editor.markers = [{"start_row": -1}]
     assert editor.markers == markers
+
+
+def _code_theme_sheets(model):
+    return [sheet for sheet in model.stylesheets if isinstance(sheet, str) and '--code-' in sheet]
+
+
+def test_code_editor_without_code_theme(document, comm):
+    editor = CodeEditor(value="x = 1")
+    model = editor.get_root(document, comm=comm)
+    assert model.theme == "github_light_default"
+    assert not _code_theme_sheets(model)
+
+
+def test_code_editor_code_theme(document, comm):
+    pytest.importorskip('pygments')
+    editor = CodeEditor(value="x = 1", theme="monokai", code_theme="github")
+    model = editor.get_root(document, comm=comm)
+    assert model.theme == "panel"
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and '--code-keyword: light-dark(#cf222e, ' in sheets[0]
+
+    editor.theme = "dracula"
+    assert model.theme == "panel"
+
+    editor.code_theme = ("friendly", "monokai")
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and 'light-dark(#f0f0f0, #272822)' in sheets[0]
+
+    editor.code_theme = None
+    assert model.theme == "dracula"
+    assert not _code_theme_sheets(model)
+
+
+def test_code_editor_code_theme_set_after_render(document, comm):
+    pytest.importorskip('pygments')
+    editor = CodeEditor(value="x = 1", stylesheets=[':host { --custom: 1; }'])
+    model = editor.get_root(document, comm=comm)
+
+    editor.code_theme = "solarized"
+    assert model.theme == "panel"
+    assert ':host { --custom: 1; }' in model.stylesheets
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and '--code-block-bg: light-dark(#fdf6e3, #002b36);' in sheets[0]
+
+    editor.stylesheets = [':host { --custom: 2; }']
+    assert ':host { --custom: 2; }' in model.stylesheets
+    assert len(_code_theme_sheets(model)) == 1
+
+
+def test_code_editor_code_theme_default(document, comm):
+    editor = CodeEditor(value="x = 1", code_theme="default")
+    model = editor.get_root(document, comm=comm)
+    assert model.theme == "panel"
+    assert model.stylesheets == CodeEditor(value="x = 1").get_root(document, comm=comm).stylesheets
+
+
+@pytest.mark.parametrize('theme', ['not-a-style', ('monokai',), ('monokai', 'not-a-style'), 1])
+def test_code_editor_code_theme_invalid_keeps_value(document, comm, theme):
+    pytest.importorskip('pygments')
+    editor = CodeEditor(value="x = 1", code_theme="monokai")
+    model = editor.get_root(document, comm=comm)
+    with pytest.raises(ValueError):
+        editor.code_theme = theme
+    assert editor.code_theme == "monokai"
+    assert model.theme == "panel"
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and '#272822' in sheets[0]
+
+
+def test_code_editor_code_theme_unknown():
+    pytest.importorskip('pygments')
+    with pytest.raises(ValueError, match="Unknown code theme 'not-a-style'"):
+        CodeEditor(code_theme='not-a-style')
