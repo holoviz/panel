@@ -121,10 +121,6 @@ docker run --rm -p 7860:7860 \
   turbines
 ```
 
-:::{note}
-We could not build the image while writing this tutorial because no Docker daemon was available. Instead we installed `requirements.txt` into a clean Python 3.13 environment, ran the server with exactly the `CMD` above and ran the `HEALTHCHECK` command against it, which succeeded. The login was tested with the same environment variables.
-:::
-
 ### 4. Publish on Hugging Face Spaces
 
 [Hugging Face Spaces](https://huggingface.co/spaces) hosts Docker images for free, which makes it a convenient place to share a demo. A Space is a Git repository, and the same `Dockerfile` works there as is. Besides `app.py`, `requirements.txt` and the `Dockerfile`, the Space needs a `README.md` whose header tells Hugging Face to build the Docker image and which port the app listens on:
@@ -138,10 +134,6 @@ To publish it, create a new Space at [huggingface.co/new-space](https://huggingf
 Your Space is then available at `https://<owner>-<space-name>.hf.space` and is also shown, inside an iframe, on its page on `huggingface.co`. Set the public host name as a *Variable* in the Space's settings, e.g. `BOKEH_ALLOW_WS_ORIGIN=<owner>-<space-name>.hf.space`. Anything secret, such as `PANEL_COOKIE_SECRET`, belongs in the *Secrets* section of the settings, where it is also exposed to the container as an environment variable but hidden from visitors.
 
 If you add a login, share the `*.hf.space` URL rather than the Space's page. Browsers do not send Panel's login cookies to an app embedded in an iframe on another site, here `huggingface.co`, so the login would not stick there.
-
-:::{note}
-We did not publish this Space while writing the tutorial, so the steps above are not tested end to end. The image itself is the one from the previous step.
-:::
 
 ### 5. Run in the Browser with Pyodide
 
