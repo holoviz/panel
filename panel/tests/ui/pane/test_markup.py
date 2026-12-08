@@ -7,6 +7,7 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
+from panel.config import config
 from panel.custom import Child, JSComponent
 from panel.layout import Column, Row
 from panel.models import HTML
@@ -467,7 +468,8 @@ def test_markdown_code_block_theme(page):
     expect(blocks.nth(0)).to_have_css('background-color', 'rgb(246, 248, 250)')
     expect(blocks.nth(1)).to_have_css('background-color', 'rgb(39, 40, 34)')
     keyword = page.locator('.codehilite .kn')
-    expect(keyword.nth(0)).to_have_css('color', 'rgb(5, 80, 174)')
+    expect(keyword.nth(0)).to_have_css('color', 'rgb(207, 34, 46)')
+    expect(keyword.nth(1)).to_have_css('color', 'rgb(102, 217, 239)')
 
     themed.code_theme = None
     expect(blocks.nth(1)).to_have_css('background-color', 'rgb(246, 248, 250)')
@@ -497,3 +499,23 @@ def test_markdown_code_theme_preset_follows_color_scheme(page):
     expect(block).to_have_css('background-color', 'rgb(253, 246, 227)')
     pane.styles = {'color-scheme': 'dark'}
     expect(block).to_have_css('background-color', 'rgb(0, 43, 54)')
+
+
+def test_markdown_code_theme_preset_follows_dark_theme(page):
+    pytest.importorskip('pygments')
+    code = '```python\nimport numpy as np\n```'
+    with config.set(theme='dark'):
+        plain, preset = Markdown(code), Markdown(code, code_theme='solarized')
+        serve_component(page, Column(plain, preset))
+
+        blocks = page.locator('.codehilite')
+        expect(blocks.nth(0)).to_have_css('background-color', 'rgb(38, 50, 56)')
+        expect(blocks.nth(1)).to_have_css('background-color', 'rgb(0, 43, 54)')
+
+
+def test_markdown_code_block_bg_follows_code_bg_color(page):
+    code = '```python\nimport numpy as np\n```'
+    pane = Markdown(code, stylesheets=[':host { --code-bg-color: rgb(255, 0, 0); }'])
+    serve_component(page, pane)
+
+    expect(page.locator('.codehilite')).to_have_css('background-color', 'rgb(255, 0, 0)')

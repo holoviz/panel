@@ -12,7 +12,7 @@
   --panel-border-color: #e0e0e0;
   --panel-shadow-color: rgba(60, 64, 67, 0.18);
   --code-bg-color: light-dark(#f6f8fa, #263238);
-  --code-block-bg: light-dark(#f6f8fa, #263238);
+  --code-block-bg: var(--code-bg-color);
   --code-text-color: light-dark(#0550ae, #82aaff);
   --code-highlight-bg: light-dark(#fff8c5, #2c3b41);
   --code-comment: light-dark(#6e7781, #546e7a);
