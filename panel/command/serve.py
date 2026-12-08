@@ -45,7 +45,7 @@ from ..io.document import _cleanup_doc
 from ..io.liveness import LivenessHandler
 from ..io.reload import record_modules, watch
 from ..io.resources import DIST_DIR
-from ..io.rest import REST_PROVIDERS
+from ..io.rest import get_rest_provider
 from ..io.server import (
     INDEX_HTML, _path_template_to_tornado_route, _quote_non_ascii,
     admin_auth_patterns, display_route, get_session_info_routes,
@@ -925,9 +925,7 @@ class Serve(_BkServe):
             deprecated('2.0', '--rest-endpoint', extra=self._rest_deprecation)
         if args.rest_provider is not None:
             deprecated('2.0', '--rest-provider', extra=self._rest_deprecation)
-            if args.rest_provider not in REST_PROVIDERS:
-                raise ValueError(f"rest-provider {args.rest_provider!r} not recognized.")
-            patterns.extend(REST_PROVIDERS[args.rest_provider](
+            patterns.extend(get_rest_provider(args.rest_provider)(
                 self._files, args.rest_endpoint or 'rest'
             ))
 
