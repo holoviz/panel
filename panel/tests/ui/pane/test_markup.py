@@ -1,4 +1,7 @@
+import re
+
 from html import escape
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -457,36 +460,71 @@ def test_alert_escape_renders_text(page, enable_streaming, initial):
     assert page.title() == title
 
 
+def _rgb(color):
+    color = color.lstrip('#')
+    return f'rgb({int(color[0:2], 16)}, {int(color[2:4], 16)}, {int(color[4:6], 16)})'
+
+
+def _code_block_colors(locator):
+    return locator.evaluate("""block => Object.fromEntries(
+        [...block.querySelectorAll('span[class]')].map(span => [span.className, getComputedStyle(span).color])
+    )""")
+
+
+@pytest.mark.parametrize('theme', ['default', 'dark'])
+def test_markdown_code_block_default_palette(page, theme):
+    pytest.importorskip('pygments')
+    from pygments.token import STANDARD_TYPES
+
+    css = Path(__file__).parents[3] / 'dist' / 'css' / 'markdown.css'
+    literals = {
+        cls: _rgb(color) for cls, color in re.findall(
+            r'\.codehilite \.(\w+) \{\s*color: (?:var\([^#;]*)?(#\w{6})', css.read_text()
+        )
+    }
+    classes = [cls for cls in STANDARD_TYPES.values() if cls in literals]
+    code = '<div class="codehilite"><pre><code>' + ''.join(
+        f'<span class="{cls}">{cls}</span>' for cls in classes
+    ) + '</code></pre></div>'
+    with config.set(theme=theme):
+        serve_component(page, Markdown(code))
+
+        block = page.locator('.codehilite')
+        expect(block).to_have_css('background-color', 'rgb(38, 50, 56)')
+        expect(block).to_have_css('color-scheme', 'normal')
+        assert _code_block_colors(block) == {cls: literals[cls] for cls in classes}
+
+
 def test_markdown_code_block_theme(page):
     pytest.importorskip('pygments')
+    from panel.theme.code import pygments_palette
+
     code = '```python\nimport numpy as np\n```'
     default, themed = Markdown(code), Markdown(code, code_theme='monokai')
     serve_component(page, Column(default, themed))
 
     blocks = page.locator('.codehilite')
     expect(blocks).to_have_count(2)
-    expect(blocks.nth(0)).to_have_css('background-color', 'rgb(246, 248, 250)')
+    expect(blocks.nth(0)).to_have_css('background-color', 'rgb(38, 50, 56)')
     expect(blocks.nth(1)).to_have_css('background-color', 'rgb(39, 40, 34)')
     keyword = page.locator('.codehilite .kn')
-    expect(keyword.nth(0)).to_have_css('color', 'rgb(207, 34, 46)')
-    expect(keyword.nth(1)).to_have_css('color', 'rgb(102, 217, 239)')
+    expect(keyword.nth(0)).to_have_css('color', 'rgb(137, 221, 255)')
+    expect(keyword.nth(0)).to_have_css('font-weight', '700')
+    expect(keyword.nth(1)).to_have_css('color', _rgb(pygments_palette('monokai')['keyword-namespace']))
+    expect(keyword.nth(1)).to_have_css('font-weight', '400')
 
     themed.code_theme = None
-    expect(blocks.nth(1)).to_have_css('background-color', 'rgb(246, 248, 250)')
-
-
-def test_markdown_code_block_follows_color_scheme(page):
-    code = '```python\nimport numpy as np\n```'
-    light = Markdown(code)
-    dark = Markdown(code, styles={'color-scheme': 'dark'})
-    serve_component(page, Column(light, dark))
-
-    blocks = page.locator('.codehilite')
-    expect(blocks.nth(0)).to_have_css('background-color', 'rgb(246, 248, 250)')
     expect(blocks.nth(1)).to_have_css('background-color', 'rgb(38, 50, 56)')
+    expect(keyword.nth(1)).to_have_css('font-weight', '700')
 
-    dark.styles = {'color-scheme': 'light'}
-    expect(blocks.nth(1)).to_have_css('background-color', 'rgb(246, 248, 250)')
+
+def test_markdown_code_theme_github_light_palette(page):
+    pytest.importorskip('pygments')
+    serve_component(page, Markdown('```python\nimport numpy as np\n```', code_theme='github'))
+
+    expect(page.locator('.codehilite')).to_have_css('background-color', 'rgb(246, 248, 250)')
+    expect(page.locator('.codehilite .kn')).to_have_css('color', 'rgb(207, 34, 46)')
+    expect(page.locator('.codehilite code')).to_have_css('color', 'rgb(36, 41, 47)')
 
 
 def test_markdown_code_theme_preset_follows_color_scheme(page):
@@ -503,14 +541,20 @@ def test_markdown_code_theme_preset_follows_color_scheme(page):
 
 def test_markdown_code_theme_preset_follows_dark_theme(page):
     pytest.importorskip('pygments')
-    code = '```python\nimport numpy as np\n```'
+    code = '```python\nimport numpy as np\n```\n\n`inline`'
     with config.set(theme='dark'):
         plain, preset = Markdown(code), Markdown(code, code_theme='solarized')
         serve_component(page, Column(plain, preset))
 
         blocks = page.locator('.codehilite')
         expect(blocks.nth(0)).to_have_css('background-color', 'rgb(38, 50, 56)')
+        expect(blocks.nth(0)).to_have_css('color-scheme', 'normal')
         expect(blocks.nth(1)).to_have_css('background-color', 'rgb(0, 43, 54)')
+        expect(blocks.nth(1)).to_have_css('color-scheme', 'dark')
+        inline = page.locator('p code')
+        expect(inline.nth(0)).to_have_css('color', 'rgb(130, 170, 255)')
+        expect(inline.nth(1)).to_have_css('color', 'rgb(130, 170, 255)')
+        assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == 'normal'
 
 
 def test_markdown_code_block_bg_follows_code_bg_color(page):

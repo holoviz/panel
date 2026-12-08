@@ -4,44 +4,93 @@ import re
 import pytest
 
 from panel.theme.code import (
-    CODE_ROLES, PANEL_DARK, PANEL_LIGHT, code_theme_css, pygments_palette,
+    CODE_TOKENS, PANEL_DARK, PANEL_LIGHT, code_theme_css, pygments_palette,
+    resolve_palette, token_variable,
 )
 
 CSS = pathlib.Path(__file__).parents[2] / 'theme' / 'css'
+MARKDOWN_CSS = pathlib.Path(__file__).parents[2] / 'dist' / 'css' / 'markdown.css'
 
 
 def _declarations(css):
     return dict(re.findall(r'--code-([\w-]+): ([^;]+);', css))
 
 
-def test_default_theme_css_matches_panel_palettes():
-    declared = _declarations((CSS / 'default.css').read_text())
-    for role in CODE_ROLES:
-        if role != 'block-bg':
-            assert declared[role] == f'light-dark({PANEL_LIGHT[role]}, {PANEL_DARK[role]})'
-    assert declared['bg-color'] == f"light-dark({PANEL_LIGHT['block-bg']}, {PANEL_DARK['block-bg']})"
-    assert declared['block-bg'] == 'var(--code-bg-color)'
+def _token_rules():
+    css = re.sub(r'\s+', ' ', MARKDOWN_CSS.read_text())
+    return re.findall(
+        r'\.codehilite \.(\w+) \{ (?:color: |border: 1px solid )(var\(.*?\));[^}]*\} /\* ([\w.]+) \*/', css
+    )
 
 
-def test_dark_theme_css_matches_panel_palette():
-    declared = _declarations((CSS / 'dark.css').read_text())
-    for role in CODE_ROLES:
-        if role != 'block-bg':
-            assert declared[role] == PANEL_DARK[role]
-    assert declared['bg-color'] == PANEL_DARK['block-bg']
-    assert declared['block-bg'] == 'var(--code-bg-color)'
+@pytest.mark.parametrize('theme', ['default.css', 'dark.css'])
+def test_theme_css_matches_panel_palette(theme):
+    declared = _declarations((CSS / theme).read_text())
+    assert declared.pop('bg-color') == '#263238'
+    assert declared.pop('text-color') == '#82aaff'
+    declared.pop('color-scheme', None)
+    assert declared == PANEL_DARK
+
+
+def test_only_dark_theme_sets_code_color_scheme():
+    assert _declarations((CSS / 'dark.css').read_text())['color-scheme'] == 'dark'
+    assert 'color-scheme' not in _declarations((CSS / 'default.css').read_text())
+    assert not re.search(r'(?<!-)color-scheme:', (CSS / 'dark.css').read_text())
+
+
+def test_markdown_css_falls_back_to_panel_palette():
+    resolved = resolve_palette(PANEL_DARK)
+    rules = _token_rules()
+    assert {token for _, _, token in rules} == set(CODE_TOKENS) - {'Text'}
+    for cls, value, token in rules:
+        parents = token.split('.')
+        chain = [f'--code-{token_variable(".".join(parents[:i]))}' for i in range(len(parents), 0, -1)]
+        assert re.findall(r'var\(\s*(--code-[\w-]+)', value) == chain, cls
+        literal = re.search(r'#\w+', value)
+        expected = resolved[token_variable(token)]
+        # Classes without a color of their own inherit the code text color
+        assert (literal.group() if literal else 'var(--code-text-color)') == expected, cls
+
+
+def test_code_tokens_are_pygments_tokens():
+    token = pytest.importorskip('pygments.token')
+    standard = {'.'.join(tokentype) for tokentype in token.STANDARD_TYPES}
+    assert set(CODE_TOKENS) <= standard
+    assert standard - set(CODE_TOKENS) == {''}
+
+
+def test_resolve_palette_inherits_from_parent_tokens():
+    resolved = resolve_palette(PANEL_LIGHT)
+    assert resolved['keyword-namespace'] == PANEL_LIGHT['keyword']
+    assert resolved['name-function-magic'] == PANEL_LIGHT['name-function']
+    assert resolved['punctuation'] == PANEL_LIGHT['text']
+    assert resolve_palette(PANEL_DARK)['text'] == 'var(--code-text-color)'
+    assert resolve_palette(PANEL_DARK)['block-bg'] == 'var(--code-bg-color)'
 
 
 def test_pygments_palettes_are_complete():
     pygments = pytest.importorskip('pygments.styles')
+    tokens = set(resolve_palette(PANEL_DARK))
     for style in pygments.get_all_styles():
-        assert set(pygments_palette(style)) == set(CODE_ROLES), style
+        assert set(pygments_palette(style)) == tokens, style
 
 
 @pytest.mark.parametrize(('style', 'text'), [('friendly', '#000000'), ('monokai', '#f8f8f2')])
 def test_pygments_palette_text_fallback(style, text):
     pytest.importorskip('pygments')
-    assert pygments_palette(style)['name'] == text
+    assert pygments_palette(style)['text'] == text
+
+
+def test_pygments_palette_follows_pygments_styles():
+    pytest.importorskip('pygments')
+    from pygments.styles import get_style_by_name
+    from pygments.token import string_to_tokentype
+    style = get_style_by_name('github-dark')
+    palette = pygments_palette('github-dark')
+    for token in CODE_TOKENS:
+        color = style.style_for_token(string_to_tokentype(token))['color']
+        if color and token != 'Error':
+            assert palette[token_variable(token)] == f'#{color}', token
 
 
 def test_code_theme_css_default_is_empty():
@@ -50,9 +99,28 @@ def test_code_theme_css_default_is_empty():
 
 def test_code_theme_css_pygments_style_in_both_schemes():
     pytest.importorskip('pygments')
-    declared = _declarations(code_theme_css('monokai'))
+    css = code_theme_css('monokai')
+    declared = _declarations(css)
     assert declared['block-bg'] == '#272822'
     assert 'light-dark' not in ''.join(declared.values())
+    assert '.codehilite {\n  color-scheme: var(--code-color-scheme);\n}' in css
+
+
+def test_code_theme_css_carries_pygments_fonts():
+    pytest.importorskip('pygments')
+    rules = re.findall(r'\.codehilite :is\(([^)]*)\) \{\n  (font-[\w]+): (\w+);', code_theme_css('monokai'))
+    fonts = {(prop, value): classes.split(', ') for classes, prop, value in rules}
+    assert '.k' in fonts['font-weight', 'normal']
+    assert '.gs' in fonts['font-weight', 'bold']
+    assert '.ge' in fonts['font-style', 'italic']
+
+
+def test_code_theme_css_keeps_panel_fonts_unless_both_schemes_agree():
+    pytest.importorskip('pygments')
+    assert 'font-' not in code_theme_css('github')
+    assert 'font-' not in code_theme_css(('monokai', 'default'))
+    css = code_theme_css('gruvbox')
+    assert '.ges' not in css and '.gs' in css
 
 
 def test_code_theme_css_tuple_resolves_presets_per_scheme():
@@ -65,8 +133,9 @@ def test_code_theme_css_tuple_default_is_panel_palette():
     pytest.importorskip('pygments')
     declared = _declarations(code_theme_css(('monokai', 'default')))
     assert declared['keyword'] == f"light-dark(#66d9ef, {PANEL_DARK['keyword']})"
+    assert declared['block-bg'] == 'light-dark(#272822, var(--code-bg-color))'
     declared = _declarations(code_theme_css(('default', 'default')))
-    assert declared['keyword'] == f"light-dark({PANEL_LIGHT['keyword']}, {PANEL_DARK['keyword']})"
+    assert declared['keyword'] == PANEL_DARK['keyword']
 
 
 @pytest.mark.parametrize('theme', [('monokai',), ('monokai', 'monokai', 'monokai'), ('monokai', 1)])

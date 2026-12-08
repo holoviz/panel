@@ -655,13 +655,14 @@ class Markdown(HTMLBasePane):
 
     code_theme = _CodeTheme(default=None, class_=(str, tuple), doc="""
         Colors used to highlight code blocks. By default they come from
-        the theme of the page. A named code theme, e.g. 'github' or
-        'solarized', has a palette for the light and the dark color
-        scheme and follows the color scheme of the page. The name of a
-        Pygments style, e.g. 'monokai', applies that style in both. A
-        (light, dark) tuple of names uses each in one color scheme,
-        where a named code theme contributes its palette for that
-        scheme and 'default' is Panel's own palette.""")
+        the theme, which uses Panel's dark palette on light and dark
+        pages alike. A named code theme, e.g. 'github' or 'solarized',
+        has a palette for the light and the dark color scheme and
+        follows the color scheme of the page. The name of a Pygments
+        style, e.g. 'monokai', applies that style in both. A (light,
+        dark) tuple of names uses each in one color scheme, where a
+        named code theme contributes its palette for that scheme and
+        'default' is Panel's own palette.""")
 
     dedent = param.Boolean(default=True, doc="""
         Whether to dedent common whitespace across all lines.""")
