@@ -20,8 +20,7 @@ pytestmark = pytest.mark.ui
 
 @pytest.mark.parametrize('generator_type', ['sync', 'async'])
 def test_param_generator_progress_is_not_loading(page, panel_ui, generator_type):
-    event_type = threading.Event if generator_type == 'sync' else asyncio.Event
-    first, finish = event_type(), event_type()
+    first, finish = threading.Event(), threading.Event()
     show_progress = Button(label='Show progress')
     complete = Button(label='Finish')
     show_progress.on_click(lambda event: first.set())
@@ -34,9 +33,9 @@ def test_param_generator_progress_is_not_loading(page, panel_ui, generator_type)
         yield 'Done'
 
     async def async_function():
-        await first.wait()
+        await asyncio.to_thread(first.wait)
         yield panel_ui.Column('Processing: 50%', Progress(value=50))
-        await finish.wait()
+        await asyncio.to_thread(finish.wait)
         yield 'Done'
 
     function = sync_function if generator_type == 'sync' else async_function
@@ -55,9 +54,8 @@ def test_param_generator_progress_is_not_loading(page, panel_ui, generator_type)
         expect(page.get_by_text('Done', exact=True)).to_be_visible()
         expect(page.locator('.pn-loading')).to_have_count(0)
     finally:
-        if generator_type == 'sync':
-            first.set()
-            finish.set()
+        first.set()
+        finish.set()
 
 
 def test_param_defer_load(page):
