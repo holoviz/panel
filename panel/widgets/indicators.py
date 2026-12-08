@@ -1497,14 +1497,20 @@ class Tqdm(Indicator):
                 margin=MARGIN["text_pane"][layout],
             )
         if "progress" not in params:
-            params["progress"] = self._progress_type(
+            from ..theme.base import resolve_component
+            params["progress"] = resolve_component(self._progress_type)(
                 active=False,
                 sizing_mode="stretch_width",
                 min_width=100,
                 margin=MARGIN["progress"][layout],
             )
 
-        layout_params = {p: params.get(p, getattr(self, p))  for p in Viewable.param}
+        # An explicit design=None opts the layout out of the session's design,
+        # so the design is only forwarded when it was set on the Tqdm.
+        layout_params = {
+            p: params.get(p, getattr(self, p)) for p in Viewable.param
+            if p != 'design' or 'design' in params
+        }
         if layout == 'row' or layout is Row:
             params['layout'] = Row(
                 params['progress'], params['text_pane'], **layout_params
