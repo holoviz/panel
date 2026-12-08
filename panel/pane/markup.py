@@ -627,6 +627,18 @@ class Str(HTMLBasePane):
         return self._escape_html(text)
 
 
+class _CodeTheme(param.ClassSelector):
+    """
+    A code theme, validated when it is set rather than when it renders.
+    """
+
+    def _validate(self, val):
+        super()._validate(val)
+        if val is not None:
+            from ..theme.code import code_theme_css
+            code_theme_css(val)
+
+
 class Markdown(HTMLBasePane):
     """
     The `Markdown` pane allows rendering arbitrary markdown strings in a panel.
@@ -641,13 +653,15 @@ class Markdown(HTMLBasePane):
     >>> Markdown("# This is a header")
     """
 
-    code_theme = param.ClassSelector(default=None, class_=(str, tuple), doc="""
+    code_theme = _CodeTheme(default=None, class_=(str, tuple), doc="""
         Colors used to highlight code blocks. By default they come from
         the theme of the page. A named code theme, e.g. 'github' or
         'solarized', has a palette for the light and the dark color
         scheme and follows the color scheme of the page. The name of a
-        Pygments style, e.g. 'monokai', applies that style in both, and
-        a (light, dark) tuple of Pygments styles one in each.""")
+        Pygments style, e.g. 'monokai', applies that style in both. A
+        (light, dark) tuple of names uses each in one color scheme,
+        where a named code theme contributes its palette for that
+        scheme and 'default' is Panel's own palette.""")
 
     dedent = param.Boolean(default=True, doc="""
         Whether to dedent common whitespace across all lines.""")
@@ -877,7 +891,8 @@ class Markdown(HTMLBasePane):
         params = super()._process_param_change(params)
         if self.code_theme and 'stylesheets' in params:
             from ..theme.code import code_theme_css
-            params['stylesheets'] = [*params['stylesheets'], code_theme_css(self.code_theme)]
+            if css := code_theme_css(self.code_theme):
+                params['stylesheets'] = [*params['stylesheets'], css]
         return params
 
 class JSON(HTMLBasePane):

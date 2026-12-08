@@ -28,7 +28,8 @@ CODE_ROLES: dict[str, str] = {
     'error': 'Error',
 }
 
-_GITHUB_LIGHT: dict[str, str] = {
+#: Panel's own palettes, also declared in the default and dark theme CSS.
+PANEL_LIGHT: dict[str, str] = {
     'block-bg': '#f6f8fa',
     'highlight-bg': '#fff8c5',
     'name': '#24292f',
@@ -44,10 +45,29 @@ _GITHUB_LIGHT: dict[str, str] = {
     'error': '#82071e',
 }
 
+PANEL_DARK: dict[str, str] = {
+    'block-bg': '#263238',
+    'highlight-bg': '#2c3b41',
+    'name': '#eeffff',
+    'generic': '#efffff',
+    'comment': '#546e7a',
+    'keyword': '#bb80b3',
+    'constant': '#89ddff',
+    'operator': '#89ddff',
+    'string': '#c3e88d',
+    'number': '#f78c6c',
+    'function': '#82aaff',
+    'class': '#ffcb6b',
+    'error': '#ff5370',
+}
+
+Palette = dict[str, str]
+
 #: Named code themes, each a light and a dark palette or Pygments style.
-CODE_THEMES: dict[str, tuple[str | dict[str, str] | None, str | dict[str, str] | None]] = {
-    'default': (None, None),
-    'github': (_GITHUB_LIGHT, 'github-dark'),
+#: The Pygments styles they use need Pygments 2.13 or later.
+CODE_THEMES: dict[str, tuple[str | Palette, str | Palette]] = {
+    'default': (PANEL_LIGHT, PANEL_DARK),
+    'github': (PANEL_LIGHT, 'github-dark'),
     'gruvbox': ('gruvbox-light', 'gruvbox-dark'),
     'paraiso': ('paraiso-light', 'paraiso-dark'),
     'solarized': ('solarized-light', 'solarized-dark'),
@@ -55,10 +75,22 @@ CODE_THEMES: dict[str, tuple[str | dict[str, str] | None, str | dict[str, str] |
 }
 
 
+def _luminance(color: str) -> float:
+    color = color.lstrip('#')
+    if len(color) == 3:
+        color = ''.join(c * 2 for c in color)
+    r, g, b = (int(color[i:i + 2], 16) for i in (0, 2, 4))
+    return (0.299 * r + 0.587 * g + 0.114 * b) / 255
+
+
 @functools.cache
-def pygments_palette(style_name: str) -> dict[str, str]:
+def pygments_palette(style_name: str) -> Palette:
     """
     Returns the role colors of a Pygments style.
+
+    Roles the style leaves uncolored take the color of its text, or
+    black or white, whichever suits its background, if the text has
+    none either.
     """
     try:
         from pygments.styles import get_style_by_name
@@ -73,57 +105,49 @@ def pygments_palette(style_name: str) -> dict[str, str]:
             f'Unknown code theme {style_name!r}, use one of {sorted(CODE_THEMES)}, '
             'the name of a Pygments style or a (light, dark) tuple of them.'
         ) from None
-    default = style.style_for_token(string_to_tokentype('Text'))['color']
-    palette = {
-        'block-bg': style.background_color,
-        'highlight-bg': style.highlight_color,
-    }
+    background = style.background_color
+    text = style.style_for_token(string_to_tokentype('Text'))['color']
+    if not text:
+        text = '000000' if _luminance(background) > 0.5 else 'ffffff'
+    palette = {'block-bg': background, 'highlight-bg': style.highlight_color}
     for role, token in CODE_ROLES.items():
-        if role in palette:
-            continue
-        color = style.style_for_token(string_to_tokentype(token))['color'] or default
-        if color:
+        if role not in palette:
+            color = style.style_for_token(string_to_tokentype(token))['color'] or text
             palette[role] = f'#{color}'
-    if default:
-        palette.setdefault('name', f'#{default}')
     return palette
 
 
-def _palette(source: str | dict[str, str] | None) -> dict[str, str]:
-    if source is None:
-        return {}
-    if isinstance(source, dict):
-        return source
-    return pygments_palette(source)
+def _palette(name: str, scheme: int) -> Palette:
+    source = CODE_THEMES[name][scheme] if name in CODE_THEMES else name
+    return source if isinstance(source, dict) else pygments_palette(source)
 
 
 def code_theme_css(theme: str | tuple[str, str]) -> str:
     """
     Returns a stylesheet that applies the code theme to a component.
 
-    The theme is the name of one of the CODE_THEMES, which provide a
-    palette for each color scheme, the name of a Pygments style, used
-    for both color schemes, or a tuple of a light and a dark Pygments
-    style.
+    The theme is the name of one of the CODE_THEMES or of a Pygments
+    style, or a (light, dark) tuple of them, where each name picks its
+    palette for that color scheme. 'default' is Panel's own palette, in
+    a tuple too, and on its own returns an empty stylesheet so that the
+    theme keeps defining the colors.
     """
-    light: str | dict[str, str] | None
-    dark: str | dict[str, str] | None
-    if isinstance(theme, (tuple, list)):
+    if isinstance(theme, tuple):
+        if len(theme) != 2 or not all(isinstance(name, str) for name in theme):
+            raise ValueError(
+                f'A code theme tuple must hold a light and a dark theme name, not {theme!r}.'
+            )
         light, dark = theme
-    elif theme in CODE_THEMES:
-        light, dark = CODE_THEMES[theme]
-    else:
+    elif isinstance(theme, str):
+        if theme == 'default':
+            return ''
         light = dark = theme
-    light_palette, dark_palette = _palette(light), _palette(dark)
+    else:
+        raise ValueError(f'A code theme must be a name or a (light, dark) tuple, not {theme!r}.')
+    light_palette, dark_palette = _palette(light, 0), _palette(dark, 1)
     declarations = []
     for role in CODE_ROLES:
-        light_color, dark_color = light_palette.get(role), dark_palette.get(role)
-        if light_color is None and dark_color is None:
-            continue
-        light_color = light_color or dark_color
-        dark_color = dark_color or light_color
+        light_color, dark_color = light_palette[role], dark_palette[role]
         value = light_color if light_color == dark_color else f'light-dark({light_color}, {dark_color})'
         declarations.append(f'  --code-{role}: {value};')
-    if not declarations:
-        return ''
     return ':host {\n' + '\n'.join(declarations) + '\n}'
