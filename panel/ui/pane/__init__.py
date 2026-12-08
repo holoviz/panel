@@ -129,3 +129,7 @@ __all__: tuple[str, ...] = (
 if hasattr(_material_pane, 'Table'):
     from panel_material_ui.pane import Table  # noqa: F401
     __all__ = tuple(sorted((*__all__, "Table"), key=str.lower))
+
+if hasattr(_material_pane, 'Traceback'):
+    from panel_material_ui.pane import Traceback  # noqa: F401
+    __all__ = tuple(sorted((*__all__, "Traceback"), key=str.lower))

@@ -4388,3 +4388,17 @@ def test_tabulator_theme_change_keeps_native_design_stylesheets(document, comm):
     assert any(url.endswith('native.css') for url in urls)
     assert any(url.endswith('tabulator_midnight.min.css') for url in urls)
     assert not any(url.endswith('tabulator_simple.min.css') for url in urls)
+
+
+def test_tabulator_header_filter_fractional_value_on_int_column():
+    df = pd.DataFrame({'i': [1, 2, 3]})
+    table = Tabulator(df, pagination='remote')
+    table.filters = [{'field': 'i', 'type': '=', 'value': 1.5}]
+    assert len(table._processed) == 0
+
+
+def test_tabulator_header_filter_false_string_on_bool_column():
+    df = pd.DataFrame({'b': [True, False, True]})
+    table = Tabulator(df, pagination='remote')
+    table.filters = [{'field': 'b', 'type': '=', 'value': 'false'}]
+    assert list(table._processed['b']) == [False]
