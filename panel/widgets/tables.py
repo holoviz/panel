@@ -772,6 +772,14 @@ class BaseTable(ReactiveData, Widget):
                     col = col.astype('string')
                 if not isinstance(val, str):
                     val = str(val)
+            elif col.dtype.kind == 'b':
+                if isinstance(val, str):
+                    val = val.strip().lower() not in ('false', '0', '')
+                val = col.dtype.type(val)
+            elif col.dtype.kind in 'iu' and np.isscalar(val):
+                # Casting would truncate e.g. 1.5 to 1
+                fval = float(val)
+                val = col.dtype.type(val) if fval == int(fval) else fval
             elif col.dtype.kind != 'O':
                 val = col.dtype.type(val)
             if op == '=':
