@@ -6,7 +6,8 @@ import pytest
 
 from panel.config import config
 from panel.io.profile import (
-    TachyonSession, profile, profile_ctx, profiling_tabs, render_tachyon,
+    TachyonSession, get_profiles, profile, profile_ctx, profiling_tabs,
+    render_tachyon,
 )
 from panel.io.state import state
 
@@ -186,3 +187,14 @@ def test_profile_decorator_tachyon_stops_on_exception(tachyon_profiles):
         func()
 
     assert _tachyon_threads() == []
+
+
+def test_get_profiles_iframe_is_block(tachyon_profiles):
+    # An inline iframe leaves a line-box gap below it that overflows the tab panel.
+    with profile_ctx("tachyon") as sessions:
+        _busy()
+
+    [(name, html)] = get_profiles({("tachyon-test", "tachyon"): sessions})
+
+    assert name == "tachyon-test"
+    assert 'style="display: block;' in html.object

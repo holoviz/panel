@@ -238,7 +238,7 @@ def get_profiles(profilers, dark_theme=None, **kwargs):
         elif engine == 'tachyon':
             src, style = render_tachyon(sessions, dark_theme=dark_theme)
         html = ui.HTML(
-            f'<iframe srcdoc="{src}" width="100%" height="100%" frameBorder="0" style="{style}"></iframe>',
+            f'<iframe srcdoc="{src}" width="100%" height="100%" frameBorder="0" style="display: block; {style}"></iframe>',
             sizing_mode='stretch_both',
             margin=0,
             min_height=800
