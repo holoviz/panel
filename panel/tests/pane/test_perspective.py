@@ -339,12 +339,9 @@ def test_perspective_dict_patch(document, comm):
 
 def test_perspective_theme_follows_config_theme():
     from panel.config import config
-    config.theme = 'dark'
-    try:
+    with config.set(theme='dark'):
         assert Perspective(data).theme == 'pro-dark'
         assert Perspective(data, theme='nord').theme == 'nord'
-    finally:
-        config.theme = 'default'
     assert Perspective(data).theme == 'pro'
 
 
