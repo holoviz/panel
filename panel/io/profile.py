@@ -3,7 +3,9 @@ from __future__ import annotations
 import io
 import os
 import re
+import sys
 import tempfile
+import threading
 import typing as t
 import uuid
 
@@ -23,7 +25,64 @@ if t.TYPE_CHECKING:
     _P = t.ParamSpec("_P")
     _R = t.TypeVar("_R")
 
-ProfilingEngine = t.Literal["pyinstrument", "snakeviz", "memray"]
+ProfilingEngine = t.Literal["pyinstrument", "snakeviz", "memray", "tachyon"]
+
+TACHYON_INTERVAL_USEC = 1000
+
+
+class TachyonSession:
+    """
+    Samples the stack of the thread that started it using the
+    statistical sampling profiler added in Python 3.15.
+    """
+
+    def __init__(self, interval_usec: int = TACHYON_INTERVAL_USEC):
+        if sys.version_info < (3, 15):
+            raise RuntimeError("The tachyon profiler requires Python 3.15 or later.")
+        from profiling.sampling.sample import SampleProfiler
+
+        self.interval_usec = interval_usec
+        self.samples: list[tuple[t.Any, list[int]]] = []
+        self.duration = 0.0
+        self._target = threading.get_native_id()
+        self._profiler = SampleProfiler(os.getpid(), interval_usec, all_threads=True)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True, name='panel-tachyon')
+
+    def _run(self):
+        import time
+        interval = self.interval_usec / 1_000_000
+        start = time.perf_counter()
+        prev, timestamps = None, []
+        while not self._stop.wait(interval):
+            try:
+                stack = self._profiler.dump_stack()
+            except (RuntimeError, UnicodeDecodeError, MemoryError, OSError):
+                continue
+            # A sample taken after stop() was called only shows the target waiting on join().
+            if self._stop.is_set():
+                break
+            stack = [
+                type(interp)((interp.interpreter_id, threads)) for interp in stack
+                if (threads := [th for th in interp.threads if th.thread_id == self._target])
+            ]
+            # Consecutive identical stacks are stored once with a weight, like the CLI sampler does.
+            if stack != prev and timestamps:
+                self.samples.append((prev, timestamps))
+                timestamps = []
+            prev = stack
+            timestamps.append(int(time.perf_counter() * 1_000_000))
+        if timestamps:
+            self.samples.append((prev, timestamps))
+        self.duration = time.perf_counter() - start
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join()
+        self._profiler = None
 
 
 def render_pyinstrument(sessions, timeline=False, show_all=False):
@@ -107,7 +166,30 @@ def render_memray(name, sessions, show_memory_leaks=True, merge_threads=True, re
     out.seek(0)
     return out.read(), ""
 
-def get_profiles(profilers, **kwargs):
+def render_tachyon(sessions, dark_theme=None):
+    from profiling.sampling.stack_collector import FlamegraphCollector
+
+    interval = sessions[0].interval_usec
+    collector = FlamegraphCollector(interval)
+    n_samples = duration = 0
+    for session in sessions:
+        for stack, timestamps in session.samples:
+            collector.collect(stack, timestamps_us=timestamps)
+            n_samples += len(timestamps)
+        duration += session.duration
+    collector.set_stats(interval, duration, n_samples / duration if duration else 0, 0, 0)
+    data = collector._convert_to_flamegraph_format()
+    if not data.get('children'):
+        return escape("<h2><b>No samples were captured</b></h2>"), ""
+    html = collector._create_flamegraph_html(data)
+    if dark_theme is not None:
+        # The report picks its theme on DOMContentLoaded, after the body scripts have run.
+        theme = 'dark' if dark_theme else 'light'
+        head, body, tail = html.rpartition('</body>')
+        html = f'{head}<script>getPreferredTheme = () => "{theme}";</script>{body}{tail}'
+    return escape(html), ""
+
+def get_profiles(profilers, dark_theme=None, **kwargs):
     from .admin import _ui
     ui = _ui()
     profiles = []
@@ -127,6 +209,8 @@ def get_profiles(profilers, **kwargs):
             src, style = render_pyinstrument(sessions, **kwargs)
         elif engine == 'snakeviz':
             src, style = render_snakeviz(path, sessions)
+        elif engine == 'tachyon':
+            src, style = render_tachyon(sessions, dark_theme=dark_theme)
         html = ui.HTML(
             f'<iframe srcdoc="{src}" width="100%" height="100%" frameBorder="0" style="{style}"></iframe>',
             sizing_mode='stretch_both',
@@ -168,11 +252,18 @@ def profiling_tabs(state, allow=None, deny=[]):
 
     def update_profiles(*args):
         kwargs = {name: widget.value for name, widget in options.items()}
-        tabs[:] = profiles = get_profiles(get_sessions(allow, deny), **kwargs)
+        tabs[:] = profiles = get_profiles(
+            get_sessions(allow, deny), dark_theme=tabs.dark_theme, **kwargs
+        )
         body[:] = [tabs if profiles else empty]
+
+    def update_theme(*args):
+        if any(engine == 'tachyon' for _, engine in get_sessions(allow, deny)):
+            update_profiles()
 
     for widget in options.values():
         widget.param.watch(update_profiles, 'value')
+    tabs.param.watch(update_theme, 'dark_theme')
     watcher = state.param.watch(update_profiles, '_profiles')
     if state.curdoc:
         state.curdoc.on_session_destroyed(lambda session_context: state.param.unwatch(watcher))
@@ -183,7 +274,7 @@ def profiling_tabs(state, allow=None, deny=[]):
 
 
 @contextmanager
-def profile_ctx(engine: ProfilingEngine | None = 'pyinstrument') -> Iterator[list[Profile | bytes | Session]]:
+def profile_ctx(engine: ProfilingEngine | None = 'pyinstrument') -> Iterator[list[Profile | bytes | Session | TachyonSession]]:
     """
     A context manager which profiles the body of the with statement
     with the supplied profiling engine and returns the profiling object
@@ -192,7 +283,7 @@ def profile_ctx(engine: ProfilingEngine | None = 'pyinstrument') -> Iterator[lis
     Parameters
     ----------
     engine: str
-      The profiling engine, e.g. 'pyinstrument', 'snakeviz' or 'memray'
+      The profiling engine, e.g. 'pyinstrument', 'snakeviz', 'memray' or 'tachyon'
 
     Returns
     -------
@@ -215,9 +306,12 @@ def profile_ctx(engine: ProfilingEngine | None = 'pyinstrument') -> Iterator[lis
         tmp_file = f'{tempfile.gettempdir()}/tmp{uuid.uuid4().hex}'
         tracker = memray.Tracker(tmp_file)
         tracker.__enter__()
+    elif engine == 'tachyon':
+        tachyon = TachyonSession()
+        tachyon.start()
     elif engine is None:
         pass
-    sessions: list[Profile | bytes | Session] = []
+    sessions: list[Profile | bytes | Session | TachyonSession] = []
     yield sessions
     if engine == 'pyinstrument':
         sessions.append(prof.stop())
@@ -228,6 +322,9 @@ def profile_ctx(engine: ProfilingEngine | None = 'pyinstrument') -> Iterator[lis
         tracker.__exit__(None, None, None)
         sessions.append(open(tmp_file, 'rb').read())
         os.remove(tmp_file)
+    elif engine == 'tachyon':
+        tachyon.stop()
+        sessions.append(tachyon)
 
 
 def profile(name: str, engine: ProfilingEngine = 'pyinstrument') -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
@@ -240,7 +337,7 @@ def profile(name: str, engine: ProfilingEngine = 'pyinstrument') -> Callable[[Ca
     name: str
       A unique name for the profiling session.
     engine: str
-      The profiling engine, e.g. 'pyinstrument', 'snakeviz' or 'memray'
+      The profiling engine, e.g. 'pyinstrument', 'snakeviz', 'memray' or 'tachyon'
     """
     if not isinstance(name, str):
         raise ValueError("Profiler must be given a name.")
