@@ -10,6 +10,7 @@ blocks on the pages agree with the files they include.
 
 """
 import ast
+import importlib.util
 import logging
 import os
 import re
@@ -356,3 +357,54 @@ def test_tutorial_apps_are_included():
     included = {path for page in doc_files for path, _ in _literalincludes(page)}
     orphans = [_app_id(app) for app in tutorial_apps if app.resolve() not in included]
     assert not orphans, f"No tutorial page includes the app.py of {orphans}"
+
+
+def _ui_reference():
+    path = DOC_PATH / "_ext" / "ui_reference.py"
+    spec = importlib.util.spec_from_file_location("_panel_docs_ui_reference", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@doc_available
+def test_ui_reference_plain_page(tmp_path):
+    import nbformat
+    nb = nbformat.v4.new_notebook(cells=[
+        nbformat.v4.new_markdown_cell(
+            "See [JSComponent](JSComponent.ipynb#examples), [Viewer](Viewer.md), "
+            "[guide](../../how_to/index.ipynb) and ![image](assets/logo.ipynb)."
+        ),
+        nbformat.v4.new_code_cell("import panel as pn"),
+        nbformat.v4.new_code_cell('md = """\n```python\nx = 1\n```\n"""'),
+    ])
+    notebook = tmp_path / "Example.ipynb"
+    nbformat.write(nb, notebook)
+
+    page = _ui_reference()._plain_page(notebook)
+
+    assert "[JSComponent](JSComponent.md#examples)" in page
+    assert "[Viewer](Viewer.md)" in page
+    assert "[guide](../../how_to/index.ipynb)" in page
+    assert "![image](assets/logo.ipynb)" in page
+    assert "```{pyodide}\nimport panel as pn\n```" in page
+    assert '````{pyodide}\nmd = """\n```python' in page
+
+
+@ref_available
+@doc_available
+def test_ui_reference_custom_component_links_resolve():
+    ui_reference = _ui_reference()
+    notebooks = sorted((REF_PATH / ui_reference.CUSTOM_SECTION).glob("*.ipynb"))
+    assert notebooks
+    page_dir = DOC_PATH / "reference" / ui_reference.CUSTOM_SECTION
+    for notebook in notebooks:
+        page = ui_reference._plain_page(notebook)
+        for target in re.findall(r"(?<!!)\]\(([^)#\s]+)(?:#[^)]*)?\)", page):
+            if "://" in target or target.startswith("mailto:"):
+                continue
+            resolved = (page_dir / target).resolve()
+            sibling = REF_PATH / ui_reference.CUSTOM_SECTION / Path(target).with_suffix(".ipynb").name
+            assert resolved.is_file() or (resolved.parent == page_dir and sibling.is_file()), (
+                f"{notebook.name} links to missing page {target}"
+            )
