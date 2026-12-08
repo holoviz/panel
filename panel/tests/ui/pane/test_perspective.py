@@ -408,11 +408,8 @@ def test_perspective_theme_from_ui(page, perspective_data):
 
 
 def test_perspective_theme_follows_config(page, perspective_data):
-    config.theme = 'dark'
-    try:
+    with config.set(theme='dark'):
         perspective = Perspective(perspective_data)
-    finally:
-        config.theme = 'default'
 
     serve_component(page, perspective)
 
