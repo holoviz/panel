@@ -778,8 +778,8 @@ class BaseTable(ReactiveData, Widget):
                 val = col.dtype.type(val)
             elif col.dtype.kind in 'iu' and np.isscalar(val):
                 # Casting would truncate e.g. 1.5 to 1
-                fval = float(val)
-                val = col.dtype.type(val) if fval == int(fval) else fval
+                fval = float(val)  # type: ignore[arg-type]
+                val = col.dtype.type(val) if fval.is_integer() else fval
             elif col.dtype.kind != 'O':
                 val = col.dtype.type(val)
             if op == '=':
