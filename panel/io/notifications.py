@@ -113,6 +113,25 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
     A notification area that displays notifications using the Notyf library.
     """
 
+    height = param.Integer(default=0, bounds=(0, None), allow_None=True, doc="""
+        The height of the component (in pixels).""")
+
+    sizing_mode: t.Literal[
+        'fixed', 'stretch_width', 'stretch_height', 'stretch_both',
+        'scale_width', 'scale_height', 'scale_both'
+    ] | None = param.Selector(
+        default='fixed',
+        objects=[
+            'fixed', 'stretch_width', 'stretch_height', 'stretch_both',
+            'scale_width', 'scale_height', 'scale_both', None,
+        ],
+        doc="""
+        How the component should size itself.""",
+    )  # type: ignore[assignment, ty:invalid-assignment]
+
+    width = param.Integer(default=0, bounds=(0, None), allow_None=True, doc="""
+        The width of the component (in pixels).""")
+
     _clear = param.Integer(default=0)
 
     types = param.List(default=[
