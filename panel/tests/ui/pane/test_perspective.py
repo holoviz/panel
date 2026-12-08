@@ -286,7 +286,7 @@ def test_perspective_update_object_keeps_config(page, perspective_data):
     perspective.object = perspective_data.iloc[:3]
 
     wait_until(lambda: _num_rows(page) == 3, page)
-    assert _save(page)['group_by'] == ['B']
+    wait_until(lambda: _save(page)['group_by'] == ['B'], page)
 
 
 def test_perspective_update_object_new_schema(page, perspective_data):
@@ -523,8 +523,11 @@ def test_perspective_columns_config(page, perspective_data):
 
     perspective.columns_config = {'C': {'string_color_mode': 'foreground', 'format': 'bold'}}
 
-    wait_until(lambda: _save(page)['columns_config'].get('C', {}).get('bold') is True, page)
-    assert 'A' not in _save(page)['columns_config']
+    def updated():
+        config = _save(page)['columns_config']
+        return 'A' not in config and config.get('C', {}).get('bold') is True
+
+    wait_until(updated, page)
 
 
 def test_perspective_remove_frees_table(page, perspective_data):
