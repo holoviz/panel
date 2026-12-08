@@ -95,7 +95,7 @@ def test_render_tachyon_combines_sessions():
 
 
 def test_render_tachyon_no_samples():
-    session = TachyonSession()
+    session = TachyonSession(interval_usec=10_000_000)
     session.start()
     session.stop()
 
@@ -146,3 +146,43 @@ def test_profiling_tabs_follow_dark_theme(tachyon_profiles):
 
     tabs.dark_theme = True
     assert "&quot;dark&quot;" in tabs[0].object
+
+
+def test_profile_ctx_tachyon_trims_frames_below_caller():
+    def caller():
+        with profile_ctx("tachyon") as sessions:
+            _busy()
+        return sessions[0]
+
+    session = caller()
+
+    roots = {
+        thread.frame_info[-1].funcname
+        for stack, _ in session.samples
+        for interp in stack
+        for thread in interp.threads
+    }
+    assert roots == {caller.__qualname__}
+
+
+def _tachyon_threads():
+    return [t for t in threading.enumerate() if t.name == "panel-tachyon"]
+
+
+def test_profile_ctx_tachyon_stops_on_exception():
+    with pytest.raises(ValueError):
+        with profile_ctx("tachyon"):
+            raise ValueError
+
+    assert _tachyon_threads() == []
+
+
+def test_profile_decorator_tachyon_stops_on_exception(tachyon_profiles):
+    @profile("tachyon-test", engine="tachyon")
+    def func():
+        raise ValueError
+
+    with pytest.raises(ValueError):
+        func()
+
+    assert _tachyon_threads() == []

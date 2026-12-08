@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import io
 import os
 import re
@@ -19,6 +20,7 @@ from .state import state
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from types import FrameType
 
     from pyinstrument.session import Session
 
@@ -36,7 +38,7 @@ class TachyonSession:
     statistical sampling profiler added in Python 3.15.
     """
 
-    def __init__(self, interval_usec: int = TACHYON_INTERVAL_USEC):
+    def __init__(self, interval_usec: int = TACHYON_INTERVAL_USEC, root: FrameType | None = None):
         if sys.version_info < (3, 15):
             raise RuntimeError("The tachyon profiler requires Python 3.15 or later.")
         from profiling.sampling.sample import SampleProfiler
@@ -45,6 +47,14 @@ class TachyonSession:
         self.samples: list[tuple[t.Any, list[int]]] = []
         self.duration = 0.0
         self._target = threading.get_native_id()
+        # Frames below root, outermost first, are trimmed from every sample so the
+        # flamegraph starts where profiling was requested, like pyinstrument does.
+        self._base: list[tuple[str, str]] = []
+        frame = root.f_back if root else None
+        while frame:
+            self._base.append((frame.f_code.co_filename, frame.f_code.co_qualname))
+            frame = frame.f_back
+        self._base.reverse()
         self._profiler = SampleProfiler(os.getpid(), interval_usec, all_threads=True)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name='panel-tachyon')
@@ -64,7 +74,9 @@ class TachyonSession:
                 break
             stack = [
                 type(interp)((interp.interpreter_id, threads)) for interp in stack
-                if (threads := [th for th in interp.threads if th.thread_id == self._target])
+                if (threads := [
+                    self._trim(th) for th in interp.threads if th.thread_id == self._target
+                ])
             ]
             # Consecutive identical stacks are stored once with a weight, like the CLI sampler does.
             if stack != prev and timestamps:
@@ -75,6 +87,16 @@ class TachyonSession:
         if timestamps:
             self.samples.append((prev, timestamps))
         self.duration = time.perf_counter() - start
+
+    def _trim(self, thread):
+        n = len(self._base)
+        frames = thread.frame_info
+        if not n or len(frames) <= n:
+            return thread
+        outer = frames[:-n - 1:-1]
+        if any((f.filename, f.funcname) != base for f, base in zip(outer, self._base, strict=True)):
+            return thread
+        return copy.replace(thread, frame_info=frames[:-n])
 
     def start(self):
         self._thread.start()
@@ -178,10 +200,14 @@ def render_tachyon(sessions, dark_theme=None):
             n_samples += len(timestamps)
         duration += session.duration
     collector.set_stats(interval, duration, n_samples / duration if duration else 0, 0, 0)
-    data = collector._convert_to_flamegraph_format()
-    if not data.get('children'):
-        return escape("<h2><b>No samples were captured</b></h2>"), ""
-    html = collector._create_flamegraph_html(data)
+    # These collector methods are private to the stdlib and may change between releases.
+    try:
+        data = collector._convert_to_flamegraph_format()
+        if not data.get('children'):
+            return escape("<h2><b>No samples were captured</b></h2>"), ""
+        html = collector._create_flamegraph_html(data)
+    except Exception:
+        return escape("<h2><b>Rendering tachyon session failed</b></h2>"), ""
     if dark_theme is not None:
         # The report picks its theme on DOMContentLoaded, after the body scripts have run.
         theme = 'dark' if dark_theme else 'light'
@@ -307,24 +333,27 @@ def profile_ctx(engine: ProfilingEngine | None = 'pyinstrument') -> Iterator[lis
         tracker = memray.Tracker(tmp_file)
         tracker.__enter__()
     elif engine == 'tachyon':
-        tachyon = TachyonSession()
+        # 0 is this generator, 1 is __enter__ and 2 the frame that entered the with block.
+        tachyon = TachyonSession(root=sys._getframe(2))
         tachyon.start()
     elif engine is None:
         pass
     sessions: list[Profile | bytes | Session | TachyonSession] = []
-    yield sessions
-    if engine == 'pyinstrument':
-        sessions.append(prof.stop())
-    elif engine == 'snakeviz':
-        profile.disable()
-        sessions.append(profile)
-    elif engine == 'memray':
-        tracker.__exit__(None, None, None)
-        sessions.append(open(tmp_file, 'rb').read())
-        os.remove(tmp_file)
-    elif engine == 'tachyon':
-        tachyon.stop()
-        sessions.append(tachyon)
+    try:
+        yield sessions
+    finally:
+        if engine == 'pyinstrument':
+            sessions.append(prof.stop())
+        elif engine == 'snakeviz':
+            profile.disable()
+            sessions.append(profile)
+        elif engine == 'memray':
+            tracker.__exit__(None, None, None)
+            sessions.append(open(tmp_file, 'rb').read())
+            os.remove(tmp_file)
+        elif engine == 'tachyon':
+            tachyon.stop()
+            sessions.append(tachyon)
 
 
 def profile(name: str, engine: ProfilingEngine = 'pyinstrument') -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
