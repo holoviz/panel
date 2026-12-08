@@ -20,7 +20,9 @@ PANEL_BASE = HERE.parent.parent
 # notebooks must be generated from its panel.ui and docs extension.
 sys.path.insert(0, str(PANEL_BASE))
 
-from doc._ext.ui_reference import _material_examples, reference_pages
+from doc._ext.ui_reference import (
+    CUSTOM_SECTION, _material_examples, reference_pages,
+)
 
 EXAMPLES_DIR = PANEL_BASE / 'examples'
 LITE_FILES = PANEL_BASE / 'lite' / 'files'
@@ -28,7 +30,8 @@ DOC_DIR = PANEL_BASE / 'doc'
 BASE_DEPENDENCIES = []
 MINIMUM_VERSIONS = {}
 
-INLINE_DIRECTIVE = re.compile(r'\{.*\}`.*`\s*')
+# Only MyST roles, not braces inside inline code such as `${value()}`.
+INLINE_DIRECTIVE = re.compile(r'(?<![^\s(\[])\{[\w:-]+\}`[^`]*`\s*')
 
 # Add piplite command to notebooks
 with open(DOC_DIR / 'pyodide_dependencies.json', encoding='utf8') as file:
@@ -191,6 +194,9 @@ def copy_examples():
             continue
         nbpath = pathlib.Path(nb)
         relative = nbpath.relative_to(EXAMPLES_DIR)
+        if relative.parts[:2] == ('reference', CUSTOM_SECTION):
+            # Served from reference/custom_components by generate_ui_reference.
+            continue
         if relative.parts[0] == 'reference':
             # The website serves the classic reference under reference/classic.
             relative = pathlib.Path('reference', 'classic', *relative.parts[1:])
@@ -216,6 +222,9 @@ def generate_ui_reference():
             if classic:
                 # The website page redirects to the classic page, so serve the same notebook.
                 _copy_notebook(classic, out)
+            elif section == CUSTOM_SECTION:
+                # Serve the original notebook rather than round-tripping it through Markdown.
+                _copy_notebook(EXAMPLES_DIR / 'reference' / section / f'{name}.ipynb', out)
             else:
                 nb = convert_md_to_nb(io.StringIO(f'# {name}\n\n{content}\n'))
                 _write_notebook(nb, nbpath, out)
