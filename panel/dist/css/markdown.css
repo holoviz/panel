@@ -13,7 +13,7 @@
   border: 1px solid var(--code-error, #ff5370);
 } /* Error */
 .codehilite .esc {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-name, #eeffff);
 } /* Escape */
 .codehilite .g {
   color: var(--code-generic, #efffff);
@@ -23,7 +23,7 @@
   font-weight: bold;
 } /* Keyword */
 .codehilite .l {
-  color: var(--code-string, #c3e88d);
+  color: var(--code-name, #eeffff);
   font-weight: bold;
 } /* Literal */
 .codehilite .n {
@@ -33,7 +33,7 @@
   color: var(--code-operator, #89ddff);
 } /* Operator */
 .codehilite .p {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-name, #eeffff);
 } /* Punctuation */
 .codehilite .ch {
   color: var(--code-comment, #546e7a);
@@ -62,32 +62,32 @@
   color: var(--code-error, #ff5370);
 } /* Generic.Deleted */
 .codehilite .ge {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-generic, #efffff);
   font-style: italic;
 } /* Generic.Emph */
 .codehilite .gr {
   color: var(--code-error, #ff5370);
 } /* Generic.Error */
 .codehilite .gh {
-  color: var(--code-string, #c3e88d);
+  color: var(--code-generic, #efffff);
   font-weight: bold;
 } /* Generic.Heading */
 .codehilite .gi {
   color: var(--code-string, #c3e88d);
 } /* Generic.Inserted */
 .codehilite .go {
-  color: var(--code-comment, #546e7a);
+  color: var(--code-generic, #efffff);
 } /* Generic.Output */
 .codehilite .gp {
-  color: var(--code-class, #ffcb6b);
+  color: var(--code-generic, #efffff);
   font-weight: bold;
 } /* Generic.Prompt */
 .codehilite .gs {
-  color: var(--code-error, #ff5370);
+  color: var(--code-generic, #efffff);
   font-weight: bold;
 } /* Generic.Strong */
 .codehilite .gu {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-generic, #efffff);
   font-weight: bold;
 } /* Generic.Subheading */
 .codehilite .gt {
@@ -102,11 +102,11 @@
   font-weight: bold;
 } /* Keyword.Declaration */
 .codehilite .kn {
-  color: var(--code-constant, #89ddff);
+  color: var(--code-keyword, #bb80b3);
   font-weight: bold;
 } /* Keyword.Namespace */
 .codehilite .kp {
-  color: var(--code-constant, #89ddff);
+  color: var(--code-keyword, #bb80b3);
 } /* Keyword.Pseudo */
 .codehilite .kr {
   color: var(--code-keyword, #bb80b3);
@@ -116,7 +116,7 @@
   color: var(--code-keyword, #bb80b3);
 } /* Keyword.Type */
 .codehilite .ld {
-  color: var(--code-string, #c3e88d);
+  color: var(--code-name, #eeffff);
 } /* Literal.Date */
 .codehilite .m {
   color: var(--code-number, #f78c6c);
@@ -125,10 +125,10 @@
   color: var(--code-string, #c3e88d);
 } /* Literal.String */
 .codehilite .na {
-  color: var(--code-keyword, #bb80b3);
+  color: var(--code-name, #eeffff);
 } /* Name.Attribute */
 .codehilite .nb {
-  color: var(--code-function, #82aaff);
+  color: var(--code-name, #eeffff);
 } /* Name.Builtin */
 .codehilite .nc {
   color: var(--code-class, #ffcb6b);
@@ -141,7 +141,7 @@
   color: var(--code-function, #82aaff);
 } /* Name.Decorator */
 .codehilite .ni {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-name, #eeffff);
   font-weight: bold;
 } /* Name.Entity */
 .codehilite .ne {
@@ -152,34 +152,31 @@
   color: var(--code-function, #82aaff);
 } /* Name.Function */
 .codehilite .nl {
-  color: var(--code-function, #82aaff);
+  color: var(--code-name, #eeffff);
 } /* Name.Label */
 .codehilite .nn {
-  color: var(--code-class, #ffcb6b);
+  color: var(--code-name, #eeffff);
   font-weight: bold;
 } /* Name.Namespace */
 .codehilite .nt {
-  color: var(--code-error, #ff5370);
+  color: var(--code-name, #eeffff);
   font-weight: bold;
 } /* Name.Tag */
-.codehilite .np {
-  color: var(--code-class, #ffcb6b);
-} /* Name.Property */
 .codehilite .nx {
-  color: var(--code-generic, #efffff);
+  color: var(--code-name, #eeffff);
 } /* Name.Other */
 .codehilite .nv {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-name, #eeffff);
 } /* Name.Variable */
 .codehilite .ow {
   color: var(--code-operator, #89ddff);
   font-weight: bold;
 } /* Operator.Word */
 .codehilite .pm {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-name, #eeffff);
 } /* Punctuation.Marker */
 .codehilite .py {
-  color: var(--code-class, #ffcb6b);
+  color: var(--code-name, #eeffff);
 } /* Name.Property */
 .codehilite .w {
   color: var(--code-name, #eeffff);
@@ -200,7 +197,7 @@
   color: var(--code-number, #f78c6c);
 } /* Literal.Number.Oct */
 .codehilite .sa {
-  color: var(--code-keyword, #bb80b3);
+  color: var(--code-string, #c3e88d);
 } /* Literal.String.Affix */
 .codehilite .sb {
   color: var(--code-string, #c3e88d);
@@ -209,55 +206,55 @@
   color: var(--code-string, #c3e88d);
 } /* Literal.String.Char */
 .codehilite .dl {
-  color: var(--code-name, #eeffff);
+  color: var(--code-string, #c3e88d);
 } /* Literal.String.Delimiter */
 .codehilite .sd {
-  color: var(--code-comment, #546e7a);
+  color: var(--code-string, #c3e88d);
   font-style: italic;
 } /* Literal.String.Doc */
 .codehilite .s2 {
   color: var(--code-string, #c3e88d);
 } /* Literal.String.Double */
 .codehilite .se {
-  color: var(--code-name, #eeffff);
+  color: var(--code-string, #c3e88d);
   font-weight: bold;
 } /* Literal.String.Escape */
 .codehilite .sh {
   color: var(--code-string, #c3e88d);
 } /* Literal.String.Heredoc */
 .codehilite .si {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-string, #c3e88d);
   font-weight: bold;
 } /* Literal.String.Interpol */
 .codehilite .sx {
   color: var(--code-string, #c3e88d);
 } /* Literal.String.Other */
 .codehilite .sr {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-string, #c3e88d);
 } /* Literal.String.Regex */
 .codehilite .s1 {
   color: var(--code-string, #c3e88d);
 } /* Literal.String.Single */
 .codehilite .ss {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-string, #c3e88d);
 } /* Literal.String.Symbol */
 .codehilite .bp {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-name, #eeffff);
 } /* Name.Builtin.Pseudo */
 .codehilite .fm {
   color: var(--code-function, #82aaff);
 } /* Name.Function.Magic */
 .codehilite .vc {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-name, #eeffff);
 } /* Name.Variable.Class */
 .codehilite .vg {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-name, #eeffff);
 } /* Name.Variable.Global */
 .codehilite .vi {
-  color: var(--code-operator, #89ddff);
+  color: var(--code-name, #eeffff);
 } /* Name.Variable.Instance */
 .codehilite .vm {
-  color: var(--code-function, #82aaff);
+  color: var(--code-name, #eeffff);
 } /* Name.Variable.Magic */
 .codehilite .il {
   color: var(--code-number, #f78c6c);
