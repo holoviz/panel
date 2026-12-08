@@ -162,7 +162,9 @@ class ChatStep(Card):
                     if isinstance(last, Alert) and last.escape:
                         last.object = f"{last.object}\n{exc_msg}"
                     else:
-                        self.append(Alert(exc_msg, alert_type="danger", escape=True))
+                        from ..theme.base import resolve_role
+                        error_kwargs = {'traceback' if self.context_exception == "verbose" else 'message': exc_msg}
+                        self.append(resolve_role('traceback')(**error_kwargs))
             self.status = "failed"
             if self.context_exception == "raise":
                 return False

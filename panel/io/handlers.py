@@ -241,6 +241,7 @@ def autoreload_handle_exception(handler, module, e):
 
     from ..layout import Column
     from ..pane import Alert
+    from ..theme.base import resolve_role
 
     # Clean up module
     del sys.modules[module.__name__]
@@ -249,32 +250,23 @@ def autoreload_handle_exception(handler, module, e):
     except ValueError:
         pass
 
-    # Create full error text for copying
-    full_error_text = f"{type(e).__name__}: {str(e)}\n\n{traceback.format_exc()}"
-
-    # Create copy button using ButtonIcon with absolute positioning
-    copy_button = _create_copy_button(full_error_text)
-
-    # Create the main error alert with relative positioning
-    error_alert = Alert(
-        _ANSI_ESCAPE.sub('', full_error_text),
-        alert_type='danger',
-        escape=True,
-        margin=5,
-        sizing_mode='stretch_width',
-        styles={'position': 'relative', 'padding-right': '2.5rem'}
+    title = _ANSI_ESCAPE.sub('', f"{type(e).__name__}: {str(e)}")
+    trace = _ANSI_ESCAPE.sub('', traceback.format_exc())
+    error = resolve_role('traceback')(
+        e, title=title, traceback=trace, margin=5, sizing_mode='stretch_width'
     )
-
-    # Create container with the alert and positioned button
-    error_container = Column(
-        error_alert,
-        copy_button,
-        margin=0,
-        sizing_mode='stretch_width',
-        styles={'position': 'relative'}
-    )
-
-    error_container.servable()
+    if isinstance(error, Alert):
+        # The classic Alert has no copy button of its own
+        error.styles = {'position': 'relative', 'padding-right': '2.5rem'}
+        copy_button = _create_copy_button(f"{type(e).__name__}: {str(e)}\n\n{traceback.format_exc()}")
+        error = Column(
+            error,
+            copy_button,
+            margin=0,
+            sizing_mode='stretch_width',
+            styles={'position': 'relative'}
+        )
+    error.servable()
 
 def _create_copy_button(full_error_text):
     from ..widgets import ButtonIcon
@@ -360,26 +352,25 @@ def run_app(handler, module, doc: Document, post_run=None, allow_empty: bool = F
             record_modules(handler=handler)
         ):
             runner = getattr(handler, '_runner', None)
+            from ..theme.base import resolve_role
             if isinstance(handler, FunctionHandler):
-                from ..pane import Alert
                 try:
                     handler._func(doc)
                 except Exception as e:
                     error_message = ''.join(traceback.format_exception(None, e, e.__traceback__))
                     print(error_message)  # noqa
-                    Alert(
-                        error_message, alert_type='danger', escape=True,
-                        margin=5, sizing_mode='stretch_width'
+                    resolve_role('traceback')(
+                        traceback=error_message, margin=5, sizing_mode='stretch_width'
                     ).servable()
             elif runner is None or runner.error:
-                from ..pane import Alert
                 if runner is None:
                     error, detail = 'Missing runner', 'Application handler did not provide a way to run the application.'
+                    error_kwargs = {'title': error, 'message': detail}
                 else:
                     error, detail = runner.error, runner.error_detail
-                Alert(
-                    f'{error}\n\n{detail}', alert_type='danger', escape=True,
-                    margin=5, sizing_mode='stretch_width'
+                    error_kwargs = {'title': error, 'traceback': detail}
+                resolve_role('traceback')(
+                    **error_kwargs, margin=5, sizing_mode='stretch_width'
                 ).servable()
             else:
                 handler._runner.run(module, post_check)

@@ -25,7 +25,6 @@ from ..layout import (
     Column, Feed, ListLike, ListPanel, WidgetBox,
 )
 from ..layout.card import Card
-from ..pane.alert import Alert
 from ..pane.image import SVG, ImageBase
 from ..pane.markup import HTML, Markdown
 from ..util import to_async_gen
@@ -47,8 +46,11 @@ if t.TYPE_CHECKING:
     from ..widgets import Widget
 
 
-def _render_exception(text: str) -> Alert:
-    return Alert(text, alert_type="danger", escape=True)
+def _render_exception(text: str) -> Viewable:
+    from ..theme.base import resolve_role
+    if text.startswith('Traceback (most recent call last)'):
+        return resolve_role('traceback')(traceback=text)
+    return resolve_role('traceback')(message=text)
 
 
 PLACEHOLDER_SVG = """
