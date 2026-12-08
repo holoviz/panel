@@ -251,12 +251,41 @@ def _source(name: str, scheme: int) -> str | Palette:
 
 
 @functools.cache
+def _palette(name: str, scheme: int) -> Palette:
+    source = _source(name, scheme)
+    return resolve_palette(source) if isinstance(source, dict) else pygments_palette(source)
+
+
+def _theme_names(theme: str | tuple[str, str]) -> tuple[str, str]:
+    if isinstance(theme, tuple):
+        if len(theme) != 2 or not all(isinstance(name, str) for name in theme):
+            raise ValueError(
+                f'A code theme tuple must hold a light and a dark theme name, not {theme!r}.'
+            )
+        return theme
+    elif isinstance(theme, str):
+        return theme, theme
+    raise ValueError(f'A code theme must be a name or a (light, dark) tuple, not {theme!r}.')
+
+
+def code_theme_palettes(theme: str | tuple[str, str]) -> tuple[Palette, Palette]:
+    """
+    Returns the light and the dark palette of a code theme, which map
+    the variable of every token, without its ``--code-`` prefix, to its
+    color.
+
+    The theme takes the same values as ``code_theme_css``. Panel's own
+    palette refers to ``var(--code-bg-color)`` and
+    ``var(--code-text-color)`` for its block background and text color.
+    """
+    light, dark = _theme_names(theme)
+    return dict(_palette(light, 0)), dict(_palette(dark, 1))
+
+
+@functools.cache
 def _code_theme_css(light: str, dark: str) -> str:
     light_source, dark_source = _source(light, 0), _source(dark, 1)
-    light_palette, dark_palette = (
-        resolve_palette(source) if isinstance(source, dict) else pygments_palette(source)
-        for source in (light_source, dark_source)
-    )
+    light_palette, dark_palette = _palette(light, 0), _palette(dark, 1)
     declarations = []
     for var, light_color in light_palette.items():
         dark_color = dark_palette[var]
@@ -292,16 +321,6 @@ def code_theme_css(theme: str | tuple[str, str]) -> str:
     a tuple too, and on its own returns an empty stylesheet so that the
     theme keeps defining the colors.
     """
-    if isinstance(theme, tuple):
-        if len(theme) != 2 or not all(isinstance(name, str) for name in theme):
-            raise ValueError(
-                f'A code theme tuple must hold a light and a dark theme name, not {theme!r}.'
-            )
-        light, dark = theme
-    elif isinstance(theme, str):
-        if theme == 'default':
-            return ''
-        light = dark = theme
-    else:
-        raise ValueError(f'A code theme must be a name or a (light, dark) tuple, not {theme!r}.')
-    return _code_theme_css(light, dark)
+    if theme == 'default':
+        return ''
+    return _code_theme_css(*_theme_names(theme))

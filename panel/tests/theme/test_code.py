@@ -4,8 +4,8 @@ import re
 import pytest
 
 from panel.theme.code import (
-    CODE_TOKENS, PANEL_DARK, PANEL_LIGHT, code_theme_css, pygments_palette,
-    resolve_palette, token_variable,
+    CODE_TOKENS, PANEL_DARK, PANEL_LIGHT, code_theme_css, code_theme_palettes,
+    pygments_palette, resolve_palette, token_variable,
 )
 
 CSS = pathlib.Path(__file__).parents[2] / 'theme' / 'css'
@@ -148,3 +148,53 @@ def test_code_theme_css_unknown_name():
     pytest.importorskip('pygments')
     with pytest.raises(ValueError, match="Unknown code theme 'nope'"):
         code_theme_css(('monokai', 'nope'))
+
+
+def test_code_theme_palettes_default_is_panel_palette():
+    light, dark = code_theme_palettes('default')
+    assert light == dark == resolve_palette(PANEL_DARK)
+
+
+def test_code_theme_palettes_preset_per_scheme():
+    pytest.importorskip('pygments')
+    light, dark = code_theme_palettes('github')
+    assert light == resolve_palette(PANEL_LIGHT)
+    assert dark == pygments_palette('github-dark')
+
+
+def test_code_theme_palettes_pygments_style_in_both_schemes():
+    pytest.importorskip('pygments')
+    assert code_theme_palettes('monokai') == (pygments_palette('monokai'),) * 2
+
+
+def test_code_theme_palettes_tuple_resolves_presets_per_scheme():
+    pytest.importorskip('pygments')
+    light, dark = code_theme_palettes(('solarized', 'default'))
+    assert light == pygments_palette('solarized-light')
+    assert dark == resolve_palette(PANEL_DARK)
+
+
+def test_code_theme_palettes_match_code_theme_css():
+    pytest.importorskip('pygments')
+    light, dark = code_theme_palettes(('github', 'monokai'))
+    declared = _declarations(code_theme_css(('github', 'monokai')))
+    assert set(declared) == set(light) == set(dark)
+    assert declared['keyword'] == f"light-dark({light['keyword']}, {dark['keyword']})"
+
+
+def test_code_theme_palettes_returns_copies():
+    pytest.importorskip('pygments')
+    code_theme_palettes('monokai')[0]['keyword'] = '#000000'
+    assert code_theme_palettes('monokai')[0]['keyword'] == pygments_palette('monokai')['keyword']
+
+
+@pytest.mark.parametrize('theme', [('monokai',), ('monokai', 1), None, 1])
+def test_code_theme_palettes_invalid(theme):
+    with pytest.raises(ValueError, match='code theme'):
+        code_theme_palettes(theme)
+
+
+def test_code_theme_palettes_unknown_name():
+    pytest.importorskip('pygments')
+    with pytest.raises(ValueError, match="Unknown code theme 'nope'"):
+        code_theme_palettes('nope')
