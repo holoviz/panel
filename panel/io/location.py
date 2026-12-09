@@ -195,6 +195,10 @@ _WARNED: set[str] = set()
 _UNSAFE_PATH_CHARS = re.compile(r'[\\?#\x00-\x1f\x7f]')
 
 
+def _has_dot_segment(value: str) -> bool:
+    return any(piece in ('.', '..') for piece in value.split('/'))
+
+
 def _collect_names(names: list[str], *events: param.parameterized.Event) -> None:
     names.extend(e.name for e in events)
 
@@ -887,8 +891,8 @@ class Location(Syncable):
     def _render_path(self) -> str | None:
         """
         The pathname the synced parameters encode, or None if a value
-        would be a ``.`` or ``..`` segment, which a browser removes from
-        the path, so that it could leave the root of the app.
+        has a ``.`` or ``..`` segment, which a browser removes from the
+        path, so that it could leave the root of the app.
         """
         route = self._path_route
         assert route is not None
@@ -903,7 +907,7 @@ class Location(Syncable):
             if value is None or value == '':
                 break
             segment = _path_segment(obj.param[name], value)
-            if any(piece in ('.', '..') for piece in (segment.split('/') if is_path else [segment])):
+            if _has_dot_segment(segment):
                 log.warning(
                     "The value %r of %r is not written to the path because it "
                     'contains a "." or ".." segment, which could leave the root of '
@@ -964,6 +968,16 @@ class Location(Syncable):
         values = self._route_values(self.pathname)
         if values is None:
             self._not_found()
+            return
+        if unsafe := {name: value for name, value in values.items() if _has_dot_segment(value)}:
+            self._not_found()
+            if route.on_error:
+                route.on_error(unsafe)
+            else:
+                log.warning(
+                    'The path %r is not applied because it contains a "." or ".." '
+                    "segment, which could leave the root of the app.", self.pathname
+                )
             return
         obj = route.parameterized
         mapped = {}
@@ -1040,9 +1054,10 @@ class Location(Syncable):
         The path ends before the first parameter that is None or empty,
         and literal segments after the last parameter are only included
         when every parameter is set. Parameters a path omits take the
-        values they had when synced. A value that would be a ``.`` or
-        ``..`` segment, which browsers remove from a path, is not written
-        to the URL.
+        values they had when synced. A value with a ``.`` or ``..``
+        segment, which browsers remove from a path, is not written to the
+        URL, and a path with one is not applied but treated like a value
+        the parameter rejects.
 
         For a reload to find the app again, serve it on the paths below
         its route with ``panel serve app.py --subpaths`` or

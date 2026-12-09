@@ -806,6 +806,63 @@ def test_location_sync_path_does_not_render_dot_segments(monkeypatch, route, val
     assert any('"." or ".."' in w for w in warnings)
 
 
+@pytest.mark.parametrize('pathname,values', [
+    ('/app/search/%2e%2e/%2e%2e/etc/passwd', {'path': '../../etc/passwd'}),
+    ('/app/search/..%2f..%2fetc/passwd', {'path': '../../etc/passwd'}),
+    ('/app/search/a/%2E', {'path': 'a/.'}),
+    ('/app/search/%2Fx/..', {'path': '/x/..'}),
+])
+def test_location_sync_path_rejects_incoming_dot_segments(served_location, pathname, values):
+    errors = []
+    doc = Document()
+    obj = RouteParameterized(path='safe')
+    with set_curdoc(doc):
+        location = served_location(pathname)
+        location.sync_path(obj, '/search/{path:path}', on_error=errors.append)
+    assert state._response_status[doc] == 404
+    assert errors == [values]
+    assert obj.path == 'safe'
+
+
+@pytest.mark.parametrize('pathname', ['/app/..%2fetc', '/app/%2E'])
+def test_location_sync_path_rejects_incoming_dot_segments_in_segment(served_location, monkeypatch, pathname):
+    warnings = []
+    monkeypatch.setattr(
+        'panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args)
+    )
+    doc = Document()
+    obj = RouteParameterized()
+    with set_curdoc(doc):
+        location = served_location(pathname)
+        location.sync_path(obj, '/{project}')
+    assert state._response_status[doc] == 404
+    assert obj.project == 'alpha'
+    assert any('"." or ".."' in w for w in warnings)
+
+
+def test_location_sync_path_rejects_dot_segments_set_by_frontend():
+    location = Location(pathname='/app')
+    location._anchor_path()
+    errors = []
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{path:path}', on_error=errors.append)
+    obj.path = 'docs/readme'
+    location.pathname = '/app/..%2F..%2Fetc/passwd'
+    assert obj.path == 'docs/readme'
+    assert errors == [{'path': '../../etc/passwd'}]
+
+
+def test_location_sync_path_does_not_render_dot_segments_within_segment(monkeypatch):
+    monkeypatch.setattr('panel.io.location.log.warning', lambda *args: None)
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{project}')
+    obj.project = 'ok'
+    obj.project = '../etc'
+    assert location.pathname == '/app/ok'
+
+
 @pytest.mark.parametrize('value,encoded', [
     ('/home/user', '%2Fhome/user'),
     ('//host/x', '%2F%2Fhost/x'),
