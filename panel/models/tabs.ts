@@ -2,6 +2,9 @@ import type * as p from "@bokehjs/core/properties"
 import * as tabs from "@bokehjs/styles/tabs.css"
 
 import {RangesUpdate} from "@bokehjs/core/bokeh_events"
+import {HasProps} from "@bokehjs/core/has_props"
+import type {DocumentChangedEvent} from "@bokehjs/document/events"
+import {ModelChangedEvent} from "@bokehjs/document/events"
 import type {Model} from "@bokehjs/model"
 import {Container} from "@bokehjs/core/layout/grid"
 import {Location} from "@bokehjs/core/enums"
@@ -29,6 +32,17 @@ function plots(model: Model): Plot[] {
   return [...model.references()].filter((ref): ref is Plot => ref instanceof Plot)
 }
 
+function has_models(value: unknown): boolean {
+  if (value instanceof HasProps) {
+    return true
+  } else if (Array.isArray(value)) {
+    return value.some(has_models)
+  } else if (value instanceof Map) {
+    return [...value.values()].some(has_models)
+  }
+  return false
+}
+
 function range_values(plot: Plot): number[] {
   const {x_range, y_range} = plot
   return [x_range.start, x_range.end, y_range.start, y_range.end]
@@ -43,6 +57,19 @@ export class TabsView extends BkTabsView {
   // in another tab changes the ranges they share.
   private _hidden_ranges: Map<Plot, number[]> = new Map()
 
+  // Collecting the plots walks every model below a tab, so it is only
+  // redone when a change in the document adds or removes models
+  private _tab_plots: Map<Model, Plot[]> | null = null
+
+  private _on_document_change = (event: DocumentChangedEvent): void => {
+    if (this._tab_plots != null && event instanceof ModelChangedEvent && has_models(event.value)) {
+      this._tab_plots = null
+      // A plot added to a hidden tab needs its ranges recorded before
+      // they can change
+      queueMicrotask(() => this._update_hidden_ranges())
+    }
+  }
+
   // build_views is not reentrant
   override update_children(): Promise<void> {
     const update = this._children_update.then(() => super.update_children())
@@ -52,6 +79,7 @@ export class TabsView extends BkTabsView {
 
   override connect_signals(): void {
     super.connect_signals()
+    this.model.document?.on_change(this._on_document_change)
     this.on_transitive_change(this.model.properties.tabs, () => {
       this._update_headers()
       this.update_active()
@@ -65,6 +93,23 @@ export class TabsView extends BkTabsView {
     }
   }
 
+  override disconnect_signals(): void {
+    this.model.document?.remove_on_change(this._on_document_change)
+    super.disconnect_signals()
+  }
+
+  protected _plots(child: Model): Plot[] {
+    if (this._tab_plots == null) {
+      this._tab_plots = new Map()
+    }
+    let tab_plots = this._tab_plots.get(child)
+    if (tab_plots == null) {
+      tab_plots = plots(child)
+      this._tab_plots.set(child, tab_plots)
+    }
+    return tab_plots
+  }
+
   override update_active(): void {
     super.update_active()
     this._update_child_visibility()
@@ -76,7 +121,7 @@ export class TabsView extends BkTabsView {
     const active = this.is_visible ? this.model.tabs[this.model.active]?.child : undefined
     const hidden_ranges = new Map<Plot, number[]>()
     for (const tab of this.model.tabs) {
-      for (const plot of plots(tab.child)) {
+      for (const plot of this._plots(tab.child)) {
         const previous = this._hidden_ranges.get(plot)
         const current = range_values(plot)
         if (tab.child !== active) {

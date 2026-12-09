@@ -4,7 +4,7 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
-from panel.layout import Tabs
+from panel.layout import Column, Tabs
 from panel.pane import HoloViews, Markdown
 from panel.pane.image import PNG
 from panel.tests.util import hv_available, serve_component, wait_until
@@ -107,3 +107,40 @@ def test_tabs_hidden_linked_plot_receives_range_on_activation(page):
     page.locator('.bk-tab').last.click()
 
     wait_until(lambda: ranges2[-1] == pytest.approx(zoomed), page)
+
+
+@hv_available
+def test_tabs_plot_added_to_hidden_tab_receives_range_on_activation(page):
+    import holoviews as hv
+
+    hv.extension('bokeh')
+
+    curve1 = hv.Curve([1, 2, 3]).opts(width=300, height=300, active_tools=['wheel_zoom'])
+    curve2 = hv.Curve([1, 2, 3]).opts(width=300, height=300)
+    ranges1, ranges2 = [], []
+    hv.streams.RangeXY(source=curve1).add_subscriber(lambda **kw: ranges1.append(kw['x_range']))
+    hv.streams.RangeXY(source=curve2).add_subscriber(lambda **kw: ranges2.append(kw['x_range']))
+    column = Column(Markdown('B'))
+    tabs = Tabs(('A', HoloViews(curve1)), ('B', column))
+
+    serve_component(page, tabs)
+
+    canvas = page.locator('.bk-Canvas').first
+    expect(canvas).to_be_visible()
+
+    column.append(HoloViews(curve2))
+    wait_until(lambda: page.evaluate(
+        "[...Bokeh.documents[0].all_models].filter((m) => m.type == 'Figure').length"
+    ) == 2, page)
+
+    box = canvas.bounding_box()
+    page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+    page.mouse.wheel(0, -500)
+
+    wait_until(lambda: len(ranges1) > 1, page)
+    zoomed = ranges1[-1]
+    assert not ranges2 or ranges2[-1] != pytest.approx(zoomed)
+
+    page.locator('.bk-tab').last.click()
+
+    wait_until(lambda: ranges2 and ranges2[-1] == pytest.approx(zoomed), page)
