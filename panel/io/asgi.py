@@ -870,7 +870,8 @@ class PanelASGI(BokehASGI):
         data = context.application.metadata
         if callable(data):
             data = data()
-        body = json.dumps({'url': display_route(context.url), 'data': data or {}}).encode()
+        url = None if context.url is None else display_route(context.url)
+        body = json.dumps({'url': url, 'data': data or {}}).encode()
         await self._respond(request, send, 200, body, 'application/json', head=head)
 
     async def _autoload(
