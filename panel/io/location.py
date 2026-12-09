@@ -910,12 +910,27 @@ class Location(Syncable):
                     "the app.", value, name
                 )
                 return None
-            parts += literals + [urlparse.quote(segment, safe='/' if is_path else '')]
+            encoded = urlparse.quote(segment, safe='/' if is_path else '')
+            if is_path:
+                # A leading slash would add an empty segment, and on an app
+                # served on the root of the server make the pathname start
+                # with "//", which a browser reads as the host of another
+                # origin. An encoded slash is decoded to the same value.
+                stripped = encoded.lstrip('/')
+                encoded = '%2F' * (len(encoded) - len(stripped)) + stripped
+            parts += literals + [encoded]
             literals = []
         else:
             parts += literals
         root = self.root
-        return f"{root}/{'/'.join(parts)}" if parts else (root or '/')
+        pathname = f"{root}/{'/'.join(parts)}" if parts else (root or '/')
+        if pathname.startswith('//'):
+            log.warning(
+                "The path %r is not written to the URL because a browser "
+                "reads a path starting with '//' as another host.", pathname
+            )
+            return None
+        return pathname
 
     def _update_path(self, *events: param.parameterized.Event) -> None:
         if self._syncing or self._path_route is None:
@@ -1019,7 +1034,9 @@ class Location(Syncable):
         The route lists the segments of the path, where ``{name}`` stands
         for the value of a parameter and other segments are literal, e.g.
         ``'/{project}/{view}'`` or ``'/user/{user}'``. A final segment
-        ``{name:path}`` takes the remainder of the path, slashes included.
+        ``{name:path}`` takes the remainder of the path, slashes included,
+        where leading slashes of its value are written encoded as ``%2F``
+        so that the path cannot start with ``//``.
         The path ends before the first parameter that is None or empty,
         and literal segments after the last parameter are only included
         when every parameter is set. Parameters a path omits take the

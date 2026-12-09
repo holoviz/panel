@@ -422,6 +422,7 @@ def test_get_location_params(protocol, host, uri, expected):
     assert params==expected
 
 
+
 @pytest.mark.parametrize('query,expected', [('02', '02'), ('007', '007'), ('2', 2)])
 def test_location_sync_select_numeric_looking_option(location, query, expected):
     from panel.widgets import Select
@@ -803,6 +804,54 @@ def test_location_sync_path_does_not_render_dot_segments(monkeypatch, route, val
     obj.param.update(**values)
     assert location.pathname == '/app/search/ok'
     assert any('"." or ".."' in w for w in warnings)
+
+
+@pytest.mark.parametrize('value,encoded', [
+    ('/home/user', '%2Fhome/user'),
+    ('//host/x', '%2F%2Fhost/x'),
+    ('/', '%2F'),
+    ('a//b', 'a//b'),
+])
+def test_location_sync_path_on_root_encodes_leading_slashes(value, encoded):
+    location = Location(pathname='/')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{path:path}')
+    obj.path = value
+    assert location.root == ''
+    assert location.pathname == f'/{encoded}'
+    assert not location.pathname.startswith('//')
+    obj.path = 'other'
+    location.pathname = f'/{encoded}'
+    assert obj.path == value
+
+
+def test_location_sync_path_round_trips_leading_slash_on_reload(monkeypatch):
+    monkeypatch.setattr('panel.io.location._app_route', lambda: '/{subpath:path}')
+    monkeypatch.setattr(type(state), 'route_params', property(lambda self: {'subpath': '/home/user'}))
+    location = Location(pathname='/%2Fhome/user')
+    location._anchor_path()
+    assert location.root == ''
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{path:path}')
+    assert obj.path == '/home/user'
+    obj.path = '/srv/data'
+    assert location.pathname == '/%2Fsrv/data'
+
+
+def test_location_sync_path_under_root_encodes_leading_slashes():
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, '/files/{path:path}')
+    obj.path = '/home/user'
+    assert location.pathname == '/app/files/%2Fhome/user'
+    obj.path = 'other'
+    location.pathname = '/app/files/%2Fhome/user'
+    assert obj.path == '/home/user'
+    # Paths written before leading slashes were encoded still apply
+    location.pathname = '/app/files//etc/hosts'
+    assert obj.path == '/etc/hosts'
 
 
 def test_location_sync_path_renders_dots_within_segments():
