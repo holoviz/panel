@@ -45,7 +45,7 @@ from ..io.document import _cleanup_doc
 from ..io.liveness import LivenessHandler
 from ..io.reload import record_modules, watch
 from ..io.resources import DIST_DIR
-from ..io.rest import REST_PROVIDERS
+from ..io.rest import get_rest_provider
 from ..io.server import (
     INDEX_HTML, _path_template_to_tornado_route, _quote_non_ascii,
     admin_auth_patterns, display_route, get_session_info_routes,
@@ -125,6 +125,27 @@ def _bound_port(server) -> int | None:
             if isinstance(address, tuple) and len(address) >= 2:
                 return address[1]
     return None
+
+
+class _DisplayRouteFilter(logging.Filter):
+    """
+    Rewrites the URLs Bokeh logs for the applications it serves from the
+    regex a route compiles to into the route it is reached on.
+    """
+
+    def __init__(self, routes: dict[str, str]):
+        super().__init__()
+        self.routes = routes
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        if msg.startswith('Bokeh app running at: '):
+            # Longest first, since a route can end in another one
+            for route, display in sorted(self.routes.items(), key=lambda item: -len(item[0])):
+                if msg.endswith(route):
+                    record.msg, record.args = msg[:-len(route)] + display, ()
+                    break
+        return True
 
 
 class AdminApplicationContext(ApplicationContext):
@@ -471,6 +492,11 @@ class Serve(_BkServe):
     _files: list[str] = []
     _static_dirs: dict[str, str] = {}
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # The routes the applications are reached on, by the regex each compiles to
+        self._display_routes: dict[str, str] = {}
+
     def customize_applications(self, args, applications):
         if args.index and not args.index.endswith('.html'):
             index = args.index.split(os.path.sep)[-1]
@@ -495,7 +521,20 @@ class Serve(_BkServe):
                 _quote_non_ascii(_path_template_to_tornado_route(route)): app
                 for route, app in applications.items()
             }
+            self._display_routes.update({
+                route: display for route in applications
+                if (display := display_route(route)) != route
+            })
         return super().customize_applications(args, applications)
+
+    def customize_server(self, server):
+        display_routes = self._display_routes
+        if display_routes:
+            show = server.show
+            server.show = lambda route, *args, **kwargs: show(
+                display_routes.get(route, route), *args, **kwargs
+            )
+        return super().customize_server(server)
 
     def warm_applications(self, applications, reuse_sessions, error=True, initialize_session=True, index=None):
         from ..io.session import generate_session
@@ -925,9 +964,7 @@ class Serve(_BkServe):
             deprecated('2.0', '--rest-endpoint', extra=self._rest_deprecation)
         if args.rest_provider is not None:
             deprecated('2.0', '--rest-provider', extra=self._rest_deprecation)
-            if args.rest_provider not in REST_PROVIDERS:
-                raise ValueError(f"rest-provider {args.rest_provider!r} not recognized.")
-            patterns.extend(REST_PROVIDERS[args.rest_provider](
+            patterns.extend(get_rest_provider(args.rest_provider)(
                 self._files, args.rest_endpoint or 'rest'
             ))
 
@@ -1204,7 +1241,7 @@ class Serve(_BkServe):
             urls = []
             if (bound := _bound_port(server)) is not None:
                 for route in sorted(applications):
-                    url = f"{protocol}://{address_string}:{bound}{prefix}{route}"
+                    url = f"{protocol}://{address_string}:{bound}{prefix}{display_route(route)}"
                     bk_serve_log.info(f"Bokeh app running at: {url}")
                     urls.append(url)
             bk_serve_log.info(f"Starting Bokeh server with process id: {os.getpid()}")
@@ -1236,6 +1273,11 @@ class Serve(_BkServe):
             args.files = [*args.files, *files]
             args.subpaths = [name for name in subpaths if name not in files]
         if getattr(args, 'server', 'tornado') == 'tornado':
-            super().invoke(args)
+            route_filter = _DisplayRouteFilter(self._display_routes)
+            bk_serve_log.addFilter(route_filter)
+            try:
+                super().invoke(args)
+            finally:
+                bk_serve_log.removeFilter(route_filter)
         else:
             self._invoke_asgi(args)

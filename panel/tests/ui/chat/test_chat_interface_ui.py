@@ -156,3 +156,17 @@ def test_chat_interface_adaptive(page):
     messages = page.locator(".message")  # Re-query to get final count
     message_count = messages.count()
     assert message_count < 8, f"Expected less than 8 messages, got {message_count}"
+
+
+def test_chat_interface_exception_renders_classic_alert(page):
+    def callback(contents, user, instance):
+        raise KeyError('prices')
+
+    chat_interface = ChatInterface(callback=callback, callback_exception='verbose')
+    serve_component(page, chat_interface)
+    chat_interface.send('Summarise', respond=True)
+
+    alert = page.locator('.alert-danger')
+    expect(alert).to_contain_text('Traceback (most recent call last)')
+    expect(alert).to_contain_text("KeyError: 'prices'")
+    expect(page.locator('.MuiAlert-root')).to_have_count(0)

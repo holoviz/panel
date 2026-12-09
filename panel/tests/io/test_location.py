@@ -422,6 +422,20 @@ def test_get_location_params(protocol, host, uri, expected):
     assert params==expected
 
 
+@pytest.mark.parametrize(("uri", "pathname", "search", "hash"), [
+    ('/app?a=1?b=2', '/app', '?a=1?b=2', None),
+    ('/app?a=1#x?y', '/app', '?a=1', '#x?y'),
+    ('/app#x#y', '/app', None, '#x#y'),
+    ('/app?a=1#x#y', '/app', '?a=1', '#x#y'),
+])
+def test_get_location_params_splits_at_first_separator(uri, pathname, search, hash):
+    params = _get_location_params('http', 'localhost:5006', uri)
+    assert params['pathname'] == pathname
+    assert params.get('search') == search
+    assert params.get('hash') == hash
+    assert params['href'] == f'http://localhost:5006{uri}'
+
+
 @pytest.mark.parametrize('query,expected', [('02', '02'), ('007', '007'), ('2', 2)])
 def test_location_sync_select_numeric_looking_option(location, query, expected):
     from panel.widgets import Select
@@ -803,6 +817,111 @@ def test_location_sync_path_does_not_render_dot_segments(monkeypatch, route, val
     obj.param.update(**values)
     assert location.pathname == '/app/search/ok'
     assert any('"." or ".."' in w for w in warnings)
+
+
+@pytest.mark.parametrize('pathname,values', [
+    ('/app/search/%2e%2e/%2e%2e/etc/passwd', {'path': '../../etc/passwd'}),
+    ('/app/search/..%2f..%2fetc/passwd', {'path': '../../etc/passwd'}),
+    ('/app/search/a/%2E', {'path': 'a/.'}),
+    ('/app/search/%2Fx/..', {'path': '/x/..'}),
+])
+def test_location_sync_path_rejects_incoming_dot_segments(served_location, pathname, values):
+    errors = []
+    doc = Document()
+    obj = RouteParameterized(path='safe')
+    with set_curdoc(doc):
+        location = served_location(pathname)
+        location.sync_path(obj, '/search/{path:path}', on_error=errors.append)
+    assert state._response_status[doc] == 404
+    assert errors == [values]
+    assert obj.path == 'safe'
+
+
+@pytest.mark.parametrize('pathname', ['/app/..%2fetc', '/app/%2E'])
+def test_location_sync_path_rejects_incoming_dot_segments_in_segment(served_location, monkeypatch, pathname):
+    warnings = []
+    monkeypatch.setattr(
+        'panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args)
+    )
+    doc = Document()
+    obj = RouteParameterized()
+    with set_curdoc(doc):
+        location = served_location(pathname)
+        location.sync_path(obj, '/{project}')
+    assert state._response_status[doc] == 404
+    assert obj.project == 'alpha'
+    assert any('"." or ".."' in w for w in warnings)
+
+
+def test_location_sync_path_rejects_dot_segments_set_by_frontend():
+    location = Location(pathname='/app')
+    location._anchor_path()
+    errors = []
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{path:path}', on_error=errors.append)
+    obj.path = 'docs/readme'
+    location.pathname = '/app/..%2F..%2Fetc/passwd'
+    assert obj.path == 'docs/readme'
+    assert errors == [{'path': '../../etc/passwd'}]
+
+
+def test_location_sync_path_does_not_render_dot_segments_within_segment(monkeypatch):
+    monkeypatch.setattr('panel.io.location.log.warning', lambda *args: None)
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{project}')
+    obj.project = 'ok'
+    obj.project = '../etc'
+    assert location.pathname == '/app/ok'
+
+
+@pytest.mark.parametrize('value,encoded', [
+    ('/home/user', '%2Fhome/user'),
+    ('//host/x', '%2F%2Fhost/x'),
+    ('/', '%2F'),
+    ('a//b', 'a//b'),
+])
+def test_location_sync_path_on_root_encodes_leading_slashes(value, encoded):
+    location = Location(pathname='/')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{path:path}')
+    obj.path = value
+    assert location.root == ''
+    assert location.pathname == f'/{encoded}'
+    assert not location.pathname.startswith('//')
+    obj.path = 'other'
+    location.pathname = f'/{encoded}'
+    assert obj.path == value
+
+
+def test_location_sync_path_round_trips_leading_slash_on_reload(monkeypatch):
+    monkeypatch.setattr('panel.io.location._app_route', lambda: '/{subpath:path}')
+    monkeypatch.setattr(type(state), 'route_params', property(lambda self: {'subpath': '/home/user'}))
+    location = Location(pathname='/%2Fhome/user')
+    location._anchor_path()
+    assert location.root == ''
+    obj = RouteParameterized()
+    location.sync_path(obj, '/{path:path}')
+    assert obj.path == '/home/user'
+    obj.path = '/srv/data'
+    assert location.pathname == '/%2Fsrv/data'
+
+
+def test_location_sync_path_under_root_encodes_leading_slashes():
+    location = Location(pathname='/app')
+    location._anchor_path()
+    obj = RouteParameterized()
+    location.sync_path(obj, '/files/{path:path}')
+    obj.path = '/home/user'
+    assert location.pathname == '/app/files/%2Fhome/user'
+    obj.path = 'other'
+    location.pathname = '/app/files/%2Fhome/user'
+    assert obj.path == '/home/user'
+    # Paths written before leading slashes were encoded still apply
+    location.pathname = '/app/files//etc/hosts'
+    assert obj.path == '/etc/hosts'
 
 
 def test_location_sync_path_renders_dots_within_segments():

@@ -22,7 +22,7 @@ from .cache import is_equal
 from .document import create_doc_if_none_exists
 from .proxy import normalize_root_path
 from .routes import subpath_param
-from .state import state
+from .state import set_curdoc, state
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -61,15 +61,10 @@ def _get_location_params(protocol: str|None, host: str| None, uri: str| None)->d
             fragment = parsed.fragment
 
         href += uri
-        if '?' in uri and '#' in uri:
-            params['pathname'], query = uri.split('?')
-            search, hash = query.split('#')
-        elif '?' in uri:
-            params['pathname'], search = uri.split('?')
-        elif '#' in uri:
-            params['pathname'], fragment = uri.split('#')
-        else:
-            params['pathname'] = uri
+        uri, _, uri_fragment = uri.partition('#')
+        params['pathname'], _, uri_search = uri.partition('?')
+        search = search or uri_search
+        fragment = fragment or uri_fragment
         if search:
             params['search'] = f'?{search}'
         if fragment:
@@ -193,6 +188,10 @@ _RESERVED_DOC = 'its websocket, metadata, autoload script and static files'
 _WARNED: set[str] = set()
 
 _UNSAFE_PATH_CHARS = re.compile(r'[\\?#\x00-\x1f\x7f]')
+
+
+def _has_dot_segment(value: str) -> bool:
+    return any(piece in ('.', '..') for piece in value.split('/'))
 
 
 def _collect_names(names: list[str], *events: param.parameterized.Event) -> None:
@@ -790,8 +789,22 @@ class Location(Syncable):
             # Changes made while a change from the frontend is applied,
             # e.g. undoing a Back navigation, are not sent back to it.
             doc.add_next_tick_callback(update)
-        else:
-            update()
+            return
+        session_docs = {
+            model.document for model, _ in self._models.values()
+            if model.document is not None and model.document.session_context
+        }
+        if len(session_docs) == 1:
+            session_doc = session_docs.pop()
+            if not state._unblocked(session_doc):
+                # Called outside the session, e.g. from a thread, the
+                # navigation and the corrections synced parameters make to
+                # it have to reach the browser in one message, which writes
+                # them as a single history entry.
+                with set_curdoc(session_doc):
+                    state.execute(update, schedule=True)
+                return
+        update()
 
     def _subpath_depth(self, pathname: str) -> int:
         """
@@ -873,8 +886,8 @@ class Location(Syncable):
     def _render_path(self) -> str | None:
         """
         The pathname the synced parameters encode, or None if a value
-        would be a ``.`` or ``..`` segment, which a browser removes from
-        the path, so that it could leave the root of the app.
+        has a ``.`` or ``..`` segment, which a browser removes from the
+        path, so that it could leave the root of the app.
         """
         route = self._path_route
         assert route is not None
@@ -889,19 +902,34 @@ class Location(Syncable):
             if value is None or value == '':
                 break
             segment = _path_segment(obj.param[name], value)
-            if any(piece in ('.', '..') for piece in (segment.split('/') if is_path else [segment])):
+            if _has_dot_segment(segment):
                 log.warning(
                     "The value %r of %r is not written to the path because it "
                     'contains a "." or ".." segment, which could leave the root of '
                     "the app.", value, name
                 )
                 return None
-            parts += literals + [urlparse.quote(segment, safe='/' if is_path else '')]
+            encoded = urlparse.quote(segment, safe='/' if is_path else '')
+            if is_path:
+                # A leading slash would add an empty segment, and on an app
+                # served on the root of the server make the pathname start
+                # with "//", which a browser reads as the host of another
+                # origin. An encoded slash is decoded to the same value.
+                stripped = encoded.lstrip('/')
+                encoded = '%2F' * (len(encoded) - len(stripped)) + stripped
+            parts += literals + [encoded]
             literals = []
         else:
             parts += literals
         root = self.root
-        return f"{root}/{'/'.join(parts)}" if parts else (root or '/')
+        pathname = f"{root}/{'/'.join(parts)}" if parts else (root or '/')
+        if pathname.startswith('//'):
+            log.warning(
+                "The path %r is not written to the URL because a browser "
+                "reads a path starting with '//' as another host.", pathname
+            )
+            return None
+        return pathname
 
     def _update_path(self, *events: param.parameterized.Event) -> None:
         if self._syncing or self._path_route is None:
@@ -935,6 +963,16 @@ class Location(Syncable):
         values = self._route_values(self.pathname)
         if values is None:
             self._not_found()
+            return
+        if unsafe := {name: value for name, value in values.items() if _has_dot_segment(value)}:
+            self._not_found()
+            if route.on_error:
+                route.on_error(unsafe)
+            else:
+                log.warning(
+                    'The path %r is not applied because it contains a "." or ".." '
+                    "segment, which could leave the root of the app.", self.pathname
+                )
             return
         obj = route.parameterized
         mapped = {}
@@ -1005,13 +1043,16 @@ class Location(Syncable):
         The route lists the segments of the path, where ``{name}`` stands
         for the value of a parameter and other segments are literal, e.g.
         ``'/{project}/{view}'`` or ``'/user/{user}'``. A final segment
-        ``{name:path}`` takes the remainder of the path, slashes included.
+        ``{name:path}`` takes the remainder of the path, slashes included,
+        where leading slashes of its value are written encoded as ``%2F``
+        so that the path cannot start with ``//``.
         The path ends before the first parameter that is None or empty,
         and literal segments after the last parameter are only included
         when every parameter is set. Parameters a path omits take the
-        values they had when synced. A value that would be a ``.`` or
-        ``..`` segment, which browsers remove from a path, is not written
-        to the URL.
+        values they had when synced. A value with a ``.`` or ``..``
+        segment, which browsers remove from a path, is not written to the
+        URL, and a path with one is not applied but treated like a value
+        the parameter rejects.
 
         For a reload to find the app again, serve it on the paths below
         its route with ``panel serve app.py --subpaths`` or

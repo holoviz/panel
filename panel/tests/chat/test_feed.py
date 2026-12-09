@@ -10,11 +10,13 @@ from panel.chat.icon import ChatReactionIcons
 from panel.chat.message import DEFAULT_AVATARS, ChatMessage
 from panel.chat.step import ChatStep
 from panel.chat.utils import avatar_lookup
+from panel.config import config
 from panel.layout import Column, Row
 from panel.pane.alert import Alert
 from panel.pane.image import Image
-from panel.pane.markup import HTML
+from panel.pane.markup import HTML, Markdown
 from panel.tests.util import async_wait_until, wait_until
+from panel.theme.base import Design
 from panel.widgets.indicators import LinearGauge
 from panel.widgets.input import TextAreaInput, TextInput
 
@@ -1095,6 +1097,34 @@ class TestChatFeedCallback:
             "Traceback (most recent call last):"
         ))
         assert chat_feed.objects[-1].user == "Exception"
+
+    @pytest.mark.parametrize("callback_exception", ["summary", "verbose"])
+    async def test_callback_exception_uses_design_role(self, chat_feed, callback_exception):
+        calls = []
+
+        def traceback_role(*args, **kwargs):
+            calls.append(kwargs)
+            return Markdown("error")
+
+        class RoleDesign(Design):
+            component_roles = {"traceback": traceback_role}
+
+        def callback(msg, user, instance):
+            raise ValueError("bad")
+
+        chat_feed.callback = callback
+        chat_feed.callback_exception = callback_exception
+        with config.set(design=RoleDesign):
+            chat_feed.send("Message", respond=True)
+            await async_wait_until(lambda: chat_feed.objects[-1].user == "Exception")
+            message = chat_feed.objects[-1]
+            assert message._object_panel.object == "error"
+        kwargs, = calls
+        if callback_exception == "verbose":
+            assert kwargs["traceback"] == message.object
+            assert kwargs["traceback"].startswith("Traceback (most recent call last):")
+        else:
+            assert kwargs == {"message": message.object}
 
     @pytest.mark.parametrize("callback_exception", ["summary", "verbose"])
     async def test_callback_exception_renders_as_text(self, chat_feed, callback_exception):

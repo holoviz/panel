@@ -117,7 +117,12 @@ class _config(_base_config):
         which is the requested path the user is making. If the user
         is authenticated and has explicit access to the path, then
         the callback should return True otherwise it should return
-        False.""")
+        False. The path is the full path of the request, including any
+        prefix, any subpath below an app served with --subpaths or on a
+        {name:path} route, and any trailing slash, e.g. '/admin/users/'
+        for an app served on '/admin', so compare it with the route of
+        the app by prefix, e.g. path == '/admin' or
+        path.startswith('/admin/'), rather than for equality.""")
 
     auth_template = param.Path(default=None, doc="""
         A jinja2 template rendered when the authorize_callback determines

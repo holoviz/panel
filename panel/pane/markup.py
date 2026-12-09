@@ -24,6 +24,7 @@ from ..io.resources import CDN_DIST
 from ..io.state import state
 from ..models.markup import HTML as _BkHTML, JSON as _BkJSON, HTMLStreamEvent
 from ..util import HTML_SANITIZER, splice_diff, utf16_offset
+from ..util.parameters import CodeTheme
 from .base import ModelPane
 
 if t.TYPE_CHECKING:
@@ -641,6 +642,17 @@ class Markdown(HTMLBasePane):
     >>> Markdown("# This is a header")
     """
 
+    code_theme = CodeTheme(default=None, class_=(str, tuple), doc="""
+        Colors used to highlight code blocks. By default they come from
+        the theme, which uses Panel's dark palette on light and dark
+        pages alike. A named code theme, e.g. 'github' or 'solarized',
+        has a palette for the light and the dark color scheme and
+        follows the color scheme of the page. The name of a Pygments
+        style, e.g. 'monokai', applies that style in both. A (light,
+        dark) tuple of names uses each in one color scheme, where a
+        named code theme contributes its palette for that scheme and
+        'default' is Panel's own palette.""")
+
     dedent = param.Boolean(default=True, doc="""
         Whether to dedent common whitespace across all lines.""")
 
@@ -676,7 +688,7 @@ class Markdown(HTMLBasePane):
     priority: t.ClassVar[float | bool | None] = None
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
-        'hard_line_break': None, 'disable_anchors': None,
+        'code_theme': None, 'hard_line_break': None, 'disable_anchors': None,
         'dedent': None, 'extensions': None, 'plugins': None,
         'renderer': None, 'renderer_options': None
     }
@@ -692,6 +704,8 @@ class Markdown(HTMLBasePane):
     _stylesheets: t.ClassVar[list[str]] = [
         f'{CDN_DIST}css/markdown.css'
     ]
+
+    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'code_theme')
 
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
@@ -862,7 +876,14 @@ class Markdown(HTMLBasePane):
     def _process_param_change(self, params):
         if 'css_classes' in params:
             params['css_classes'] = ['markdown'] + params['css_classes']
-        return super()._process_param_change(params)
+        if 'code_theme' in params:
+            params.setdefault('stylesheets', list(self.stylesheets))
+        params = super()._process_param_change(params)
+        if self.code_theme and 'stylesheets' in params:
+            from ..theme.code import code_theme_css
+            if css := code_theme_css(self.code_theme):
+                params['stylesheets'] = [*params['stylesheets'], css]
+        return params
 
 class JSON(HTMLBasePane):
     """

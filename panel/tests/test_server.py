@@ -3054,6 +3054,35 @@ def test_server_sync_path_not_found_status(server_implementation):
     assert [get(p) for p in ('/app', '/app/tasks', '/app/nonsense', '/app/tasks/extra')] == [200, 200, 404, 404]
 
 
+def test_server_subpaths_metadata_reports_display_route(server_implementation):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+
+    port = serve_and_wait({'/app': lambda: 'app'}, subpaths=True)
+    metadata = requests.get(f'http://127.0.0.1:{port}/app/x/metadata', timeout=10)
+    assert metadata.status_code == 200
+    assert metadata.json() == {'url': '/app', 'data': {}}
+
+
+def test_server_uri_with_two_question_marks(server_implementation):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+
+    pathnames = []
+
+    def app():
+        pathnames.append((state.location.pathname, state.location.search))
+        return 'app'
+
+    port = serve_and_wait({'/app': app})
+    response = requests.get(f'http://127.0.0.1:{port}/app?a=1?b=2', timeout=10)
+    assert response.status_code == 200
+    assert 'Traceback' not in response.text
+    assert pathnames == [('/app', '?a=1?b=2')]
+
+
 def test_set_response_status_validates():
     from bokeh.document import Document
 
@@ -3064,8 +3093,11 @@ def test_set_response_status_validates():
     doc = Document()
     with set_curdoc(doc):
         for bad in (99, 600, '404', True):
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError, match='must be an HTTP status code'):
                 state.set_response_status(bad)
+        for bodyless in (100, 101, 199, 204, 205, 304):
+            with pytest.raises(ValueError, match='does not allow a body'):
+                state.set_response_status(bodyless)
         state.set_response_status(404)
     assert state._response_status[doc] == 404
 

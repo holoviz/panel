@@ -163,3 +163,50 @@ def test_tabulator_in_unmanaged_host_matches_served_app(page, panel_ui):
 
     assert unmanaged == served
     assert served[0] != 'rgba(0, 0, 0, 0)'
+
+
+LUMINANCE = """el => {
+  const parse = c => c.match(/[\\d.]+/g).slice(0, 3).map(Number)
+  const lum = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b
+  const style = getComputedStyle(el)
+  return [lum(parse(style.color)), lum(parse(style.backgroundColor))]
+}"""
+
+
+@pytest.mark.parametrize('dark', [False, True])
+def test_chat_feed_exception_renders_material_traceback(page, panel_ui, dark):
+    if not hasattr(panel_ui, 'Traceback'):
+        pytest.skip('panel-material-ui does not provide a Traceback')
+    from panel.config import config
+
+    def callback(contents, user, instance):
+        raise KeyError('prices')
+
+    feed = panel_ui.ChatFeed(callback=callback, callback_exception='verbose')
+    with config.set(design=panel_ui.MaterialUIDesign):
+        serve_component(page, panel_ui.Page(main=[feed], dark_theme=dark))
+        feed.send('Summarise', respond=True)
+
+        expect(page.locator('.MuiAlertTitle-root')).to_have_text("KeyError: 'prices'")
+    expect(page.locator('.alert')).to_have_count(0)
+    text, background = page.locator('.MuiAlert-root').evaluate(LUMINANCE)
+    assert (text > background) if dark else (text < background)
+    assert abs(text - background) > 100
+
+    page.get_by_role('button', name='Details').click()
+    expect(page.locator('.traceback-content')).to_contain_text('Traceback (most recent call last)')
+
+
+def test_app_error_renders_material_traceback(page, panel_ui):
+    if not hasattr(panel_ui, 'Traceback'):
+        pytest.skip('panel-material-ui does not provide a Traceback')
+    from panel.config import config
+
+    def app():
+        raise ValueError('bad value')
+
+    with config.set(design=panel_ui.MaterialUIDesign):
+        serve_component(page, app)
+
+        expect(page.locator('.MuiAlertTitle-root')).to_have_text('ValueError: bad value')
+    expect(page.locator('.traceback-content')).to_have_count(0)

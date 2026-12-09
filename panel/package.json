@@ -1,6 +1,6 @@
 {
   "name": "@holoviz/panel",
-  "version": "1.11.3-a.0",
+  "version": "1.12.0-b.0",
   "description": "The powerful data exploration & web app framework for Python.",
   "license": "BSD-3-Clause",
   "repository": {

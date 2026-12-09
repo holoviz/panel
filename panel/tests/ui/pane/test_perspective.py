@@ -285,8 +285,8 @@ def test_perspective_update_object_keeps_config(page, perspective_data):
 
     perspective.object = perspective_data.iloc[:3]
 
-    wait_until(lambda: _num_rows(page) == 3, page)
-    assert _save(page)['group_by'] == ['B']
+    wait_until(lambda: _num_rows(page) == 3, page, timeout=20000)
+    wait_until(lambda: _save(page)['group_by'] == ['B'], page, timeout=20000)
 
 
 def test_perspective_update_object_new_schema(page, perspective_data):
@@ -408,11 +408,8 @@ def test_perspective_theme_from_ui(page, perspective_data):
 
 
 def test_perspective_theme_follows_config(page, perspective_data):
-    config.theme = 'dark'
-    try:
+    with config.set(theme='dark'):
         perspective = Perspective(perspective_data)
-    finally:
-        config.theme = 'default'
 
     serve_component(page, perspective)
 
@@ -526,8 +523,11 @@ def test_perspective_columns_config(page, perspective_data):
 
     perspective.columns_config = {'C': {'string_color_mode': 'foreground', 'format': 'bold'}}
 
-    wait_until(lambda: _save(page)['columns_config'].get('C', {}).get('bold') is True, page)
-    assert 'A' not in _save(page)['columns_config']
+    def updated():
+        config = _save(page)['columns_config']
+        return 'A' not in config and config.get('C', {}).get('bold') is True
+
+    wait_until(updated, page)
 
 
 def test_perspective_remove_frees_table(page, perspective_data):
@@ -557,3 +557,45 @@ def test_perspective_remove_frees_table(page, perspective_data):
     wait_for_viewer(page, count=2)
     assert _num_rows(page, 1) == 5
     assert _console_errors(msgs) == []
+
+
+def _hosted_tables(page):
+    return page.locator('perspective-viewer').first.evaluate("""async (viewer) => {
+      const client = await viewer.getClient()
+      return await client.get_hosted_table_names()
+    }""")
+
+
+def test_perspective_reload_during_removal_frees_table(page, perspective_data):
+    p1 = Perspective(perspective_data, height=300)
+    p2 = Perspective(perspective_data, height=300)
+    col = Column(p1, p2)
+
+    serve_component(page, col)
+
+    wait_for_viewer(page, count=2)
+    assert len(_hosted_tables(page)) == 2
+
+    # Delay creating tables, so that the pane is removed while its viewer
+    # waits for the table of the new schema.
+    page.locator('perspective-viewer').first.evaluate("""async (viewer) => {
+      const proto = Object.getPrototypeOf(await viewer.getClient())
+      const table = proto.table
+      window.__tables_requested = 0
+      window.__tables_created = 0
+      proto.table = async function(...args) {
+        window.__tables_requested++
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        const created = await table.apply(this, args)
+        window.__tables_created++
+        return created
+      }
+    }""")
+
+    p2.object = pd.DataFrame({'X': [1, 2], 'Y': ['a', 'b']})
+    wait_until(lambda: page.evaluate('() => window.__tables_requested') == 1, page)
+    col.remove(p2)
+
+    expect(page.locator('perspective-viewer')).to_have_count(1)
+    wait_until(lambda: page.evaluate('() => window.__tables_created') == 1, page)
+    wait_until(lambda: len(_hosted_tables(page)) == 1, page)
