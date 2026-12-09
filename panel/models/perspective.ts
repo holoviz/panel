@@ -389,13 +389,44 @@ export class PerspectiveView extends HTMLBoxView {
   }
 
   async reload(): Promise<void> {
-    const old_table = this.table
+    // The view may be torn down, by a re-render or its removal, while the
+    // new table is created; teardown() then only deletes the table it holds,
+    // so the new one has to be deleted here or it leaks in the shared worker.
+    const viewer = this.perspective_element
+    if (viewer == null) {
+      return
+    }
     const table = await this.worker.table(this.model.schema)
+    const stale = async (): Promise<boolean> => {
+      if (viewer === this.perspective_element) {
+        return false
+      }
+      await table.delete().catch(() => {})
+      return true
+    }
+    if (await stale()) {
+      return
+    }
     await table.update(this.data)
+    if (await stale()) {
+      return
+    }
+    // From here on teardown() deletes the new table and the old one is
+    // deleted below, whether or not the viewer survives the restore.
+    const old_table = this.table
     this.table = table
-    const {migrated: _, ...styles} = await this.styles()
-    await this.perspective_element.restore({table: await table.get_name(), ...this.valid_config(), ...styles})
-    await old_table.delete().catch(() => {})
+    try {
+      const {migrated: _, ...styles} = await this.styles()
+      const name = await table.get_name()
+      if (viewer === this.perspective_element) {
+        await viewer.restore({table: name, ...this.valid_config(), ...styles})
+      }
+    } catch (e) {
+      if (viewer === this.perspective_element) {
+        throw e
+      }
+    }
+    await old_table?.delete().catch(() => {})
   }
 
   // The new data may lack columns the current config refers to, which the
