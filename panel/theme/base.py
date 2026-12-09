@@ -162,7 +162,9 @@ class Design(param.Parameterized, ResourceComponent):
 
     # Components that Panel itself builds by role rather than by class, so a
     # design can supply its own without a classic counterpart. Each entry
-    # is a callable returning a Viewable; see resolve_role for the roles.
+    # is a callable returning a Viewable; see resolve_role for the roles
+    # and the contract a factory has to meet, e.g. rendering the text of a
+    # 'traceback' as plain text.
     component_roles: t.ClassVar[dict[str, t.Callable[..., Viewable]]] = {
         'traceback': _traceback_alert,
     }
@@ -509,7 +511,10 @@ class Design(param.Parameterized, ResourceComponent):
           ``object`` is an exception or a formatted traceback, from which
           the title and traceback are derived unless given; ``severity``
           is one of 'error', 'warning' or 'info' and ``params`` are layout
-          parameters.
+          parameters. The title, message and traceback can contain user
+          input, e.g. the value of a widget in an exception message, so
+          the factory must render them as plain text, never as HTML or
+          Markdown.
 
         Parameters
         ----------
