@@ -63,6 +63,30 @@ def test_gridspec_slice_setitem():
     assert list(gspec.objects) == [(0, None, 1, None)]
 
 
+@pytest.mark.parametrize('index', [(-1, 0), (0, -1), (-1, -1), (slice(-2, 1), 0)])
+def test_gridspec_negative_index_setitem(index):
+    gspec = GridSpec(ncols=2, nrows=2)
+    with pytest.raises(IndexError, match='negative'):
+        gspec[index] = Div()
+    assert gspec.objects == {}
+
+
+@pytest.mark.parametrize('index', [(slice(2, 0), 0), (slice(1, 1), 0), (0, slice(1, 1))])
+def test_gridspec_empty_or_reversed_slice_setitem(index):
+    gspec = GridSpec(ncols=3, nrows=3)
+    with pytest.raises(IndexError, match='empty or reversed'):
+        gspec[index] = Div()
+    assert gspec.objects == {}
+
+
+@pytest.mark.parametrize('index', [(slice(None, None, 2), 0), (0, slice(0, 3, 2))])
+def test_gridspec_step_slice_setitem(index):
+    gspec = GridSpec(ncols=3, nrows=3)
+    with pytest.raises(IndexError, match='step'):
+        gspec[index] = Div()
+    assert gspec.objects == {}
+
+
 def test_gridspec_setitem_int_overlap():
     div = Div()
     gspec = GridSpec(mode='error')
