@@ -41,7 +41,9 @@ class TachyonSession:
     def __init__(self, interval_usec: int = TACHYON_INTERVAL_USEC, root: FrameType | None = None):
         if sys.version_info < (3, 15):
             raise RuntimeError("The tachyon profiler requires Python 3.15 or later.")
-        from profiling.sampling.sample import SampleProfiler
+        from profiling.sampling.sample import (  # type: ignore[import-not-found]
+            SampleProfiler,
+        )
 
         self.interval_usec = interval_usec
         self.samples: list[tuple[t.Any, list[int]]] = []
@@ -189,7 +191,9 @@ def render_memray(name, sessions, show_memory_leaks=True, merge_threads=True, re
     return out.read(), ""
 
 def render_tachyon(sessions, dark_theme=None):
-    from profiling.sampling.stack_collector import FlamegraphCollector
+    from profiling.sampling.stack_collector import (  # type: ignore[import-not-found]
+        FlamegraphCollector,
+    )
 
     interval = sessions[0].interval_usec
     collector = FlamegraphCollector(interval)
