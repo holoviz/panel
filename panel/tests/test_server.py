@@ -3064,8 +3064,11 @@ def test_set_response_status_validates():
     doc = Document()
     with set_curdoc(doc):
         for bad in (99, 600, '404', True):
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError, match='must be an HTTP status code'):
                 state.set_response_status(bad)
+        for bodyless in (100, 101, 199, 204, 205, 304):
+            with pytest.raises(ValueError, match='does not allow a body'):
+                state.set_response_status(bodyless)
         state.set_response_status(404)
     assert state._response_status[doc] == 404
 
