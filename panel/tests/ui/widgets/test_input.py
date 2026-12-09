@@ -792,3 +792,17 @@ def test_filedropper_multiple_files(page):
         file1.name: file1.read_bytes().decode(),
         file2.name: file2.read_bytes().decode(),
     }
+
+
+@pytest.mark.parametrize('design', [pn.theme.Fast, pn.theme.Material])
+@pytest.mark.parametrize('widget', [pn.widgets.TextInput, pn.widgets.IntInput])
+def test_input_design_follows_explicit_height(page, design, widget):
+    def app():
+        pn.config.design = design
+        return pn.Column(widget(height=100), widget())
+
+    serve_component(page, app)
+
+    tall, default = page.locator('input.bk-input').all()
+    wait_until(lambda: tall.bounding_box()['height'] > 90, page)
+    assert default.bounding_box()['height'] < 50
