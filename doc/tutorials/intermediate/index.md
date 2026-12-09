@@ -67,11 +67,10 @@ Now that you've mastered the more advanced concepts of Panel, it's time to put y
 - **[Create a Form](create_form.md):** Create a form to sign up for a news letter.
 - **[Create a Todo App](build_todo.md):** Create a Todo App using a class based approach.
 - **[Test a Todo App](test_todo.md):** Learn how to test a class based Panel app.
+- **[Build a Multi-Page App](build_multipage_app.md):** Give every page of a wind turbine explorer its own URL that can be bookmarked, reloaded and navigated with the Back and Forward buttons.
 - **[Build a Server Video Stream](build_server_video_stream.md):** Utilize threading to set up a video stream from a camera connected to a server without blocking the UI.
-
-## Community Tutorials
-
-- [Adding user authentication to a Panel application](https://ploomber.io/blog/panel-auth/) (blog post)
+- **[Add Authentication](add_authentication.md):** Put an app behind a login and show each user only what they may see.
+- **[Deploy Your App](deploy_your_app.md):** Serve an app in production, with Docker, on Hugging Face Spaces, in the browser with Pyodide and from FastAPI.
 
 ```{toctree}
 :titlesonly:
@@ -88,5 +87,8 @@ advanced_layouts
 create_form
 build_todo
 test_todo
+build_multipage_app
 build_server_video_stream
+add_authentication
+deploy_your_app
 ```

@@ -1,8 +1,10 @@
 import asyncio
 import datetime as dt
+import gc
 import random
 import string
 import warnings
+import weakref
 
 from zoneinfo import ZoneInfo
 
@@ -13,9 +15,9 @@ import pytest
 
 from bokeh.models import LinearColorMapper
 from bokeh.models.widgets.tables import (
-    AvgAggregator, CellEditor, DataCube, DateFormatter, HTMLTemplateFormatter,
-    IntEditor, MinAggregator, NumberEditor, NumberFormatter, SelectEditor,
-    StringFormatter, SumAggregator,
+    AvgAggregator, BooleanFormatter, CellEditor, DataCube, DateFormatter,
+    HTMLTemplateFormatter, IntEditor, MinAggregator, NumberEditor,
+    NumberFormatter, SelectEditor, StringFormatter, SumAggregator,
 )
 from bokeh.transform import transform
 from packaging.version import Version
@@ -234,6 +236,22 @@ def test_dataframe_process_data_no_unsync(dataframe, widget):
     pd.testing.assert_frame_equal(table2.value, dataframe)
 
 
+@pytest.mark.parametrize('widget', [DataFrame, Tabulator])
+@pytest.mark.parametrize('value', [{'A': [1, 2]}, [1, 2], pd.Series([1, 2]), 'hello', 42])
+def test_table_rejects_non_dataframes(widget, value):
+    with pytest.raises(ValueError, match=f"eager dataframe-like object .* not '{type(value).__name__}'"):
+        widget(value)
+
+
+@pytest.mark.parametrize('widget', [DataFrame, Tabulator])
+def test_table_rejected_update_keeps_value(widget):
+    df = pd.DataFrame({'A': [1, 2]})
+    table = widget(df)
+    with pytest.raises(ValueError, match="not 'Series'"):
+        table.value = pd.Series([1, 2])
+    assert table.value is df
+
+
 def test_dataframe_duplicate_column_name(document, comm):
     df = pd.DataFrame([[1, 1], [2, 2]], columns=['col', 'col'])
     with pytest.raises(ValueError):
@@ -375,8 +393,8 @@ def test_tabulator_multi_index(document, comm):
     assert model.configuration['columns'] == [
         {'field': 'A', 'sorter': 'number'},
         {'field': 'C'},
-        {'field': 'B', 'sorter': 'number'},
-        {'field': 'D', 'sorter': 'timestamp'}
+        {'field': 'B', 'sorter': 'number', 'headerHozAlign': 'right'},
+        {'field': 'D', 'sorter': 'timestamp', 'headerHozAlign': 'right'}
     ]
 
     assert np.array_equal(model.source.data['A'], np.array([0., 1., 2., 3., 4.]))
@@ -390,8 +408,8 @@ def test_tabulator_multi_index_hide_index(document, comm):
     model = table.get_root(document, comm)
 
     assert model.configuration['columns'] == [
-        {'field': 'B', 'sorter': 'number'},
-        {'field': 'D', 'sorter': 'timestamp'}
+        {'field': 'B', 'sorter': 'number', 'headerHozAlign': 'right'},
+        {'field': 'D', 'sorter': 'timestamp', 'headerHozAlign': 'right'}
     ]
 
 
@@ -404,8 +422,8 @@ def test_tabulator_multi_index_remote_pagination(document, comm):
     assert model.configuration['columns'] == [
         {'field': 'A', 'sorter': 'number'},
         {'field': 'C'},
-        {'field': 'B', 'sorter': 'number'},
-        {'field': 'D', 'sorter': 'timestamp'}
+        {'field': 'B', 'sorter': 'number', 'headerHozAlign': 'right'},
+        {'field': 'D', 'sorter': 'timestamp', 'headerHozAlign': 'right'}
     ]
 
     assert np.array_equal(model.source.data['A'], np.array([0., 1., 2.]))
@@ -461,18 +479,21 @@ def test_tabulator_multi_index_columns(document, comm):
                         {'field': 'A_one_Y', 'sorter': 'number', 'headerTooltip': 'Tooltips 1', 'headerSort': True},
                     ],
                 },
-                {'title': 'two', 'columns': [{'field': 'A_two_X', 'sorter': 'number', 'hozAlign': 'left', 'headerSort': True}]},
+                {'title': 'two', 'columns': [{'field': 'A_two_X', 'sorter': 'number', 'hozAlign': 'left', 'headerHozAlign': 'left', 'headerSort': True}]},
             ],
         },
         {
             'title': 'B',
             'columns': [
-                {'title': 'two', 'columns': [{'field': 'B_two_Y', 'sorter': 'number', 'headerSort': True}]},
+                {'title': 'two', 'columns': [{'field': 'B_two_Y', 'sorter': 'number', 'headerSort': True, 'headerHozAlign': 'right'}]},
                 {
                     'title': 'three',
                     'columns': [
-                        {'field': 'B_three_X', 'sorter': 'number', 'headerSort': False},
-                        {'field': 'B_three_Y', 'sorter': 'number', 'titleFormatter': 'star', 'titleFormatterParams': {'stars': 5}, 'headerSort': True},
+                        {'field': 'B_three_X', 'sorter': 'number', 'headerSort': False, 'headerHozAlign': 'right'},
+                        {
+                            'field': 'B_three_Y', 'sorter': 'number', 'titleFormatter': 'star',
+                            'titleFormatterParams': {'stars': 5}, 'headerSort': True, 'headerHozAlign': 'right'
+                        },
                     ],
                 },
             ],
@@ -506,20 +527,20 @@ def test_tabulator_multi_index_columns_hide_index(document, comm):
     assert model.configuration['columns'] == [
         {'title': 'A', 'columns': [
             {'title': 'one', 'columns': [
-                {'field': 'A_one_X', 'sorter': 'number'},
-                {'field': 'A_one_Y', 'sorter': 'number'},
+                {'field': 'A_one_X', 'sorter': 'number', 'headerHozAlign': 'right'},
+                {'field': 'A_one_Y', 'sorter': 'number', 'headerHozAlign': 'right'},
             ]},
             {'title': 'two', 'columns': [
-                {'field': 'A_two_X', 'sorter': 'number'}
+                {'field': 'A_two_X', 'sorter': 'number', 'headerHozAlign': 'right'}
             ]},
         ]},
         {'title': 'B', 'columns': [
             {'title': 'two', 'columns': [
-                {'field': 'B_two_Y', 'sorter': 'number'},
+                {'field': 'B_two_Y', 'sorter': 'number', 'headerHozAlign': 'right'},
             ]},
             {'title': 'three', 'columns': [
-                {'field': 'B_three_X', 'sorter': 'number'},
-                {'field': 'B_three_Y', 'sorter': 'number'}
+                {'field': 'B_three_X', 'sorter': 'number', 'headerHozAlign': 'right'},
+                {'field': 'B_three_Y', 'sorter': 'number', 'headerHozAlign': 'right'}
             ]},
         ]}
     ]
@@ -560,20 +581,20 @@ def test_tabulator_multi_index_multi_index_columns(document, comm):
         {'field': 'color__'},
         {'title': 'Title a', 'columns': [
             {'title': 'one', 'columns': [
-                {'field': 'A_one_X', 'sorter': 'number'},
-                {'field': 'A_one_Y', 'sorter': 'number'},
+                {'field': 'A_one_X', 'sorter': 'number', 'headerHozAlign': 'right'},
+                {'field': 'A_one_Y', 'sorter': 'number', 'headerHozAlign': 'right'},
             ]},
             {'title': 'Title two', 'columns': [
-                {'field': 'A_two_X', 'sorter': 'number'}
+                {'field': 'A_two_X', 'sorter': 'number', 'headerHozAlign': 'right'}
             ]},
         ]},
         {'title': 'B', 'columns': [
             {'title': 'two', 'columns': [
-                {'field': 'B_two_Y', 'sorter': 'number'},
+                {'field': 'B_two_Y', 'sorter': 'number', 'headerHozAlign': 'right'},
             ]},
             {'title': 'three', 'columns': [
-                {'field': 'B_three_X', 'sorter': 'number'},
-                {'field': 'B_three_Y', 'sorter': 'number'}
+                {'field': 'B_three_X', 'sorter': 'number', 'headerHozAlign': 'right'},
+                {'field': 'B_three_Y', 'sorter': 'number', 'headerHozAlign': 'right'}
             ]},
         ]}
     ]
@@ -606,20 +627,20 @@ def test_tabulator_multi_index_multi_index_columns_hide_index(document, comm):
     assert model.configuration['columns'] == [
         {'title': 'A', 'columns': [
             {'title': 'one', 'columns': [
-                {'field': 'A_one_X', 'sorter': 'number'},
-                {'field': 'A_one_Y', 'sorter': 'number'},
+                {'field': 'A_one_X', 'sorter': 'number', 'headerHozAlign': 'right'},
+                {'field': 'A_one_Y', 'sorter': 'number', 'headerHozAlign': 'right'},
             ]},
             {'title': 'two', 'columns': [
-                {'field': 'A_two_X', 'sorter': 'number'}
+                {'field': 'A_two_X', 'sorter': 'number', 'headerHozAlign': 'right'}
             ]},
         ]},
         {'title': 'B', 'columns': [
             {'title': 'two', 'columns': [
-                {'field': 'B_two_Y', 'sorter': 'number'},
+                {'field': 'B_two_Y', 'sorter': 'number', 'headerHozAlign': 'right'},
             ]},
             {'title': 'three', 'columns': [
-                {'field': 'B_three_X', 'sorter': 'number'},
-                {'field': 'B_three_Y', 'sorter': 'number'}
+                {'field': 'B_three_X', 'sorter': 'number', 'headerHozAlign': 'right'},
+                {'field': 'B_three_Y', 'sorter': 'number', 'headerHozAlign': 'right'}
             ]},
         ]}
     ]
@@ -732,7 +753,7 @@ def test_tabulator_remote_sorted_paginated_expanded_content(document, comm):
 
     table = Tabulator(
         df, expanded=[0, 1], row_content=lambda r: r.A, pagination='remote', page_size=2,
-        sorters = [{'field': 'A', 'sorter': 'number', 'dir': 'desc'}], page=3
+        sorters = [{'field': 'A', 'sorter': 'number', 'dir': 'desc', 'headerHozAlign': 'right'}], page=3
     )
 
     model = table.get_root(document, comm)
@@ -763,7 +784,7 @@ def test_tabulator_filtered_expanded_content_remote_pagination(document, comm):
     table = Tabulator(
         df,
         expanded=[0, 1, 2, 3],
-        filters=[{'field': 'B', 'sorter': 'number', 'type': '=', 'value': '1.0'}],
+        filters=[{'field': 'B', 'sorter': 'number', 'type': '=', 'value': '1.0', 'headerHozAlign': 'right'}],
         pagination='remote',
         row_content=lambda r: r.A,
     )
@@ -783,7 +804,7 @@ def test_tabulator_filtered_expanded_content_remote_pagination(document, comm):
     model.expanded = [0]
     assert table.expanded == [1]
 
-    table.filters = [{'field': 'B', 'sorter': 'number', 'type': '=', 'value': '0'}]
+    table.filters = [{'field': 'B', 'sorter': 'number', 'type': '=', 'value': '0', 'headerHozAlign': 'right'}]
 
     assert not model.expanded
     assert table.expanded == [1]
@@ -804,7 +825,7 @@ def test_tabulator_filtered_expanded_content(document, comm, pagination):
     table = Tabulator(
         df,
         expanded=[0, 1, 2, 3],
-        filters=[{'field': 'B', 'sorter': 'number', 'type': '=', 'value': '1.0'}],
+        filters=[{'field': 'B', 'sorter': 'number', 'type': '=', 'value': '1.0', 'headerHozAlign': 'right'}],
         pagination=pagination,
         row_content=lambda r: r.A,
     )
@@ -832,7 +853,7 @@ def test_tabulator_filtered_expanded_content(document, comm, pagination):
     model.expanded = [1]
     assert table.expanded == [1]
 
-    table.filters = [{'field': 'B', 'sorter': 'number', 'type': '=', 'value': '0'}]
+    table.filters = [{'field': 'B', 'sorter': 'number', 'type': '=', 'value': '0', 'headerHozAlign': 'right'}]
 
     assert model.expanded == [1]
     assert table.expanded == [1]
@@ -997,10 +1018,10 @@ def test_tabulator_config_defaults(document, comm):
 
     assert model.configuration['columns'] == [
         {'field': 'index', 'sorter': 'number'},
-        {'field': 'A', 'sorter': 'number'},
-        {'field': 'B', 'sorter': 'number'},
+        {'field': 'A', 'sorter': 'number', 'headerHozAlign': 'right'},
+        {'field': 'B', 'sorter': 'number', 'headerHozAlign': 'right'},
         {'field': 'C'},
-        {'field': 'D', 'sorter': 'timestamp'}
+        {'field': 'D', 'sorter': 'timestamp', 'headerHozAlign': 'right'}
     ]
     assert model.configuration['selectable'] == True
 
@@ -1012,10 +1033,10 @@ def test_tabulator_config_widths_percent(document, comm):
 
     assert model.configuration['columns'] == [
         {'field': 'index', 'sorter': 'number'},
-        {'field': 'A', 'sorter': 'number', 'width': '22%'},
-        {'field': 'B', 'sorter': 'number'},
+        {'field': 'A', 'sorter': 'number', 'width': '22%', 'headerHozAlign': 'right'},
+        {'field': 'B', 'sorter': 'number', 'headerHozAlign': 'right'},
         {'field': 'C'},
-        {'field': 'D', 'sorter': 'timestamp'}
+        {'field': 'D', 'sorter': 'timestamp', 'headerHozAlign': 'right'}
     ]
     assert model.columns[2].width == 100
 
@@ -1027,10 +1048,10 @@ def test_tabulator_header_filters_config_boolean(document, comm):
 
     assert model.configuration['columns'] == [
         {'field': 'index', 'sorter': 'number', 'headerFilter': 'number', 'headerFilterPlaceholder': 'Filter by index...'},
-        {'field': 'A', 'sorter': 'number', 'headerFilter': True, 'headerFilterPlaceholder': 'Filter by A...'},
-        {'field': 'B', 'sorter': 'number', 'headerFilter': True, 'headerFilterPlaceholder': 'Filter by B...'},
+        {'field': 'A', 'sorter': 'number', 'headerFilter': True, 'headerFilterPlaceholder': 'Filter by A...', 'headerHozAlign': 'right'},
+        {'field': 'B', 'sorter': 'number', 'headerFilter': True, 'headerFilterPlaceholder': 'Filter by B...', 'headerHozAlign': 'right'},
         {'field': 'C', 'headerFilter': True, 'headerFilterPlaceholder': 'Filter by C...'},
-        {'field': 'D', 'headerFilter': False, 'sorter': 'timestamp'} # Datetime header filtering not supported
+        {'field': 'D', 'headerFilter': False, 'sorter': 'timestamp', 'headerHozAlign': 'right'} # Datetime header filtering not supported
     ]
 
 def test_tabulator_header_filters_placeholder_uses_title(document, comm):
@@ -1062,10 +1083,10 @@ def test_tabulator_header_filters_column_config_list(document, comm):
 
     assert model.configuration['columns'] == [
         {'field': 'index', 'sorter': 'number'},
-        {'field': 'A', 'sorter': 'number'},
-        {'field': 'B', 'sorter': 'number'},
+        {'field': 'A', 'sorter': 'number', 'headerHozAlign': 'right'},
+        {'field': 'B', 'sorter': 'number', 'headerHozAlign': 'right'},
         {'field': 'C', 'headerFilter': 'list', 'headerFilterParams': {'valuesLookup': True}, 'headerFilterFunc': 'like'},
-        {'field': 'D', 'sorter': 'timestamp'}
+        {'field': 'D', 'sorter': 'timestamp', 'headerHozAlign': 'right'}
     ]
     assert model.configuration['selectable'] == True
 
@@ -1081,10 +1102,13 @@ def test_tabulator_header_filters_column_config_select_autocomplete_backwards_co
 
     assert model.configuration['columns'] == [
         {'field': 'index', 'sorter': 'number'},
-        {'field': 'A', 'sorter': 'number'},
-        {'field': 'B', 'sorter': 'number'},
+        {'field': 'A', 'sorter': 'number', 'headerHozAlign': 'right'},
+        {'field': 'B', 'sorter': 'number', 'headerHozAlign': 'right'},
         {'field': 'C', 'headerFilter': 'list', 'headerFilterParams': {'valuesLookup': True}, 'headerFilterFunc': 'like'},
-        {'field': 'D', 'headerFilter': 'list', 'headerFilterParams': {'valuesLookup': True, 'multiselect': True}, 'sorter': 'timestamp', 'headerFilterFunc': 'in'},
+        {
+            'field': 'D', 'headerFilter': 'list', 'headerFilterParams': {'valuesLookup': True, 'multiselect': True},
+            'sorter': 'timestamp', 'headerFilterFunc': 'in', 'headerHozAlign': 'right'
+        },
     ]
     assert model.configuration['selectable'] == True
 
@@ -1098,8 +1122,8 @@ def test_tabulator_header_filters_column_config_dict(document, comm):
 
     assert model.configuration['columns'] == [
         {'field': 'index', 'sorter': 'number'},
-        {'field': 'A', 'sorter': 'number'},
-        {'field': 'B', 'sorter': 'number'},
+        {'field': 'A', 'sorter': 'number', 'headerHozAlign': 'right'},
+        {'field': 'B', 'sorter': 'number', 'headerHozAlign': 'right'},
         {
             'field': 'C',
             'headerFilter': 'list',
@@ -1107,7 +1131,7 @@ def test_tabulator_header_filters_column_config_dict(document, comm):
             'headerFilterFunc': '!=',
             'headerFilterPlaceholder': 'Not equal'
         },
-        {'field': 'D', 'sorter': 'timestamp'}
+        {'field': 'D', 'sorter': 'timestamp', 'headerHozAlign': 'right'}
     ]
     assert model.configuration['selectable'] == True
 
@@ -1127,15 +1151,15 @@ def test_tabulator_keywords_match_all_filter_config(document, comm):
 
     assert model.configuration['columns'] == [
         {'field': 'index', 'sorter': 'number'},
-        {'field': 'A', 'sorter': 'number'},
-        {'field': 'B', 'sorter': 'number'},
+        {'field': 'A', 'sorter': 'number', 'headerHozAlign': 'right'},
+        {'field': 'B', 'sorter': 'number', 'headerHozAlign': 'right'},
         {
             'field': 'C',
             'headerFilter': 'input',
             'headerFilterFunc': 'keywords',
             'headerFilterFuncParams': {'matchAll': True, 'separator': ','},
         },
-        {'field': 'D', 'sorter': 'timestamp'}
+        {'field': 'D', 'sorter': 'timestamp', 'headerHozAlign': 'right'}
     ]
 
 
@@ -1260,7 +1284,7 @@ def test_tabulator_config_editor_string_backwards_compat(document, comm):
 
     model = table.get_root(document, comm)
 
-    assert model.configuration['columns'][2] == {'field': 'B', 'sorter': 'number', 'editor': 'list'}
+    assert model.configuration['columns'][2] == {'field': 'B', 'sorter': 'number', 'editor': 'list', 'headerHozAlign': 'right'}
 
 
 def test_tabulator_config_editor_string(document, comm):
@@ -1269,7 +1293,7 @@ def test_tabulator_config_editor_string(document, comm):
 
     model = table.get_root(document, comm)
 
-    assert model.configuration['columns'][2] == {'field': 'B', 'sorter': 'number', 'editor': 'list'}
+    assert model.configuration['columns'][2] == {'field': 'B', 'sorter': 'number', 'editor': 'list', 'headerHozAlign': 'right'}
 
 
 def test_tabulator_config_editor_dict(document, comm):
@@ -1278,7 +1302,96 @@ def test_tabulator_config_editor_dict(document, comm):
 
     model = table.get_root(document, comm)
 
-    assert model.configuration['columns'][2] == {'field': 'B', 'sorter': 'number', 'editor': 'list', 'editorParams': {'valuesLookup': True}}
+    assert model.configuration['columns'][2] == {
+        'field': 'B', 'sorter': 'number', 'editor': 'list', 'editorParams': {'valuesLookup': True}, 'headerHozAlign': 'right'
+    }
+
+
+def test_tabulator_bool_column_formatted_with_tick(document, comm):
+    df = pd.DataFrame({'flag': [True, False], 'other': [False, True]})
+    table = Tabulator(df, show_index=False, formatters={'other': BooleanFormatter()})
+
+    model = table.get_root(document, comm)
+
+    flag, other = model.configuration['columns']
+    assert flag['formatter'] == 'tickCross'
+    assert flag['formatterParams'] == {'crossElement': False}
+    assert flag['hozAlign'] == 'center'
+    assert 'formatter' not in other
+
+
+def test_tabulator_bool_column_formatter_overrides_tick(document, comm):
+    df = pd.DataFrame({'flag': [True, False], 'text': [True, False]})
+    table = Tabulator(
+        df, show_index=False, formatters={'flag': {'type': 'tickCross'}},
+        text_align={'flag': 'left'},
+        configuration={'columns': [{'field': 'text', 'formatter': 'plaintext'}]}
+    )
+
+    model = table.get_root(document, comm)
+
+    flag, text = model.configuration['columns']
+    assert flag['formatter'] == 'tickCross'
+    assert flag['formatterParams'] == {}
+    assert flag['hozAlign'] == 'left'
+    assert text['formatter'] == 'plaintext'
+
+
+def test_tabulator_placeholder_and_page_size_options(document, comm):
+    table = Tabulator(
+        pd.DataFrame({'a': []}), placeholder='No rows', pagination='local',
+        page_size=10, page_size_options=[10, 25, 50]
+    )
+
+    model = table.get_root(document, comm)
+
+    assert model.placeholder == 'No rows'
+    assert model.page_size_options == [10, 25, 50]
+
+    table.placeholder = 'Nothing here'
+    table.page_size_options = [5, 10]
+
+    assert model.placeholder == 'Nothing here'
+    assert model.page_size_options == [5, 10]
+
+
+def test_tabulator_page_size_options_must_be_positive():
+    with pytest.raises(ValueError, match='at least 1'):
+        Tabulator(pd.DataFrame({'a': [1]}), page_size_options=[0, 10])
+
+    table = Tabulator(pd.DataFrame({'a': [1]}), page_size_options=[10])
+    with pytest.raises(ValueError, match='at least 1'):
+        table.page_size_options = [-5]
+    assert table.page_size_options == [10]
+
+
+def test_tabulator_page_size_from_frontend(document, comm):
+    df = pd.DataFrame({'a': range(30)})
+    table = Tabulator(df, pagination='remote', page_size=10, page_size_options=[10, 25])
+
+    model = table.get_root(document, comm)
+    assert model.max_page == 3
+
+    table._process_events({'page_size': 25})
+
+    assert table.page_size == 25
+    assert model.max_page == 2
+    assert len(model.source.data['a']) == 25
+
+
+@pytest.mark.parametrize('pagination', ['local', 'remote'])
+def test_tabulator_row_count(document, comm, pagination):
+    df = pd.DataFrame({'a': range(30)})
+    table = Tabulator(df, pagination=pagination, page_size=10)
+
+    model = table.get_root(document, comm)
+    assert model.row_count == 30
+
+    table.add_filter(lambda df: df[df.a < 12])
+    assert model.row_count == 12
+
+    table.value = df.iloc[:5]
+    assert model.row_count == 5
 
 
 def test_tabulator_sortable_bool(dataframe, document, comm):
@@ -1304,13 +1417,13 @@ def test_tabulator_groups(document, comm):
         {'field': 'index', 'sorter': 'number'},
         {'title': 'Number',
          'columns': [
-            {'field': 'A', 'sorter': 'number'},
-            {'field': 'B', 'sorter': 'number'}
+            {'field': 'A', 'sorter': 'number', 'headerHozAlign': 'right'},
+            {'field': 'B', 'sorter': 'number', 'headerHozAlign': 'right'}
         ]},
         {'title': 'Other',
          'columns': [
             {'field': 'C'},
-            {'field': 'D', 'sorter': 'timestamp'}
+            {'field': 'D', 'sorter': 'timestamp', 'headerHozAlign': 'right'}
         ]}
     ]
 
@@ -1325,10 +1438,10 @@ def test_tabulator_numeric_groups(document, comm):
         {'field': 'index', 'sorter': 'number'},
         {'title': 'Number',
          'columns': [
-            {'field': '0', 'sorter': 'number'},
-            {'field': '1', 'sorter': 'number'}
+            {'field': '0', 'sorter': 'number', 'headerHozAlign': 'right'},
+            {'field': '1', 'sorter': 'number', 'headerHozAlign': 'right'}
         ]},
-        {'field': '2', 'sorter': 'number'}
+        {'field': '2', 'sorter': 'number', 'headerHozAlign': 'right'}
     ]
 
 
@@ -1340,10 +1453,10 @@ def test_tabulator_frozen_cols(document, comm):
 
     assert model.configuration['columns'] == [
         {'field': 'index', 'sorter': 'number', 'frozen': True},
-        {'field': 'A', 'sorter': 'number'},
-        {'field': 'B', 'sorter': 'number'},
+        {'field': 'A', 'sorter': 'number', 'headerHozAlign': 'right'},
+        {'field': 'B', 'sorter': 'number', 'headerHozAlign': 'right'},
         {'field': 'C'},
-        {'field': 'D', 'sorter': 'timestamp'}
+        {'field': 'D', 'sorter': 'timestamp', 'headerHozAlign': 'right'}
     ]
 
 
@@ -1920,7 +2033,7 @@ def test_tabulator_patch_scalars_not_as_index(document, comm):
 
 def test_tabulator_patch_with_filters(document, comm):
     df = makeMixedDataFrame()
-    table = Tabulator(df, filters=[{'field': 'A', 'sorter': 'number', 'type': '>', 'value': '2'}])
+    table = Tabulator(df, filters=[{'field': 'A', 'sorter': 'number', 'type': '>', 'value': '2', 'headerHozAlign': 'right'}])
 
     model = table.get_root(document, comm)
 
@@ -1967,7 +2080,7 @@ def test_tabulator_patch_with_filters(document, comm):
 
 def test_tabulator_patch_with_sorters(document, comm):
     df = makeMixedDataFrame()
-    table = Tabulator(df, sorters=[{'field': 'A', 'sorter': 'number', 'dir': 'desc'}])
+    table = Tabulator(df, sorters=[{'field': 'A', 'sorter': 'number', 'dir': 'desc', 'headerHozAlign': 'right'}])
 
     model = table.get_root(document, comm)
 
@@ -2007,7 +2120,7 @@ def test_tabulator_patch_with_sorters(document, comm):
 def test_tabulator_patch_with_sorters_and_pagination(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(
-        df, sorters=[{'field': 'A', 'sorter': 'number', 'dir': 'desc'}],
+        df, sorters=[{'field': 'A', 'sorter': 'number', 'dir': 'desc', 'headerHozAlign': 'right'}],
         pagination='remote', page_size=3, page=2
     )
 
@@ -2241,7 +2354,7 @@ def test_tabulator_paginated_sorted_selection(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(df, pagination='remote', page_size=2)
 
-    table.sorters = [{'field': 'A', 'sorter': 'number', 'dir': 'dec'}]
+    table.sorters = [{'field': 'A', 'sorter': 'number', 'dir': 'dec', 'headerHozAlign': 'right'}]
 
     model = table.get_root(document, comm)
 
@@ -2263,7 +2376,7 @@ def test_tabulator_paginated_sorted_selection(document, comm):
     table._process_events({'indices': [1]})
     assert table.selection == [3]
 
-    table.sorters = [{'field': 'A', 'sorter': 'number', 'dir': 'asc'}]
+    table.sorters = [{'field': 'A', 'sorter': 'number', 'dir': 'asc', 'headerHozAlign': 'right'}]
     table._process_events({'indices': [1]})
     assert table.selection == [1]
 
@@ -2400,7 +2513,7 @@ def test_tabulator_constant_scalar_filter_on_multi_index_client_side(document, c
     table = Tabulator(df, pagination=pagination)
 
     table.filters = [
-        {'field': 'A', 'sorter': 'number', 'type': '=', 'value': 2},
+        {'field': 'A', 'sorter': 'number', 'type': '=', 'value': 2, 'headerHozAlign': 'right'},
         {'field': 'C', 'type': '=', 'value': 'foo3'}
     ]
 
@@ -2538,7 +2651,7 @@ def test_tabulator_constant_scalar_filter_on_multi_index_client_side_with_pagina
     model = table.get_root(document, comm)
 
     table.filters = [
-        {'field': 'A', 'sorter': 'number', 'type': '=', 'value': 2},
+        {'field': 'A', 'sorter': 'number', 'type': '=', 'value': 2, 'headerHozAlign': 'right'},
         {'field': 'C', 'type': '=', 'value': 'foo3'}
     ]
 
@@ -2666,6 +2779,119 @@ def test_tabulator_widget_scalar_filter(document, comm):
     }
     for col, values in model.source.data.items():
         np.testing.assert_array_equal(values, expected[col])
+
+@pytest.mark.parametrize('table_type', [DataFrame, Tabulator])
+@pytest.mark.parametrize('filter_type', ['widget', 'parameter', 'function'])
+def test_table_remove_reactive_filter(document, comm, table_type, filter_type):
+    df = makeMixedDataFrame()
+    table = table_type(df)
+    model = table.get_root(document, comm)
+    widget = TextInput(value='foo3')
+    if filter_type == 'widget':
+        filt = widget
+    elif filter_type == 'parameter':
+        filt = widget.param.value
+    else:
+        filt = bind(lambda df, value: df[df.C == value], value=widget)
+    table.add_filter(filt, 'C')
+    assert list(model.source.data['C']) == ['foo3']
+
+    table.remove_filter(filt)
+
+    pd.testing.assert_frame_equal(table.current_view, df)
+    np.testing.assert_array_equal(model.source.data['C'], df.C)
+    widget.value = 'foo1'
+    np.testing.assert_array_equal(model.source.data['C'], df.C)
+
+
+@pytest.mark.parametrize('filter_type', ['widget', 'parameter', 'function'])
+def test_table_remove_filter_releases_table(filter_type):
+    widget = TextInput(value='foo3')
+
+    def make_table():
+        df = makeMixedDataFrame()
+        table = Tabulator(df)
+        if filter_type == 'widget':
+            filt = widget
+        elif filter_type == 'parameter':
+            filt = widget.param.value
+        else:
+            filt = bind(lambda df, value: df[df.C == value], value=widget)
+        for _ in range(3):
+            table.add_filter(filt, 'C')
+            table.remove_filter(filt)
+        return weakref.ref(table), weakref.ref(df)
+
+    table_ref, df_ref = make_table()
+    gc.collect()
+
+    assert table_ref() is None
+    assert df_ref() is None
+    widget.value = 'foo1'
+
+
+def test_table_remove_filter_preserves_shared_dependency(document, comm):
+    table = Tabulator(makeMixedDataFrame())
+    model = table.get_root(document, comm)
+    widget = TextInput(value='foo3')
+    filt = bind(lambda df, value: df[df.C == value], value=widget)
+    other = bind(lambda df, value: df[df.C == value], value=widget)
+    table.add_filter(other)
+    table.add_filter(filt)
+
+    table.remove_filter(other)
+    widget.value = 'foo1'
+
+    assert list(model.source.data['C']) == ['foo1']
+    table.remove_filter(filt)
+    assert len(model.source.data['C']) == 5
+
+
+def test_table_remove_filter_repeated_registration():
+    widget = TextInput(value='foo3')
+
+    def make_table():
+        table = Tabulator(makeMixedDataFrame())
+        table.add_filter(widget, 'C')
+        table.add_filter(widget, 'C')
+        table.remove_filter(widget)
+        assert len(table.current_view) == 5
+        return weakref.ref(table)
+
+    table_ref = make_table()
+    gc.collect()
+    assert table_ref() is None
+
+
+def test_table_remove_filter_class_parameter():
+    class Filter(param.Parameterized):
+        value = param.String(default='foo3')
+
+    def make_table():
+        table = Tabulator(makeMixedDataFrame())
+        table.add_filter(Filter.param.value, 'C')
+        table.remove_filter(Filter.param.value)
+        assert len(table.current_view) == 5
+        return weakref.ref(table)
+
+    table_ref = make_table()
+    gc.collect()
+    assert table_ref() is None
+    Filter.value = 'foo1'
+
+
+def test_table_remove_filter_preserves_constant_identity():
+    table = Tabulator(makeMixedDataFrame())
+    first, second = ['foo1', 'foo3'], ['foo1', 'foo3']
+    table.add_filter(first, 'C')
+    table.add_filter(second, 'C')
+
+    table.remove_filter(first)
+
+    assert list(table.current_view.C) == second
+    table.remove_filter(second)
+    assert len(table.current_view) == 5
+
 
 @pytest.mark.parametrize('col', ['A', 'B', 'C', 'D'])
 def test_tabulator_constant_list_filter(document, comm, col):
@@ -3322,7 +3548,7 @@ def test_tabulator_pagination_remote_cell_click_event_with_stream():
 
 def test_tabulator_cell_click_event_error_duplicate_index():
     df = pd.DataFrame(data={'A': [1, 2]}, index=['a', 'a'])
-    table = Tabulator(df, sorters=[{'field': 'A', 'sorter': 'number', 'dir': 'desc'}])
+    table = Tabulator(df, sorters=[{'field': 'A', 'sorter': 'number', 'dir': 'desc', 'headerHozAlign': 'right'}])
 
     values = []
     table.on_click(lambda e: values.append((e.column, e.row, e.value)))
@@ -3623,7 +3849,10 @@ def test_save_user_columns_configuration(document, comm):
     configuration={"columns": [{"field": "header", "headerTooltip": True}]}
     tabulator = Tabulator(df, configuration=configuration, show_index=False)
 
-    expected = [{'field': 'header', 'sorter': 'boolean', 'headerTooltip': True}]
+    expected = [{
+        'field': 'header', 'sorter': 'boolean', 'headerTooltip': True, 'formatter': 'tickCross',
+        'formatterParams': {'crossElement': False}, 'hozAlign': 'center', 'headerHozAlign': 'center'
+    }]
     model = tabulator.get_root(document, comm)
     assert model.configuration["columns"] == expected
 
@@ -4083,3 +4312,93 @@ def test_tabulator_cell_styles_accepts_nested_styles(document, comm):
         0: {'a': [('color', 'red')], 'b': [('color', 'red')]},
         1: {'a': [('color', 'blue')], 'b': [('color', 'blue')]},
     }
+
+
+def test_tabulator_header_align_follows_column_alignment(document, comm):
+    df = pd.DataFrame({
+        'int': [1, 2], 'str': ['a', 'b'], 'bool': [True, False],
+        'date': pd.to_datetime(['2024-01-01', '2024-01-02']),
+    })
+    table = Tabulator(df, show_index=False)
+
+    model = table.get_root(document, comm)
+
+    aligns = {c['field']: c.get('headerHozAlign') for c in model.configuration['columns']}
+    assert aligns == {'int': 'right', 'str': None, 'bool': 'center', 'date': 'right'}
+
+
+def test_tabulator_header_align_follows_text_align(document, comm):
+    df = pd.DataFrame({'int': [1, 2], 'str': ['a', 'b']})
+    table = Tabulator(df, show_index=False, text_align={'int': 'left', 'str': 'center'})
+
+    model = table.get_root(document, comm)
+
+    aligns = {c['field']: c.get('headerHozAlign') for c in model.configuration['columns']}
+    assert aligns == {'int': 'left', 'str': 'center'}
+
+
+def test_tabulator_header_align_explicit_overrides_text_align(document, comm):
+    df = pd.DataFrame({'int': [1, 2], 'float': [1.5, 2.5]})
+    table = Tabulator(
+        df, show_index=False, text_align={'float': 'center'},
+        header_align={'int': 'center', 'float': 'left'}
+    )
+
+    model = table.get_root(document, comm)
+
+    aligns = {c['field']: c.get('headerHozAlign') for c in model.configuration['columns']}
+    assert aligns == {'int': 'center', 'float': 'left'}
+
+
+def test_tabulator_header_align_skips_tabulator_formatters(document, comm):
+    df = pd.DataFrame({'progress': [10, 20], 'custom': [1.0, 2.0]})
+    table = Tabulator(
+        df, show_index=False,
+        formatters={'progress': {'type': 'progress'}, 'custom': NumberFormatter(format='0.0')}
+    )
+
+    model = table.get_root(document, comm)
+
+    aligns = {c['field']: c.get('headerHozAlign') for c in model.configuration['columns']}
+    assert aligns == {'progress': None, 'custom': None}
+
+
+def test_tabulator_header_align_index_stays_left(document, comm):
+    df = pd.DataFrame({'value': [1, 2]}, index=pd.Index([10, 20], name='id'))
+    table = Tabulator(df)
+
+    model = table.get_root(document, comm)
+
+    aligns = {c['field']: c.get('headerHozAlign') for c in model.configuration['columns']}
+    assert aligns == {'id': None, 'value': 'right'}
+
+
+def test_tabulator_theme_change_keeps_native_design_stylesheets(document, comm):
+    from bokeh.models import ImportedStyleSheet
+
+    from panel.theme import Native
+
+    table = Tabulator(pd.DataFrame({'a': [1, 2]}), design=Native)
+    model = table.get_root(document, comm)
+
+    table.theme = 'midnight'
+
+    urls = [s.url for s in model.stylesheets if isinstance(s, ImportedStyleSheet)]
+    assert any('/css/loading.css' in url for url in urls)
+    assert any(url.endswith('native.css') for url in urls)
+    assert any(url.endswith('tabulator_midnight.min.css') for url in urls)
+    assert not any(url.endswith('tabulator_simple.min.css') for url in urls)
+
+
+def test_tabulator_header_filter_fractional_value_on_int_column():
+    df = pd.DataFrame({'i': [1, 2, 3]})
+    table = Tabulator(df, pagination='remote')
+    table.filters = [{'field': 'i', 'type': '=', 'value': 1.5}]
+    assert len(table._processed) == 0
+
+
+def test_tabulator_header_filter_false_string_on_bool_column():
+    df = pd.DataFrame({'b': [True, False, True]})
+    table = Tabulator(df, pagination='remote')
+    table.filters = [{'field': 'b', 'type': '=', 'value': 'false'}]
+    assert list(table._processed['b']) == [False]

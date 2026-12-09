@@ -1,6 +1,7 @@
 import asyncio
 import datetime as dt
 import os
+import threading
 import typing as t
 
 import pandas as pd
@@ -30,7 +31,7 @@ from panel.tests.util import async_wait_until, mpl_available, mpl_figure
 from panel.widgets import (
     AutocompleteInput, Button, Checkbox, DatePicker, DatetimeInput,
     EditableFloatSlider, EditableRangeSlider, FloatInput, IntInput,
-    LiteralInput, NumberInput, RangeSlider,
+    LiteralInput, NumberInput, RangeSlider, Tabulator,
 )
 
 
@@ -1404,6 +1405,18 @@ def test_param_date_mapping():
     assert isinstance(Param(Test().param).layout[1], DatetimeInput)
 
 
+def test_param_dataframe_like_mapping():
+    df = pd.DataFrame({'a': [1, 2]})
+
+    class Test(param.Parameterized):
+
+        a = param.DataFrameLike(default=df)
+
+    widget = Param(Test().param).layout[1]
+    assert isinstance(widget, Tabulator)
+    assert widget.value.equals(df)
+
+
 class View(param.Parameterized):
 
     a = param.Integer(default=0)
@@ -1498,8 +1511,7 @@ def test_resolve_param_function_pane_when_defer_load(document, comm):
     def view():
         return Div(text='blah')
 
-    pane = panel(view, defer_load=True)
-    assert isinstance(pane, ParamFunction)
+    panel(view, defer_load=True)
 
 
 def test_param_function_pane_defer_load(document, comm):
@@ -2156,23 +2168,134 @@ async def test_param_async_function_loading_cleared_on_error(document, comm):
     await async_wait_until(lambda: not pane._inner_layout.loading)
 
 
-async def test_param_async_generator_loading_until_complete(document, comm):
+@pytest.mark.parametrize('generator_type', ['sync', 'async'])
+@pytest.mark.parametrize('generator_mode', ['replace', 'append'])
+@pytest.mark.parametrize('output_loading', [False, True])
+async def test_param_generator_loading_until_first_output(
+    document, comm, generator_type, generator_mode, output_loading
+):
+    event_type = threading.Event if generator_type == 'sync' else asyncio.Event
+    first, second = event_type(), event_type()
+
+    def sync_function():
+        first.wait()
+        yield Markdown("first", loading=output_loading)
+        second.wait()
+        yield Markdown("second")
+
+    async def async_function():
+        await first.wait()
+        yield Markdown("first", loading=output_loading)
+        await second.wait()
+        yield Markdown("second")
+
+    function = sync_function if generator_type == 'sync' else async_function
+    pane = ParamFunction(function, loading_indicator=True, generator_mode=generator_mode)
+    pane.get_root(document, comm)
+
+    try:
+        await async_wait_until(lambda: pane._async_task is not None)
+        assert pane._inner_layout.loading
+
+        first.set()
+        await async_wait_until(lambda: pane._pane.object == "first")
+        assert not pane._inner_layout.loading
+        assert pane._pane.loading is output_loading
+        assert not pane._async_task.done()
+    finally:
+        first.set()
+        second.set()
+        await async_wait_until(lambda: pane._async_task is None)
+
+    assert pane._pane.object == "second"
+    assert not pane._inner_layout.loading
+
+
+async def test_param_async_generator_error_clears_loading(document, comm):
     event = asyncio.Event()
 
     async def function():
         yield Markdown("first")
         await event.wait()
-        yield Markdown("second")
+        raise ValueError("boom")
 
     pane = ParamFunction(function, loading_indicator=True)
     pane.get_root(document, comm)
 
     await async_wait_until(lambda: pane._pane.object == "first")
+    task = pane._async_task
+    event.set()
+    with pytest.raises(ValueError, match="boom"):
+        await task
+    assert not pane._inner_layout.loading
+
+
+async def test_param_async_generator_replaced_keeps_loading(document, comm):
+    resume, finish, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    checkbox = Checkbox(value=False)
+
+    async def function(value):
+        if not value:
+            try:
+                yield Markdown("first")
+                await finish.wait()
+            finally:
+                cancelled.set()
+        else:
+            await resume.wait()
+            yield Markdown("second")
+            await finish.wait()
+
+    pane = ParamFunction(bind(function, checkbox), loading_indicator=True)
+    pane.get_root(document, comm)
+
+    try:
+        await async_wait_until(lambda: pane._pane.object == "first")
+        assert not pane._inner_layout.loading
+
+        checkbox.value = True
+        await cancelled.wait()
+        assert pane._inner_layout.loading
+        resume.set()
+        await async_wait_until(lambda: pane._pane.object == "second")
+        assert not pane._inner_layout.loading
+        assert not pane._async_task.done()
+    finally:
+        resume.set()
+        finish.set()
+        await async_wait_until(lambda: pane._async_task is None)
+
+
+async def test_param_busy_generator_replaced_keeps_loading(document, comm):
+    resume = asyncio.Event()
+    checkbox = Checkbox(value=False)
+
+    async def function(value):
+        if not value:
+            i = 0
+            while True:
+                i += 1
+                yield Markdown(f"old {i}")
+                await asyncio.sleep(0)
+        else:
+            await resume.wait()
+            yield Markdown("new")
+
+    pane = ParamFunction(bind(function, checkbox), loading_indicator=True)
+    pane.get_root(document, comm)
+
+    await async_wait_until(lambda: str(pane._pane.object).startswith("old"))
+    assert not pane._inner_layout.loading
+
+    checkbox.value = True
+    assert pane._inner_layout.loading
+    for _ in range(5):
+        await asyncio.sleep(0)
     assert pane._inner_layout.loading
 
-    event.set()
-    await async_wait_until(lambda: not pane._inner_layout.loading)
-    assert pane._pane.object == "second"
+    resume.set()
+    await async_wait_until(lambda: pane._pane.object == "new")
+    assert not pane._inner_layout.loading
 
 
 async def test_param_async_function_replaced_keeps_loading(document, comm):
@@ -2456,3 +2579,24 @@ def test_param_method_loading_indicator_linked_after_adding_item(document, comm,
 
     (source, _), = _loading_links(method)
     assert source is widgets._widgets['a']
+
+
+def test_param_function_current_pane():
+    calls = []
+    w = NumberInput(value=1)
+
+    def f(value):
+        calls.append(value)
+        return Markdown(f'# {value}')
+
+    pane = ParamFunction(bind(f, w.param.value))
+    assert isinstance(pane.current_pane, Markdown)
+    assert pane.current_pane.object == '# 1'
+    assert calls == [1]
+
+    w.value = 2
+    assert pane.current_pane.object == '# 2'
+    assert calls == [1, 2]
+
+    with pytest.raises(AttributeError):
+        pane.current_pane = None

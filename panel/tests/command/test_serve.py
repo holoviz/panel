@@ -527,3 +527,75 @@ def test_serve_asgi_rejects_tornado_only_args(args, tmp_path):
     assert proc.returncode != 0, output
     assert args[0] in output
     assert '--server tornado' in output or 'not supported' in output
+
+
+@pytest.mark.parametrize('server,root,app_route', [
+    ('tornado', '(?:/(?P<subpath>.*))?', '/hub(?:/(?P<subpath>.*))?'),
+    ('fastapi', '/{subpath:path}', '/hub/{subpath:path}'),
+])
+@pytest.mark.parametrize('cli,selected', [
+    ([], {'/', '/hub', '/other'}),
+    (['hub'], {'/', '/hub'}),
+    (['other'], {'/other'}),
+])
+def test_serve_customize_applications_subpaths(server, root, app_route, cli, selected):
+    import argparse
+
+    from panel.command.serve import Serve
+
+    parser = argparse.ArgumentParser()
+    subcommand = Serve(parser=parser)
+    args = parser.parse_args(['--server', server, '--index', 'hub', '--subpaths', *cli])
+    hub, other = object(), object()
+
+    applications = subcommand.customize_applications(args, {'/hub': hub, '/other': other})
+
+    expected = {
+        root if '/' in selected else '/': hub,
+        app_route if '/hub' in selected else '/hub': hub,
+        '/other/{subpath:path}' if '/other' in selected else '/other': other,
+    }
+    if server == 'tornado' and '/other' in selected:
+        expected['/other(?:/(?P<subpath>.*))?'] = expected.pop('/other/{subpath:path}')
+    assert applications == expected
+
+
+@pytest.mark.parametrize('server', ['tornado', 'fastapi'])
+def test_serve_subpaths_does_not_swallow_files(server, tmp_path, monkeypatch):
+    import argparse
+
+    from panel.command.serve import Serve
+
+    app = tmp_path / 'app.py'
+    app.write_text('import panel as pn\npn.panel("x").servable()\n')
+    parser = argparse.ArgumentParser()
+    subcommand = Serve(parser=parser)
+    args = parser.parse_args(['--server', server, '--subpaths', str(app), 'other'])
+    assert args.subpaths == [str(app), 'other']
+    seen = {}
+    monkeypatch.setattr(
+        'bokeh.command.subcommands.serve.Serve.invoke', lambda self, args: seen.update(vars(args))
+    )
+    monkeypatch.setattr(Serve, '_invoke_asgi', lambda self, args: seen.update(vars(args)))
+
+    subcommand.invoke(args)
+
+    assert seen['files'] == [str(app)]
+    assert seen['subpaths'] == ['other']
+
+
+def test_serve_subpaths_warns_for_unknown_application(monkeypatch):
+    import argparse
+
+    from panel.command.serve import Serve
+
+    warnings = []
+    monkeypatch.setattr(
+        'panel.command.serve.log.warning', lambda msg, *args: warnings.append(msg % args)
+    )
+    parser = argparse.ArgumentParser()
+    subcommand = Serve(parser=parser)
+    args = parser.parse_args(['--subpaths', 'missing'])
+    subcommand.customize_applications(args, {'/hub': object()})
+    assert len(warnings) == 1
+    assert "'missing'" in warnings[0] and "'hub'" in warnings[0]

@@ -45,10 +45,11 @@ from ..io.document import _cleanup_doc
 from ..io.liveness import LivenessHandler
 from ..io.reload import record_modules, watch
 from ..io.resources import DIST_DIR
-from ..io.rest import REST_PROVIDERS
+from ..io.rest import get_rest_provider
 from ..io.server import (
-    INDEX_HTML, _quote_non_ascii, admin_auth_patterns, get_session_info_routes,
-    get_static_routes, set_curdoc,
+    INDEX_HTML, _path_template_to_tornado_route, _quote_non_ascii,
+    admin_auth_patterns, display_route, get_session_info_routes,
+    get_static_routes, set_curdoc, subpath_routes,
 )
 from ..io.state import state
 from ..util import edit_readonly, fullpath
@@ -184,6 +185,16 @@ class Serve(_BkServe):
                   "error pages, as a JSON string or the path to a JSON file "
                   "with the keys theme_config, dark_theme, logo, title, "
                   "favicon, site_url, css_files and raw_css."),
+        )),
+        ('--subpaths', Argument(
+            metavar="APP",
+            nargs='*',
+            help=("Serve the applications, or the named applications, on every "
+                  "path below their route as well, e.g. /app/projects/alpha as "
+                  "well as /app, so that an app can reflect the page it shows in "
+                  "the URL path with pn.state.location.sync_path. Combined with "
+                  "--index the index application handles every path of the "
+                  "server that nothing else does."),
         )),
         ('--static-dirs', Argument(
             metavar="KEY=VALUE",
@@ -468,9 +479,22 @@ class Serve(_BkServe):
                     index = index[:-len(ext)]
             if f'/{index}' in applications:
                 applications['/'] = applications[f'/{index}']
+        if getattr(args, 'subpaths', None) is not None:
+            known = {display_route(route).strip('/') for route in applications}
+            for name in args.subpaths:
+                if name.strip('/') not in known:
+                    log.warning(
+                        "--subpaths %r does not match a served application, "
+                        "the applications are: %s", name,
+                        ', '.join(sorted(repr(r) for r in known)) or 'none'
+                    )
+            applications = subpath_routes(applications, args.subpaths or True)
         if getattr(args, 'server', 'tornado') == 'tornado':
             # Starlette matches the decoded path, so ASGI routes stay raw
-            applications = {_quote_non_ascii(route): app for route, app in applications.items()}
+            applications = {
+                _quote_non_ascii(_path_template_to_tornado_route(route)): app
+                for route, app in applications.items()
+            }
         return super().customize_applications(args, applications)
 
     def warm_applications(self, applications, reuse_sessions, error=True, initialize_session=True, index=None):
@@ -901,9 +925,7 @@ class Serve(_BkServe):
             deprecated('2.0', '--rest-endpoint', extra=self._rest_deprecation)
         if args.rest_provider is not None:
             deprecated('2.0', '--rest-provider', extra=self._rest_deprecation)
-            if args.rest_provider not in REST_PROVIDERS:
-                raise ValueError(f"rest-provider {args.rest_provider!r} not recognized.")
-            patterns.extend(REST_PROVIDERS[args.rest_provider](
+            patterns.extend(get_rest_provider(args.rest_provider)(
                 self._files, args.rest_endpoint or 'rest'
             ))
 
@@ -1205,6 +1227,12 @@ class Serve(_BkServe):
         if "DASK_DISTRIBUTED__LOGGING__BOKEH" not in os.environ:
             os.environ["DASK_DISTRIBUTED__LOGGING__BOKEH"] = "info"
         args.dev = None
+        subpaths = getattr(args, 'subpaths', None)
+        if subpaths:
+            # nargs='*' makes --subpaths take the files that follow it
+            files = [name for name in subpaths if os.path.isfile(name)]
+            args.files = [*args.files, *files]
+            args.subpaths = [name for name in subpaths if name not in files]
         if getattr(args, 'server', 'tornado') == 'tornado':
             super().invoke(args)
         else:

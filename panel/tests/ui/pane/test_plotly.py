@@ -688,7 +688,7 @@ def test_plotly_updates_before_render_stay_bounded(page):
 
     def send():
         for i in range(200):
-            model.restyle = {'data': {'y': [list(range(i, i+1000))]}, 'traces': [0]}
+            model.restyle = {'data': {'y': [list(range(i, i+10))]}, 'traces': [0]}
             model.relayout = {'title.text': f'Title {i}'}
         toggle.text = 'Sent'
     doc.add_next_tick_callback(send)
@@ -700,5 +700,5 @@ def test_plotly_updates_before_render_stay_bounded(page):
 
     toggle.mounted = True
     expect(gd).to_have_count(2)
-    wait_until(lambda: gd.nth(1).evaluate("gd => [gd.data[0].y[0], gd.data[0].y.length]") == [199, 1000], page)
+    wait_until(lambda: gd.nth(1).evaluate("gd => [gd.data[0].y[0], gd.data[0].y.length]") == [199, 10], page)
     expect(gd.nth(1).locator('.gtitle')).to_have_text('Title 199')

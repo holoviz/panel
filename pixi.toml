@@ -91,7 +91,7 @@ narwhals = ">2"
 numpy = "*"
 packaging = "*"
 pandas = ">=1.2"
-param = ">=2.4.0rc3,<3.0"
+param = ">=2.5.0,<3.0"
 pyviz_comms = ">=2.0.0"
 requests = "*"
 tqdm = ">=4.48.0"
@@ -311,7 +311,7 @@ types-psutil = "*"
 types-requests = "*"
 types-tqdm = "*"
 typing-extensions = "*"
-param = ">=2.4.1"
+param = ">=2.5.0"
 
 [feature.type.tasks]
 test-type = { cmd = 'mypy --cache-dir=.mypy_cache/pixi-test-type panel', description = "Type check with mypy" }
@@ -344,7 +344,7 @@ _docs-refmanual = 'sphinx-apidoc -e -o doc/api/ panel/ panel/tests --ext-autodoc
 _docs-convert-gallery = 'python scripts/gallery/convert_gallery.py'
 _docs-generate = { cmd = 'nbsite build --what=html --output=builtdocs --org holoviz --project-name panel --disable-parallel', depends-on = ['_docs-pyodide-npm', '_docs-pyodide-wheels'] }
 _docs-generate-parallel = { cmd = 'nbsite build --what=html --output=builtdocs --org holoviz --project-name panel', depends-on = ['_docs-pyodide-npm', '_docs-pyodide-wheels'] }
-_docs_markdown = 'python -m nbsite build-llms --config scripts/llms_config.py'
+_docs_markdown = 'python -m nbsite build-llms --config scripts/llms_config.py && python scripts/expand_literalinclude.py'
 _docs-copy-panel-dist = { cmd = 'cp -r ./panel/dist ./builtdocs/panel_dist', depends-on = ['_docs-pyodide-wheels'] }
 _docs-pyodide = { cmd = 'python scripts/docs_pyodide.py convert', depends-on = ['_docs-pyodide-wheels'] }
 docs-server = { cmd = 'python -m http.server 5500 --directory ./builtdocs', description = "Serve the built documentation" }

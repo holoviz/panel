@@ -280,7 +280,8 @@ def build_applications(
     location: bool | Location = True,
     admin: bool = False,
     server_id: str | None = None,
-    custom_handlers: Sequence[Callable[[str, TViewableFuncOrPath], TViewableFuncOrPath]] | None = None
+    custom_handlers: Sequence[Callable[[str, TViewableFuncOrPath], TViewableFuncOrPath]] | None = None,
+    subpaths: bool | Sequence[str] = False
 ) -> dict[str, BkApplication]:
     """
     Converts a variety of objects into a dictionary of Applications.
@@ -300,6 +301,10 @@ def build_applications(
         Whether to enable the admin panel
     server_id: str
         ID of the server running the application(s)
+    subpaths: bool or list(str)
+        Whether the applications, or the applications with the given
+        names, also handle every path below their route, e.g. to sync
+        it with ``pn.state.location.sync_path``.
     """
     if not isinstance(panel, dict):
         panel = {'/': panel}
@@ -358,4 +363,7 @@ def build_applications(
         admin_handler = FunctionHandler(admin_panel)
         apps[admin_path] = mark_admin_application(Application(admin_handler))
 
+    if subpaths:
+        from .server import subpath_routes
+        apps = subpath_routes(apps, subpaths, skip=[config._admin_path] if admin else [])
     return apps

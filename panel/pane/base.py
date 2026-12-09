@@ -722,6 +722,14 @@ class ReplacementPane(Pane):
             self.param.watch(self._update_inner_layout, list(Layoutable.param))
         )
 
+    @property
+    def current_pane(self) -> Viewable | None:
+        """
+        The pane currently rendered by this ReplacementPane (read-only).
+        Reading it does not re-evaluate the underlying object.
+        """
+        return self._pane
+
     def _init_placeholder(self) -> None:
         if self._pane is None:
             self._pane = panel(None)

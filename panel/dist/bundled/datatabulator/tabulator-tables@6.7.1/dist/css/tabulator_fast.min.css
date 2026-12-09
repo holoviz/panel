@@ -634,6 +634,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.tabulator-row .tabulator-cell .tabulator-tick {
+  fill: #2dc214;
+}
+.tabulator-row .tabulator-cell .tabulator-cross {
+  fill: #ce1515;
+}
 .tabulator-row .tabulator-cell.tabulator-frozen {
   display: inline-block;
   position: sticky;

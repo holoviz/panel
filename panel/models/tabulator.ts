@@ -384,6 +384,15 @@ const nestedEditor = function(cell: any, editorParams: any) {
   return values ? values : []
 }
 
+function page_counter(page_size: number, current_row: number, _page: number, total_rows: number | null): string {
+  const total = total_rows ?? 0
+  if (total === 0 || current_row === 0) {
+    return `0–0 of ${total}`
+  }
+  const last = Math.min(current_row + page_size - 1, total)
+  return `${current_row}–${last} of ${total}`
+}
+
 function find_column(group: any, field: string): any {
   if (group.columns != null) {
     for (const col of group.columns) {
@@ -483,6 +492,7 @@ export class DataTabulatorView extends HTMLBoxView {
   _restored_scroll: {top: number, left: number} = {top: NaN, left: NaN}
   _is_scrolling: boolean = false
   _automatic_page_size: boolean = false
+  _scrolled_x: boolean = false
   _last_after_resize_el_width: number | null = null
   _last_after_resize_el_height: number | null = null
   _fonts_loaded: (() => void) | null = null
@@ -493,9 +503,10 @@ export class DataTabulatorView extends HTMLBoxView {
       configuration, layout, columns, groupby, visible, download,
       children, expanded, cell_styles, hidden_columns, page_size,
       page, max_page, frozen_rows, movable_columns, sorters, theme_classes,
+      page_size_options, placeholder, row_count,
     } = this.model.properties
 
-    this.on_change([configuration, layout, groupby, movable_columns], debounce(() => {
+    this.on_change([configuration, layout, groupby, movable_columns, page_size_options, placeholder], debounce(() => {
       this.invalidate_render()
     }, 20, false))
 
@@ -525,7 +536,9 @@ export class DataTabulatorView extends HTMLBoxView {
       for (const row of this.tabulator.rowManager.getRows()) {
         if (row.cells.length > 1) {
           row.cells[0].layoutElement()
-          row.cells[1].element.innerText = expanded.has(row.data._index) ? "▼" : "►"
+          const is_expanded = expanded.has(row.data._index)
+          row.cells[1].element.innerText = is_expanded ? "▼" : "►"
+          row.cells[1].element.setAttribute("aria-expanded", String(is_expanded))
         }
       }
       // If content is embedded, views may not have been
@@ -554,7 +567,16 @@ export class DataTabulatorView extends HTMLBoxView {
     this.on_change(max_page, () => this.setMaxPage())
     this.on_change(frozen_rows, () => this.setFrozen())
     this.on_change(sorters, () => this.setSorters())
-    this.on_change(theme_classes, () => this.setCSSClasses(this.tabulator.element))
+    this.on_change(theme_classes, () => {
+      this.setCSSClasses(this.tabulator.element)
+      // Row heights are cached, so a density class only applies after a full redraw.
+      this.record_scroll()
+      this._updating_scroll = true
+      this.redraw()
+      this._updating_scroll = false
+      this.restore_scroll()
+    })
+    this.on_change(row_count, () => this.setRowCount())
 
     this.on_change(this.model.source.properties.data, () => {
       if (this.tabulator == null) {
@@ -801,6 +823,7 @@ export class DataTabulatorView extends HTMLBoxView {
     for (const cls of this.model.theme_classes) {
       el.classList.add(cls)
     }
+    el.classList.toggle("pnx-scrolled-x", this._scrolled_x)
   }
 
   override remove(): void {
@@ -927,6 +950,15 @@ export class DataTabulatorView extends HTMLBoxView {
     this.tabulator.on("pageLoaded", (pageno: number) => {
       this.updatePage(pageno)
     })
+    this.tabulator.on("pageSizeChanged", (size: number) => {
+      // Fired just before Tabulator rebuilds the selector from this list.
+      this.setPageSizeSelector(size)
+      if (this._initializing || this.model.page_size_options.length === 0 || size === this.model.page_size) {
+        return
+      }
+      this._automatic_page_size = false
+      this.model.page_size = size
+    })
     this.tabulator.on("renderComplete", () => {
       if (this._building || this._updating_data) {
         return
@@ -958,6 +990,11 @@ export class DataTabulatorView extends HTMLBoxView {
     let scroll_timeout: ReturnType<typeof setTimeout> | undefined
     if (holder) {
       holder.addEventListener("scroll", () => {
+        const scrolled_x = holder.scrollLeft > 0
+        if (scrolled_x !== this._scrolled_x) {
+          this._scrolled_x = scrolled_x
+          this.tabulator.element.classList.toggle("pnx-scrolled-x", scrolled_x)
+        }
         this.record_scroll()
         this._is_scrolling = true
         clearTimeout(scroll_timeout)
@@ -968,6 +1005,7 @@ export class DataTabulatorView extends HTMLBoxView {
     }
 
     if (this.model.pagination) {
+      this.setRowCount()
       this.setMaxPage()
       this.tabulator.setPage(this.model.page)
     }
@@ -1114,6 +1152,13 @@ export class DataTabulatorView extends HTMLBoxView {
       configuration.ajaxURL = "http://panel.pyviz.org"
       configuration.sortMode = "remote"
     }
+    if (this.model.pagination != null && this.model.page_size_options.length > 0) {
+      configuration.paginationSizeSelector = this.pageSizeSelector(configuration.paginationSize)
+      configuration.paginationCounter = page_counter
+    }
+    if (this.model.placeholder != null) {
+      configuration.placeholder = this.model.placeholder
+    }
     const data = this.getData()
     return {
       ...configuration,
@@ -1215,7 +1260,9 @@ export class DataTabulatorView extends HTMLBoxView {
 
   _expand_render(cell: any): string {
     const index = cell._cell.row.data._index
-    return as_set(this.model.expanded).has(index) ? "▼" : "►"
+    const expanded = as_set(this.model.expanded).has(index)
+    cell.getElement().setAttribute("aria-expanded", String(expanded))
+    return expanded ? "▼" : "►"
   }
 
   _update_expand(cell: any): void {
@@ -1277,6 +1324,8 @@ export class DataTabulatorView extends HTMLBoxView {
         if (column.formatter === "expand") {
           const expand = {
             hozAlign: "center",
+            cssClass: "pnx-expand",
+            headerSort: false,
             cellClick: (_: any, cell: any) => {
               this._update_expand(cell)
             },
@@ -1385,6 +1434,8 @@ export class DataTabulatorView extends HTMLBoxView {
       const button_column = {
         formatter: button_formatter,
         hozAlign: "center",
+        cssClass: "pnx-button",
+        headerSort: false,
         cellClick: (_: any, cell: any) => {
           const index = cell.getData()._index
           const event = new CellClickEvent(col, index)
@@ -1709,6 +1760,18 @@ export class DataTabulatorView extends HTMLBoxView {
     }
   }
 
+  setRowCount(): void {
+    const page = this.tabulator?.modules.page
+    if (page == null || this.model.pagination !== "remote") {
+      return
+    }
+    // Remote pages are fetched by Panel, so Tabulator never learns the row count.
+    page.remoteRowCountEstimate = this.model.row_count
+    if (page.pageCounterElement != null) {
+      page._setPageCounter(this.model.row_count)
+    }
+  }
+
   setMaxPage(): void {
     this.tabulator.setMaxPage(this.model.max_page)
     if (this.tabulator.modules.page.pagesElement) {
@@ -1720,6 +1783,22 @@ export class DataTabulatorView extends HTMLBoxView {
     this.tabulator.setPage(Math.min(this.model.max_page, this.model.page))
     if (this.model.pagination === "local") {
       this.setStyles()
+    }
+  }
+
+  pageSizeSelector(size: number): number[] {
+    // Tabulator prepends a missing current size to the list in place, so build a
+    // new list each time, holding the options plus only the current size.
+    const sizes = [...this.model.page_size_options]
+    if (!sizes.includes(size)) {
+      sizes.push(size)
+    }
+    return sizes.sort((a, b) => a - b)
+  }
+
+  setPageSizeSelector(size: number): void {
+    if (this.model.pagination != null && this.model.page_size_options.length > 0) {
+      this.tabulator.options.paginationSizeSelector = this.pageSizeSelector(size)
     }
   }
 
@@ -2018,7 +2097,10 @@ export namespace DataTabulator {
     movable_columns: p.Property<boolean>
     page: p.Property<number>
     page_size: p.Property<number | null>
+    page_size_options: p.Property<number[]>
     pagination: p.Property<string | null>
+    placeholder: p.Property<string | null>
+    row_count: p.Property<number>
     select_mode: p.Property<any>
     selectable_rows: p.Property<number[] | null>
     source: p.Property<ColumnDataSource>
@@ -2067,6 +2149,9 @@ export class DataTabulator extends HTMLBox {
       pagination:     [ Nullable(Str),      null ],
       page:           [ Float,                   0 ],
       page_size:      [ Nullable(Float),       null ],
+      page_size_options: [ List(Float),        [] ],
+      placeholder:    [ Nullable(Str),      null ],
+      row_count:      [ Float,                   0 ],
       select_mode:    [ Any,                   true ],
       selectable_rows: [ Nullable(List(Float)), null ],
       source:         [ Ref(ColumnDataSource)       ],

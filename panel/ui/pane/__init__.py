@@ -2,6 +2,8 @@
 The classic panes, plus the Material UI Typography pane and the Param and
 HoloViews panes that always generate Material UI widgets.
 """
+import panel_material_ui.pane as _material_pane
+
 from panel_material_ui.pane import MaterialPaneBase, Typography
 
 from ...pane import (
@@ -75,7 +77,7 @@ def panel(obj, **kwargs):
     return pane.layout
 
 
-__all__ = (
+__all__: tuple[str, ...] = (
     "Audio",
     "AVIF",
     "Bokeh",
@@ -123,3 +125,11 @@ __all__ = (
     "VTKVolume",
     "YT",
 )
+
+if hasattr(_material_pane, 'Table'):
+    from panel_material_ui.pane import Table  # noqa: F401
+    __all__ = tuple(sorted((*__all__, "Table"), key=str.lower))
+
+if hasattr(_material_pane, 'Traceback'):
+    from panel_material_ui.pane import Traceback  # noqa: F401
+    __all__ = tuple(sorted((*__all__, "Traceback"), key=str.lower))

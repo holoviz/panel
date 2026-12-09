@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import panel.ui as ui
 
-from doc._ext.ui_reference import SECTIONS, _material_examples
+from doc._ext.ui_reference import CUSTOM_SECTION, SECTIONS, _material_examples
 from panel.viewable import Viewable
 
+ROOT = Path(__file__).resolve().parents[2]
 BUCKET = 'assets.holoviz.org'
 DESTINATION = 'panel/thumbnails/reference/ui'
 
@@ -52,6 +53,9 @@ def thumbnail_sources(material):
             else:
                 source = f'panel/thumbnails/reference/{section}/{name}.png'
             yield source, f'{DESTINATION}/{section}/{name}.png'
+    for notebook in sorted((ROOT / 'examples' / 'reference' / CUSTOM_SECTION).glob('*.ipynb')):
+        yield (f'panel/thumbnails/reference/{CUSTOM_SECTION}/{notebook.stem}.png',
+               f'{DESTINATION}/{CUSTOM_SECTION}/{notebook.stem}.png')
 
 
 def resolve_source(source, keys):

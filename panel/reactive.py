@@ -834,6 +834,10 @@ class Reactive(Syncable, Viewable):
         'design': None, 'loading': None
     }
 
+    # Parameters rendered into the model's stylesheets, so a change to
+    # any of them has to resend the design's stylesheets too
+    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets',)
+
     __abstract = True
 
     def __init__(self, refs=None, **params):
@@ -938,7 +942,8 @@ class Reactive(Syncable, Viewable):
 
     def _update_properties(self, *events: param.parameterized.Event, doc: Document) -> dict[str, t.Any]:
         changes = {event.name: event.new for event in events}
-        if 'stylesheets' in changes and self._design:
+        if self._design and not changes.keys().isdisjoint(self._stylesheet_params):
+            changes.setdefault('stylesheets', self.stylesheets)
             params, _ = self._design.params(self, doc)
             if 'stylesheets' in params:
                 changes['stylesheets'] = params['stylesheets'] + changes['stylesheets']
