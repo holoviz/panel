@@ -24,6 +24,7 @@ from ..io.resources import CDN_DIST
 from ..io.state import state
 from ..models.markup import HTML as _BkHTML, JSON as _BkJSON, HTMLStreamEvent
 from ..util import HTML_SANITIZER, splice_diff, utf16_offset
+from ..util.parameters import CodeTheme
 from .base import ModelPane
 
 if t.TYPE_CHECKING:
@@ -627,18 +628,6 @@ class Str(HTMLBasePane):
         return self._escape_html(text)
 
 
-class _CodeTheme(param.ClassSelector):
-    """
-    A code theme, validated when it is set rather than when it renders.
-    """
-
-    def _validate(self, val):
-        super()._validate(val)
-        if val is not None:
-            from ..theme.code import code_theme_css
-            code_theme_css(val)
-
-
 class Markdown(HTMLBasePane):
     """
     The `Markdown` pane allows rendering arbitrary markdown strings in a panel.
@@ -653,7 +642,7 @@ class Markdown(HTMLBasePane):
     >>> Markdown("# This is a header")
     """
 
-    code_theme = _CodeTheme(default=None, class_=(str, tuple), doc="""
+    code_theme = CodeTheme(default=None, class_=(str, tuple), doc="""
         Colors used to highlight code blocks. By default they come from
         the theme, which uses Panel's dark palette on light and dark
         pages alike. A named code theme, e.g. 'github' or 'solarized',

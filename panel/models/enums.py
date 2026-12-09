@@ -10,7 +10,7 @@ ace_themes = enumeration(
     'github_light_default', 'gob', 'gruvbox', 'idle_fingers',
     'iplastic', 'katzenmilch', 'kr_theme', 'kuroir', 'merbivore',
     'merbivore_soft', 'mono_industrial', 'monokai', 'nord_dark',
-    'one_dark', 'pastel_on_dark', 'solarized_dark', 'solarized_light',
+    'one_dark', 'panel', 'pastel_on_dark', 'solarized_dark', 'solarized_light',
     'sqlserver', 'terminal', 'textmate', 'tomorrow', 'tomorrow_night',
     'tomorrow_night_blue', 'tomorrow_night_bright',
     'tomorrow_night_eighties', 'twilight', 'vibrant_ink', 'xcode',

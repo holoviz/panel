@@ -69,6 +69,14 @@ export class AcePlotView extends HTMLBoxView {
       },
     })
     this.shadow_el.append(this._container)
+    // ace.css transitions the background of the 'panel' theme, so that a
+    // change of the color scheme or the CSS variables, e.g. once a theme
+    // stylesheet loads, ends in a transition.
+    this._container.addEventListener("transitionend", (event) => {
+      if (event.target === this._container) {
+        this._update_dark()
+      }
+    })
     this._container.textContent = this.model.code
     this._editor = ace.edit(this._container)
     this._editor.renderer.attachToShadowRoot()
@@ -204,9 +212,35 @@ export class AcePlotView extends HTMLBoxView {
   }
 
   _update_theme(): void {
-    if (this._editor) {
+    if (!this._editor) {
+      return
+    }
+    if (this.model.theme === "panel") {
+      // ace.css, installed in the shadow root, styles the theme, so there
+      // is no CSS for Ace to inject.
+      const theme: Ace.Theme = {cssClass: "ace-panel", cssText: "", isDark: false}
+      this._editor.setTheme(theme, () => this._update_dark())
+    } else {
       this._editor.setTheme(`ace/theme/${this.model.theme}`)
     }
+  }
+
+  _update_dark(): void {
+    // Whether the 'panel' theme is dark depends on the CSS variables and the
+    // color scheme, so Ace's dark styles follow the computed background.
+    const renderer = this._editor.renderer as any
+    if (renderer.theme?.cssClass !== "ace-panel") {
+      return
+    }
+    const bg = getComputedStyle(this._editor.container).backgroundColor
+    const channels = (bg.match(/[\d.]+/g) ?? []).map(Number)
+    if (!bg.startsWith("rgb") || channels.length < 3 || channels[3] === 0) {
+      return
+    }
+    const [r, g, b] = channels
+    const dark = (0.299*r + 0.587*g + 0.114*b) / 255 < 0.5
+    renderer.theme.isDark = dark
+    this._editor.container.classList.toggle("ace_dark", dark)
   }
 
   _update_filename(): void {
@@ -236,6 +270,7 @@ export class AcePlotView extends HTMLBoxView {
     super.after_layout()
     if (this._editor !== undefined) {
       this._editor.resize()
+      this._update_dark()
     }
   }
 }
