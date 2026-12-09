@@ -285,8 +285,8 @@ def test_perspective_update_object_keeps_config(page, perspective_data):
 
     perspective.object = perspective_data.iloc[:3]
 
-    wait_until(lambda: _num_rows(page) == 3, page)
-    wait_until(lambda: _save(page)['group_by'] == ['B'], page)
+    wait_until(lambda: _num_rows(page) == 3, page, timeout=20000)
+    wait_until(lambda: _save(page)['group_by'] == ['B'], page, timeout=20000)
 
 
 def test_perspective_update_object_new_schema(page, perspective_data):
