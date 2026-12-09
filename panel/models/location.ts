@@ -94,18 +94,51 @@ export class LocationView extends View {
     return `${this.model.pathname}${this.model.search}${this.model.hash}`
   }
 
+  // The URL resolved against the page, or null if it is on another
+  // origin, e.g. a pathname starting with "//", which the browser reads
+  // as the host.
+  private _resolve(url: string): string | null {
+    let resolved: URL
+    try {
+      resolved = new URL(url, window.location.href)
+    } catch {
+      console.warn(`Panel Location could not resolve the URL ${JSON.stringify(url)} against the page.`)
+      return null
+    }
+    const {protocol, host} = window.location
+    if (resolved.protocol !== protocol || resolved.host !== host) {
+      console.warn(`Panel Location did not navigate to ${JSON.stringify(url)}, which is not on the origin of the page.`)
+      return null
+    }
+    return resolved.href
+  }
+
+  private _push_url(url: string, replace: boolean): boolean {
+    const resolved = this._resolve(url)
+    if (resolved == null) {
+      return false
+    }
+    try {
+      if (replace) {
+        window.history.replaceState({}, "", resolved)
+      } else {
+        window.history.pushState({}, "", resolved)
+      }
+    } catch (e) {
+      console.warn(`Panel Location could not update the URL to ${JSON.stringify(url)}:`, e)
+      return false
+    }
+    this.model.href = window.location.href
+    return true
+  }
+
   private _write_url(replace: boolean): void {
     const url = this.url
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`
     if (url === current) {
       return
     }
-    if (!replace) {
-      window.history.pushState({}, "", url)
-    } else {
-      window.history.replaceState({}, "", url)
-    }
-    this.model.href = window.location.href
+    this._push_url(url, replace)
   }
 
   private _schedule_write(): void {
@@ -139,9 +172,9 @@ export class LocationView extends View {
       if (!this.model.reload) {
         return
       }
-      window.history.pushState({}, "", this.url)
-      this.model.href = window.location.href
-      window.location.reload()
+      if (this._push_url(this.url, false)) {
+        window.location.reload()
+      }
       return
     }
 
@@ -155,7 +188,10 @@ export class LocationView extends View {
       return
     }
 
-    window.location.href = this.url
+    const resolved = this._resolve(this.url)
+    if (resolved != null) {
+      window.location.href = resolved
+    }
   }
 }
 

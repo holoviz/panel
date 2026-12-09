@@ -1466,13 +1466,20 @@ class _state(param.Parameterized):
         Parameters
         ----------
         status: int
-          The HTTP status code, e.g. 404.
+          The HTTP status code, e.g. 404. The response carries the page,
+          so it must be a status that allows a body, i.e. 200-599 other
+          than 204, 205 and 304.
         """
         doc = self.curdoc
         if doc is None:
             raise RuntimeError("The response status can only be set while serving a session.")
         if not isinstance(status, int) or isinstance(status, bool) or not 100 <= status <= 599:
             raise ValueError(f"The response status must be an HTTP status code, not {status!r}.")
+        if status < 200 or status in (204, 205, 304):
+            raise ValueError(
+                f"The response status {status} does not allow a body, so it cannot "
+                "be used for the response serving the page."
+            )
         self._response_status[doc] = status
 
     @property

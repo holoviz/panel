@@ -30,7 +30,7 @@ def authorize(user_info, page):
     elif user in ADMINS:
         return True
     else:
-        return page.startswith('/user')
+        return page == '/user' or page.startswith('/user/')
 ```
 
 The callback above would direct users visiting the root (`/`) to the appropriate endpoint depending on whether they are in the list of `ADMINS`. If the user is an admin they are granted access to both the `/user` and `/admin` endpoints while non-admin users will only be granted access to the `/user` endpoint.
@@ -51,7 +51,6 @@ requested application path. You can use this extra parameter to check if a user 
 authenticated _and_ has access to the application at the given path.
 
 ```python
-from urllib import parse
 import panel as pn
 
 authorized_user_paths = {
@@ -60,11 +59,13 @@ authorized_user_paths = {
 }
 
 def authorize(user_info, request_path):
-    if current_user := authorized_user_paths.get(user_info['username']):
-        current_path = parse.urlparse(request_path).path
-        current_user_paths = authorized_user_paths[current_user]
-        return current_path in current_user_paths
-    return False
+    routes = authorized_user_paths.get(user_info['username'], [])
+    return any(
+        request_path == route or request_path.startswith(f'{route}/')
+        for route in routes
+    )
 
 pn.config.authorize_callback = authorize
 ```
+
+The path is the full path of the request rather than the route of the app. It includes the `--prefix` the server is served under, any trailing slash, and, for an app that handles the paths below its route because it is served with `--subpaths` or on a route ending in a `{name:path}` segment, the subpath, e.g. `/app1/projects/alpha`. A check for equality such as `request_path != '/admin'` would therefore let `/admin/` or `/admin/projects` through, so always match the route of the app as a prefix, as above. The Tornado server passes the path percent-encoded as it was requested, while `--server fastapi` and `--server asgi` pass it decoded.

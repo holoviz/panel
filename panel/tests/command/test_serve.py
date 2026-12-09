@@ -560,6 +560,17 @@ def test_serve_customize_applications_subpaths(server, root, app_route, cli, sel
     assert applications == expected
 
 
+def test_serve_subpaths_logs_display_route(server, tmp_path):
+    py = tmp_path / "app.py"
+    py.write_text("import panel as pn; pn.Row('# Example').servable()")
+
+    args = ["--port", "0", "--server", server, py, "--subpaths"]
+    with run_panel_serve(args, cwd=tmp_path) as p:
+        url = wait_for_regex(p.stdout, re.compile(r'Bokeh app running at: (\S+)'))[0]
+        assert re.fullmatch(r'http://localhost:\d+/app', url)
+        assert requests.get(f"{url}/x/metadata").json()['url'] == '/app'
+
+
 @pytest.mark.parametrize('server', ['tornado', 'fastapi'])
 def test_serve_subpaths_does_not_swallow_files(server, tmp_path, monkeypatch):
     import argparse

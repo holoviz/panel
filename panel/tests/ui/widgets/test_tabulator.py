@@ -5778,6 +5778,19 @@ def test_tabulator_placeholder(page):
     expect(page.locator('.tabulator-placeholder')).to_have_text('Nothing here')
 
 
+def test_tabulator_placeholder_is_text(page):
+    markup = '<img src=x onerror="window.__xss=1"><b>bold</b>'
+    widget = Tabulator(pd.DataFrame({'a': [1]}).iloc[:0], placeholder=markup)
+
+    serve_component(page, widget)
+
+    placeholder = page.locator('.tabulator-placeholder')
+    expect(placeholder).to_have_text(markup)
+    expect(placeholder.locator('img')).to_have_count(0)
+    expect(placeholder.locator('b')).to_have_count(0)
+    assert page.evaluate('window.__xss') is None
+
+
 @pytest.mark.parametrize('pagination', ['local', 'remote'])
 def test_tabulator_page_size_options(page, pagination):
     df = pd.DataFrame({'a': range(30)})

@@ -641,3 +641,62 @@ def test_sync_path_does_not_write_dot_segments(page):
     assert page.evaluate('() => location.pathname') == '/app/beta/board'
     state.project = 'gamma'
     wait_until(lambda: page.evaluate('() => location.pathname') == '/app/gamma/tasks', page)
+
+
+class _FileRoute(param.Parameterized):
+
+    path = param.String(default='')
+
+
+@pytest.mark.filterwarnings("ignore:remove second argument of ws_handler:DeprecationWarning")
+def test_sync_path_round_trips_leading_slash_on_root(page, server_implementation):
+    states = []
+
+    def app():
+        state = _FileRoute()
+        states.append(state)
+        pn.state.location.sync_path(state, '/{path:path}')
+        return pn.pane.Markdown(pn.bind(lambda p: f'path={p}', state.param.path))
+
+    serve_component(page, {'/{subpath:path}': app}, suffix='/')
+    origin = page.evaluate('() => location.origin')
+    expect(page.locator('.markdown')).to_have_text('path=')
+
+    states[0].path = '/home/user'
+    wait_until(lambda: page.evaluate('() => location.pathname') == '/%2Fhome/user', page)
+    assert page.evaluate('() => location.origin') == origin
+
+    page.reload()
+    expect(page.locator('.markdown')).to_have_text('path=/home/user')
+    assert states[-1].path == '/home/user'
+
+    states[-1].path = '/srv/data'
+    wait_until(lambda: page.evaluate('() => location.pathname') == '/%2Fsrv/data', page)
+
+
+@pytest.mark.parametrize('reload', [False, True])
+def test_location_does_not_leave_the_origin(page, reload):
+    page.route('http://evil.example/**', lambda route: route.fulfill(body='phished'))
+
+    def app():
+        pn.state.location.reload = reload
+        cross = pn.widgets.Button(label='Cross')
+        cross.on_click(lambda e: setattr(pn.state.location, 'pathname', '//evil.example/phish'))
+        local = pn.widgets.Button(label='Local')
+        local.on_click(lambda e: setattr(pn.state.location, 'pathname', '/other'))
+        return pn.Row(cross, local)
+
+    serve_component(page, app)
+    origin = page.evaluate('() => location.origin')
+    page.evaluate("() => { window.__marker = true }")
+
+    page.locator('.bk-btn').first.click()
+    time.sleep(1)
+    assert page.evaluate('() => location.origin') == origin
+    assert page.evaluate("() => window.__marker") is True
+
+    if not reload:
+        # A refused URL does not stop later changes from being written
+        page.locator('.bk-btn').nth(1).click()
+        wait_until(lambda: page.evaluate('() => location.pathname') == '/other', page)
+        assert page.evaluate('() => location.origin') == origin
