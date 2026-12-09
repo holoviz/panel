@@ -10,6 +10,7 @@ import pytest
 
 from bokeh.io import browser as bk_browser, webdriver as bk_webdriver
 from bokeh.resources import Resources
+from bokeh.settings import settings as bk_settings
 from PIL import Image
 
 import panel.io.save as save_module
@@ -165,6 +166,36 @@ def test_pyodide_template_uses_page_loader():
 
     assert html.count('id="loader"') == 1
     assert '<body class=' not in html
+
+
+def test_script_to_html_template_uses_simple_ids_and_restores_setting():
+    code = (
+        "import panel as pn\n"
+        "pn.extension()\n"
+        "pn.template.FastListTemplate(title='Panel Pyodide', main=[pn.pane.Str('Ready')]).servable()\n"
+    )
+    was_set = bk_settings.simple_ids.is_set
+    prev = bk_settings.simple_ids()
+    try:
+        bk_settings.simple_ids.set_value(False)
+        html, _ = script_to_html(StringIO(code), prerender=False)
+        root_ids = re.findall(r'data-root-id="([^"]+)"', html)
+        assert root_ids
+        assert all(re.fullmatch(r'p\d+', root_id) for root_id in root_ids)
+        assert bk_settings.simple_ids() is False
+        assert bk_settings.simple_ids.is_set is True
+
+        bk_settings.simple_ids.unset_value()
+        html2, _ = script_to_html(StringIO(code), prerender=False)
+        root_ids2 = re.findall(r'data-root-id="([^"]+)"', html2)
+        assert root_ids2
+        assert all(re.fullmatch(r'p\d+', root_id) for root_id in root_ids2)
+        assert bk_settings.simple_ids.is_set is False
+    finally:
+        if was_set:
+            bk_settings.simple_ids.set_value(prev)
+        else:
+            bk_settings.simple_ids.unset_value()
 
 
 def test_save_inline_resources():
