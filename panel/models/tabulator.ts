@@ -1156,8 +1156,12 @@ export class DataTabulatorView extends HTMLBoxView {
       configuration.paginationSizeSelector = this.pageSizeSelector(configuration.paginationSize)
       configuration.paginationCounter = page_counter
     }
-    if (this.model.placeholder != null) {
-      configuration.placeholder = this.model.placeholder
+    if (this.model.placeholder) {
+      // Tabulator inserts string placeholders as HTML, so pass an element holding the text.
+      const placeholder = document.createElement("div")
+      placeholder.classList.add("tabulator-placeholder-contents")
+      placeholder.textContent = this.model.placeholder
+      configuration.placeholder = placeholder
     }
     const data = this.getData()
     return {
