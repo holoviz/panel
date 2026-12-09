@@ -158,6 +158,8 @@ function group_data(records: any[], columns: any[], indexes: string[], aggregato
     for (const column of columns.slice(1)) {
       subgroup[column.field] = record[column.field]
     }
+    // Leaf rows keep the row index so cell styles can be looked up
+    subgroup._index = record._index
   }
   const aggs = []
   for (const index of indexes) {
