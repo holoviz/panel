@@ -528,6 +528,26 @@ class GridSpec(Panel):
         t = 0 if y0 is None else y0
         b = self.nrows if y1 is None else y1
 
+        for idx in (yidx, xidx):
+            if isinstance(idx, slice) and idx.step not in (None, 1):
+                raise IndexError(
+                    'GridSpec assignment does not support slices with a '
+                    f'step other than 1, got step={idx.step}.'
+                )
+        if l < 0 or t < 0:
+            raise IndexError(
+                'Assigned object to negative row or column index '
+                f'({t}, {l}); GridSpec indices must be non-negative.'
+            )
+        if (x0 is not None and x1 is not None and x1 <= x0) or (
+            y0 is not None and y1 is not None and y1 <= y0
+        ):
+            raise IndexError(
+                'Assigned object to an empty or reversed slice '
+                f'({y0}:{y1}, {x0}:{x1}); slice start must be smaller '
+                'than slice stop.'
+            )
+
         if self._cols_fixed and (l >= self.ncols or r > self.ncols):
             raise IndexError('Assigned object to column(s) out-of-bounds '
                              'of the grid declared by `ncols`. which '
