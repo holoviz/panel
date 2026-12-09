@@ -3995,6 +3995,22 @@ def test_tabulator_aggregators(document, comm, df_agg, aggs):
     tabulator.get_root(document, comm)
 
 
+def test_tabulator_hierarchical_mixed_index_formatter(document, comm, df_agg):
+    model = Tabulator(df_agg, hierarchical=True).get_root(document, comm)
+
+    index_col = model.columns[0]
+    assert index_col.title == 'Index: Country | Year'
+    assert index_col.formatter['type'] == 'StringFormatter'
+
+
+def test_tabulator_hierarchical_same_kind_index_formatter(document, comm, df_agg):
+    df = df_agg.reset_index()
+    df['Country'] = df['Country'].map({'Germany': 1, 'UK': 2})
+    model = Tabulator(df.set_index(['Country', 'Year']), hierarchical=True).get_root(document, comm)
+
+    assert model.columns[0].formatter['type'] == 'NumberFormatter'
+
+
 def _assert_cds_data_equal(actual, expected):
     assert list(actual) == list(expected)
     for col in expected:

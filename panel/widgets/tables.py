@@ -343,8 +343,16 @@ class BaseTable(ReactiveData, Widget):
     def _get_column_definitions(self, col_names: list[str], df: pd.DataFrame) -> list[TableColumn]:
         indexes = self.indexes
         columns = []
+        # A hierarchical table shows every index level in the column of the
+        # last level, so levels of different kinds are displayed as text
+        mixed_index = (
+            self.hierarchical and len(indexes) > 1 and
+            len({self._column_kind(df, idx)[0] for idx in indexes}) > 1
+        )
         for col in col_names:
             kind, is_datetime, date_only = self._column_kind(df, col)
+            if mixed_index and col in indexes:
+                kind, is_datetime, date_only = 'O', False, False
             col_kwargs: dict[str, t.Any] = {}
             editor: CellEditor
             formatter: CellFormatter | None = self.formatters.get(col)
