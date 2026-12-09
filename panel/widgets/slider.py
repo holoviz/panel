@@ -190,7 +190,7 @@ class FloatSlider(ContinuousSlider):
 
     end = param.Number(default=1.0, doc="The upper bound.")
 
-    step = param.Number(default=0.1, doc="The step size.")
+    step = param.Number(default=0.1, bounds=(0, None), inclusive_bounds=(False, True), doc="The step size.")
 
     value = param.Number(default=0.0, allow_None=True, doc="""
         The selected floating-point value of the slider. Updated when
@@ -224,7 +224,7 @@ class IntSlider(ContinuousSlider):
     end = param.Integer(default=1, doc="""
         The upper bound.""")
 
-    step = param.Integer(default=1, doc="""
+    step = param.Integer(default=1, bounds=(1, None), doc="""
         The step size.""")
 
     value = param.Integer(default=0, allow_None=True, doc="""
@@ -646,7 +646,7 @@ class RangeSlider(_RangeSliderBase):
     end = param.Number(default=1, doc="""
         The upper bound.""")
 
-    step = param.Number(default=0.1, doc="""
+    step = param.Number(default=0.1, bounds=(0, None), inclusive_bounds=(False, True), doc="""
         The step size.""")
 
     format = param.ClassSelector(class_=(str, TickFormatter,), doc="""
@@ -683,7 +683,7 @@ class IntRangeSlider(RangeSlider):
 
     end = param.Integer(default=1, doc="The upper bound.")  # type: ignore[assignment]
 
-    step = param.Integer(default=1, doc="The step size.")  # type: ignore[assignment]
+    step = param.Integer(default=1, bounds=(1, None), inclusive_bounds=(True, True), doc="The step size.")  # type: ignore[assignment]
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
         params = super()._process_property_change(props)
@@ -738,7 +738,7 @@ class DateRangeSlider(_SliderBase):
     end = param.Date(default=None, doc="""
         The upper bound.""")
 
-    step = param.Number(default=1, doc="""
+    step = param.Number(default=1, bounds=(0, None), inclusive_bounds=(False, True), doc="""
         The step size in days. Default is 1 day.""")
 
     format = param.String(default=None, doc="""
@@ -839,7 +839,7 @@ class DatetimeRangeSlider(DateRangeSlider):
     ... )
     """
 
-    step = param.Number(default=60_000, doc="""
+    step = param.Number(default=60_000, bounds=(0, None), inclusive_bounds=(False, True), doc="""
         The step size in ms. Default is 1 min.""")
 
     _property_conversion = staticmethod(value_as_datetime)
@@ -1142,7 +1142,7 @@ class EditableRangeSlider(CompositeWidget, _SliderBase):
     fixed_end = param.Number(default=None, doc="""
         A fixed upper bound for the slider and input.""")
 
-    step = param.Number(default=0.1, doc="Slider and number input step.")
+    step = param.Number(default=0.1, bounds=(0, None), inclusive_bounds=(False, True), doc="Slider and number input step.")
 
     editable = param.Tuple(default=(True, True), doc="""
         Whether the lower and upper values are editable.""")

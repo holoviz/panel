@@ -1131,7 +1131,7 @@ class IntInput(_SpinnerBase, _IntInputBase):
     >>> IntInput(name='Value', value=100, start=0, end=1000, step=10)
     """
 
-    step = param.Integer(default=1, doc="The step size.")
+    step = param.Integer(default=1, bounds=(1, None), doc="The step size.")
 
     value_throttled = param.Integer(default=None, constant=True, doc="""
         The current value. Updates only on `<enter>` or when the widget looses focus.""")
@@ -1158,7 +1158,7 @@ class FloatInput(_SpinnerBase, _FloatInputBase):
     placeholder = param.String(default='', doc="""
         Placeholder when the value is empty.""")
 
-    step = param.Number(default=0.1, doc="The step size.")
+    step = param.Number(default=0.1, bounds=(0, None), inclusive_bounds=(False, True), doc="The step size.")
 
     value_throttled = param.Number(default=None, constant=True, doc="""
         The current value. Updates only on `<enter>` or when the widget looses focus.""")
