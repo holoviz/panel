@@ -61,15 +61,10 @@ def _get_location_params(protocol: str|None, host: str| None, uri: str| None)->d
             fragment = parsed.fragment
 
         href += uri
-        if '?' in uri and '#' in uri:
-            params['pathname'], query = uri.split('?')
-            search, hash = query.split('#')
-        elif '?' in uri:
-            params['pathname'], search = uri.split('?')
-        elif '#' in uri:
-            params['pathname'], fragment = uri.split('#')
-        else:
-            params['pathname'] = uri
+        uri, _, uri_fragment = uri.partition('#')
+        params['pathname'], _, uri_search = uri.partition('?')
+        search = search or uri_search
+        fragment = fragment or uri_fragment
         if search:
             params['search'] = f'?{search}'
         if fragment:

@@ -3065,6 +3065,24 @@ def test_server_subpaths_metadata_reports_display_route(server_implementation):
     assert metadata.json() == {'url': '/app', 'data': {}}
 
 
+def test_server_uri_with_two_question_marks(server_implementation):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+
+    pathnames = []
+
+    def app():
+        pathnames.append((state.location.pathname, state.location.search))
+        return 'app'
+
+    port = serve_and_wait({'/app': app})
+    response = requests.get(f'http://127.0.0.1:{port}/app?a=1?b=2', timeout=10)
+    assert response.status_code == 200
+    assert 'Traceback' not in response.text
+    assert pathnames == [('/app', '?a=1?b=2')]
+
+
 def test_set_response_status_validates():
     from bokeh.document import Document
 

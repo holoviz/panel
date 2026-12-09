@@ -422,6 +422,19 @@ def test_get_location_params(protocol, host, uri, expected):
     assert params==expected
 
 
+@pytest.mark.parametrize(("uri", "pathname", "search", "hash"), [
+    ('/app?a=1?b=2', '/app', '?a=1?b=2', None),
+    ('/app?a=1#x?y', '/app', '?a=1', '#x?y'),
+    ('/app#x#y', '/app', None, '#x#y'),
+    ('/app?a=1#x#y', '/app', '?a=1', '#x#y'),
+])
+def test_get_location_params_splits_at_first_separator(uri, pathname, search, hash):
+    params = _get_location_params('http', 'localhost:5006', uri)
+    assert params['pathname'] == pathname
+    assert params.get('search') == search
+    assert params.get('hash') == hash
+    assert params['href'] == f'http://localhost:5006{uri}'
+
 
 @pytest.mark.parametrize('query,expected', [('02', '02'), ('007', '007'), ('2', 2)])
 def test_location_sync_select_numeric_looking_option(location, query, expected):
