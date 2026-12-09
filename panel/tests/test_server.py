@@ -3054,6 +3054,17 @@ def test_server_sync_path_not_found_status(server_implementation):
     assert [get(p) for p in ('/app', '/app/tasks', '/app/nonsense', '/app/tasks/extra')] == [200, 200, 404, 404]
 
 
+def test_server_subpaths_metadata_reports_display_route(server_implementation):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+
+    port = serve_and_wait({'/app': lambda: 'app'}, subpaths=True)
+    metadata = requests.get(f'http://127.0.0.1:{port}/app/x/metadata', timeout=10)
+    assert metadata.status_code == 200
+    assert metadata.json() == {'url': '/app', 'data': {}}
+
+
 def test_set_response_status_validates():
     from bokeh.document import Document
 

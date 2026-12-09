@@ -859,6 +859,20 @@ class PanelASGI(BokehASGI):
             request, send, status, page.encode(), 'text/html; charset=UTF-8', head=head
         )
 
+    async def _metadata(
+        self, context: ApplicationContext, request: ServerRequest, send: Send
+    ) -> None:
+        if not await self._check_method(request, send):
+            return
+        head = request.method.upper() == 'HEAD'
+        if not await self._authenticate_http(request, send, head=head):
+            return
+        data = context.application.metadata
+        if callable(data):
+            data = data()
+        body = json.dumps({'url': display_route(context.url), 'data': data or {}}).encode()
+        await self._respond(request, send, 200, body, 'application/json', head=head)
+
     async def _autoload(
         self, context: ApplicationContext, request: ServerRequest, send: Send
     ) -> None:

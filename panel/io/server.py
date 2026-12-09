@@ -1731,10 +1731,26 @@ class WSHandler(BkWSHandler):
         return await super()._async_open(token)
 
 
-_metadata_handler = per_app_patterns[2][1] if len(per_app_patterns) > 2 else BkMetadataHandler
+_BaseMetadataHandler = per_app_patterns[2][1] if len(per_app_patterns) > 2 else BkMetadataHandler
+
+class MetadataHandler(_BaseMetadataHandler):  # type: ignore[valid-type,misc]
+    """
+    Serves the metadata of an application with the route it is reached
+    on rather than the regex the route compiles to.
+    """
+
+    @authenticated
+    async def get(self, *args, **kwargs) -> None:
+        data = self.application_context.application.metadata
+        if callable(data):
+            data = data()
+        self.set_header("Content-Type", 'application/json')
+        self.write(json.dumps({'url': display_route(self.application_context.url), 'data': data or {}}))
+
+
 per_app_patterns[:] = [
     (r'/ws', WSHandler),
-    (r'/metadata', _metadata_handler),
+    (r'/metadata', MetadataHandler),
     (r'/autoload.js', AutoloadJsHandler),
     (r'/?', DocHandler),
 ]
