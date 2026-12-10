@@ -2614,6 +2614,34 @@ def test_tabulator_edit_event(page, df_mixed):
     assert df_mixed.at['idx0', 'str'] == 'AA'
 
 
+def test_tabulator_edit_event_tickcross(page):
+    df = pd.DataFrame({'Col1': [False]})
+    widget = Tabulator(
+        df,
+        selectable='checkbox',
+        editors={'Col1': {'type': 'tickCross'}},
+        formatters={'Col1': {'type': 'tickCross'}},
+        show_index=False,
+    )
+
+    edits = []
+    widget.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+
+    serve_component(page, widget)
+
+    box = page.locator('.tabulator-cell[tabulator-field="Col1"] input[type="checkbox"]')
+    expect(box).to_have_count(1)
+    assert not box.is_checked()
+    box.click()
+
+    wait_until(lambda: len(edits) == 1, page)
+    assert edits == [('Col1', 0, False, True)]
+    assert widget.value.at[0, 'Col1'] == True
+    assert box.is_checked()
+    page.wait_for_timeout(200)
+    assert len(edits) == 1
+
+
 def test_tabulator_edit_event_abort(page, df_mixed):
     widget = Tabulator(df_mixed)
 

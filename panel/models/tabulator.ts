@@ -1365,6 +1365,17 @@ export class DataTabulatorView extends HTMLBoxView {
       if (tab_column == null) {
         tab_column = {field: column.field}
       }
+      const formatterParams = tab_column.formatterParams ?? {}
+      const editorParams = tab_column.editorParams ?? {}
+      const explicitTwoStateTickCross =
+        tab_column.formatter === "tickCross" &&
+        tab_column.editor === "tickCross" &&
+        !formatterParams.tristate &&
+        !Object.hasOwn(formatterParams, "trueValue") &&
+        !Object.hasOwn(formatterParams, "falseValue") &&
+        !editorParams.tristate &&
+        !Object.hasOwn(editorParams, "trueValue") &&
+        !Object.hasOwn(editorParams, "falseValue")
       this.columns.set(column.field, tab_column)
       if (tab_column.title == null) {
         tab_column.title = column.title
@@ -1418,6 +1429,29 @@ export class DataTabulatorView extends HTMLBoxView {
           tab_column.headerFilter = tab_column.editor
           tab_column.headerFilterParams = tab_column.editorParams
         }
+      }
+      if (explicitTwoStateTickCross) {
+        const tickCrossChecked = (value: any): boolean => (
+          value === true || value === "true" || value === "True" || value === 1
+        )
+        const columnEditable = tab_column.editable
+        tab_column.formatter = (cell: any) => {
+          const input = document.createElement("input")
+          const value = cell.getValue()
+          input.setAttribute("type", "checkbox")
+          input.checked = tickCrossChecked(value)
+          input.disabled = !columnEditable(cell)
+          input.addEventListener("change", () => {
+            if (columnEditable(cell)) {
+              cell.setValue(input.checked, true)
+            } else {
+              input.checked = tickCrossChecked(cell.getValue())
+            }
+          })
+          return input
+        }
+        // The checkbox commits through setValue. The stock editor would only open on the first click.
+        tab_column.editor = false
       }
       for (const sort of this.model.sorters) {
         if (tab_column.field === sort.field) {
