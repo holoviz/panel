@@ -7,6 +7,7 @@ Panel supports a number of entrypoint groups which can be used by external packa
  - panel.auth
  - panel.io.rest
  - panel.extension
+ - panel.extensions
 
 ### Authentication plugins
 
@@ -33,3 +34,16 @@ It should accept a list of files to serve and the endpoint it will serve on, it 
 ### Extension plugins
 
 The `panel.extension` entrypoint group can be used to apply runtime extensions. These entrypoints are resolved when `panel.extension()` is called. If the entrypoint resolves to a module, it will be imported and if it resolves to a callable it will be called with no arguments. If you need to access the current configuration within the extension code, the Panel global config object will already be initialized at the time these entrypoints are resolved and available via `panel.config`.
+
+### Named extensions
+
+The `panel.extensions` group registers names that `pn.extension` accepts, e.g. `pn.extension('myextension')`. The entry point name is the extension name and its value the module to import:
+
+```toml
+[project.entry-points."panel.extensions"]
+myextension = "panel_myextension"
+```
+
+Unlike the `panel.extension` group, the module is only imported when its name is requested, and Panel only reads the group the first time a name it does not ship itself is requested. The extension is then treated like a built-in one: it is recorded as loaded for the session and components with a matching `_extension_name` count as loaded.
+
+An entry point named after an extension Panel ships is ignored, so a package that took over an extension Panel used to ship can register its name while Panel versions that still ship it keep using their own copy. If several packages register the same name the first one found is used and a warning is emitted. Requesting the name of an extension that moved out of Panel without the package that now provides it raises an `ImportError` with the `pip install` command.

@@ -853,7 +853,8 @@ class panel_extension(_pyviz_extension):
     ----------
     *args : tuple[str]
         Positional arguments listing the extension to load. For example "plotly",
-        "tabulator".
+        "tabulator". Installed packages can register additional names through
+        the `panel.extensions` entry point group.
     **params : dict[str,Any]
         Keyword arguments to be set on the `pn.config` element. See
         https://panel.holoviz.org/api/config.html
@@ -917,6 +918,12 @@ class panel_extension(_pyviz_extension):
         'vtk': ['vtk']
     }
 
+    # Extensions that moved out of Panel, mapped to the package that now
+    # registers them in the `panel.extensions` entry point group
+    _moved: t.ClassVar[dict[str, str]] = {}
+
+    _entry_points: t.ClassVar[dict[str, t.Any] | None] = None
+
     _loaded_extensions: list[str] = []
 
     _comms_detected_before: bool = False
@@ -976,6 +983,18 @@ class panel_extension(_pyviz_extension):
                 if state.curdoc:
                     state._extensions.append(arg)
                 ReactiveHTMLMetaclass._loaded_extensions.add(arg)
+            elif (entry_point := self._registered_extension(arg, reactive_exts)) is not None:
+                entry_point.load()
+                self._loaded_extensions.append(arg)
+                if state.curdoc:
+                    state._extensions_[state.curdoc].append(arg)
+                ReactiveHTMLMetaclass._loaded_extensions.add(arg)
+            elif arg in self._moved:
+                package = self._moved[arg]
+                raise ImportError(
+                    f'The {arg!r} extension has moved out of Panel into the '
+                    f'{package} package. Install it with `pip install {package}`.'
+                )
             else:
                 self.param.warning(f'{arg} extension not recognized and '
                                    'will be skipped.')
@@ -1170,6 +1189,46 @@ class panel_extension(_pyviz_extension):
         """
         from .entry_points import load_entry_points
         load_entry_points('panel.extension')
+
+    def _registered_extension(self, name: str, reactive_exts: dict[str, type]):
+        """
+        Look up the entry point an installed package registered for an
+        extension name in the `panel.extensions` group.
+
+        The group is only read the first time a name Panel does not
+        ship is requested. Entry points named after an extension Panel
+        ships are ignored, so a package that moved out of Panel can
+        register its name while older Panel versions keep using their
+        own copy. When several packages register the same name the
+        first one found wins.
+        """
+        if panel_extension._entry_points is None:
+            from .entry_points import entry_points_for
+            builtin = set(self._imports) | {
+                ext for ext, cls in reactive_exts.items()
+                if cls.__module__.split('.')[0] == 'panel'
+            }
+            entry_points: dict[str, t.Any] = {}
+            for entry_point in entry_points_for('panel.extensions'):
+                ext = entry_point.name
+                package = getattr(entry_point.dist, 'name', entry_point.value)
+                if ext in builtin:
+                    self.param.log(
+                        param.DEBUG,
+                        f'Ignoring the {ext!r} extension registered by {package} '
+                        'since Panel ships an extension of the same name.'
+                    )
+                elif ext in entry_points:
+                    first = entry_points[ext]
+                    self.param.warning(
+                        f'The {ext!r} extension is registered by both '
+                        f'{getattr(first.dist, "name", first.value)} and '
+                        f'{package}, using the former.'
+                    )
+                else:
+                    entry_points[ext] = entry_point
+            panel_extension._entry_points = entry_points
+        return panel_extension._entry_points.get(name)
 
     def _ignore_bokeh_warnings(self):
         from bokeh.util.warnings import BokehUserWarning
