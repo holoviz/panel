@@ -223,6 +223,9 @@ class ChatInterface(ChatFeed):
         self.param.watch(self._update_queued_display, "queued")
         return self._queued_display
 
+    def _remove_queued_on_click(self, id: str, event: param.parameterized.Event) -> None:
+        self.remove_queued(id)
+
     def _update_queued_display(self, event: param.parameterized.Event):
         rows = []
         for entry in self.queued:
@@ -230,7 +233,7 @@ class ChatInterface(ChatFeed):
                 icon="x", description="Remove queued message", size="1em",
                 margin=(0, 5), align="center",
             )
-            remove.on_click(partial(lambda id, _: self.remove_queued(id), entry.id))
+            remove.on_click(partial(self._remove_queued_on_click, entry.id))
             text = HTML(
                 f"<b>Queued</b>&nbsp; {escape(entry.text)}", sizing_mode="stretch_width",
                 margin=(0, 5), styles={"opacity": "0.65", "font-size": "0.9em"},
