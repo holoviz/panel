@@ -85,8 +85,7 @@ class AnyWidgetReactUpdate(AnyWidgetComponent):
 
     _importmap = {
         "imports": {
-            "@anywidget/react": "https://esm.sh/@anywidget/react?deps=react@18.2.0,react-dom@18.2.0",
-            "react": "https://esm.sh/react@18.2.0",
+            "@anywidget/react": "https://esm.sh/@anywidget/react@0.2.2",
         }
     }
 
@@ -116,6 +115,46 @@ def test_update(page, component):
     example.text = "Foo!"
 
     expect(page.locator('h1')).to_have_text('Foo!')
+
+
+class AnyWidgetConflictingImportMap(AnyWidgetComponent):
+
+    _importmap = {
+        "imports": {
+            "react": "https://esm.sh/react@18.2.0",
+            "greeting": "data:text/javascript,export default 'Conflict'",
+        }
+    }
+
+    _esm = """
+    import greeting from "greeting"
+
+    function render({ el }) {
+      const h1 = document.createElement("h1")
+      h1.textContent = greeting
+      el.append(h1)
+    }
+
+    export default { render }
+    """
+
+@pytest.mark.internet
+def test_anywidget_import_map_conflict_keeps_other_entries(page):
+    # Every AnyWidgetComponent maps react, so a later component mapping
+    # it to another version conflicts; its other entries must still be
+    # added and components sharing the page's React keep working.
+    col = Column(AnyWidgetUpdate(text='Plain'))
+    serve_component(page, col)
+
+    expect(page.locator('h1')).to_have_text('Plain')
+
+    col.append(AnyWidgetConflictingImportMap())
+
+    expect(page.locator('h1').nth(1)).to_have_text('Conflict')
+
+    col.append(AnyWidgetReactUpdate(text='React'))
+
+    expect(page.locator('h1').nth(2)).to_have_text('React')
 
 
 # The sizes of the element a component renders into and of its host.

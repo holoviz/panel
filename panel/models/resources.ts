@@ -88,6 +88,21 @@ function extension_tail(url: string): string | null {
  * theme css, font-awesome), so this is only safe because the urls a spec
  * asks for carry their package version.
  */
+/**
+ * Resolves an import map key the way es-module-shims stores it: bare
+ * specifiers stay as they are, url-like keys are made absolute.
+ */
+function map_key(key: string): string {
+  if (/^(\.{0,2}\/|[a-z][a-z0-9+.-]*:)/i.test(key)) {
+    try {
+      return new URL(key, document.baseURI).href
+    } catch {
+      return key
+    }
+  }
+  return key
+}
+
 function on_page(urls: Set<string>, url: string): boolean {
   if (urls.has(url_key(url))) {
     return true
@@ -692,9 +707,40 @@ export class ResourceRegistry {
     return module
   }
 
+  /**
+   * Adds a component's import map to the page.
+   *
+   * es-module-shims rejects a whole map if any one specifier is already
+   * mapped to a different url, so specifiers an earlier component already
+   * claimed keep their existing mapping and only the remaining entries are
+   * added.
+   */
   add_import_map(map: any): void {
+    const shim = (globalThis as any).importShim
+    const current = shim.getImportMap?.() ?? {imports: {}, scopes: {}}
+    const conflicts: string[] = []
+    const keep = (entries: {[key: string]: string} | undefined, existing: {[key: string]: string} = {}) => {
+      const kept: {[key: string]: string} = {}
+      for (const [key, value] of Object.entries(entries ?? {})) {
+        const resolved = map_key(key)
+        if (resolved in existing && existing[resolved] !== value) {
+          conflicts.push(`"${key}" (${value}, already mapped to ${existing[resolved]})`)
+        } else {
+          kept[key] = value
+        }
+      }
+      return kept
+    }
+    const scopes: {[scope: string]: {[key: string]: string}} = {}
+    for (const [scope, entries] of Object.entries<{[key: string]: string}>(map.scopes ?? {})) {
+      scopes[scope] = keep(entries, current.scopes?.[map_key(scope)])
+    }
+    const filtered = {...map, imports: keep(map.imports, current.imports), scopes}
+    if (conflicts.length > 0) {
+      console.warn(`Panel: keeping the existing import map entries for ${conflicts.join(", ")}.`)
+    }
     try {
-      (globalThis as any).importShim.addImportMap({...map})
+      shim.addImportMap(filtered)
     } catch (e) {
       console.warn(`Failed to add import map: ${e}`)
     }
