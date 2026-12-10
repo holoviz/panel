@@ -202,14 +202,13 @@ nbsite_gallery_conf = {
                     'title': 'Extensions',
                     'items': [
                         {
-                            'title': 'panel-material-ui',
-                            'url': 'https://panel-material-ui.holoviz.org',
-                            'thumbnail': f'{EXTENSION_THUMBNAILS}/panel-material-ui.png',
-                        },
-                        {
                             'title': 'panel-graphic-walker',
                             'url': 'https://github.com/panel-extensions/panel-graphic-walker',
                             'thumbnail': f'{EXTENSION_THUMBNAILS}/panel-graphic-walker.png',
+                        },
+                        {
+                            'title': 'panel-agents',
+                            'url': 'https://github.com/panel-extensions/panel-agents',
                         },
                         {
                             'title': 'panel-reactflow',
@@ -217,9 +216,17 @@ nbsite_gallery_conf = {
                             'thumbnail': f'{EXTENSION_THUMBNAILS}/panel-reactflow.png',
                         },
                         {
+                            'title': 'panel-mde',
+                            'url': 'https://github.com/panel-extensions/panel-mde',
+                        },
+                        {
                             'title': 'panel-splitjs',
                             'url': 'https://github.com/panel-extensions/panel-splitjs',
                             'thumbnail': f'{EXTENSION_THUMBNAILS}/panel-splitjs.png',
+                        },
+                        {
+                            'title': 'panel-tiles',
+                            'url': 'https://panel-extensions.github.io/panel-tiles/',
                         },
                         {
                             'title': 'panel-web-llm',
