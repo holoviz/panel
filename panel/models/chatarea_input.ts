@@ -43,8 +43,19 @@ export class ChatAreaInputView extends PnTextAreaInputView {
     if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) {
       return
     }
-    const value = this.input_el.value
-    const index = this._history_index
+    const {value, selectionStart, selectionEnd} = this.input_el
+    if (selectionStart !== selectionEnd) {
+      return
+    }
+    // Arrows move the caret between lines unless it is already on the first/last line
+    if (event.key === "ArrowUp" && value.slice(0, selectionStart).includes("\n")) {
+      return
+    }
+    if (event.key === "ArrowDown" && value.slice(selectionEnd).includes("\n")) {
+      return
+    }
+    // A cleared input always restarts from the newest message
+    const index = value === "" ? null : this._history_index
     const unchanged = index != null && value === this._history[index]
     if (event.key === "ArrowUp" && this._history.length > 0 && (value === "" || unchanged)) {
       this._recall(index == null ? this._history.length - 1 : Math.max(index - 1, 0))
@@ -58,7 +69,11 @@ export class ChatAreaInputView extends PnTextAreaInputView {
   override render(): void {
     super.render()
 
-    this.el.addEventListener("keydown", (event) => {
+    // input_el is recreated on every render, so listeners on it do not pile up on rerender
+    this.input_el.addEventListener("keydown", (event) => {
+      if (event.isComposing) {
+        return
+      }
       if (event.key === "Enter") {
         if (!event.shiftKey && (event.ctrlKey != this.model.enter_sends)) {
           if (!this.model.disabled_enter) {

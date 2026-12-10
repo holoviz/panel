@@ -2,6 +2,8 @@ import pytest
 
 pytest.importorskip("playwright")
 
+from playwright.sync_api import expect
+
 from panel import bind
 from panel.chat import ChatAreaInput
 from panel.pane import Markdown
@@ -110,31 +112,85 @@ def test_chat_area_enter_sends(page):
     assert chat_area_input.value == ""
 
 
+def _send(textbox, chat_area_input, page, *messages):
+    for message in messages:
+        textbox.fill(message)
+        textbox.press("Enter")
+        wait_until(lambda: chat_area_input.value_input == "", page)
+
+
 def test_chat_area_input_history(page):
     chat_area_input = ChatAreaInput()
     serve_component(page, chat_area_input)
 
     textbox = page.locator(".bk-input")
-    for message in ("first", "second"):
-        textbox.fill(message)
-        textbox.press("Enter")
-        wait_until(lambda: chat_area_input.value_input == "", page)
+    textbox.press("ArrowDown")
+    expect(textbox).to_have_value("")
+
+    _send(textbox, chat_area_input, page, "first", "second", "second")
 
     textbox.press("ArrowUp")
-    wait_until(lambda: chat_area_input.value_input == "second", page)
+    expect(textbox).to_have_value("second")
     textbox.press("ArrowUp")
-    wait_until(lambda: chat_area_input.value_input == "first", page)
+    expect(textbox).to_have_value("first")
     textbox.press("ArrowUp")
-    wait_until(lambda: chat_area_input.value_input == "first", page)
+    expect(textbox).to_have_value("first")
     textbox.press("ArrowDown")
-    wait_until(lambda: chat_area_input.value_input == "second", page)
+    expect(textbox).to_have_value("second")
     textbox.press("ArrowDown")
+    expect(textbox).to_have_value("")
     wait_until(lambda: chat_area_input.value_input == "", page)
 
     textbox.press("ArrowUp")
+    expect(textbox).to_have_value("second")
     wait_until(lambda: chat_area_input.value_input == "second", page)
+    textbox.press("Shift+ArrowUp")
+    expect(textbox).to_have_value("second")
     textbox.press("End")
     textbox.type(" edited")
-    wait_until(lambda: chat_area_input.value_input == "second edited", page)
     textbox.press("ArrowUp")
-    wait_until(lambda: chat_area_input.value_input == "second edited", page)
+    expect(textbox).to_have_value("second edited")
+
+
+def test_chat_area_input_history_after_clearing(page):
+    chat_area_input = ChatAreaInput()
+    serve_component(page, chat_area_input)
+
+    textbox = page.locator(".bk-input")
+    _send(textbox, chat_area_input, page, "a", "b", "c")
+
+    for _ in range(3):
+        textbox.press("ArrowUp")
+    expect(textbox).to_have_value("a")
+    textbox.press("Backspace")
+    expect(textbox).to_have_value("")
+    textbox.press("ArrowUp")
+    expect(textbox).to_have_value("c")
+
+
+def test_chat_area_input_history_multiline(page):
+    chat_area_input = ChatAreaInput()
+    serve_component(page, chat_area_input)
+
+    textbox = page.locator(".bk-input")
+    _send(textbox, chat_area_input, page, "old", "line1\nline2")
+
+    textbox.press("ArrowUp")
+    expect(textbox).to_have_value("line1\nline2")
+    textbox.press("ArrowUp")
+    expect(textbox).to_have_value("line1\nline2")
+    textbox.press("ArrowUp")
+    expect(textbox).to_have_value("old")
+
+
+def test_chat_area_input_history_after_rerender(page):
+    chat_area_input = ChatAreaInput()
+    serve_component(page, chat_area_input)
+
+    textbox = page.locator(".bk-input")
+    _send(textbox, chat_area_input, page, "a", "b", "c")
+
+    chat_area_input.name = "Title"
+    expect(page.locator("label")).to_have_text("Title")
+    textbox.press("ArrowUp")
+    expect(textbox).to_have_value("c")
