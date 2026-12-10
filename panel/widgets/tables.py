@@ -682,8 +682,8 @@ class BaseTable(ReactiveData, Widget):
             filters.extend(self._get_header_filters(df))
 
         if filters:
-            mask = filters[0]
-            for f in filters:
+            mask = filters[0].copy()
+            for f in filters[1:]:
                 mask &= f
             if self._edited_indexes:
                 edited_mask = (df.index.isin(self._edited_indexes))

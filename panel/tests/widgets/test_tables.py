@@ -28,7 +28,7 @@ from panel.models.tabulator import CellClickEvent, TableEditEvent
 from panel.tests.util import (
     async_wait_until, mpl_available, serve_and_request, wait_until,
 )
-from panel.widgets import Button, TextInput
+from panel.widgets import Button, Select, TextInput
 from panel.widgets.tables import DataFrame, Tabulator, _values_equal
 
 pd_old = pytest.mark.skipif(Version(pd.__version__) < Version('1.3'),
@@ -3034,6 +3034,59 @@ def test_tabulator_function_mask_filter(document, comm):
     }
     for col, values in model.source.data.items():
         np.testing.assert_array_equal(values, expected[col])
+
+@pytest.mark.parametrize('table_type', [DataFrame, Tabulator])
+@pytest.mark.parametrize('mask_type', ['numpy', 'series', 'nullable'])
+def test_table_function_filter_preserves_mask(document, comm, table_type, mask_type):
+    df = pd.DataFrame({
+        'project': ['Solar', 'Wind', 'Storage'],
+        'region': ['East', 'West', 'East'],
+        'score': [85, 75, 40],
+    }, index=[10, 20, 30])
+    mask = df.score >= 60
+    if mask_type == 'numpy':
+        mask = mask.to_numpy(copy=True)
+    elif mask_type == 'nullable':
+        mask = mask.astype('boolean')
+        mask.iloc[2] = pd.NA
+    original_mask = mask.copy()
+    table = table_type(df)
+    model = table.get_root(document, comm)
+    region = Select(options={'All': None, 'East': 'East', 'West': 'West'})
+    table.add_filter(lambda df: mask)
+    table.add_filter(region, 'region')
+
+    for value, expected in [
+        (None, ['Solar', 'Wind']),
+        ('East', ['Solar']),
+        (None, ['Solar', 'Wind']),
+        ('West', ['Wind']),
+        (None, ['Solar', 'Wind']),
+    ]:
+        region.value = value
+        assert list(model.source.data['project']) == expected
+        assert table.current_view.project.tolist() == expected
+
+    if isinstance(mask, pd.Series):
+        pd.testing.assert_series_equal(mask, original_mask)
+    else:
+        np.testing.assert_array_equal(mask, original_mask)
+
+
+@pytest.mark.parametrize('table_type', [DataFrame, Tabulator])
+def test_table_function_filter_readonly_mask(document, comm, table_type):
+    df = pd.DataFrame({'score': [85, 75, 40]})
+    mask = (df.score >= 60).to_numpy()
+    mask.setflags(write=False)
+    table = table_type(df)
+    model = table.get_root(document, comm)
+
+    table.add_filter(lambda df: mask)
+
+    assert list(model.source.data['score']) == [85, 75]
+    assert not mask.flags.writeable
+    np.testing.assert_array_equal(mask, [True, True, False])
+
 
 def test_tabulator_constant_tuple_filter(document, comm):
     df = makeMixedDataFrame()

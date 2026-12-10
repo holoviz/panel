@@ -5202,6 +5202,31 @@ def test_tabulator_hierarchical_no_aggregators_leaves_groups_blank(page):
     expect(children.nth(1).locator(".tabulator-cell[tabulator-field='label']")).to_have_text("y")
 
 
+def test_tabulator_hierarchical_styling(page):
+    df = pd.DataFrame(
+        {"v": [1, 2, 3, 4]},
+        index=pd.MultiIndex.from_tuples(
+            [("A", 1), ("A", 2), ("B", 1), ("B", 2)], names=["grp", "sub"]
+        ),
+    )
+    widget = Tabulator(df, hierarchical=True)
+    widget.style.map(lambda v: 'color: red' if v > 2 else '', subset=['v'])
+    serve_component(page, widget)
+
+    rows = page.locator(".tabulator-row.tabulator-tree-level-0")
+    expect(rows).to_have_count(2)
+    rows.nth(0).locator(".tabulator-data-tree-control").click()
+    rows.nth(1).locator(".tabulator-data-tree-control").click()
+
+    cells = page.locator(".tabulator-row.tabulator-tree-level-1 .tabulator-cell[tabulator-field='v']")
+    expect(cells).to_have_count(4)
+    expect(cells.nth(1)).to_have_text("2")
+    expect(cells.nth(1)).not_to_have_css('color', _color_mapping['red'])
+    expect(cells.nth(2)).to_have_text("3")
+    expect(cells.nth(2)).to_have_css('color', _color_mapping['red'])
+    expect(cells.nth(3)).to_have_css('color', _color_mapping['red'])
+
+
 def test_tabulator_hierarchical_mixed_index_labels(page):
     df = pd.DataFrame(
         {"v": [1, 2, 3, 4]},
