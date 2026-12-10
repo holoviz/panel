@@ -692,6 +692,48 @@ def test_loop_hold_before_load_does_not_boomerang_python_changes():
     assert received == []
 
 
+class _RecordingSocket:
+
+    def __init__(self, values):
+        self.values = values
+
+    async def send(self, text_data=None, binary_data=None):
+        try:
+            content = json.loads(text_data)
+        except (TypeError, ValueError):
+            return
+        if isinstance(content, dict):
+            self.values += _patched_values(content)
+
+
+class _RecordingConnection:
+    """
+    Records the values PATCH-DOC messages change, in the order they are
+    sent, whether bokeh sends them or a worker thread writes them to the
+    socket itself.
+    """
+
+    protocol = Protocol()
+
+    def __init__(self):
+        self.values = []
+        self._socket = _RecordingSocket(self.values)
+
+    async def send_message(self, message):
+        if message.msgtype == 'PATCH-DOC':
+            self.values += _patched_values(message.content)
+
+    def ok(self, message):
+        return None
+
+
+def _patched_values(content):
+    return [
+        event['new'] for event in content.get('events', [])
+        if event.get('attr') == 'value'
+    ]
+
+
 @pytest.mark.xdist_group(name="server")
 def test_frontend_patch_applied_while_held_is_not_echoed():
     """
@@ -712,23 +754,7 @@ def test_frontend_patch_applied_while_held_is_not_echoed():
     asyncio_loop = doc.session_context.server_context.application_context.io_loop.asyncio_loop
     state._connected[doc] = True
 
-    class Connection:
-        protocol = Protocol()
-
-        def __init__(self):
-            self.values = []
-
-        async def send_message(self, message):
-            if message.msgtype == 'PATCH-DOC':
-                self.values += [
-                    event['new'] for event in message.content['events']
-                    if event.get('attr') == 'value'
-                ]
-
-        def ok(self, message):
-            return None
-
-    origin, other = Connection(), Connection()
+    origin, other = _RecordingConnection(), _RecordingConnection()
     session.subscribe(origin)
     session.subscribe(other)
 
@@ -758,13 +784,15 @@ def test_frontend_patch_applied_while_held_is_not_echoed():
 
 
 @pytest.mark.xdist_group(name="server")
-def test_loop_change_while_worker_writes_its_own_events_is_not_echoed(monkeypatch):
+@pytest.mark.parametrize('writes', [True, False], ids=['worker-writes', 'bokeh-dispatches'])
+def test_loop_change_joining_worker_hold_is_not_echoed(writes, monkeypatch):
     """
     A change made on the event loop while a worker thread holds the
-    Document joins its hold. If it arrives after the worker took the
-    events it writes itself, it is dispatched when the worker releases
-    the hold, after ``Syncable._changing`` is torn down, so it must not
-    be re-processed as a frontend change.
+    Document joins its hold. If it arrives after the worker took its
+    events, either to write them itself or to hand them to bokeh, it is
+    dispatched when the worker releases the hold, after
+    ``Syncable._changing`` is torn down, so it must reach the client
+    without being re-processed as a frontend change.
     """
     component = _ESMValue()
 
@@ -777,21 +805,7 @@ def test_loop_change_while_worker_writes_its_own_events_is_not_echoed(monkeypatc
     state._connected[doc] = True
     state._loaded[doc] = True
 
-    class Socket:
-        async def send(self, text_data=None, binary_data=None):
-            return None
-
-    class Connection:
-        protocol = Protocol()
-        _socket = Socket()
-
-        async def send_message(self, message):
-            return None
-
-        def ok(self, message):
-            return None
-
-    connection = Connection()
+    connection = _RecordingConnection()
     session.subscribe(connection)
 
     received = []
@@ -806,11 +820,10 @@ def test_loop_change_while_worker_writes_its_own_events_is_not_echoed(monkeypatc
     write_from_worker_thread = pn.io.document._write_from_worker_thread
 
     def write_then_change_on_loop(doc, connections, events):
-        written = write_from_worker_thread(doc, connections, events)
+        written = writes and write_from_worker_thread(doc, connections, events)
         seen['written'] = written
-        if written:
-            asyncio.run_coroutine_threadsafe(change_on_loop(), asyncio_loop).result(timeout=5)
-            seen['held'] = bool(doc.callbacks._held_events)
+        asyncio.run_coroutine_threadsafe(change_on_loop(), asyncio_loop).result(timeout=5)
+        seen['held'] = bool(doc.callbacks._held_events)
         return written
 
     monkeypatch.setattr(pn.io.document, '_write_from_worker_thread', write_then_change_on_loop)
@@ -822,15 +835,17 @@ def test_loop_change_while_worker_writes_its_own_events_is_not_echoed(monkeypatc
     try:
         doc.add_next_tick_callback(callback)
 
-        wait_until(lambda: model.data.value == 2 and not doc.callbacks.hold_value)
+        wait_until(lambda: 2 in connection.values and not doc.callbacks.hold_value)
         # Leave time for an echo to pass through the change debounce
         time.sleep(0.5)
     finally:
         session.unsubscribe(connection)
 
-    assert seen == {'on_loop': False, 'written': True, 'held': True}
+    assert seen == {'on_loop': False, 'written': writes, 'held': True}
     assert received == []
     assert component.value == 2
+    assert model.data.value == 2
+    assert connection.values == [1, 2]
 
 
 def test_suppress_property_callbacks_keeps_frontend_changes():

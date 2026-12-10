@@ -1193,10 +1193,17 @@ def _release_held_events(doc: Document) -> None:
     Releases a hold established by ``hold``, letting bokeh dispatch the
     (combined) events it collected.
     """
-    doc.callbacks._held_events = _take_held_events(doc)
-    _unhold(doc)
+    _restore_held_events(doc, _take_held_events(doc))
+    _release_hold(doc)
 
-def _unhold(doc: Document) -> None:
+def _restore_held_events(doc: Document, events: list[DocumentChangedEvent]) -> None:
+    """
+    Puts events taken from the hold back ahead of the changes that joined
+    the hold since, so bokeh dispatches them in the order they were made.
+    """
+    doc.callbacks._held_events[:0] = events
+
+def _release_hold(doc: Document) -> None:
     """
     Releases the hold on a Document, letting bokeh dispatch the events
     still held on it without re-processing Python-side changes.
@@ -1226,6 +1233,10 @@ def _suppress_property_callbacks(
     Frontend patches applied while the Document is held carry the session
     as their ``setter`` and keep their invoker, otherwise the change would
     never reach Python.
+
+    This skips every property callback of a held Python-side change, so a
+    bokeh ``on_change`` callback registered on a model directly, e.g. on
+    the ColumnDataSource of a Bokeh pane, does not fire for it either.
     """
     for event in events:
         if isinstance(event, DocumentPatchedEvent) and event.setter is None:
@@ -1331,9 +1342,9 @@ def _flush_events(curdoc: Document, session: ServerSession) -> None:
         events, held = _split_unknown_to_client(curdoc, session, events)
         if held:
             if session._pending_writes is not None:
-                curdoc.callbacks._held_events += held
+                _restore_held_events(curdoc, held)
                 try:
-                    _unhold(curdoc)
+                    _release_hold(curdoc)
                 except RuntimeError:
                     # The holder finished writing in the meantime
                     curdoc.callbacks._hold = None
@@ -1343,14 +1354,14 @@ def _flush_events(curdoc: Document, session: ServerSession) -> None:
             else:
                 _defer_until_unlocked(curdoc, held)
         if not events:
-            _unhold(curdoc)
+            _release_hold(curdoc)
             return
 
     if (
         not queued and session._pending_writes == [] and
         _write_from_worker_thread(curdoc, connections, events)
     ):
-        _unhold(curdoc)
+        _release_hold(curdoc)
         return
 
     # If we cannot write the events ourselves we let bokeh dispatch them,
@@ -1368,9 +1379,9 @@ def _flush_events(curdoc: Document, session: ServerSession) -> None:
         locked and not queued and session._pending_writes is not None and
         (state._document_lock_held or not state._on_loop_thread)
     ):
-        curdoc.callbacks._held_events += events
+        _restore_held_events(curdoc, events)
         try:
-            _unhold(curdoc)
+            _release_hold(curdoc)
         except RuntimeError:
             curdoc.add_next_tick_callback(partial(retrigger_events, curdoc, events))
         return
@@ -1404,7 +1415,7 @@ def _flush_events(curdoc: Document, session: ServerSession) -> None:
             except Exception:
                 # If the scheduling fails we let bokeh handle them
                 held_events = remaining_events
-        curdoc.callbacks._held_events += held_events
+        _restore_held_events(curdoc, held_events)
 
         # Last we attempt to let bokeh handle these remaining events
         # if this also fails we reapply the event at a later point in
@@ -1412,7 +1423,7 @@ def _flush_events(curdoc: Document, session: ServerSession) -> None:
         # are fickle we handle this case anyway.
         try:
             retriggered_events = list(curdoc.callbacks._held_events)
-            _unhold(curdoc)
+            _release_hold(curdoc)
         except RuntimeError:
             curdoc.add_next_tick_callback(partial(retrigger_events, curdoc, retriggered_events))
 
