@@ -39,11 +39,7 @@ def wheels() -> None:
 
 
 def convert() -> None:
-    # VTK does not run in Pyodide.
-    files = [
-        f for f in sorted(glob.glob("examples/gallery/*.ipynb", root_dir=PANEL_BASE))
-        if not pathlib.Path(f).name.startswith("vtk")
-    ]
+    files = sorted(glob.glob("examples/gallery/*.ipynb", root_dir=PANEL_BASE))
     files += sorted(glob.glob("doc/how_to/*/examples/*.md", root_dir=PANEL_BASE))
     subprocess.run(
         [

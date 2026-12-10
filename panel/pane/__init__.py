@@ -53,7 +53,6 @@ from .streamz import Streamz  # noqa
 from .textual import Textual  # noqa
 from .vega import Vega  # noqa
 from .vizzu import Vizzu  # noqa
-from .vtk import VTK, VTKVolume  # noqa
 
 from ..param import (  # noqa  # isort: skip
     ParamFunction, ParamMethod, ParamRef, ReactiveExpr,
@@ -100,7 +99,14 @@ __all__ = (
     "Vega",
     "Video",
     "Vizzu",
-    "VTK",
-    "VTKVolume",
     "YT"
 )
+
+_MOVED = {'VTK': 'panel_vtk', 'VTKVolume': 'panel_vtk'}
+
+
+def __getattr__(name: str):
+    if name in _MOVED:
+        from ..util.warnings import import_moved
+        return import_moved(name, f'panel.pane.{name}', _MOVED[name])
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

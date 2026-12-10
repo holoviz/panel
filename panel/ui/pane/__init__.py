@@ -7,12 +7,12 @@ import panel_material_ui.pane as _material_pane
 from panel_material_ui.pane import MaterialPaneBase, Typography
 
 from ...pane import (
-    AVIF, GIF, HTML, ICO, JPG, JSON, PDF, PNG, SVG, VTK, YT, Audio, Bokeh,
+    AVIF, GIF, HTML, ICO, JPG, JSON, PDF, PNG, SVG, YT, Audio, Bokeh,
     DataFrame, DeckGL, ECharts, HoloViews as _HoloViews, Image, Interactive,
     IPyLeaflet, IPyWidget, LaTeX, Markdown, Matplotlib, Pane, PaneBase,
     ParamFunction, ParamMethod, ParamRef, Perspective, Placeholder, Plotly,
     ReactiveExpr, Reacton, RGGPlot, Str, Streamz, Textual, Vega, Video, Vizzu,
-    VTKVolume, panel as _panel,
+    panel as _panel,
 )
 from ...param import Param as _Param
 from ...viewable import ServableMixin, Viewable
@@ -121,8 +121,6 @@ __all__: tuple[str, ...] = (
     "Vega",
     "Video",
     "Vizzu",
-    "VTK",
-    "VTKVolume",
     "YT",
 )
 
@@ -133,3 +131,11 @@ if hasattr(_material_pane, 'Table'):
 if hasattr(_material_pane, 'Traceback'):
     from panel_material_ui.pane import Traceback  # noqa: F401
     __all__ = tuple(sorted((*__all__, "Traceback"), key=str.lower))
+
+
+def __getattr__(name: str):
+    from ...pane import _MOVED
+    if name in _MOVED:
+        from ...util.warnings import import_moved
+        return import_moved(name, f'panel.ui.{name}', _MOVED[name])
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

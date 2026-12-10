@@ -101,18 +101,6 @@ Visually explore the world's glaciers in this application built in collaboration
 [See source](glaciers)
 :::
 
-:::{grid-item-card} VTK Slicer
-
-```{image} https://assets.holoviz.org/panel/gallery/vtk_slicer.png
-:target: https://|gallery-endpoint|.holoviz-demo.anaconda.com/vtk_slicer
-:width: 100%
-```
-
-Visualizing MRI brain scans and their cross-sections using a VTK volume and linked 2D slices.
-+++
-[See source](vtk_slicer)
-:::
-
 :::{grid-item-card} Deck.GL: NYC Taxi
 
 ```{image} https://assets.holoviz.org/panel/gallery/nyc_deckgl.png
@@ -135,30 +123,6 @@ NYC Taxi trips visualized and animated using Deck.GL.
 The Gapminder data rendered with Matplotlib, Plotly, Altair and hvPlot, all driven by the same widgets.
 +++
 [See source](gapminders)
-:::
-
-:::{grid-item-card} VTK: St. Helens
-
-```{image} https://assets.holoviz.org/panel/gallery/vtk_interactive.png
-:target: https://|gallery-endpoint|.holoviz-demo.anaconda.com/vtk_interactive
-:width: 100%
-```
-
-Visualizing the surface of Mount St. Helens using VTK and linked widgets to control the rendering.
-+++
-[See source](vtk_interactive)
-:::
-
-:::{grid-item-card} VTK: Warped Surface
-
-```{image} https://assets.holoviz.org/panel/gallery/vtk_warp.png
-:target: https://|gallery-endpoint|.holoviz-demo.anaconda.com/vtk_warp
-:width: 100%
-```
-
-Animate a warped PyVista surface with a `Player` widget.
-+++
-[See source](vtk_warp)
 :::
 
 :::{grid-item-card} Penguin Crossfiltering
@@ -355,11 +319,8 @@ Streaming Videostream <streaming_videostream>
 Windturbines Explorer <windturbines>
 Portfolio Analyzer <portfolio_analyzer>
 OGGM Glaciers <glaciers>
-VTK Slicer <vtk_slicer>
 Deck.GL: NYC Taxi <nyc_deckgl>
 Gapminders <gapminders>
-VTK: St. Helens <vtk_interactive>
-VTK: Warped Surface <vtk_warp>
 Penguin Crossfiltering <penguin_crossfilter>
 Penguin KMeans Clustering <penguin_kmeans>
 Deck.GL: Game of Life <deckgl_game_of_life>

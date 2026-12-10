@@ -45,7 +45,7 @@ This includes factoring out integrations such as:
 * Vizzu
 * Deck.gl
 * Textual
-* VTK
+* VTK, now available as [panel-vtk](https://github.com/panel-extensions/panel-vtk)
 * ECharts
 
 These extensions will continue to be supported and documented, but developed and released on their own cadence.

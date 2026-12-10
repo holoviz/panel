@@ -144,8 +144,6 @@ numpydoc_show_inherited_class_members = False
 numpydoc_class_members_toctree = False
 napoleon_numpy_docstring = True
 
-autodoc_mock_imports = ["panel.pane.vtk"]
-
 myst_enable_extensions = ["colon_fence", "deflist"]
 
 gallery_endpoint = 'panel-gallery-dev' if is_dev else 'panel-gallery'
@@ -366,7 +364,6 @@ def update_versions(app, docname, source):
     from panel.models.tabulator import TABULATOR_VERSION
     from panel.models.vega import VEGA_LITE_VERSION, VEGA_VERSION
     from panel.models.vizzu import VIZZU_VERSION
-    from panel.models.vtk import VTK_VERSION
 
     # Inspired by: https://stackoverflow.com/questions/8821511
     version_replace = {
@@ -384,7 +381,6 @@ def update_versions(app, docname, source):
         "{{VEGA_VERSION}}": VEGA_VERSION,
         "{{VEGA_LITE_VERSION}}": VEGA_LITE_VERSION,
         "{{VIZZU_VERSION}}": VIZZU_VERSION,
-        "{{VTK_VERSION}}": VTK_VERSION,
     }
 
     for old, new in version_replace.items():
