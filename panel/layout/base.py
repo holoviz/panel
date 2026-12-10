@@ -1155,7 +1155,7 @@ class WidgetBox(ListPanel):
 
     @property
     def _direction(self):
-        return 'vertical' if self.horizontal else 'vertical'
+        return 'horizontal' if self.horizontal else 'vertical'
 
     @param.depends('disabled', 'objects', watch=True)
     def _disable_widgets(self) -> None:
