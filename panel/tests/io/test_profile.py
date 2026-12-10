@@ -134,6 +134,7 @@ def test_render_tachyon_theme(dark_theme):
     assert f"getPreferredTheme = () =&gt; &quot;{theme}&quot;;" in src
 
 
+@pytest.mark.usefixtures("panel_ui")
 def test_profiling_tabs_follow_dark_theme(tachyon_profiles):
     @profile("tachyon-test", engine="tachyon")
     def func():
@@ -189,6 +190,7 @@ def test_profile_decorator_tachyon_stops_on_exception(tachyon_profiles):
     assert _tachyon_threads() == []
 
 
+@pytest.mark.usefixtures("panel_ui")
 def test_get_profiles_iframe_is_block(tachyon_profiles):
     # An inline iframe leaves a line-box gap below it that overflows the tab panel.
     with profile_ctx("tachyon") as sessions:
