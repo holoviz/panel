@@ -2781,3 +2781,59 @@ def test_react_root_failing_to_render_does_not_block_other_roots(page):
     layout.objects = [ReactThrows(), ReactUpdate(text='after'), ReactThrows(), ReactUpdate(text='last')]
 
     expect(page.locator('h1')).to_have_text(['after', 'last'])
+
+
+class GatedModule(JSComponent):
+
+    # Its module resolves only once the page calls openGate(), so the view
+    # building it, and the parent waiting for it, stay initializing until then.
+    _esm = """
+    await new Promise((resolve) => { window.openGate = resolve })
+    export function render({ el }) { el.textContent = "Gated" }
+    """
+
+
+class ReactObjects(ReactComponent):
+
+    objects = Children()
+
+    _esm = """
+    export function render({ model }) {
+      return <div>{model.get_child("objects")}</div>
+    }
+    """
+
+
+def _change_while_gated(page, root, obj, objects):
+    page.wait_for_function("typeof window.openGate === 'function'")
+    doc = next(iter(root._documents))
+    doc.add_next_tick_callback(lambda: setattr(obj, 'objects', objects))
+    page.wait_for_function("""() => [...Bokeh.documents[0].all_models].some(
+      (m) => typeof m.text === 'string' && m.text.includes('After')
+    )""")
+    page.evaluate("window.openGate()")
+
+
+def test_children_change_while_a_later_sibling_initializes(page):
+    column = Column(Markdown('Before'))
+    parent = ReactObjects(objects=[column, GatedModule()])
+
+    serve_component(page, parent, wait=False)
+    _change_while_gated(page, parent, column, [Markdown('After')])
+
+    expect(page.get_by_text('Gated')).to_be_visible()
+    expect(page.get_by_text('After')).to_be_visible()
+    expect(page.get_by_text('Before')).to_have_count(0)
+
+
+def test_children_change_while_the_view_initializes(page):
+    gated = GatedModule()
+    inner = ReactObjects(objects=[Markdown('Before'), gated])
+    parent = ReactObjects(objects=[inner])
+
+    serve_component(page, parent, wait=False)
+    _change_while_gated(page, parent, inner, [Markdown('After'), gated])
+
+    expect(page.get_by_text('Gated')).to_be_visible()
+    expect(page.get_by_text('After')).to_be_visible()
+    expect(page.get_by_text('Before')).to_have_count(0)
