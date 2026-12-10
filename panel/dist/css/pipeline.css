@@ -1,0 +1,519 @@
+/*
+ * Styles of the Pipeline components. Every component of the Pipeline loads
+ * this file and is selected by its host class, so the same rules apply in
+ * the classic designs and in Panel Material UI. Colors only come from the
+ * theme variables both define, so light and dark mode follow the theme.
+ */
+
+:host {
+  --pn-pipeline-primary: var(--panel-primary-color, #0072b5);
+  --pn-pipeline-on-primary: var(--panel-on-primary-color, #fff);
+  --pn-pipeline-surface: var(--panel-surface-color, #fff);
+  --pn-pipeline-text: var(--panel-on-background-color, #000);
+  --pn-pipeline-on-surface: var(
+    --panel-on-surface-color,
+    var(--pn-pipeline-text)
+  );
+  --pn-pipeline-danger: var(--danger-bg-color, #d32f2f);
+  --pn-pipeline-line: var(
+    --divider-color,
+    var(--border-color, var(--panel-border-color, rgba(128, 128, 128, 0.4)))
+  );
+  --pn-pipeline-muted: color-mix(
+    in srgb,
+    var(--pn-pipeline-text) 62%,
+    transparent
+  );
+  --pn-pipeline-faint: color-mix(
+    in srgb,
+    var(--pn-pipeline-text) 40%,
+    transparent
+  );
+  --pn-pipeline-disabled: color-mix(
+    in srgb,
+    var(--pn-pipeline-text) 14%,
+    transparent
+  );
+  --pn-pipeline-hover: color-mix(
+    in srgb,
+    var(--pn-pipeline-primary) 8%,
+    transparent
+  );
+  --pn-pipeline-tint: color-mix(
+    in srgb,
+    var(--pn-pipeline-primary) 12%,
+    var(--pn-pipeline-surface)
+  );
+}
+
+/* Stepper */
+
+:host(.pn-pipeline-steps) {
+  padding: 8px 4px 16px;
+  overflow-x: auto;
+}
+
+/*
+ * Steps and lane nodes are Buttons: the icon is drawn by ::before from
+ * --pn-pipeline-icon and the caption by ::after from --pn-pipeline-caption,
+ * both set per step. The rules reset the button look of either design.
+ */
+:host(.pn-pipeline-step) button,
+:host(.pn-pipeline-node) button {
+  display: inline-grid !important;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  align-content: center;
+  column-gap: 8px;
+  min-width: 0 !important;
+  height: auto !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+  background: none !important;
+  color: var(--pn-pipeline-muted) !important;
+  font: inherit;
+  font-size: 14px !important;
+  font-weight: 400;
+  line-height: 1.25 !important;
+  letter-spacing: normal;
+  text-align: left;
+  text-transform: none !important;
+  white-space: nowrap;
+  opacity: 1 !important;
+  cursor: pointer;
+}
+
+:host(.pn-pipeline-step) button {
+  padding: 2px 4px 2px 0 !important;
+}
+
+:host(.pn-pipeline-step) button::before,
+:host(.pn-pipeline-node) button::before {
+  content: var(--pn-pipeline-icon, '');
+  grid-row: 1 / span 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: var(--pn-pipeline-faint);
+  color: var(--panel-background-color, #fff);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+:host(.pn-pipeline-step) button::after {
+  content: var(--pn-pipeline-caption, '');
+  grid-column: 2;
+  font-size: 12px;
+  white-space: pre;
+}
+
+:host(.pn-pipeline-step) button:disabled,
+:host(.pn-pipeline-node) button:disabled {
+  cursor: default;
+}
+
+:host(.pn-pipeline-step) button:not(:disabled):hover,
+:host(.pn-pipeline-node) button:not(:disabled):hover {
+  background: var(--pn-pipeline-hover) !important;
+}
+
+:host(.pn-pipeline-completed) button,
+:host(.pn-pipeline-active) button {
+  color: var(--pn-pipeline-text) !important;
+  font-weight: 500;
+}
+
+:host(.pn-pipeline-completed) button::before,
+:host(.pn-pipeline-active) button::before {
+  background: var(--pn-pipeline-primary);
+  color: var(--pn-pipeline-on-primary);
+}
+
+:host(.pn-pipeline-next) button::before {
+  border: 2px solid var(--pn-pipeline-primary);
+  background: transparent;
+  color: var(--pn-pipeline-primary);
+}
+
+:host(.pn-pipeline-disabled) button {
+  color: var(--pn-pipeline-faint) !important;
+}
+
+:host(.pn-pipeline-disabled) button::before {
+  background: var(--pn-pipeline-disabled);
+  color: var(--pn-pipeline-faint);
+}
+
+:host(.pn-pipeline-error) button {
+  color: var(--pn-pipeline-danger) !important;
+}
+
+:host(.pn-pipeline-error) button::before {
+  background: var(--pn-pipeline-danger);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+:host(.pn-pipeline-connector) {
+  min-width: 24px;
+}
+
+:host(.pn-pipeline-connector) hr {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--pn-pipeline-line);
+  opacity: 1;
+}
+
+:host(.pn-pipeline-connector-done) hr {
+  border-top: 2px solid var(--pn-pipeline-primary);
+}
+
+:host(.pn-pipeline-all) button {
+  min-width: 0 !important;
+  padding: 4px 8px !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  background: none !important;
+  color: var(--pn-pipeline-primary) !important;
+  font-size: 13px !important;
+  font-weight: 500;
+  text-transform: none !important;
+  white-space: nowrap;
+}
+
+:host(.pn-pipeline-all) button::before {
+  content: '';
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin-right: 6px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M14 4l2.29 2.29-2.88 2.88 1.42 1.42 2.88-2.88L20 10V4zm-4 0H4v6l2.29-2.29 4.71 4.7V20h2v-8.41l-5.29-5.3z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M14 4l2.29 2.29-2.88 2.88 1.42 1.42 2.88-2.88L20 10V4zm-4 0H4v6l2.29-2.29 4.71 4.7V20h2v-8.41l-5.29-5.3z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+
+:host(.pn-pipeline-all) button:hover {
+  background: var(--pn-pipeline-hover) !important;
+}
+
+/* Phone layout of the stepper, shown at 600px or less */
+
+:host(.pn-pipeline-mobile) {
+  display: none !important;
+}
+
+:host(.pn-pipeline-mobile-heading) .pn-pipeline-overline {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--pn-pipeline-muted);
+}
+
+:host(.pn-pipeline-mobile-heading) .pn-pipeline-overline > span:first-child {
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+:host(.pn-pipeline-mobile-heading) .pn-pipeline-warn {
+  color: var(--pn-pipeline-danger);
+}
+
+:host(.pn-pipeline-mobile-heading) h2 {
+  margin: 2px 0 10px;
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+:host(.pn-pipeline-dots) {
+  display: none !important;
+}
+
+:host(.pn-pipeline-dots) .pn-pipeline-dot-list {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+}
+
+:host(.pn-pipeline-dots) span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--pn-pipeline-disabled);
+}
+
+:host(.pn-pipeline-dots) span.pn-pipeline-completed {
+  background: color-mix(in srgb, var(--pn-pipeline-primary) 50%, transparent);
+}
+
+:host(.pn-pipeline-dots) span.pn-pipeline-active {
+  background: var(--pn-pipeline-primary);
+}
+
+:host(.pn-pipeline-dots) span.pn-pipeline-error {
+  background: var(--pn-pipeline-danger);
+}
+
+@media (max-width: 600px) {
+  :host(.pn-pipeline-steps),
+  :host(.pn-pipeline-title),
+  :host(.pn-pipeline-hint),
+  :host(.pn-pipeline-spacer) {
+    display: none !important;
+  }
+
+  :host(.pn-pipeline-mobile) {
+    display: flex !important;
+  }
+
+  :host(.pn-pipeline-dots) {
+    display: block !important;
+    flex: 1 1 auto !important;
+  }
+}
+
+/* All routes dialog */
+
+:host(.pn-pipeline-dialog) .dialog-content {
+  background: var(--pn-pipeline-surface);
+  color: var(--pn-pipeline-on-surface);
+  border: 1px solid var(--pn-pipeline-line);
+  border-radius: 8px;
+  padding: 16px 20px;
+  max-width: 92vw;
+  overflow: auto;
+}
+
+:host(.pn-pipeline-dialog) .pn-modal-close {
+  color: var(--pn-pipeline-on-surface);
+}
+
+:host(.pn-pipeline-dialog-title) h3 {
+  margin: 0 0 12px;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+:host(.pn-pipeline-lanes) {
+  position: relative;
+}
+
+:host(.pn-pipeline-edges) {
+  pointer-events: none;
+}
+
+:host(.pn-pipeline-edges) svg {
+  display: block;
+  overflow: visible;
+}
+
+:host(.pn-pipeline-edges) path,
+:host(.pn-pipeline-edges) line {
+  fill: none;
+  stroke: var(--pn-pipeline-faint);
+  stroke-width: 1.5;
+}
+
+:host(.pn-pipeline-edges) polygon {
+  fill: var(--pn-pipeline-faint);
+}
+
+:host(.pn-pipeline-edges) .taken {
+  stroke: var(--pn-pipeline-primary);
+  stroke-width: 2;
+}
+
+:host(.pn-pipeline-edges) .ahead {
+  stroke: color-mix(in srgb, var(--pn-pipeline-primary) 55%, transparent);
+  stroke-width: 2;
+}
+
+:host(.pn-pipeline-edges) .dead {
+  stroke-dasharray: 4 3;
+}
+
+:host(.pn-pipeline-edges) polygon.taken {
+  fill: var(--pn-pipeline-primary);
+}
+
+:host(.pn-pipeline-edges) polygon.ahead {
+  fill: color-mix(in srgb, var(--pn-pipeline-primary) 55%, transparent);
+}
+
+:host(.pn-pipeline-node) button {
+  width: 100%;
+  height: 100% !important;
+  padding: 0 12px 0 4px !important;
+  border: 1px solid var(--pn-pipeline-faint) !important;
+  border-radius: 16px !important;
+  background: var(--pn-pipeline-surface) !important;
+  font-size: 13px !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:host(.pn-pipeline-node) button::before {
+  grid-row: auto;
+  width: 22px;
+  height: 22px;
+}
+
+:host(.pn-pipeline-node.pn-pipeline-completed) button {
+  border-color: var(--pn-pipeline-primary) !important;
+  font-weight: 400;
+}
+
+:host(.pn-pipeline-node.pn-pipeline-active) button {
+  border: 2px solid var(--pn-pipeline-primary) !important;
+  background: var(--pn-pipeline-tint) !important;
+}
+
+:host(.pn-pipeline-node.pn-pipeline-upcoming) button {
+  border-color: color-mix(
+    in srgb,
+    var(--pn-pipeline-primary) 55%,
+    transparent
+  ) !important;
+}
+
+:host(.pn-pipeline-node.pn-pipeline-error) button {
+  border-color: var(--pn-pipeline-danger) !important;
+}
+
+:host(.pn-pipeline-node.pn-pipeline-dead) button {
+  border-style: dashed !important;
+}
+
+/* Card holding the stage, the route choice and the footer */
+
+:host(.pn-pipeline-card) {
+  background: var(--pn-pipeline-surface);
+  color: var(--pn-pipeline-on-surface);
+  border: 1px solid var(--pn-pipeline-line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+:host(.pn-pipeline-title) h2 {
+  margin: 0 0 4px;
+  font-size: 1.25rem;
+  font-weight: 500;
+}
+
+:host(.pn-pipeline-footer) {
+  border-top: 1px solid var(--pn-pipeline-line);
+  padding: 12px 16px;
+}
+
+:host(.pn-pipeline-hint) {
+  font-size: 13px;
+  color: var(--pn-pipeline-muted);
+}
+
+:host(.pn-pipeline-hint) .pn-pipeline-hint-text::before {
+  content: '';
+  display: inline-block;
+  vertical-align: -4px;
+  width: 18px;
+  height: 18px;
+  margin-right: 6px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+
+/* Route choice, each option drawn as a card */
+
+:host(.pn-pipeline-routes-heading) {
+  margin-top: 24px;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pn-pipeline-muted);
+}
+
+:host(.pn-pipeline-routes) label {
+  box-sizing: border-box;
+  min-width: 240px;
+  margin: 0 12px 8px 0 !important;
+  padding: 10px 14px 10px 8px;
+  border: 1px solid var(--pn-pipeline-line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+:host(.pn-pipeline-routes) label:has(input:checked) {
+  border-color: var(--pn-pipeline-primary);
+  box-shadow: inset 0 0 0 1px var(--pn-pipeline-primary);
+  background: color-mix(in srgb, var(--pn-pipeline-primary) 7%, transparent);
+}
+
+/* Error alert, with the Details toggle placed inside it */
+
+:host(.pn-pipeline-error) {
+  position: relative;
+}
+
+:host(.pn-pipeline-alert) {
+  margin: 0 !important;
+  padding-right: 120px;
+  color: var(--pn-pipeline-on-surface);
+  border-color: color-mix(in srgb, var(--pn-pipeline-danger) 45%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--pn-pipeline-danger) 12%,
+    var(--pn-pipeline-surface)
+  );
+}
+
+:host(.pn-pipeline-alert) pre.alert-text {
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+:host(.pn-pipeline-details) {
+  position: absolute !important;
+  top: 8px;
+  right: 12px;
+}
+
+:host(.pn-pipeline-details) button {
+  min-width: 0 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  background: none !important;
+  color: var(--pn-pipeline-danger) !important;
+  font-size: 13px !important;
+  font-weight: 500;
+  text-transform: none !important;
+}
+
+:host(.pn-pipeline-traceback) pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 4px;
+  max-height: 240px;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: color-mix(in srgb, var(--pn-pipeline-on-surface) 6%, transparent);
+}

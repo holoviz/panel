@@ -110,7 +110,7 @@ Finally, to display the `pipeline` UI we simply let it render itself:
 pipeline
 ```
 
-As you can see the ``Pipeline`` renders a diagram displaying the available stages in the workflow along with previous and next buttons to move between each stage. Note also when progressing to Stage 2, the `c` parameter widget is not rendered because its value has been provided by the previous stage.
+As you can see the ``Pipeline`` renders an indicator displaying the available stages in the workflow along with previous and next buttons to move between each stage. Note also when progressing to Stage 2, the `c` parameter widget is not rendered because its value has been provided by the previous stage.
 
 Here is the complete code for this section in case you want to easily copy it:
 
