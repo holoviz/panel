@@ -257,8 +257,10 @@ export class VegaPlotView extends LayoutDOMView {
 
   // Bokeh's ResizeObserver calls this whenever the element's box changes,
   // including CSS-driven changes (flex, splitters) that skip after_layout.
-  protected override _after_resize(): void {
-    super._after_resize()
+  // Not _after_resize: Bokeh skips that when a parent resized in the same
+  // frame has already updated this view's bbox. _resize checks the size.
+  override after_resize(): void {
+    super.after_resize()
     this._schedule_resize()
   }
 

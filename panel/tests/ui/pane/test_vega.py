@@ -14,7 +14,7 @@ import pandas as pd
 from playwright.sync_api import expect
 
 from panel.layout import Column
-from panel.pane import Vega
+from panel.pane import Markdown, Vega
 from panel.tests.util import serve_component, wait_until
 
 pytestmark = pytest.mark.ui
@@ -307,6 +307,25 @@ def test_vega_container_size_follows_layout_resize(page, renderer):
     for height in (400, 300):
         col.height = height
         wait_until(lambda h=height: _fills_container(page, renderer, h - MARGIN), page)
+
+
+@pytest.mark.parametrize('renderer', ['canvas', 'svg'])
+def test_vega_container_size_follows_sibling_growing_above(page, renderer):
+    # The column keeps its size and the caption takes space from the chart,
+    # so the column's resize updates the chart's box before the chart's own
+    # resize observer runs.
+    caption = Markdown('', margin=0)
+    vega = Vega(_bar_spec(renderer, width="container", height="container"), sizing_mode='stretch_both')
+    col = Column(caption, vega, width=400, height=300)
+
+    serve_component(page, col)
+
+    expect(_chart(page, renderer)).to_have_count(1)
+    wait_until(lambda: _fills_container(page, renderer), page)
+    initial = _chart_size(page, renderer)
+
+    caption.object = ' '.join(['A caption that wraps over several lines.'] * 10)
+    wait_until(lambda: _fills_container(page, renderer) and _chart_size(page, renderer)[1] < initial[1] - 50, page)
 
 
 @pytest.mark.parametrize('renderer', ['canvas', 'svg'])
