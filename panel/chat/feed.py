@@ -294,7 +294,8 @@ class ChatFeed(ListPanel):
         Whether to scroll to the latest object on init. If not
         enabled the view will be on the first object.""")
 
-    when_busy: t.Literal["block", "interrupt", "queue"] = param.Selector(default="block", objects=["block", "interrupt", "queue"], doc="""
+    when_busy: t.Literal["block", "interrupt", "queue"] = param.Selector(  # type: ignore[assignment, ty:invalid-assignment]
+        default="block", objects=["block", "interrupt", "queue"], doc="""
         What happens to a message sent while a callback is running:
 
         - "block": the input is disabled until the callback finishes.
