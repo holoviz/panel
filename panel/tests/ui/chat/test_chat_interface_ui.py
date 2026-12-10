@@ -167,7 +167,9 @@ def test_chat_interface_queue(page):
             await asyncio.sleep(0.05)
         return f"Re: {contents}"
 
-    chat_interface = ChatInterface(when_busy="queue", callback=callback)
+    # The callback is held open, so without this the placeholder message
+    # would appear after a second and be counted as a message.
+    chat_interface = ChatInterface(when_busy="queue", callback=callback, placeholder_threshold=0)
     serve_component(page, chat_interface)
 
     chat_input = page.locator(".bk-input").first
