@@ -158,6 +158,50 @@ def test_chat_interface_adaptive(page):
     assert message_count < 8, f"Expected less than 8 messages, got {message_count}"
 
 
+def test_chat_interface_queue(page):
+    released = []
+
+    async def callback(contents, user, instance):
+        turn = len(released)
+        while len(released) == turn:
+            await asyncio.sleep(0.05)
+        return f"Re: {contents}"
+
+    # The callback is held open, so without this the placeholder message
+    # would appear after a second and be counted as a message.
+    chat_interface = ChatInterface(when_busy="queue", callback=callback, placeholder_threshold=0)
+    serve_component(page, chat_interface)
+
+    chat_input = page.locator(".bk-input").first
+    chat_input.fill("First")
+    chat_input.press("Enter")
+    expect(page.locator(".message").first).to_have_text("First")
+    expect(page.get_by_role("button", name="Stop")).to_be_visible()
+
+    expect(chat_input).to_be_enabled()
+    chat_input.fill("Second")
+    chat_input.press("Enter")
+    expect(chat_input).to_have_value("")
+    chat_input.fill("Third")
+    page.get_by_role("button", name="Send").click()
+    expect(chat_input).to_have_value("")
+
+    expect(page.locator(".message")).to_have_count(1)
+    expect(page.get_by_text("Queued")).to_have_count(2)
+    expect(page.get_by_text("Second")).to_be_visible()
+
+    released.append(True)
+    expect(page.locator(".message").nth(1)).to_have_text("Re: First")
+    expect(page.locator(".message").nth(2)).to_contain_text("Second")
+    expect(page.locator(".message").nth(2)).to_contain_text("Third")
+    expect(page.get_by_text("Queued")).to_have_count(0)
+
+    released.append(True)
+    expect(page.locator(".message").nth(3)).to_contain_text("Re: Second")
+    expect(page.get_by_role("button", name="Stop")).to_be_hidden()
+    assert chat_interface.queued == []
+
+
 def test_chat_interface_exception_renders_classic_alert(page):
     def callback(contents, user, instance):
         raise KeyError('prices')

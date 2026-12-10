@@ -787,3 +787,73 @@ class TestChatInterfaceAdaptive:
         # Test that the message was actually added
         assert len(chat_interface.objects) >= 1
         assert chat_interface.objects[0].object == "test_message"
+
+
+class TestChatInterfaceQueue:
+
+    @pytest.fixture
+    def gate(self):
+        return asyncio.Event()
+
+    @pytest.fixture
+    def chat_interface(self, gate):
+        async def callback(contents, user, instance):
+            await gate.wait()
+            gate.clear()
+            return f"Re: {contents}"
+        return ChatInterface(callback=callback, when_busy="queue")
+
+    async def test_input_stays_enabled(self, chat_interface):
+        widget = chat_interface.active_widget
+        chat_interface.send("A")
+        await async_wait_until(lambda: chat_interface.disabled)
+        assert not widget.disabled_enter
+        assert not widget.disabled
+        assert not chat_interface._buttons["send"].disabled
+        assert chat_interface._buttons["undo"].disabled
+
+    async def test_send_and_stop_visible_while_busy(self, chat_interface, gate):
+        chat_interface.send("A")
+        await async_wait_until(lambda: chat_interface._buttons["stop"].visible)
+        assert chat_interface._buttons["send"].visible
+        gate.set()
+        await async_wait_until(lambda: not chat_interface._buttons["stop"].visible)
+        assert chat_interface._buttons["send"].visible
+
+    async def test_click_send_queues_while_busy(self, chat_interface, gate):
+        chat_interface.send("A")
+        await async_wait_until(lambda: chat_interface.disabled)
+        chat_interface.active_widget.value = "B"
+        assert [e.text for e in chat_interface.queued] == ["B"]
+        assert chat_interface.queued[0].user == "User"
+        assert [m.object for m in chat_interface.objects] == ["A"]
+
+        gate.set()
+        await async_wait_until(lambda: [m.object for m in chat_interface.objects][:3] == ["A", "Re: A", "B"])
+        assert chat_interface.objects[2].user == "User"
+        gate.set()
+        await async_wait_until(lambda: chat_interface.objects[-1].object == "Re: B")
+
+    async def test_queued_display(self, chat_interface, gate):
+        display = chat_interface._queued_display
+        assert display in chat_interface._card.objects
+        assert not display.visible
+        chat_interface.send("A")
+        await async_wait_until(lambda: chat_interface.disabled)
+        chat_interface.send("B <b>")
+        chat_interface.send("C")
+        assert display.visible
+        assert len(display) == 2
+        assert "B &lt;b&gt;" in display[0][0].object
+
+        display[0][1].clicks += 1
+        assert [e.text for e in chat_interface.queued] == ["C"]
+        assert len(display) == 1
+        gate.set()
+        await async_wait_until(lambda: not display.visible)
+
+    async def test_block_mode_links_disabled_enter(self):
+        chat_interface = ChatInterface()
+        chat_interface.disabled = True
+        assert chat_interface.active_widget.disabled_enter
+        assert chat_interface._buttons["send"].disabled
