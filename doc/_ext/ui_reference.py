@@ -538,6 +538,10 @@ def prepare_ui_gallery(app):
             notebook = examples / section / f'{name}.ipynb'
         if notebook.is_file():
             (root / section / f'{name}.ipynb').symlink_to(notebook)
+    extensions = next(
+        section for section in conf['galleries']['reference/classic']['sections']
+        if isinstance(section, dict) and section.get('path') == 'extensions'
+    )
     gallery = app.config.nbsite_gallery_conf['galleries']['reference']
     gallery['source'] = str(root)
     gallery['sections'] = [
@@ -548,6 +552,11 @@ def prepare_ui_gallery(app):
                          '`classic template reference <classic/templates/index.html>`_ for the older APIs.')},
         {'path': CUSTOM_SECTION, 'title': 'Custom Components',
          'description': 'Base classes for building your own components in Python, JavaScript or React.'},
+        {**extensions,
+         'description': ('Packages that add components to Panel, from the '
+                         '`panel-extensions <https://github.com/panel-extensions>`_ organization. '
+                         'To share your own, see '
+                         '`Publish a Panel Extension <../how_to/custom_components/publish_extension.html>`_.')},
         {'path': 'classic', 'title': 'Classic Reference',
          'description': 'The original Panel components and their reference guides.',
          'items': [{'title': 'Classic Component Gallery', 'url': 'classic/index.html',

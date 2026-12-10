@@ -175,6 +175,10 @@ nbsite_analytics = {
     'goatcounter_holoviz': True,
 }
 
+# nbsite looks up thumbnails of linked items by their title with underscores,
+# but these assets are named with hyphens.
+EXTENSION_THUMBNAILS = 'https://assets.holoviz.org/panel/thumbnails/reference/extensions'
+
 nbsite_gallery_conf = {
     'github_org': 'holoviz',
     'github_project': 'panel',
@@ -200,18 +204,22 @@ nbsite_gallery_conf = {
                         {
                             'title': 'panel-material-ui',
                             'url': 'https://panel-material-ui.holoviz.org',
+                            'thumbnail': f'{EXTENSION_THUMBNAILS}/panel-material-ui.png',
                         },
                         {
                             'title': 'panel-graphic-walker',
                             'url': 'https://github.com/panel-extensions/panel-graphic-walker',
+                            'thumbnail': f'{EXTENSION_THUMBNAILS}/panel-graphic-walker.png',
                         },
                         {
                             'title': 'panel-reactflow',
                             'url': 'https://panel-extensions.github.io/panel-reactflow/',
+                            'thumbnail': f'{EXTENSION_THUMBNAILS}/panel-reactflow.png',
                         },
                         {
                             'title': 'panel-splitjs',
                             'url': 'https://github.com/panel-extensions/panel-splitjs',
+                            'thumbnail': f'{EXTENSION_THUMBNAILS}/panel-splitjs.png',
                         },
                         {
                             'title': 'panel-web-llm',
