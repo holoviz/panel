@@ -5227,6 +5227,27 @@ def test_tabulator_hierarchical_styling(page):
     expect(cells.nth(3)).to_have_css('color', _color_mapping['red'])
 
 
+def test_tabulator_hierarchical_mixed_index_labels(page):
+    df = pd.DataFrame(
+        {"v": [1, 2, 3, 4]},
+        index=pd.MultiIndex.from_tuples(
+            [("A", 1), ("A", 2), ("B", 1), ("B", 2)], names=["grp", "sub"]
+        ),
+    )
+    widget = Tabulator(df, hierarchical=True)
+    serve_component(page, widget)
+
+    rows = page.locator(".tabulator-row.tabulator-tree-level-0")
+    expect(rows).to_have_count(2)
+    expect(rows.nth(0).locator(".tabulator-cell[tabulator-field='sub']")).to_have_text("A")
+    expect(rows.nth(1).locator(".tabulator-cell[tabulator-field='sub']")).to_have_text("B")
+
+    rows.nth(0).locator(".tabulator-data-tree-control").click()
+    children = page.locator(".tabulator-row.tabulator-tree-level-1")
+    expect(children.nth(0).locator(".tabulator-cell[tabulator-field='sub']")).to_have_text("1")
+    expect(children.nth(1).locator(".tabulator-cell[tabulator-field='sub']")).to_have_text("2")
+
+
 @pytest.mark.internet
 @pytest.mark.parametrize("aggs", [
     {"region": "min", "gender": "max"},
