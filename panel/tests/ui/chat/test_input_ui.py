@@ -108,3 +108,33 @@ def test_chat_area_enter_sends(page):
     textbox.press("Control+Enter")
     wait_until(lambda: chat_area_input.value_input == "", page)
     assert chat_area_input.value == ""
+
+
+def test_chat_area_input_history(page):
+    chat_area_input = ChatAreaInput()
+    serve_component(page, chat_area_input)
+
+    textbox = page.locator(".bk-input")
+    for message in ("first", "second"):
+        textbox.fill(message)
+        textbox.press("Enter")
+        wait_until(lambda: chat_area_input.value_input == "", page)
+
+    textbox.press("ArrowUp")
+    wait_until(lambda: chat_area_input.value_input == "second", page)
+    textbox.press("ArrowUp")
+    wait_until(lambda: chat_area_input.value_input == "first", page)
+    textbox.press("ArrowUp")
+    wait_until(lambda: chat_area_input.value_input == "first", page)
+    textbox.press("ArrowDown")
+    wait_until(lambda: chat_area_input.value_input == "second", page)
+    textbox.press("ArrowDown")
+    wait_until(lambda: chat_area_input.value_input == "", page)
+
+    textbox.press("ArrowUp")
+    wait_until(lambda: chat_area_input.value_input == "second", page)
+    textbox.press("End")
+    textbox.type(" edited")
+    wait_until(lambda: chat_area_input.value_input == "second edited", page)
+    textbox.press("ArrowUp")
+    wait_until(lambda: chat_area_input.value_input == "second edited", page)
