@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import inspect
 import os
 import warnings
@@ -11,6 +12,7 @@ from packaging.version import Version
 __all__ = (
     "deprecated",
     "find_stack_level",
+    "import_moved",
     "PanelDeprecationWarning",
     "PanelUserWarning",
     "warn",
@@ -108,3 +110,39 @@ class PanelUserWarning(UserWarning):
 
 warnings.simplefilter("always", PanelDeprecationWarning)
 warnings.simplefilter("always", PanelUserWarning)
+
+
+def import_moved(
+    name: str,
+    old: str,
+    module: str,
+    package: str | None = None,
+    remove_version: Version | str = '2.0',
+):
+    """
+    Import a component that moved out of Panel into a separate package.
+
+    Arguments
+    ---------
+    name: str
+        Name of the component in the new module.
+    old: str
+        Name the component was available under in Panel.
+    module: str
+        Module the component is now imported from.
+    package: str | None
+        Name of the package to install, defaults to the module name.
+    remove_version: Version | str
+        Panel version in which the alias will be removed.
+    """
+    package = package or module.replace('_', '-')
+    try:
+        mod = importlib.import_module(module)
+    except ImportError as e:
+        raise ImportError(
+            f"{old} has moved out of Panel into the {package} package. "
+            f"Install it with `pip install {package}` and import it with "
+            f"`from {module} import {name}`."
+        ) from e
+    deprecated(remove_version, old, f'{module}.{name}')
+    return getattr(mod, name)

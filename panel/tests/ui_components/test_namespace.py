@@ -179,11 +179,12 @@ def test_all_is_sorted_and_unique(ui, module):
 
 
 @pytest.mark.parametrize('module', (None, *SUBMODULES))
-def test_no_module_getattr(ui, module):
+def test_exports_are_real_imports(ui, module):
     # Every export is a real import, so that type checkers and language
-    # servers resolve them.
+    # servers resolve them. A module __getattr__ may only serve the
+    # deprecated aliases of components that moved out of Panel.
     obj = ui if module is None else getattr(ui, module)
-    assert '__getattr__' not in vars(obj)
+    assert not [name for name in obj.__all__ if name not in vars(obj)]
 
 
 def test_flat_names_are_the_submodule_components(ui):

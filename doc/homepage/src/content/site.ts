@@ -258,7 +258,6 @@ export const panes = {
     href: reference('panes', p.file),
   })),
   more: [
-    {name: 'VTK', href: reference('panes', 'VTK')},
     {name: 'ipywidgets', href: reference('panes', 'IPyWidget')},
     {name: 'Folium', href: reference('panes', 'Folium')},
   ],

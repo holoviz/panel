@@ -893,7 +893,12 @@ class panel_extension(_pyviz_extension):
         'texteditor': 'panel.models.quill',
         'vizzu': 'panel.models.vizzu',
         'vega': 'panel.models.vega',
-        'vtk': 'panel.models.vtk'
+    }
+
+    # Extensions whose components moved into a separate package, declaring
+    # them imports that package
+    _moved: t.ClassVar[dict[str, str]] = {
+        'vtk': 'panel_vtk',
     }
 
     # Check whether these are loaded before rendering (if any item
@@ -914,7 +919,6 @@ class panel_extension(_pyviz_extension):
         'terminal': ['Terminal', 'xtermjs'],
         'vega': ['vega'],
         'vizzu': ['Vizzu'],
-        'vtk': ['vtk']
     }
 
     _loaded_extensions: list[str] = []
@@ -953,7 +957,17 @@ class panel_extension(_pyviz_extension):
             if arg == 'ipywidgets':
                 from .io.resources import CSS_URLS
                 params['css_files'] = params.get('css_files', []) + [CSS_URLS['font-awesome']]
-            if arg in self._imports:
+            if arg in self._moved:
+                package = self._moved[arg]
+                try:
+                    __import__(package)
+                except ImportError as e:
+                    raise ImportError(
+                        f"The {arg!r} extension has moved out of Panel into the "
+                        f"{package.replace('_', '-')} package. Install it with "
+                        f"`pip install {package.replace('_', '-')}`."
+                    ) from e
+            elif arg in self._imports:
                 if arg == 'ipywidgets' and _in_ipython and "PANEL_IPYWIDGET" not in os.environ:
                     continue
 
@@ -997,13 +1011,6 @@ class panel_extension(_pyviz_extension):
 
         loaded = self._loaded
         panel_extension._loaded = True
-
-        # Short circuit pyvista extension load if VTK is already initialized
-        if loaded and args == ('vtk',) and 'vtk' in self._loaded_extensions:
-            curframe = inspect.currentframe()
-            calframe = inspect.getouterframes(curframe, 2)
-            if len(calframe) >= 3 and 'pyvista' in calframe[2].filename:
-                return
 
         if 'holoviews' in sys.modules:
             import holoviews as hv

@@ -59,11 +59,11 @@ from .layout import (
 )
 from .notifications import NotificationArea
 from .pane import (
-    AVIF, GIF, HTML, ICO, JPG, JSON, PDF, PNG, SVG, VTK, YT, Audio, Bokeh,
+    AVIF, GIF, HTML, ICO, JPG, JSON, PDF, PNG, SVG, YT, Audio, Bokeh,
     DataFrame, DeckGL, ECharts, HoloViews, Image, Interactive, IPyLeaflet,
     IPyWidget, LaTeX, Markdown, Matplotlib, Param, ParamFunction, ParamMethod,
     ParamRef, Perspective, Placeholder, Plotly, ReactiveExpr, Reacton, RGGPlot,
-    Str, Streamz, Textual, Typography, Vega, Video, Vizzu, VTKVolume, panel,
+    Str, Streamz, Textual, Typography, Vega, Video, Vizzu, panel,
 )
 from .template import (
     AppBar, BreakpointSwitcher, Page, ThemeToggle,
@@ -281,8 +281,6 @@ __all__: tuple[str, ...] = (
     "VideoStream",
     "Vizzu",
     "VSpacer",
-    "VTK",
-    "VTKVolume",
     "WidgetBox",
     "Wrapper",
     "YT",
@@ -303,6 +301,14 @@ if hasattr(pane, 'Traceback'):
 if hasattr(widgets, 'NavigationRail'):
     from .widgets import NavigationRail  # noqa: F401
     __all__ = tuple(sorted((*__all__, "NavigationRail"), key=str.lower))
+
+
+def __getattr__(name: str):
+    from ..pane import _MOVED
+    if name in _MOVED:
+        from ..util.warnings import import_moved
+        return import_moved(name, f'panel.ui.{name}', _MOVED[name])
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 
 def _select_design():

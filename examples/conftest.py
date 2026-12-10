@@ -5,7 +5,6 @@ collect_ignore_glob = [
     # Run by panel/tests/test_docs.py, with each app's folder as the root
     "tutorials/",
     "developer_guide/",
-    "*VTK*.ipynb",
     "*Vega.ipynb",
     "*DeckGL*.ipynb",
     "*Terminal.ipynb",
@@ -30,13 +29,6 @@ if find_spec("datashader") is None:
         "gallery/gaia_million_star_atlas.ipynb",
         "gallery/glaciers.ipynb",
         "gallery/windturbines.ipynb",
-        "gallery/vtk_slicer.ipynb",
-    ]
-
-if find_spec("pyvista") is None:
-    collect_ignore_glob += [
-        "gallery/vtk_interactive.ipynb",
-        "gallery/vtk_warp.ipynb",
     ]
 
 if find_spec("scikit-learn") is None:
@@ -70,11 +62,6 @@ if find_spec("scipy") is None:
 if find_spec("ipyvolume") is None:
     collect_ignore_glob += [
         "reference/panes/IPyWidget.ipynb",
-    ]
-
-if find_spec("pyvista") is None:
-    collect_ignore_glob += [
-        "gallery/vtk_slicer.ipynb",
     ]
 
 if find_spec("seaborn") is None:
