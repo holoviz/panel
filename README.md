@@ -102,9 +102,9 @@ drawer = pn.ui.Drawer(assistant, anchor="right", variant="docked")
 page.main.append(drawer)
 ```
 
-<a href="https://github.com/holoviz/lumen/blob/main/examples/ai/penguin_copilot.py"><img src="https://raw.githubusercontent.com/holoviz/panel/main/doc/homepage/src/assets/ai/penguin_copilot.webp" alt="A chat assistant beside a penguin dashboard, showing updated filters and chart settings"/></a>
+<a href="https://github.com/holoviz/lumen/tree/main/examples"><img src="https://raw.githubusercontent.com/holoviz/panel/main/doc/homepage/src/assets/ai/penguin_copilot.webp" alt="A chat assistant beside a penguin dashboard, showing updated filters and chart settings"/></a>
 
-One request updates the species filter, x-axis and color setting in Lumen's [penguin copilot](https://github.com/holoviz/lumen/blob/main/examples/ai/penguin_copilot.py).
+One request updates the species filter, x-axis and color setting in Lumen's [penguin copilot](https://github.com/holoviz/lumen/tree/main/examples).
 
 ## Organize your app as it grows
 
@@ -144,7 +144,7 @@ Work in a notebook or your preferred editor, then deploy the same app for others
 
 ## Use your preferred plotting library
 
-Display your existing plots in Panel and connect them to interactive controls. Where supported, selections and clicks in a plot can update the rest of the app. Panel works with [Matplotlib](https://panel.holoviz.org/reference/panes/Matplotlib.html) (including Seaborn and Plotnine), [Plotly](https://panel.holoviz.org/reference/panes/Plotly.html), [Bokeh](https://panel.holoviz.org/reference/panes/Bokeh.html), [hvPlot and HoloViews](https://panel.holoviz.org/reference/panes/HoloViews.html), [Altair and Vega](https://panel.holoviz.org/reference/panes/Vega.html), [ECharts](https://panel.holoviz.org/reference/panes/ECharts.html), [Deck.gl](https://panel.holoviz.org/reference/panes/DeckGL.html), [Vizzu](https://panel.holoviz.org/reference/panes/Vizzu.html), [VTK](https://panel.holoviz.org/reference/panes/VTK.html), [Folium](https://panel.holoviz.org/reference/panes/Folium.html) and [ipywidgets](https://panel.holoviz.org/reference/panes/IPyWidget.html).
+Display your existing plots in Panel and connect them to interactive controls. Where supported, selections and clicks in a plot can update the rest of the app. Panel works with [Matplotlib](https://panel.holoviz.org/reference/panes/Matplotlib.html) (including Seaborn and Plotnine), [Plotly](https://panel.holoviz.org/reference/panes/Plotly.html), [Bokeh](https://panel.holoviz.org/reference/panes/Bokeh.html), [hvPlot and HoloViews](https://panel.holoviz.org/reference/panes/HoloViews.html), [Altair and Vega](https://panel.holoviz.org/reference/panes/Vega.html), [ECharts](https://panel.holoviz.org/reference/panes/ECharts.html), [Deck.gl](https://panel.holoviz.org/reference/panes/DeckGL.html), [Vizzu](https://panel.holoviz.org/reference/panes/Vizzu.html), [VTK](https://panel.holoviz.org/reference/classic/panes/VTK.html), [Folium](https://panel.holoviz.org/reference/classic/panes/Folium.html) and [ipywidgets](https://panel.holoviz.org/reference/panes/IPyWidget.html).
 
 ## Tables, chat, editors and more
 
