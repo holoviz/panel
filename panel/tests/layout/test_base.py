@@ -501,6 +501,16 @@ def test_widgetbox(document, comm):
     assert widget_box.horizontal
 
 
+def test_widgetbox_direction():
+    widget_box = WidgetBox("WidgetBox")
+
+    assert widget_box._direction == 'vertical'
+
+    widget_box.horizontal = True
+
+    assert widget_box._direction == 'horizontal'
+
+
 def test_layout_with_param_setitem(document, comm):
     class TestClass(param.Parameterized):
         select: t.Literal[0, 1] = param.Selector(default=0, objects=[0, 1])  # type: ignore[assignment, ty:invalid-assignment]

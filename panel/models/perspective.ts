@@ -158,6 +158,8 @@ export class PerspectiveView extends HTMLBoxView {
   _current_config: any = null
   _current_plugin: string | null = null
   _loaded: boolean = false
+  // Changes that arrive while the viewer loads are applied once it has.
+  _missed: {data: boolean, schema: boolean, config: any} = {data: false, schema: false, config: {}}
   _plugin_configs: any = new Map()
   _pending: any = null
   _restoring: Promise<void> = Promise.resolve()
@@ -177,8 +179,12 @@ export class PerspectiveView extends HTMLBoxView {
 
     const restore = (update: () => any) => {
       return () => {
-        if (!this._updating && this._loaded) {
+        if (this._updating) {
+          return
+        } else if (this._loaded) {
           this.queue_restore(update())
+        } else {
+          Object.assign(this._missed.config, update())
         }
       }
     }
@@ -186,6 +192,8 @@ export class PerspectiveView extends HTMLBoxView {
     this.on_change(schema, () => {
       if (this._loaded) {
         void this.enqueue(() => this.reload())
+      } else {
+        this._missed.schema = true
       }
     })
     this.on_change(columns, restore(() => ({columns: this.columns})))
@@ -252,6 +260,7 @@ export class PerspectiveView extends HTMLBoxView {
     const viewer = this.perspective_element
     const table = this.table
     this._loaded = false
+    this._missed = {data: false, schema: false, config: {}}
     this.perspective_element = null
     this.table = null
     if (viewer != null) {
@@ -386,6 +395,16 @@ export class PerspectiveView extends HTMLBoxView {
       this.model.trigger_event(new PerspectiveClickEvent(config, column_names, row))
     })
     this._loaded = true
+    const missed = this._missed
+    this._missed = {data: false, schema: false, config: {}}
+    if (missed.schema) {
+      void this.enqueue(() => this.reload())
+    } else if (missed.data) {
+      this.setData()
+    }
+    if (Object.keys(missed.config).length) {
+      this.queue_restore(missed.config)
+    }
   }
 
   async reload(): Promise<void> {
@@ -521,6 +540,7 @@ export class PerspectiveView extends HTMLBoxView {
 
   setData(): void {
     if (!this._loaded) {
+      this._missed.data = true
       return
     }
     for (const col of this.model.source.columns()) {
@@ -534,12 +554,16 @@ export class PerspectiveView extends HTMLBoxView {
   stream(): void {
     if (this._loaded) {
       this.replace()
+    } else {
+      this._missed.data = true
     }
   }
 
   patch(): void {
     if (this._loaded) {
       this.replace()
+    } else {
+      this._missed.data = true
     }
   }
 

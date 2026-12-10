@@ -76,11 +76,11 @@ async function build_views_no_remove<T extends HasProps>(
   for (const model of new_models) {
     const view = await _build_view(cls(model), model, options)
     view_storage.set(model, view)
-    created_views.push(view)
-  }
-
-  for (const view of created_views) {
+    // Connected before the next child is built, which may take a while,
+    // e.g. to import its module: a change the server sends in the meantime
+    // would otherwise reach a view that does not listen yet and be lost.
     view.connect_signals()
+    created_views.push(view)
   }
 
   return {
