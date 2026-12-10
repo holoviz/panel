@@ -757,6 +757,82 @@ def test_frontend_patch_applied_while_held_is_not_echoed():
     assert other.values == [5]
 
 
+@pytest.mark.xdist_group(name="server")
+def test_loop_change_while_worker_writes_its_own_events_is_not_echoed(monkeypatch):
+    """
+    A change made on the event loop while a worker thread holds the
+    Document joins its hold. If it arrives after the worker took the
+    events it writes itself, it is dispatched when the worker releases
+    the hold, after ``Syncable._changing`` is torn down, so it must not
+    be re-processed as a frontend change.
+    """
+    component = _ESMValue()
+
+    serve_and_request(component)
+    wait_until(lambda: bool(component._documents))
+
+    doc, model = list(component._documents.items())[0]
+    session = doc.session_context.session
+    asyncio_loop = doc.session_context.server_context.application_context.io_loop.asyncio_loop
+    state._connected[doc] = True
+    state._loaded[doc] = True
+
+    class Socket:
+        async def send(self, text_data=None, binary_data=None):
+            return None
+
+    class Connection:
+        protocol = Protocol()
+        _socket = Socket()
+
+        async def send_message(self, message):
+            return None
+
+        def ok(self, message):
+            return None
+
+    connection = Connection()
+    session.subscribe(connection)
+
+    received = []
+    process_events = component._process_events
+    component._process_events = lambda events: received.append(events) or process_events(events)
+
+    async def change_on_loop():
+        with set_curdoc(doc):
+            component.value = 2
+
+    seen = {}
+    write_from_worker_thread = pn.io.document._write_from_worker_thread
+
+    def write_then_change_on_loop(doc, connections, events):
+        written = write_from_worker_thread(doc, connections, events)
+        seen['written'] = written
+        if written:
+            asyncio.run_coroutine_threadsafe(change_on_loop(), asyncio_loop).result(timeout=5)
+            seen['held'] = bool(doc.callbacks._held_events)
+        return written
+
+    monkeypatch.setattr(pn.io.document, '_write_from_worker_thread', write_then_change_on_loop)
+
+    def callback():
+        seen['on_loop'] = state._on_loop_thread
+        component.value = 1
+
+    try:
+        doc.add_next_tick_callback(callback)
+
+        wait_until(lambda: model.data.value == 2 and not doc.callbacks.hold_value)
+        # Leave time for an echo to pass through the change debounce
+        time.sleep(0.5)
+    finally:
+        session.unsubscribe(connection)
+
+    assert seen == {'on_loop': False, 'written': True, 'held': True}
+    assert received == []
+    assert component.value == 2
+
+
 def test_suppress_property_callbacks_keeps_frontend_changes():
     doc = Document()
     model = IntSlider().get_root(doc)
