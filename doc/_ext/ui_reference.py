@@ -451,18 +451,23 @@ def _api_page(name, component, api=True):
     return content
 
 
+def _is_component(obj):
+    from panel.viewable import Viewable
+
+    return inspect.isclass(obj) and (
+        issubclass(obj, Viewable) or obj.__new__ is not object.__new__
+    )
+
+
 def ui_components():
     """Yield ``(section, name, component)`` for each panel.ui component with a reference page."""
     import panel.ui as ui
-
-    from panel.viewable import Viewable
 
     for module_name, section in SECTIONS.items():
         module = getattr(ui, module_name)
         for name in sorted(ui.__all__):
             component = getattr(ui, name)
-            if (getattr(module, name, None) is component and inspect.isclass(component)
-                and issubclass(component, Viewable)):
+            if getattr(module, name, None) is component and _is_component(component):
                 yield section, name, component
 
 

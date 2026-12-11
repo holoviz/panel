@@ -1,6 +1,5 @@
 """Copy reference thumbnails into the Panel UI gallery's S3 prefix."""
 
-import inspect
 import json
 import subprocess
 
@@ -8,10 +7,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from types import SimpleNamespace
 
-import panel.ui as ui
-
-from doc._ext.ui_reference import CUSTOM_SECTION, SECTIONS, _material_examples
-from panel.viewable import Viewable
+from doc._ext.ui_reference import (
+    CUSTOM_SECTION, _material_examples, material_notebook, ui_components,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 BUCKET = 'assets.holoviz.org'
@@ -34,25 +32,13 @@ def object_keys(prefix):
 
 
 def thumbnail_sources(material):
-    for module_name, section in SECTIONS.items():
-        module = getattr(ui, module_name)
-        for name in sorted(ui.__all__):
-            component = getattr(ui, name)
-            if (getattr(module, name, None) is not component
-                or not inspect.isclass(component) or not issubclass(component, Viewable)):
-                continue
-            material_section = 'page' if section == 'templates' else section
-            notebook = material / material_section / f'{name}.ipynb'
-            if not notebook.is_file():
-                notebook = material / material_section / f'{component.__name__}.ipynb'
-            if not notebook.is_file():
-                notebook = next((candidate for other in ('widgets', 'indicators', 'menus')
-                                 if (candidate := material / other / f'{component.__name__}.ipynb').is_file()), notebook)
-            if notebook.is_file():
-                source = f'panel-material-ui/thumbnails/reference/{notebook.relative_to(material).with_suffix(".png")}'
-            else:
-                source = f'panel/thumbnails/reference/{section}/{name}.png'
-            yield source, f'{DESTINATION}/{section}/{name}.png'
+    for section, name, component in ui_components():
+        notebook = material_notebook(material, section, name, component)
+        if notebook.is_file():
+            source = f'panel-material-ui/thumbnails/reference/{notebook.relative_to(material).with_suffix(".png")}'
+        else:
+            source = f'panel/thumbnails/reference/{section}/{name}.png'
+        yield source, f'{DESTINATION}/{section}/{name}.png'
     for notebook in sorted((ROOT / 'examples' / 'reference' / CUSTOM_SECTION).glob('*.ipynb')):
         yield (f'panel/thumbnails/reference/{CUSTOM_SECTION}/{notebook.stem}.png',
                f'{DESTINATION}/{CUSTOM_SECTION}/{notebook.stem}.png')
