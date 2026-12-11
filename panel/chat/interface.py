@@ -511,10 +511,7 @@ class ChatInterface(ChatFeed):
         self._reset_button_data()
         send_kwargs: dict[str, t.Any] = {}
         if isinstance(value, str):
-            base_renderers = self.message_params.get("renderers") or self.renderers or []
-            if not isinstance(base_renderers, list):
-                base_renderers = [base_renderers]
-            send_kwargs["renderers"] = [*base_renderers, _render_text]
+            send_kwargs["renderers"] = [*self.renderers, _render_text]
         self.send(
             value=value, user=self.user, avatar=self.avatar, respond=True, **send_kwargs
         )

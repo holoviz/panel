@@ -1395,7 +1395,7 @@ class ChatFeed(ListPanel):
                     _render_text in (e.message_params.get("renderers") or ())
                     for e in group
                 ):
-                    renderers = list(message_params.get("renderers") or self.renderers or [])
+                    renderers = list(message_params.get("renderers") or self.renderers)
                     if _render_text not in renderers:
                         renderers.append(_render_text)
                     message_params["renderers"] = renderers

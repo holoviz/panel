@@ -276,8 +276,6 @@ class ChatMessage(Pane):
     # Declares whether Pane supports updates to the Bokeh model
     _updates: t.ClassVar[bool] = True
 
-    _render_as_text: bool = False
-
     def __init__(self, object=None, **params):
         self._exit_stack = ExitStack()
         if params.get("timestamp") is None:
@@ -466,7 +464,7 @@ class ChatMessage(Pane):
         elif mime_type.startswith("text"):
             if isinstance(contents, bytes):
                 contents = contents.decode("utf-8")
-            renderer = partial(Markdown, hard_line_break=True)
+            renderer = _render_text
         return contents, renderer
 
     @staticmethod
@@ -543,9 +541,6 @@ class ChatMessage(Pane):
             renderers.append(renderer)
         for renderer in renderers:
             try:
-                if renderer is _render_text and isinstance(old, Markdown) and isinstance(value, str):
-                    self._set_params(old, enable_streaming=True, object=value)
-                    return old
                 if self._is_widget_renderer(renderer):
                     object_panel = renderer(value=value)
                 else:
@@ -555,15 +550,15 @@ class ChatMessage(Pane):
             except Exception:
                 pass
         else:
-            if isinstance(old, Markdown) and isinstance(value, str):
-                self._set_params(old, enable_streaming=True, object=value)
-                return old
-            if self._render_as_text and isinstance(value, str):
-                object_panel = Markdown(value, hard_line_break=True)
-            else:
-                object_panel = _panel(value)
-                if isinstance(object_panel, Markdown) and not object_panel.hard_line_break:
-                    object_panel.hard_line_break = True
+            renderer = None
+
+        if renderer in (None, _render_text) and isinstance(old, Markdown) and isinstance(value, str):
+            self._set_params(old, enable_streaming=True, object=value)
+            return old
+        if renderer is None:
+            object_panel = _panel(value)
+            if isinstance(object_panel, Markdown) and not object_panel.hard_line_break:
+                object_panel.hard_line_break = True
 
         self._set_params(object_panel)
         if type(old) is type(object_panel) and self._internal:
@@ -683,19 +678,13 @@ class ChatMessage(Pane):
         elif isinstance(self.object, Widget):
             self.object.value = self._edit_area.value
             self.param.trigger("object")
-        elif isinstance(self.object, Viewable):
-            self.edit_icon.value = False
-            return
         else:
-            prev = self._render_as_text
-            self._render_as_text = True
-            try:
-                if self.object == self._edit_area.value:
-                    self.param.trigger("object")
-                else:
-                    self.object = self._edit_area.value
-            finally:
-                self._render_as_text = prev
+            if _render_text not in self.renderers:
+                self.renderers = [*self.renderers, _render_text]
+            if self.object == self._edit_area.value:
+                self.param.trigger("object")
+            else:
+                self.object = self._edit_area.value
         self.edit_icon.value = False
         self.edited = True
 

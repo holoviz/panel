@@ -482,24 +482,18 @@ class TestChatMessage:
         assert message._placeholder.object is message._object_panel
         assert len(edited_events) == 1
 
-    def test_submit_edit_renders_plain_text_as_markdown(self, tmp_path):
-        svg_path = tmp_path / "diagram.svg"
-        svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
-        pdf_path = tmp_path / "doc.pdf"
-        pdf_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
-
-        message = ChatMessage(object="Initial", show_edit_icon=True)
-        for text in (str(svg_path), str(pdf_path), PNG_FILE):
-            message.edit_icon.value = True
-            message._edit_area.value = text
-            message._edit_area.param.trigger("enter_pressed")
-            assert message.object == text
-            assert isinstance(message._object_panel, Markdown)
-            assert message._object_panel.object == text
-
-    def test_submit_edit_from_non_markdown_text_pane_renders_as_markdown(self, tmp_path):
-        svg_path = tmp_path / "diagram.svg"
-        svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+    @pytest.mark.parametrize("kind", ["svg", "pdf", "url"])
+    def test_submit_edit_from_non_markdown_text_pane_renders_as_markdown(self, tmp_path, kind):
+        if kind == "svg":
+            path = tmp_path / "diagram.svg"
+            path.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+            text = str(path)
+        elif kind == "pdf":
+            path = tmp_path / "doc.pdf"
+            path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            text = str(path)
+        else:
+            text = PNG_FILE
 
         message = ChatMessage(
             object="Initial",
@@ -510,11 +504,11 @@ class TestChatMessage:
         assert message.edit_icon.visible
 
         message.edit_icon.value = True
-        message._edit_area.value = str(svg_path)
+        message._edit_area.value = text
         message._edit_area.param.trigger("enter_pressed")
-        assert message.object == str(svg_path)
+        assert message.object == text
         assert isinstance(message._object_panel, Markdown)
-        assert message._object_panel.object == str(svg_path)
+        assert message._object_panel.object == text
 
     def test_edit_icon_updates_when_object_changes(self, tmp_path):
         svg_path = tmp_path / "diagram.svg"

@@ -7,7 +7,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect
 
 from panel.chat import ChatInterface, ChatMessage
-from panel.pane import SVG, Markdown
+from panel.pane import SVG
 from panel.tests.util import serve_component
 
 pytestmark = [pytest.mark.ui, pytest.mark.internet]
@@ -229,7 +229,7 @@ def test_chat_interface_text_input_renders_as_text(page, tmp_path):
     chat_input.press("Enter")
 
     expect(page.locator(".message").first).to_have_text(str(svg_path))
-    assert isinstance(chat_interface.objects[0]._object_panel, Markdown)
+    expect(page.locator("img")).to_have_count(0)
 
 
 def test_chat_message_file_pane_hides_edit_icon(page, tmp_path):

@@ -888,14 +888,15 @@ class TestChatInterfaceTextInputRendering:
             assert msg._object_panel.object == text
             assert msg._object_panel.hard_line_break is True
 
-    @pytest.mark.parametrize("widget_cls", [TextInput, TextAreaInput])
-    async def test_text_widget_input_renders_plain_text_as_markdown(self, tmp_path, widget_cls):
+    @pytest.mark.parametrize("widget_cls, auto_send", [(TextInput, True), (TextAreaInput, False)])
+    async def test_text_widget_input_renders_plain_text_as_markdown(self, tmp_path, widget_cls, auto_send):
         svg_path = tmp_path / "diagram.svg"
         svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
 
         chat_interface = ChatInterface(widgets=[widget_cls()])
         chat_interface.active_widget.value = str(svg_path)
-        if not chat_interface.objects:
+        assert len(chat_interface.objects) == int(auto_send)
+        if not auto_send:
             chat_interface._click_send()
 
         msg = chat_interface.objects[0]
