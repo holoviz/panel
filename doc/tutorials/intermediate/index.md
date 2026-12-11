@@ -47,7 +47,11 @@ Ready to transition from being a *basic* to an *intermediate* Panel user? Let's 
 
 ## Enhancing Performance
 
-Supercharge your app's performance through asynchronous programming, threaded operations, and efficient task scheduling. Tutorials on these topics are not available yet. In the meantime, the how-to guides cover them:
+Supercharge your app's performance through asynchronous programming, threaded operations, and efficient task scheduling:
+
+- **[Async and Concurrency](async_concurrency.md):** Keep every session responsive with `async` callbacks, threads, progressive results and scheduled tasks.
+
+The how-to guides go into more detail:
 
 - **[Schedule Tasks](../../how_to/callbacks/index.md):** Leverage functionalities such as `pn.state.onload`, `pn.state.schedule_task`, `pn.state.add_periodic_callback`, `pn.state.on_session_created`, `pn.state.on_session_destroyed`, `async` generators, and `pn.state.execute`.
 - **[Concurrent Execution](../../how_to/concurrency/index.md):** Unleash the full potential of Panel by embracing threads and async operations to execute tasks concurrently.
@@ -69,6 +73,7 @@ Now that you've mastered the more advanced concepts of Panel, it's time to put y
 - **[Test a Todo App](test_todo.md):** Learn how to test a class based Panel app.
 - **[Build a Multi-Page App](build_multipage_app.md):** Give every page of a wind turbine explorer its own URL that can be bookmarked, reloaded and navigated with the Back and Forward buttons.
 - **[Build a Server Video Stream](build_server_video_stream.md):** Utilize threading to set up a video stream from a camera connected to a server without blocking the UI.
+- **[Build a Streaming LLM Chat App](build_llm_chat.md):** Build a chat that streams answers about the wind turbine dataset, remembers the conversation and can be stopped.
 - **[Add Authentication](add_authentication.md):** Put an app behind a login and show each user only what they may see.
 - **[Deploy Your App](deploy_your_app.md):** Serve an app in production, with Docker, on Hugging Face Spaces, in the browser with Pyodide and from FastAPI.
 
@@ -89,6 +94,8 @@ build_todo
 test_todo
 build_multipage_app
 build_server_video_stream
+async_concurrency
+build_llm_chat
 add_authentication
 deploy_your_app
 ```
