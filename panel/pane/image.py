@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import struct
 import typing as t
 
@@ -26,6 +27,23 @@ if t.TYPE_CHECKING:
 
 _tasks: set = set()
 
+# Possessive quantifiers keep matching linear on text that isn't SVG
+_SVG_PROLOG_RE = re.compile(
+    r'(?:\s++|<!--.*?-->|<\?.*?\?>|<!DOCTYPE\s[^>\[]*+(?:\[.*?\])?\s*>)*+<svg(?=[\s/>:])',
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _is_svg(data: str | bytes) -> bool:
+    if isinstance(data, bytes):
+        try:
+            data = data.decode('utf-8')
+        except UnicodeDecodeError:
+            return False
+    if not isinstance(data, str):
+        return False
+    return bool(_SVG_PROLOG_RE.match(data.lstrip('\ufeff \t\r\n')))
+
 
 class FileBase(HTMLBasePane):
 
@@ -44,6 +62,8 @@ class FileBase(HTMLBasePane):
         'embed', 'object', 'styles', 'width', 'height'
     ]
 
+    _validate_on_update: t.ClassVar[bool] = True
+
     __abstract = True
 
     def __init__(self, object=None, **params):
@@ -52,6 +72,8 @@ class FileBase(HTMLBasePane):
         super().__init__(object=object, **params)
 
     def _type_error(self, object):
+        if isinstance(object, PurePath):
+            object = str(object)
         if isinstance(object, str):
             raise ValueError(
                 f"{type(self).__name__} pane cannot parse string that "
@@ -454,16 +476,16 @@ class SVG(ImageBase):
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
         return (super().applies(object) or
-                (isinstance(object, str) and object.lstrip().startswith('<svg')))
+                (isinstance(object, (str, bytes)) and _is_svg(object)))
 
     def _type_error(self, object):
-        if isinstance(object, str):
+        if isinstance(object, (str, PurePath)):
             raise ValueError(f"{type(self).__name__} pane cannot parse string that is not a filename, "
                              "URL or a SVG XML contents.")
         super()._type_error(object)
 
     def _data(self, obj):
-        if (isinstance(obj, str) and obj.lstrip().startswith('<svg')):
+        if isinstance(obj, str) and _is_svg(obj):
             return obj
         return super()._data(obj)
 
@@ -473,7 +495,7 @@ class SVG(ImageBase):
     def _transform_object(self, obj: t.Any) -> dict[str, t.Any]:
         width, height = self.width, self.height
         w, h = self._img_dims(width, height)
-        if self.embed or (isfile(obj) or (isinstance(obj, str) and obj.lstrip().startswith('<svg'))
+        if self.embed or (isfile(obj) or (isinstance(obj, str) and _is_svg(obj))
                           or not isinstance(obj, (str, PurePath))):
             data = self._data(obj)
         elif isinstance(obj, PurePath):
@@ -483,6 +505,8 @@ class SVG(ImageBase):
 
         if data is None:
             return dict(object='<img></img>')
+        if not _is_svg(data):
+            raise ValueError(f"{type(self).__name__} pane data is not valid SVG ({obj!r}).")
         if self.encode:
             ws = f' width: {w};' if w else ''
             hs = f' height: {h};' if h else ''
@@ -521,7 +545,10 @@ class PDF(FileBase):
 
     @classmethod
     def _imgshape(cls, data):
-        assert data.startswith(b'%PDF-')
+        if not isinstance(data, bytes):
+            data = data.encode('utf-8')
+        if not data.startswith(b'%PDF-'):
+            raise ValueError("Data is not a valid PDF document")
         return 0, 0
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
@@ -535,8 +562,12 @@ class PDF(FileBase):
         elif self.embed or not isurl(obj):
             # This is handled by the Typescript Bokeh model to be able to render large PDF files (>2MB).
             data = self._data(obj)
+            if data is None:
+                return dict(object='<embed></embed>')
             if not isinstance(data, bytes):
                 data = data.encode('utf-8')
+            if not data.startswith(b'%PDF-'):
+                raise ValueError(f"{type(self).__name__} pane data is not a valid PDF document ({obj!r}).")
             # Chromium does not render PDFs from data: URLs so the client
             # has to convert local data to a blob: URL regardless of embed.
             return dict(text=base64.b64encode(data).decode("utf-8"), embed=True)
