@@ -438,11 +438,11 @@ class ChatMessage(Pane):
         self,
         contents: t.Any,
         mime_type: str,
-    ) -> tuple[t.Any, type[Pane] | Callable[..., Pane | ServableMixin]]:
+    ) -> tuple[t.Any, type[Pane] | Callable[..., Pane | ServableMixin | Viewable | None]]:
         """
         Determine the renderer to use based on the mime type.
         """
-        renderer: type[Pane] | Callable[..., Pane | ServableMixin] = _panel
+        renderer: type[Pane] | Callable[..., Pane | ServableMixin | Viewable | None] = _panel
         if mime_type == "application/pdf":
             contents = self._exit_stack.enter_context(BytesIO(contents))
             renderer = partial(PDF, embed=True)
