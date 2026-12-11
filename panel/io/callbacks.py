@@ -89,24 +89,41 @@ class PeriodicCallback(param.Parameterized):
                 self.counter = counter
             self._start_time = start_time
 
+    def _begin_callback(self):
+        doc = self._doc
+        counter = self.counter
+        if self.running:
+            self.counter += 1
+            counter = self.counter
+            if self.count is not None and self.counter > self.count:
+                self.stop()
+        if not self.running:
+            return None, None
+        if doc and self.log:
+            _periodic_logger.info(
+                LOG_PERIODIC_START, id(doc), function_name(self.callback), counter
+            )
+            return counter, doc
+        return counter, None
+
     def _exec_callback(self, post=False, busy_event_id=None):
+        counter = log_doc = None
         try:
             with set_curdoc(self._doc):
-                if self.running:
-                    self.counter += 1
-                    if self.count is not None and self.counter > self.count:
-                        self.stop()
-                cb = self.callback() if self.running else None
+                counter, log_doc = self._begin_callback()
+                cb = self.callback() if counter is not None else None
         finally:
             if post:
-                self._post_callback(busy_event_id)
+                self._post_callback(busy_event_id, counter=counter, doc=log_doc)
         return cb
 
-    def _post_callback(self, busy_event_id=None):
-        cbname = function_name(self.callback)
-        if self._doc and self.log:
+    def _post_callback(self, busy_event_id=None, counter=None, doc=None):
+        if doc and self.log:
             _periodic_logger.info(
-                LOG_PERIODIC_END, id(self._doc), cbname, self.counter
+                LOG_PERIODIC_END,
+                id(doc),
+                function_name(self.callback),
+                self.counter if counter is None else counter,
             )
         if not self._background and busy_event_id is not None:
             state._remove_busy_event(busy_event_id)
@@ -122,11 +139,6 @@ class PeriodicCallback(param.Parameterized):
         if not self._background:
             busy_event_id = f'periodic-{uuid.uuid4().hex}'
             state._add_busy_event(busy_event_id)
-        cbname = function_name(self.callback)
-        if self._doc and self.log:
-            _periodic_logger.info(
-                LOG_PERIODIC_START, id(self._doc), cbname, self.counter
-            )
         is_async = (
             inspect.isasyncgenfunction(self.callback) or
             inspect.iscoroutinefunction(self.callback)
@@ -140,8 +152,11 @@ class PeriodicCallback(param.Parameterized):
                 raise
             future.add_done_callback(partial(state._handle_future_exception, doc=self._doc))
             return
+        counter = log_doc = None
         try:
-            cb = self._exec_callback()
+            with set_curdoc(self._doc):
+                counter, log_doc = self._begin_callback()
+                cb = self.callback() if counter is not None else None
             if inspect.isawaitable(cb):
                 if self._doc:
                     with set_curdoc(self._doc):
@@ -149,7 +164,7 @@ class PeriodicCallback(param.Parameterized):
                 else:
                     await cb
         finally:
-            self._post_callback(busy_event_id)
+            self._post_callback(busy_event_id, counter=counter, doc=log_doc)
 
     async def _async_repeat(self, func):
         """
