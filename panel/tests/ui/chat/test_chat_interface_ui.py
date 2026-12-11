@@ -6,7 +6,8 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
-from panel.chat import ChatInterface
+from panel.chat import ChatInterface, ChatMessage
+from panel.pane import SVG, Markdown
 from panel.tests.util import serve_component
 
 pytestmark = [pytest.mark.ui, pytest.mark.internet]
@@ -214,3 +215,29 @@ def test_chat_interface_exception_renders_classic_alert(page):
     expect(alert).to_contain_text('Traceback (most recent call last)')
     expect(alert).to_contain_text("KeyError: 'prices'")
     expect(page.locator('.MuiAlert-root')).to_have_count(0)
+
+
+def test_chat_interface_text_input_renders_as_text(page, tmp_path):
+    svg_path = tmp_path / "diagram.svg"
+    svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'><circle r='5'/></svg>", encoding="utf-8")
+
+    chat_interface = ChatInterface()
+    serve_component(page, chat_interface)
+
+    chat_input = page.locator(".bk-input").first
+    chat_input.fill(str(svg_path))
+    chat_input.press("Enter")
+
+    expect(page.locator(".message").first).to_have_text(str(svg_path))
+    assert isinstance(chat_interface.objects[0]._object_panel, Markdown)
+
+
+def test_chat_message_file_pane_hides_edit_icon(page, tmp_path):
+    svg_path = tmp_path / "diagram.svg"
+    svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'><circle r='5'/></svg>", encoding="utf-8")
+
+    message = ChatMessage(SVG(str(svg_path)), show_edit_icon=True)
+    serve_component(page, message)
+
+    expect(page.locator("img")).to_be_visible()
+    expect(page.locator(".ti-edit")).to_be_hidden()

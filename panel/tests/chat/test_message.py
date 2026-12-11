@@ -12,9 +12,13 @@ from panel import Param, bind
 from panel.chat.icon import ChatReactionIcons
 from panel.chat.message import ChatMessage, _FileInputMessage
 from panel.layout import Column, Row
-from panel.pane.image import PNG, SVG, Image
-from panel.pane.markup import HTML, DataFrame, Markdown
-from panel.pane.media import Audio
+from panel.pane.image import (
+    PDF, PNG, SVG, Image,
+)
+from panel.pane.markup import (
+    HTML, DataFrame, Markdown, Str,
+)
+from panel.pane.media import Audio, Video
 from panel.tests.util import mpl_available, mpl_figure
 from panel.widgets.button import Button
 from panel.widgets.input import (
@@ -406,3 +410,135 @@ class TestChatMessage:
     def test_repr_dataframe(self):
         message = ChatMessage(pd.DataFrame({'a': [1, 2, 3]}), avatar="D")
         assert repr(message) == "ChatMessage(object=   a\n0  1\n1  2\n2  3, user='User', reactions=[])"
+
+    @pytest.mark.parametrize("pane_type,filename,content", [
+        (SVG, "sample.svg", b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"),
+        (PDF, "sample.pdf", b"%PDF-1.4\n%%EOF\n"),
+        (PNG, "sample.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 24),
+        (Image, "sample.svg", b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"),
+        (Audio, "sample.mp3", b"ID3"),
+        (Video, "sample.mp4", b"\x00\x00\x00\x18ftypmp42"),
+    ])
+    def test_edit_icon_hidden_for_non_text_panes(self, tmp_path, pane_type, filename, content):
+        sample = tmp_path / filename
+        sample.write_bytes(content)
+        pane = pane_type(str(sample))
+        message = ChatMessage(object=pane, show_edit_icon=True)
+
+        assert not message.edit_icon.visible
+
+        edited_events = []
+        message.param.watch(lambda e: edited_events.append(e), "edited")
+
+        message.edit_icon.value = True
+        assert not message.edit_icon.value
+        assert message._placeholder.object is message._object_panel
+
+        message._edit_area.value = "replacement text"
+        message._edit_area.param.trigger("enter_pressed")
+        assert message.object is pane
+        assert pane.object == str(sample)
+        assert not edited_events
+
+    def test_edit_icon_hidden_for_dispatched_file_pane(self, tmp_path):
+        svg_path = tmp_path / "diagram.svg"
+        svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+        message = ChatMessage(object=str(svg_path), show_edit_icon=True)
+
+        assert isinstance(message._object_panel, SVG)
+        assert not message.edit_icon.visible
+
+        edited_events = []
+        message.param.watch(lambda e: edited_events.append(e), "edited")
+        message._edit_area.value = "replacement text"
+        message._edit_area.param.trigger("enter_pressed")
+        assert message.object == str(svg_path)
+        assert isinstance(message._object_panel, SVG)
+        assert not edited_events
+
+    @pytest.mark.parametrize("make_obj,get_text", [
+        (lambda: "Hello", lambda m: m.object),
+        (lambda: Markdown("Hello"), lambda m: m.object.object),
+        (lambda: HTML("Hello"), lambda m: m.object.object),
+        (lambda: Str("Hello"), lambda m: m.object.object),
+        (lambda: TextInput(value="Hello"), lambda m: m.object.value),
+        (lambda: TextAreaInput(value="Hello"), lambda m: m.object.value),
+    ])
+    def test_edit_icon_and_submit_for_text_panes_and_widgets(self, make_obj, get_text):
+        message = ChatMessage(object=make_obj(), show_edit_icon=True)
+        assert message.edit_icon.visible
+
+        edited_events = []
+        message.param.watch(lambda e: edited_events.append(e), "edited")
+
+        message.edit_icon.value = True
+        assert message._edit_area.value == "Hello"
+        assert message._placeholder.object is message._edit_area
+
+        message._edit_area.value = "Updated"
+        message._edit_area.param.trigger("enter_pressed")
+        assert get_text(message) == "Updated"
+        assert not message.edit_icon.value
+        assert message._placeholder.object is message._object_panel
+        assert len(edited_events) == 1
+
+    def test_submit_edit_renders_plain_text_as_markdown(self, tmp_path):
+        svg_path = tmp_path / "diagram.svg"
+        svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+        pdf_path = tmp_path / "doc.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+        message = ChatMessage(object="Initial", show_edit_icon=True)
+        for text in (str(svg_path), str(pdf_path), PNG_FILE):
+            message.edit_icon.value = True
+            message._edit_area.value = text
+            message._edit_area.param.trigger("enter_pressed")
+            assert message.object == text
+            assert isinstance(message._object_panel, Markdown)
+            assert message._object_panel.object == text
+
+    def test_submit_edit_from_non_markdown_text_pane_renders_as_markdown(self, tmp_path):
+        svg_path = tmp_path / "diagram.svg"
+        svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+
+        message = ChatMessage(
+            object="Initial",
+            renderers=[lambda v: Str(v) if v == "Initial" else None],
+            show_edit_icon=True,
+        )
+        assert isinstance(message._object_panel, Str)
+        assert message.edit_icon.visible
+
+        message.edit_icon.value = True
+        message._edit_area.value = str(svg_path)
+        message._edit_area.param.trigger("enter_pressed")
+        assert message.object == str(svg_path)
+        assert isinstance(message._object_panel, Markdown)
+        assert message._object_panel.object == str(svg_path)
+
+    def test_edit_icon_updates_when_object_changes(self, tmp_path):
+        svg_path = tmp_path / "diagram.svg"
+        svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+
+        message = ChatMessage(object="Hello", show_edit_icon=True)
+        assert message.edit_icon.visible
+
+        message.object = SVG(str(svg_path))
+        assert not message.edit_icon.visible
+
+        message.object = "Back to text"
+        assert message.edit_icon.visible
+
+    def test_text_file_input_message_renders_as_markdown(self, tmp_path):
+        svg_path = tmp_path / "diagram.svg"
+        svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+
+        message = ChatMessage(
+            object=_FileInputMessage(
+                contents=str(svg_path).encode("utf-8"),
+                file_name="note.txt",
+                mime_type="text/plain",
+            )
+        )
+        assert isinstance(message._object_panel, Markdown)
+        assert message._object_panel.object == str(svg_path)
