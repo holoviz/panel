@@ -300,6 +300,10 @@ if hasattr(pane, 'Traceback'):
     from .pane import Traceback  # noqa: F401
     __all__ = tuple(sorted((*__all__, "Traceback"), key=str.lower))
 
+if hasattr(widgets, 'CommandPalette'):
+    from .widgets import CommandPalette  # noqa: F401
+    __all__ = tuple(sorted((*__all__, "CommandPalette"), key=str.lower))
+
 if hasattr(widgets, 'NavigationRail'):
     from .widgets import NavigationRail  # noqa: F401
     __all__ = tuple(sorted((*__all__, "NavigationRail"), key=str.lower))
