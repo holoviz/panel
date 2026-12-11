@@ -1,7 +1,10 @@
 import datetime as dt
+import json
 import pathlib
 import pickle
 import urllib.parse as urlparse
+
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -13,8 +16,10 @@ from bokeh.document import Document
 from panel._param import Margin
 from panel.io.location import Location, _deserialize, _get_location_params
 from panel.io.state import set_curdoc, state
+from panel.pane import DataFrame
 from panel.tests.util import serve_and_request, wait_until
 from panel.util import edit_readonly, parse_query
+from panel.widgets import DatetimeRangeInput, Tabulator
 
 
 @pytest.fixture
@@ -256,6 +261,82 @@ def test_location_sync_to_dataframe_with_initial_value(location, dataframe):
     location.search = "?dataframe=%5B%7B%22x%22%3A+1%7D%5D"
     location.sync(p)
     pd.testing.assert_frame_equal(p.dataframe, dataframe)
+
+
+@pytest.mark.parametrize(('component', 'name'), [(DataFrame, 'object'), (Tabulator, 'value')])
+def test_location_sync_dataframe_component(location, dataframe, component, name):
+    source = component(dataframe)
+    location.sync(source, [name])
+    assert location.query_params[name] == [{'x': 1}]
+
+    updated = pd.DataFrame({'y': ['a', 'b']})
+    setattr(source, name, updated)
+    assert location.query_params[name] == [{'y': 'a'}, {'y': 'b'}]
+
+    target = component(dataframe)
+    Location(search=location.search).sync(target, [name])
+    pd.testing.assert_frame_equal(getattr(target, name), updated)
+
+
+@pytest.mark.parametrize('initial', [None, pd.Series([1])])
+def test_location_sync_dataframe_pane_without_frame(location, initial):
+    pane = DataFrame(initial)
+    location.update_query(object='[{"x": 1}]')
+    location.sync(pane, ['object'])
+    assert pane.object == [{'x': 1}]
+
+
+def test_location_sync_datetime_range_input(location):
+    value = (dt.datetime(2021, 1, 2, 10, 30), dt.datetime(2021, 1, 3, 10, 30))
+    widget = DatetimeRangeInput(value=value)
+    location.sync(widget, ['value'])
+    assert location.query_params['value'] == param.DateRange.serialize(value)
+
+    updated = (dt.datetime(2021, 1, 4, 8), dt.datetime(2021, 1, 5, 8))
+    widget.value = updated
+    assert location.query_params['value'] == param.DateRange.serialize(updated)
+
+    target = DatetimeRangeInput()
+    Location(search=location.search).sync(target, ['value'])
+    assert target.value == updated
+
+
+def test_location_sync_datetime_range_input_open_endpoint(location):
+    end = dt.datetime(2021, 1, 3, 10, 30)
+    widget = DatetimeRangeInput(value=(None, end))
+    location.sync(widget, ['value'])
+    assert location.query_params['value'] == [None, param.Date.serialize(end)]
+
+    target = DatetimeRangeInput()
+    Location(search=location.search).sync(target, ['value'])
+    assert target.value == (None, end)
+
+
+@pytest.mark.parametrize('tz', [dt.timezone.utc, ZoneInfo('America/New_York')])
+@pytest.mark.parametrize('start', [dt.datetime(2021, 1, 2, 12, tzinfo=dt.timezone.utc), None])
+def test_location_sync_datetime_range_input_aware_bounds(location, tz, start):
+    bounds = dict(start=start, end=dt.datetime(2021, 1, 4, tzinfo=dt.timezone.utc))
+    value = (dt.datetime(2021, 1, 2, 15, tzinfo=tz), dt.datetime(2021, 1, 3, 15, tzinfo=tz))
+    widget = DatetimeRangeInput(value=value, **bounds)
+    location.sync(widget, ['value'])
+    utc = tuple(v.astimezone(dt.timezone.utc) for v in value)
+    assert location.query_params['value'] == param.DateRange.serialize(utc)
+
+    target = DatetimeRangeInput(**bounds)
+    errors = []
+    Location(search=location.search).sync(target, ['value'], on_error=errors.append)
+    assert not errors
+    assert target.value == value
+
+
+def test_location_sync_datetime_range_input_rejects_extra_endpoint(location):
+    values = [f'2021-01-0{day}T00:00:00.000000' for day in (2, 3, 4)]
+    location.update_query(value=json.dumps(values))
+    widget = DatetimeRangeInput()
+    errors = []
+    location.sync(widget, ['value'], on_error=errors.append)
+    assert widget.value == (None, None)
+    assert errors and list(errors[0]['value']) == values
 
 
 class _PickleMarker:
