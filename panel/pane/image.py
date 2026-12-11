@@ -36,6 +36,8 @@ class FileBase(HTMLBasePane):
 
     _extensions: t.ClassVar[None | tuple[str, ...]] = None
 
+    _location_unsyncable_params: t.ClassVar[frozenset[str]] = frozenset({'object', 'embed'})
+
     _rename: t.ClassVar[Mapping[str, str | None]] = {'embed': None}
 
     _rerender_params: t.ClassVar[list[str]] = [

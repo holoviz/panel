@@ -94,6 +94,29 @@ log = logging.getLogger(__name__)
 _SEGMENT = re.compile(r'^\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?::(?P<converter>path))?\}$')
 
 
+def _unsyncable_params(cls: type[param.Parameterized]) -> frozenset[str]:
+    # Read from each class's own __dict__ so an instance or subclass
+    # can add names but never drop inherited ones
+    return frozenset().union(*(
+        base.__dict__.get('_location_unsyncable_params', ()) for base in cls.__mro__
+    ))
+
+
+def _check_syncable(
+    parameterized: param.Parameterized | type[param.Parameterized],
+    names: Iterable[str],
+) -> None:
+    cls = parameterized.param.cls
+    unsyncable = _unsyncable_params(cls)
+    if blocked := [p for p in names if p in unsyncable]:
+        joined = ', '.join(repr(p) for p in blocked)
+        raise ValueError(
+            f"Cannot sync parameter(s) {joined} of {cls.__name__} with the URL: "
+            "they hold or control file-backed objects, which are not "
+            "URL-addressable state."
+        )
+
+
 class _PathRoute(t.NamedTuple):
     parameterized: param.Parameterized
     # (name, is_parameter, is_path) for each segment of the route
@@ -123,6 +146,7 @@ def _parse_route(route: str, parameterized: param.Parameterized) -> list[tuple[s
             )
         if parameterized.param[name].constant:
             raise ValueError(f"Cannot sync constant parameter {name!r} with the URL.")
+        _check_syncable(parameterized, (name,))
         if is_path and i != len(parts) - 1:
             raise ValueError(f"Only the last segment of route {route!r} can be a path.")
         segments.append((name, True, is_path))
@@ -536,6 +560,17 @@ class Location(Syncable):
             val = json.dumps(val)
         return val
 
+    @classmethod
+    def _url_serializable(cls, owner: param.Parameterized, name: str) -> bool:
+        value = getattr(owner, name)
+        if value is None:
+            return True
+        try:
+            cls._serialize_query_value(owner, name, value)
+        except (TypeError, ValueError):
+            return False
+        return True
+
     @property
     def query_params(self) -> dict[str, t.Any]:
         return parse_query(self.search)
@@ -554,7 +589,8 @@ class Location(Syncable):
         """
         Syncs the parameters of a Parameterized object with the query
         parameters in the URL. If no parameters are supplied all
-        parameters except the name are synced.
+        parameters except the name (and parameters that cannot be synced
+        with the URL) are synced.
 
         Parameters
         ----------
@@ -575,7 +611,14 @@ class Location(Syncable):
           settings such as a theme, which Back should not step through.
         """
         explicit = bool(parameters)
-        parameters = parameters or [p for p in parameterized.param if p != 'name']
+        unsyncable = _unsyncable_params(parameterized.param.cls)
+        # Values the URL can't represent (e.g. a pane's default_layout
+        # class) would make the initial write and every update fail
+        parameters = parameters or [
+            p for p in parameterized.param
+            if p != 'name' and p not in unsyncable
+            and self._url_serializable(parameterized, p)
+        ]
         if not isinstance(parameters, dict):
             parameters = dict(zip(parameters, parameters))
         if explicit:
@@ -588,6 +631,7 @@ class Location(Syncable):
                     f"Cannot sync constant parameter(s) {constant} of "
                     f"{type(parameterized).__name__} with the URL."
                 )
+            _check_syncable(parameterized, parameters)
         watcher = parameterized.param.watch(self._update_query, list(parameters))
         self._synced.append((parameterized, parameters, watcher, on_error))
         if replace:
