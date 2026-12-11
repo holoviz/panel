@@ -10,6 +10,7 @@ import typing as t
 import urllib.parse as urlparse
 
 from contextlib import contextmanager
+from datetime import timezone
 from functools import partial
 
 import param
@@ -18,6 +19,7 @@ from .._param import Margin
 from ..models.location import Location as _BkLocation
 from ..reactive import Syncable
 from ..util import edit_readonly, isIn as is_in, parse_query
+from ..util.checks import is_dataframe
 from .cache import is_equal
 from .document import create_doc_if_none_exists
 from .proxy import normalize_root_path
@@ -88,6 +90,33 @@ def _deserialize(parameter: param.Parameter, value: t.Any) -> t.Any:
         # A None value is written to the URL as 'null'
         return None if value == 'null' else value
     return deserialize(value)
+
+
+def _is_pandas_pane_object(owner: param.Parameterized, name: str, value: t.Any) -> bool:
+    if name != 'object' or not is_dataframe(value):
+        return False
+    from ..pane.markup import DataFrame
+    return isinstance(owner, DataFrame)
+
+
+def _range_timezones(owner):
+    start = getattr(owner.start, 'tzinfo', None)
+    end = getattr(owner.end, 'tzinfo', None)
+    return start or end, end or start
+
+
+def _deserialize_query_value(owner: param.Parameterized, name: str, value: t.Any) -> t.Any:
+    from ..widgets.input import DatetimeRangeInput
+
+    if isinstance(value, list):
+        if _is_pandas_pane_object(owner, name, getattr(owner, name)) and all(isinstance(row, dict) for row in value):
+            return param.DataFrame.deserialize(value)
+        if name == 'value' and isinstance(owner, DatetimeRangeInput):
+            return tuple(
+                endpoint.replace(tzinfo=timezone.utc).astimezone(tz) if endpoint is not None and tz else endpoint
+                for endpoint, tz in zip(map(param.Date.deserialize, value), _range_timezones(owner), strict=True)
+            )
+    return _deserialize(owner.param[name], value)
 
 log = logging.getLogger(__name__)
 
@@ -438,7 +467,7 @@ class Location(Syncable):
                     except Exception:
                         pass
                 try:
-                    v = _deserialize(p.param[pname], v)
+                    v = _deserialize_query_value(p, pname, v)
                 except Exception:
                     pass
                 try:
@@ -552,8 +581,19 @@ class Location(Syncable):
 
     @staticmethod
     def _serialize_query_value(owner: param.Parameterized, name: str, value: t.Any) -> t.Any:
+        from ..widgets.input import DatetimeRangeInput
+
         try:
-            val = owner.param[name].serialize(value)
+            if _is_pandas_pane_object(owner, name, value):
+                val = param.DataFrame.serialize(value)
+            elif name == 'value' and isinstance(owner, DatetimeRangeInput):
+                # With aware bounds, encode instants in UTC because the picker format omits offsets.
+                val = [
+                    param.Date.serialize(endpoint.astimezone(timezone.utc) if tz and endpoint is not None else endpoint)
+                    for endpoint, tz in zip(value, _range_timezones(owner), strict=True)
+                ]
+            else:
+                val = owner.param[name].serialize(value)
         except Exception:
             val = value
         if not isinstance(val, str):
@@ -642,13 +682,7 @@ class Location(Syncable):
             v = getattr(parameterized, p)
             if v is None:
                 continue
-            try:
-                v = parameterized.param[p].serialize(v)
-            except Exception:
-                pass
-            if not isinstance(v, str):
-                v = json.dumps(v)
-            query[name] = v
+            query[name] = self._serialize_query_value(parameterized, p, v)
         self._update_query(query=query)
 
     def unsync(self, parameterized: param.Parameterized, parameters: list[str] | None = None) -> None:
