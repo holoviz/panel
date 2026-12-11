@@ -8,11 +8,11 @@ from panel_material_ui.pane import MaterialPaneBase, Typography
 
 from ...pane import (
     AVIF, GIF, HTML, ICO, JPG, JSON, PDF, PNG, SVG, VTK, YT, Audio, Bokeh,
-    DataFrame, DeckGL, ECharts, HoloViews as _HoloViews, Image, Interactive,
-    IPyLeaflet, IPyWidget, LaTeX, Markdown, Matplotlib, Pane, PaneBase,
-    ParamFunction, ParamMethod, ParamRef, Perspective, Placeholder, Plotly,
-    ReactiveExpr, Reacton, RGGPlot, Str, Streamz, Textual, Vega, Video, Vizzu,
-    VTKVolume, panel as _panel,
+    DataFrame, DeckGL, ECharts, Folium, HoloViews as _HoloViews, Image,
+    Interactive, IPyLeaflet, IPyWidget, LaTeX, Markdown, Matplotlib, Pane,
+    PaneBase, ParamFunction, ParamMethod, ParamRef, Perspective, Placeholder,
+    Plotly, ReactiveExpr, Reacton, RGGPlot, Str, Streamz, Textual, Vega, Video,
+    Vizzu, VTKVolume, WebP, panel as _panel,
 )
 from ...param import Param as _Param
 from ...viewable import ServableMixin, Viewable
@@ -84,6 +84,7 @@ __all__: tuple[str, ...] = (
     "DataFrame",
     "DeckGL",
     "ECharts",
+    "Folium",
     "GIF",
     "HoloViews",
     "HTML",
@@ -123,6 +124,7 @@ __all__: tuple[str, ...] = (
     "Vizzu",
     "VTK",
     "VTKVolume",
+    "WebP",
     "YT",
 )
 

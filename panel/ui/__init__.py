@@ -60,10 +60,11 @@ from .layout import (
 from .notifications import NotificationArea
 from .pane import (
     AVIF, GIF, HTML, ICO, JPG, JSON, PDF, PNG, SVG, VTK, YT, Audio, Bokeh,
-    DataFrame, DeckGL, ECharts, HoloViews, Image, Interactive, IPyLeaflet,
-    IPyWidget, LaTeX, Markdown, Matplotlib, Param, ParamFunction, ParamMethod,
-    ParamRef, Perspective, Placeholder, Plotly, ReactiveExpr, Reacton, RGGPlot,
-    Str, Streamz, Textual, Typography, Vega, Video, Vizzu, VTKVolume, panel,
+    DataFrame, DeckGL, ECharts, Folium, HoloViews, Image, Interactive,
+    IPyLeaflet, IPyWidget, LaTeX, Markdown, Matplotlib, Param, ParamFunction,
+    ParamMethod, ParamRef, Perspective, Placeholder, Plotly, ReactiveExpr,
+    Reacton, RGGPlot, Str, Streamz, Textual, Typography, Vega, Video, Vizzu,
+    VTKVolume, WebP, panel,
 )
 from .template import (
     AppBar, BreakpointSwitcher, Page, ThemeToggle,
@@ -168,6 +169,7 @@ __all__: tuple[str, ...] = (
     "FloatInput",
     "FloatPanel",
     "FloatSlider",
+    "Folium",
     "Gauge",
     "GIF",
     "Grid",
@@ -283,6 +285,7 @@ __all__: tuple[str, ...] = (
     "VSpacer",
     "VTK",
     "VTKVolume",
+    "WebP",
     "WidgetBox",
     "Wrapper",
     "YT",
