@@ -275,7 +275,7 @@ class BaseFileSelector(param.Parameterized):
         root = self._provider.normalize(self._root_directory)
         return self._provider.is_within(path, root) and self._provider.is_within(root, path)
 
-    def _ls(self, path) -> tuple[list[str], list[str]]:
+    def _ls(self, path) -> tuple[list[t.Any], list[t.Any]]:
         dirs, files = self._provider.ls(path, self.file_pattern)
         if self.root_directory is None or not isinstance(self._provider, LocalFileProvider):
             return dirs, files
