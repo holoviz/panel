@@ -499,3 +499,26 @@ def test_file_selector_symlink_target_must_be_within_root(test_dir, outside_dir)
     selector._directory.value = inside_dir_link
     selector._go.clicks = 1
     assert selector._cwd == inside_dir_link
+
+
+def test_file_selector_lists_only_symlinks_resolving_within_root(test_dir, outside_dir):
+    outside_file = Path(outside_dir) / 'other.txt'
+    outside_file.write_text('')
+    try:
+        os.symlink(outside_dir, os.path.join(test_dir, 'link_outside'))
+        os.symlink(str(outside_file), os.path.join(test_dir, 'link_file_outside'))
+        os.symlink(os.path.join(test_dir, 'subdir1'), os.path.join(test_dir, 'link_inside'))
+    except OSError:
+        pytest.skip("symlinks not supported in this environment")
+
+    selector = FileSelector(test_dir)
+
+    listed = [os.path.basename(p) for p in selector._selector.options.values()]
+    assert 'link_inside' in listed
+    assert 'link_outside' not in listed
+    assert 'link_file_outside' not in listed
+
+    selector._selector._lists[False].options = list(selector._selector._lists[False].options)
+    denylist = [o.replace('📁', '') for o in selector._selector._lists[False].options]
+    assert 'link_outside' not in denylist
+    assert 'link_file_outside' not in denylist

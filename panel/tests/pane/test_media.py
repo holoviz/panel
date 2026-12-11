@@ -292,3 +292,16 @@ def test_audio_validates_array_ndim_on_update():
     with pytest.raises(ValueError, match='does not support objects of type'):
         audio.object = np.zeros((2, 2, 2), dtype=np.int16)
     assert audio.object == str(ASSETS / 'mp3.mp3')
+
+
+@pytest.mark.parametrize('cls,asset', [
+    (Audio, ASSETS / 'mp3.mp3'),
+    (Video, ASSETS / 'mp4.mp4'),
+], ids=['audio', 'video'])
+def test_media_pane_empty_string_clears_object(cls, asset, document, comm):
+    pane = cls(str(asset))
+    model = pane.get_root(document, comm=comm)
+
+    pane.object = ''
+    assert pane.object == ''
+    assert model.value == f'data:{cls._media_type}/{cls._default_mime};base64,'

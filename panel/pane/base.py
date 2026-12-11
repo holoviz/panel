@@ -153,6 +153,9 @@ class PaneBase(Layoutable):
     # Whether the Pane layout can be safely unpacked
     _unpack: t.ClassVar[bool] = True
 
+    # Whether updates to object are checked with applies like the constructor does
+    _validate_on_update: t.ClassVar[bool] = False
+
     __abstract = True
 
     def __init__(self, object=None, **params):
@@ -160,9 +163,14 @@ class PaneBase(Layoutable):
         super().__init__(object=object, **params)
         if not hasattr(self, '_internal_callbacks'):
             self._internal_callbacks = []
-        applies = self.applies(self.object, **(params if self._applies_kw else {}))
-        if (isinstance(applies, bool) and not applies) and self.object is not None:
-            self._type_error(self.object)
+        self._check_object_type(self.object, **(params if self._applies_kw else {}))
+        if self._validate_on_update:
+            # Runs before every other object watcher so a rejected object is
+            # never rendered; watchers of other parameters updated in the same
+            # batch are skipped once it raises.
+            self._internal_callbacks.append(
+                self.param._watch(self._revert_invalid_object, ['object'], precedence=-1)
+            )
 
         kwargs = {
             k: v for k, v in params.items() if k in Layoutable.param and
@@ -230,6 +238,21 @@ class PaneBase(Layoutable):
                 kwargs['height'] = kwargs['height'] + t + b
         old_values = {p: getattr(self.layout, p) for p in self.layout.param}
         self.layout.param.update({k: v for k, v in kwargs.items() if v != old_values[k]})
+
+    def _check_object_type(self, obj: t.Any, **kwargs) -> None:
+        if obj is None:
+            return
+        applies = self.applies(obj, **kwargs)
+        if isinstance(applies, bool) and not applies:
+            self._type_error(obj)
+
+    def _revert_invalid_object(self, event: param.parameterized.Event) -> None:
+        try:
+            self._check_object_type(event.new)
+        except ValueError:
+            with param.parameterized.discard_events(self):
+                self.object = event.old
+            raise
 
     def _type_error(self, object):
         raise ValueError(f"{type(self).__name__} pane does not support objects of type '{type(object).__name__}'.")

@@ -1,4 +1,5 @@
 import os
+import time
 
 from base64 import b64decode, b64encode
 from html import escape
@@ -456,6 +457,58 @@ def test_file_pane_validates_object_on_update(cls, valid_obj, tmp_path, document
     assert pane.object is None
 
 
+@pytest.mark.parametrize('cls,valid_obj', [
+    (PNG, PNG_FILE),
+    (SVG, SVG_FILE),
+    (PDF, 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf'),
+], ids=lambda v: getattr(v, '__name__', str(v)))
+def test_file_pane_batched_update_with_invalid_object_keeps_object(cls, valid_obj, tmp_path, document, comm):
+    pane = cls(valid_obj, embed=False)
+    model = pane.get_root(document, comm=comm)
+    initial_text = model.text
+
+    other_file = tmp_path / 'notes.txt'
+    other_file.write_text('plain text', encoding='utf-8')
+
+    with pytest.raises(ValueError, match='cannot parse string'):
+        pane.param.update(object=str(other_file), width=321)
+    assert pane.object == valid_obj
+    assert model.text == initial_text
+
+
+@pytest.mark.parametrize('text', [
+    ' ' * 10_000 + 'text',
+    '\n' * 10_000 + 'text',
+    '<!---->' * 5_000 + 'x',
+    '<??>' * 5_000 + 'x',
+    '<!DOCTYPE ' + ' ' * 10_000 + 'x',
+    '<!--' + ' ' * 10_000,
+], ids=['spaces', 'newlines', 'comments', 'processing-instructions', 'doctype', 'open-comment'])
+def test_svg_applies_is_fast_on_long_non_svg_text(text):
+    start = time.perf_counter()
+    assert not SVG.applies(text)
+    assert time.perf_counter() - start < 0.5
+
+
+@pytest.mark.parametrize('text', [
+    '<svg/>',
+    '\ufeff  \n<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+    '<?xml version="1.0"?>\n<!-- c --><svg/>',
+    '<!DOCTYPE svg [<!ENTITY a "b">]>\n<svg/>',
+    '<SVG:svg/>',
+])
+def test_svg_applies_to_svg_text_with_prolog(text):
+    assert SVG.applies(text)
+    assert SVG.applies(text.encode('utf-8'))
+
+
+@pytest.mark.parametrize('text', [
+    '<svgx/>', '<?xml version="1.0"?><html/>', 'hello <svg/>', '<!-- <svg/>',
+])
+def test_svg_does_not_apply_to_other_text(text):
+    assert not SVG.applies(text)
+
+
 @pytest.mark.parametrize('content', [
     '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>',
     '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg"/>',
@@ -463,7 +516,7 @@ def test_file_pane_validates_object_on_update(cls, valid_obj, tmp_path, document
 ], ids=['plain-svg', 'xml-prolog', 'xml-comment-doctype'])
 def test_svg_accepts_valid_local_svg_content(content, tmp_path, document, comm):
     svg_path = tmp_path / 'valid.svg'
-    svg_path.write_text(content, encoding='utf-8')
+    svg_path.write_bytes(content.encode('utf-8'))
 
     pane = SVG(svg_path)
     model = pane.get_root(document, comm=comm)
@@ -480,11 +533,11 @@ def test_svg_rejects_invalid_local_file_content(content, tmp_path, document, com
     bad_svg.write_bytes(content)
 
     pane = SVG(bad_svg)
-    with pytest.raises(ValueError, match='Data is not a valid SVG image'):
+    with pytest.raises(ValueError, match='data is not valid SVG'):
         pane.get_root(document, comm=comm)
 
     buf_pane = SVG(BytesIO(content))
-    with pytest.raises(ValueError, match='Data is not a valid SVG image'):
+    with pytest.raises(ValueError, match='data is not valid SVG'):
         buf_pane.get_root(document, comm=comm)
 
 
@@ -493,13 +546,36 @@ def test_pdf_rejects_invalid_local_file_content(tmp_path, document, comm):
     bad_pdf.write_bytes(b'plain text content')
 
     pane = PDF(bad_pdf)
-    with pytest.raises(ValueError, match='Data is not a valid PDF document'):
+    with pytest.raises(ValueError, match='not a valid PDF document'):
         pane.get_root(document, comm=comm)
 
     buf_pane = PDF(BytesIO(b'plain text content'))
-    with pytest.raises(ValueError, match='Data is not a valid PDF document'):
+    with pytest.raises(ValueError, match='not a valid PDF document'):
         buf_pane.get_root(document, comm=comm)
 
-    with pytest.raises(ValueError, match='Data is not a valid PDF document'):
+    with pytest.raises(ValueError, match='not a valid PDF document'):
         PDF._imgshape(b'plain text content')
     assert PDF._imgshape(b'%PDF-1.4\n') == (0, 0)
+
+
+@pytest.mark.parametrize('cls,content,error', [
+    (SVG, b'<svg xmlns="http://www.w3.org/2000/svg"/>', None),
+    (SVG, b'plain text content', 'data is not valid SVG'),
+    (PDF, b'%PDF-1.4\n', None),
+    (PDF, b'plain text content', 'not a valid PDF document'),
+], ids=['svg', 'svg-invalid', 'pdf', 'pdf-invalid'])
+def test_embedded_url_content_is_checked(cls, content, error, monkeypatch, document, comm):
+    import requests
+
+    class Response:
+        def __init__(self, content):
+            self.content = content
+
+    monkeypatch.setattr(requests, 'request', lambda **kwargs: Response(content))
+    pane = cls(f'https://example.com/file.{cls.filetype.split("+")[0]}', embed=True)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            pane.get_root(document, comm=comm)
+    else:
+        model = pane.get_root(document, comm=comm)
+        assert b64encode(content).decode('utf-8') in model.text

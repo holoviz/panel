@@ -275,6 +275,16 @@ class BaseFileSelector(param.Parameterized):
         root = self._provider.normalize(self._root_directory)
         return self._provider.is_within(path, root) and self._provider.is_within(root, path)
 
+    def _ls(self, path) -> tuple[list[str], list[str]]:
+        dirs, files = self._provider.ls(path, self.file_pattern)
+        if self.root_directory is None or not isinstance(self._provider, LocalFileProvider):
+            return dirs, files
+        # Symlinks resolving outside the root can't be opened, so don't offer them
+        return (
+            [p for p in dirs if self._within_root(p)],
+            [p for p in files if self._within_root(p)],
+        )
+
 
 class BaseFileNavigator(BaseFileSelector, CompositeWidget):
 
@@ -464,7 +474,7 @@ class FileSelector(BaseFileNavigator):
         if path is None:
             return None
         selected = t.cast('list[str | os.PathLike]', self.value)
-        dirs, files = self._provider.ls(path, self.file_pattern)
+        dirs, files = self._ls(path)
         for s in selected:
             check = os.path.realpath(s) if os.path.islink(s) else s
             if os.path.isdir(check):
@@ -495,7 +505,7 @@ class FileSelector(BaseFileNavigator):
         is not in the current working directory then it is removed
         from the denylist.
         """
-        dirs, files = self._provider.ls(self._cwd, self.file_pattern)
+        dirs, files = self._ls(self._cwd)
         paths = [('📁' if p in dirs else '')+os.path.relpath(p, self._cwd) for p in dirs+files]
         denylist = self._selector._lists[False]
         options = dict(self._selector._items)
