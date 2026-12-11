@@ -142,7 +142,7 @@ options:
                         Users, as authenticated by --basic-auth or --oauth-provider, allowed to access the admin panel.
   --admin-log-level {debug,info,warning,error,critical}
                         One of: debug (default), info, warning, error or critical
-  --profiler PROFILER   The profiler to use by default, e.g. pyinstrument, snakeviz or memray.
+  --profiler PROFILER   The profiler to use by default, e.g. pyinstrument, snakeviz, memray or tachyon (Python 3.15+).
   --autoreload          Whether to autoreload source when script changes.
   --num-threads NUM_THREADS
                         Whether to start a thread pool which events are dispatched to.

@@ -194,9 +194,9 @@ class _config(_base_config):
     notifications = param.Boolean(default=False, doc="""
         Whether to enable notifications functionality.""")
 
-    profiler: t.Literal['pyinstrument', 'snakeviz', 'memray'] | None = param.Selector(
+    profiler: t.Literal['pyinstrument', 'snakeviz', 'memray', 'tachyon'] | None = param.Selector(
         default=None, allow_None=True, objects=[
-        'pyinstrument', 'snakeviz', 'memray'], doc="""
+        'pyinstrument', 'snakeviz', 'memray', 'tachyon'], doc="""
         The profiler engine to enable.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     ready_notification = param.String(doc="""
