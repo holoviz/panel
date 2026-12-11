@@ -70,6 +70,8 @@ class _MediaBase(ModelPane):
 
     _formats: t.ClassVar[list[str]]
 
+    _location_unsyncable_params: t.ClassVar[frozenset[str]] = frozenset({'object'})
+
     _media_type: t.ClassVar[str]
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
