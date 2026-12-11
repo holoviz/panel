@@ -513,6 +513,11 @@ class Pipeline(Viewer):
             tap = plot.state.select_one(TapTool)
             tap.renderers = [gr]
 
+        def transparent_background(plot, element):
+            # Let the diagram take the background of its container
+            plot.state.background_fill_alpha = 0
+            plot.state.border_fill_alpha = 0
+
         nodes = hv.Nodes(nodes, ['x', 'y', 'Stage'], 'State').opts(
             alpha=0, default_tools=['tap'], hooks=[tap_renderer],
             hover_alpha=0, selection_alpha=0, nonselection_alpha=0,
@@ -531,7 +536,8 @@ class Pipeline(Viewer):
         plot.opts(
             xaxis=None, yaxis=None, min_width=400, responsive=True,
             show_frame=False, height=height, xlim=xlim, shared_axes=False,
-            ylim=(0, 1), default_tools=['hover'], toolbar=None, backend='bokeh'
+            ylim=(0, 1), default_tools=['hover'], toolbar=None,
+            hooks=[transparent_background], backend='bokeh'
         )
         return plot
 

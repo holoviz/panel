@@ -132,6 +132,15 @@ def test_pipeline_from_classes():
     assert stage[1].object() == '5 * 5 = 25'
 
 
+def test_pipeline_progress_background_transparent():
+    pipeline = Pipeline([('Stage 1', Stage1), ('Stage 2', Stage2)])
+    progress = pipeline.layout[0][1]
+
+    fig = hv.renderer('bokeh').get_plot(progress.object).state
+    assert fig.background_fill_alpha == 0
+    assert fig.border_fill_alpha == 0
+
+
 def test_pipeline_from_instances():
     pipeline = Pipeline([('Stage 1', Stage1()), ('Stage 2', Stage2())])
 
