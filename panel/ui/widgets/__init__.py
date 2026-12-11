@@ -137,6 +137,13 @@ __all__: tuple[str, ...] = (
 )
 
 try:
+    from panel_material_ui.widgets import CommandPalette  # noqa: F401
+except ImportError:  # panel-material-ui < 0.18.0rc7
+    pass
+else:
+    __all__ = tuple(sorted((*__all__, "CommandPalette"), key=str.lower))
+
+try:
     from panel_material_ui.widgets import NavigationRail  # noqa: F401
 except ImportError:  # panel-material-ui < 0.18
     pass

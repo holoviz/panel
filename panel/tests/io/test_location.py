@@ -1003,3 +1003,253 @@ def test_location_sync_path_does_not_warn_outside_pyodide(monkeypatch):
     monkeypatch.setattr('panel.io.location._WARNED', set())
     Location(pathname='/app').sync_path(RouteParameterized(), '/{view}')
     assert warnings == []
+
+
+def _file_pane_factories(file_base_only=False):
+    from panel.pane.image import (
+        AVIF, GIF, ICO, JPG, PDF, PNG, SVG, Image, WebP,
+    )
+    from panel.pane.media import Audio, Video
+    from panel.pane.vtk.vtk import VTK, VTKJS
+
+    factories = [
+        pytest.param(Image, id='Image'),
+        pytest.param(PNG, id='PNG'),
+        pytest.param(JPG, id='JPG'),
+        pytest.param(GIF, id='GIF'),
+        pytest.param(ICO, id='ICO'),
+        pytest.param(WebP, id='WebP'),
+        pytest.param(AVIF, id='AVIF'),
+        pytest.param(SVG, id='SVG'),
+        pytest.param(PDF, id='PDF'),
+    ]
+    if file_base_only:
+        return factories
+    return factories + [
+        pytest.param(Audio, id='Audio'),
+        pytest.param(Video, id='Video'),
+        pytest.param(VTKJS, id='VTKJS'),
+        pytest.param(lambda: VTK('https://example.com/scene.vtkjs'), id='VTK-vtkjs'),
+    ]
+
+
+@pytest.mark.parametrize('factory', _file_pane_factories())
+@pytest.mark.parametrize('params', [['object'], {'object': 'src'}, ['width', 'object']])
+def test_location_sync_explicit_file_pane_object_raises(location, factory, params):
+    pane = factory()
+    with pytest.raises(ValueError, match=r"'object'.*URL"):
+        location.sync(pane, params)
+    assert location._synced == []
+
+
+@pytest.mark.parametrize('factory', _file_pane_factories(file_base_only=True))
+def test_location_sync_explicit_file_pane_embed_raises(location, factory):
+    with pytest.raises(ValueError, match=r"'embed'.*URL"):
+        location.sync(factory(), ['embed'])
+    assert location._synced == []
+
+
+@pytest.mark.parametrize('pname', ['file', 'embed', 'callback', 'data', '_clicks', '_transfers'])
+@pytest.mark.parametrize('as_dict', [False, True])
+def test_location_sync_explicit_file_download_raises(location, pname, as_dict):
+    from panel.widgets.misc import FileDownload
+
+    fd = FileDownload()
+    spec = {pname: 'target'} if as_dict else [pname]
+    with pytest.raises(ValueError, match=rf"'{pname}'.*URL"):
+        location.sync(fd, spec)
+    assert location._synced == []
+
+
+@pytest.mark.parametrize('factory', _file_pane_factories())
+@pytest.mark.parametrize('on_init', [True, False])
+def test_location_sync_wholesale_skips_file_pane_object(location, factory, on_init):
+    pane = factory()
+    original = pane.object
+    errors = []
+    query = '?' + urlparse.urlencode({'object': 'other.png', 'embed': 'true', 'width': 250})
+    if on_init:
+        location.search = query
+    location.sync(pane, on_error=errors.append)
+    if not on_init:
+        assert 'object=' not in location.search
+        assert 'embed=' not in location.search
+        location.search = query
+    assert pane.object == original
+    assert 'embed' not in pane.param or pane.embed is False
+    assert pane.width == 250
+    assert errors == []
+    assert 'object' not in location._synced[0][1]
+    assert 'embed' not in location._synced[0][1]
+
+
+@pytest.mark.parametrize('on_init', [True, False])
+def test_location_sync_wholesale_skips_file_download_file_params(location, tmp_path, on_init):
+    from panel.widgets.misc import FileDownload
+
+    other = tmp_path / 'other.txt'
+    other.write_text('other')
+    initial = tmp_path / 'initial.txt'
+    initial.write_text('initial')
+    fd = FileDownload(file=str(initial), embed=False)
+    errors = []
+    query = '?' + urlparse.urlencode({
+        'file': str(other),
+        'embed': 'true',
+        'data': 'data:text/plain;base64,aGk=',
+        '_clicks': 1,
+        '_transfers': 1,
+        'filename': 'renamed.txt',
+    })
+    if on_init:
+        location.search = query
+    location.sync(fd, on_error=errors.append)
+    if not on_init:
+        for blocked in ('file', 'embed', 'callback', 'data', '_clicks', '_transfers'):
+            assert f'{blocked}=' not in location.search
+        location.search = query
+    assert fd.file == str(initial)
+    assert fd.embed is False
+    assert fd._clicks == 0
+    assert fd._transfers == 0
+    assert fd.data is None
+    assert fd.filename == 'renamed.txt'
+    assert errors == []
+    for blocked in ('file', 'embed', 'callback', 'data', '_clicks', '_transfers'):
+        assert blocked not in location._synced[0][1]
+
+
+def test_location_sync_wholesale_file_download_keeps_data_out_of_url(location, tmp_path):
+    from panel.widgets.misc import FileDownload
+
+    path = tmp_path / 'report.txt'
+    path.write_text('report')
+    fd = FileDownload(file=str(path), embed=False)
+    location.sync(fd)
+    fd._clicks += 1
+    assert fd.data is not None
+    assert fd._transfers == 1
+    assert 'data=' not in location.search
+    assert '_transfers=' not in location.search
+
+
+def test_location_sync_wholesale_file_download_with_callback(location):
+    from io import BytesIO
+
+    from panel.widgets.misc import FileDownload
+
+    called = []
+
+    def make_file():
+        called.append(True)
+        return BytesIO(b'payload')
+
+    fd = FileDownload(callback=make_file, filename='out.txt', embed=False)
+    location.sync(fd)
+    location.search = '?embed=true&_clicks=1&filename=changed.txt'
+    assert called == []
+    assert fd.data is None
+    assert fd.filename == 'changed.txt'
+
+
+def test_location_sync_wholesale_skips_params_the_url_cannot_represent(location):
+    from panel.layout import Column
+    from panel.pane import Markdown
+
+    md = Markdown('a')
+    location.sync(md)
+    assert 'default_layout' not in location._synced[0][1]
+    md.default_layout = Column
+    assert 'default_layout=' not in location.search
+    md.object = 'b'
+    assert location.query_params['object'] == 'b'
+
+
+def _unsyncable_route_cases():
+    from panel.pane.image import PDF, PNG, SVG
+    from panel.pane.media import Audio, Video
+    from panel.pane.vtk.vtk import VTKJS
+    from panel.widgets.misc import FileDownload
+
+    return [
+        pytest.param(PNG, '/{object}', 'object', id='PNG-segment'),
+        pytest.param(PNG, '/view/{embed}', 'embed', id='PNG-embed'),
+        pytest.param(PDF, '/view/{object:path}', 'object', id='PDF-path'),
+        pytest.param(SVG, '/view/{object:path}', 'object', id='SVG-path'),
+        pytest.param(Audio, '/media/{object:path}', 'object', id='Audio-path'),
+        pytest.param(Video, '/media/{object:path}', 'object', id='Video-path'),
+        pytest.param(VTKJS, '/vtk/{object:path}', 'object', id='VTKJS-path'),
+        pytest.param(FileDownload, '/dl/{file:path}', 'file', id='FileDownload-file'),
+        pytest.param(FileDownload, '/dl/{embed}', 'embed', id='FileDownload-embed'),
+        pytest.param(FileDownload, '/dl/{callback}', 'callback', id='FileDownload-callback'),
+        pytest.param(FileDownload, '/dl/{data:path}', 'data', id='FileDownload-data'),
+        pytest.param(FileDownload, '/dl/{_clicks}', '_clicks', id='FileDownload-_clicks'),
+        pytest.param(FileDownload, '/dl/{_transfers}', '_transfers', id='FileDownload-_transfers'),
+    ]
+
+
+@pytest.mark.parametrize('factory,route,pname', _unsyncable_route_cases())
+def test_location_sync_path_refuses_unsyncable_params(factory, route, pname):
+    location = Location(pathname='/app')
+    location._anchor_path()
+    with pytest.raises(ValueError, match=rf"'{pname}'.*URL"):
+        location.sync_path(factory(), route)
+    assert location._path_route is None
+
+
+def test_location_sync_unsyncable_params_inherited_and_not_overridable(location):
+    from panel.pane.image import PDF, PNG
+    from panel.widgets.misc import FileDownload
+
+    class CustomPNG(PNG):
+        pass
+
+    class ExtendedPDF(PDF):
+        _location_unsyncable_params = frozenset({'start_page'})
+
+    class CustomDownload(FileDownload):
+        pass
+
+    with pytest.raises(ValueError, match="'object'"):
+        location.sync(CustomPNG(), ['object'])
+    with pytest.raises(ValueError, match="'object'"):
+        location.sync(ExtendedPDF(), ['object'])
+    with pytest.raises(ValueError, match="'start_page'"):
+        location.sync(ExtendedPDF(), ['start_page'])
+    with pytest.raises(ValueError, match="'file'"):
+        location.sync(CustomDownload(), ['file'])
+    with pytest.raises(ValueError, match="'object'"):
+        location.sync(PNG, ['object'])
+
+    pane = PNG()
+    pane._location_unsyncable_params = frozenset()
+    with pytest.raises(ValueError, match="'object'"):
+        location.sync(pane, ['object'])
+
+
+def test_location_sync_other_params_on_file_components(location):
+    from panel.pane.image import PDF
+    from panel.pane.media import Audio
+    from panel.widgets.misc import FileDownload
+
+    pdf = PDF(start_page=1)
+    location.sync(pdf, ['start_page'])
+    location.search = '?start_page=4'
+    assert pdf.start_page == 4
+
+    audio = Audio(paused=True)
+    location.sync(audio, ['paused'])
+    location.search = '?start_page=4&paused=false'
+    assert audio.paused is False
+
+    fd = FileDownload(filename='a.txt')
+    location.sync(fd, ['filename'])
+    location.search = '?start_page=4&paused=false&filename=b.txt'
+    assert fd.filename == 'b.txt'
+
+    route_loc = Location(pathname='/app')
+    route_loc._anchor_path()
+    pdf2 = PDF(start_page=1)
+    route_loc.sync_path(pdf2, '/page/{start_page}')
+    route_loc.pathname = '/app/page/7'
+    assert pdf2.start_page == 7

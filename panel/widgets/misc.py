@@ -147,6 +147,10 @@ class FileDownload(IconMixin):
 
     _transfers = param.Integer(default=0)
 
+    _location_unsyncable_params: t.ClassVar[frozenset[str]] = frozenset({
+        'file', 'embed', 'callback', 'data', '_clicks', '_transfers'
+    })
+
     _mime_types = {
         'application': {
             'pdf': 'pdf', 'zip': 'zip'

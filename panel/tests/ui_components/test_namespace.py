@@ -234,6 +234,37 @@ def test_design_alias_resolves(ui):
     assert resolve_design('Material-UI') is ui.MaterialUIDesign
 
 
+def test_command_palette_exported(ui, pmui):
+    if not hasattr(pmui.widgets, 'CommandPalette'):
+        pytest.skip('panel-material-ui does not provide CommandPalette')
+    assert ui.CommandPalette is ui.widgets.CommandPalette is pmui.widgets.CommandPalette
+    assert 'CommandPalette' in ui.__all__
+    assert 'CommandPalette' in ui.widgets.__all__
+
+
+def test_importing_panel_ui_without_command_palette():
+    output = run_check("""\
+    import panel_material_ui as pmui
+    import panel_material_ui.widgets as pmui_widgets
+
+    if hasattr(pmui_widgets, 'CommandPalette'):
+        delattr(pmui_widgets, 'CommandPalette')
+    if hasattr(pmui, 'CommandPalette'):
+        delattr(pmui, 'CommandPalette')
+
+    import panel.ui as ui
+
+    print(
+        hasattr(ui, 'CommandPalette'),
+        hasattr(ui.widgets, 'CommandPalette'),
+        'CommandPalette' in ui.__all__,
+        'CommandPalette' in ui.widgets.__all__,
+        end='',
+    )
+    """)
+    assert output == 'False False False False'
+
+
 def test_material_design_renders_tracebacks_with_material_component(ui, pmui):
     if not hasattr(pmui, 'Traceback'):
         pytest.skip('panel-material-ui does not provide a Traceback')
