@@ -225,13 +225,17 @@ button.mdc-button.mdc-card-button {
 
 .bk-input:not([type='file']) {
   border-radius: 4px;
-  height: 1.4375em;
   line-height: 1.4375em;
   padding: 4px 10px;
 }
 
 textarea.bk-input:not([type='file']) {
   padding: 0.5em 10px;
+}
+
+/* Keep the compact value box of editable sliders */
+:host(.slider-edit) .bk-input-group .bk-input {
+  height: 1.4375em;
 }
 
 .bk-input[disabled] {
