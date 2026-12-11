@@ -1,4 +1,5 @@
 import datetime as dt
+import gc
 import pathlib
 import pickle
 import urllib.parse as urlparse
@@ -1210,14 +1211,21 @@ def test_location_sync_unsyncable_params_inherited_and_not_overridable(location)
     class CustomDownload(FileDownload):
         pass
 
-    with pytest.raises(ValueError, match="'object'"):
-        location.sync(CustomPNG(), ['object'])
-    with pytest.raises(ValueError, match="'object'"):
-        location.sync(ExtendedPDF(), ['object'])
-    with pytest.raises(ValueError, match="'start_page'"):
-        location.sync(ExtendedPDF(), ['start_page'])
-    with pytest.raises(ValueError, match="'file'"):
-        location.sync(CustomDownload(), ['file'])
+    try:
+        with pytest.raises(ValueError, match="'object'"):
+            location.sync(CustomPNG(), ['object'])
+        with pytest.raises(ValueError, match="'object'"):
+            location.sync(ExtendedPDF(), ['object'])
+        with pytest.raises(ValueError, match="'start_page'"):
+            location.sync(ExtendedPDF(), ['start_page'])
+        with pytest.raises(ValueError, match="'file'"):
+            location.sync(CustomDownload(), ['file'])
+    finally:
+        # Pane dispatch holds subclasses until they are collected, so
+        # CustomPNG and ExtendedPDF would otherwise claim PNG and PDF
+        # objects in later tests.
+        del CustomPNG, ExtendedPDF, CustomDownload
+        gc.collect()
     with pytest.raises(ValueError, match="'object'"):
         location.sync(PNG, ['object'])
 
