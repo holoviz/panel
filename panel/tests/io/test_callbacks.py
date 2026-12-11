@@ -6,11 +6,17 @@ go to `doc.add_periodic_callback` instead and are covered in `panel/tests/test_s
 """
 
 import asyncio
+import logging
 import time
+
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from panel.io.callbacks import PeriodicCallback
+from bokeh.document import Document
+
+from panel.io.callbacks import PeriodicCallback, _periodic_logger
+from panel.io.state import state
 
 
 class _Stop(Exception):
@@ -114,3 +120,79 @@ async def test_callback_inside_its_period_still_waits():
 
     assert calls == 2
     assert elapsed >= 0.03
+
+
+async def test_periodic_callback_logs_matching_start_and_end_counters():
+    records = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    handler = _Capture()
+    _periodic_logger.addHandler(handler)
+    try:
+        doc = Document()
+
+        def tick():
+            pass
+
+        cb = PeriodicCallback(callback=tick, period=100)
+        cb._doc = doc
+        cb.running = True
+        await cb._periodic_callback()
+        await cb._periodic_callback()
+
+        def self_stopping():
+            cb_stop.stop()
+
+        cb_stop = PeriodicCallback(callback=self_stopping, period=100)
+        cb_stop._doc = doc
+        cb_stop.running = True
+        await cb_stop._periodic_callback()
+    finally:
+        _periodic_logger.removeHandler(handler)
+
+    sid = id(doc)
+    assert records == [
+        f"Session {sid} executing periodic callback 'tick' (1)",
+        f"Session {sid} finished executing periodic callback 'tick' (1)",
+        f"Session {sid} executing periodic callback 'tick' (2)",
+        f"Session {sid} finished executing periodic callback 'tick' (2)",
+        f"Session {sid} executing periodic callback 'self_stopping' (1)",
+        f"Session {sid} finished executing periodic callback 'self_stopping' (1)",
+    ]
+
+
+async def test_periodic_callback_threadpool_logs_matching_counters():
+    records = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    handler = _Capture()
+    _periodic_logger.addHandler(handler)
+    prev_pool = state._thread_pool
+    pool = ThreadPoolExecutor(max_workers=1)
+    state._thread_pool = pool
+    try:
+        doc = Document()
+
+        def work():
+            pass
+
+        cb = PeriodicCallback(callback=work, period=100)
+        cb._doc = doc
+        cb.running = True
+        await cb._periodic_callback()
+        pool.shutdown(wait=True)
+    finally:
+        state._thread_pool = prev_pool
+        _periodic_logger.removeHandler(handler)
+
+    sid = id(doc)
+    assert records == [
+        f"Session {sid} executing periodic callback 'work' (1)",
+        f"Session {sid} finished executing periodic callback 'work' (1)",
+    ]

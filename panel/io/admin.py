@@ -276,7 +276,10 @@ def get_timeline(doc=None):
             }
             cds.patch(patch)
         elif new.msg == LOG_SESSION_CREATED:
-            index = cds.data['msg'].index(LOG_SESSION_LAUNCHING % sid)
+            try:
+                index = cds.data['msg'].index(LOG_SESSION_LAUNCHING % sid)
+            except ValueError:
+                return
             etype = 'initializing'
             patch = {
                 'x1': [(index, new.created*1000)],
@@ -288,7 +291,13 @@ def get_timeline(doc=None):
         elif 'finished executing periodic callback' in new.msg:
             etype = 'periodic'
             msg = new.getMessage()
-            index = cds.data['msg'].index(msg.replace('finished executing', 'executing'))
+            start_msg = msg.replace('finished executing', 'executing')
+            msgs = cds.data['msg']
+            try:
+                # Search from the end because a restarted callback reuses counter values.
+                index = len(msgs) - 1 - msgs[::-1].index(start_msg)
+            except ValueError:
+                return
             patch = {
                 'x1': [(index, new.created*1000)],
                 'color': [(index, EVENT_TYPES[etype])],
