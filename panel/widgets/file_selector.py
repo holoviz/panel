@@ -142,7 +142,8 @@ class LocalFileProvider(BaseFileProvider):
 
     @staticmethod
     def is_within(path, root):
-        path, root = os.path.normcase(path), os.path.normcase(root)
+        path = os.path.normcase(os.path.realpath(path))
+        root = os.path.normcase(os.path.realpath(root))
         try:
             return os.path.commonpath([root, path]) == root
         except ValueError:

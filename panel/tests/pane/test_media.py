@@ -257,3 +257,38 @@ def test_audio_tensor_float32_stereo(document, comm):
     audio = Audio(object=obj)
     model = audio.get_root(document, comm=comm)
     assert model.value.startswith('data:audio/wav;base64')
+
+
+@pytest.mark.parametrize('cls,asset', [
+    (Audio, ASSETS / 'mp3.mp3'),
+    (Video, ASSETS / 'mp4.mp4'),
+], ids=['audio', 'video'])
+def test_media_pane_validates_object_on_update(cls, asset, tmp_path, document, comm):
+    pane = cls(str(asset))
+    model = pane.get_root(document, comm=comm)
+    initial_value = model.value
+
+    other_file = tmp_path / 'notes.txt'
+    other_file.write_text('plain text', encoding='utf-8')
+    extensionless = tmp_path / 'plain_file'
+    extensionless.write_text('plain text', encoding='utf-8')
+
+    for invalid in (str(other_file), other_file, str(extensionless), 'https://example.com/watch?v=123'):
+        with pytest.raises(ValueError, match='does not support objects of type'):
+            pane.object = invalid
+        assert pane.object == str(asset)
+        assert model.value == initial_value
+
+    pane.object = None
+    assert pane.object is None
+    assert model.value == f'data:{cls._media_type}/{cls._default_mime};base64,'
+
+    pane.object = asset
+    assert model.value == initial_value
+
+
+def test_audio_validates_array_ndim_on_update():
+    audio = Audio(str(ASSETS / 'mp3.mp3'))
+    with pytest.raises(ValueError, match='does not support objects of type'):
+        audio.object = np.zeros((2, 2, 2), dtype=np.int16)
+    assert audio.object == str(ASSETS / 'mp3.mp3')

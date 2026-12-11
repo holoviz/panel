@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import struct
 import typing as t
 
@@ -25,6 +26,22 @@ if t.TYPE_CHECKING:
     from bokeh.model import Model
 
 _tasks: set = set()
+
+_SVG_PROLOG_RE = re.compile(
+    r'^(?:\s+|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE\s+[^>\[]*(?:\[[\s\S]*?\])?\s*>)*<svg(?=[\s/>:])',
+    re.IGNORECASE,
+)
+
+
+def _is_svg(data: str | bytes) -> bool:
+    if isinstance(data, bytes):
+        try:
+            data = data.decode('utf-8')
+        except UnicodeDecodeError:
+            return False
+    if not isinstance(data, str):
+        return False
+    return bool(_SVG_PROLOG_RE.match(data.lstrip('\ufeff')))
 
 
 class FileBase(HTMLBasePane):
@@ -48,6 +65,24 @@ class FileBase(HTMLBasePane):
         if isinstance(object, PurePath):
             object = str(object)
         super().__init__(object=object, **params)
+        self._internal_callbacks.append(
+            self.param._watch(self._validate_object, ['object'], precedence=-1)
+        )
+
+    def _validate_object_value(self, obj: t.Any) -> None:
+        if obj is None:
+            return
+        applies = self.applies(obj)
+        if isinstance(applies, bool) and not applies:
+            self._type_error(str(obj) if isinstance(obj, PurePath) else obj)
+
+    def _validate_object(self, event: param.parameterized.Event) -> None:
+        try:
+            self._validate_object_value(event.new)
+        except ValueError:
+            with param.parameterized.discard_events(self):
+                self.object = event.old
+            raise
 
     def _type_error(self, object):
         if isinstance(object, str):
@@ -210,6 +245,7 @@ class ImageBase(FileBase):
         return w, h
 
     def _transform_object(self, obj: t.Any) -> dict[str, t.Any]:
+        self._validate_object_value(obj)
         if self.embed or (isfile(obj) or not isinstance(obj, (str, PurePath))):
             data = self._data(obj)
         elif isinstance(obj, PurePath):
@@ -271,6 +307,7 @@ class Image(ImageBase):
         return False
 
     def _transform_object(self, obj: t.Any) -> dict[str, t.Any]:
+        self._validate_object_value(obj)
         params = {
             k: v for k, v in self.param.values().items()
             if k not in ('name', 'object')
@@ -452,7 +489,7 @@ class SVG(ImageBase):
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
         return (super().applies(object) or
-                (isinstance(object, str) and object.lstrip().startswith('<svg')))
+                (isinstance(object, (str, bytes)) and _is_svg(object)))
 
     def _type_error(self, object):
         if isinstance(object, str):
@@ -461,7 +498,7 @@ class SVG(ImageBase):
         super()._type_error(object)
 
     def _data(self, obj):
-        if (isinstance(obj, str) and obj.lstrip().startswith('<svg')):
+        if isinstance(obj, str) and _is_svg(obj):
             return obj
         return super()._data(obj)
 
@@ -469,9 +506,10 @@ class SVG(ImageBase):
         return (self.width, self.height)
 
     def _transform_object(self, obj: t.Any) -> dict[str, t.Any]:
+        self._validate_object_value(obj)
         width, height = self.width, self.height
         w, h = self._img_dims(width, height)
-        if self.embed or (isfile(obj) or (isinstance(obj, str) and obj.lstrip().startswith('<svg'))
+        if self.embed or (isfile(obj) or (isinstance(obj, str) and _is_svg(obj))
                           or not isinstance(obj, (str, PurePath))):
             data = self._data(obj)
         elif isinstance(obj, PurePath):
@@ -481,6 +519,8 @@ class SVG(ImageBase):
 
         if data is None:
             return dict(object='<img></img>')
+        if not _is_svg(data):
+            raise ValueError("Data is not a valid SVG image")
         if self.encode:
             ws = f' width: {w};' if w else ''
             hs = f' height: {h};' if h else ''
@@ -519,7 +559,10 @@ class PDF(FileBase):
 
     @classmethod
     def _imgshape(cls, data):
-        assert data.startswith(b'%PDF-')
+        if not isinstance(data, bytes):
+            data = data.encode('utf-8')
+        if not data.startswith(b'%PDF-'):
+            raise ValueError("Data is not a valid PDF document")
         return 0, 0
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
@@ -528,13 +571,17 @@ class PDF(FileBase):
         return super()._process_property_change(props)
 
     def _transform_object(self, obj: t.Any) -> dict[str, t.Any]:
+        self._validate_object_value(obj)
         if obj is None:
             return dict(object='<embed></embed>')
         elif self.embed or not isurl(obj):
             # This is handled by the Typescript Bokeh model to be able to render large PDF files (>2MB).
             data = self._data(obj)
+            if data is None:
+                return dict(object='<embed></embed>')
             if not isinstance(data, bytes):
                 data = data.encode('utf-8')
+            self._imgshape(data)
             # Chromium does not render PDFs from data: URLs so the client
             # has to convert local data to a blob: URL regardless of embed.
             return dict(text=base64.b64encode(data).decode("utf-8"), embed=True)

@@ -82,6 +82,27 @@ class _MediaBase(ModelPane):
 
     __abstract = True
 
+    def __init__(self, object=None, **params):
+        super().__init__(object=object, **params)
+        self._internal_callbacks.append(
+            self.param._watch(self._validate_object, ['object'], precedence=-1)
+        )
+
+    def _validate_object_value(self, obj: t.Any) -> None:
+        if obj is None:
+            return
+        applies = self.applies(obj)
+        if isinstance(applies, bool) and not applies:
+            self._type_error(obj)
+
+    def _validate_object(self, event: param.parameterized.Event) -> None:
+        try:
+            self._validate_object_value(event.new)
+        except ValueError:
+            with param.parameterized.discard_events(self):
+                self.object = event.old
+            raise
+
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
         if isinstance(object, (pathlib.Path, str)):
@@ -125,6 +146,7 @@ class _MediaBase(ModelPane):
         return cls._default_mime
 
     def _transform_object(self, obj: t.Any) -> dict[str, t.Any]:
+        self._validate_object_value(obj)
         fmt = self._default_mime
         if obj is None:
             data = b''

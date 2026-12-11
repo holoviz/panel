@@ -418,3 +418,88 @@ def test_image_from_bytes_detects_format(cls, fmt, document, comm):
     assert f'data:image/{filetype};base64' in model.text
     assert model.width == 2
     assert model.height == 1
+
+
+@pytest.mark.parametrize('cls,valid_obj', [
+    (AVIF, AVIF_FILE),
+    (GIF, 'https://assets.holoviz.org/panel/samples/gif_sample.gif'),
+    (ICO, 'https://assets.holoviz.org/panel/samples/ico_sample.ico'),
+    (JPG, JPG_FILE),
+    (PNG, PNG_FILE),
+    (WebP, WEBP_FILE),
+    (Image, PNG_FILE),
+    (SVG, SVG_FILE),
+    (PDF, 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf'),
+], ids=lambda v: getattr(v, '__name__', str(v)))
+def test_file_pane_validates_object_on_update(cls, valid_obj, tmp_path, document, comm):
+    pane = cls(valid_obj, embed=False)
+    model = pane.get_root(document, comm=comm)
+    initial_text = model.text
+
+    other_file = tmp_path / 'notes.txt'
+    other_file.write_text('plain text', encoding='utf-8')
+
+    with pytest.raises(ValueError, match='cannot parse string'):
+        pane.object = str(other_file)
+    assert pane.object == valid_obj
+    assert model.text == initial_text
+
+    with pytest.raises(ValueError, match='cannot parse string'):
+        pane.object = other_file
+    assert pane.object == valid_obj
+
+    with pytest.raises(ValueError, match='does not support objects of type'):
+        pane.object = 123
+    assert pane.object == valid_obj
+
+    pane.object = None
+    assert pane.object is None
+
+
+@pytest.mark.parametrize('content', [
+    '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>',
+    '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg"/>',
+    '<?xml version="1.0" encoding="utf-8"?>\n<!-- comment -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg/>',
+], ids=['plain-svg', 'xml-prolog', 'xml-comment-doctype'])
+def test_svg_accepts_valid_local_svg_content(content, tmp_path, document, comm):
+    svg_path = tmp_path / 'valid.svg'
+    svg_path.write_text(content, encoding='utf-8')
+
+    pane = SVG(svg_path)
+    model = pane.get_root(document, comm=comm)
+    assert b64encode(content.encode('utf-8')).decode('utf-8') in model.text
+
+
+@pytest.mark.parametrize('content', [
+    b'plain text content',
+    b'<?xml version="1.0"?><html><body>not svg</body></html>',
+    b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR',
+], ids=['plain-text', 'non-svg-xml', 'binary-png'])
+def test_svg_rejects_invalid_local_file_content(content, tmp_path, document, comm):
+    bad_svg = tmp_path / 'invalid.svg'
+    bad_svg.write_bytes(content)
+
+    pane = SVG(bad_svg)
+    with pytest.raises(ValueError, match='Data is not a valid SVG image'):
+        pane.get_root(document, comm=comm)
+
+    buf_pane = SVG(BytesIO(content))
+    with pytest.raises(ValueError, match='Data is not a valid SVG image'):
+        buf_pane.get_root(document, comm=comm)
+
+
+def test_pdf_rejects_invalid_local_file_content(tmp_path, document, comm):
+    bad_pdf = tmp_path / 'invalid.pdf'
+    bad_pdf.write_bytes(b'plain text content')
+
+    pane = PDF(bad_pdf)
+    with pytest.raises(ValueError, match='Data is not a valid PDF document'):
+        pane.get_root(document, comm=comm)
+
+    buf_pane = PDF(BytesIO(b'plain text content'))
+    with pytest.raises(ValueError, match='Data is not a valid PDF document'):
+        buf_pane.get_root(document, comm=comm)
+
+    with pytest.raises(ValueError, match='Data is not a valid PDF document'):
+        PDF._imgshape(b'plain text content')
+    assert PDF._imgshape(b'%PDF-1.4\n') == (0, 0)
