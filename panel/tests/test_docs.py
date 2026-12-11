@@ -408,3 +408,63 @@ def test_ui_reference_custom_component_links_resolve():
             assert resolved.is_file() or (resolved.parent == page_dir and sibling.is_file()), (
                 f"{notebook.name} links to missing page {target}"
             )
+
+
+@doc_available
+def test_ui_reference_is_component(panel_ui):
+    ui_reference = _ui_reference()
+
+    class FactoryComponent:
+        def __new__(cls, obj):
+            return panel_ui.Str(obj)
+
+    class Helper:
+        pass
+
+    assert ui_reference._is_component(panel_ui.Folium)
+    assert ui_reference._is_component(FactoryComponent)
+    assert not ui_reference._is_component(Helper)
+    assert not ui_reference._is_component(panel_ui.panel)
+
+    if hasattr(panel_ui, "VTK"):
+        assert ui_reference._is_component(panel_ui.VTK)
+        components = {(section, name) for section, name, _ in ui_reference.ui_components()}
+        assert ("panes", "VTK") in components
+
+
+@ref_available
+@doc_available
+def test_ui_reference_covers_classic_gallery(panel_ui, tmp_path):
+    ui_reference = _ui_reference()
+
+    # Classic notebooks intentionally absent from the panel.ui gallery.
+    omitted = {
+        ("panes", "Alert"),          # superseded by layouts/Alert
+        ("panes", "VTKJS"),          # internal class behind the VTK factory
+        ("widgets", "DataFrame"),    # deprecated in favour of Tabulator
+        ("global", "Notifications"), # global section is omitted from the panel.ui gallery
+    }
+    classic_pages = {
+        (section_dir.name, notebook.stem)
+        for section_dir in REF_PATH.iterdir()
+        if section_dir.is_dir() and section_dir.name != "templates"
+        for notebook in section_dir.glob("*.ipynb")
+    }
+    discovered = {
+        (section, name) for section, name, _ in ui_reference.ui_components()
+    } | {
+        (ui_reference.CUSTOM_SECTION, nb.stem)
+        for nb in (REF_PATH / ui_reference.CUSTOM_SECTION).glob("*.ipynb")
+    }
+    pages = {
+        (section, name): classic
+        for section, name, _, classic in ui_reference.reference_pages(REF_PATH, tmp_path)
+    }
+
+    assert classic_pages - omitted - discovered == set()
+    assert classic_pages - omitted - set(pages) == set()
+    for name in ("Folium", "WebP"):
+        assert pages[("panes", name)] == REF_PATH / "panes" / f"{name}.ipynb"
+    for name in ("VTK", "VTKVolume"):
+        if hasattr(panel_ui, name):
+            assert pages[("panes", name)] == REF_PATH / "panes" / f"{name}.ipynb"

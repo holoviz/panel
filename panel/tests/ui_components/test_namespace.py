@@ -128,7 +128,9 @@ def test_classic_components_are_not_wrapped(ui):
     assert ui.Tabulator is pn.widgets.Tabulator
     assert ui.widgets.Tabulator is pn.widgets.Tabulator
     assert ui.Matplotlib is pn.pane.Matplotlib
+    assert ui.Folium is ui.pane.Folium is pn.pane.Folium
     assert ui.Image is ui.pane.Image is pn.pane.Image
+    assert ui.WebP is ui.pane.WebP is pn.pane.WebP
     assert ui.GridStack is pn.layout.GridStack
 
 
