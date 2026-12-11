@@ -34,7 +34,7 @@ from ..viewable import Children, Viewable
 from ..widgets.button import Button
 from ._param import CallbackException
 from .icon import ChatReactionIcons
-from .message import ChatMessage
+from .message import ChatMessage, _render_text
 from .step import ChatStep
 
 if t.TYPE_CHECKING:
@@ -1390,11 +1390,20 @@ class ChatFeed(ListPanel):
             for i, group in enumerate(groups):
                 first = group[0]
                 value = first.value if len(group) == 1 else _merge_values([e.value for e in group])
+                message_params = dict(first.message_params)
+                if len(group) > 1 and any(
+                    _render_text in (e.message_params.get("renderers") or ())
+                    for e in group
+                ):
+                    renderers = list(message_params.get("renderers") or self.renderers)
+                    if _render_text not in renderers:
+                        renderers.append(_render_text)
+                    message_params["renderers"] = renderers
                 message = self.send(
                     value, user=first.user, avatar=first.avatar,
                     respond=i == len(groups) - 1,
                     trigger_post_hook=any(e.trigger_post_hook for e in group),
-                    **first.message_params
+                    **message_params
                 )
         finally:
             self._dispatching = False

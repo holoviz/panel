@@ -26,7 +26,7 @@ from ..widgets.icon import ButtonIcon
 from ..widgets.input import FileInput, TextInput
 from .feed import CallbackState, ChatFeed
 from .input import ChatAreaInput
-from .message import ChatMessage, _FileInputMessage
+from .message import ChatMessage, _FileInputMessage, _render_text
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
@@ -509,7 +509,12 @@ class ChatInterface(ChatFeed):
         else:
             return  # no message entered
         self._reset_button_data()
-        self.send(value=value, user=self.user, avatar=self.avatar, respond=True)
+        send_kwargs: dict[str, t.Any] = {}
+        if isinstance(value, str):
+            send_kwargs["renderers"] = [*self.renderers, _render_text]
+        self.send(
+            value=value, user=self.user, avatar=self.avatar, respond=True, **send_kwargs
+        )
 
     def _click_stop(
         self,

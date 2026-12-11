@@ -10,7 +10,9 @@ from panel.chat.input import ChatAreaInput
 from panel.chat.interface import CallbackState, ChatInterface
 from panel.chat.message import ChatMessage
 from panel.layout import Row, Tabs
-from panel.pane import Image
+from panel.pane import (
+    HTML, PNG, SVG, Image, Markdown,
+)
 from panel.tests.util import async_wait_until, wait_until
 from panel.widgets.button import Button
 from panel.widgets.input import FileInput, TextAreaInput, TextInput
@@ -857,3 +859,115 @@ class TestChatInterfaceQueue:
         chat_interface.disabled = True
         assert chat_interface.active_widget.disabled_enter
         assert chat_interface._buttons["send"].disabled
+
+
+class TestChatInterfaceTextInputRendering:
+
+    async def test_chat_area_input_renders_plain_text_as_markdown(self, tmp_path):
+        samples = [
+            ("diagram.svg", b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"),
+            ("report.pdf", b"%PDF-1.4\n%%EOF\n"),
+            ("clip.mp3", b"ID3"),
+            ("video.mp4", b"\x00\x00\x00\x18ftypmp42"),
+            ("scene.vtkjs", b"PK\x03\x04"),
+            ("pic.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 24),
+        ]
+        texts = []
+        for name, data in samples:
+            p = tmp_path / name
+            p.write_bytes(data)
+            texts.append(str(p))
+        texts.append("https://assets.holoviz.org/panel/samples/png_sample.png")
+
+        chat_interface = ChatInterface()
+        for text in texts:
+            chat_interface.active_widget.value = text
+            msg = chat_interface.objects[-1]
+            assert msg.object == text
+            assert isinstance(msg._object_panel, Markdown)
+            assert msg._object_panel.object == text
+            assert msg._object_panel.hard_line_break is True
+
+    @pytest.mark.parametrize("widget_cls, auto_send", [(TextInput, True), (TextAreaInput, False)])
+    async def test_text_widget_input_renders_plain_text_as_markdown(self, tmp_path, widget_cls, auto_send):
+        svg_path = tmp_path / "diagram.svg"
+        svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+
+        chat_interface = ChatInterface(widgets=[widget_cls()])
+        chat_interface.active_widget.value = str(svg_path)
+        assert len(chat_interface.objects) == int(auto_send)
+        if not auto_send:
+            chat_interface._click_send()
+
+        msg = chat_interface.objects[0]
+        assert msg.object == str(svg_path)
+        assert isinstance(msg._object_panel, Markdown)
+        assert msg._object_panel.object == str(svg_path)
+
+    async def test_queued_chat_input_renders_plain_text_as_markdown(self, tmp_path):
+        svg_path = tmp_path / "diagram.svg"
+        svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+        gate = asyncio.Event()
+
+        async def callback(contents, user, instance):
+            await gate.wait()
+            gate.clear()
+            return f"Re: {contents}"
+
+        chat_interface = ChatInterface(callback=callback, when_busy="queue")
+        chat_interface.send("First")
+        await async_wait_until(lambda: chat_interface.disabled)
+
+        chat_interface.active_widget.value = str(svg_path)
+        assert len(chat_interface.queued) == 1
+
+        gate.set()
+        await async_wait_until(lambda: len(chat_interface.objects) >= 3)
+        queued_msg = chat_interface.objects[2]
+        assert queued_msg.object == str(svg_path)
+        assert isinstance(queued_msg._object_panel, Markdown)
+        assert queued_msg._object_panel.object == str(svg_path)
+        gate.set()
+        await async_wait_until(lambda: len(chat_interface.objects) == 4)
+
+    async def test_programmatic_send_and_callback_keep_panel_dispatch(self, tmp_path):
+        svg_path = tmp_path / "diagram.svg"
+        svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+
+        def callback(contents, user, instance):
+            return str(svg_path)
+
+        chat_interface = ChatInterface(callback=callback)
+        msg_path = chat_interface.send(str(svg_path), respond=False)
+        assert isinstance(msg_path._object_panel, SVG)
+
+        msg_url = chat_interface.send(
+            "https://assets.holoviz.org/panel/samples/png_sample.png", respond=False
+        )
+        assert isinstance(msg_url._object_panel, PNG)
+
+        msg_pane = chat_interface.send(SVG(str(svg_path)), respond=False)
+        assert isinstance(msg_pane._object_panel, SVG)
+
+        chat_interface.active_widget.value = "show diagram"
+        await async_wait_until(lambda: len(chat_interface.objects) == 5)
+        user_msg = chat_interface.objects[3]
+        reply_msg = chat_interface.objects[4]
+        assert isinstance(user_msg._object_panel, Markdown)
+        assert isinstance(reply_msg._object_panel, SVG)
+
+    async def test_chat_input_respects_custom_renderers(self, tmp_path):
+        svg_path = tmp_path / "diagram.svg"
+        svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+
+        chat_html = ChatInterface(renderers=[HTML])
+        chat_html.active_widget.value = str(svg_path)
+        assert isinstance(chat_html.objects[0]._object_panel, HTML)
+        assert chat_html.objects[0]._object_panel.object == str(svg_path)
+
+        chat_fallback = ChatInterface(renderers=[lambda v: HTML(v) if v == "special" else None])
+        chat_fallback.active_widget.value = "special"
+        assert isinstance(chat_fallback.objects[0]._object_panel, HTML)
+        chat_fallback.active_widget.value = str(svg_path)
+        assert isinstance(chat_fallback.objects[1]._object_panel, Markdown)
+        assert chat_fallback.objects[1]._object_panel.object == str(svg_path)
