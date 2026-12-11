@@ -1,10 +1,10 @@
 # Add interactivity to a function
 
-This guide addresses how to make your functions interactive by binding widgets to them. This is done with the use of `pn.bind`, which allows binding the value of a widget to a function or method.
+This guide addresses how to make your functions interactive by binding widgets to them. This is done using `pn.bind`, which allows binding the value of a widget to a function or method.
 
 ---
 
-The recommended approach to adding interactivity to your applications is by writing reactive functions or methods. To discover how to write one of these first, we need a function.
+The recommended approach to adding interactivity to your applications is by writing reactive functions or methods.
 
 Let's start by creating a function. The function takes an argument `number` and will return a string of stars equal to the number:
 
@@ -41,6 +41,34 @@ pn.ui.Column(slider, interactive_star_creator)
 
 Internally the layout will create a so called `ParamFunction` component to wrap the interactive function. This wrapper component will re-evaluate and update the output whenever the inputs to the function change.
 
+## pn.bind vs. @pn.depends
+
+`pn.bind` is based on the general idea of binding values to arguments, and it accepts both widgets and constants for binding:
+
+```python
+import panel as pn
+
+slider = pn.ui.IntSlider(value=1, start=1, end=5)
+
+def add(a, b):
+    return a + b
+
+total = pn.bind(add, a=slider, b=1)
+assert total() == 2
+
+slider.value = 3
+assert total() == 4
+```
+
+The `@pn.depends` decorator also lets arguments be driven by widgets, but it was designed for declaring dependencies between widget objects and function arguments, rather than implementing binding in general. As a result, it only accepts actual widgets or parameter values, and constants like 1 or "str" need to be supplied within the function definition to avoid a `ValueError`:
+```python
+@pn.depends(a=slider.param.value)
+def total_with_depends(a):
+    return add(a, b=1)
+
+pn.ui.Column(slider, total_with_depends)
+```
+Normally, `pn.bind` will be used with standalone functions, providing full flexibility about binding to any argument at the point of use, while `@pn.depends` will be used to decorate methods within a Python class at the point of definition, explicitly declaring linkages between a Parameter and the argument it controls.
 ## Related Resources
 
 - Learn [how to use reactive functions to update components](bind_component)
