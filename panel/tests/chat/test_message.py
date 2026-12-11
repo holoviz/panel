@@ -24,6 +24,7 @@ from panel.widgets.button import Button
 from panel.widgets.input import (
     FileInput, IntInput, TextAreaInput, TextInput,
 )
+from panel.widgets.select import Select
 
 ASSETS = pathlib.Path(__file__).parent.parent / 'pane' / 'assets'
 
@@ -481,6 +482,14 @@ class TestChatMessage:
         assert not message.edit_icon.value
         assert message._placeholder.object is message._object_panel
         assert len(edited_events) == 1
+
+    def test_non_text_widget_is_not_editable(self):
+        message = ChatMessage(object=Select(options=["a", "b"], value="a"), show_edit_icon=True)
+        assert not message.edit_icon.visible
+
+        message.edit_icon.value = True
+        assert not message.edit_icon.value
+        assert message.object.value == "a"
 
     @pytest.mark.parametrize("kind", ["svg", "pdf", "url"])
     def test_submit_edit_from_non_markdown_text_pane_renders_as_markdown(self, tmp_path, kind):

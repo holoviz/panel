@@ -33,6 +33,7 @@ from ..param import ParamFunction, ParamRef
 from ..viewable import Children, ServableMixin, Viewable
 from ..widgets.base import Widget
 from ..widgets.icon import ToggleIcon
+from ..widgets.input import TextAreaInput, TextInput
 from .icon import ChatCopyIcon, ChatReactionIcons
 from .input import ChatAreaInput
 from .utils import (
@@ -475,7 +476,7 @@ class ChatMessage(Pane):
         object_panel = self._object_panel
         if self._is_text_pane(object_panel) and isinstance(object_panel.object, str):
             return object_panel.object
-        if isinstance(object_panel, Widget) and isinstance(object_panel.value, str):
+        if isinstance(object_panel, (TextInput, TextAreaInput)):
             return object_panel.value
         return None
 
