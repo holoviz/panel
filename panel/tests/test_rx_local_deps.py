@@ -14,6 +14,11 @@ pytestmark = pytest.mark.skipif(
     reason='param does not support local rx dependencies'
 )
 
+requires_redefine = pytest.mark.skipif(
+    not hasattr(param.rx(None).rx, 'redefine'),
+    reason='param does not support rx.redefine'
+)
+
 
 def _watched(pane):
     return [
@@ -52,13 +57,14 @@ def test_param_ref_rx_loading_indicator_links_widgets():
     assert links[0].properties == {'value': 'loading'}
 
 
+@requires_redefine
 def test_param_ref_rx_redefine_relinks():
     slider = IntSlider(value=1)
     expr = slider.rx() + 1
     pane = ParamRef(expr, loading_indicator=True)
     old_link, = _links_to(slider, pane._inner_layout)
 
-    expr._notify_structure_change()
+    expr.rx.redefine(slider.rx() + 1)
 
     new_link, = _links_to(slider, pane._inner_layout)
     assert new_link is not old_link
@@ -87,19 +93,21 @@ def test_param_ref_rx_cleanup_unregisters():
     assert not expr._redefine_handles
 
 
+@requires_redefine
 def test_reactive_expr_redefine_rebuilds_widgets():
     slider = IntSlider(value=1)
     expr = slider.rx() + 1
     pane = ReactiveExpr(expr)
     old_layout = pane.layout[0]
 
-    expr._notify_structure_change()
+    expr.rx.redefine(slider.rx() + 2)
 
     assert pane.layout[0] is not old_layout
     widget_box = pane.layout[0][0]
     assert list(widget_box) == [slider]
 
 
+@requires_redefine
 def test_reactive_expr_redefine_picks_up_new_widgets():
     slider = IntSlider(value=1)
     text = TextInput(value='a')
@@ -107,11 +115,46 @@ def test_reactive_expr_redefine_picks_up_new_widgets():
     pane = ReactiveExpr(expr)
     assert list(pane.layout[0][0]) == [slider]
 
-    # Simulate a redefinition that introduces a new widget upstream
-    expr._operation = dict(expr._operation, args=(text.param.value,))
-    expr._notify_structure_change()
+    expr.rx.redefine(slider.rx().rx.pipe(str) + text.param.value.rx())
 
-    assert text in list(pane.layout[0][0])
+    assert list(pane.layout[0][0]) == [slider, text]
+
+
+@requires_redefine
+def test_reactive_expr_redefine_swaps_widgets_end_to_end():
+    a = IntSlider(value=1)
+    expr = a.param.value.rx() + 1
+    pane = ReactiveExpr(expr)
+    assert list(pane.layout[0][0]) == [a]
+
+    w = IntSlider(value=3)
+    expr.rx.redefine(w.param.value.rx() * 2)
+
+    assert list(pane.layout[0][0]) == [w]
+    assert expr.rx.dependencies == (w.param.value,)
+    output = pane.layout[0][1]
+    assert output._pane.object == 6
+    w.value = 5
+    assert output._pane.object == 10
+    a.value = 10
+    assert output._pane.object == 10
+
+
+@requires_redefine
+def test_param_ref_rx_loading_indicator_links_move_on_redefine():
+    old = IntSlider(value=1)
+    expr = old.rx() + 1
+    pane = ParamRef(expr, loading_indicator=True)
+    assert len(_links_to(old, pane._inner_layout)) == 1
+
+    new = IntSlider(value=2)
+    expr.rx.redefine(new.rx() * 10)
+
+    assert _links_to(old, pane._inner_layout) == []
+    link, = _links_to(new, pane._inner_layout)
+    assert link.properties == {'value': 'loading'}
+    new.value = 4
+    assert pane._pane.object == 40
 
 
 def test_reactive_expr_cleanup_unregisters():
