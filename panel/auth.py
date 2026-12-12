@@ -251,7 +251,8 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
         return external_url(self)
 
     async def get_authenticated_user(self, redirect_uri, client_id, state,
-                                     client_secret=None, code=None):
+                                     client_secret=None, code=None,
+                                     code_verifier=None):
         """
         Fetches the authenticated user
 
@@ -268,13 +269,19 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
           The client secret
         code: (str, optional)
           The response code from the server
+        code_verifier: (str, optional)
+          The PKCE code verifier
         """
         if code:
+            kwargs = {}
+            if code_verifier is not None:
+                kwargs['code_verifier'] = code_verifier
             user, _, _, _ = await self._fetch_access_token(
                 client_id,
                 redirect_uri,
                 client_secret=client_secret,
-                code=code
+                code=code,
+                **kwargs,
             )
             return user
 
@@ -301,7 +308,8 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
 
     async def _fetch_access_token(
         self, client_id, redirect_uri=None, client_secret=None, code=None,
-        refresh_token=None, username=None, password=None, user=None
+        refresh_token=None, username=None, password=None, user=None,
+        code_verifier=None
     ):
         """
         Fetches the access token.
@@ -344,8 +352,8 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
             params['client_secret'] = client_secret
         elif username:
             params.update(username=username, password=password)
-        else:
-            params['code_verifier'] = self.get_code_cookie()
+        if code and code_verifier:
+            params['code_verifier'] = code_verifier
 
         http = self.get_auth_http_client()
 
@@ -696,8 +704,27 @@ class CodeChallengeLoginHandler(GenericLoginHandler):
             log.warning("OAuth state mismatch: %s != %s", cookie_state, url_state)
             raise HTTPError(400, "OAuth state mismatch")
 
+        code_verifier = self.get_code_cookie() or None
+        if config.oauth_confidential:
+            client_secret = config.oauth_secret or None
+        else:
+            if config.oauth_secret:
+                log.warning(
+                    "oauth_secret is configured for %s, but oauth_confidential is False; "
+                    "omitting client_secret during token exchange.",
+                    type(self).__name__,
+                )
+            client_secret = None
+
         decoded_state = _deserialize_state(url_state)
-        user = await self.get_authenticated_user(redirect_uri, config.oauth_key, url_state, code=code)
+        user = await self.get_authenticated_user(
+            redirect_uri,
+            config.oauth_key,
+            url_state,
+            client_secret=client_secret,
+            code=code,
+            code_verifier=code_verifier,
+        )
         if user is None:
             raise HTTPError(403)
         log.debug("%s authorized user, redirecting to app.", type(self).__name__)
