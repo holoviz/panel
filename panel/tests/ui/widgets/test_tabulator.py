@@ -28,6 +28,7 @@ from panel.depends import bind
 from panel.io.model import JSCode
 from panel.io.state import state
 from panel.layout.base import Column
+from panel.layout.modal import Modal
 from panel.models.tabulator import _TABULATOR_THEMES_MAPPING
 from panel.pane import Markdown
 from panel.tests.util import get_ctrl_modifier, serve_component, wait_until
@@ -1054,6 +1055,38 @@ def test_tabulator_editors_tabulator_list_default(page):
     # There should be a select element with the list of unique values
     # found in the column.
     expect(page.locator('.tabulator-edit-list')).to_have_text('AB')
+
+
+def test_tabulator_editors_select_body_popup_above_modal(page):
+    # https://github.com/holoviz/panel/issues/8096
+    df = pd.DataFrame({'col': ['a']})
+    widget = Tabulator(
+        df, editors={'col': SelectEditor(options=['a', 'b', 'c'])},
+        container_popup=False, show_index=False
+    )
+    modal = Modal(widget)
+
+    serve_component(page, modal)
+    modal.open = True
+    expect(page.locator('#pnx_dialog_content')).to_be_visible()
+
+    page.locator('.tabulator-cell[tabulator-field="col"]').click()
+    item = page.locator('.tabulator-edit-list-item', has_text='c')
+    expect(item).to_be_visible()
+
+    # The list is appended to the body, outside the modal, so it must
+    # stack above the modal to be seen and clicked.
+    on_top = item.evaluate("""(el) => {
+        const box = el.getBoundingClientRect()
+        const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+        return el.contains(top)
+    }""")
+    assert on_top
+
+    item.click()
+    wait_until(lambda: widget.value.iloc[0, 0] == 'c', page)
+    # Picking an option must not close the modal
+    expect(page.locator('#pnx_dialog_content')).to_be_visible()
 
 
 def test_tabulator_editors_tabulator_multiselect(page, exception_handler_accumulator):
