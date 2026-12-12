@@ -217,3 +217,13 @@ def test_ui_holoviews_pane_keeps_overridden_default_widgets(panel_ui):
     pane = panel_ui.HoloViews(hmap, default_widgets={'discrete': RadioButtonGroup})
 
     assert type(pane.widget_box[0]) is RadioButtonGroup
+
+
+def test_tabulator_stylesheets_of_panel_material_ui_resolve(material):
+    from panel.widgets import Tabulator
+
+    params, _ = material.MaterialUIDesign().params(Tabulator())
+
+    # panel-material-ui's stylesheets are relative to its own module, not panel.ui's.
+    urls = [getattr(s, 'url', s) for s in params['stylesheets']]
+    assert [url for url in urls if url.startswith('css/')] == []
