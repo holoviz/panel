@@ -225,6 +225,61 @@ def test_bokeh_pane_theme_update_after_render(document, comm):
     assert fig.background_fill_color == 'red'
 
 
+def test_bokeh_pane_theme_survives_render_model(document, comm):
+    fig = figure()
+    custom_theme = Theme(json={'attrs': {'Plot': {'background_fill_color': 'red'}}})
+
+    with config.set(theme='dark'):
+        pane = pn.pane.Bokeh(fig, theme=custom_theme)
+        pane._render_model(document, comm=comm)
+
+    assert document.theme is custom_theme
+    assert fig.background_fill_color == 'red'
+
+
+def test_bokeh_pane_theme_survives_design_apply(document, comm):
+    fig = figure()
+    custom_theme = Theme(json={'attrs': {'Plot': {'background_fill_color': 'red'}}})
+
+    with config.set(theme='dark'):
+        pane = pn.pane.Bokeh(fig, theme=custom_theme)
+        row = pn.Row(pane)
+        root = row.get_root(document, comm=comm)
+        document.add_root(root)
+        row._design.apply(row, root)
+
+    assert document.theme is custom_theme
+    assert fig.background_fill_color == 'red'
+
+
+def test_bokeh_pane_theme_survives_template_server_doc(document):
+    from panel.template import VanillaTemplate
+
+    fig = figure()
+    custom_theme = Theme(json={'attrs': {'Plot': {'background_fill_color': 'red'}}})
+    pane = pn.pane.Bokeh(fig, theme=custom_theme)
+
+    tmpl = VanillaTemplate(main=[pane], theme='dark')
+    tmpl.server_doc(document)
+
+    assert document.theme is custom_theme
+    assert fig.background_fill_color == 'red'
+
+
+def test_template_applies_design_bokeh_theme_without_explicit_pane_theme(document):
+    from panel.template import VanillaTemplate
+    from panel.theme.base import BOKEH_DARK
+
+    fig = figure()
+    pane = pn.pane.Bokeh(fig)
+
+    tmpl = VanillaTemplate(main=[pane], theme='dark')
+    tmpl.server_doc(document)
+
+    assert document.theme._json == BOKEH_DARK
+    assert fig.background_fill_color == '#2b3035'
+
+
 def test_bokeh_pane_design_not_synced_to_model(document):
     fig = figure()
     pane = pn.pane.Bokeh(fig, design=Fast)
