@@ -37,6 +37,11 @@ from param.parameterized import (
 )
 from param.reactive import rx
 
+# param >= 2.5 can resolve an rx node to its private change trigger and
+# notify when the node's structure changes.
+_LOCAL_REFS = 'local' in inspect.signature(resolve_ref).parameters
+_RX_REDEFINE = hasattr(rx(None).rx, 'on_redefine')
+
 from .config import config
 from .io import state
 from .io.cache import is_equal
@@ -920,6 +925,8 @@ class ParamRef(ReplacementPane):
         super().__init__(object, **params)
         self._async_task = None
         self._run = 0
+        self._links = []
+        self._redefine_handle = None
         self._evaled = not (self.lazy or self.defer_load)
         self._link_object_params()
         if object is not None:
@@ -1024,7 +1031,7 @@ class ParamRef(ReplacementPane):
             if not scheduled:
                 self._inner_layout.loading = False
 
-    def _update_pane(self, *events):
+    def _unlink_object_params(self):
         callbacks = []
         for watcher in self._internal_callbacks:
             obj = watcher.cls if watcher.inst is None else watcher.inst
@@ -1033,8 +1040,28 @@ class ParamRef(ReplacementPane):
                 continue
             obj.param.unwatch(watcher)
         self._internal_callbacks = callbacks
+        for link in self._links:
+            link.unlink()
+        self._links = []
+        if self._redefine_handle is not None:
+            self._redefine_handle.unregister()
+            self._redefine_handle = None
+
+    def _update_pane(self, *events):
+        self._unlink_object_params()
         self._link_object_params()
         self._replace_pane()
+
+    def _on_redefine(self, node):
+        self._unlink_object_params()
+        self._link_object_params()
+
+    def _cleanup(self, root: Model | None = None) -> None:
+        super()._cleanup(root)
+        # The pane may still be rendered elsewhere, or rendered again later
+        if not self._models and self._redefine_handle is not None:
+            self._redefine_handle.unregister()
+            self._redefine_handle = None
 
     def _get_model(
         self, doc: Document, root: Model | None = None,
@@ -1048,6 +1075,8 @@ class ParamRef(ReplacementPane):
                     threaded=bool(state._thread_pool)
                 )
             self._replace_pane(force=not deferred)
+        # Re-register in case a cleanup dropped the handle
+        self._register_redefine()
         return super()._get_model(doc, root, parent, comm)
 
     def _link_object_params(self):
@@ -1065,18 +1094,34 @@ class ParamRef(ReplacementPane):
                 "actual parameter object not the current value, i.e. use "
                 "object.param.parameter not object.parameter."
             )
-        grouped = defaultdict(list)
-        for dep in dep_params:
-            grouped[id(dep.owner)].append(dep)
-        for group in grouped.values():
+        # Watch only an rx node's change trigger, but link the loading
+        # indicator to the widgets it depends on upstream.
+        watch_params = resolve_ref(self.object, local=True) if _LOCAL_REFS else dep_params
+        for group in self._group_by_owner(watch_params):
             pobj = group[0].owner
             watcher = pobj.param.watch(self._replace_pane, [dep.name for dep in group])
-            if isinstance(pobj, Reactive) and self.loading_indicator:
+            self._internal_callbacks.append(watcher)
+        if self.loading_indicator:
+            for group in self._group_by_owner(dep_params):
+                pobj = group[0].owner
+                if not isinstance(pobj, Reactive):
+                    continue
                 props = {dep.name: 'loading' for dep in group
                          if dep.name in pobj._linkable_params}
                 if props:
-                    pobj.jslink(self._inner_layout, **props)
-            self._internal_callbacks.append(watcher)
+                    self._links.append(pobj.jslink(self._inner_layout, **props))
+        self._register_redefine()
+
+    def _register_redefine(self):
+        if _RX_REDEFINE and isinstance(self.object, rx) and self._redefine_handle is None:
+            self._redefine_handle = self.object.rx.on_redefine(self._on_redefine)
+
+    @staticmethod
+    def _group_by_owner(params):
+        grouped = defaultdict(list)
+        for dep in params:
+            grouped[id(dep.owner)].append(dep)
+        return list(grouped.values())
 
 
 @param.depends(config.param.defer_load, watch=True)
@@ -1281,15 +1326,34 @@ class ReactiveExpr(Pane):
     _unpack: t.ClassVar[bool] = False
 
     def __init__(self, object=None, **params):
+        self._redefine_handle = None
         super().__init__(object=object, **params)
         self._update_layout()
 
     @param.depends('center', 'object', 'widget_layout', 'widget_location', watch=True)
     def _update_layout(self, *events):
+        if self._redefine_handle is not None:
+            self._redefine_handle.unregister()
+            self._redefine_handle = None
         if self.object is None:
             self.layout[:] = []
         else:
             self.layout[:] = [self._generate_layout()]
+            self._register_redefine()
+
+    def _register_redefine(self):
+        if _RX_REDEFINE and self.object is not None and self._redefine_handle is None:
+            self._redefine_handle = self.object.rx.on_redefine(self._on_redefine)
+
+    def _on_redefine(self, node):
+        # Upstream widgets may have been added or removed
+        self.layout[:] = [self._generate_layout()]
+
+    def _cleanup(self, root: Model | None = None) -> None:
+        super()._cleanup(root)
+        if not self._models and self._redefine_handle is not None:
+            self._redefine_handle.unregister()
+            self._redefine_handle = None
 
     @classmethod
     def applies(cls, object):
@@ -1368,6 +1432,7 @@ class ReactiveExpr(Pane):
         self, doc: Document, root: Model | None = None,
         parent: Model | None = None, comm: Comm | None = None
     ) -> Model:
+        self._register_redefine()
         return self.layout._get_model(doc, root, parent, comm)
 
     def _generate_layout(self):
