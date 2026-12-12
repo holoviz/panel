@@ -981,10 +981,10 @@ class Viewable(Renderable, Layoutable, ServableMixin):
             doc = Document()
         if comm is None:
             comm = state._comm_manager.get_server_comm()
-        model = self.get_root(doc, comm)
-
         if self._design and self._design.theme.bokeh_theme:
             doc.theme = self._design.theme.bokeh_theme
+
+        model = self.get_root(doc, comm)
 
         if config.embed:
             embed_state(self, model, doc,

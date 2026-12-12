@@ -219,6 +219,12 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         col._hooks.append(self._design._apply_hooks)
         ref = preprocess_root.ref['id']
 
+        # Apply the design's Bokeh theme before rendering items so explicit
+        # Bokeh pane themes override it rather than being overwritten.
+        theme = self._design.theme
+        if theme and theme.bokeh_theme:
+            document.theme = theme.bokeh_theme
+
         # Add all render items to the document
         objs, models = [], []
         stylesheets, sizing_modes = {}, {}
@@ -272,13 +278,6 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         col.objects = objs
         preprocess_root.children[:] = models
         preprocess_root.document = document
-        # The design hook appended to the fake root applies the design to
-        # every render item when the root is preprocessed, so applying it
-        # explicitly as well walked the whole tree twice. Only the document
-        # theme, which the hook does not set, is applied here.
-        theme = self._design.theme
-        if theme and theme.bokeh_theme:
-            document.theme = theme.bokeh_theme
         col._preprocess(preprocess_root)
         col._documents[document] = preprocess_root
         document.on_session_destroyed(col._server_destroy) # type: ignore
@@ -784,8 +783,6 @@ class BasicTemplate(BaseTemplate):
         document = super()._init_doc(doc, comm, title, notebook, location)
         if self.notifications:
             state._notifications[document] = self.notifications
-        if self._design.theme.bokeh_theme:
-            document.theme = self._design.theme.bokeh_theme
         with set_curdoc(document):
             config.design = type(self._design)
         return document

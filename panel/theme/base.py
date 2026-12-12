@@ -6,6 +6,7 @@ import functools
 import importlib
 import os
 import pathlib
+import sys
 import typing as t
 import weakref
 
@@ -675,7 +676,9 @@ class Design(param.Parameterized, ResourceComponent):
         with doc.models.freeze():
             self._reapply(viewable, root, isolated=isolated, cache=cache)
             if self.theme and self.theme.bokeh_theme and doc:
-                doc.theme = self.theme.bokeh_theme
+                bokeh_cls = getattr(sys.modules.get('panel.pane.plot'), 'Bokeh', None)
+                if bokeh_cls is None or not any(p.theme for p in viewable.select(bokeh_cls)):
+                    doc.theme = self.theme.bokeh_theme
 
     def apply_bokeh_theme_to_model(self, model: Model, theme_override=None):
         """
