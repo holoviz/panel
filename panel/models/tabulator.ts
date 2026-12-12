@@ -458,6 +458,24 @@ const EL_CLIENT_RESIZE_EPSILON_PX = 3
 const ROOT_READY_TIMEOUT_MS = 250
 const RESIZE_BLOCKED_FRAMES = 10
 
+const BODY_POPUP_STYLE_ID = "pnx-tabulator-body-popup"
+
+/**
+ * With `container_popup=False` Tabulator appends its popups (editor lists,
+ * menus) to the document body. Tabulator's own CSS gives them `z-index: 10000`,
+ * which puts them behind a Panel Modal (`z-index` up to 100003), so a table
+ * inside a Modal could not use its select editors (#8096).
+ */
+function ensure_body_popup_style(): void {
+  if (document.getElementById(BODY_POPUP_STYLE_ID) != null) {
+    return
+  }
+  const style = document.createElement("style")
+  style.id = BODY_POPUP_STYLE_ID
+  style.textContent = "body > .tabulator-popup-container { z-index: 100004; }"
+  document.head.appendChild(style)
+}
+
 export class DataTabulatorView extends HTMLBoxView {
   declare model: DataTabulator
 
@@ -1121,6 +1139,9 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   getConfiguration(): any {
+    if (!this.model.container_popup) {
+      ensure_body_popup_style()
+    }
     // Only use selectable mode if explicitly requested otherwise manually handle selections
     // Tabulator only skips marking rows as selectable (class and hover styling) for exactly false
     const selectableRows = this.model.select_mode === "toggle" ? true : (this.model.select_mode === false ? false : NaN)

@@ -1603,7 +1603,9 @@ class Tabulator(BaseTable):
 
     container_popup = param.Boolean(default=True, doc="""
         If True, popups will appear within the table container, otherwise
-        popups will be appended to the body element of the DOM.""")
+        popups will be appended to the body element of the DOM. Set it to
+        False when a container cuts off the popups, e.g. a table inside a
+        Modal.""")
 
     expanded = param.List(default=[], item_type=int, nested_refs=True, doc="""
         List of expanded rows, only applicable if a row_content function
