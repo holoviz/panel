@@ -271,13 +271,27 @@ class Design(param.Parameterized, ResourceComponent):
 
     @classmethod
     def _resolve_stylesheets(cls, value, defining_cls, inherited):
-        from ..io.resources import resolve_stylesheet
+        from ..io.resources import (
+            _is_file_path, resolve_custom_path, resolve_stylesheet,
+        )
         stylesheets = []
         for stylesheet in value:
             if stylesheet is Inherit:
                 stylesheets.extend(inherited)
                 continue
-            resolved = resolve_stylesheet(defining_cls, stylesheet, 'modifiers')
+            owner = defining_cls
+            path = os.fspath(stylesheet)
+            if (not path.startswith('http') and _is_file_path(path)
+                    and resolve_custom_path(defining_cls, path) is None):
+                # A subclass that copies its parent's modifiers, e.g.
+                # {**Parent.modifiers, ...}, also copies paths relative
+                # to the parent's module.
+                owner = next(
+                    (base for base in defining_cls.__mro__[1:]
+                     if 'modifiers' in vars(base) and resolve_custom_path(base, path)),
+                    defining_cls
+                )
+            resolved = resolve_stylesheet(owner, stylesheet, 'modifiers')
             if resolved not in stylesheets:
                 stylesheets.append(resolved)
         return stylesheets

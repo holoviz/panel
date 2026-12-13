@@ -162,7 +162,13 @@ def test_tabulator_in_unmanaged_host_matches_served_app(page, panel_ui):
     unmanaged = page.locator('.tabulator-header').evaluate(TABULATOR_HEADER_STYLE)
 
     assert unmanaged == served
-    assert served[0] != 'rgba(0, 0, 0, 0)'
+    from panel.ui.theme import _MATERIAL_TABULATOR_STYLED
+    if _MATERIAL_TABULATOR_STYLED:
+        # panel-material-ui's stylesheet draws the header on the table's
+        # surface, Tabulator's own theme draws it grey.
+        assert served[0] == 'rgba(0, 0, 0, 0)'
+    else:
+        assert served[0] != 'rgba(0, 0, 0, 0)'
 
 
 LUMINANCE = """el => {
