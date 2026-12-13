@@ -37,6 +37,20 @@ myextension = "panel_myextension"
 
 Once the package is installed, `pn.extension('myextension')` imports `panel_myextension` and marks the extension as loaded, so its resources are included in notebooks and served apps without a separate import. Panel only reads the group when a name it does not ship itself is requested, and its own extensions always take priority over a registered name.
 
+## Add components to `panel.ui`
+
+Your package can also make its components importable from the `panel.ui` namespace, Panel's Material UI component library, by registering them in the `panel.ui.pane`, `panel.ui.widgets` or `panel.ui.layout` entry point group. The entry point name is the name of the component and its value the `module:attribute` defining it:
+
+```toml
+[project.entry-points."panel.ui.pane"]
+MyPane = "panel_myextension:MyPane"
+
+[project.entry-points."panel.ui.widgets"]
+MyWidget = "panel_myextension:MyWidget"
+```
+
+Once the package is installed, `from panel.ui.pane import MyPane` and `from panel.ui import MyPane` both import `panel_myextension.MyPane`. Components are only imported when requested, and names `panel.ui` already defines always take priority over a registered one.
+
 ## Example extensions
 
 Browse the [panel-extensions](https://github.com/orgs/panel-extensions/repositories) organization on GitHub to see community extensions built on Panel's custom component APIs. You may also open a PR to add your custom extension below.

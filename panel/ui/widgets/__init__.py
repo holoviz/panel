@@ -1,6 +1,8 @@
 """
 Material UI widgets, plus the classic widgets that have no Material equivalent.
 """
+from typing import Any
+
 from panel_material_ui.widgets import (
     ArrayInput, AutocompleteInput, Avatar, Breadcrumbs, Button, ButtonIcon,
     Checkbox, CheckBoxGroup, CheckButtonGroup, Chip, CircularProgress,
@@ -26,6 +28,7 @@ from ...widgets import (
     Tabulator, Terminal, TextEditor, TextToSpeech, TooltipIcon, Trend,
     Utterance, VideoStream, Voice, Widget, WidgetBase,
 )
+from .. import _registry
 from ..indicators import Tqdm
 from .debugger import Debugger
 
@@ -149,3 +152,11 @@ except ImportError:  # panel-material-ui < 0.18
     pass
 else:
     __all__ = tuple(sorted((*__all__, "NavigationRail"), key=str.lower))
+
+
+def __getattr__(name: str) -> Any:
+    return _registry.resolve('widgets', name)
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *_registry.names('widgets')})

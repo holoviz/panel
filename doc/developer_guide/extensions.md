@@ -8,6 +8,7 @@ Panel supports a number of entrypoint groups which can be used by external packa
  - panel.io.rest
  - panel.extension
  - panel.extensions
+ - panel.ui.pane, panel.ui.widgets and panel.ui.layout
 
 ### Authentication plugins
 
@@ -47,3 +48,18 @@ myextension = "panel_myextension"
 Unlike the `panel.extension` group, the module is only imported when its name is requested, and Panel only reads the group the first time a name it does not ship itself is requested. The extension is then treated like a built-in one: it is recorded as loaded for the session and components with a matching `_extension_name` count as loaded.
 
 An entry point named after an extension Panel ships is ignored, so a package that took over an extension Panel used to ship can register its name while Panel versions that still ship it keep using their own copy. If several packages register the same name the first one found is used and a warning is emitted. Requesting the name of an extension that moved out of Panel without the package that now provides it raises an `ImportError` with the `pip install` command.
+
+### `panel.ui` components
+
+The `panel.ui.pane`, `panel.ui.widgets` and `panel.ui.layout` groups add components to the matching `panel.ui` module. The entry point name is the name the component is imported under and its value the `module:attribute` defining it:
+
+```toml
+[project.entry-points."panel.ui.pane"]
+MyPane = "panel_myextension:MyPane"
+```
+
+The component can then be imported both from its module and from the flat namespace, `from panel.ui.pane import MyPane` and `from panel.ui import MyPane`. Panel reads the three groups once, the first time a name the namespaces do not define is requested, and only imports a component when it is requested. Registered names are listed by `dir()` but not added to `__all__`, so `from panel.ui import *` does not import every installed extension.
+
+A name `panel.ui` already defines in any of the three modules or the flat namespace is ignored, so a registered pane cannot shadow `panel.ui.Button`. If several packages register the same name in one group the first one found is used and a warning is emitted. A name registered in several groups resolves to its own component in each module, while the flat namespace takes the first of `pane`, `widgets` and `layout` and warns if they differ. A registered component that fails to import raises an `ImportError` naming the package and entry point.
+
+A registered pane only takes part in `pn.panel` type detection once its module has been imported. A package that provides panes should therefore also register a `panel.extensions` name that imports them, so that `pn.extension('myextension')` makes `pn.panel(obj)` pick the pane.

@@ -11,9 +11,15 @@ Components are available both flat and per module::
 
     from panel.ui import Button
     from panel.ui.widgets import Button
+
+Separately installed packages can register further components through the
+``panel.ui.pane``, ``panel.ui.widgets`` and ``panel.ui.layout`` entry point
+groups.
 """
 import sys
 import types
+
+from typing import Any
 
 import param
 
@@ -43,8 +49,8 @@ _prior_design = _global_design()
 _prior_notification_type = type(state)._notification_type
 
 from . import (  # noqa
-    base, chat, indicators, layout, notifications, pane, template, theme,
-    widgets, wrappers,
+    _registry, base, chat, indicators, layout, notifications, pane, template,
+    theme, widgets, wrappers,
 )
 from .chat import (
     ChatAreaInput, ChatFeed, ChatInterface, ChatMessage, ChatReactionIcons,
@@ -291,25 +297,33 @@ __all__: tuple[str, ...] = (
     "YT",
 )
 
-if hasattr(wrappers, 'Fullscreen'):
+if 'Fullscreen' in wrappers.__all__:
     from .wrappers import Fullscreen  # noqa: F401
     __all__ = tuple(sorted((*__all__, "Fullscreen"), key=str.lower))
 
-if hasattr(pane, 'Table'):
+if 'Table' in pane.__all__:
     from .pane import Table  # noqa: F401
     __all__ = tuple(sorted((*__all__, "Table"), key=str.lower))
 
-if hasattr(pane, 'Traceback'):
+if 'Traceback' in pane.__all__:
     from .pane import Traceback  # noqa: F401
     __all__ = tuple(sorted((*__all__, "Traceback"), key=str.lower))
 
-if hasattr(widgets, 'CommandPalette'):
+if 'CommandPalette' in widgets.__all__:
     from .widgets import CommandPalette  # noqa: F401
     __all__ = tuple(sorted((*__all__, "CommandPalette"), key=str.lower))
 
-if hasattr(widgets, 'NavigationRail'):
+if 'NavigationRail' in widgets.__all__:
     from .widgets import NavigationRail  # noqa: F401
     __all__ = tuple(sorted((*__all__, "NavigationRail"), key=str.lower))
+
+
+def __getattr__(name: str) -> Any:
+    return _registry.resolve(None, name)
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *_registry.names()})
 
 
 def _select_design():
