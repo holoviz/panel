@@ -95,3 +95,25 @@ def test_tabulator_remove_constant_date_filter():
     table.remove_filter(date)
 
     assert len(table.current_view) == 5
+
+
+@pytest.mark.parametrize("tz, day", [
+    # Midnight is skipped when DST starts
+    ("America/Santiago", dt.date(2024, 9, 8)),
+    # Midnight occurs twice when DST ends
+    ("America/Havana", dt.date(2025, 11, 2)),
+])
+def test_tabulator_date_filter_on_dst_transition_day(tz, day):
+    days = [day - dt.timedelta(days=1), day, day + dt.timedelta(days=1)]
+    df = pd.DataFrame({
+        "A": [0, 1, 2],
+        "D": pd.to_datetime([f"{d} 12:00" for d in days]).tz_localize(tz),
+    })
+    starts_on_day = Tabulator(df)
+    ends_on_day = Tabulator(df)
+
+    starts_on_day.add_filter((day, None), "D")
+    ends_on_day.add_filter((None, day), "D")
+
+    assert list(starts_on_day.current_view["A"]) == [1, 2]
+    assert list(ends_on_day.current_view["A"]) == [0]

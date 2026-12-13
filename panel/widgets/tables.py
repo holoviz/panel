@@ -193,7 +193,8 @@ def _match_datetime_column(value: t.Any, column: pd.Series) -> t.Any:
 
     pandas raises when comparing a datetime64 column with a date (and never
     finds a date equal to a datetime), e.g. for the value of a DatePicker or
-    DateRangePicker, so use midnight of that day in the column's timezone.
+    DateRangePicker, so use the start of that day in the column's timezone:
+    its first instant, even when a DST change skips or repeats midnight.
     """
     if (
         column.dtype.kind != 'M'
@@ -204,7 +205,9 @@ def _match_datetime_column(value: t.Any, column: pd.Series) -> t.Any:
     import pandas as pd
     timestamp = pd.Timestamp(value)
     tz = getattr(column.dtype, 'tz', None)
-    return timestamp if tz is None else timestamp.tz_localize(tz)
+    if tz is None:
+        return timestamp
+    return timestamp.tz_localize(tz, ambiguous=True, nonexistent='shift_forward')
 
 
 class BaseTable(ReactiveData, Widget):
