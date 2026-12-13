@@ -219,7 +219,6 @@ def test_debugger_detaches_handler_on_cleanup(panel_ui, document, comm, logger):
     ('JSON', 'json_mui.css'),
     ('JSONEditor', 'jsoneditor_mui.css'),
     ('Markdown', 'markdown_mui.css'),
-    ('Tabulator', 'tabulator_mui.css'),
     ('Terminal', 'terminal_mui.css'),
     ('TextEditor', 'texteditor_mui.css'),
 ])
@@ -236,9 +235,24 @@ def test_classic_components_get_material_stylesheets(panel_ui, component, styles
 
 
 def test_tabulator_keeps_material_theme(panel_ui):
+    from panel_material_ui.theme import MaterialDesign
+
     params = panel_ui.MaterialUIDesign().params(panel_ui.Tabulator())[0]
 
-    assert params['theme'] == 'materialize'
+    assert params['theme'] == MaterialDesign.modifiers[panel_ui.Tabulator]['theme']
+
+
+def test_tabulator_gets_material_stylesheet(panel_ui):
+    from panel_material_ui.theme import MaterialDesign
+
+    stylesheets = [
+        stylesheet_url(s) for s in panel_ui.MaterialUIDesign().params(panel_ui.Tabulator())[0]['stylesheets']
+        if not isinstance(s, str)
+    ]
+
+    classic = f'{CDN_DIST}css/tabulator_mui.css' in stylesheets
+    assert classic is (MaterialDesign.modifiers[panel_ui.Tabulator]['theme'] == 'materialize')
+    assert f'{CDN_DIST}bundled/theme/material.css' in stylesheets
 
 
 def test_widgetbox_disables_its_widgets(panel_ui):

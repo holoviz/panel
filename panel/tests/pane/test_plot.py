@@ -1,6 +1,10 @@
 from unittest.mock import Mock
 
-from bokeh.models import Div, Row as BkRow
+import pytest
+
+from bokeh.events import Tap
+from bokeh.layouts import column as bk_column
+from bokeh.models import ColumnDataSource, Div, Row as BkRow
 from bokeh.plotting import figure
 from bokeh.themes import Theme
 
@@ -42,6 +46,162 @@ def test_bokeh_pane(document, comm):
     # Cleanup
     pane._cleanup(row)
     assert pane._models == {}
+
+
+@pytest.mark.parametrize('update', ['objects', 'pop', 'replace'])
+def test_bokeh_callbacks_survive_layout_updates(document, update):
+    plots = [figure() for _ in range(3)]
+    taps, names = [], []
+
+    def on_tap(event):
+        taps.append(event.model)
+
+    def on_name_change(attr, old, new):
+        names.append(new)
+
+    for plot in plots:
+        plot.on_event(Tap, on_tap)
+        plot.on_change('name', on_name_change)
+
+    row = pn.Row(plots[0])
+    outer = pn.Column(row)
+    document.add_root(outer.get_root(document))
+
+    for n in range(2, len(plots) + 1):
+        plot = plots[n - 1]
+        layout = pn.Row if n == 2 else pn.Column
+        if update == 'objects':
+            row.objects = plots[:n]
+        elif update == 'pop':
+            outer.append(layout(outer.pop(), plot))
+        else:
+            outer[-1] = layout(outer[-1], plot)
+
+        taps.clear()
+        names.clear()
+        expected_names = [f'{n}-{i}' for i in range(n)]
+        for current, name in zip(plots[:n], expected_names):
+            assert current.document is document
+            current._trigger_event(Tap(model=current))
+            current.name = name
+
+        assert taps == plots[:n]
+        assert names == expected_names
+
+
+@pytest.mark.parametrize('replace', [False, True], ids=['remove-pane', 'replace-object'])
+def test_bokeh_notebook_cleanup_restores_callbacks(document, comm, replace):
+    plot = figure()
+
+    def on_tap(event):
+        pass
+
+    def on_name_change(attr, old, new):
+        pass
+
+    plot.on_event(Tap, on_tap)
+    plot.on_change('name', on_name_change)
+    pane = pn.pane.Bokeh(bk_column(plot))
+    row = pn.Row(pane)
+    document.add_root(row.get_root(document, comm=comm))
+
+    assert len(plot._event_callbacks['tap']) == 1
+    assert plot._event_callbacks['tap'][0] is not on_tap
+    assert len(plot._callbacks['name']) == 1
+    assert plot._callbacks['name'][0] is not on_name_change
+
+    if replace:
+        pane.object = Div()
+    else:
+        row.clear()
+
+    assert plot._event_callbacks['tap'] == [on_tap]
+    assert plot._callbacks['name'] == [on_name_change]
+
+
+def test_bokeh_notebook_shared_model_keeps_single_callback_wrapper(document, comm):
+    source = ColumnDataSource(data={'x': [0, 1], 'y': [0, 1]})
+
+    def on_data_change(attr, old, new):
+        pass
+
+    source.on_change('data', on_data_change)
+    plots = [figure(), figure()]
+    for plot in plots:
+        plot.line('x', 'y', source=source)
+
+    row = pn.Row(plots[0])
+    document.add_root(row.get_root(document, comm=comm))
+    wrapped, = source._callbacks['data']
+    assert wrapped is not on_data_change
+
+    row.append(plots[1])
+    assert source._callbacks['data'] == [wrapped]
+    row.pop(0)
+    assert source._callbacks['data'] == [wrapped]
+    row.clear()
+    assert source._callbacks['data'] == [on_data_change]
+
+
+def test_bokeh_notebook_callback_can_remove_own_pane(document, comm, monkeypatch):
+    monkeypatch.setattr(comm, '_comm', Mock())
+    plot = figure()
+    row = pn.Row(plot)
+
+    def on_tap():
+        row.clear()
+
+    plot.on_event(Tap, on_tap)
+    document.add_root(row.get_root(document, comm=comm))
+    document.hold()
+
+    plot._trigger_event(Tap(model=plot))
+
+    assert len(row) == 0
+    assert plot._event_callbacks['tap'] == [on_tap]
+
+
+def test_bokeh_notebook_callback_releases_hold(document, comm, monkeypatch):
+    monkeypatch.setattr(comm, '_comm', Mock())
+    plot = figure()
+    plot.on_event(Tap, lambda: None)
+    document.add_root(pn.Row(plot).get_root(document, comm=comm))
+
+    plot._trigger_event(Tap(model=plot))
+
+    assert document.callbacks.hold_value is None
+
+
+def test_bokeh_notebook_callback_keeps_existing_hold(document, comm, monkeypatch):
+    monkeypatch.setattr(comm, '_comm', Mock())
+    plot = figure()
+    plot.on_event(Tap, lambda: None)
+    document.add_root(pn.Row(plot).get_root(document, comm=comm))
+    document.hold('collect')
+
+    plot._trigger_event(Tap(model=plot))
+
+    assert document.callbacks.hold_value == 'collect'
+
+
+def test_bokeh_notebook_callback_error_pushes_and_releases_hold(document, comm, monkeypatch):
+    monkeypatch.setattr(comm, '_comm', Mock())
+    plot = figure()
+
+    def on_tap():
+        plot.title.text = 'Updated'
+        raise ValueError('Callback failed')
+
+    monkeypatch.setattr(comm, 'send', Mock())
+    plot.on_event(Tap, on_tap)
+    document.add_root(pn.Row(plot).get_root(document, comm=comm))
+
+    with pytest.raises(ValueError):
+        plot._trigger_event(Tap(model=plot))
+
+    assert document.callbacks.hold_value is None
+    assert comm.send.called
+    assert plot._event_callbacks['tap'][0] is not on_tap
 
 
 def test_bokeh_pane_theme_survives_attach(document, comm):

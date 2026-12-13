@@ -12,9 +12,20 @@ from panel import config
 from panel.widgets import (
     DateRangeSlider, DateSlider, DatetimeRangeSlider, DatetimeSlider,
     DiscretePlayer, DiscreteSlider, EditableFloatSlider, EditableIntSlider,
-    EditableRangeSlider, FloatInput, FloatSlider, IntInput, IntSlider, Player,
-    RangeSlider, StaticText,
+    EditableRangeSlider, FloatInput, FloatSlider, IntInput, IntRangeSlider,
+    IntSlider, Player, RangeSlider, StaticText,
 )
+
+
+@pytest.mark.parametrize('widget', [
+    FloatSlider, IntSlider, RangeSlider, IntRangeSlider, DateRangeSlider,
+    DatetimeRangeSlider, EditableFloatSlider, EditableIntSlider,
+    EditableRangeSlider, FloatInput, IntInput, Player,
+])
+@pytest.mark.parametrize('step', [0, -1])
+def test_widget_step_must_be_positive(widget, step):
+    with pytest.raises(ValueError, match='step'):
+        widget(step=step)
 
 
 def test_float_slider_from_list():

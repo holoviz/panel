@@ -9,7 +9,11 @@ from tqdm.contrib.concurrent import process_map
 
 import panel as pn
 
-from panel.widgets import Tqdm
+from panel.config import config
+from panel.theme import (
+    Bootstrap, Design, Material, Native,
+)
+from panel.widgets import Progress, Tqdm
 
 
 def test_tqdm():
@@ -26,6 +30,35 @@ def test_tqdm():
     assert isinstance(tqdm.text_pane, pn.pane.Str)
     assert isinstance(tqdm.layout, pn.Row)
 
+
+def test_tqdm_layout_follows_configured_design():
+    with config.set(design=Material):
+        tqdm = Tqdm()
+        assert isinstance(tqdm.layout._design, Material)
+        assert isinstance(tqdm.text_pane._design, Material)
+
+
+def test_tqdm_forwards_explicit_design_to_layout():
+    tqdm = Tqdm(design=Bootstrap)
+    assert isinstance(tqdm.layout._design, Bootstrap)
+
+    with config.set(design=Material):
+        tqdm = Tqdm(design=None)
+        assert isinstance(tqdm.layout._design, Native)
+
+
+def test_tqdm_progress_resolves_from_design():
+    class AlternateProgress(Progress):
+        pass
+
+    design = type('AlternateDesign', (Design,), {'component_mapping': {Progress: AlternateProgress}})
+    with config.set(design=design):
+        tqdm = Tqdm()
+    assert type(tqdm.progress) is AlternateProgress
+
+    for _ in tqdm(range(2)):
+        pass
+    assert tqdm.progress.value == tqdm.max == 2
 
 def test_process_map():
     pytest.skip('Skip due to issues pickling callers on Parameterized objects.')

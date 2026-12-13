@@ -185,6 +185,20 @@ REST_PROVIDERS = {
     'param': param_rest_provider
 }
 
-# Populate REST Providers from external extensions
-for entry_point in entry_points_for('panel.io.rest'):
-    REST_PROVIDERS[entry_point.name] = entry_point.load()
+
+def get_rest_provider(name: str):
+    """
+    Returns the REST provider with the given name.
+
+    Providers registered by other packages under the 'panel.io.rest'
+    entry point are only imported when they are requested, so that
+    importing them cannot change the configuration of every server.
+    """
+    if name not in REST_PROVIDERS:
+        for entry_point in entry_points_for('panel.io.rest'):
+            if entry_point.name == name:
+                REST_PROVIDERS[name] = entry_point.load()
+                break
+        else:
+            raise ValueError(f"rest-provider {name!r} not recognized.")
+    return REST_PROVIDERS[name]

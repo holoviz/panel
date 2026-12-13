@@ -4,9 +4,10 @@ import pytest
 hv = pytest.importorskip('holoviews')
 
 from panel.layout import Column, Row
+from panel.links import Callback
 from panel.pane import HoloViews
 from panel.param import ParamMethod
-from panel.pipeline import Pipeline, find_route
+from panel.pipeline import Pipeline, PipelineError, find_route
 from panel.widgets import Button, Select
 
 
@@ -129,6 +130,15 @@ def test_pipeline_from_classes():
     assert isinstance(stage, Row)
     assert isinstance(stage[1], ParamMethod)
     assert stage[1].object() == '5 * 5 = 25'
+
+
+def test_pipeline_progress_background_transparent():
+    pipeline = Pipeline([('Stage 1', Stage1), ('Stage 2', Stage2)])
+    progress = pipeline.layout[0][1]
+
+    fig = hv.renderer('bokeh').get_plot(progress.object).state
+    assert fig.background_fill_alpha == 0
+    assert fig.border_fill_alpha == 0
 
 
 def test_pipeline_from_instances():
@@ -648,3 +658,14 @@ def test_pipeline_multi_input_stage_ignores_abandoned_branch():
     assert pipeline._route == ['A', 'C']
     assert pipeline._state.x == 1
     assert pipeline._state.bout == 0
+
+
+def test_pipeline_error_button_passes_message_as_argument():
+    pipeline = Pipeline([('Stage 1', Stage1), ('Stage 2', Stage2)])
+    message = "`; document.title = 'XSS'; `${document.title}"
+
+    button = pipeline._get_error_button(PipelineError(message))
+
+    callback = Callback.registry[button][0]
+    assert callback.code == {'event:button_click': 'alert(traceback)'}
+    assert callback.args == {'traceback': message}

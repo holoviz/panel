@@ -11,6 +11,7 @@ import pathlib
 import re
 import shutil
 import tarfile
+import warnings
 import zipfile
 
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +26,6 @@ from urllib3.util import Retry
 
 from .config import config, panel_extension
 from .io.resources import CDN_DIST, RESOURCE_URLS
-from .models.tabulator import TABULATOR_VERSION
 from .reactive import ReactiveHTML
 from .template.base import BasicTemplate
 from .theme import Design
@@ -78,15 +78,39 @@ def _session():
         return session
 
 
+def _insecure_downloads():
+    return os.environ.get('PANEL_BUNDLE_INSECURE', '').strip().lower() in ('1', 'true', 'yes')
+
+
 def _download(url):
+    """
+    Fetches a url, returning a (response, error) pair.
+
+    Certificate verification is only disabled when PANEL_BUNDLE_INSECURE is
+    set, for builds behind a TLS-inspecting proxy that cannot be given a CA
+    bundle via REQUESTS_CA_BUNDLE or SSL_CERT_FILE.
+    """
+    kwargs = {}
+    if _insecure_downloads():
+        kwargs['verify'] = False
+        warnings.warn(
+            'PANEL_BUNDLE_INSECURE is set, TLS certificate verification is '
+            f'disabled for the download of {url}.', stacklevel=2
+        )
     try:
-        response, error = _session().get(url, timeout=10), None
-    except Exception:
-        try:
-            response, error = _session().get(url, verify=False, timeout=10), None
-        except Exception as e:
-            response, error = None, e
-    return response, error
+        return _session().get(url, timeout=10, **kwargs), None
+    except Exception as e:
+        return None, e
+
+
+def _ssl_hint(error):
+    if isinstance(error, requests.exceptions.SSLError):
+        return (
+            ' Certificate verification failed; point REQUESTS_CA_BUNDLE or '
+            'SSL_CERT_FILE at a CA bundle that trusts your proxy, or set '
+            'PANEL_BUNDLE_INSECURE=1 to disable verification.'
+        )
+    return ''
 
 
 # Regex to search and replace the sourceMappingURL
@@ -208,7 +232,7 @@ def _write_license(spec, index):
     response, error = _download(f'{npm_cdn}/{spec}/package.json')
     if error or not response.ok:
         msg = f'Failed to fetch package metadata for {spec}, cannot determine its license.'
-        raise ConnectionError(msg) from error
+        raise ConnectionError(msg + _ssl_hint(error)) from error
     meta = json.loads(response.content)
     name, version = meta.get('name', spec), meta.get('version', '')
     spdx = meta.get('license')
@@ -280,7 +304,7 @@ def _write_bundled_files(name, files, explicit_dir=None, ext=None):
 
         response, error = _download(bundle_file)
         if error:
-            msg =  f"Failed to fetch {name} dependency: {bundle_file}. Errored with {error}."
+            msg = f"Failed to fetch {name} dependency: {bundle_file}. Errored with {error}.{_ssl_hint(error)}"
             raise ConnectionError(msg) from error
         if not response.ok:
             # A CDN answers a missing file with an error document and a 4xx
@@ -613,16 +637,6 @@ def bundle_icons(verbose=False, external=True, download_list=None):
     for icon in glob.glob(str(icon_dir / '*')):
         shutil.copyfile(icon, dest_dir / os.path.basename(icon))
 
-def patch_tabulator():
-    path = BUNDLE_DIR / 'datatabulator' / f'tabulator-tables@{TABULATOR_VERSION}' / 'dist' / 'js' / 'tabulator.min.js'
-    text = path.read_text()
-    # https://github.com/olifolkerd/tabulator/issues/4421
-    old = '"focus"!==this.options("editTriggerEvent")&&"click"!==this.options("editTriggerEvent")'
-    new = '"click"!==this.options("editTriggerEvent")'
-    assert text.count(old) == 1
-    text = text.replace(old, new)
-    path.write_text(text)
-
 def bundle_resources(verbose=False, external=True):
     download_list = []
     _LICENSE_SOURCES.clear()
@@ -645,4 +659,3 @@ def bundle_resources(verbose=False, external=True):
         write_license_index(licenses)
 
     prune_unminified_duplicates(verbose=verbose)
-    patch_tabulator()

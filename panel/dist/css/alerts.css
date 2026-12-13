@@ -4,6 +4,13 @@
   border-radius: 0.25rem;
 }
 
+:host(.alert) pre.alert-text {
+  margin: 0;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 :host(.alert) a {
   color: rgb(11, 46, 19); /* #002752; */
   font-weight: 700;

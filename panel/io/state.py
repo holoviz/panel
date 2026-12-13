@@ -14,7 +14,7 @@ import threading
 import time
 import typing as t
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import (
     Awaitable, Callable, Coroutine, Hashable, Iterator, Iterator as TIterator,
 )
@@ -205,6 +205,9 @@ class _state(param.Parameterized):
     _notification: t.ClassVar[NotificationAreaBase | None] = None # Global location, e.g. for notebook context
     _notifications: t.ClassVar[WeakKeyDictionary[Document, NotificationAreaBase]] = WeakKeyDictionary() # Server notifications indexed by document
 
+    # Status code of the response serving a document, set by the app
+    _response_status: t.ClassVar[WeakKeyDictionary[Document, int]] = WeakKeyDictionary()
+
     # Templates
     _template: t.ClassVar[BaseTemplate | None] = None
     _templates: t.ClassVar[WeakKeyDictionary[Document, BaseTemplate]] = WeakKeyDictionary() # Server templates indexed by document
@@ -282,7 +285,8 @@ class _state(param.Parameterized):
 
     # Override user info
     _oauth_user_overrides: t.ClassVar[dict[str, dict[str, t.Any]]] = {}
-    _active_users: t.ClassVar[Counter[str]] = Counter()
+    # The IDs of the live sessions of each authenticated user
+    _active_users: t.ClassVar[dict[str, set[str]]] = {}
 
     # Paths
     _rel_paths: t.ClassVar[WeakKeyDictionary[Document, str]] = WeakKeyDictionary()
@@ -1336,14 +1340,11 @@ class _state(param.Parameterized):
     #----------------------------------------------------------------
 
     def _decode_cookie(self, cookie_name, cookie=None):
-        from tornado.web import decode_signed_value
-
-        from ..config import config
         cookie = self.cookies.get(cookie_name)
         if cookie is None:
             return None
-        cookie = decode_signed_value(config.cookie_secret, cookie_name, cookie)
-        return self._decrypt_cookie(cookie)
+        cookie = self._decode_signed(cookie_name, cookie)
+        return None if cookie is None else self._decrypt_cookie(cookie)
 
     def _decrypt_cookie(self, cookie):
         if self.encryption is None:
@@ -1455,6 +1456,32 @@ class _state(param.Parameterized):
         else:
             self._base_url = value
 
+    def set_response_status(self, status: int) -> None:
+        """
+        Sets the HTTP status code of the response serving the page of the
+        current session, e.g. 404 when the app shows a page that does not
+        exist. The app is still rendered, so it can show its own page. It
+        has no effect once the page was served.
+
+        Parameters
+        ----------
+        status: int
+          The HTTP status code, e.g. 404. The response carries the page,
+          so it must be a status that allows a body, i.e. 200-599 other
+          than 204, 205 and 304.
+        """
+        doc = self.curdoc
+        if doc is None:
+            raise RuntimeError("The response status can only be set while serving a session.")
+        if not isinstance(status, int) or isinstance(status, bool) or not 100 <= status <= 599:
+            raise ValueError(f"The response status must be an HTTP status code, not {status!r}.")
+        if status < 200 or status in (204, 205, 304):
+            raise ValueError(
+                f"The response status {status} does not allow a body, so it cannot "
+                "be used for the response serving the page."
+            )
+        self._response_status[doc] = status
+
     @property
     def rel_path(self) -> str | None:
         rel_path = self._rel_path
@@ -1531,13 +1558,53 @@ class _state(param.Parameterized):
             return None if is_session else self._notification
 
         js_events = self._notification_js_events()
-
-        if _state._notification_type is None:
-            from panel.io.notifications import NotificationArea
-            _state._notification_type = NotificationArea
-        notifications = _state._notification_type(js_events=js_events)
+        notifications = self._notification_area_type()(js_events=js_events)
         self._notifications[self.curdoc] = notifications
         return notifications
+
+    def _notification_area_type(self) -> type[NotificationAreaBase]:
+        """
+        The notification area type for the current session, which is the one
+        its design declares or otherwise the default.
+        """
+        from panel.config import config
+        area_type = getattr(config.design, '_notification_area', None)
+        if area_type is not None:
+            return area_type
+        if _state._notification_type is None:
+            from panel.io.notifications import NotificationArea
+            return NotificationArea
+        return _state._notification_type
+
+    def _resolve_notifications(self) -> NotificationAreaBase | None:
+        """
+        Returns the session's notification area, replacing it if it does not
+        match the session's design. The area is often created before the
+        design is selected, e.g. when the application configures it before
+        creating any components, so this is resolved again at render time.
+        """
+        notifications = self.notifications
+        if notifications is None or self.curdoc is None:
+            return notifications
+        area_type = self._notification_area_type()
+        if isinstance(notifications, area_type):
+            return notifications
+        from panel.io.notifications import NotificationAreaBase
+        params = {
+            k: v for k, v in notifications.param.values().items()
+            if k in NotificationAreaBase.param and k not in ('name', 'notifications')
+        }
+        resolved = area_type(**params)
+        for notification in notifications.notifications:
+            values = notification if isinstance(notification, dict) else notification.param.values()
+            if not values.get('_destroyed'):
+                resolved.send(
+                    values.get('message', ''), values.get('duration', 3000),
+                    values.get('notification_type'), values.get('background'),
+                    values.get('icon')
+                )
+        self._notifications[self.curdoc] = resolved
+        return resolved
 
     @property
     def refresh_token(self) -> str | None:
@@ -1615,31 +1682,62 @@ class _state(param.Parameterized):
             self._templates[self.curdoc] = template
         return template
 
+    def _decode_signed(self, name: str, value: str) -> bytes | None:
+        from tornado.web import decode_signed_value
+
+        from ..config import config
+        if not config.cookie_secret:
+            return None
+        # Accept every cookie the auth provider accepts (it uses oauth_expiry)
+        # without expiring sessions sooner than Tornado's 31 day default.
+        max_age = max(31, config.oauth_expiry)
+        return decode_signed_value(config.cookie_secret, name, value, max_age_days=max_age)
+
+    def _signed_user(self, cookies: dict[str, str]) -> str | None:
+        user = cookies.get('user')
+        decoded = None if user is None else self._decode_signed('user', user)
+        return None if decoded is None else decoded.decode('utf-8')
+
+    def _is_guest(self, request: t.Any) -> bool:
+        """
+        Whether the request identifies a guest, which requires a guest
+        cookie signed by the server, guest access to cover the request
+        path and no authenticated user.
+        """
+        from ..auth import BasicAuthProvider
+        from ..config import config
+        cookies = request.cookies if request is not None else {}
+        guest = cookies.get('is_guest')
+        if not guest or self._signed_user(cookies) is not None:
+            return False
+        if not config.oauth_optional:
+            path = (getattr(request, 'uri', None) or '').split('?', 1)[0]
+            if not any(
+                BasicAuthProvider._guest_endpoint_covers(gep, path)
+                for gep in config.oauth_guest_endpoints or []
+            ):
+                return False
+        return self._decode_signed('is_guest', guest) is not None
+
+    @property
+    def _session_request(self) -> t.Any:
+        return self.curdoc.session_context.request if self.curdoc and self.curdoc.session_context else None
+
     @property
     def user(self) -> str | None:
         """
         Returns the OAuth user if enabled.
         """
-        from tornado.web import decode_signed_value
-
-        from ..config import config
-        is_guest = self.cookies.get('is_guest')
-        if is_guest:
+        if self._is_guest(self._session_request):
             return "guest"
-
-        user = self.cookies.get('user')
-        if user is None or config.cookie_secret is None:
-            return None
-        decoded = decode_signed_value(config.cookie_secret, 'user', user)
-        return None if decoded is None else decoded.decode('utf-8')
+        return self._signed_user(self.cookies)
 
     @property
     def user_info(self) -> dict[str, t.Any] | None:
         """
         Returns the OAuth user information if enabled.
         """
-        is_guest = self.cookies.get('is_guest')
-        if is_guest:
+        if self._is_guest(self._session_request):
             return {"user": "guest", "username": "guest"}
         id_token = self._decode_cookie('id_token')
         if id_token is None:

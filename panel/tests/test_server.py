@@ -23,6 +23,9 @@ import requests
 
 from bokeh.client import pull_session
 from bokeh.events import ButtonClick
+from bokeh.util.token import (
+    generate_jwt_token, generate_session_id, get_session_id,
+)
 from packaging.version import Version
 from tornado.ioloop import IOLoop
 
@@ -34,7 +37,7 @@ from panel.io.resources import DIST_DIR, JS_VERSION
 from panel.io.server import (
     _MAX_APP_PATH_CHARS, _MAX_ROUTE_PARAM_VALUE_CHARS, INDEX_HTML, RootHandler,
     _normalize_app_path, _path_template_to_tornado_route, async_execute,
-    get_server, set_curdoc,
+    get_server, public_session_info, set_curdoc,
 )
 from panel.layout import Row
 from panel.models import HTML as BkHTML
@@ -71,7 +74,7 @@ def test_get_server(html_server_session):
         ('/', '/'),
         ('/app', '/app'),
         ('/user/{name}', '/user/(?P<name>[^/]+)'),
-        ('/files/{filepath:path}', '/files/(?P<filepath>.*)'),
+        ('/files/{filepath:path}', '/files(?:/(?P<filepath>.*))?'),
         ('/measure/{value:int}', '/measure/(?P<value>[+-]?[0-9]+)'),
         (
             '/measure/{value:float}',
@@ -229,6 +232,35 @@ def test_server_wsgi_app_mounted_on_subpath(prefix, monkeypatch):
     r = requests.get(f'{base}/flask/', timeout=30)
     assert r.text == f'{prefix}/flask|/'
 
+    r = requests.get(f'{base}/app', timeout=30)
+    assert r.status_code == 200
+
+@pytest.mark.parametrize('auth', [
+    {'basic_auth': 'secret-password'},
+    {'oauth_provider': 'github', 'oauth_key': 'key', 'oauth_secret': 'secret'},
+])
+def test_server_wsgi_app_with_authentication_raises(auth, monkeypatch):
+    import types
+
+    from panel.config import config
+
+    class Flask:
+        def __call__(self, environ, start_response):
+            start_response('200 OK', [('Content-Type', 'text/plain')])
+            return [b'']
+
+    monkeypatch.setitem(sys.modules, 'flask', types.SimpleNamespace(Flask=Flask))
+    monkeypatch.setattr(config, 'oauth_provider', None)
+    monkeypatch.setattr(config, 'oauth_key', None)
+    monkeypatch.setattr(config, 'oauth_secret', None)
+    monkeypatch.setattr(config, 'cookie_secret', None)
+
+    with pytest.raises(ValueError, match=r"WSGI applications \(/flask/\) cannot be served with authentication"):
+        get_server(
+            {'/flask': Flask(), 'app': Markdown('# Title')},
+            port=0, address='127.0.0.1', cookie_secret='cookie-secret', **auth
+        )
+
 def test_server_doc_page_is_not_cached():
     # The document page embeds a short-lived Bokeh session token, so it must
     # not be cached by the browser (a stale token breaks the WebSocket).
@@ -309,25 +341,42 @@ def _autoload_args(port, app):
     )
 
 
-def _page_token(port, app):
-    r = requests.get(f"http://localhost:{port}/{app}", timeout=10)
+AUTH_PASSWORD = 'secret-password'
+AUTH_COOKIE_SECRET = 'cookie-secret'
+
+
+def _login_user(port, user):
+    client = requests.Session()
+    client.post(
+        f"http://localhost:{port}/login", data={'username': user, 'password': AUTH_PASSWORD},
+        timeout=10
+    )
+    assert 'user' in client.cookies
+    return client
+
+
+def _page_token(port, app, client=requests, **params):
+    r = client.get(f"http://localhost:{port}/{app}", params=params, timeout=10)
     assert r.status_code == 200
     return r.text.split('"token":')[1].split('"')[1]
 
 
-async def _ws_open(port, app, token):
+async def _ws_open(port, app, token, client=None, headers=None):
     """
     Opens the websocket of an app with the given session token and returns
     the HTTP status of a rejected handshake, 'ACK' if the session was opened
     or None if the server closed the connection.
     """
-    from tornado.httpclient import HTTPClientError
+    from tornado.httpclient import HTTPClientError, HTTPRequest
     from tornado.websocket import websocket_connect
 
+    headers = dict(headers or {})
+    if client is not None:
+        headers['Cookie'] = '; '.join(f'{k}={v}' for k, v in client.cookies.items())
     try:
         ws = await websocket_connect(
-            f"ws://localhost:{port}/{app}/ws", subprotocols=['bokeh', token],
-            connect_timeout=10
+            HTTPRequest(f"ws://localhost:{port}/{app}/ws", headers=headers, connect_timeout=10),
+            subprotocols=['bokeh', token]
         )
     except HTTPClientError as e:
         return e.code
@@ -597,8 +646,8 @@ def test_server_caches_versioned_resources():
 
 
 @pytest.mark.parametrize('path', [
-    'bundled/datatabulator/tabulator-tables@6.4.0/dist/js/tabulator.min.js',
-    'bundled\\datatabulator\\tabulator-tables@6.4.0\\dist\\js\\tabulator.min.js',
+    f'bundled/datatabulator/tabulator-tables@{TABULATOR_VERSION}/dist/js/tabulator.min.js',
+    f'bundled\\datatabulator\\tabulator-tables@{TABULATOR_VERSION}\\dist\\js\\tabulator.min.js',
 ])
 def test_versioned_path_matches_native_separators(path):
     from panel.io.server import _VERSIONED_PATH_RE
@@ -646,6 +695,189 @@ def test_autoload_js(port):
 
     assert r.status_code == 200
     assert f"http://localhost:{port}/static/extensions/panel/panel.min.js" in r.content.decode('utf-8')
+
+
+TRUSTED = 'http://trusted.example'
+EVIL = 'http://evil.example'
+
+# The headers of an autoload.js request and whether the token may carry the
+# credentials of the request.
+AUTOLOAD_CREDENTIAL_CASES = [
+    ({}, True),
+    ({'Sec-Fetch-Site': 'same-origin'}, True),
+    ({'Sec-Fetch-Site': 'none'}, True),
+    ({'Origin': TRUSTED, 'Sec-Fetch-Site': 'cross-site'}, True),
+    ({'Sec-Fetch-Site': 'cross-site', 'Referer': f'{TRUSTED}/page'}, True),
+    ({'Referer': f'{TRUSTED}/page'}, True),
+    ({'Origin': EVIL, 'Sec-Fetch-Site': 'cross-site'}, False),
+    ({'Origin': EVIL}, False),
+    ({'Origin': 'null', 'Sec-Fetch-Site': 'cross-site'}, False),
+    ({'Sec-Fetch-Site': 'cross-site', 'Referer': f'{EVIL}/page'}, False),
+    # Browsers omit Sec-Fetch-Site for plain http servers
+    ({'Referer': f'{EVIL}/page'}, False),
+    ({'Sec-Fetch-Site': 'cross-site'}, False),
+    ({'Sec-Fetch-Site': 'same-site', 'Referer': 'http://sub.trusted.example/'}, False),
+    ({'Origin': 'http://[', 'Sec-Fetch-Site': 'cross-site'}, False),
+    ({'Referer': 'http://['}, False),
+    ({'Origin': 'http://trusted.example@evil.example'}, False),
+    ({'Origin': 'http://evil.example@trusted.example'}, False),
+    ({'Origin': 'ftp://trusted.example'}, False),
+]
+
+# Cases depending on the host the request was made to, i.e. localhost:5006
+SAME_HOST_CASES = [
+    ({'Origin': 'http://localhost:5006', 'Sec-Fetch-Site': 'same-site'}, False),
+    ({'Origin': 'http://localhost:5006'}, True),
+    ({'Referer': 'http://localhost:5006/page'}, True),
+    ({'Origin': 'https://app.example', 'host': 'app.example:443'}, True),
+    ({'Origin': 'http://trusted\t.example'}, False),
+    # A sandboxed iframe on this host is a cross-site context
+    ({'Sec-Fetch-Site': 'cross-site', 'Referer': 'http://localhost:5006/page'}, False),
+]
+
+
+@pytest.mark.parametrize('headers, allowed', AUTOLOAD_CREDENTIAL_CASES + SAME_HOST_CASES)
+def test_credentials_allowed(headers, allowed):
+    from types import SimpleNamespace
+
+    from bokeh.server.request import Headers
+
+    from panel.io.server import credentials_allowed
+
+    headers = dict(headers)
+    host = headers.pop('host', 'localhost:5006')
+    request = SimpleNamespace(headers=Headers(headers), host=host)
+    assert credentials_allowed(request, ['trusted.example:80']) is allowed
+
+
+@pytest.mark.parametrize('origins, expected', [
+    (['trusted.example:80', '*', '*:5006', '*.example.com:80'], ['trusted.example:80', '*.example.com:80']),
+    (['*'], []),
+])
+def test_credential_allowlist_ignores_catch_all(origins, expected):
+    from panel.io.server import credential_allowlist
+
+    assert credential_allowlist(origins) == expected
+
+
+def _token_payload(response):
+    from bokeh.util.token import get_token_payload
+
+    assert response.status_code == 200
+    return get_token_payload(re.search(r'"token":"([^"]+)"', response.text).group(1))
+
+
+def _login(port):
+    session = requests.Session()
+    r = session.post(
+        f"http://localhost:{port}/login",
+        data={'username': 'alice', 'password': 'secret-password'}
+    )
+    assert r.status_code == 200
+    return session
+
+
+def test_autoload_js_credentials_follow_websocket_allowlist(port, server_implementation):
+    from panel.io.server import _is_public_header
+
+    serve_and_wait(
+        {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
+        cookie_secret="cookie-secret", websocket_origin=['trusted.example']
+    )
+    session = _login(port)
+    url = f"http://localhost:{port}/app/autoload.js?{_autoload_args(port, 'app')}"
+    credentials = {
+        'Authorization': 'Bearer token', 'X-Forwarded-User': 'alice',
+        'X-Amzn-Oidc-Accesstoken': 'token', 'X-Goog-Iap-Jwt-Assertion': 'token',
+        'Remote-User': 'alice', 'X-Api-Key': 'key', 'X-Forwarded-For': '10.0.0.1',
+    }
+    state._oauth_user_overrides['alice'] = {'access_token': 'token'}
+    try:
+        for headers, allowed in AUTOLOAD_CREDENTIAL_CASES:
+            r = session.get(url, headers={**headers, **credentials}, timeout=10)
+            assert r.headers['Cache-Control'] == 'no-store'
+            payload = _token_payload(r)
+            assert ('user' in payload['cookies']) is allowed, headers
+            assert ('oauth_user_data' in payload) is allowed, headers
+            if not allowed:
+                assert payload['cookies'] == {}, headers
+                assert all(_is_public_header(h) for h in payload['headers']), headers
+                assert 'x-forwarded-for' in {h.lower() for h in payload['headers']}, headers
+    finally:
+        state._oauth_user_overrides.pop('alice', None)
+
+
+def test_autoload_js_wildcard_allowlist_does_not_grant_credentials(port, server_implementation):
+    serve_and_wait(
+        {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
+        cookie_secret="cookie-secret", websocket_origin=['*']
+    )
+    session = _login(port)
+    url = f"http://localhost:{port}/app/autoload.js?{_autoload_args(port, 'app')}"
+    r = session.get(url, headers={'Origin': EVIL, 'Sec-Fetch-Site': 'cross-site'}, timeout=10)
+    assert r.headers['Access-Control-Allow-Origin'] == '*'
+    assert 'Access-Control-Allow-Credentials' not in r.headers
+    assert _token_payload(r)['cookies'] == {}
+    r = session.get(url, headers={'Sec-Fetch-Site': 'same-origin'}, timeout=10)
+    assert 'user' in _token_payload(r)['cookies']
+
+
+def test_autoload_js_cors_headers(port, server_implementation):
+    serve_and_wait(
+        {'app': Markdown('# App')}, port=port, websocket_origin=['trusted.example']
+    )
+    url = f"http://localhost:{port}/app/autoload.js?{_autoload_args(port, 'app')}"
+
+    for headers in ({}, {'Origin': EVIL}, {'Origin': 'http://['}):
+        r = requests.get(url, headers=headers, timeout=10)
+        assert r.status_code == 200, headers
+        assert r.headers['Access-Control-Allow-Origin'] == '*'
+        assert 'Access-Control-Allow-Credentials' not in r.headers
+        assert 'Origin' in r.headers['Vary']
+
+    r = requests.get(url, headers={'Origin': TRUSTED}, timeout=10)
+    assert r.headers['Access-Control-Allow-Origin'] == TRUSTED
+    assert r.headers['Access-Control-Allow-Credentials'] == 'true'
+    assert 'Origin' in r.headers['Vary']
+
+    r = requests.options(url, headers={
+        'Origin': TRUSTED, 'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'x-custom'
+    }, timeout=10)
+    assert r.status_code in (200, 204)
+    assert r.headers['Access-Control-Allow-Origin'] == TRUSTED
+    assert r.headers['Access-Control-Allow-Credentials'] == 'true'
+    assert r.headers['Access-Control-Allow-Headers'] == 'x-custom'
+    assert r.headers['Cache-Control'] == 'no-store'
+    assert 'Origin' in r.headers['Vary']
+
+    for origin in (EVIL, 'http://['):
+        r = requests.options(url, headers={
+            'Origin': origin, 'Access-Control-Request-Method': 'GET'
+        }, timeout=10)
+        assert r.status_code in (200, 204), origin
+        assert r.headers['Access-Control-Allow-Origin'] == '*'
+        assert 'Access-Control-Allow-Credentials' not in r.headers
+        assert r.headers['Cache-Control'] == 'no-store'
+        assert 'Origin' in r.headers['Vary']
+
+
+def test_auth_cookies_secure_behind_tls_proxy(port, server_implementation):
+    serve_and_wait(
+        {'app': Markdown('# App')}, port=port, basic_auth="secret-password",
+        cookie_secret="cookie-secret", use_xheaders=True
+    )
+    for proto, secure in (('http', False), ('https', True)):
+        r = requests.post(
+            f"http://localhost:{port}/login", allow_redirects=False,
+            data={'username': 'alice', 'password': 'secret-password'},
+            headers={'X-Forwarded-Proto': proto}, timeout=10
+        )
+        assert r.status_code == 302
+        user = next(c for c in r.raw.headers.getlist('Set-Cookie') if c.startswith('user='))
+        attributes = user.split('; ')
+        assert 'SameSite=Lax' in attributes
+        assert ('Secure' in attributes) is secure
 
 
 def test_server_async_callbacks(server_implementation):
@@ -809,7 +1041,7 @@ def test_server_session_info_endpoint(server_implementation):
         config.session_history = 0
     assert r.status_code == 200
     assert r.headers['Content-Type'].startswith('application/json')
-    assert r.json() == state.session_info
+    assert r.json() == public_session_info()
 
 
 def test_server_session_info_legacy_endpoint():
@@ -819,13 +1051,285 @@ def test_server_session_info_legacy_endpoint():
     finally:
         config.session_history = 0
     assert r.status_code == 200
-    assert r.json() == {'session_info': state.session_info}
+    assert r.json() == {'session_info': public_session_info()}
 
 
 def test_server_no_session_info_endpoint_by_default(server_implementation):
     port = serve_and_wait(Markdown('# Title'))
     r = requests.get(f"http://127.0.0.1:{port}/session_info", timeout=10)
     assert r.status_code == 404
+
+
+def test_server_session_info_endpoint_hides_session_ids(server_implementation):
+    try:
+        port = serve_and_wait({'app': Markdown('# Title')}, session_history=5)
+        session_id = get_session_id(_page_token(port, 'app'))
+        r = requests.get(f"http://127.0.0.1:{port}/session_info", timeout=10)
+    finally:
+        config.session_history = 0
+    assert r.status_code == 200
+    assert session_id in state.session_info['sessions']
+    assert session_id not in r.text
+    sessions = r.json()['sessions']
+    assert len(sessions) == 1
+    assert list(sessions.values()) == list(state.session_info['sessions'].values())
+
+
+@pytest.mark.parametrize('path', ['/session_info', '/rest/session_info'])
+def test_server_session_info_endpoint_requires_authentication(server_implementation, path):
+    if server_implementation == 'fastapi' and path == '/rest/session_info':
+        pytest.skip('The legacy route is only served by Tornado')
+    try:
+        port = serve_and_wait(
+            {'app': Markdown('# Title')}, session_history=5,
+            basic_auth=AUTH_PASSWORD, cookie_secret=AUTH_COOKIE_SECRET
+        )
+        r = requests.get(f"http://localhost:{port}{path}", timeout=10, allow_redirects=False)
+        assert r.status_code == 302
+        assert 'login' in r.headers['location']
+        r = _login_user(port, 'alice').get(f"http://localhost:{port}{path}", timeout=10)
+    finally:
+        config.session_history = 0
+    assert r.status_code == 200
+    assert r.headers['Content-Type'].startswith('application/json')
+
+
+def test_server_session_info_endpoint_applies_admin_users(server_implementation):
+    try:
+        with config.set(admin_users=['alice']):
+            port = serve_and_wait(
+                {'app': Markdown('# Title')}, session_history=5,
+                basic_auth=AUTH_PASSWORD, cookie_secret=AUTH_COOKIE_SECRET
+            )
+            bob = _login_user(port, 'bob').get(f"http://localhost:{port}/session_info", timeout=10)
+            alice = _login_user(port, 'alice').get(f"http://localhost:{port}/session_info", timeout=10)
+    finally:
+        config.session_history = 0
+    assert bob.status_code == 403
+    assert alice.status_code == 200
+
+
+def _serve_with_auth(**kwargs):
+    return serve_and_wait(
+        {'app': Markdown('# Title')}, basic_auth=AUTH_PASSWORD,
+        cookie_secret=AUTH_COOKIE_SECRET, **kwargs
+    )
+
+
+def _unsigned_token(session_id, **payload):
+    return generate_jwt_token(
+        session_id, signed=False,
+        extra_payload={'headers': {}, 'cookies': {}, 'arguments': {}, **payload}
+    )
+
+
+def test_server_websocket_rejects_session_of_other_user():
+    port = _serve_with_auth()
+    alice, bob = _login_user(port, 'alice'), _login_user(port, 'bob')
+    token = _page_token(port, 'app', alice)
+    forged = _unsigned_token(get_session_id(token))
+    assert asyncio.run(_ws_open(port, 'app', forged, bob)) != 'ACK'
+    assert asyncio.run(_ws_open(port, 'app', token, alice)) == 'ACK'
+    assert asyncio.run(_ws_open(port, 'app', forged, alice)) == 'ACK'
+
+
+def test_server_document_rejects_session_of_other_user(server_implementation):
+    port = _serve_with_auth()
+    alice, bob = _login_user(port, 'alice'), _login_user(port, 'bob')
+    session_id = get_session_id(_page_token(port, 'app', alice))
+    url = f"http://localhost:{port}/app"
+    r = bob.get(url, params={'bokeh-session-id': session_id}, timeout=10)
+    assert r.status_code == 403
+    r = bob.get(
+        f"{url}/autoload.js?{_autoload_args(port, 'app')}&bokeh-session-id={session_id}",
+        timeout=10
+    )
+    assert r.status_code == 403
+    token = _page_token(port, 'app', alice, **{'bokeh-session-id': session_id})
+    assert get_session_id(token) == session_id
+
+
+def test_server_client_chosen_session_id_is_bound_to_creator():
+    port = _serve_with_auth()
+    alice, bob = _login_user(port, 'alice'), _login_user(port, 'bob')
+    session_id = 'clientChosenSessionId000000000000000000000001'
+    assert asyncio.run(_ws_open(port, 'app', _unsigned_token(session_id), bob)) == 'ACK'
+    r = alice.get(f"http://localhost:{port}/app", params={'bokeh-session-id': session_id}, timeout=10)
+    assert r.status_code == 403
+
+
+def test_server_session_is_not_bound_without_auth():
+    port = serve_and_wait({'app': Markdown('# Title')})
+    token = _unsigned_token(get_session_id(_page_token(port, 'app')))
+    assert asyncio.run(_ws_open(port, 'app', token)) == 'ACK'
+
+
+def test_server_guest_session_reconnects():
+    port = _serve_with_auth(oauth_optional=True)
+    guest = requests.Session()
+    token = _page_token(port, 'app', guest)
+    assert asyncio.run(_ws_open(port, 'app', token, guest)) == 'ACK'
+
+
+FORGED_CONTEXT = {
+    'headers': {'X-Forwarded-Email': 'ceo@example.com'},
+    'cookies': {'sid': 'forged'},
+}
+
+
+def _context_app(contexts):
+    def app():
+        contexts.append({
+            'headers': dict(state.headers), 'cookies': dict(state.cookies),
+            'user': state.user, 'args': dict(state.session_args),
+        })
+        return Markdown('# Title')
+    return app
+
+
+def test_server_websocket_session_takes_context_from_request():
+    contexts = []
+    port = serve_and_wait({'app': _context_app(contexts)})
+    token = _unsigned_token('websocketCreatedSession0000000000000000000001', **FORGED_CONTEXT)
+    headers = {'X-Forwarded-Email': 'alice@example.com', 'Cookie': 'sid=real'}
+    assert asyncio.run(_ws_open(port, 'app', token, headers=headers)) == 'ACK'
+    [context] = contexts
+    assert context['headers']['X-Forwarded-Email'] == 'alice@example.com'
+    assert context['cookies'] == {'sid': 'real'}
+
+
+def test_server_websocket_session_trusts_signed_token():
+    contexts = []
+    secret_key = 'a-signing-secret-of-at-least-32-bytes'
+    port = serve_and_wait(
+        {'app': _context_app(contexts)}, sign_sessions=True, secret_key=secret_key
+    )
+    token = generate_jwt_token(
+        generate_session_id(secret_key=secret_key.encode(), signed=True),
+        secret_key=secret_key.encode(), signed=True,
+        extra_payload={'arguments': {}, **FORGED_CONTEXT}
+    )
+    headers = {'X-Forwarded-Email': 'alice@example.com'}
+    assert asyncio.run(_ws_open(port, 'app', token, headers=headers)) == 'ACK'
+    [context] = contexts
+    assert context['headers']['X-Forwarded-Email'] == 'ceo@example.com'
+    assert context['cookies'] == {'sid': 'forged'}
+
+
+def test_server_websocket_keeps_context_of_page_request():
+    contexts = []
+    port = serve_and_wait({'app': _context_app(contexts)})
+    r = requests.get(
+        f"http://localhost:{port}/app", headers={'X-Forwarded-Email': 'page@example.com'},
+        timeout=10
+    )
+    token = r.text.split('"token":')[1].split('"')[1]
+    headers = {'X-Forwarded-Email': 'websocket@example.com'}
+    assert asyncio.run(_ws_open(port, 'app', token, headers=headers)) == 'ACK'
+    [context] = contexts
+    assert context['headers']['X-Forwarded-Email'] == 'page@example.com'
+
+
+def test_server_websocket_creates_session_of_other_process(port):
+    # Two servers sharing a cookie secret stand in for two processes, the
+    # page request reaches one and the websocket the other.
+    contexts = []
+    page_port = serve_and_wait(
+        {'app': _context_app([])}, basic_auth=AUTH_PASSWORD, cookie_secret=AUTH_COOKIE_SECRET
+    )
+    ws_port = serve_and_wait(
+        {'app': _context_app(contexts)}, port=port, basic_auth=AUTH_PASSWORD,
+        cookie_secret=AUTH_COOKIE_SECRET
+    )
+    alice = _login_user(page_port, 'alice')
+    token = _page_token(page_port, 'app', alice, foo='bar')
+    assert asyncio.run(_ws_open(ws_port, 'app', token, alice)) == 'ACK'
+    [context] = contexts
+    assert context['user'] == 'alice'
+    assert context['args']['foo'] == [b'bar']
+    assert 'user' in context['cookies']
+
+
+@pytest.mark.parametrize('mode', [True, 'warm'])
+def test_server_reuse_sessions_with_auth(reuse_sessions, mode):
+    config.reuse_sessions = mode
+    port = _serve_with_auth()
+    for user in ('alice', 'bob'):
+        client = _login_user(port, user)
+        token = _page_token(port, 'app', client)
+        assert asyncio.run(_ws_open(port, 'app', token, client)) == 'ACK'
+
+
+def test_server_reuse_sessions_keeps_context_of_page_request(reuse_sessions):
+    contexts = []
+    port = serve_and_wait({'app': _context_app(contexts)})
+    for visitor in ('first', 'second'):
+        r = requests.get(
+            f"http://localhost:{port}/app", headers={'X-Forwarded-Email': f'{visitor}@example.com'},
+            timeout=10
+        )
+        token = r.text.split('"token":')[1].split('"')[1]
+        headers = {'X-Forwarded-Email': 'websocket@example.com'}
+        assert asyncio.run(_ws_open(port, 'app', token, headers=headers)) == 'ACK'
+    assert [c['headers']['X-Forwarded-Email'] for c in contexts] == [
+        'first@example.com', 'second@example.com'
+    ]
+
+
+@pytest.mark.parametrize('route', ['', '/autoload.js'])
+def test_server_token_argument_takes_context_from_request(server_implementation, route):
+    contexts = []
+    port = serve_and_wait({'app': _context_app(contexts)})
+    token = _unsigned_token('httpCreatedSession00000000000000000000000001', **FORGED_CONTEXT)
+    query = f"{_autoload_args(port, 'app')}&" if route else ''
+    r = requests.get(
+        f"http://localhost:{port}/app{route}?{query}bokeh-token={token}",
+        headers={'X-Forwarded-Email': 'alice@example.com'}, cookies={'sid': 'real'}, timeout=10
+    )
+    assert r.status_code == 200
+    [context] = contexts
+    assert {k.lower(): v for k, v in context['headers'].items()}['x-forwarded-email'] == 'alice@example.com'
+    assert context['cookies'] == {'sid': 'real'}
+
+
+def _bokeh_app(doc):
+    from bokeh.models import Div
+    doc.add_root(Div(text='Title'))
+
+
+def test_server_plain_bokeh_application_session_is_bound(server_implementation):
+    from bokeh.application import Application as BkApplication
+    from bokeh.application.handlers.function import FunctionHandler
+
+    port = serve_and_wait(
+        {'app': BkApplication(FunctionHandler(_bokeh_app))}, basic_auth=AUTH_PASSWORD,
+        cookie_secret=AUTH_COOKIE_SECRET
+    )
+    alice, bob = _login_user(port, 'alice'), _login_user(port, 'bob')
+    session_id = get_session_id(_page_token(port, 'app', alice))
+    r = bob.get(f"http://localhost:{port}/app", params={'bokeh-session-id': session_id}, timeout=10)
+    assert r.status_code == 403
+    if server_implementation == 'tornado':
+        assert asyncio.run(_ws_open(port, 'app', _unsigned_token(session_id), bob)) != 'ACK'
+
+
+def test_server_session_info_endpoint_with_admin_password(server_implementation):
+    try:
+        with config.set(admin_password='admin-password'):
+            port = serve_and_wait({'app': Markdown('# Title')}, session_history=5, admin=True)
+            url = f"http://localhost:{port}/session_info"
+            assert requests.get(url, timeout=10).status_code == 403
+            client = requests.Session()
+            client.post(
+                f"http://localhost:{port}/admin/login", data={'password': 'admin-password'},
+                allow_redirects=False, timeout=10
+            )
+            # The admin cookie is scoped to the admin panel
+            assert client.get(url, timeout=10).status_code == 403
+            r = requests.get(url, cookies={'panel_admin': client.cookies['panel_admin']}, timeout=10)
+    finally:
+        config.session_history = 0
+    assert r.status_code == 200
 
 
 def test_server_periodic_async_callback(server_implementation, threads):
@@ -2506,3 +3010,245 @@ def test_threaded_serve_waits_until_ioloop_running(monkeypatch):
         assert thread.asyncio_loop.is_running()
     finally:
         state.kill_all_servers()
+
+
+def test_subpath_route_matches_bare_prefix():
+    import re
+
+    from panel.io.server import compile_route_template, subpath_param
+    pattern, params = compile_route_template('/app/{subpath:path}')
+    assert params == ('subpath',)
+    assert re.fullmatch(pattern, '/app').groupdict() == {'subpath': None}
+    assert re.fullmatch(pattern, '/app/a/b').groupdict() == {'subpath': 'a/b'}
+    assert re.fullmatch(pattern, '/application') is None
+    assert subpath_param('/app/{subpath:path}') == 'subpath'
+    assert subpath_param(pattern) == 'subpath'
+    assert subpath_param('/files/{fp:path}/x') is None
+
+
+def test_root_subpath_app_does_not_shadow_other_routes(server_implementation):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+    served = []
+
+    def app(name):
+        def view():
+            served.append(name)
+            return name
+        return view
+
+    port = serve_and_wait({'/other': app('other'), '/{subpath:path}': app('root')})
+    get = lambda path: requests.get(f'http://127.0.0.1:{port}{path}', timeout=10)  # noqa: E731
+    assert get('/static/extensions/panel/panel.min.js').headers['Content-Type'].startswith('application/javascript')
+    assert get('/liveness').status_code == 200
+    for path in ('/', '/a/b', '/other'):
+        response = get(path)
+        assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
+    assert served == ['root', 'root', 'other']
+
+
+def test_server_response_status_set_by_app(server_implementation):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+
+    def app():
+        state.set_response_status(404)
+        return Markdown('# Not found')
+
+    port = serve_and_wait({'/missing': app, '/found': lambda: 'found'})
+    missing = requests.get(f'http://127.0.0.1:{port}/missing', timeout=10)
+    assert missing.status_code == 404 and 'text/html' in missing.headers['Content-Type']
+    assert 'bokeh' in missing.text.lower()
+    assert requests.get(f'http://127.0.0.1:{port}/found', timeout=10).status_code == 200
+
+
+def test_server_sync_path_not_found_status(server_implementation):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+
+    class Nav(param.Parameterized):
+        view = param.Selector(default='overview', objects=['overview', 'tasks'])
+
+    def app():
+        state.location.sync_path(Nav(), '/{view}')
+        return 'app'
+
+    port = serve_and_wait({'/app': app}, subpaths=True)
+    get = lambda path: requests.get(f'http://127.0.0.1:{port}{path}', timeout=10).status_code  # noqa: E731
+    assert [get(p) for p in ('/app', '/app/tasks', '/app/nonsense', '/app/tasks/extra')] == [200, 200, 404, 404]
+
+
+def test_server_subpaths_metadata_reports_display_route(server_implementation):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+
+    port = serve_and_wait({'/app': lambda: 'app'}, subpaths=True)
+    metadata = requests.get(f'http://127.0.0.1:{port}/app/x/metadata', timeout=10)
+    assert metadata.status_code == 200
+    assert metadata.json() == {'url': '/app', 'data': {}}
+
+
+def test_server_uri_with_two_question_marks(server_implementation):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+
+    pathnames = []
+
+    def app():
+        pathnames.append((state.location.pathname, state.location.search))
+        return 'app'
+
+    port = serve_and_wait({'/app': app})
+    response = requests.get(f'http://127.0.0.1:{port}/app?a=1?b=2', timeout=10)
+    assert response.status_code == 200
+    assert 'Traceback' not in response.text
+    assert pathnames == [('/app', '?a=1?b=2')]
+
+
+def test_set_response_status_validates():
+    from bokeh.document import Document
+
+    from panel.io.state import set_curdoc
+
+    with pytest.raises(RuntimeError):
+        state.set_response_status(404)
+    doc = Document()
+    with set_curdoc(doc):
+        for bad in (99, 600, '404', True):
+            with pytest.raises(ValueError, match='must be an HTTP status code'):
+                state.set_response_status(bad)
+        for bodyless in (100, 101, 199, 204, 205, 304):
+            with pytest.raises(ValueError, match='does not allow a body'):
+                state.set_response_status(bodyless)
+        state.set_response_status(404)
+    assert state._response_status[doc] == 404
+
+
+def test_subpath_routes_selects_apps_and_their_index():
+    from panel.io.server import display_route, index_page_items, subpath_routes
+    hub, other, admin = object(), object(), object()
+    apps = {'/hub': hub, '/': hub, '/other': other, '/admin': admin, '/user/{name}': other}
+    assert subpath_routes(apps, True, skip=['/admin']) == {
+        '/hub/{subpath:path}': hub, '/{subpath:path}': hub, '/other/{subpath:path}': other,
+        '/admin': admin, '/user/{name}': other,
+    }
+    assert subpath_routes(apps, ['other']) == {
+        '/hub': hub, '/': hub, '/other/{subpath:path}': other, '/admin': admin, '/user/{name}': other,
+    }
+    assert subpath_routes(apps, False) == apps
+    assert display_route('/hub/{subpath:path}') == '/hub'
+    assert display_route('/hub(?:/(?P<subpath>.*))?') == '/hub'
+    assert display_route('(?:/(?P<subpath>.*))?') == '/'
+    assert index_page_items(['/hub(?:/(?P<subpath>.*))?', '/other'], '') == ['/hub', '/other']
+
+
+def test_serve_subpaths_keyword():
+    import requests
+
+    from panel.tests.util import serve_and_wait
+    port = serve_and_wait({'/hub': lambda: 'hub', '/other': lambda: 'other'}, subpaths=['hub'])
+    get = lambda path: requests.get(f'http://127.0.0.1:{port}{path}', timeout=10).status_code  # noqa: E731
+    assert [get(p) for p in ('/hub', '/hub/a/b', '/other', '/other/a')] == [200, 200, 200, 404]
+
+
+@pytest.mark.parametrize('more,less', [
+    ('/app/{subpath:path}', '/{user}/{subpath:path}'),
+    ('/app/{subpath:path}', '/{subpath:path}'),
+    ('/a/b/{subpath:path}', '/app/{subpath:path}'),
+    ('/app(?:/(?P<subpath>.*))?', '/(?P<user>[^/]+)(?:/(?P<subpath>.*))?'),
+    ('/a/b(?:/(?P<subpath>.*))?', '/app(?:/(?P<subpath>.*))?'),
+])
+def test_route_specificity_orders_overlapping_routes(more, less):
+    from panel.io.routes import route_specificity
+    assert route_specificity(more) > route_specificity(less)
+
+
+def test_subpath_app_takes_precedence_over_less_specific_template(server_implementation):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+    served = []
+
+    def user():
+        served.append(('user', dict(state.route_params)))
+        return 'user'
+
+    def app():
+        served.append(('app', dict(state.route_params)))
+        return 'app'
+
+    port = serve_and_wait({'/{user}': user, '/app': app}, subpaths=['app'])
+    for path in ('/app', '/app/x', '/bob'):
+        assert requests.get(f'http://127.0.0.1:{port}{path}', timeout=10).status_code == 200
+    assert served == [('app', {}), ('app', {'subpath': 'x'}), ('user', {'user': 'bob'})]
+
+
+def test_subpath_directory_app_serves_its_static_files(server_implementation, tmp_path):
+    import requests
+
+    from panel.tests.util import serve_and_wait
+    app_dir = tmp_path / 'dirapp'
+    (app_dir / 'static').mkdir(parents=True)
+    (app_dir / 'main.py').write_text("import panel as pn\npn.panel('dir app').servable()\n")
+    (app_dir / 'static' / 'style.css').write_text('.dirapp { color: red; }')
+    from panel.io.application import build_single_handler_application
+    port = serve_and_wait({'dirapp': build_single_handler_application(str(app_dir))}, subpaths=True)
+    get = lambda path: requests.get(f'http://127.0.0.1:{port}{path}', timeout=10)  # noqa: E731
+    response = get('/dirapp/static/style.css')
+    assert response.status_code == 200
+    assert response.text == '.dirapp { color: red; }'
+    for path in ('/dirapp', '/dirapp/a/b'):
+        response = get(path)
+        assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
+
+
+def test_server_reuse_sessions_with_subpaths(reuse_sessions, server_implementation):
+    from panel.tests.util import serve_and_wait
+    served = []
+
+    def app():
+        served.append(dict(state.route_params))
+        return 'app'
+
+    port = serve_and_wait({'app': app}, subpaths=True)
+    for path in ('/app', '/app', '/app/r0', '/app/r1', '/app/r1', '/app/r2'):
+        assert requests.get(f'http://127.0.0.1:{port}{path}', timeout=10).status_code == 200
+    assert list(state._sessions) == [('/app', 'default')]
+    assert list(state._session_key_funcs) == ['/app']
+    assert served == [{}, {'subpath': 'r0'}, {'subpath': 'r1'}, {'subpath': 'r1'}, {'subpath': 'r2'}]
+
+
+@pytest.mark.parametrize('headers,root_path,root', [
+    ({'X-Forwarded-Prefix': '/proxy'}, None, '/proxy/app'),
+    ({}, '/proxy/', '/proxy/app'),
+    ({}, None, '/app'),
+])
+def test_server_sync_path_initial_render_behind_proxy(headers, root_path, root):
+    from panel.tests.util import serve_and_wait
+    from panel.util import edit_readonly
+
+    class Nav(param.Parameterized):
+        project = param.String(default='')
+
+    seen = []
+
+    def app():
+        nav = Nav()
+        location = state.location
+        location.sync_path(nav, '/projects/{project}')
+        seen.append((location.root, location.path, location.url('/projects/x'), nav.project))
+        return 'app'
+
+    try:
+        port = serve_and_wait({'app': app}, subpaths=True, use_xheaders=True, root_path=root_path)
+        response = requests.get(f'http://127.0.0.1:{port}/app/projects/alpha', headers=headers, timeout=10)
+    finally:
+        with edit_readonly(state):
+            state.base_url = '/'
+    assert response.status_code == 200
+    assert seen == [(root, '/projects/alpha', f'{root}/projects/x', 'alpha')]

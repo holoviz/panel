@@ -14,6 +14,8 @@ import pytest
 from bokeh.document import Document
 from bokeh.io.doc import patch_curdoc
 
+from panel.config import config
+from panel.io.notifications import NotificationArea
 from panel.layout import GridSpec, Row
 from panel.pane import HoloViews, Markdown
 from panel.template import (
@@ -229,3 +231,23 @@ def test_grid_template_override():
 
     assert obj.object == "Second"
     assert tags == ['main']
+
+
+@pytest.mark.parametrize('sizing_mode', ['stretch_width', 'stretch_height', 'stretch_both'])
+def test_template_notifications_keep_zero_fixed_size(sizing_mode, document, comm):
+    with config.set(notifications=True, sizing_mode=sizing_mode):
+        area = NotificationArea()
+        tmpl = GoldenTemplate()
+        tmpl._init_doc(document, comm, notebook=True)
+
+    for obj in (area, tmpl.notifications):
+        assert obj.sizing_mode == 'fixed'
+        assert obj.width == 0
+        assert obj.height == 0
+        assert obj.margin == 0
+
+    assert tmpl.notifications._models
+    for _, (model, _) in tmpl.notifications._models.items():
+        assert model.sizing_mode == 'fixed'
+        assert model.width == 0
+        assert model.height == 0

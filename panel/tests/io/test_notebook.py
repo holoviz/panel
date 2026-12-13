@@ -21,7 +21,7 @@ from panel.io.resources import (
 from panel.layout import Column
 from panel.models.echarts import ECharts
 from panel.models.perspective import Perspective
-from panel.models.tabulator import DataTabulator
+from panel.models.tabulator import TABULATOR_VERSION, DataTabulator
 from panel.pane import DataFrame, Str
 from panel.widgets import TextEditor
 
@@ -212,7 +212,7 @@ def test_require_components_load_bundled_copies(monkeypatch, jupyter_endpoint, n
     paths = next(config['paths'] for config in configs if 'tabulator' in config['paths'])
     bundled, original = paths['tabulator']
     dist = '/panel-preview/static/extensions/panel/' if notebook else CDN_DIST
-    assert bundled == f'{dist}bundled/datatabulator/tabulator-tables@6.4.0/dist/js/tabulator.min'
+    assert bundled == f'{dist}bundled/datatabulator/tabulator-tables@{TABULATOR_VERSION}/dist/js/tabulator.min'
     assert original == DataTabulator.__js_require__['paths']['tabulator']
     assert f'{bundled}.js' in require_skip
     assert 'tabulator' in requirements

@@ -130,8 +130,8 @@ def cleanup_jupyter():
 @pytest.fixture
 def jupyter_preview(request):
     path = pathlib.Path(request.fspath.dirname)
-    rel = path.relative_to(pathlib.Path(request.config.invocation_dir).absolute())
-    return f'http://127.0.0.1:{JUPYTER_PORT}/panel-preview/render/{str(rel)}'
+    rel = str(path.relative_to(pathlib.Path(request.config.invocation_dir).absolute())).replace(os.sep, "/")
+    return f'http://127.0.0.1:{JUPYTER_PORT}/panel-preview/render/{rel}'
 
 atexit.register(cleanup_jupyter)
 
@@ -269,6 +269,11 @@ _DROPPED_HEADERS = ('content-encoding', 'content-length', 'transfer-encoding')
 # tests no longer load.
 REMOTE_CACHE_MAX_AGE = dt.timedelta(days=14)
 
+# Package index pages list every release, so a cached copy would hide releases
+# published since and lock micropip to older versions. They are only served
+# from the cache when the index can't be reached.
+_LIVE_FIRST_PATTERN = re.compile(r'^https://pypi\.org/(simple|pypi)/')
+
 
 def _remote_cache_dir(config):
     cache = getattr(config, 'cache', None)
@@ -316,13 +321,18 @@ def _serve_cached(route, remote_requests, cache_dir):
         route.fallback()
         return
     url = request.url
-    if url not in _REMOTE_RESPONSES and cache_dir is not None:
+    live_first = bool(_LIVE_FIRST_PATTERN.match(url))
+    if url not in _REMOTE_RESPONSES and cache_dir is not None and not live_first:
         if (cached := _read_remote_cache(cache_dir, url)) is not None:
             _REMOTE_RESPONSES[url] = cached
     if url not in _REMOTE_RESPONSES:
         try:
             response = route.fetch()
         except Exception as e:
+            if live_first and cache_dir is not None and (cached := _read_remote_cache(cache_dir, url)) is not None:
+                _REMOTE_RESPONSES[url] = cached
+                route.fulfill(status=cached[0], headers=cached[1], body=cached[2])
+                return
             remote_requests.fetch_failed(request, e)
             # Fail the request as the browser would on a network error
             with suppress(Exception):

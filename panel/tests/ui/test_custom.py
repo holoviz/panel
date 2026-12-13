@@ -85,8 +85,7 @@ class AnyWidgetReactUpdate(AnyWidgetComponent):
 
     _importmap = {
         "imports": {
-            "@anywidget/react": "https://esm.sh/@anywidget/react?deps=react@18.2.0,react-dom@18.2.0",
-            "react": "https://esm.sh/react@18.2.0",
+            "@anywidget/react": "https://esm.sh/@anywidget/react@0.2.2",
         }
     }
 
@@ -116,6 +115,46 @@ def test_update(page, component):
     example.text = "Foo!"
 
     expect(page.locator('h1')).to_have_text('Foo!')
+
+
+class AnyWidgetConflictingImportMap(AnyWidgetComponent):
+
+    _importmap = {
+        "imports": {
+            "react": "https://esm.sh/react@18.2.0",
+            "greeting": "data:text/javascript,export default 'Conflict'",
+        }
+    }
+
+    _esm = """
+    import greeting from "greeting"
+
+    function render({ el }) {
+      const h1 = document.createElement("h1")
+      h1.textContent = greeting
+      el.append(h1)
+    }
+
+    export default { render }
+    """
+
+@pytest.mark.internet
+def test_anywidget_import_map_conflict_keeps_other_entries(page):
+    # Every AnyWidgetComponent maps react, so a later component mapping
+    # it to another version conflicts; its other entries must still be
+    # added and components sharing the page's React keep working.
+    col = Column(AnyWidgetUpdate(text='Plain'))
+    serve_component(page, col)
+
+    expect(page.locator('h1')).to_have_text('Plain')
+
+    col.append(AnyWidgetConflictingImportMap())
+
+    expect(page.locator('h1').nth(1)).to_have_text('Conflict')
+
+    col.append(AnyWidgetReactUpdate(text='React'))
+
+    expect(page.locator('h1').nth(2)).to_have_text('React')
 
 
 # The sizes of the element a component renders into and of its host.
@@ -2723,3 +2762,117 @@ def test_append_does_not_rerender_unmoved_siblings(page):
     page.wait_for_timeout(300)
 
     assert page.evaluate('window.__renders') == renders + 1
+
+
+class ReactSlowMount(ReactComponent):
+
+    _esm = """
+    export function render() {
+      React.useEffect(() => { (window.__mount_frames ??= []).push(window.__frame) }, [])
+      const start = performance.now()
+      while (performance.now() - start < 2) {}
+      return <div className="slow-mount">mounted</div>
+    }
+    """
+
+
+@pytest.mark.internet
+def test_many_react_roots_mount_in_few_frames(page):
+    layout = Column(ReactSlowMount())
+
+    serve_component(page, layout)
+
+    expect(page.locator('.slow-mount')).to_have_count(1)
+    page.evaluate("""() => {
+      window.__frame = 0
+      window.__mount_frames = []
+      const tick = () => { window.__frame++; requestAnimationFrame(tick) }
+      requestAnimationFrame(tick)
+    }""")
+
+    layout.objects = [ReactSlowMount() for _ in range(100)]
+
+    expect(page.locator('.slow-mount')).to_have_count(100)
+    frames = page.evaluate('window.__mount_frames')
+    assert len(frames) == 100
+    # Unbatched, React yields to the browser every 5ms, so the 200ms of
+    # rendering would be spread over about 40 frames.
+    assert max(frames) - min(frames) < 15
+
+
+class ReactThrows(ReactComponent):
+
+    _esm = """
+    export function render() {
+      throw new Error("render failed")
+    }
+    """
+
+
+@pytest.mark.internet
+def test_react_root_failing_to_render_does_not_block_other_roots(page):
+    layout = Column(ReactUpdate(text='before'))
+
+    serve_component(page, layout)
+
+    expect(page.locator('h1')).to_have_text('before')
+
+    layout.objects = [ReactThrows(), ReactUpdate(text='after'), ReactThrows(), ReactUpdate(text='last')]
+
+    expect(page.locator('h1')).to_have_text(['after', 'last'])
+
+
+class GatedModule(JSComponent):
+
+    # Its module resolves only once the page calls openGate(), so the view
+    # building it, and the parent waiting for it, stay initializing until then.
+    _esm = """
+    await new Promise((resolve) => { window.openGate = resolve })
+    export function render({ el }) { el.textContent = "Gated" }
+    """
+
+
+class ReactObjects(ReactComponent):
+
+    objects = Children()
+
+    _esm = """
+    export function render({ model }) {
+      return <div>{model.get_child("objects")}</div>
+    }
+    """
+
+
+def _change_while_gated(page, root, obj, objects):
+    page.wait_for_function("typeof window.openGate === 'function'")
+    doc = next(iter(root._documents))
+    doc.add_next_tick_callback(lambda: setattr(obj, 'objects', objects))
+    page.wait_for_function("""() => [...Bokeh.documents[0].all_models].some(
+      (m) => typeof m.text === 'string' && m.text.includes('After')
+    )""")
+    page.evaluate("window.openGate()")
+
+
+def test_children_change_while_a_later_sibling_initializes(page):
+    column = Column(Markdown('Before'))
+    parent = ReactObjects(objects=[column, GatedModule()])
+
+    serve_component(page, parent, wait=False)
+    _change_while_gated(page, parent, column, [Markdown('After')])
+
+    expect(page.get_by_text('Gated')).to_be_visible()
+    expect(page.get_by_text('After')).to_be_visible()
+    expect(page.get_by_text('Before')).to_have_count(0)
+
+
+def test_children_change_while_the_view_initializes(page):
+    gated = GatedModule()
+    inner = ReactObjects(objects=[Markdown('Before'), gated])
+    parent = ReactObjects(objects=[inner])
+
+    serve_component(page, parent, wait=False)
+    _change_while_gated(page, parent, inner, [Markdown('After'), gated])
+
+    expect(page.get_by_text('Gated')).to_be_visible()
+    expect(page.get_by_text('After')).to_be_visible()
+    expect(page.get_by_text('Before')).to_have_count(0)

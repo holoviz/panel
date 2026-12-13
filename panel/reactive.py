@@ -573,6 +573,10 @@ class Syncable(Renderable):
             elif ref in self._changing:
                 del self._changing[ref]
 
+    def _cleanup_model_callbacks(self, model: Model, ref: str) -> None:
+        model._callbacks = {}
+        model._event_callbacks = defaultdict(list)
+
     def _cleanup(self, root: Model | None = None) -> None:
         super()._cleanup(root)
         if root is None:
@@ -580,8 +584,7 @@ class Syncable(Renderable):
         ref = root.ref['id']
         if ref in self._models:
             model, _ = self._models.pop(ref, None)
-            model._callbacks = {}
-            model._event_callbacks = defaultdict(list)
+            self._cleanup_model_callbacks(model, ref)
         if not self._models and self._watching_stylesheets:
             self._watching_stylesheets.set()
             if self._watching_stylesheets in state._watch_events:
@@ -831,6 +834,10 @@ class Reactive(Syncable, Viewable):
         'design': None, 'loading': None
     }
 
+    # Parameters rendered into the model's stylesheets, so a change to
+    # any of them has to resend the design's stylesheets too
+    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets',)
+
     __abstract = True
 
     def __init__(self, refs=None, **params):
@@ -935,7 +942,8 @@ class Reactive(Syncable, Viewable):
 
     def _update_properties(self, *events: param.parameterized.Event, doc: Document) -> dict[str, t.Any]:
         changes = {event.name: event.new for event in events}
-        if 'stylesheets' in changes and self._design:
+        if self._design and not changes.keys().isdisjoint(self._stylesheet_params):
+            changes.setdefault('stylesheets', self.stylesheets)
             params, _ = self._design.params(self, doc)
             if 'stylesheets' in params:
                 changes['stylesheets'] = params['stylesheets'] + changes['stylesheets']
@@ -1321,7 +1329,7 @@ class SyncableData(Reactive):
 
     @updating
     def _stream(self, stream: DataDict, rollover: int | None = None) -> None:
-        self._processed, _ = self._get_data()
+        self._processed, self._data = self._get_data()
         for ref, (m, _) in self._models.copy().items():
             if ref not in state._views or ref in state._fake_roots:
                 continue
@@ -1441,7 +1449,7 @@ class SyncableData(Reactive):
                 self.stream(stream_value.to_dict(), rollover)  # type: ignore
                 return
             if reset_index:
-                value_index_start = self._processed.index.max() + 1
+                value_index_start = self._processed.index.max() + 1 if len(self._processed) else 0
                 stream_value = stream_value.reset_index(drop=True)
                 stream_value.index += value_index_start
             combined = pd.concat([self._processed, stream_value])
@@ -1459,7 +1467,7 @@ class SyncableData(Reactive):
             if isinstance(self._processed, dict):
                 self.stream({k: [v] for k, v in stream_value.to_dict().items()}, rollover)  # type: ignore
                 return
-            value_index_start = self._processed.index.max() + 1
+            value_index_start = self._processed.index.max() + 1 if len(self._processed) else 0
             self._processed.loc[value_index_start] = stream_value
             with param.discard_events(self):
                 self._update_data(self._processed)
@@ -1479,7 +1487,7 @@ class SyncableData(Reactive):
                     stream_value = pd.DataFrame(stream_value)
                 except ValueError:
                     stream_value = pd.Series(stream_value)
-                self.stream(stream_value)
+                self.stream(stream_value, rollover, reset_index)
         else:
             raise ValueError("The stream value provided is not a DataFrame, Series or Dict!")
 

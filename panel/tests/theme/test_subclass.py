@@ -49,3 +49,26 @@ def test_subclassed_inheritance_server(server_document):
     assert s4.url == f'{CDN_DIST}bundled/theme/bootstrap.css'
     assert isinstance(s5, ImportedStyleSheet)
     assert s5.url == 'components/test_subclass/CustomBootstrap/modifiers/test.css'
+
+
+# Defined in another package, as panel.ui extends panel-material-ui's design.
+CopiedBootstrap = type('CopiedBootstrap', (CustomBootstrap,), {
+    'modifiers': {**CustomBootstrap.modifiers},
+    '__module__': 'panel.theme.material',
+})
+
+
+def test_subclass_copying_modifiers_resolves_paths_against_parent():
+    widget = TextInput()
+
+    params, _ = CopiedBootstrap().params(widget)
+    assert params['stylesheets'][-1] == '.bk-input {\n  color: red;\n}\n'
+
+
+def test_subclass_copying_modifiers_resolves_paths_against_parent_server(server_document):
+    widget = TextInput()
+
+    params, _ = CopiedBootstrap().params(widget)
+    stylesheet = params['stylesheets'][-1]
+    assert isinstance(stylesheet, ImportedStyleSheet)
+    assert stylesheet.url.endswith('/CustomBootstrap/modifiers/test.css')

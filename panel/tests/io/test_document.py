@@ -692,6 +692,48 @@ def test_loop_hold_before_load_does_not_boomerang_python_changes():
     assert received == []
 
 
+class _RecordingSocket:
+
+    def __init__(self, values):
+        self.values = values
+
+    async def send(self, text_data=None, binary_data=None):
+        try:
+            content = json.loads(text_data)
+        except (TypeError, ValueError):
+            return
+        if isinstance(content, dict):
+            self.values += _patched_values(content)
+
+
+class _RecordingConnection:
+    """
+    Records the values PATCH-DOC messages change, in the order they are
+    sent, whether bokeh sends them or a worker thread writes them to the
+    socket itself.
+    """
+
+    protocol = Protocol()
+
+    def __init__(self):
+        self.values = []
+        self._socket = _RecordingSocket(self.values)
+
+    async def send_message(self, message):
+        if message.msgtype == 'PATCH-DOC':
+            self.values += _patched_values(message.content)
+
+    def ok(self, message):
+        return None
+
+
+def _patched_values(content):
+    return [
+        event['new'] for event in content.get('events', [])
+        if event.get('attr') == 'value'
+    ]
+
+
 @pytest.mark.xdist_group(name="server")
 def test_frontend_patch_applied_while_held_is_not_echoed():
     """
@@ -712,23 +754,7 @@ def test_frontend_patch_applied_while_held_is_not_echoed():
     asyncio_loop = doc.session_context.server_context.application_context.io_loop.asyncio_loop
     state._connected[doc] = True
 
-    class Connection:
-        protocol = Protocol()
-
-        def __init__(self):
-            self.values = []
-
-        async def send_message(self, message):
-            if message.msgtype == 'PATCH-DOC':
-                self.values += [
-                    event['new'] for event in message.content['events']
-                    if event.get('attr') == 'value'
-                ]
-
-        def ok(self, message):
-            return None
-
-    origin, other = Connection(), Connection()
+    origin, other = _RecordingConnection(), _RecordingConnection()
     session.subscribe(origin)
     session.subscribe(other)
 
@@ -755,6 +781,71 @@ def test_frontend_patch_applied_while_held_is_not_echoed():
 
     assert origin.values == []
     assert other.values == [5]
+
+
+@pytest.mark.xdist_group(name="server")
+@pytest.mark.parametrize('writes', [True, False], ids=['worker-writes', 'bokeh-dispatches'])
+def test_loop_change_joining_worker_hold_is_not_echoed(writes, monkeypatch):
+    """
+    A change made on the event loop while a worker thread holds the
+    Document joins its hold. If it arrives after the worker took its
+    events, either to write them itself or to hand them to bokeh, it is
+    dispatched when the worker releases the hold, after
+    ``Syncable._changing`` is torn down, so it must reach the client
+    without being re-processed as a frontend change.
+    """
+    component = _ESMValue()
+
+    serve_and_request(component)
+    wait_until(lambda: bool(component._documents))
+
+    doc, model = list(component._documents.items())[0]
+    session = doc.session_context.session
+    asyncio_loop = doc.session_context.server_context.application_context.io_loop.asyncio_loop
+    state._connected[doc] = True
+    state._loaded[doc] = True
+
+    connection = _RecordingConnection()
+    session.subscribe(connection)
+
+    received = []
+    process_events = component._process_events
+    component._process_events = lambda events: received.append(events) or process_events(events)
+
+    async def change_on_loop():
+        with set_curdoc(doc):
+            component.value = 2
+
+    seen = {}
+    write_from_worker_thread = pn.io.document._write_from_worker_thread
+
+    def write_then_change_on_loop(doc, connections, events):
+        written = writes and write_from_worker_thread(doc, connections, events)
+        seen['written'] = written
+        asyncio.run_coroutine_threadsafe(change_on_loop(), asyncio_loop).result(timeout=5)
+        seen['held'] = bool(doc.callbacks._held_events)
+        return written
+
+    monkeypatch.setattr(pn.io.document, '_write_from_worker_thread', write_then_change_on_loop)
+
+    def callback():
+        seen['on_loop'] = state._on_loop_thread
+        component.value = 1
+
+    try:
+        doc.add_next_tick_callback(callback)
+
+        wait_until(lambda: 2 in connection.values and not doc.callbacks.hold_value)
+        # Leave time for an echo to pass through the change debounce
+        time.sleep(0.5)
+    finally:
+        session.unsubscribe(connection)
+
+    assert seen == {'on_loop': False, 'written': writes, 'held': True}
+    assert received == []
+    assert component.value == 2
+    assert model.data.value == 2
+    assert connection.values == [1, 2]
 
 
 def test_suppress_property_callbacks_keeps_frontend_changes():
@@ -1242,9 +1333,11 @@ def test_destroy_document_releases_document_held_by_model():
     assert ref() is None
 
 
-def test_server_session_destroyed_releases_document():
+@pytest.mark.parametrize('notifications', [False, True])
+def test_server_session_destroyed_releases_document(notifications):
     refs = []
     def app():
+        pn.config.notifications = notifications
         refs.append(weakref.ref(state.curdoc))
         return pn.Column(IntSlider(), pn.pane.Markdown('# Title'))
 
@@ -1322,21 +1415,334 @@ def test_freeze_doc_reorder_does_not_recompute(recompute_count):
     _assert_graph_matches_recompute(doc)
 
 
-def test_freeze_doc_recomputes_when_models_are_removed(recompute_count):
+@pytest.fixture
+def full_recomputes(monkeypatch, recompute_count):
+    from panel.io import document
+
+    recompute = document._recompute_with_refcounts
+    def counting_recompute(doc):
+        recompute_count.append(1)
+        recompute(doc)
+    monkeypatch.setattr(document, '_recompute_with_refcounts', counting_recompute)
+    return recompute_count
+
+
+def _assert_graph_consistent(doc):
+    """
+    Checks the model index, names and reference counts against the
+    roots without recomputing, which would discard the counts.
+    """
+    from bokeh.model.util import visit_immediate_value_references
+
+    from panel.io.document import _CountedModels
+
+    reachable = set()
+    for root in doc.roots:
+        reachable |= root.references()
+    models = doc.models._models
+    assert {m.id: m for m in reachable} == dict(models)
+    assert all(m.document is doc for m in reachable)
+    for model in reachable:
+        if model.name is not None:
+            assert model in doc.models.get_all_by_name(model.name)
+    if isinstance(models, _CountedModels):
+        counts = {root.id: 1 for root in doc.roots}
+        for model in reachable:
+            visit_immediate_value_references(
+                model, lambda ref: counts.__setitem__(ref.id, counts.get(ref.id, 0) + 1)
+            )
+        assert counts == models.refcounts
+
+
+def _serialized_new_child(doc, model):
+    msg = Protocol().create('PATCH-DOC', [ModelChangedEvent(doc, model, 'children', model.children)])
+    return msg.content['events'][0]['new'][-1]
+
+
+def test_freeze_doc_detaches_removed_models_without_recompute(full_recomputes):
     doc, column, root = _rendered_column()
-    recompute_count.clear()
-    removed = root.children[0]
+    full_recomputes.clear()
+    first, second = root.children[:2]
+    first.name = 'first'
 
     with set_curdoc(doc):
         column.pop(0)
 
-    assert len(recompute_count) == 1
-    assert removed.document is None
-    assert removed.id not in doc.models._models
+    # The references are counted once, while recomputing
+    assert len(full_recomputes) == 1
+    assert first.document is None
+    assert first.id not in doc.models._models
+    assert doc.models.seen(first.id)
+    assert doc.get_model_by_name('first') is None
+    _assert_graph_consistent(doc)
+
+    stylesheets = set(second.stylesheets)
     with set_curdoc(doc):
+        column.pop(0)
         column[0] = pn.pane.Markdown('replaced')
 
-    assert len(recompute_count) == 2
+    assert len(full_recomputes) == 1
+    assert second.document is None
+    assert doc.models.seen(second.id)
+    # Stylesheets shared with the remaining children stay attached
+    assert stylesheets
+    assert all(s.document is doc for s in stylesheets if not isinstance(s, str))
+    _assert_graph_consistent(doc)
+    _assert_graph_matches_recompute(doc)
+
+
+def test_freeze_doc_keeps_removed_models_referenced_elsewhere(full_recomputes):
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    shared, private = Div(text='shared', name='shared'), Div(text='private')
+    removed = BkColumn(children=[shared, private])
+    other = Div(text='other')
+    other.js_on_change('text', CustomJS(args={'target': shared}, code=''))
+    root = BkColumn(children=[removed, other])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    with freeze_doc(doc, root, {'children': [other]}):
+        root.children = [other]
+
+    assert not full_recomputes
+    assert removed.document is None
+    assert private.document is None
+    assert shared.document is doc
+    assert doc.get_model_by_name('shared') is shared
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_detaches_removed_reference_cycles(full_recomputes):
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    child = Div(text='child')
+    child.js_on_change('text', CustomJS(args={'self': child}, code=''))
+    callback = child.js_property_callbacks['change:text'][0]
+    removed = BkColumn(children=[child])
+    root = BkColumn(children=[removed, Div()])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    with freeze_doc(doc, root, {'children': root.children[1:]}):
+        root.children = root.children[1:]
+
+    assert not full_recomputes
+    assert child.document is None
+    assert callback.document is None
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_moved_model_stays_attached(full_recomputes):
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    moved, removed = Div(text='moved'), Div(text='removed')
+    root = BkColumn(children=[moved, removed])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+    wrapper = BkColumn(children=[moved])
+
+    with freeze_doc(doc, root, {'children': [wrapper]}):
+        root.children = [wrapper]
+
+    assert not full_recomputes
+    assert moved.document is doc
+    assert wrapper.document is doc
+    assert removed.document is None
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_readded_model_is_serialized_as_new(full_recomputes):
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    child = Div(text='child')
+    root = BkColumn(children=[child, Div()])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    doc.models.flush_synced()
+    full_recomputes.clear()
+    assert _serialized_new_child(doc, root) == {'id': root.children[-1].id}
+
+    with freeze_doc(doc, root, {'children': root.children[1:]}):
+        root.children = root.children[1:]
+    assert child.document is None
+    doc.models.flush_synced()
+
+    with freeze_doc(doc, root, {'children': root.children + [child]}):
+        root.children = root.children + [child]
+
+    assert not full_recomputes
+    assert child.document is doc
+    assert child in doc.models._new_models
+    serialized = _serialized_new_child(doc, root)
+    assert serialized['id'] == child.id
+    assert serialized['attributes']['text'] == 'child'
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_removal_recomputes_when_graph_changed_while_frozen(full_recomputes):
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    removed, kept = Div(text='removed'), Div(text='kept')
+    root = BkColumn(children=[removed, kept])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    with freeze_doc(doc, root, {'children': [kept]}):
+        root.children = [kept]
+        # Unseen by the counts, so the graph has to be recomputed
+        kept.js_on_change('text', CustomJS(args={'removed': removed}, code=''))
+
+    assert len(full_recomputes) == 1
+    assert removed.document is doc
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_value_change_with_same_references_does_not_recompute(full_recomputes):
+    from bokeh.models import GridBox, ImportedStyleSheet
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    a, b = Div(text='a'), Div(text='b')
+    sheet = ImportedStyleSheet(url='style.css')
+    grid = GridBox(children=[(a, 0, 0, 1, 1), (b, 0, 1, 1, 1)])
+    div = Div(stylesheets=[sheet, ':host { color: red; }'])
+    root = BkColumn(children=[grid, div])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    children = [(a, 1, 0, 1, 1), (b, 0, 1, 1, 1)]
+    with freeze_doc(doc, grid, {'children': children}):
+        grid.children = children
+    stylesheets = [sheet, ':host { color: blue; }']
+    with freeze_doc(doc, div, {'stylesheets': stylesheets}):
+        div.stylesheets = stylesheets
+
+    assert not full_recomputes
+    assert grid.children[0] == (a, 1, 0, 1, 1)
+    _assert_graph_consistent(doc)
+
+
+def test_recompute_with_refcounts_counts_all_roots():
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts
+
+    # bokeh 4 also walks the Document config, which is not a root
+    config = BkColumn(children=[Div(text='config')])
+    class ConfigDocument(Document):
+        @property
+        def _all_roots(self):
+            return [*self._roots, config]
+
+    doc = ConfigDocument()
+    root = BkColumn(children=[Div(text='root')])
+    root.js_on_change('children', CustomJS(args={'config': config}, code=''))
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+
+    assert doc.models._models[config.id] is config
+    assert config.children[0].document is doc
+    assert doc.models._models.refcounts[config.id] == 2
+    assert doc.models._models.refcounts[root.id] == 1
+
+
+def test_freeze_doc_drops_counts_when_attaching_fails(full_recomputes):
+    from panel.io.document import (
+        _CountedModels, _recompute_with_refcounts, freeze_doc,
+    )
+
+    doc, other = Document(), Document()
+    kept = Div(text='kept')
+    root = BkColumn(children=[kept])
+    doc.add_root(root)
+    foreign = Div(text='foreign')
+    other.add_root(foreign)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    added = BkColumn(children=[Div(text='added')])
+    children = [foreign, kept, added]
+    with pytest.raises(RuntimeError, match='single document'):
+        with freeze_doc(doc, root, {'children': children}):
+            root.children = children
+
+    assert foreign.document is other
+    assert foreign.id not in doc.models._models
+    assert not isinstance(doc.models._models, _CountedModels)
+    assert doc.models._freeze_count == 0
+
+    with freeze_doc(doc, root, {'children': [kept, added]}):
+        root.children = [kept, added]
+
+    assert len(full_recomputes) == 1
+    assert foreign.document is other
+    assert added.document is doc
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_document_destroyed_while_frozen(recompute_count):
+    from panel.io.document import freeze_doc
+
+    doc, column, root = _rendered_column()
+    recompute_count.clear()
+    manager = doc.models
+    def session(event):
+        pass
+    doc.on_change(session)
+
+    with freeze_doc(doc, root, {'children': root.children[1:]}):
+        root.children = root.children[1:]
+        doc.destroy(session)
+
+    assert not recompute_count
+    assert manager._freeze_count == 0
+
+
+def test_freeze_doc_incremental_updates_match_recompute(full_recomputes):
+    import random
+
+    rng = random.Random(0)
+    doc, column, root = _rendered_column(10)
+    shared = pn.pane.Markdown('shared')
+    with set_curdoc(doc):
+        column.pop(0)
+        full_recomputes.clear()
+        for i in range(60):
+            op = rng.choice(['append', 'pop', 'replace', 'nest', 'shuffle'])
+            if op == 'append' or len(column) < 3:
+                column.append(pn.Row(pn.pane.Markdown(f'new {i}'), pn.widgets.TextInput()))
+            elif op == 'pop':
+                column.pop(rng.randrange(len(column)))
+            elif op == 'replace':
+                column[rng.randrange(len(column))] = pn.Column(shared, pn.pane.Markdown(f'r {i}'))
+            elif op == 'nest':
+                index = rng.randrange(len(column))
+                column[index] = pn.Row(column[index])
+            else:
+                objects = list(column)
+                rng.shuffle(objects)
+                column.objects = objects
+            _assert_graph_consistent(doc)
+
+    assert not full_recomputes
     _assert_graph_matches_recompute(doc)
 
 

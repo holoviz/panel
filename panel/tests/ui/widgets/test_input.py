@@ -1,5 +1,4 @@
 import datetime
-import sys
 
 from pathlib import Path
 
@@ -595,6 +594,26 @@ def test_datetimerangepicker_no_value(page, datetime_start_end):
     wait_until(lambda: datetime_picker.input_value() == '', page)
 
 
+def test_datetimerangepicker_update_bounds_and_value(page):
+    start, end = datetime.datetime(2024, 1, 1), datetime.datetime(2024, 12, 31)
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+    load = pn.widgets.Button(label='Load next year')
+
+    def update(event):
+        year = picker.start.year + 1
+        start, end = datetime.datetime(year, 1, 1), datetime.datetime(year, 12, 31)
+        picker.param.update(start=start, end=end, value=(start, end))
+
+    load.on_click(update)
+    serve_component(page, pn.Column(picker, load))
+    input = page.locator('.flatpickr-input')
+    expect(input).to_have_value('2024-01-01 00:00:00 to 2024-12-31 00:00:00')
+
+    for year in (2025, 2026):
+        page.get_by_role('button', name='Load next year').click()
+        expect(input).to_have_value(f'{year}-01-01 00:00:00 to {year}-12-31 00:00:00')
+
+
 def test_datetimepicker_remove_value(page, datetime_start_end):
     datetime_picker_widget = DatetimePicker(value=datetime_start_end[0])
 
@@ -725,19 +744,20 @@ def test_textinput_enter(page):
     wait_until(lambda: clicks[0] == 2)
     assert text_input.value == "H"
 
+def _text_payload(path):
+    # Chromium takes the mime type of a local path from the OS, which may not know .py
+    return {"name": path.name, "mimeType": "text/x-python", "buffer": path.read_bytes()}
+
 def test_filedropper_text_file(page):
     widget = pn.widgets.FileDropper()
     serve_component(page, widget)
 
     file = Path(__file__)
 
-    page.set_input_files('input[type="file"]', file)
+    page.set_input_files('input[type="file"]', _text_payload(file))
 
     wait_until(lambda: len(widget.value) == 1, page)
-    data = file.read_text()
-    if sys.platform == 'win32':
-        data = data.replace("\n", "\r\n")
-    assert widget.value == {file.name: data}
+    assert widget.value == {file.name: file.read_bytes().decode()}
 
 def test_filedropper_wrong_filetype_error(page):
     widget = pn.widgets.FileDropper(accepted_filetypes=["png"])
@@ -765,12 +785,24 @@ def test_filedropper_multiple_files(page):
     file1 = Path(__file__)
     file2 = file1.parent / '__init__.py'
 
-    page.set_input_files('input[type="file"]', [file1, file2])
-    data1 = file1.read_text()
-    data2 = file2.read_text()
-    if sys.platform == 'win32':
-        data1 = data1.replace("\n", "\r\n")
-        data2 = data2.replace("\n", "\r\n")
+    page.set_input_files('input[type="file"]', [_text_payload(file1), _text_payload(file2)])
 
     wait_until(lambda: len(widget.value) == 2)
-    assert widget.value == {file1.name: data1, file2.name: data2}
+    assert widget.value == {
+        file1.name: file1.read_bytes().decode(),
+        file2.name: file2.read_bytes().decode(),
+    }
+
+
+@pytest.mark.parametrize('design', [pn.theme.Fast, pn.theme.Material])
+@pytest.mark.parametrize('widget', [pn.widgets.TextInput, pn.widgets.IntInput])
+def test_input_design_follows_explicit_height(page, design, widget):
+    def app():
+        pn.config.design = design
+        return pn.Column(widget(height=100), widget())
+
+    serve_component(page, app)
+
+    tall, default = page.locator('input.bk-input').all()
+    wait_until(lambda: tall.bounding_box()['height'] > 90, page)
+    assert default.bounding_box()['height'] < 50

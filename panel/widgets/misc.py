@@ -147,6 +147,10 @@ class FileDownload(IconMixin):
 
     _transfers = param.Integer(default=0)
 
+    _location_unsyncable_params: t.ClassVar[frozenset[str]] = frozenset({
+        'file', 'embed', 'callback', 'data', '_clicks', '_transfers'
+    })
+
     _mime_types = {
         'application': {
             'pdf': 'pdf', 'zip': 'zip'
@@ -196,6 +200,13 @@ class FileDownload(IconMixin):
         self._update_label()
         if "filename" not in params:
             self._update_filename()
+
+    def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
+        # Neither is sent by the frontend model; both are only ever set from Python.
+        props = dict(props)
+        props.pop('embed', None)
+        props.pop('disabled', None)
+        return super()._process_property_change(props)
 
     def _process_param_change(self, params):
         params = dict(params)
@@ -292,6 +303,10 @@ class FileDownload(IconMixin):
         self._sync_data(fileobj)
 
     @param.depends('_clicks', watch=True)
+    def _on_click(self):
+        if not self.disabled:
+            self._transfer()
+
     def _transfer(self):
         if self.file is None and self.callback is None:
             if self.embed:

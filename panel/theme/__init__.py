@@ -8,7 +8,7 @@ implement different color palettes (e.g. dark or default).
 
 from .base import (  # noqa
     DESIGN_ALIASES, THEMES, DarkTheme, DefaultTheme, Design, Inherit, Theme,
-    resolve_component, resolve_design, resolve_widget,
+    resolve_component, resolve_design, resolve_role, resolve_widget,
 )
 from .bootstrap import Bootstrap
 from .fast import Fast
@@ -29,5 +29,6 @@ __all__ = (
     "Theme",
     "resolve_component",
     "resolve_design",
+    "resolve_role",
     "resolve_widget"
 )

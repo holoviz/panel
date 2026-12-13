@@ -228,7 +228,7 @@ class BaseTable(ReactiveData, Widget):
         A mapping from column name to column width or a fixed column
         width.""")
 
-    value = param.Parameter(default=None)
+    value = param.DataFrameLike(default=None)
 
     _data_params: t.ClassVar[list[str]] = ['value']
 
@@ -245,6 +245,7 @@ class BaseTable(ReactiveData, Widget):
     def __init__(self, value=None, **params):
         self._renamed_cols = {}
         self._filters = []
+        self._filter_watchers = {}
         self._edited_indexes = []
         super().__init__(value=value, **params)
         self._internal_callbacks.extend([
@@ -342,8 +343,16 @@ class BaseTable(ReactiveData, Widget):
     def _get_column_definitions(self, col_names: list[str], df: pd.DataFrame) -> list[TableColumn]:
         indexes = self.indexes
         columns = []
+        # A hierarchical table shows every index level in the column of the
+        # last level, so levels of different kinds are displayed as text
+        mixed_index = (
+            self.hierarchical and len(indexes) > 1 and
+            len({self._column_kind(df, idx)[0] for idx in indexes}) > 1
+        )
         for col in col_names:
             kind, is_datetime, date_only = self._column_kind(df, col)
+            if mixed_index and col in indexes:
+                kind, is_datetime, date_only = 'O', False, False
             col_kwargs: dict[str, t.Any] = {}
             editor: CellEditor
             formatter: CellFormatter | None = self.formatters.get(col)
@@ -626,7 +635,7 @@ class BaseTable(ReactiveData, Widget):
             return self._filter_indexless(df, header_filters, internal_filters)
         filters = []
         for col_name, filt in (self._filters if internal_filters else []):
-            if col_name is not None and col_name not in df.columns:
+            if col_name is not None and col_name not in df.columns and col_name not in df.index.names:
                 continue
             if isinstance(filt, (FunctionType, MethodType, partial)):
                 res = filt(df)
@@ -641,7 +650,10 @@ class BaseTable(ReactiveData, Widget):
                 val = getattr(filt.owner, filt.name)
             else:
                 val = filt
-            column = df[col_name]
+            if col_name in df.columns:
+                column = df[col_name]
+            else:
+                column = df.index.get_level_values(col_name).to_series(index=df.index)
             if val is None:
                 continue
             elif np.isscalar(val):
@@ -670,8 +682,8 @@ class BaseTable(ReactiveData, Widget):
             filters.extend(self._get_header_filters(df))
 
         if filters:
-            mask = filters[0]
-            for f in filters:
+            mask = filters[0].copy()
+            for f in filters[1:]:
                 mask &= f
             if self._edited_indexes:
                 edited_mask = (df.index.isin(self._edited_indexes))
@@ -768,6 +780,14 @@ class BaseTable(ReactiveData, Widget):
                     col = col.astype('string')
                 if not isinstance(val, str):
                     val = str(val)
+            elif col.dtype.kind == 'b':
+                if isinstance(val, str):
+                    val = val.strip().lower() not in ('false', '0', '')
+                val = col.dtype.type(val)
+            elif col.dtype.kind in 'iu' and np.isscalar(val):
+                # Casting would truncate e.g. 1.5 to 1
+                fval = float(val)  # type: ignore[arg-type]
+                val = col.dtype.type(val) if fval.is_integer() else fval
             elif col.dtype.kind != 'O':
                 val = col.dtype.type(val)
             if op == '=':
@@ -862,7 +882,8 @@ class BaseTable(ReactiveData, Widget):
                                  'declared.')
             deps = [filter]
         for dep in deps:
-            dep.owner.param.watch(self._update_cds, dep.name)
+            watcher = dep.owner.param.watch(self._update_cds, dep.name)
+            self._filter_watchers.setdefault(id(filter), []).append(watcher)
         self._filters.append((column, filter))
         self._update_cds()
 
@@ -870,8 +891,16 @@ class BaseTable(ReactiveData, Widget):
         """
         Removes a filter which was previously added.
         """
+        if not (
+            isinstance(filter, (tuple, list, set, FunctionType, MethodType, partial))
+            or np.isscalar(filter)
+        ):
+            filter = transform_reference(filter)
         self._filters = [(column, filt) for (column, filt) in self._filters
                          if filt is not filter]
+        for watcher in self._filter_watchers.pop(id(filter), []):
+            owner = watcher.cls if watcher.inst is None else watcher.inst
+            owner.param.unwatch(watcher)
         self._update_cds()
 
     def _process_column(self, values: TDataColumn, col: str, df: pd.DataFrame | None = None):
@@ -1546,6 +1575,16 @@ class _ListValidateWithCallable(param.List):
                   )
 
 
+class _PageSizeList(param.List):
+
+    def _validate(self, val):
+        super()._validate(val)
+        if val and any(size < 1 for size in val):
+            raise ValueError(
+                f"{self.name!r} page sizes must be at least 1, got {val!r}."
+            )
+
+
 class Tabulator(BaseTable):
     """
     The `Tabulator` widget wraps the [Tabulator js](http://tabulator.info/)
@@ -1599,7 +1638,9 @@ class Tabulator(BaseTable):
 
     header_align = param.ClassSelector(default={}, nested_refs=True, class_=(dict, str), doc="""
         A mapping from column name to alignment or a fixed column
-        alignment, which should be one of 'left', 'center', 'right'.""")
+        alignment, which should be one of 'left', 'center', 'right'.
+        A header without an alignment follows the alignment of its
+        column, e.g. numbers are right aligned.""")
 
     header_filters = param.ClassSelector(class_=(bool, dict), nested_refs=True, doc="""
         Whether to enable filters in the header or dictionary
@@ -1647,6 +1688,14 @@ class Tabulator(BaseTable):
 
     page_size = param.Integer(default=None, bounds=(1, None), doc="""
         Number of rows to render per page, if pagination is enabled.""")
+
+    page_size_options = _PageSizeList(default=[], item_type=int, doc="""
+        Page sizes to offer in a selector in the footer, if pagination
+        is enabled. The selected size is synced with page_size and the
+        footer shows which rows of how many are on the page.""")
+
+    placeholder = param.String(default=None, allow_None=True, doc="""
+        Text to show in place of the rows when the table is empty.""")
 
     row_content = param.Callable(allow_refs=False, doc="""
         A function which is given the DataFrame row and should return
@@ -1721,6 +1770,7 @@ class Tabulator(BaseTable):
     _manual_params: t.ClassVar[list[str]] = BaseTable._manual_params + _config_params
 
     _priority_changes: t.ClassVar[list[str]] = ['data', 'filters']
+    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'theme')
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
         'selection': None, 'row_content': None, 'row_height': None,
@@ -2375,7 +2425,7 @@ class Tabulator(BaseTable):
         max_page = max(length//nrows + bool(length%nrows), 1)
         self.param.page.bounds = (1, max_page)
         for ref, (model, _) in self._models.copy().items():
-            self._apply_update([], {'max_page': max_page}, model, ref)
+            self._apply_update([], {'max_page': max_page, 'row_count': length}, model, ref)
 
     def _clear_selection_remote_pagination(self, event):
         if not self._updating and self.selection and event.new is not event.old and self.pagination == 'remote':
@@ -2518,6 +2568,7 @@ class Tabulator(BaseTable):
             length = self._length
             page_size = self.page_size or self.initial_page_size
             properties['max_page'] = max(length//page_size + bool(length % page_size), 1)
+            properties['row_count'] = length
         if isinstance(self.selectable, str) and self.selectable.startswith('checkbox'):
             properties['select_mode'] = 'checkbox'
         else:
@@ -2709,6 +2760,18 @@ class Tabulator(BaseTable):
             elif index in self.header_align or field in self.header_align:
                 col_dict['headerHozAlign'] = _get_value_from_keys(self.header_align, index, field)  # type: ignore
             formatter = _get_value_from_keys(self.formatters, index, field)
+            if 'headerHozAlign' not in col_dict:
+                if 'hozAlign' in col_dict:
+                    col_dict['headerHozAlign'] = col_dict['hozAlign']
+                elif not isinstance(formatter, (str, dict, JSCode)):
+                    # A Tabulator formatter given by name renders the cell itself,
+                    # so the default Bokeh formatter's alignment does not apply.
+                    spec = column.formatter
+                    align = spec.get('text_align') if isinstance(spec, dict) else getattr(spec, 'text_align', None)
+                    if isinstance(align, dict):
+                        align = align.get('value')
+                    if align in ('center', 'right'):
+                        col_dict['headerHozAlign'] = align
             if isinstance(formatter, (str, JSCode)):
                 col_dict['formatter'] = formatter
             elif isinstance(formatter, dict):
@@ -2737,6 +2800,10 @@ class Tabulator(BaseTable):
                 col_dict['sorter'] = 'number'
             elif kind == 'b':
                 col_dict['sorter'] = 'boolean'
+                if not (index in self.formatters or field in self.formatters):
+                    col_dict['formatter'] = 'tickCross'
+                    col_dict['formatterParams'] = {'crossElement': False}
+                    col_dict.setdefault('hozAlign', 'center')
             if index in self.editables or field in self.editables:
                 col_dict['editable'] = _get_value_from_keys(self.editables, index, field)
             editor = _get_value_from_keys(self.editors, index, field)

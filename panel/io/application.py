@@ -190,22 +190,23 @@ class Application(BkApplication):
         app_path = getattr(request, 'app_path', None)
         if app_path:
             request_data['app_path'] = app_path
-        user = request.cookies.get('user')
-        if user and config.cookie_secret:
+        user_cookie = request.cookies.get('user')
+        if user_cookie and config.cookie_secret and state._oauth_user_overrides:
             from tornado.web import decode_signed_value
+
+            from ..auth import _encode_user_data
             try:
-                decoded = decode_signed_value(config.cookie_secret, 'user', user.value)
-                if decoded:
-                    user = decoded.decode('utf-8')
-                else:
-                    user = user.value
+                raw_user = decode_signed_value(
+                    config.cookie_secret, 'user', user_cookie.value,
+                    max_age_days=config.oauth_expiry
+                )
             except Exception:
-                user = user.value
-            if user in state._oauth_user_overrides:
-                user_data = json.dumps(state._oauth_user_overrides[user])
-                if state.encryption:
-                    user_data = state.encryption.encrypt(user_data.encode('utf-8'))
-                request_data['user_data'] = user_data
+                raw_user = None
+            if raw_user:
+                user = raw_user.decode('utf-8')
+                user_data = _encode_user_data(user, state._oauth_user_overrides.get(user, {}))
+                if user_data:
+                    request_data['oauth_user_data'] = user_data
         return request_data
 
     def process_request(self, request) -> dict[str, t.Any]:
@@ -279,7 +280,8 @@ def build_applications(
     location: bool | Location = True,
     admin: bool = False,
     server_id: str | None = None,
-    custom_handlers: Sequence[Callable[[str, TViewableFuncOrPath], TViewableFuncOrPath]] | None = None
+    custom_handlers: Sequence[Callable[[str, TViewableFuncOrPath], TViewableFuncOrPath]] | None = None,
+    subpaths: bool | Sequence[str] = False
 ) -> dict[str, BkApplication]:
     """
     Converts a variety of objects into a dictionary of Applications.
@@ -299,6 +301,10 @@ def build_applications(
         Whether to enable the admin panel
     server_id: str
         ID of the server running the application(s)
+    subpaths: bool or list(str)
+        Whether the applications, or the applications with the given
+        names, also handle every path below their route, e.g. to sync
+        it with ``pn.state.location.sync_path``.
     """
     if not isinstance(panel, dict):
         panel = {'/': panel}
@@ -357,4 +363,7 @@ def build_applications(
         admin_handler = FunctionHandler(admin_panel)
         apps[admin_path] = mark_admin_application(Application(admin_handler))
 
+    if subpaths:
+        from .server import subpath_routes
+        apps = subpath_routes(apps, subpaths, skip=[config._admin_path] if admin else [])
     return apps

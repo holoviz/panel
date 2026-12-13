@@ -1,3 +1,4 @@
+import re
 import sys
 
 import pytest
@@ -6,6 +7,7 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
+from panel.config import config
 from panel.layout import Column
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import CodeEditor, TextInput
@@ -469,3 +471,103 @@ def test_code_editor_readonly_tooltip_styled(page):
     editor.readonly = True
     page.mouse.click(0, 0)
     _assert_readonly_tooltip(page)
+
+
+def _rgb(color):
+    color = color.lstrip('#')
+    return f'rgb({int(color[0:2], 16)}, {int(color[2:4], 16)}, {int(color[4:6], 16)})'
+
+
+CODE = "import numpy as np\nx = 'a'"
+
+
+def test_code_editor_without_code_theme_keeps_ace_theme(page):
+    serve_component(page, CodeEditor(value=CODE, language="python"))
+
+    editor = page.locator(".ace_editor")
+    expect(editor).to_have_class(re.compile("ace-github-light-default"))
+    expect(editor).to_have_css("background-color", "rgb(255, 255, 255)")
+    expect(page.locator(".ace_keyword").first).to_have_css("color", "rgb(215, 58, 73)")
+
+
+def test_code_editor_without_code_theme_keeps_ace_theme_dark(page):
+    with config.set(theme="dark"):
+        serve_component(page, CodeEditor(value=CODE, language="python"))
+
+        editor = page.locator(".ace_editor")
+        expect(editor).to_have_class(re.compile("ace-github-dark"))
+        expect(editor).to_have_css("background-color", "rgb(36, 41, 46)")
+        expect(page.locator(".ace_keyword").first).to_have_css("color", "rgb(255, 123, 114)")
+
+
+def test_code_editor_code_theme_light(page):
+    pytest.importorskip("pygments")
+    serve_component(page, CodeEditor(value=CODE, language="python", code_theme="github"))
+
+    editor = page.locator(".ace_editor")
+    expect(editor).to_have_class(re.compile("ace-panel"))
+    expect(editor).not_to_have_class(re.compile("ace_dark"))
+    expect(editor).to_have_css("background-color", "rgb(246, 248, 250)")
+    expect(page.locator(".ace_gutter")).to_have_css("background-color", "rgb(246, 248, 250)")
+    expect(page.locator(".ace_keyword").first).to_have_css("color", "rgb(207, 34, 46)")
+    expect(page.locator(".ace_string")).to_have_css("color", "rgb(10, 48, 105)")
+
+
+def test_code_editor_code_theme_dark(page):
+    pytest.importorskip("pygments")
+    from panel.theme.code import pygments_palette
+
+    palette = pygments_palette("github-dark")
+    with config.set(theme="dark"):
+        serve_component(page, CodeEditor(value=CODE, language="python", code_theme="github"))
+
+        editor = page.locator(".ace_editor")
+        expect(editor).to_have_class(re.compile("ace_dark"))
+        expect(editor).to_have_css("color-scheme", "dark")
+        expect(editor).to_have_css("background-color", _rgb(palette["block-bg"]))
+        expect(page.locator(".ace_keyword").first).to_have_css("color", _rgb(palette["keyword"]))
+
+
+def test_code_editor_code_theme_follows_color_scheme(page):
+    pytest.importorskip("pygments")
+    editor = CodeEditor(value=CODE, language="python", code_theme="solarized")
+    serve_component(page, editor)
+
+    ace = page.locator(".ace_editor")
+    expect(ace).to_have_css("background-color", "rgb(253, 246, 227)")
+    expect(ace).not_to_have_class(re.compile("ace_dark"))
+    editor.styles = {"color-scheme": "dark"}
+    expect(ace).to_have_css("background-color", "rgb(0, 43, 54)")
+    expect(ace).to_have_class(re.compile("ace_dark"))
+
+
+def test_code_editor_code_theme_default_uses_panel_palette(page):
+    serve_component(page, CodeEditor(value=CODE, language="python", code_theme="default"))
+
+    expect(page.locator(".ace_editor")).to_have_css("background-color", "rgb(38, 50, 56)")
+    expect(page.locator(".ace_keyword").first).to_have_css("color", "rgb(187, 128, 179)")
+    expect(page.locator(".ace_string")).to_have_css("color", "rgb(195, 232, 141)")
+
+
+def test_code_editor_code_theme_set_after_render(page):
+    pytest.importorskip("pygments")
+    editor = CodeEditor(value=CODE, language="python")
+    serve_component(page, editor)
+
+    ace = page.locator(".ace_editor")
+    keyword = page.locator(".ace_keyword").first
+    expect(ace).to_have_css("background-color", "rgb(255, 255, 255)")
+
+    editor.code_theme = "monokai"
+    expect(ace).to_have_css("background-color", "rgb(39, 40, 34)")
+    expect(ace).to_have_class(re.compile("ace_dark"))
+
+    editor.code_theme = "github"
+    expect(ace).to_have_css("background-color", "rgb(246, 248, 250)")
+    expect(ace).not_to_have_class(re.compile("ace_dark"))
+    expect(keyword).to_have_css("color", "rgb(207, 34, 46)")
+
+    editor.code_theme = None
+    expect(ace).to_have_class(re.compile("ace-github-light-default"))
+    expect(ace).to_have_css("background-color", "rgb(255, 255, 255)")
+    expect(keyword).to_have_css("color", "rgb(215, 58, 73)")

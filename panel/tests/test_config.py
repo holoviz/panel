@@ -182,3 +182,11 @@ def test_config_set_restores_notifications_with_notification_messages():
     with config.set(ready_notification='Ready', disconnect_notification='Lost'):
         assert config.notifications
     assert not config.notifications
+
+
+@pytest.mark.parametrize('query, theme', [
+    (b'dark', 'dark'), (b'unknown', 'default'), (b'\xff', 'default')
+])
+def test_config_theme_from_query_arg(monkeypatch, query, theme):
+    monkeypatch.setattr(type(state), 'session_args', property(lambda self: {'theme': [query]}))
+    assert config.theme == theme

@@ -5,27 +5,24 @@ from bokeh.events import ModelEvent
 from bokeh.models import ColumnDataSource
 
 from ..config import config
-from ..io.resources import JS_VERSION, bundled_files
+from ..io.resources import bundled_files
 from ..util import classproperty
 from .layout import HTMLBox
 
 PERSPECTIVE_THEMES = [
-    'monokai', 'solarized', 'solarized-dark', 'vaporwave', 'dracula',
-    'pro', 'pro-dark', 'gruvbox', 'gruvbox-dark',
+    'blueprint', 'botanical', 'dracula', 'eggplant', 'gruvbox', 'gruvbox-dark',
+    'ledger', 'monokai', 'nord', 'phosphor', 'pro', 'pro-dark', 'solarized',
+    'solarized-dark', 'vaporwave', 'velvet',
 ]
 
-PERSPECTIVE_VERSION = '3.8.0'
+PERSPECTIVE_VERSION = '5.12.0'
 
-THEME_PATH = f"@finos/perspective-viewer@{PERSPECTIVE_VERSION}/dist/css/"
+PERSPECTIVE_CDN = f"{config.npm_cdn}/@perspective-dev"
+THEME_PATH = f"@perspective-dev/viewer@{PERSPECTIVE_VERSION}/dist/css/"
 THEME_URL = f"{config.npm_cdn}/{THEME_PATH}"
-PANEL_CDN = f"{config.npm_cdn}/@holoviz/panel@{JS_VERSION}/dist/bundled/perspective/{THEME_PATH}"
 
-CSS_URLS = [
-    f"{THEME_URL}themes.css",
-    f"{THEME_URL}variables.css",
-]
-for theme in PERSPECTIVE_THEMES:
-    CSS_URLS.append(f'{THEME_URL}{theme}.css')
+# themes.css carries the base styles along with every bundled theme
+CSS_URLS = [f"{THEME_URL}themes.css"]
 
 class PerspectiveClickEvent(ModelEvent):
 
@@ -81,17 +78,18 @@ class Perspective(HTMLBox):
 
     __javascript_module_exports__ = ['perspective', 'perspective_viewer']
 
+    # The cdn builds locate their wasm relative to their own url, the
+    # server wasm in the sibling @perspective-dev/server package.
     __javascript_modules_raw__ = [
-        f"{config.npm_cdn}/@finos/perspective@{PERSPECTIVE_VERSION}/dist/cdn/perspective.js",
-        f"{config.npm_cdn}/@finos/perspective-viewer@{PERSPECTIVE_VERSION}/dist/cdn/perspective-viewer.js",
-        f"{config.npm_cdn}/@finos/perspective-viewer-datagrid@{PERSPECTIVE_VERSION}/dist/cdn/perspective-viewer-datagrid.js",
-        f"{config.npm_cdn}/@finos/perspective-viewer-d3fc@{PERSPECTIVE_VERSION}/dist/cdn/perspective-viewer-d3fc.js",
-        f"{config.npm_cdn}/@finos/perspective@{PERSPECTIVE_VERSION}/dist/wasm/perspective-js.js",
-        f"{config.npm_cdn}/@finos/perspective@{PERSPECTIVE_VERSION}/dist/wasm/perspective-js.wasm",
-        f"{config.npm_cdn}/@finos/perspective-viewer@{PERSPECTIVE_VERSION}/dist/wasm/perspective-viewer.js",
-        f"{config.npm_cdn}/@finos/perspective-viewer@{PERSPECTIVE_VERSION}/dist/wasm/perspective-viewer.wasm",
-        f"{config.npm_cdn}/@finos/perspective@{PERSPECTIVE_VERSION}/dist/wasm/perspective-server.wasm",
-        f"{config.npm_cdn}/@finos/perspective@{PERSPECTIVE_VERSION}/dist/wasm/perspective-server.js"
+        f"{PERSPECTIVE_CDN}/client@{PERSPECTIVE_VERSION}/dist/cdn/perspective.js",
+        f"{PERSPECTIVE_CDN}/viewer@{PERSPECTIVE_VERSION}/dist/cdn/perspective-viewer.js",
+        f"{PERSPECTIVE_CDN}/viewer-datagrid@{PERSPECTIVE_VERSION}/dist/cdn/perspective-viewer-datagrid.js",
+        f"{PERSPECTIVE_CDN}/viewer-charts@{PERSPECTIVE_VERSION}/dist/cdn/perspective-viewer-charts.js",
+        f"{PERSPECTIVE_CDN}/client@{PERSPECTIVE_VERSION}/dist/wasm/perspective-js.wasm",
+        f"{PERSPECTIVE_CDN}/client@{PERSPECTIVE_VERSION}/dist/wasm/perspective-migrate.wasm",
+        f"{PERSPECTIVE_CDN}/viewer@{PERSPECTIVE_VERSION}/dist/wasm/perspective-viewer.wasm",
+        f"{PERSPECTIVE_CDN}/server@{PERSPECTIVE_VERSION}/dist/wasm/perspective-server.wasm",
+        f"{PERSPECTIVE_CDN}/server@{PERSPECTIVE_VERSION}/dist/wasm/perspective-server.memory64.wasm",
     ]
 
     @classproperty
