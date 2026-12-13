@@ -1074,17 +1074,18 @@ def index_page_items(
     app_paths = [display_route(route) for route in app_paths]
     if index is None:
         return sorted(app_paths)
+    uri_path = urlparse(uri).path
     items = []
-    for slug in app_paths:
-        default_title = slug[1:]
+    for raw_slug in app_paths:
+        default_title = raw_slug[1:]
         slug = (
-            slug
-            if uri.endswith("/") or not prefix
-            else f"{prefix}{slug}"
+            raw_slug
+            if uri_path.endswith("/") or not prefix
+            else f"{prefix}{raw_slug}"
         )
-        # Try to get custom application page card title from config
-        # using as default value the application name
-        title = config.index_titles.get(slug, default_title)
+        title = config.index_titles.get(
+            raw_slug, config.index_titles.get(slug, default_title)
+        )
         items.append((slug, title))
     return sorted(items, key=lambda app: app[1])
 
