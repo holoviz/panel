@@ -3,6 +3,7 @@ import subprocess
 import sys
 import types
 
+import param
 import pytest
 
 import panel.entry_points
@@ -55,6 +56,12 @@ def registered(monkeypatch, extension_state):
     return types.SimpleNamespace(register=register, loaded=loaded, lookups=lookups)
 
 
+def _capture_debug(caplog):
+    # param resets its logger to INFO when it creates it on first use.
+    param.parameterized.get_logger()
+    caplog.set_level(logging.DEBUG, logger='param')
+
+
 def _messages(caplog, level=logging.WARNING):
     return [r.getMessage() for r in caplog.records if r.levelno == level]
 
@@ -84,7 +91,7 @@ def test_builtin_extension_does_not_read_entry_points(registered):
 
 
 def test_registered_extension_clashing_with_builtin_is_ignored(registered, caplog):
-    caplog.set_level(logging.DEBUG, logger='param')
+    _capture_debug(caplog)
     registered.register('tabulator', 'panel-tabulator')
     registered.register('myext', 'panel-myext')
     panel_extension('tabulator', 'myext')
@@ -98,7 +105,7 @@ def test_registered_extension_clashing_with_builtin_is_ignored(registered, caplo
 
 
 def test_registered_extension_clashing_with_builtin_reactive_extension_is_ignored(registered, caplog):
-    caplog.set_level(logging.DEBUG, logger='param')
+    _capture_debug(caplog)
     registered.register('gridstack', 'panel-gridstack')
     registered.register('myext', 'panel-myext')
     panel_extension('myext')
