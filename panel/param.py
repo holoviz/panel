@@ -40,7 +40,6 @@ from param.reactive import rx
 # param >= 2.5 can resolve an rx node to its private change trigger and
 # notify when the node's structure changes.
 _LOCAL_REFS = 'local' in inspect.signature(resolve_ref).parameters
-_RX_REDEFINE = hasattr(rx(None).rx, 'on_redefine')
 
 from .config import config
 from .io import state
@@ -891,7 +890,37 @@ class Param(Pane):
         return super().select(selector) + self.layout.select(selector)
 
 
-class ParamRef(ReplacementPane):
+class _RedefineMixin:
+    """
+    Keeps an rx.on_redefine handle registered while the pane is rendered.
+    """
+
+    _redefine_handle = None
+
+    def _redefine_target(self):
+        return self.object if isinstance(self.object, rx) else None
+
+    def _register_redefine(self):
+        target = self._redefine_target()
+        if _LOCAL_REFS and target is not None and self._redefine_handle is None:
+            self._redefine_handle = target.rx.on_redefine(self._on_redefine)
+
+    def _unregister_redefine(self):
+        if self._redefine_handle is not None:
+            self._redefine_handle.unregister()
+            self._redefine_handle = None
+
+    def _on_redefine(self, node):
+        raise NotImplementedError
+
+    def _cleanup(self, root: Model | None = None) -> None:
+        super()._cleanup(root)  # type: ignore[misc]
+        # The pane may still be rendered elsewhere, or rendered again later
+        if not self._models:  # type: ignore[attr-defined]
+            self._unregister_redefine()
+
+
+class ParamRef(_RedefineMixin, ReplacementPane):
     """
     ParamRef wraps any valid parameter reference and resolves it
     dynamically, re-rendering the output. If enabled it will attempt
@@ -926,7 +955,6 @@ class ParamRef(ReplacementPane):
         self._async_task = None
         self._run = 0
         self._links = []
-        self._redefine_handle = None
         self._evaled = not (self.lazy or self.defer_load)
         self._link_object_params()
         if object is not None:
@@ -1040,12 +1068,13 @@ class ParamRef(ReplacementPane):
                 continue
             obj.param.unwatch(watcher)
         self._internal_callbacks = callbacks
+        self._unlink_loading()
+        self._unregister_redefine()
+
+    def _unlink_loading(self):
         for link in self._links:
             link.unlink()
         self._links = []
-        if self._redefine_handle is not None:
-            self._redefine_handle.unregister()
-            self._redefine_handle = None
 
     def _update_pane(self, *events):
         self._unlink_object_params()
@@ -1053,15 +1082,10 @@ class ParamRef(ReplacementPane):
         self._replace_pane()
 
     def _on_redefine(self, node):
-        self._unlink_object_params()
-        self._link_object_params()
-
-    def _cleanup(self, root: Model | None = None) -> None:
-        super()._cleanup(root)
-        # The pane may still be rendered elsewhere, or rendered again later
-        if not self._models and self._redefine_handle is not None:
-            self._redefine_handle.unregister()
-            self._redefine_handle = None
+        # The change trigger is unchanged by a redefine, only the upstream
+        # widgets the loading indicator follows can differ.
+        self._unlink_loading()
+        self._link_loading(resolve_ref(self.object))
 
     def _get_model(
         self, doc: Document, root: Model | None = None,
@@ -1101,6 +1125,10 @@ class ParamRef(ReplacementPane):
             pobj = group[0].owner
             watcher = pobj.param.watch(self._replace_pane, [dep.name for dep in group])
             self._internal_callbacks.append(watcher)
+        self._link_loading(dep_params)
+        self._register_redefine()
+
+    def _link_loading(self, dep_params):
         if self.loading_indicator:
             for group in self._group_by_owner(dep_params):
                 pobj = group[0].owner
@@ -1110,11 +1138,6 @@ class ParamRef(ReplacementPane):
                          if dep.name in pobj._linkable_params}
                 if props:
                     self._links.append(pobj.jslink(self._inner_layout, **props))
-        self._register_redefine()
-
-    def _register_redefine(self):
-        if _RX_REDEFINE and isinstance(self.object, rx) and self._redefine_handle is None:
-            self._redefine_handle = self.object.rx.on_redefine(self._on_redefine)
 
     @staticmethod
     def _group_by_owner(params):
@@ -1275,7 +1298,7 @@ class ParamFunction(ParamRef):
         return eval_function_with_deps(ref)
 
 
-class ReactiveExpr(Pane):
+class ReactiveExpr(_RedefineMixin, Pane):
     """
     ReactiveExpr generates a UI for param.rx objects by rendering the
     widgets and outputs.
@@ -1326,34 +1349,21 @@ class ReactiveExpr(Pane):
     _unpack: t.ClassVar[bool] = False
 
     def __init__(self, object=None, **params):
-        self._redefine_handle = None
         super().__init__(object=object, **params)
         self._update_layout()
 
     @param.depends('center', 'object', 'widget_layout', 'widget_location', watch=True)
     def _update_layout(self, *events):
-        if self._redefine_handle is not None:
-            self._redefine_handle.unregister()
-            self._redefine_handle = None
+        self._unregister_redefine()
         if self.object is None:
             self.layout[:] = []
         else:
             self.layout[:] = [self._generate_layout()]
             self._register_redefine()
 
-    def _register_redefine(self):
-        if _RX_REDEFINE and self.object is not None and self._redefine_handle is None:
-            self._redefine_handle = self.object.rx.on_redefine(self._on_redefine)
-
     def _on_redefine(self, node):
         # Upstream widgets may have been added or removed
         self.layout[:] = [self._generate_layout()]
-
-    def _cleanup(self, root: Model | None = None) -> None:
-        super()._cleanup(root)
-        if not self._models and self._redefine_handle is not None:
-            self._redefine_handle.unregister()
-            self._redefine_handle = None
 
     @classmethod
     def applies(cls, object):

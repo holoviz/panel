@@ -4,13 +4,11 @@ import pytest
 from bokeh.document import Document
 
 from panel.links import Link
-from panel.param import (
-    _LOCAL_REFS, _RX_REDEFINE, ParamRef, ReactiveExpr,
-)
+from panel.param import _LOCAL_REFS, ParamRef, ReactiveExpr
 from panel.widgets import IntSlider, TextInput
 
 pytestmark = pytest.mark.skipif(
-    not (_LOCAL_REFS and _RX_REDEFINE),
+    not _LOCAL_REFS,
     reason='param does not support local rx dependencies'
 )
 
