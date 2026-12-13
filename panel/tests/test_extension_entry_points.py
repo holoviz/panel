@@ -8,7 +8,7 @@ import pytest
 
 import panel.entry_points
 
-from panel.config import panel_extension
+from panel.config import config, panel_extension
 from panel.io.state import state
 from panel.reactive import ReactiveMetaBase
 
@@ -34,6 +34,9 @@ class _EntryPoint:
 
 @pytest.fixture
 def extension_state(monkeypatch):
+    # The first pn.extension call in a process also loads the eager
+    # `panel.extension` group, which would show up in the recorded lookups.
+    monkeypatch.setattr(config, 'load_entry_points', False)
     monkeypatch.setattr(panel_extension, '_entry_points', None)
     monkeypatch.setattr(panel_extension, '_loaded_extensions', [])
     monkeypatch.setattr(panel_extension, '_moved', {})
