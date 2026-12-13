@@ -181,6 +181,32 @@ def _silence_chained_assignment():
         yield
 
 
+def _is_scalar_filter(value: t.Any) -> bool:
+    # NumPy does not count dates and datetimes (including pd.Timestamp) as
+    # scalars, but as filter values they should be compared like one
+    return np.isscalar(value) or isinstance(value, dt.date)
+
+
+def _match_datetime_column(value: t.Any, column: pd.Series) -> t.Any:
+    """
+    Convert a datetime.date filter value to a Timestamp on datetime columns.
+
+    pandas raises when comparing a datetime64 column with a date (and never
+    finds a date equal to a datetime), e.g. for the value of a DatePicker or
+    DateRangePicker, so use midnight of that day in the column's timezone.
+    """
+    if (
+        column.dtype.kind != 'M'
+        or not isinstance(value, dt.date)
+        or isinstance(value, dt.datetime)
+    ):
+        return value
+    import pandas as pd
+    timestamp = pd.Timestamp(value)
+    tz = getattr(column.dtype, 'tz', None)
+    return timestamp if tz is None else timestamp.tz_localize(tz)
+
+
 class BaseTable(ReactiveData, Widget):
 
     aggregators = param.Dict(default={}, nested_refs=True, doc="""
@@ -656,14 +682,14 @@ class BaseTable(ReactiveData, Widget):
                 column = df.index.get_level_values(col_name).to_series(index=df.index)
             if val is None:
                 continue
-            elif np.isscalar(val):
-                mask = column == val
+            elif _is_scalar_filter(val):
+                mask = column == _match_datetime_column(val, column)
             elif isinstance(val, (list, set)):
                 if not val:
                     continue
-                mask = column.isin(val)
+                mask = column.isin([_match_datetime_column(v, column) for v in val])
             elif isinstance(val, tuple):
-                start, end = val
+                start, end = (_match_datetime_column(v, column) for v in val)
                 if start is None and end is None:
                     continue
                 elif start is None:
@@ -866,7 +892,7 @@ class BaseTable(ReactiveData, Widget):
         ValueError: If the filter type is not supported or no column
                     was declared.
         """
-        if isinstance(filter, (tuple, list, set)) or np.isscalar(filter):
+        if isinstance(filter, (tuple, list, set)) or _is_scalar_filter(filter):
             deps = []
         elif isinstance(filter, (FunctionType, MethodType, partial)):
             deps = list(filter._dinfo['kw'].values()) if hasattr(filter, '_dinfo') else []
@@ -893,7 +919,7 @@ class BaseTable(ReactiveData, Widget):
         """
         if not (
             isinstance(filter, (tuple, list, set, FunctionType, MethodType, partial))
-            or np.isscalar(filter)
+            or _is_scalar_filter(filter)
         ):
             filter = transform_reference(filter)
         self._filters = [(column, filt) for (column, filt) in self._filters
