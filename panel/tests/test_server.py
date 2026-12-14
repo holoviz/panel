@@ -3181,26 +3181,27 @@ def test_subpath_directory_app_serves_its_static_files(server_implementation, tm
         assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
 
 
-def _bokeh_js_url(page):
-    response = requests.get(page, timeout=10)
-    assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
-    src = re.search(r'src="([^"]*static/js/bokeh\.min\.js[^"]*)"', response.text).group(1)
-    return urljoin(page, src)
+def _assert_bokeh_js_served(port, path):
+    root = f'http://127.0.0.1:{port}'
+    page = requests.get(f'{root}{path}', timeout=10, allow_redirects=False)
+    assert page.status_code == 200 and 'text/html' in page.headers['Content-Type']
+    src = re.search(r'src="([^"]*static/js/bokeh\.min\.js[^"]*)"', page.text)
+    assert src is not None
+    bokeh_js = urljoin(page.url, src.group(1))
+    assert bokeh_js.partition('?')[0] == f'{root}/static/js/bokeh.min.js'
+    response = requests.get(bokeh_js, timeout=10)
+    assert response.status_code == 200 and 'javascript' in response.headers['Content-Type']
 
 
 @pytest.mark.parametrize('path', ['/asset/abc', '/asset/abc/', '/asset/abc//'])
 def test_subpath_app_resolves_resources_against_trailing_slash(path, server_implementation):
     port = serve_and_wait({'/': lambda: 'app'}, subpaths=True)
-    bokeh_js = _bokeh_js_url(f'http://127.0.0.1:{port}{path}')
-    assert bokeh_js.startswith(f'http://127.0.0.1:{port}/static/js/')
-    response = requests.get(bokeh_js, timeout=10)
-    assert response.status_code == 200 and 'javascript' in response.headers['Content-Type']
+    _assert_bokeh_js_served(port, path)
 
 
 def test_tornado_app_resolves_resources_against_trailing_slash():
     port = serve_and_wait({'/app': lambda: 'app'})
-    bokeh_js = _bokeh_js_url(f'http://127.0.0.1:{port}/app/')
-    assert bokeh_js.startswith(f'http://127.0.0.1:{port}/static/js/')
+    _assert_bokeh_js_served(port, '/app/')
 
 
 @pytest.mark.parametrize('page', ['/components', '/components/', '/components/x'])
