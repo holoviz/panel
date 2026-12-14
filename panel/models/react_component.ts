@@ -909,12 +909,24 @@ function uses_emotion(libs: ReactLibs): boolean {
 // repaints the whole page for every one of those frames. Mounts are instead
 // queued and flushed synchronously in batches, yielding once a batch has run
 // for MOUNT_BUDGET ms.
+//
+// Nested roots are queued from their parent's mount, so each nesting level
+// starts another microtask flush within the same task. The budget is therefore
+// shared by every flush in a task, otherwise the levels of a deep layout would
+// run back to back without ever yielding to the browser.
 const MOUNT_BUDGET = 50
 let pending_mounts: (() => void)[] = []
 let mount_channel: MessageChannel | null = null
+let task_start: number | null = null
 
 function flush_mounts(): void {
-  const start = performance.now()
+  if (task_start == null) {
+    task_start = performance.now()
+    // Any task boundary may clear it, so a timer that fires late is harmless;
+    // the channel task resets it itself rather than rely on the timer.
+    setTimeout(() => { task_start = null }, 0)
+  }
+  const start = task_start
   let i = 0
   while (i < pending_mounts.length && performance.now() - start < MOUNT_BUDGET) {
     try {
@@ -934,7 +946,10 @@ function flush_mounts(): void {
 function queue_mount(mount: () => void): void {
   if (mount_channel == null) {
     mount_channel = new MessageChannel()
-    mount_channel.port1.onmessage = flush_mounts
+    mount_channel.port1.onmessage = () => {
+      task_start = null
+      flush_mounts()
+    }
   }
   pending_mounts.push(mount)
   if (pending_mounts.length === 1) {

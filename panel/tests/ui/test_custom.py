@@ -2870,6 +2870,47 @@ def test_react_root_failing_to_render_does_not_block_other_roots(page):
     expect(page.locator('h1')).to_have_text(['after', 'last'])
 
 
+class ReactBusyMount(ReactComponent):
+
+    _esm = """
+    export function render() {
+      const start = performance.now()
+      while (performance.now() - start < 1) {}
+      return <div className="busy-mount">mounted</div>
+    }
+    """
+
+
+@pytest.mark.internet
+def test_nested_react_roots_mount_without_long_tasks(page):
+    layout = Column(ReactBusyMount())
+
+    serve_component(page, layout)
+
+    expect(page.locator('.busy-mount')).to_have_count(1)
+    page.wait_for_function('Bokeh.index.roots[0].is_idle')
+    page.evaluate("""() => {
+      window.__long_tasks = []
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) { window.__long_tasks.push(entry.duration) }
+      }).observe({type: 'longtask'})
+    }""")
+
+    # Each level's roots are queued from the mount of the level above it.
+    tree = ReactChildren(objects=[ReactBusyMount() for _ in range(40)])
+    for _ in range(5):
+        tree = ReactChildren(objects=[*(ReactBusyMount() for _ in range(40)), tree])
+    layout.objects = [tree]
+
+    expect(page.locator('.busy-mount')).to_have_count(240)
+    page.wait_for_timeout(200)
+    long_tasks = page.evaluate('window.__long_tasks')
+
+    # The 240ms of mounting must yield to the browser every MOUNT_BUDGET
+    # (50ms), not only between the batches of a single nesting level.
+    assert max(long_tasks, default=0) < 150, long_tasks
+
+
 class GatedModule(JSComponent):
 
     # Its module resolves only once the page calls openGate(), so the view
