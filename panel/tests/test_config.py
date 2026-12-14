@@ -210,7 +210,8 @@ def test_config_theme_from_query_arg(monkeypatch, query, theme):
 def extension(monkeypatch):
     monkeypatch.setattr(panel_extension, '_loaded', False)
     monkeypatch.setattr(panel_extension, '_loaded_extensions', [])
-    monkeypatch.setattr(panel_extension, '_signatures_applied', False, raising=False)
+    # Keep the HoloViews backend setup out of these tests; they only cover
+    # Panel's own extension bookkeeping.
     monkeypatch.delitem(sys.modules, 'holoviews', raising=False)
     with config.set(apply_signatures=False, load_entry_points=False, browser_info=False):
         yield panel_extension
@@ -227,10 +228,10 @@ def test_extension_repeated_across_documents(extension, monkeypatch):
                 assert state._extensions == ['gridstack', 'tabulator']
         scan.assert_called_once_with(ReactiveHTML, concrete=True)
     assert extension._loaded_extensions == ['gridstack', 'tabulator']
-    assert applied == [True]
+    assert applied == [True] * 6
 
 
-def test_extension_notebook_repeats(extension, monkeypatch):
+def test_extension_notebook_repeats(extension, monkeypatch, caplog):
     monkeypatch.setattr(builtins, '__IPYTHON__', True, raising=False)
     monkeypatch.setattr(builtins, 'get_ipython', object, raising=False)
     monkeypatch.setattr(bk_settings.simple_ids, 'set_value', lambda value: None)
@@ -238,6 +239,7 @@ def test_extension_notebook_repeats(extension, monkeypatch):
     extension('tabulator', 'gridstack', 'unknown')
     extension('tabulator')
     assert extension._loaded_extensions == ['gridstack', 'tabulator']
+    assert 'unknown extension not recognized' in caplog.text
 
 
 def test_extension_restores_registration(extension, monkeypatch):
@@ -259,10 +261,8 @@ def test_extension_enables_signatures_after_loading(extension, monkeypatch):
     extension('tabulator', apply_signatures=False)
     assert not applied
     extension('tabulator', apply_signatures=True)
-    extension()
     assert applied == [True]
-    extension('gridstack')
-    extension('gridstack')
+    extension()
     assert applied == [True, True]
 
 
@@ -280,3 +280,14 @@ def test_extension_applies_signatures_to_entry_points(extension, monkeypatch):
     with patch('panel.config._descendents', return_value=classes):
         extension(apply_signatures=True, load_entry_points=True)
     assert 'width' in inspect.signature(classes[0].__init__).parameters
+
+
+def test_extension_applies_signatures_to_classes_defined_between_calls(extension):
+    extension(apply_signatures=True)
+
+    class LatePane(HTML):
+        def __init__(self, **params):
+            super().__init__(**params)
+
+    extension(apply_signatures=True)
+    assert 'width' in inspect.signature(LatePane.__init__).parameters

@@ -918,7 +918,6 @@ class panel_extension(_pyviz_extension):
     }
 
     _loaded_extensions: list[str] = []
-    _signatures_applied: bool = False
 
     _comms_detected_before: bool = False
 
@@ -976,7 +975,6 @@ class panel_extension(_pyviz_extension):
 
             if arg not in self._loaded_extensions:
                 self._loaded_extensions.append(arg)
-                panel_extension._signatures_applied = False
             if doc_extensions is not None and arg not in doc_extensions:
                 doc_extensions.append(arg)
 
@@ -1018,11 +1016,10 @@ class panel_extension(_pyviz_extension):
 
         if not loaded and config.load_entry_points:
             self._load_entry_points()
-            panel_extension._signatures_applied = False
 
-        if config.apply_signatures and not self._signatures_applied:
+        # Runs after the entry-point hooks so the classes they define get signatures too.
+        if config.apply_signatures:
             self._apply_signatures()
-            panel_extension._signatures_applied = True
 
         # Abort if IPython not found
         if not (_in_ipython or 'ip' in params):
