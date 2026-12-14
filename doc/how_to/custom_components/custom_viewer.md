@@ -31,8 +31,10 @@ class EditableRange(Viewer):
 
 Then, we set up callbacks to sync the parameters on the underlying widgets with the parameters on the `Viewer` component.
 
+We batch the widget callbacks so that both input values are updated before synchronizing them back to the `Viewer`.
+
 ``` {code-block} python
-:emphasize-lines: 17, 19-29
+:emphasize-lines: 17, 19-33
 
 import param
 import panel as pn
@@ -55,8 +57,12 @@ class EditableRange(Viewer):
     @param.depends('value', 'width', watch=True)
     def _sync_widgets(self):
         self._start_input.label = self.name
-        self._start_input.value = self.value[0]
-        self._end_input.value = self.value[1]
+        with (
+            param.parameterized.batch_call_watchers(self._start_input),
+            param.parameterized.batch_call_watchers(self._end_input),
+        ):
+            self._start_input.value = self.value[0]
+            self._end_input.value = self.value[1]
         self._start_input.width = self.width//2
         self._end_input.width = self.width//2
 
@@ -95,8 +101,12 @@ class EditableRange(Viewer):
     @param.depends('value', 'width', watch=True)
     def _sync_widgets(self):
         self._start_input.label = self.name
-        self._start_input.value = self.value[0]
-        self._end_input.value = self.value[1]
+        with (
+            param.parameterized.batch_call_watchers(self._start_input),
+            param.parameterized.batch_call_watchers(self._end_input),
+        ):
+            self._start_input.value = self.value[0]
+            self._end_input.value = self.value[1]
         self._start_input.width = self.width//2
         self._end_input.width = self.width//2
 
