@@ -938,7 +938,10 @@ function queue_mount(mount: () => void): void {
   }
   pending_mounts.push(mount)
   if (pending_mounts.length === 1) {
-    mount_channel.port2.postMessage(null)
+    // The first batch runs in a microtask rather than in a task of its own,
+    // so a root mounted in response to a commit, e.g. a child replacing
+    // another, renders before the browser paints its still empty container.
+    queueMicrotask(flush_mounts)
   }
 }
 
