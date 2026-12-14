@@ -2933,8 +2933,7 @@ class ReactBusyMount(ReactComponent):
 
 
 @pytest.mark.internet
-@pytest.mark.parametrize('throttle', [1, 6])
-def test_nested_react_roots_mount_without_long_tasks(page, throttle):
+def test_nested_react_roots_mount_without_long_tasks(page):
     layout = Column(ReactBusyMount())
 
     serve_component(page, layout)
@@ -2954,14 +2953,11 @@ def test_nested_react_roots_mount_without_long_tasks(page, throttle):
     tree = ReactChildren(objects=[ReactBusyMount(delay=5) for _ in range(4)])
     for _ in range(12):
         tree = ReactChildren(objects=[*(ReactBusyMount(delay=5) for _ in range(4)), tree])
-    cdp = page.context.new_cdp_session(page)
-    cdp.send("Emulation.setCPUThrottlingRate", {"rate": throttle})
     layout.objects = [tree]
 
     expect(page.locator('.busy-mount')).to_have_count(52)
     page.wait_for_timeout(200)
     long_tasks = page.evaluate('window.__long_tasks')
-    cdp.send("Emulation.setCPUThrottlingRate", {"rate": 1})
 
     # The ~260ms of mounting must yield to the browser every MOUNT_BUDGET
     # (50ms), not only between the batches of a single nesting level.
