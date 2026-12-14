@@ -1,11 +1,14 @@
 """This module contains tests of the Debugger"""
 import logging
+
 from types import SimpleNamespace
 
 import pytest
+
 from bokeh.document import Document
 
 import panel as pn
+
 from panel.io.state import set_curdoc
 
 
