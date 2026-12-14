@@ -1426,6 +1426,54 @@ document.addEventListener('DOMContentLoaded', () => {
 })
 """
 
+class ReactTall(ReactComponent):
+
+    label = param.String()
+
+    _esm = """
+    export function render({ model }) {
+      const [label] = model.useState("label")
+      return <div style={{height: "300px"}}>{label}</div>
+    }"""
+
+# Records the height of the element every frame, overridden by the last size
+# the ResizeObserver reported before the next frame, i.e. the painted layout.
+_SAMPLE_PAINTED_HEIGHTS = """
+(el) => {
+  const s = window._heights = {frames: [], sampling: true}
+  const sample = () => {
+    s.frames.push(el.getBoundingClientRect().height)
+    if (s.sampling) { requestAnimationFrame(sample) }
+  }
+  requestAnimationFrame(sample)
+  new ResizeObserver((entries) => {
+    const frame = s.frames.length - 1
+    if (frame >= 0) { s.frames[frame] = entries.at(-1).borderBoxSize[0].blockSize }
+  }).observe(el)
+}
+"""
+
+@pytest.mark.internet
+def test_react_children_replaced_child_mounts_before_paint(page):
+    example = ReactChildren(objects=[ReactTall(label='A')])
+
+    serve_component(page, example)
+    container = page.locator('#container')
+    expect(container).to_have_text('A')
+    container.evaluate(_SAMPLE_PAINTED_HEIGHTS)
+
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Emulation.setCPUThrottlingRate", {"rate": 6})
+    example.objects = [ReactTall(label='B')]
+    expect(container).to_have_text('B')
+    page.wait_for_timeout(500)
+    heights = page.evaluate("() => { window._heights.sampling = false; return window._heights.frames }")
+    cdp.send("Emulation.setCPUThrottlingRate", {"rate": 1})
+
+    # The replacement is a React root of its own; its container must not be
+    # painted before the root has mounted into it.
+    assert min(heights) == 300
+
 @pytest.mark.internet
 @pytest.mark.parametrize('component', [JSChildren, ReactChildren])
 def test_children_initial_render_layout_passes_independent_of_count(page, component):
