@@ -148,7 +148,7 @@ class Application(BkApplication):
         if prefix and not prefix.endswith('/'):
             prefix += '/'
         base_url = urljoin('/', prefix.lstrip('/'))
-        rel_path = '/'.join(['..'] * app_path.strip('/').count('/'))
+        rel_path = '/'.join(['..'] * app_path.lstrip('/').count('/'))
 
         # Handle autoload.js absolute paths
         abs_url = request.arguments.get('bokeh-absolute-url')
