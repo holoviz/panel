@@ -1,3 +1,4 @@
+from importlib.util import find_spec
 from unittest.mock import Mock
 
 import pytest
@@ -11,6 +12,7 @@ from bokeh.themes import Theme
 import panel as pn
 
 from panel.config import config
+from panel.io.browser import BrowserInfo
 from panel.io.state import set_curdoc, state
 from panel.pane import (
     PNG, Bokeh, Matplotlib, PaneBase,
@@ -287,6 +289,30 @@ def test_matplotlib_pane(document, comm):
     # Cleanup
     pane._cleanup(model)
     assert pane._models == {}
+
+
+@mpl_available
+# Importing ipympl switches the pyplot backend, so only look it up here.
+@pytest.mark.skipif(find_spec('ipympl') is None, reason="requires ipympl")
+@pytest.mark.filterwarnings(  # raised inside ipympl's Toolbar
+    r"ignore:Passing unrecognized arguments to super\(Toolbar\):DeprecationWarning"
+)
+@pytest.mark.parametrize('ratio', [None, 1, 1.5, 2])
+def test_matplotlib_pane_interactive_canvas_size(document, comm, monkeypatch, ratio):
+    pytest.importorskip('ipywidgets_bokeh')
+    browser = BrowserInfo(device_pixel_ratio=ratio)
+    monkeypatch.setattr(type(state), 'browser_info', property(lambda self: browser))
+    fig = mpl_figure()
+    pane = pn.pane.Matplotlib(fig, interactive=True, dpi=100)
+    model = pane.get_root(document, comm=comm)
+    canvas = pane._managers[model.ref['id']].canvas
+    pane._initialize_canvas(canvas)
+
+    # The canvas has the size the dpi gives the figure, and the figure is
+    # drawn at the browser's device pixel ratio times that dpi.
+    w, h = fig.get_size_inches()
+    assert canvas.get_width_height() == (int(w * 100), int(h * 100))
+    assert fig.dpi == 100 * (ratio or 1)
 
 
 @mpl_available
