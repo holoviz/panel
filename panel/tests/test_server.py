@@ -16,6 +16,7 @@ import weakref
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from urllib.parse import urljoin
 
 import param
 import pytest
@@ -3180,38 +3181,30 @@ def test_subpath_directory_app_serves_its_static_files(server_implementation, tm
         assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
 
 
+def _bokeh_js_url(page):
+    response = requests.get(page, timeout=10)
+    assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
+    src = re.search(r'src="([^"]*static/js/bokeh\.min\.js[^"]*)"', response.text).group(1)
+    return urljoin(page, src)
+
+
 @pytest.mark.parametrize('path', ['/asset/abc', '/asset/abc/', '/asset/abc//'])
 def test_subpath_app_resolves_resources_against_trailing_slash(path, server_implementation):
-    from urllib.parse import urljoin
-
-    from panel.tests.util import serve_and_wait
-
     port = serve_and_wait({'/': lambda: 'app'}, subpaths=True)
-    page = f'http://127.0.0.1:{port}{path}'
-    response = requests.get(page, timeout=10)
-    assert response.status_code == 200
-    bokeh_js = re.search(r'src="([^"]*static/js/bokeh\.min\.js[^"]*)"', response.text).group(1)
-    assert urljoin(page, bokeh_js).startswith(f'http://127.0.0.1:{port}/static/js/')
-    assert requests.get(urljoin(page, bokeh_js), timeout=10).status_code == 200
+    bokeh_js = _bokeh_js_url(f'http://127.0.0.1:{port}{path}')
+    assert bokeh_js.startswith(f'http://127.0.0.1:{port}/static/js/')
+    response = requests.get(bokeh_js, timeout=10)
+    assert response.status_code == 200 and 'javascript' in response.headers['Content-Type']
 
 
-def test_app_resolves_resources_against_trailing_slash():
-    from urllib.parse import urljoin
-
-    from panel.tests.util import serve_and_wait
-
+def test_tornado_app_resolves_resources_against_trailing_slash():
     port = serve_and_wait({'/app': lambda: 'app'})
-    page = f'http://127.0.0.1:{port}/app/'
-    response = requests.get(page, timeout=10)
-    assert response.status_code == 200
-    bokeh_js = re.search(r'src="([^"]*static/js/bokeh\.min\.js[^"]*)"', response.text).group(1)
-    assert urljoin(page, bokeh_js).startswith(f'http://127.0.0.1:{port}/static/js/')
+    bokeh_js = _bokeh_js_url(f'http://127.0.0.1:{port}/app/')
+    assert bokeh_js.startswith(f'http://127.0.0.1:{port}/static/js/')
 
 
 @pytest.mark.parametrize('page', ['/components', '/components/', '/components/x'])
 def test_subpath_app_serves_the_components_page_endpoints(page, server_implementation):
-    from panel.tests.util import serve_and_wait
-
     served = []
 
     def app():
@@ -3219,22 +3212,27 @@ def test_subpath_app_serves_the_components_page_endpoints(page, server_implement
         return 'app'
 
     port = serve_and_wait({'/': app}, subpaths=True)
-    url = f'http://127.0.0.1:{port}{page.rstrip("/")}'
-    assert requests.get(f'http://127.0.0.1:{port}{page}', timeout=10).status_code == 200
+    root = f'http://127.0.0.1:{port}'
+    url = f'{root}{page.rstrip("/")}'
+    response = requests.get(f'{root}{page}', timeout=10)
+    assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
+    assert served[0] == {'subpath': page.lstrip('/')}
     assert requests.get(f'{url}/metadata', timeout=10).json() == {'url': '/', 'data': {}}
     autoload = requests.get(
         f'{url}/autoload.js', params={'bokeh-autoload-element': 'x', 'bokeh-absolute-url': url}, timeout=10
     )
-    assert autoload.status_code == 200
-    assert served[0] == {'subpath': page.lstrip('/')}
-    resource = '/components/panel.tests.test_server/CustomComponent/__css__/assets/custom.css'
-    assert requests.get(f'http://127.0.0.1:{port}{resource}', timeout=10).status_code == 200
+    assert autoload.status_code == 200 and 'javascript' in autoload.headers['Content-Type']
+
+    resource = f'{root}/components/panel.tests.test_server/CustomComponent/__css__'
+    css = requests.get(f'{resource}/assets/custom.css', timeout=10)
+    assert css.status_code == 200 and 'text/css' in css.headers['Content-Type']
+    expected = (pathlib.Path(__file__).parent / 'assets' / 'custom.css').read_text(encoding='utf-8')
+    assert css.text.replace('\r\n', '\n') == expected
+    assert requests.get(f'{resource}/test_server.py', timeout=10).status_code == 403
 
 
 @pytest.mark.parametrize('page', ['/components', '/components/x'])
 def test_subpath_app_connects_the_components_page_websocket(page):
-    from panel.tests.util import serve_and_wait
-
     port = serve_and_wait({'/': lambda: 'app'}, subpaths=True)
 
     def pull_roots():

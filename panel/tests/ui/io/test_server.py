@@ -163,11 +163,11 @@ def test_server_subpath_app_renders_and_connects(page, path):
         button.on_click(lambda e: clicks.append(e))
         return Column(Markdown(f'Page {state.route_params.get("subpath")}'), button)
 
-    failed = []
-    page.on('response', lambda r: failed.append(r.url) if r.status >= 400 else None)
+    error_responses = []
+    page.on('response', lambda r: error_responses.append(r.url) if r.status >= 400 else None)
     serve_component(page, {'/': app}, suffix=path, subpaths=True)
 
     expect(page.locator('.markdown')).to_have_text(f'Page {path.lstrip("/")}')
     page.locator('.bk-btn').click()
     wait_until(lambda: len(clicks) == 1, page)
-    assert failed == []
+    assert error_responses == []
