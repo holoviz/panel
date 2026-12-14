@@ -4471,3 +4471,53 @@ def test_tabulator_header_filter_false_string_on_bool_column():
     table = Tabulator(df, pagination='remote')
     table.filters = [{'field': 'b', 'type': '=', 'value': 'false'}]
     assert list(table._processed['b']) == [False]
+
+
+def test_tabulator_multiindex_editable(document, comm):
+    df = pd.DataFrame(
+        {'A': [1, 2, 3, 4], 'B': [10, 20, 30, 40]},
+        index=pd.MultiIndex.from_tuples(
+            [('A', 'a'), ('A', 'b'), ('B', 'a'), ('B', 'b')],
+            names=['Level1', 'Level2'],
+        ),
+    )
+
+    table = Tabulator(df)
+    model = table.get_root(document, comm=comm)
+    assert model.editable is True
+
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    data = {k: list(v) for k, v in table._get_data()[1].items()}
+    data['A'][1] = 99
+    table._process_event(TableEditEvent(model, column='A', row=1, value=99, old=2))
+    table._process_data(data)
+
+    assert table.value.iloc[1]['A'] == 99
+    assert edits == [('A', 1, 2, 99)]
+
+    hier_table = Tabulator(df, hierarchical=True)
+    hier_model = hier_table.get_root(document, comm=comm)
+    assert hier_model.editable is False
+
+
+@pytest.mark.parametrize('show_index', [True, False])
+def test_tabulator_multiindex_remote_pagination_filtered_edit(show_index):
+    df = pd.DataFrame(
+        {'A': [1, 2, 3, 4], 'B': [10, 20, 30, 40]},
+        index=pd.MultiIndex.from_tuples(
+            [('A', 'a'), ('A', 'b'), ('B', 'a'), ('B', 'b')],
+            names=['Level1', 'Level2'],
+        ),
+    )
+
+    table = Tabulator(
+        df, pagination='remote', page_size=2, header_filters=True, show_index=show_index
+    )
+    table.filters = [{'field': 'A', 'type': '<=', 'value': 3}]
+    data = {k: list(v) for k, v in table._get_data()[1].items()}
+    table._process_event(TableEditEvent(None, column='A', row=0, value=100, old=1))
+    data['A'][0] = 100
+    table._process_data(data)
+
+    assert table.value.iloc[0]['A'] == 100

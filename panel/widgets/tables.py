@@ -2024,7 +2024,14 @@ class Tabulator(BaseTable):
             for f in filters:
                 mask &= f
             if self._edited_indexes:
-                edited_mask = (df[self.value.index.name or 'index'].isin(self._edited_indexes))
+                if isinstance(self.value.index, pd.MultiIndex):
+                    if self.indexes:
+                        edited_mask = pd.MultiIndex.from_frame(df[self.indexes]).isin(self._edited_indexes)
+                    else:
+                        edited_locs = [self.value.index.get_loc(idx) for idx in self._edited_indexes]
+                        edited_mask = df['index'].isin(edited_locs)
+                else:
+                    edited_mask = df[self.value.index.name or 'index'].isin(self._edited_indexes)
                 mask = mask | edited_mask
             df = df[mask]
         data = {
@@ -2584,7 +2591,7 @@ class Tabulator(BaseTable):
                 ]
         params = Reactive._process_param_change(self, params)
         if 'disabled' in params:
-            params['editable'] = not params.pop('disabled') and len(self.indexes) <= 1
+            params['editable'] = not params.pop('disabled') and not (self.hierarchical and len(self.indexes) > 1)
         if 'frozen_rows' in params:
             length = self._length
             params['frozen_rows'] = [
