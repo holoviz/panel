@@ -1154,9 +1154,11 @@ export class DataTabulatorView extends HTMLBoxView {
       configuration.ajaxURL = "http://panel.pyviz.org"
       configuration.sortMode = "remote"
     }
-    if (this.model.pagination != null && this.model.page_size_options.length > 0) {
-      configuration.paginationSizeSelector = this.pageSizeSelector(configuration.paginationSize)
-      configuration.paginationCounter = page_counter
+    if (this.model.pagination != null) {
+      configuration.paginationCounter ??= page_counter
+      if (this.model.page_size_options.length > 0) {
+        configuration.paginationSizeSelector = this.pageSizeSelector(configuration.paginationSize)
+      }
     }
     if (this.model.placeholder) {
       // Tabulator inserts string placeholders as HTML, so pass an element holding the text.

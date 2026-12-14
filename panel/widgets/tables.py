@@ -1681,7 +1681,10 @@ class Tabulator(BaseTable):
               is loaded and then paginated.
           - 'remote' (server-side)
               Pagination is applied remotely, i.e. only the current page
-              is loaded from the server.""")  # type: ignore[assignment, ty:invalid-assignment]
+              is loaded from the server.
+
+        With pagination the footer shows which rows of how many are on
+        the page.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     page = param.Integer(default=1, doc="""
         Currently selected page (indexed starting at 1), if pagination is enabled.""")
@@ -1691,8 +1694,7 @@ class Tabulator(BaseTable):
 
     page_size_options = _PageSizeList(default=[], item_type=int, doc="""
         Page sizes to offer in a selector in the footer, if pagination
-        is enabled. The selected size is synced with page_size and the
-        footer shows which rows of how many are on the page.""")
+        is enabled. The selected size is synced with page_size.""")
 
     placeholder = param.String(default=None, allow_None=True, doc="""
         Text to show in place of the rows when the table is empty.""")

@@ -5867,6 +5867,31 @@ def test_tabulator_page_size_options(page, pagination):
 
 
 @pytest.mark.parametrize('pagination', ['local', 'remote'])
+def test_tabulator_page_counter_without_page_size_options(page, pagination):
+    df = pd.DataFrame({'a': range(25)})
+    widget = Tabulator(df, pagination=pagination, page_size=10)
+
+    serve_component(page, widget)
+
+    counter = page.locator('.tabulator-page-counter')
+    expect(counter).to_have_text('1–10 of 25')
+    expect(page.locator('.tabulator-page-size')).to_have_count(0)
+
+    page.locator('.tabulator-page[data-page="last"]').click()
+    expect(counter).to_have_text('21–25 of 25')
+    wait_until(lambda: widget.page == 3, page)
+
+
+def test_tabulator_page_counter_configuration_override(page):
+    df = pd.DataFrame({'a': range(25)})
+    widget = Tabulator(df, pagination='local', page_size=10, configuration={'paginationCounter': 'pages'})
+
+    serve_component(page, widget)
+
+    expect(page.locator('.tabulator-page-counter')).to_contain_text('1 of 3')
+
+
+@pytest.mark.parametrize('pagination', ['local', 'remote'])
 def test_tabulator_page_size_options_list_only_the_current_size(page, pagination):
     df = pd.DataFrame({'a': range(100)})
     widget = Tabulator(df, pagination=pagination, height=300, page_size_options=[10, 25])
