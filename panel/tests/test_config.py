@@ -1,12 +1,26 @@
 """
 Tests pn.config variables
 """
+import builtins
+import inspect
+import sys
+
+from unittest.mock import patch
+
 import pytest
 
+from bokeh.core.has_props import _default_resolver
+from bokeh.document import Document
+from bokeh.settings import settings as bk_settings
+
 from panel import config, state
+from panel.config import panel_extension
+from panel.io.state import set_curdoc
 from panel.pane import HTML, panel
 from panel.param import ParamFunction
+from panel.reactive import ReactiveHTML, ReactiveHTMLMetaclass
 from panel.tests.conftest import set_env_var
+from panel.util import _descendents
 
 
 def test_env_var_console_output():
@@ -192,41 +206,77 @@ def test_config_theme_from_query_arg(monkeypatch, query, theme):
     assert config.theme == theme
 
 
-def test_extension_per_session_rerun_does_not_duplicate_state(monkeypatch):
-    from bokeh.document import Document
-
-    from panel.config import panel_extension
-    from panel.io.state import set_curdoc
-
+@pytest.fixture
+def extension(monkeypatch):
+    monkeypatch.setattr(panel_extension, '_loaded', False)
     monkeypatch.setattr(panel_extension, '_loaded_extensions', [])
-    monkeypatch.setattr(panel_extension, '_loaded', True)
+    monkeypatch.setattr(panel_extension, '_signatures_applied', False, raising=False)
+    monkeypatch.delitem(sys.modules, 'holoviews', raising=False)
+    with config.set(apply_signatures=False, load_entry_points=False, browser_info=False):
+        yield panel_extension
+
+
+def test_extension_repeated_across_documents(extension, monkeypatch):
     applied = []
-    monkeypatch.setattr(panel_extension, '_apply_signatures', lambda: applied.append(1))
+    monkeypatch.setattr(extension, '_apply_signatures', lambda self: applied.append(True))
+    with patch('panel.config._descendents', wraps=_descendents) as scan:
+        for _ in range(3):
+            with set_curdoc(Document()):
+                extension('gridstack', 'tabulator', 'gridstack', apply_signatures=True)
+                extension('tabulator', 'gridstack')
+                assert state._extensions == ['gridstack', 'tabulator']
+        scan.assert_called_once_with(ReactiveHTML, concrete=True)
+    assert extension._loaded_extensions == ['gridstack', 'tabulator']
+    assert applied == [True]
 
-    docs = [Document() for _ in range(3)]
-    for doc in docs:
-        with set_curdoc(doc):
-            panel_extension('tabulator', 'codeeditor')
 
-    assert panel_extension._loaded_extensions == ['tabulator', 'codeeditor']
-    for doc in docs:
-        assert state._extensions_[doc] == ['tabulator', 'codeeditor']
-    assert applied == []
+def test_extension_notebook_repeats(extension, monkeypatch):
+    monkeypatch.setattr(builtins, '__IPYTHON__', True, raising=False)
+    monkeypatch.setattr(builtins, 'get_ipython', object, raising=False)
+    monkeypatch.setattr(bk_settings.simple_ids, 'set_value', lambda value: None)
+    extension('gridstack', 'gridstack')
+    extension('tabulator', 'gridstack', 'unknown')
+    extension('tabulator')
+    assert extension._loaded_extensions == ['gridstack', 'tabulator']
 
 
-def test_extension_twice_in_one_session_does_not_duplicate_state(monkeypatch):
-    from bokeh.document import Document
+def test_extension_restores_registration(extension, monkeypatch):
+    from panel.models.tabulator import DataTabulator
 
-    from panel.config import panel_extension
-    from panel.io.state import set_curdoc
+    extension('tabulator', 'gridstack')
+    name = DataTabulator.__qualified_model__
+    monkeypatch.delitem(_default_resolver._known_models, name)
+    ReactiveHTMLMetaclass._loaded_extensions.clear()
+    extension('tabulator', 'gridstack')
+    assert _default_resolver.known_models[name] is DataTabulator
+    assert 'gridstack' in ReactiveHTMLMetaclass._loaded_extensions
+    assert extension._loaded_extensions == ['tabulator', 'gridstack']
 
-    monkeypatch.setattr(panel_extension, '_loaded_extensions', [])
-    monkeypatch.setattr(panel_extension, '_loaded', True)
 
-    doc = Document()
-    with set_curdoc(doc):
-        panel_extension('tabulator', 'codeeditor')
-        panel_extension('tabulator', 'codeeditor')
+def test_extension_enables_signatures_after_loading(extension, monkeypatch):
+    applied = []
+    monkeypatch.setattr(extension, '_apply_signatures', lambda self: applied.append(True))
+    extension('tabulator', apply_signatures=False)
+    assert not applied
+    extension('tabulator', apply_signatures=True)
+    extension()
+    assert applied == [True]
+    extension('gridstack')
+    extension('gridstack')
+    assert applied == [True, True]
 
-    assert panel_extension._loaded_extensions == ['tabulator', 'codeeditor']
-    assert state._extensions_[doc] == ['tabulator', 'codeeditor']
+
+def test_extension_applies_signatures_to_entry_points(extension, monkeypatch):
+    classes = []
+
+    def load_hook(self):
+        class HookPane(HTML):
+            def __init__(self, **params):
+                super().__init__(**params)
+
+        classes.append(HookPane)
+
+    monkeypatch.setattr(extension, '_load_entry_points', load_hook)
+    with patch('panel.config._descendents', return_value=classes):
+        extension(apply_signatures=True, load_entry_points=True)
+    assert 'width' in inspect.signature(classes[0].__init__).parameters

@@ -918,6 +918,7 @@ class panel_extension(_pyviz_extension):
     }
 
     _loaded_extensions: list[str] = []
+    _signatures_applied: bool = False
 
     _comms_detected_before: bool = False
 
@@ -937,17 +938,16 @@ class panel_extension(_pyviz_extension):
         from .reactive import ReactiveHTML, ReactiveHTMLMetaclass
 
         _in_ipython = hasattr(builtins, '__IPYTHON__')
-        reactive_exts = {
-            v._extension_name: v for v in _descendents(ReactiveHTML, concrete=True)
-        }
-        newly_loaded = [arg for arg in args if arg not in panel_extension._loaded_extensions]
-        if state.curdoc and state.curdoc not in state._extensions_:
-            state._extensions_[state.curdoc] = []
+        doc = state.curdoc
+        doc_extensions = state._extensions_.setdefault(doc, []) if doc else None
         if params.get('ready_notification') or params.get('disconnect_notification'):
             params['notifications'] = True
         if params.get('notifications', config.notifications) and 'notifications' not in args:
             args += ('notifications',)
-        for arg in args:
+        unknown = set(args).difference(self._imports, self._loaded_extensions)
+        if unknown:
+            unknown.difference_update(cls._extension_name for cls in _descendents(ReactiveHTML, concrete=True))
+        for arg in dict.fromkeys(args):
             if arg == 'notifications' and 'notifications' not in params:
                 params['notifications'] = True
             if arg == 'ipywidgets':
@@ -957,29 +957,28 @@ class panel_extension(_pyviz_extension):
                 if arg == 'ipywidgets' and _in_ipython and "PANEL_IPYWIDGET" not in os.environ:
                     continue
 
-                if arg not in self._loaded_extensions:
-                    # Ensure all models are registered
-                    module = self._imports[arg]
-                    if module in sys.modules:
-                        for model in sys.modules[module].__dict__.values():
-                            if isinstance(model, type) and issubclass(model, Model):
-                                qual = getattr(model, '__qualified_model__', None)
-                                if qual and qual not in _default_resolver.known_models:
-                                    _default_resolver.add(model)
-                    else:
-                        __import__(module)
-                    self._loaded_extensions.append(arg)
-
-                if state.curdoc and arg not in state._extensions_[state.curdoc]:
-                    state._extensions_[state.curdoc].append(arg)
-
-            elif arg in reactive_exts:
-                if state.curdoc and arg not in state._extensions_[state.curdoc]:
-                    state._extensions_[state.curdoc].append(arg)
-                ReactiveHTMLMetaclass._loaded_extensions.add(arg)
-            else:
+                # Bokeh can clear its resolver independently of Panel's loaded extensions.
+                module = self._imports[arg]
+                if module in sys.modules:
+                    for model in sys.modules[module].__dict__.values():
+                        if isinstance(model, type) and issubclass(model, Model):
+                            qual = getattr(model, '__qualified_model__', None)
+                            if qual and qual not in _default_resolver.known_models:
+                                _default_resolver.add(model)
+                else:
+                    __import__(module)
+            elif arg in unknown:
                 self.param.warning(f'{arg} extension not recognized and '
                                    'will be skipped.')
+                continue
+            else:
+                ReactiveHTMLMetaclass._loaded_extensions.add(arg)
+
+            if arg not in self._loaded_extensions:
+                self._loaded_extensions.append(arg)
+                panel_extension._signatures_applied = False
+            if doc_extensions is not None and arg not in doc_extensions:
+                doc_extensions.append(arg)
 
         for k, v in params.items():
             if k in ('css_files', 'raw_css', 'global_css'):
@@ -994,9 +993,6 @@ class panel_extension(_pyviz_extension):
                 setattr(config, k, v)
 
         loaded = self._loaded
-        if config.apply_signatures and (not loaded or newly_loaded):
-            self._apply_signatures()
-
         panel_extension._loaded = True
 
         # Short circuit pyvista extension load if VTK is already initialized
@@ -1022,6 +1018,11 @@ class panel_extension(_pyviz_extension):
 
         if not loaded and config.load_entry_points:
             self._load_entry_points()
+            panel_extension._signatures_applied = False
+
+        if config.apply_signatures and not self._signatures_applied:
+            self._apply_signatures()
+            panel_extension._signatures_applied = True
 
         # Abort if IPython not found
         if not (_in_ipython or 'ip' in params):
@@ -1033,10 +1034,6 @@ class panel_extension(_pyviz_extension):
 
         from .io.notebook import load_notebook
         self._detect_comms(params)
-
-        panel_extension._loaded_extensions += [
-            arg for arg in newly_loaded if arg not in panel_extension._loaded_extensions
-        ]
 
         if hasattr(ip, 'kernel') and not loaded and not config._doc_build:
             # TODO: JLab extension and pyviz_comms should be changed
