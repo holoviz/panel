@@ -957,24 +957,25 @@ class panel_extension(_pyviz_extension):
                 if arg == 'ipywidgets' and _in_ipython and "PANEL_IPYWIDGET" not in os.environ:
                     continue
 
-                # Ensure all models are registered
-                module = self._imports[arg]
-                if module in sys.modules:
-                    for model in sys.modules[module].__dict__.values():
-                        if isinstance(model, type) and issubclass(model, Model):
-                            qual = getattr(model, '__qualified_model__', None)
-                            if qual and qual not in _default_resolver.known_models:
-                                _default_resolver.add(model)
-                else:
-                    __import__(module)
-                self._loaded_extensions.append(arg)
+                if arg not in self._loaded_extensions:
+                    # Ensure all models are registered
+                    module = self._imports[arg]
+                    if module in sys.modules:
+                        for model in sys.modules[module].__dict__.values():
+                            if isinstance(model, type) and issubclass(model, Model):
+                                qual = getattr(model, '__qualified_model__', None)
+                                if qual and qual not in _default_resolver.known_models:
+                                    _default_resolver.add(model)
+                    else:
+                        __import__(module)
+                    self._loaded_extensions.append(arg)
 
-                if state.curdoc:
+                if state.curdoc and arg not in state._extensions_[state.curdoc]:
                     state._extensions_[state.curdoc].append(arg)
 
             elif arg in reactive_exts:
-                if state.curdoc:
-                    state._extensions.append(arg)
+                if state.curdoc and arg not in state._extensions_[state.curdoc]:
+                    state._extensions_[state.curdoc].append(arg)
                 ReactiveHTMLMetaclass._loaded_extensions.add(arg)
             else:
                 self.param.warning(f'{arg} extension not recognized and '
@@ -992,10 +993,10 @@ class panel_extension(_pyviz_extension):
             else:
                 setattr(config, k, v)
 
-        if config.apply_signatures:
+        loaded = self._loaded
+        if config.apply_signatures and (not loaded or newly_loaded):
             self._apply_signatures()
 
-        loaded = self._loaded
         panel_extension._loaded = True
 
         # Short circuit pyvista extension load if VTK is already initialized
@@ -1033,7 +1034,9 @@ class panel_extension(_pyviz_extension):
         from .io.notebook import load_notebook
         self._detect_comms(params)
 
-        panel_extension._loaded_extensions += newly_loaded
+        panel_extension._loaded_extensions += [
+            arg for arg in newly_loaded if arg not in panel_extension._loaded_extensions
+        ]
 
         if hasattr(ip, 'kernel') and not loaded and not config._doc_build:
             # TODO: JLab extension and pyviz_comms should be changed

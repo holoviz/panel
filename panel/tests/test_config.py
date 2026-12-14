@@ -190,3 +190,43 @@ def test_config_set_restores_notifications_with_notification_messages():
 def test_config_theme_from_query_arg(monkeypatch, query, theme):
     monkeypatch.setattr(type(state), 'session_args', property(lambda self: {'theme': [query]}))
     assert config.theme == theme
+
+
+def test_extension_per_session_rerun_does_not_duplicate_state(monkeypatch):
+    from bokeh.document import Document
+
+    from panel.config import panel_extension
+    from panel.io.state import set_curdoc
+
+    monkeypatch.setattr(panel_extension, '_loaded_extensions', [])
+    monkeypatch.setattr(panel_extension, '_loaded', True)
+    applied = []
+    monkeypatch.setattr(panel_extension, '_apply_signatures', lambda: applied.append(1))
+
+    docs = [Document() for _ in range(3)]
+    for doc in docs:
+        with set_curdoc(doc):
+            panel_extension('tabulator', 'codeeditor')
+
+    assert panel_extension._loaded_extensions == ['tabulator', 'codeeditor']
+    for doc in docs:
+        assert state._extensions_[doc] == ['tabulator', 'codeeditor']
+    assert applied == []
+
+
+def test_extension_twice_in_one_session_does_not_duplicate_state(monkeypatch):
+    from bokeh.document import Document
+
+    from panel.config import panel_extension
+    from panel.io.state import set_curdoc
+
+    monkeypatch.setattr(panel_extension, '_loaded_extensions', [])
+    monkeypatch.setattr(panel_extension, '_loaded', True)
+
+    doc = Document()
+    with set_curdoc(doc):
+        panel_extension('tabulator', 'codeeditor')
+        panel_extension('tabulator', 'codeeditor')
+
+    assert panel_extension._loaded_extensions == ['tabulator', 'codeeditor']
+    assert state._extensions_[doc] == ['tabulator', 'codeeditor']
