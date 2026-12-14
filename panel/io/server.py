@@ -2095,6 +2095,13 @@ class ComponentResourceHandler(PrecompressedStaticMixin, StaticFileHandler):
         return absolute_path
 
 
+# Only the <module>/<class>/<attribute>/<path> URLs the handler resolves, so
+# that an app served on its subpaths still gets /components and its endpoints
+COMPONENT_RESOURCE_PATH = r'[^/]+/[^/]+/(?:{})/.+'.format(
+    '|'.join(map(re.escape, ComponentResourceHandler._resource_attrs))
+)
+
+
 def serve(
     panels: TViewableFuncOrPath | dict[str, TViewableFuncOrPath],
     port: int = 0,
@@ -2282,7 +2289,7 @@ def get_static_routes(static_dirs):
             (rf"{slug}/(.*)", AuthenticatedStaticFileHandler, {"path": path, "default_filename": "index.html"})
         )
     patterns.append((
-        f'/{COMPONENT_PATH}(.*)', ComponentResourceHandler, {}
+        f'/{COMPONENT_PATH}({COMPONENT_RESOURCE_PATH})', ComponentResourceHandler, {}
     ))
     return patterns
 

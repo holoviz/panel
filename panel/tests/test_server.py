@@ -16,6 +16,7 @@ import weakref
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from urllib.parse import urljoin
 
 import param
 import pytest
@@ -3178,6 +3179,72 @@ def test_subpath_directory_app_serves_its_static_files(server_implementation, tm
     for path in ('/dirapp', '/dirapp/a/b'):
         response = get(path)
         assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
+
+
+def _assert_bokeh_js_served(port, path):
+    root = f'http://127.0.0.1:{port}'
+    page = requests.get(f'{root}{path}', timeout=10, allow_redirects=False)
+    assert page.status_code == 200 and 'text/html' in page.headers['Content-Type']
+    src = re.search(r'src="([^"]*static/js/bokeh\.min\.js[^"]*)"', page.text)
+    assert src is not None
+    bokeh_js = urljoin(page.url, src.group(1))
+    assert bokeh_js.partition('?')[0] == f'{root}/static/js/bokeh.min.js'
+    response = requests.get(bokeh_js, timeout=10)
+    assert response.status_code == 200 and 'javascript' in response.headers['Content-Type']
+
+
+@pytest.mark.parametrize('path', ['/asset/abc', '/asset/abc/', '/asset/abc//'])
+def test_subpath_app_resolves_resources_against_trailing_slash(path, server_implementation):
+    port = serve_and_wait({'/': lambda: 'app'}, subpaths=True)
+    _assert_bokeh_js_served(port, path)
+
+
+def test_tornado_app_resolves_resources_against_trailing_slash():
+    port = serve_and_wait({'/app': lambda: 'app'})
+    _assert_bokeh_js_served(port, '/app/')
+
+
+@pytest.mark.parametrize('page', ['/components', '/components/', '/components/x'])
+def test_subpath_app_serves_the_components_page_endpoints(page, server_implementation):
+    served = []
+
+    def app():
+        served.append(dict(state.route_params))
+        return 'app'
+
+    port = serve_and_wait({'/': app}, subpaths=True)
+    root = f'http://127.0.0.1:{port}'
+    url = f'{root}{page.rstrip("/")}'
+    response = requests.get(f'{root}{page}', timeout=10)
+    assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
+    assert served[0] == {'subpath': page.lstrip('/')}
+    assert requests.get(f'{url}/metadata', timeout=10).json() == {'url': '/', 'data': {}}
+    autoload = requests.get(
+        f'{url}/autoload.js', params={'bokeh-autoload-element': 'x', 'bokeh-absolute-url': url}, timeout=10
+    )
+    assert autoload.status_code == 200 and 'javascript' in autoload.headers['Content-Type']
+
+    resource = f'{root}/components/panel.tests.test_server/CustomComponent/__css__'
+    css = requests.get(f'{resource}/assets/custom.css', timeout=10)
+    assert css.status_code == 200 and 'text/css' in css.headers['Content-Type']
+    expected = (pathlib.Path(__file__).parent / 'assets' / 'custom.css').read_text(encoding='utf-8')
+    assert css.text.replace('\r\n', '\n') == expected
+    assert requests.get(f'{resource}/test_server.py', timeout=10).status_code == 403
+
+
+@pytest.mark.parametrize('page', ['/components', '/components/x'])
+def test_subpath_app_connects_the_components_page_websocket(page):
+    port = serve_and_wait({'/': lambda: 'app'}, subpaths=True)
+
+    def pull_roots():
+        with pull_session(url=f'http://127.0.0.1:{port}{page}') as session:
+            return session.document.roots
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        assert executor.submit(pull_roots).result(timeout=30)
+    finally:
+        executor.shutdown(wait=False)
 
 
 def test_server_reuse_sessions_with_subpaths(reuse_sessions, server_implementation):

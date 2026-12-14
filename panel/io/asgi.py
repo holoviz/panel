@@ -45,13 +45,14 @@ from .proxy import forwarded_prefix, forwarded_proto
 from .reload import record_modules
 from .resources import COMPONENT_PATH, DIST_DIR, Resources
 from .server import (
-    INDEX_HTML, _app_route_path, _sanitize_route_context, app_route_order,
-    authorize_app_request, authorize_request, autoload_cors_headers,
-    autoload_js_script, bind_request_user, client_token,
-    compile_route_template, credential_allowlist, credentials_allowed,
-    display_route, index_redirect, public_session_info, register_issued_token,
-    render_auth_error, render_index_page, resolve_component_resource,
-    resolve_session, sanitize_token_argument, server_html_page_for_session,
+    COMPONENT_RESOURCE_PATH, INDEX_HTML, _app_route_path,
+    _sanitize_route_context, app_route_order, authorize_app_request,
+    authorize_request, autoload_cors_headers, autoload_js_script,
+    bind_request_user, client_token, compile_route_template,
+    credential_allowlist, credentials_allowed, display_route, index_redirect,
+    public_session_info, register_issued_token, render_auth_error,
+    render_index_page, resolve_component_resource, resolve_session,
+    sanitize_token_argument, server_html_page_for_session,
     session_user_allowed, strip_request_credentials, subpath_param,
     token_payload_for_request, validate_static_dirs,
 )
@@ -240,7 +241,7 @@ class PanelASGI(BokehASGI):
             if not endpoint.startswith('/'):
                 endpoint = f'/{endpoint}'
             self._add_route(rf'{re.escape(endpoint)}/?$', self._liveness)
-        self._add_route(rf'/{COMPONENT_PATH}(?P<path>.*)$', self._component_resource)
+        self._add_route(rf'/{COMPONENT_PATH}(?P<path>{COMPONENT_RESOURCE_PATH})$', self._component_resource)
         for slug, path in self._static_dirs.items():
             self._add_route(
                 rf'{re.escape(slug)}(?:/(?P<path>.*))?$', partial(self._static_dir, path)
