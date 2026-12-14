@@ -430,6 +430,42 @@ def test_tabulator_multi_index_remote_pagination(document, comm):
     assert np.array_equal(model.source.data['C'], np.array(['foo1', 'foo2', 'foo3']))
 
 
+@pytest.mark.parametrize('pagination', [None, 'local', 'remote'])
+@pytest.mark.parametrize('labels', [
+    [('value', 'A'), ('value', 'B')],
+    [('a_b', 'c'), ('a', 'b_c')],
+    [(1, 2), (1, 3)],
+])
+def test_tabulator_flattened_multi_index_columns(document, comm, pagination, labels):
+    columns = pd.MultiIndex.from_tuples(labels).to_flat_index()
+    df = pd.DataFrame([[0, 1], [50, 51]], columns=columns)
+    table = Tabulator(df, pagination=pagination)
+
+    model = table.get_root(document, comm)
+
+    first, second = model.columns[1:]
+    assert model.configuration['columns'][1]['title'] == str(labels[0][0])
+    assert first.title == str(labels[0][-1])
+    assert list(model.source.data[first.field]) == [0, 50]
+    assert list(model.source.data[second.field]) == [1, 51]
+
+
+@pytest.mark.parametrize(('label', 'reserved'), [(('value', 'A'), 'value_A'), (('level', '0'), 'index')])
+def test_tabulator_flattened_column_name_collision(document, comm, label, reserved):
+    field = '_'.join(label)
+    df = pd.DataFrame([[1, 2, 3, 4]], columns=[label, reserved, str(label), field + '_'])
+    table = Tabulator(df, show_index=False)
+    model = table.get_root(document, comm)
+
+    assert [model.source.data[c.field][0] for c in model.columns] == [1, 2, 3, 4]
+    assert [c.field for c in model.columns[1:]] == list(df.columns[1:])
+    assert list(model.source.data['level_0' if reserved == 'index' else 'index']) == [0]
+
+    table.value = df.iloc[:, :1]
+    assert model.columns[0].field == field
+    assert list(model.source.data[field]) == [1]
+
+
 def test_tabulator_multi_index_columns(document, comm):
     level_1 = ['A', 'A', 'A', 'B', 'B', 'B']
     level_2 = ['one', 'one', 'two', 'two', 'three', 'three']
