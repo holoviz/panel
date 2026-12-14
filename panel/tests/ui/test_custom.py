@@ -1475,6 +1475,54 @@ def test_react_children_replaced_child_mounts_before_paint(page):
     assert min(heights) == 300
 
 @pytest.mark.internet
+def test_react_children_swap_after_busy_mount_mounts_before_paint(page):
+    example = ReactChildren(objects=[ReactTall(label='A', name='a')], name='parent')
+    spare = Column(ReactTall(label='B', name='b'), styles={'display': 'none'})
+    other = ReactChildren(objects=[], name='other')
+
+    # Deferring a mount to the next task takes longer than a frame.
+    page.add_init_script("""
+      const Channel = window.MessageChannel
+      window.MessageChannel = function() {
+        const channel = new Channel()
+        const post = channel.port2.postMessage.bind(channel.port2)
+        channel.port2.postMessage = (message) => { setTimeout(() => post(message), 25) }
+        return channel
+      }
+    """)
+    serve_component(page, Column(example, other, spare))
+    container = page.locator('#container').first
+    expect(container).to_have_text('A')
+    page.wait_for_function('Bokeh.index.roots[0].is_idle')
+    container.evaluate(_SAMPLE_PAINTED_HEIGHTS)
+
+    # A swap scheduled from a frame callback right after a task that spent the
+    # whole mount budget must not inherit that spent budget. The models are
+    # swapped in the page so the swap lands in the frame, not in a websocket
+    # task, and the timer that resets the budget is held back so a frame runs
+    # before it.
+    page.evaluate("""() => {
+      const set_timeout = window.setTimeout
+      window.setTimeout = (fn, delay, ...args) => {
+        const reset = String(fn).replace(/[\\s;{}()]|=>/g, '').match(/^[\\w$]+=null$/) != null
+        return set_timeout(fn, reset && !delay ? 2000 : delay, ...args)
+      }
+      const doc = Bokeh.documents[0]
+      const [parent, b] = ['parent', 'b'].map((n) => doc.get_model_by_name(n))
+      const component = (data) => [...doc.all_models].find((m) => m.data === data)
+      window.__on_busy_mount = () => {
+        window.__on_busy_mount = null
+        requestAnimationFrame(() => { parent.objects = [component(b)] })
+      }
+    }""")
+    other.objects = [ReactBusyMount(delay=60)]
+    expect(container).to_have_text('B')
+    page.wait_for_timeout(500)
+    heights = page.evaluate("() => { window._heights.sampling = false; return window._heights.frames }")
+
+    assert min(heights) >= 300, sorted(set(heights))
+
+@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSChildren, ReactChildren])
 def test_children_initial_render_layout_passes_independent_of_count(page, component):
     page.add_init_script(COUNT_ROOT_LAYOUTS)
@@ -2872,23 +2920,29 @@ def test_react_root_failing_to_render_does_not_block_other_roots(page):
 
 class ReactBusyMount(ReactComponent):
 
+    delay = param.Integer(default=1)
+
     _esm = """
-    export function render() {
+    export function render({ model }) {
+      window.__on_busy_mount?.()
       const start = performance.now()
-      while (performance.now() - start < 1) {}
+      while (performance.now() - start < model.delay) {}
       return <div className="busy-mount">mounted</div>
     }
     """
 
 
 @pytest.mark.internet
-def test_nested_react_roots_mount_without_long_tasks(page):
+@pytest.mark.parametrize('throttle', [1, 6])
+def test_nested_react_roots_mount_without_long_tasks(page, throttle):
     layout = Column(ReactBusyMount())
 
     serve_component(page, layout)
 
     expect(page.locator('.busy-mount')).to_have_count(1)
     page.wait_for_function('Bokeh.index.roots[0].is_idle')
+    if not page.evaluate("PerformanceObserver.supportedEntryTypes.includes('longtask')"):
+        pytest.skip('longtask entries are not supported')
     page.evaluate("""() => {
       window.__long_tasks = []
       new PerformanceObserver((list) => {
@@ -2897,16 +2951,19 @@ def test_nested_react_roots_mount_without_long_tasks(page):
     }""")
 
     # Each level's roots are queued from the mount of the level above it.
-    tree = ReactChildren(objects=[ReactBusyMount() for _ in range(40)])
-    for _ in range(5):
-        tree = ReactChildren(objects=[*(ReactBusyMount() for _ in range(40)), tree])
+    tree = ReactChildren(objects=[ReactBusyMount(delay=5) for _ in range(4)])
+    for _ in range(12):
+        tree = ReactChildren(objects=[*(ReactBusyMount(delay=5) for _ in range(4)), tree])
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Emulation.setCPUThrottlingRate", {"rate": throttle})
     layout.objects = [tree]
 
-    expect(page.locator('.busy-mount')).to_have_count(240)
+    expect(page.locator('.busy-mount')).to_have_count(52)
     page.wait_for_timeout(200)
     long_tasks = page.evaluate('window.__long_tasks')
+    cdp.send("Emulation.setCPUThrottlingRate", {"rate": 1})
 
-    # The 240ms of mounting must yield to the browser every MOUNT_BUDGET
+    # The ~260ms of mounting must yield to the browser every MOUNT_BUDGET
     # (50ms), not only between the batches of a single nesting level.
     assert max(long_tasks, default=0) < 150, long_tasks
 

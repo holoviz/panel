@@ -918,12 +918,15 @@ const MOUNT_BUDGET = 50
 let pending_mounts: (() => void)[] = []
 let mount_channel: MessageChannel | null = null
 let task_start: number | null = null
+let task_frame: CSSNumberish | null = null
 
 function flush_mounts(): void {
-  if (task_start == null) {
+  // A frame callback can run between the task that spent the budget and the
+  // timer that clears it, so a new frame also starts a new budget.
+  const frame = document.timeline.currentTime
+  if (task_start == null || frame !== task_frame) {
     task_start = performance.now()
-    // Any task boundary may clear it, so a timer that fires late is harmless;
-    // the channel task resets it itself rather than rely on the timer.
+    task_frame = frame
     setTimeout(() => { task_start = null }, 0)
   }
   const start = task_start
