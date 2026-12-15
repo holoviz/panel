@@ -71,7 +71,10 @@ if t.TYPE_CHECKING:
     from .theme.base import Design
 
 
-_reference_inputs = getattr(param.parameterized, 'reference_inputs', resolve_ref)
+def _reference_inputs(reference, recursive=False):
+    if hasattr(param.parameterized, 'watch_ref'):
+        return resolve_ref(reference, recursive, flat=False)
+    return resolve_ref(reference, recursive)
 
 
 def SingleFileSelector(pobj: param.Parameter) -> type[Widget]:
