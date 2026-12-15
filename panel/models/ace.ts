@@ -13,6 +13,8 @@ import {ID} from "./util"
 
 import ace_css from "styles/models/ace.css"
 
+const identifier = /[a-zA-Z_0-9$\u00A2-\u2000\u2070-\uFFFF]/
+
 type Position = [number, number]
 type Completion = {value: string, meta?: string}
 type Command =
@@ -174,8 +176,16 @@ export class AcePlotView extends HTMLBoxView {
     }
   }
 
+  protected readonly _end_completion: Ace.execEventHandler = ({command, editor}) => {
+    // An open popup keeps filtering from its original start, even across operators.
+    if (command.name === "insertstring" && !identifier.test(editor.session.getPrecedingCharacter())) {
+      editor.completer?.detach()
+    }
+  }
+
   _update_completions(): void {
     const {completions} = this.model
+    this._editor.commands.off("afterExec", this._end_completion)
     this._editor.completer?.detach()
     this._pending = undefined
     this._editor.setOptions({enableLiveAutocompletion: completions != null})
@@ -183,7 +193,9 @@ export class AcePlotView extends HTMLBoxView {
       this._editor.completers = this._default_completers
       return
     }
+    this._editor.commands.on("afterExec", this._end_completion)
     const words: Ace.Completer = {
+      identifierRegexps: [identifier],
       getCompletions: (_editor, _session, _position, prefix, callback) => {
         if (Array.isArray(completions)) {
           callback(null, completions.map((item) => ({...item, score: 1000})))
@@ -399,7 +411,7 @@ export namespace AcePlot {
   export type Props = HTMLBox.Props & {
     code: p.Property<string>
     code_input: p.Property<string>
-    completions: p.Property<Completion[] | boolean | null>
+    completions: p.Property<Completion[] | "python" | null>
     cursor: p.Property<Position>
     format_key: p.Property<string | null>
     run_key: p.Property<string | null>
@@ -435,11 +447,11 @@ export class AcePlot extends HTMLBox {
   static {
     this.prototype.default_view = AcePlotView
 
-    this.define<AcePlot.Props>(({Any, Bool, Int, List, Str, Nullable, Or, Tuple}) => ({
+    this.define<AcePlot.Props>(({Any, Bool, Enum, Int, List, Str, Nullable, Or, Tuple}) => ({
       annotations:  [ List(Any),      []  ],
       code:         [ Str,            ""  ],
       code_input:   [ Str,            ""  ],
-      completions:  [ Nullable(Or(Bool, List(Any))), null ],
+      completions:  [ Nullable(Or(Enum("python"), List(Any))), null ],
       cursor:       [ Tuple(Int, Int), [0, 0] ],
       format_key:   [ Nullable(Str), null ],
       run_key:      [ Nullable(Str), null ],

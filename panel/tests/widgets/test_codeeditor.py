@@ -3,6 +3,7 @@ from unittest.mock import patch
 import pytest
 
 from panel import config
+from panel.models.ace import AceEvent
 from panel.widgets import CodeEditor
 
 
@@ -191,7 +192,7 @@ def test_code_editor_completions(document, comm):
     model = editor.get_root(document, comm=comm)
     assert model.completions == [{'value': 'foo'}, {'value': 'bar', 'meta': 'column'}]
     editor.completions = lambda prefix: [prefix + 'bar']
-    assert model.completions is True
+    assert model.completions == 'python'
     editor.completions = None
     assert model.completions is None
 
@@ -200,3 +201,20 @@ def test_code_editor_completions(document, comm):
 def test_code_editor_invalid_completions(items):
     with pytest.raises(ValueError):
         CodeEditor(completions=items)
+
+
+@pytest.mark.parametrize('action', ['run', 'format'])
+def test_code_editor_readonly_shortcut(action):
+    """A client event cannot trigger a configured shortcut on a read-only editor."""
+    editor = CodeEditor(readonly=True, run_key='Ctrl-Enter', format_key='Shift-Alt-F')
+    events = []
+    editor.param.watch(events.append, action)
+    editor._process_event(AceEvent(None, {'action': action}))
+    assert not events
+
+
+def test_code_editor_invalid_completion_result():
+    """Callable results must satisfy the same constraints as static suggestions."""
+    editor = CodeEditor(completions=lambda prefix: [1])
+    with pytest.raises(ValueError, match='Completions must be strings or dicts'):
+        editor._process_event(AceEvent(None, {'action': 'complete', 'prefix': 'a', 'request': '1'}))

@@ -115,9 +115,9 @@ class CodeEditor(Widget):
         own. When unset the editor uses the Ace theme.""")
 
     completions = _Completions(default=None, allow_refs=False, doc="""
-        Live suggestions as a list, or a function that takes the prefix at
-        the cursor and returns a list. Each item is a string or a dict with
-        'value' and an optional 'meta' label. None keeps Ace's defaults.""")
+        Live suggestions as a list or a synchronous function that takes the
+        prefix at the cursor and returns a list. Each item is a string or a
+        dict with 'value' and an optional 'meta' label. None keeps Ace's defaults.""")
 
     cursor = _Cursor(default=(0, 0), doc="""
         Zero-based (row, column) of the cursor. Setting it moves the cursor
@@ -260,7 +260,8 @@ class CodeEditor(Widget):
         Supply zero-based (row, column) positions for the start and
         exclusive end, or omit both to replace the entire document.
         The browser applies the edit to the current buffer and sends the
-        result back to ``value`` and ``value_input``.
+        result back to ``value`` and ``value_input``. Before display, set
+        ``value`` directly, since there is no editor to apply the edit.
         """
         if not isinstance(text, str):
             raise TypeError('Replacement text must be a string.')
@@ -275,7 +276,7 @@ class CodeEditor(Widget):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         if (items := params.get('completions')) is not None:
-            params['completions'] = True if callable(items) else _completion_items(items)
+            params['completions'] = 'python' if callable(items) else _completion_items(items)
         if 'code_theme' in params:
             params.setdefault('stylesheets', list(self.stylesheets))
             params.setdefault('theme', self.theme)

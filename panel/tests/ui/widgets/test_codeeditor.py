@@ -669,6 +669,23 @@ def test_code_editor_completions(page):
     wait_until(lambda: editor.value == 'profit: growth', page)
 
 
+@pytest.mark.parametrize('completions', [
+    ['revenue'],
+    lambda prefix: ['revenue'] if 'revenue'.startswith(prefix) else [],
+], ids=['list', 'callable'])
+def test_code_editor_completion_after_minus(page, completions):
+    """SQL subtraction separates identifiers even without surrounding spaces."""
+    editor = CodeEditor(language='sql', completions=completions)
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.type('a-rev')
+    popup = page.locator('.ace_autocomplete')
+    expect(popup).to_be_visible()
+    expect(popup).to_contain_text('revenue')
+    page.keyboard.press('Enter')
+    wait_until(lambda: editor.value == 'a-revenue', page)
+
+
 def test_code_editor_format_with_completion_open(page):
     editor = CodeEditor(on_keyup=False, format_key='Shift-Alt-F', completions=['print'])
     editor.param.watch(lambda event: editor.replace(editor.value.upper()), 'format')

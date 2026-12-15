@@ -66,7 +66,7 @@ class AcePlot(HTMLBox):
 
     code_input = String(default='')
 
-    completions = Nullable(Either(Bool, List(Dict(String, String))))
+    completions = Nullable(Either(Enum('python'), List(Dict(String, String))))
 
     cursor = Tuple(Int, Int, default=(0, 0))
 
