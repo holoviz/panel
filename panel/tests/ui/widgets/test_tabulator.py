@@ -1089,6 +1089,58 @@ def test_tabulator_editors_select_body_popup_above_modal(page):
     expect(page.locator('#pnx_dialog_content')).to_be_visible()
 
 
+def test_tabulator_body_popup_of_background_table_stays_under_modal(page):
+    # Only popups of a table inside the Modal are raised above it
+    df = pd.DataFrame({'col': ['a']})
+    action = JSCode("function(e, row) { window._pnx_menu_action = true }")
+    widget = Tabulator(
+        df, container_popup=False, show_index=False,
+        configuration={'rowContextMenu': [{'label': 'Act', 'action': action}]}
+    )
+    modal = Modal(Markdown('Modal'), background_close=False)
+
+    serve_component(page, Column(widget, modal))
+    page.locator('.tabulator-cell[tabulator-field="col"]').click(button='right')
+    item = page.locator('.tabulator-menu-item', has_text='Act')
+    expect(item).to_be_visible()
+
+    modal.open = True
+    expect(page.locator('#pnx_dialog_content')).to_be_visible()
+
+    box = item.bounding_box()
+    page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+    page.wait_for_timeout(200)
+    assert not page.evaluate("Boolean(window._pnx_menu_action)")
+    expect(page.locator('#pnx_dialog_content')).to_be_visible()
+
+
+def test_tabulator_editors_multiselect_body_popup_keyboard_in_modal(page):
+    # Clicking an option must not move focus out of the list to the Modal
+    df = pd.DataFrame({'tags': ['']}, dtype=object)
+    editors = {'tags': {'type': 'list', 'values': ['red', 'green', 'blue'], 'multiselect': True}}
+    widget = Tabulator(df, editors=editors, container_popup=False, show_index=False)
+    modal = Modal(widget)
+
+    serve_component(page, modal)
+    modal.open = True
+    expect(page.locator('#pnx_dialog_content')).to_be_visible()
+
+    page.locator('.tabulator-cell[tabulator-field="tags"]').click()
+    page.locator('.tabulator-edit-list-item', has_text='blue').click()
+    green = page.locator('.tabulator-edit-list-item', has_text='green')
+
+    page.keyboard.press('ArrowUp')
+    expect(green).to_have_class(re.compile('focused'))
+    page.keyboard.press('Enter')
+    expect(green).to_have_class(re.compile('active'))
+
+    page.keyboard.press('Escape')
+    expect(page.locator('.tabulator-edit-list')).to_have_count(0)
+    page.wait_for_timeout(200)
+    assert widget.value.iloc[0, 0] == ''
+    expect(page.locator('#pnx_dialog_content')).to_be_visible()
+
+
 def test_tabulator_editors_tabulator_multiselect(page, exception_handler_accumulator):
     # https://github.com/holoviz/panel/issues/5556
     df = pd.DataFrame({"tags": ['', '', '']}, index=['foo1', 'foo2', 'foo3'], dtype=object)

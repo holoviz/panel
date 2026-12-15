@@ -459,12 +459,14 @@ const ROOT_READY_TIMEOUT_MS = 250
 const RESIZE_BLOCKED_FRAMES = 10
 
 const BODY_POPUP_STYLE_ID = "pnx-tabulator-body-popup"
+const DIALOG_POPUP_CLASS = "pnx-dialog-popup"
 
 /**
  * With `container_popup=False` Tabulator appends its popups (editor lists,
  * menus) to the document body. Tabulator's own CSS gives them `z-index: 10000`,
  * which puts them behind a Panel Modal (`z-index` up to 100003), so a table
- * inside a Modal could not use its select editors (#8096).
+ * inside a Modal could not use its select editors (#8096). Only popups of a
+ * table inside a Modal are raised; popups of tables behind it stay under it.
  */
 function ensure_body_popup_style(): void {
   if (document.getElementById(BODY_POPUP_STYLE_ID) != null) {
@@ -472,8 +474,20 @@ function ensure_body_popup_style(): void {
   }
   const style = document.createElement("style")
   style.id = BODY_POPUP_STYLE_ID
-  style.textContent = "body > .tabulator-popup-container { z-index: 100004; }"
+  style.textContent = `body > .tabulator-popup-container.${DIALOG_POPUP_CLASS} { z-index: 100004; }`
   document.head.appendChild(style)
+}
+
+// The Modal's dialog element that contains `el`, looking through shadow roots
+function find_modal_dialog(el: Element): Element | null {
+  let node: Node | null = el
+  while (node != null) {
+    if (node instanceof Element && node.id === "pnx_dialog") {
+      return node
+    }
+    node = node.parentNode ?? (node instanceof ShadowRoot ? node.host : null)
+  }
+  return null
 }
 
 export class DataTabulatorView extends HTMLBoxView {
@@ -1004,6 +1018,9 @@ export class DataTabulatorView extends HTMLBoxView {
     this.setSelection()
     this.renderChildren()
     this.setStyles()
+    if (!this.model.container_popup) {
+      this.tag_modal_popups()
+    }
 
     // Track scrolling position and active scroll
     const holder = this.shadow_el.querySelector(".tabulator-tableholder")
@@ -1135,6 +1152,31 @@ export class DataTabulatorView extends HTMLBoxView {
         return "fitDataTable"
       case "fit_columns":
         return "fitColumns"
+    }
+  }
+
+  /**
+   * Mark the body popups this table opens while it sits in a Modal: the mark
+   * raises them above the Modal, and the Modal's focus trap (a11y-dialog)
+   * ignores them, so focus can move into the list and the keyboard still
+   * works there. Popups of other tables are left as they are.
+   */
+  tag_modal_popups(): void {
+    const tag = (popup: any): any => {
+      if (popup?.element instanceof HTMLElement && find_modal_dialog(this.el) != null) {
+        popup.element.classList.add(DIALOG_POPUP_CLASS)
+        popup.element.setAttribute("data-a11y-dialog-ignore-focus-trap", "")
+        // Submenus are created by the parent popup, not by a module
+        const child = popup.child
+        popup.child = (...args: any[]) => tag(child.apply(popup, args))
+      }
+      return popup
+    }
+    for (const module of Object.values<any>(this.tabulator.modules ?? {})) {
+      const create = module?.popup
+      if (typeof create === "function") {
+        module.popup = (...args: any[]) => tag(create.apply(module, args))
+      }
     }
   }
 
