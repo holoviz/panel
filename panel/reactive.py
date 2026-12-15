@@ -52,13 +52,14 @@ from .models.reactive_html import (
     DOMEvent, ReactiveHTML as _BkReactiveHTML, ReactiveHTMLParser,
 )
 from .util import (
-    HTML_SANITIZER, classproperty, edit_readonly, updating,
+    HTML_SANITIZER, classproperty, edit_readonly, full_groupby, updating,
 )
 from .util.checks import import_available
 from .util.dataframe import (
     ROW_INDEX, coerce_frame, column_names, column_to_numpy, concat_rows,
     copy_data, has_index, is_indexless, patch_rows, set_values, to_column_data,
 )
+from .util.parameters import watch_ref_weakly, watch_weakly
 from .viewable import (
     Child, Children, Layoutable, Renderable, Viewable,
 )
@@ -859,9 +860,10 @@ class Reactive(Syncable, Viewable):
             else:
                 params.update(resolve_value(self._refs))
             if hasattr(param.parameterized, 'watch_ref'):
-                param.parameterized.watch_ref(self._refs, self._sync_refs)
-            elif refs := resolve_ref(self._refs):
-                param.bind(self._sync_refs, *refs, watch=True)
+                watch_ref_weakly(self._refs, self._sync_refs)
+            else:
+                for _, group in full_groupby(resolve_ref(self._refs), lambda p: id(p.owner)):
+                    watch_weakly(group[0].owner, self._sync_refs, [p.name for p in group])
         super().__init__(**params)
 
     def _sync_refs(self, *_):

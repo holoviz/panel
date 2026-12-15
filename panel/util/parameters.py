@@ -2,13 +2,50 @@ from __future__ import annotations
 
 import inspect
 import typing as t
+import weakref
 
 from contextlib import contextmanager
 
 import param
 
 if t.TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
+
+
+def _weak_callback(method: Callable) -> tuple[Callable, list[param.parameterized.Watcher]]:
+    watchers: list[param.parameterized.Watcher] = []
+
+    # A global finalizer would keep the watchers' owners alive, possibly including the pane.
+    def remove(_):
+        for watcher in watchers:
+            watcher.remove()
+        watchers.clear()
+
+    method_ref = weakref.WeakMethod(method, remove)
+
+    def update(*events):
+        if (callback := method_ref()) is not None:
+            return callback(*events)
+
+    return update, watchers
+
+
+def watch_weakly(
+    owner: param.Parameterized | type[param.Parameterized], method: Callable,
+    names: str | list[str], what: str = 'value',
+) -> param.parameterized.Watcher:
+    """Watch parameters with a bound method without keeping its instance alive."""
+    update, watchers = _weak_callback(method)
+    watcher = owner.param.watch(update, names, what)
+    watchers.append(watcher)
+    return watcher
+
+
+def watch_ref_weakly(reference: t.Any, method: Callable) -> list[param.parameterized.Watcher]:
+    """Release all direct inputs of a reference when the method's instance is collected."""
+    update, watchers = _weak_callback(method)
+    watchers.extend(param.parameterized.watch_ref(reference, update))
+    return watchers
 
 
 def should_inherit(parameterized: param.Parameterized, p: str, v: t.Any) -> t.Any:

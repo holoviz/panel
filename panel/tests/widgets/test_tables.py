@@ -2830,6 +2830,19 @@ def test_table_remove_filter_releases_table(filter_type):
     widget.value = 'foo1'
 
 
+def test_filter_widget_releases_discarded_table():
+    widget = TextInput(value='foo3')
+    watchers = list(widget.param.watchers['value']['value'])
+    table = Tabulator(makeMixedDataFrame())
+    table.add_filter(widget, 'C')
+    table_ref = weakref.ref(table)
+    del table
+    gc.collect()
+
+    assert table_ref() is None
+    assert widget.param.watchers['value']['value'] == watchers
+
+
 def test_table_remove_filter_preserves_shared_dependency(document, comm):
     table = Tabulator(makeMixedDataFrame())
     model = table.get_root(document, comm)
