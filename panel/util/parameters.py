@@ -12,11 +12,12 @@ if t.TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 
-def watch_method(
+def watch_weakly(
     owner: param.Parameterized | type[param.Parameterized], method: Callable,
     names: str | list[str], what: str = 'value',
 ) -> param.parameterized.Watcher:
-    # Keep cleanup on the watcher: a global finalizer holding it would root its owner.
+    """Watch parameters with a bound method without keeping its instance alive."""
+    # The lambda captures the watcher assigned below. A global finalizer would keep its owner alive.
     method_ref = weakref.WeakMethod(method, lambda _: watcher.remove())
 
     def update(*events):

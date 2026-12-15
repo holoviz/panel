@@ -45,7 +45,7 @@ from ..util.dataframe import (
     row_position_array, row_positions, set_values, sort_frame, take_rows,
     to_column_data, to_narwhals,
 )
-from ..util.parameters import watch_method
+from ..util.parameters import watch_weakly
 from ..util.warnings import deprecated, warn
 from .base import Widget
 from .button import Button
@@ -883,7 +883,7 @@ class BaseTable(ReactiveData, Widget):
                                  'declared.')
             deps = [filter]
         for dep in deps:
-            watcher = watch_method(dep.owner, self._update_cds, dep.name)
+            watcher = watch_weakly(dep.owner, self._update_cds, dep.name)
             self._filter_watchers.setdefault(id(filter), []).append(watcher)
         self._filters.append((column, filter))
         self._update_cds()

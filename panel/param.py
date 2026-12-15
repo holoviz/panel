@@ -52,7 +52,7 @@ from .util import (
     recursive_parameterized, to_async_gen,
 )
 from .util.checks import is_dataframe, is_mpl_axes, is_series
-from .util.parameters import watch_method
+from .util.parameters import watch_weakly
 from .viewable import Layoutable, Viewable, _added_subtrees
 from .widgets import (
     ArrayInput, Button, Checkbox, ColorPicker, DatePicker, DateRangeSlider,
@@ -1074,7 +1074,7 @@ class ParamRef(ReplacementPane):
             self._watch_dependencies(pobj, self._replace_pane, [dep.name for dep in group])
 
     def _watch_dependencies(self, owner, method, names, what='value'):
-        watcher = watch_method(owner, method, names, what)
+        watcher = watch_weakly(owner, method, names, what)
         self._internal_callbacks.append(watcher)
         if isinstance(owner, Reactive) and self.loading_indicator:
             props = {name: 'loading' for name in names if name in owner._linkable_params}
