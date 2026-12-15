@@ -571,3 +571,130 @@ def test_code_editor_code_theme_set_after_render(page):
     expect(ace).to_have_class(re.compile("ace-github-light-default"))
     expect(ace).to_have_css("background-color", "rgb(255, 255, 255)")
     expect(keyword).to_have_css("color", "rgb(215, 58, 73)")
+
+
+def test_code_editor_focus_cursor_and_goto(page):
+    editor = CodeEditor(value='first\nsecond\nthird', cursor=(1, 2))
+    other = TextInput()
+    serve_component(page, Column(editor, other))
+    ace_input = page.locator('.ace_text-input')
+    expect(ace_input).to_have_count(1)
+    editor.focus()
+    expect(ace_input).to_be_focused()
+    page.keyboard.press('ArrowRight')
+    wait_until(lambda: editor.cursor == (1, 3), page)
+    page.locator('input').click()
+    editor.cursor = (0, 1)
+    editor.focus()
+    expect(ace_input).to_be_focused()
+    page.keyboard.type('X')
+    wait_until(lambda: editor.value == 'fXirst\nsecond\nthird', page)
+    page.locator('input').click()
+    editor.goto(2, 1)
+    expect(ace_input).to_be_focused()
+    page.keyboard.type('Y')
+    wait_until(lambda: editor.value.endswith('tYhird'), page)
+    editor.goto(2, 100)
+    wait_until(lambda: editor.cursor == (2, 6), page)
+
+
+def test_code_editor_shortcuts(page):
+    editor = CodeEditor(on_keyup=False, run_key='Ctrl-Enter|Command-Enter', format_key='Shift-Alt-F')
+    events = []
+    editor.param.watch(lambda e: events.append((e.name, editor.value, editor.value_input)), ['run', 'format'])
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.type('a')
+    page.keyboard.press('ControlOrMeta+Enter')
+    page.keyboard.press('ControlOrMeta+Enter')
+    wait_until(lambda: events == [('run', 'a', 'a')] * 2, page)
+    page.keyboard.type('b')
+    page.keyboard.press('Shift+Alt+f')
+    wait_until(lambda: events[-1] == ('format', 'ab', 'ab'), page)
+    editor.param.update(run_key='Ctrl-Shift-R', format_key=None, value='xy')
+    expect(page.locator('.ace_content')).to_have_text('xy', use_inner_text=True)
+    page.keyboard.press('Control+Shift+r')
+    wait_until(lambda: len(events) == 4 and events[-1] == ('run', 'xy', 'xy'), page)
+    page.keyboard.press('Shift+Alt+f')
+    page.keyboard.type('c')
+    page.keyboard.press('ControlOrMeta+Enter')
+    wait_until(lambda: editor.value == 'xyc', page)
+    assert len(events) == 4
+
+
+@pytest.mark.parametrize('on_keyup', [True, False])
+def test_code_editor_replace_is_one_undoable_edit(page, on_keyup):
+    editor = CodeEditor(value='one\ntwo', on_keyup=on_keyup)
+    changes = []
+    editor.param.watch(lambda event: changes.append(event.new), 'value_input')
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.press('End')
+    page.keyboard.type('!')
+    wait_until(lambda: editor.value_input == 'one\ntwo!', page)
+    editor.replace('X', start=(0, 1), end=(1, 2))
+    wait_until(lambda: editor.value == editor.value_input == 'oXo!', page)
+    editor.replace('formatted')
+    wait_until(lambda: editor.value == editor.value_input == 'formatted', page)
+    assert changes == ['one\ntwo!', 'oXo!', 'formatted']
+    for expected in ('oXo!', 'one\ntwo!', 'one\ntwo'):
+        page.keyboard.press('ControlOrMeta+z')
+        wait_until(lambda expected=expected: editor.value_input == expected, page)
+
+
+def test_code_editor_completions(page):
+    editor = CodeEditor(completions=[{'value': 'revenue', 'meta': 'column'}, 'region'])
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.type('rev')
+    popup = page.locator('.ace_autocomplete')
+    expect(popup).to_be_visible()
+    expect(popup.locator('.ace_line')).to_have_count(1)
+    expect(popup).to_contain_text('revenue')
+    expect(popup).to_contain_text('column')
+    page.keyboard.press('Enter')
+    wait_until(lambda: editor.value == 'revenue', page)
+    prefixes = []
+
+    def complete(prefix):
+        prefixes.append(prefix)
+        return ['growth']
+
+    editor.param.update(completions=complete, value='profit:')
+    expect(page.locator('.ace_editor:not(.ace_autocomplete) .ace_content')).to_have_text('profit:', use_inner_text=True)
+    page.keyboard.type(' g')
+    expect(popup).to_contain_text('growth')
+    assert prefixes[-1] == 'g'
+    page.keyboard.press('Enter')
+    wait_until(lambda: editor.value == 'profit: growth', page)
+
+
+@pytest.mark.parametrize('completions', [
+    ['revenue'],
+    lambda prefix: ['revenue'] if 'revenue'.startswith(prefix) else [],
+], ids=['list', 'callable'])
+def test_code_editor_completion_after_minus(page, completions):
+    """SQL subtraction separates identifiers even without surrounding spaces."""
+    editor = CodeEditor(language='sql', completions=completions)
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.type('a-rev')
+    popup = page.locator('.ace_autocomplete')
+    expect(popup).to_be_visible()
+    expect(popup).to_contain_text('revenue')
+    page.keyboard.press('Enter')
+    wait_until(lambda: editor.value == 'a-revenue', page)
+
+
+def test_code_editor_format_with_completion_open(page):
+    editor = CodeEditor(on_keyup=False, format_key='Shift-Alt-F', completions=['print'])
+    editor.param.watch(lambda event: editor.replace(editor.value.upper()), 'format')
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.type('pr')
+    expect(page.locator('.ace_autocomplete')).to_be_visible()
+    page.keyboard.press('Shift+Alt+f')
+    wait_until(lambda: editor.value == 'PR', page)
+    expect(page.locator('.ace_autocomplete')).not_to_be_visible()
+    page.keyboard.press('ControlOrMeta+z')
+    wait_until(lambda: editor.value_input == 'pr', page)
