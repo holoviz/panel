@@ -858,8 +858,9 @@ class Reactive(Syncable, Viewable):
                 param.parameterized.async_executor(self._async_refs)
             else:
                 params.update(resolve_value(self._refs))
-            refs = resolve_ref(self._refs)
-            if refs:
+            if hasattr(param.parameterized, 'watch_ref'):
+                param.parameterized.watch_ref(self._refs, self._sync_refs)
+            elif refs := resolve_ref(self._refs):
                 param.bind(self._sync_refs, *refs, watch=True)
         super().__init__(**params)
 

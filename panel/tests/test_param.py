@@ -39,6 +39,36 @@ def Pane(obj, **kwargs):
     return PaneBase.get_pane_type(obj, **kwargs)(obj, **kwargs)
 
 
+@pytest.mark.parametrize('kind', ['function', 'method', 'refs'])
+def test_rx_pane_subscriptions(kind):
+    slider = IntInput(value=1)
+    cell = param.rx(slider.param.value) * 2
+    before = len(slider.param.watchers['value']['value'])
+    if kind == 'refs':
+        pane = Markdown(refs=bind(lambda x: {'object': str(x)}, cell))
+    elif kind == 'method':
+        if not hasattr(param.parameterized, 'watch_ref'):
+            pytest.skip('Requires Param support for rx dependencies on methods')
+
+        class View(param.Parameterized):
+            @param.depends(cell)
+            def view(self):
+                return str(cell.rx.value)
+
+        pane = ParamMethod(View().view)
+    else:
+        pane = ParamFunction(bind(str, cell))
+
+    if hasattr(param.parameterized, 'watch_ref'):
+        assert len(slider.param.watchers['value']['value']) == before
+    slider.value = 3
+    assert (pane if kind == 'refs' else pane._pane).object == '6'
+    if kind == 'function':
+        pane.object = bind(str, slider.param.value)
+        slider.value = 4
+        assert pane._pane.object == '4'
+
+
 def test_instantiate_from_class():
 
     class Test(param.Parameterized):
