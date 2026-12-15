@@ -6,10 +6,25 @@ import pytest
 from bokeh.models import Column as BkColumn, Div as BkDiv
 
 from panel import widgets
+from panel.config import config
 from panel.interact import interactive
 from panel.models import HTML as BkHTML
 from panel.pane import HTML, Markdown
+from panel.theme import Design
 from panel.widgets.widget import _get_min_max_value, fixed
+
+
+def _recording(cls):
+    class Recording(cls):
+        def __init__(self, **params):
+            self.init_kwargs = dict(params)
+            super().__init__(**params)
+    return Recording
+
+
+RecordingDesign = type('RecordingDesign', (Design,), {'component_mapping': {
+    cls: _recording(cls) for cls in (widgets.Select, widgets.IntSlider, widgets.FloatSlider, widgets.DiscreteSlider)
+}})
 
 
 def test_fixed_widget_preserves_parameter_reference():
@@ -149,6 +164,31 @@ def test_tuple_range_interact_with_default_of_different_type():
     assert widget.value == 3.1
     assert widget.start == 0
     assert widget.end == 4
+
+def test_interact_constructs_resolved_widgets_with_function_defaults():
+    with config.set(design=RecordingDesign):
+        pane = interactive(lambda x='b', y=3, z=4: x, x=['a', 'b'], y=(0, 10), z=[2, 4, 8])
+
+    for name, expected in [('x', 'b'), ('y', 3), ('z', 4)]:
+        widget = pane._widgets[name]
+        assert widget.init_kwargs['value'] == expected
+        assert widget.value == expected
+
+
+def test_interact_ignores_invalid_function_default():
+    with config.set(design=RecordingDesign):
+        pane = interactive(lambda y='bad': y, y=(0, 10))
+    widget = pane._widgets['y']
+    assert widget.init_kwargs['value'] == 5
+    assert widget.value == 5
+
+
+def test_interact_generator_options():
+    pane = interactive(lambda x='b': x, x=(v for v in 'abc'))
+    widget = pane._widgets['x']
+    assert widget.options == ['a', 'b', 'c']
+    assert widget.value == 'b'
+
 
 def test_tuple_range_interact_with_step_and_value():
     def test(a):

@@ -127,12 +127,6 @@ class widget(param.ParameterizedFunction):
             widget = value
         elif isinstance(value, tuple):
             widget = self.widget_from_tuple(value, label, default)
-            if default is not empty and widget is not None:
-                try:
-                    widget.value = default
-                except Exception:
-                    # ignore failure to set default
-                    pass
         else:
             # Try single value
             widget = self.widget_from_single_value(value, label)
@@ -140,18 +134,25 @@ class widget(param.ParameterizedFunction):
             # Something iterable (list, dict, generator, ...). Note that str and
             # tuple should be handled before, that is why we check this case last.
             if widget is None and isinstance(value, Iterable):
-                widget = self.widget_from_iterable(value, label)
-                if default is not empty and widget is not None:
-                    try:
-                        widget.value = default
-                    except Exception:
-                        # ignore failure to set default
-                        pass
+                widget = self.widget_from_iterable(value, label, default)
         if widget is None:
             widget = fixed(value)
         if params:
             widget.param.update(**params)
         return widget
+
+    @staticmethod
+    def _construct(cls: type[Widget], default=empty, **params) -> Widget:
+        # Design-system widgets may depend on their initial state, so a
+        # function default goes to the constructor; an invalid one is ignored.
+        from ..theme.base import resolve_component
+        widget_type = resolve_component(cls)
+        if default is not empty:
+            try:
+                return widget_type(**dict(params, value=default))
+            except Exception:
+                pass
+        return widget_type(**params)
 
     @staticmethod
     def widget_from_single_value(o, label: str) -> Widget | None:
@@ -173,7 +174,6 @@ class widget(param.ParameterizedFunction):
     @staticmethod
     def widget_from_tuple(o, label: str, default=empty) -> Widget | None:
         """Make widgets from a tuple abbreviation."""
-        from ..theme.base import resolve_component
         int_default = (default is empty or isinstance(default, int))
         cls: type[Widget]
         if _matches(o, (Real, Real)):
@@ -182,7 +182,7 @@ class widget(param.ParameterizedFunction):
                 cls = IntSlider
             else:
                 cls = FloatSlider
-            return resolve_component(cls)(value=value, start=min, end=max, label=label)
+            return widget._construct(cls, default, value=value, start=min, end=max, label=label)
         elif _matches(o, (Real, Real, Real)):
             step = o[2]
             if step <= 0:
@@ -192,7 +192,7 @@ class widget(param.ParameterizedFunction):
                 cls = IntSlider
             else:
                 cls = FloatSlider
-            return resolve_component(cls)(value=value, start=min, end=max, step=step, label=label)
+            return widget._construct(cls, default, value=value, start=min, end=max, step=step, label=label)
         elif _matches(o, (Real, Real, Real, Real)):
             step = o[2]
             if step <= 0:
@@ -202,31 +202,28 @@ class widget(param.ParameterizedFunction):
                 cls = IntSlider
             else:
                 cls = FloatSlider
-            return resolve_component(cls)(value=value, start=min, end=max, step=step, label=label)
+            return widget._construct(cls, default, value=value, start=min, end=max, step=step, label=label)
         elif len(o) == 4:
             min, max, value = _get_min_max_value(o[0], o[1], value=o[3])
             if all(isinstance(_, Integral) for _ in [o[0], o[1], o[3]]):
                 cls = IntSlider
             else:
                 cls = FloatSlider
-            return resolve_component(cls)(value=value, start=min, end=max, label=label)
+            return widget._construct(cls, default, value=value, start=min, end=max, label=label)
         return None
 
     @staticmethod
-    def widget_from_iterable(o, label: str) -> Widget | None:
+    def widget_from_iterable(o, label: str, default=empty) -> Widget | None:
         """Make widgets from an iterable. This should not be done for
         a string or tuple."""
-        from ..theme.base import resolve_component
-
         # Select expects a dict or list, so we convert an arbitrary
         # iterable to either of those.
         values = list(o.values()) if isinstance(o, Mapping) else list(o)
-        widget_type = resolve_component(
-            DiscreteSlider if all(param._is_number(v) for v in values) else Select
-        )
+        widget_type = DiscreteSlider if all(param._is_number(v) for v in values) else Select
         if isinstance(o, (list, dict)):
-            return widget_type(options=o, label=label)
+            options = o
         elif isinstance(o, Mapping):
-            return widget_type(options=list(o.items()), label=label)
+            options = list(o.items())
         else:
-            return widget_type(options=list(o), label=label)
+            options = values
+        return widget._construct(widget_type, default, options=options, label=label)

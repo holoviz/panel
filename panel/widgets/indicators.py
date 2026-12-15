@@ -31,7 +31,6 @@ import numpy as np
 import param
 
 from bokeh.models import ColumnDataSource, FixedTicker, Tooltip
-from param.parameterized import resolve_value
 
 from .._param import Align, Margin
 from ..config import config
@@ -1497,35 +1496,31 @@ class Tqdm(Indicator):
                 None, min_height=20, min_width=280, sizing_mode=sizing_mode,
                 margin=MARGIN["text_pane"][layout],
             )
-        if "progress" not in params:
-            from ..theme.base import resolve_component
-
-            # Design-system progress bars may fix their mode at construction,
-            # so the initial value and max have to be passed in up front.
-            params["progress"] = resolve_component(self._progress_type)(
-                value=resolve_value(params.get('value', type(self).param.value.default)),
-                max=resolve_value(params.get('max', type(self).param.max.default)),
-                active=False,
-                sizing_mode="stretch_width",
-                min_width=100,
-                margin=MARGIN["progress"][layout],
-            )
-
         # An explicit design=None opts the layout out of the session's design,
         # so the design is only forwarded when it was set on the Tqdm.
         layout_params = {
             p: params.get(p, getattr(self, p)) for p in Viewable.param
             if p != 'design' or 'design' in params
         }
-        if layout == 'row' or layout is Row:
-            params['layout'] = Row(
-                params['progress'], params['text_pane'], **layout_params
-            )
-        else:
-            params['layout'] = Column(
-                params['text_pane'], params['progress'], **layout_params
-            )
+        row = layout == 'row' or layout is Row
+        params['layout'] = (Row if row else Column)(**layout_params)
         super().__init__(**params)
+
+        if self.progress is None:
+            from ..theme.base import resolve_component
+
+            # Design-system progress bars may fix their mode at construction,
+            # so the initial value and max have to be passed in up front.
+            self.progress = resolve_component(self._progress_type)(
+                value=self.value,
+                max=self.max,
+                active=False,
+                sizing_mode="stretch_width",
+                min_width=100,
+                margin=MARGIN["progress"][layout],
+            )
+        items = [self.progress, self.text_pane]
+        self.layout[:] = items if row else items[::-1]
 
         self.param.watch(self._update_layout, list(Viewable.param))
 

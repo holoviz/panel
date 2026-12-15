@@ -12,6 +12,7 @@ import panel as pn
 
 from panel.config import config
 from panel.custom import PyComponent
+from panel.tests.util import async_wait_until
 from panel.theme import (
     Bootstrap, Design, Material, Native,
 )
@@ -79,10 +80,12 @@ class RecordingProgress(PyComponent):
         return pn.pane.Str(self.param.value)
 
 
+RecordingDesign = type('RecordingDesign', (Design,), {'component_mapping': {Progress: RecordingProgress}})
+
+
 @pytest.mark.parametrize('params', [{}, {'value': 5, 'max': 20}])
 def test_tqdm_constructs_design_progress_with_value_and_max(params):
-    design = type('RecordingDesign', (Design,), {'component_mapping': {Progress: RecordingProgress}})
-    with config.set(design=design):
+    with config.set(design=RecordingDesign):
         tqdm = Tqdm(**params)
 
     progress = tqdm.progress
@@ -99,14 +102,58 @@ def test_tqdm_constructs_design_progress_with_value_and_max(params):
     assert progress.value == 0
 
 
-def test_tqdm_constructs_progress_with_resolved_value_reference():
-    design = type('RecordingDesign', (Design,), {'component_mapping': {Progress: RecordingProgress}})
-    slider = pn.widgets.IntSlider(value=7, end=50)
-    with config.set(design=design):
-        tqdm = Tqdm(value=slider, max=slider.param.end)
+@pytest.mark.parametrize('layout', ['row', 'column'])
+def test_tqdm_layout_order_with_design_progress(layout):
+    with config.set(design=RecordingDesign):
+        tqdm = Tqdm(layout=layout)
+    expected = [tqdm.progress, tqdm.text_pane]
+    assert list(tqdm.layout) == (expected if layout == 'row' else expected[::-1])
 
-    assert tqdm.progress.init_kwargs['value'] == 7
-    assert tqdm.progress.init_kwargs['max'] == 50
+
+@pytest.mark.parametrize('name', ['value', 'max'])
+def test_tqdm_evaluates_bound_reference_once(name):
+    slider = pn.widgets.IntSlider(value=7, end=50)
+    calls = []
+
+    def compute(v):
+        calls.append(v)
+        return v * 2
+
+    with config.set(design=RecordingDesign):
+        tqdm = Tqdm(**{name: pn.bind(compute, slider)})
+
+    assert calls == [7]
+    assert tqdm.progress.init_kwargs[name] == 14
+    slider.value = 9
+    assert calls == [7, 9]
+    assert getattr(tqdm.progress, name) == 18
+
+
+def test_tqdm_skipped_reference_keeps_default():
+    slider = pn.widgets.IntSlider(value=7)
+
+    def compute(v):
+        if v == 7:
+            raise param.Skip
+        return v
+
+    with config.set(design=RecordingDesign):
+        tqdm = Tqdm(value=pn.bind(compute, slider))
+
+    assert tqdm.progress.init_kwargs['value'] == 0
+    slider.value = 3
+    assert tqdm.progress.value == 3
+
+
+async def test_tqdm_async_reference_value():
+    async def compute():
+        return 10
+
+    with config.set(design=RecordingDesign):
+        tqdm = Tqdm(value=compute, max=compute)
+
+    await async_wait_until(lambda: tqdm.value == 10 and tqdm.max == 10)
+    assert (tqdm.progress.value, tqdm.progress.max) == (10, 10)
 
 
 def test_process_map():
