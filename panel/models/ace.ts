@@ -176,16 +176,24 @@ export class AcePlotView extends HTMLBoxView {
     }
   }
 
-  protected readonly _end_completion: Ace.execEventHandler = ({command, editor}) => {
+  protected readonly _sync_completion: Ace.execEventHandler = ({command, editor}) => {
+    const completer = editor.completer as any
     // An open popup keeps filtering from its original start, even across operators.
     if (command.name === "insertstring" && !identifier.test(editor.session.getPrecedingCharacter())) {
-      editor.completer?.detach()
+      completer?.detach()
+    } else if (completer?.activated && completer.changeTimer.isPending()) {
+      // Ace refilters the popup on a timer, which queued key events run
+      // before, so Enter could insert the match over a stale prefix. Before
+      // the first results arrive the timer gathers again but never shows the
+      // popup, so gather as if the popup were opening.
+      completer.changeTimer.cancel()
+      completer.updateCompletions(completer.completions != null)
     }
   }
 
   _update_completions(): void {
     const {completions} = this.model
-    this._editor.commands.off("afterExec", this._end_completion)
+    this._editor.commands.off("afterExec", this._sync_completion)
     this._editor.completer?.detach()
     this._pending = undefined
     this._editor.setOptions({enableLiveAutocompletion: completions != null})
@@ -193,7 +201,7 @@ export class AcePlotView extends HTMLBoxView {
       this._editor.completers = this._default_completers
       return
     }
-    this._editor.commands.on("afterExec", this._end_completion)
+    this._editor.commands.on("afterExec", this._sync_completion)
     const words: Ace.Completer = {
       identifierRegexps: [identifier],
       getCompletions: (_editor, _session, _position, prefix, callback) => {

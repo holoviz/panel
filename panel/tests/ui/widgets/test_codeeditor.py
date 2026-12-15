@@ -1,5 +1,6 @@
 import re
 import sys
+import threading
 
 import pytest
 
@@ -465,10 +466,13 @@ def test_code_editor_readonly_tooltip_styled(page):
     _assert_readonly_tooltip(page)
     assert editor.value == "print('Hello')"
 
+    text_input = page.locator(".ace_text-input")
     editor.readonly = False
+    expect(text_input).to_have_js_property("readOnly", False)
     expect(page.locator(".ace_tooltip", has_text="Editing is disabled")).to_have_count(0)
 
     editor.readonly = True
+    expect(text_input).to_have_js_property("readOnly", True)
     page.mouse.click(0, 0)
     _assert_readonly_tooltip(page)
 
@@ -684,6 +688,48 @@ def test_code_editor_completion_after_minus(page, completions):
     expect(popup).to_contain_text('revenue')
     page.keyboard.press('Enter')
     wait_until(lambda: editor.value == 'a-revenue', page)
+
+
+def test_code_editor_completion_refilters_before_next_key(page):
+    editor = CodeEditor(language='sql', completions=['revenue'])
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.type('a-r')
+    expect(page.locator('.ace_autocomplete')).to_contain_text('revenue')
+    # Keys queued in one task run before Ace's refilter timer can fire.
+    page.locator('.ace_editor:not(.ace_autocomplete)').evaluate("""el => {
+        const editor = el.env.editor
+        editor.execCommand('insertstring', 'e')
+        editor.execCommand('insertstring', 'v')
+        editor.completer.insertMatch()
+    }""")
+    wait_until(lambda: editor.value == 'a-revenue', page)
+
+
+def test_code_editor_completion_typed_while_pending(page):
+    received = threading.Event()
+    release = threading.Event()
+    prefixes = []
+
+    def complete(prefix):
+        prefixes.append(prefix)
+        received.set()
+        release.wait(5)
+        return ['growth']
+
+    editor = CodeEditor(completions=complete)
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.type('g')
+    assert received.wait(5)
+    page.keyboard.type('ro')
+    release.set()
+    popup = page.locator('.ace_autocomplete')
+    expect(popup).to_be_visible()
+    expect(popup).to_contain_text('growth')
+    assert prefixes[-1] == 'gro'
+    page.keyboard.press('Enter')
+    wait_until(lambda: editor.value == 'growth', page)
 
 
 def test_code_editor_format_with_completion_open(page):
