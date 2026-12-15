@@ -71,6 +71,9 @@ if t.TYPE_CHECKING:
     from .theme.base import Design
 
 
+_reference_inputs = getattr(param.parameterized, 'reference_inputs', resolve_ref)
+
+
 def SingleFileSelector(pobj: param.Parameter) -> type[Widget]:
     """
     Determines whether to use a TextInput or Select widget for FileSelector
@@ -931,7 +934,7 @@ class ParamRef(ReplacementPane):
 
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
-        return bool(resolve_ref(object))
+        return bool(_reference_inputs(object))
 
     def _validate_object(self):
         return
@@ -1031,7 +1034,10 @@ class ParamRef(ReplacementPane):
             if obj is self:
                 callbacks.append(watcher)
                 continue
-            obj.param.unwatch(watcher)
+            if isinstance(obj, rx):
+                watcher.remove()
+            else:
+                obj.param.unwatch(watcher)
         self._internal_callbacks = callbacks
         self._link_object_params()
         self._replace_pane()
@@ -1050,8 +1056,23 @@ class ParamRef(ReplacementPane):
             self._replace_pane(force=not deferred)
         return super()._get_model(doc, root, parent, comm)
 
+    def _link_rx(self, deps):
+        if not any(isinstance(dep, rx) for dep in deps):
+            return False
+        self._internal_callbacks.extend(param.parameterized.watch_ref(self.object, self._replace_pane))
+        if self.loading_indicator:
+            # Browser-side loading links need the actual widgets, not the expression.
+            for owner, group in full_groupby(resolve_ref(self.object), lambda p: p.owner):
+                if isinstance(owner, Reactive):
+                    props = {p.name: 'loading' for p in group if p.name in owner._linkable_params}
+                    if props:
+                        owner.jslink(self._inner_layout, **props)
+        return True
+
     def _link_object_params(self):
-        dep_params = resolve_ref(self.object)
+        dep_params = _reference_inputs(self.object)
+        if self._link_rx(dep_params):
+            return
         if callable(self.object) and not (dep_params or self.lazy or self.defer_load or iscoroutinefunction(self.object)):
             fn = getattr(self.object, '__bound_function__', self.object)
             fn_name = getattr(fn, '__name__', repr(self.object))
@@ -1124,6 +1145,8 @@ class ParamMethod(ParamRef):
         )
 
     def _link_object_params(self):
+        if hasattr(param.parameterized, 'watch_ref') and self._link_rx(_reference_inputs(self.object)):
+            return
         parameterized = get_method_owner(self.object)
         params = parameterized.param.method_dependencies(self.object.__name__)
         deps = params
@@ -1322,10 +1345,7 @@ class ReactiveExpr(Pane):
 
             # Recurse into object
             if hasattr(op_arg, '_dinfo'):
-                dinfo = op_arg._dinfo
-                args = list(dinfo.get('dependencies', []))
-                kwargs = dinfo.get('kw', {})
-                nested_op = {"args": args, "kwargs": kwargs}
+                nested_op = {"args": _reference_inputs(op_arg), "kwargs": {}}
             elif isinstance(op_arg, slice):
                 nested_op = {"args": [op_arg.start, op_arg.stop, op_arg.step], "kwargs": {}}
             elif isinstance(op_arg, (list, tuple)):
