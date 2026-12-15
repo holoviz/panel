@@ -223,6 +223,79 @@ def test_get_pane_type(obj, expected):
     assert PaneBase.get_pane_type(obj).__name__ == expected
 
 
+def test_param_function_skips_pane_lookup_for_same_type(monkeypatch):
+    source = _Parameterized()
+    pane = ParamFunction(pn.bind(str, source.param.a))
+    inner = pane.current_pane
+
+    def unexpected_lookup(*args, **kwargs):
+        pytest.fail('A second string should not require pane selection')
+
+    monkeypatch.setattr(PaneBase, 'get_pane_type', unexpected_lookup)
+    source.a = 2
+    assert pane.current_pane is inner
+    assert inner.object == '2'
+
+
+def test_replacement_pane_reuses_markdown_until_type_changes():
+    pane = pn.pane.Placeholder('text')
+    inner = pane.current_pane
+    svg = '<svg></svg>'
+    pane.update(svg)
+    assert pane.current_pane is inner
+    assert isinstance(inner, Markdown)
+    assert inner.object == svg
+
+    pane.update(1)
+    assert isinstance(pane.current_pane, Str)
+    pane.update(svg)
+    assert isinstance(pane.current_pane, pn.pane.SVG)
+    pane.update('text')
+    assert isinstance(pane.current_pane, Markdown)
+
+
+def test_replacement_pane_reuses_video_for_bytes():
+    pane = pn.pane.Placeholder(b'bytes')
+    inner = pane.current_pane
+    png = (pathlib.Path(__file__).parents[1] / 'test_data' / 'logo.png').read_bytes()
+    pane.update(png)
+    assert pane.current_pane is inner
+    assert isinstance(inner, pn.pane.Video)
+    assert inner.object == png
+
+
+@pytest.mark.parametrize('wrapped', [False, True])
+def test_replacement_pane_does_not_reuse_explicit_pane(wrapped):
+    explicit = Str('text')
+
+    class Wrapper:
+        def __panel__(self):
+            return explicit
+
+    pane = pn.pane.Placeholder(Wrapper() if wrapped else explicit)
+    pane.update('logo.png')
+    assert isinstance(pane.current_pane, pn.pane.PNG)
+    assert explicit.object == 'text'
+
+
+def test_replacement_pane_falls_back_when_applies_raises(monkeypatch):
+    pane = pn.pane.Placeholder('text')
+
+    def reject(obj):
+        raise ValueError('Unsupported input')
+
+    monkeypatch.setattr(Markdown, 'applies', staticmethod(reject))
+    pane.update('logo.png')
+    assert isinstance(pane.current_pane, pn.pane.PNG)
+
+
+def test_replacement_pane_rechecks_keyword_dependent_pane():
+    pane = pn.pane.Placeholder({'a': 1}, depth=2)
+    assert isinstance(pane.current_pane, pn.pane.JSON)
+    pane.update({'data': [], 'layout': {}})
+    assert isinstance(pane.current_pane, pn.pane.Plotly)
+
+
 def test_get_pane_type_viewable():
     column = pn.Column()
     assert PaneBase.get_pane_type(column) is pn.Column

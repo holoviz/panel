@@ -39,7 +39,9 @@ pn.ui.Column(slider, interactive_star_creator)
 `pn.bind` works very similarly to Python's [`functools.partial`](https://docs.python.org/3/library/functools.html#functools.partial), except that it automatically resolves the current value of any widgets, *Parameters* and other bound functions that are passed as arguments.
 :::
 
-Internally the layout will create a so called `ParamFunction` component to wrap the interactive function. This wrapper component will re-evaluate and update the output whenever the inputs to the function change.
+The layout wraps the bound function in a `ParamFunction`, which calls it again whenever an input changes. If the result has the same Python type and the current pane can still display it, Panel reuses that pane. For example, if the function first returns text and then returns `"logo.png"`, the Markdown pane displays the path as text. The same rule applies to `bytes`, even when the file format changes.
+
+To let Panel choose a pane based on the content of each result, return `pn.panel(result)` from the function. You can also return a specific pane, such as `pn.pane.PNG(result)`.
 
 ## Related Resources
 
