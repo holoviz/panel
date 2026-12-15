@@ -182,6 +182,12 @@ def _material_codes(cells, ui):
                     raise ValueError(f'Unsupported PMUI namespace: {node.value.attr}.{node.attr}')
                 spans.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset, f'pn.ui.{node.attr}'))
                 used.add(node.attr)
+            elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute)
+                  and isinstance(node.value.value, ast.Name) and node.value.value.id == 'pn'
+                  and node.value.attr == 'ui'):
+                if node.attr not in ui.__all__:
+                    raise ValueError(f'Component is not exported by panel.ui: {node.attr}')
+                used.add(node.attr)
             elif isinstance(node, ast.Name) and node.id in imported | {'pmui'} and isinstance(node.ctx, (ast.Store, ast.Del)):
                 raise ValueError(f'PMUI alias is reassigned: {node.id}')
             elif (isinstance(node, ast.Name) and node.id == 'pmui' and isinstance(node.ctx, ast.Load)

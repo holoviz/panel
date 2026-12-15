@@ -391,6 +391,61 @@ def test_ui_reference_plain_page(tmp_path):
     assert '````{pyodide}\nmd = """\n```python' in page
 
 
+def _material_notebook(tmp_path, *sources, name="Dialog"):
+    import nbformat
+    nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell(source) for source in sources])
+    notebook = tmp_path / "layouts" / f"{name}.ipynb"
+    notebook.parent.mkdir(exist_ok=True)
+    nbformat.write(nb, notebook)
+    return notebook
+
+
+@doc_available
+def test_ui_reference_material_page_pn_ui(panel_ui, tmp_path):
+    code = "dialog = pn.ui.Dialog(pn.ui.Button(label='Close'))\npn.ui.Column(dialog)"
+    notebook = _material_notebook(tmp_path, "import panel as pn\n\npn.extension()", code)
+
+    page = _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+
+    assert "```{pyodide}\nimport panel as pn\nimport panel.ui\n\npn.extension()\n```" in page
+    assert f"```{{pyodide}}\n{code}\n```" in page
+
+
+@doc_available
+def test_ui_reference_material_page_mixed_imports(panel_ui, tmp_path):
+    notebook = _material_notebook(
+        tmp_path,
+        "import panel as pn\nimport panel_material_ui as pmui\nfrom panel_material_ui import Button\n\npn.extension()",
+        "pmui.Column(Button(label='Open'), pn.ui.Dialog('Hi'))",
+    )
+
+    page = _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+
+    assert "import panel_material_ui" not in page
+    assert "pn.ui.Column(pn.ui.Button(label='Open'), pn.ui.Dialog('Hi'))" in page
+
+
+@doc_available
+def test_ui_reference_material_page_pn_ui_without_demonstration(panel_ui, tmp_path):
+    notebook = _material_notebook(tmp_path, "import panel as pn", "pn.ui.Button(label='Open')")
+
+    with pytest.raises(ValueError, match="does not demonstrate pn.ui.Dialog"):
+        _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+
+
+@doc_available
+@pytest.mark.parametrize(("source", "error"), [
+    ("pn.ui.NotAComponent()", "not exported by panel.ui: NotAComponent"),
+    ("from panel_material_ui import Dialog as D\npn.ui.Dialog()", "Unsupported PMUI import: Dialog"),
+    ("import panel_material_ui as mui\npn.ui.Dialog()", "Unsupported PMUI module import"),
+])
+def test_ui_reference_material_page_unsupported(panel_ui, tmp_path, source, error):
+    notebook = _material_notebook(tmp_path, "import panel as pn", source)
+
+    with pytest.raises(ValueError, match=error):
+        _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+
+
 @ref_available
 @doc_available
 def test_ui_reference_custom_component_links_resolve():
