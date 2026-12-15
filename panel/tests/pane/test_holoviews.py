@@ -1,5 +1,7 @@
 import datetime as dt
+import gc
 import warnings
+import weakref
 
 import numpy as np
 import pytest
@@ -666,6 +668,20 @@ def test_holoviews_widgets_explicit_widget_instance_override():
 
     assert widgets[0] is widget
     assert widget.label == 'X'
+
+
+@hv_available
+def test_holoviews_dimension_widget_releases_pane():
+    hmap = hv.HoloMap({i: hv.Curve([i]) for i in range(3)}, kdims=['X'])
+    widget = Select(options=[0, 1, 2])
+    watchers = list(widget.param.watchers['value']['value'])
+    pane = HoloViews(hmap, widgets={'X': widget})
+    pane_ref = weakref.ref(pane)
+    del pane
+    gc.collect()
+
+    assert pane_ref() is None
+    assert widget.param.watchers['value']['value'] == watchers
 
 
 @hv_available

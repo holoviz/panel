@@ -25,6 +25,7 @@ from ..io import state, unlocked
 from ..layout import (
     Column, HSpacer, ListLike, Row, WidgetBox,
 )
+from ..util.parameters import watch_method
 from ..viewable import Layoutable, Viewable, _added_subtrees
 from ..widgets import (
     DatetimeInput, DiscreteSlider, EditableFloatSlider, EditableIntSlider,
@@ -366,7 +367,7 @@ class HoloViews(Pane):
 
         # Add new widget callbacks
         for widget in widgets:
-            watcher = widget.param.watch(self._widget_callback, 'value')
+            watcher = watch_method(widget, self._widget_callback, 'value')
             self._internal_callbacks.append(watcher)
 
         self.widget_box[:] = widgets

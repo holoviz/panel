@@ -2,13 +2,29 @@ from __future__ import annotations
 
 import inspect
 import typing as t
+import weakref
 
 from contextlib import contextmanager
 
 import param
 
 if t.TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
+
+
+def watch_method(
+    owner: param.Parameterized | type[param.Parameterized], method: Callable,
+    names: str | list[str], what: str = 'value',
+) -> param.parameterized.Watcher:
+    # Keep cleanup on the watcher: a global finalizer holding it would root its owner.
+    method_ref = weakref.WeakMethod(method, lambda _: watcher.remove())
+
+    def update(*events):
+        if (callback := method_ref()) is not None:
+            return callback(*events)
+
+    watcher = owner.param.watch(update, names, what)
+    return watcher
 
 
 def should_inherit(parameterized: param.Parameterized, p: str, v: t.Any) -> t.Any:

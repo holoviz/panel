@@ -48,10 +48,11 @@ from .pane import DataFrame as DataFramePane
 from .pane.base import Pane, ReplacementPane
 from .reactive import Reactive, ReactiveData
 from .util import (
-    abbreviated_repr, flatten, full_groupby, fullpath, is_parameterized,
-    param_name, recursive_parameterized, to_async_gen,
+    abbreviated_repr, flatten, fullpath, is_parameterized, param_name,
+    recursive_parameterized, to_async_gen,
 )
 from .util.checks import is_dataframe, is_mpl_axes, is_series
+from .util.parameters import watch_method
 from .viewable import Layoutable, Viewable, _added_subtrees
 from .widgets import (
     ArrayInput, Button, Checkbox, ColorPicker, DatePicker, DateRangeSlider,
@@ -1031,7 +1032,7 @@ class ParamRef(ReplacementPane):
             if obj is self:
                 callbacks.append(watcher)
                 continue
-            obj.param.unwatch(watcher)
+            watcher.remove()
         self._internal_callbacks = callbacks
         self._link_object_params()
         self._replace_pane()
@@ -1070,13 +1071,15 @@ class ParamRef(ReplacementPane):
             grouped[id(dep.owner)].append(dep)
         for group in grouped.values():
             pobj = group[0].owner
-            watcher = pobj.param.watch(self._replace_pane, [dep.name for dep in group])
-            if isinstance(pobj, Reactive) and self.loading_indicator:
-                props = {dep.name: 'loading' for dep in group
-                         if dep.name in pobj._linkable_params}
-                if props:
-                    pobj.jslink(self._inner_layout, **props)
-            self._internal_callbacks.append(watcher)
+            self._watch_dependencies(pobj, self._replace_pane, [dep.name for dep in group])
+
+    def _watch_dependencies(self, owner, method, names, what='value'):
+        watcher = watch_method(owner, method, names, what)
+        self._internal_callbacks.append(watcher)
+        if isinstance(owner, Reactive) and self.loading_indicator:
+            props = {name: 'loading' for name in names if name in owner._linkable_params}
+            if props:
+                owner.jslink(self._inner_layout, **props)
 
 
 @param.depends(config.param.defer_load, watch=True)
@@ -1123,47 +1126,33 @@ class ParamMethod(ParamRef):
             "class or global state in an application's namespace."
         )
 
+    def _update_from_method(self, *events):
+        if any(is_parameterized(event.new) for event in events):
+            self._link_object_params()
+        self._replace_pane()
+
     def _link_object_params(self):
         parameterized = get_method_owner(self.object)
         params = parameterized.param.method_dependencies(self.object.__name__)
-        deps = params
+        groups = defaultdict(list)
+        for p in params:
+            owner = p.cls if p.inst is None else p.inst
+            groups[owner, p.what].append(p.name)
 
-        def update_pane(*events):
-            # Update nested dependencies if parameterized object events
-            if any(is_parameterized(event.new) for event in events):
-                new_deps = parameterized.param.method_dependencies(self.object.__name__)
-                for p in list(deps):
-                    if p in new_deps: continue
-                    watchers = self._internal_callbacks
-                    for w in list(watchers):
-                        if (w.inst is p.inst and w.cls is p.cls and
-                            p.name in w.parameter_names):
-                            obj = p.cls if p.inst is None else p.inst
-                            obj.param.unwatch(w)
-                            watchers.remove(w)
-                    deps.remove(p)
+        # Keep unchanged groups when a nested dependency is replaced.
+        for watcher in list(self._internal_callbacks):
+            owner = watcher.cls if watcher.inst is None else watcher.inst
+            if owner is self:
+                continue
+            key = (owner, watcher.what)
+            if groups.get(key) == list(watcher.parameter_names):
+                del groups[key]
+            else:
+                watcher.remove()
+                self._internal_callbacks.remove(watcher)
 
-                new_deps = [dep for dep in new_deps if dep not in deps]
-                for _, params in full_groupby(new_deps, lambda x: (x.inst or x.cls, x.what)):
-                    p = params[0]
-                    pobj = p.cls if p.inst is None else p.inst
-                    ps = [_p.name for _p in params]
-                    watcher = pobj.param.watch(update_pane, ps, p.what)
-                    self._internal_callbacks.append(watcher)
-                    for p in params:
-                        deps.append(p)
-            self._replace_pane()
-
-        for _, sub_params in full_groupby(params, lambda x: (x.inst or x.cls, x.what)):
-            p = sub_params[0]
-            pobj = (p.inst or p.cls)
-            ps = [_p.name for _p in sub_params]
-            if isinstance(pobj, Reactive) and self.loading_indicator:
-                props = {p: 'loading' for p in ps if p in pobj._linkable_params}
-                if props:
-                    pobj.jslink(self._inner_layout, **props)
-            watcher = pobj.param.watch(update_pane, ps, p.what)
-            self._internal_callbacks.append(watcher)
+        for (owner, what), names in groups.items():
+            self._watch_dependencies(owner, self._update_from_method, names, what)
 
     #----------------------------------------------------------------
     # Public API
