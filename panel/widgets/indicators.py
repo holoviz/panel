@@ -1502,7 +1502,7 @@ class Tqdm(Indicator):
             p: params.get(p, getattr(self, p)) for p in Viewable.param
             if p != 'design' or 'design' in params
         }
-        row = layout == 'row' or layout is Row
+        row = layout == 'row'
         params['layout'] = (Row if row else Column)(**layout_params)
         super().__init__(**params)
 
