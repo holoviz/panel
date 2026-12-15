@@ -1,6 +1,6 @@
 """
-Tests that a session's notification area follows the session's design, even
-when the area is created before the design is selected.
+Tests that the notification area follows the session's design and is
+released when the session expires.
 """
 import gc
 import weakref
@@ -63,7 +63,7 @@ def test_notification_area_resolution_skips_destroyed(panel_ui, session):
     assert [n.message for n in resolved.notifications] == ['Kept']
 
 
-def test_material_notifications_release_expired_sessions(panel_ui):
+def test_material_notifications_release_expired_sessions(panel_ui, asyncio_loop):
     refs = []
 
     def app():
