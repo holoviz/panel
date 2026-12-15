@@ -416,18 +416,25 @@ def test_ui_reference_material_page_mixed_imports(panel_ui, tmp_path):
     notebook = _material_notebook(
         tmp_path,
         "import panel as pn\nimport panel_material_ui as pmui\nfrom panel_material_ui import Button\n\npn.extension()",
-        "pmui.Column(Button(label='Open'), pn.ui.Dialog('Hi'))",
+        "pmui.Column(Button(label='Open'), pn.ui.layout.Dialog(pn.ui.widgets.Button(label='Close')))",
     )
 
     page = _ui_reference()._material_page(notebook, tmp_path, panel_ui)
 
     assert "import panel_material_ui" not in page
-    assert "pn.ui.Column(pn.ui.Button(label='Open'), pn.ui.Dialog('Hi'))" in page
+    assert "pn.ui.Column(pn.ui.Button(label='Open'), pn.ui.layout.Dialog(pn.ui.widgets.Button(label='Close')))" in page
 
 
 @doc_available
-def test_ui_reference_material_page_pn_ui_without_demonstration(panel_ui, tmp_path):
-    notebook = _material_notebook(tmp_path, "import panel as pn", "pn.ui.Button(label='Open')")
+@pytest.mark.parametrize("source", [
+    "pn.ui.Button(label='Open')",
+    "del pn.ui.Dialog",
+    "pn.ui.Dialog = None",
+    "del pn.ui.layout.Dialog",
+    "pn.ui.layout.Dialog = None",
+])
+def test_ui_reference_material_page_pn_ui_without_demonstration(panel_ui, tmp_path, source):
+    notebook = _material_notebook(tmp_path, "import panel as pn", source)
 
     with pytest.raises(ValueError, match="does not demonstrate pn.ui.Dialog"):
         _ui_reference()._material_page(notebook, tmp_path, panel_ui)
@@ -436,6 +443,8 @@ def test_ui_reference_material_page_pn_ui_without_demonstration(panel_ui, tmp_pa
 @doc_available
 @pytest.mark.parametrize(("source", "error"), [
     ("pn.ui.NotAComponent()", "not exported by panel.ui: NotAComponent"),
+    ("pn.ui.widgets.NotAComponent()", "not exported by panel.ui.widgets: NotAComponent"),
+    ("pn.ui.nope.Dialog()", "not exported by panel.ui: nope"),
     ("from panel_material_ui import Dialog as D\npn.ui.Dialog()", "Unsupported PMUI import: Dialog"),
     ("import panel_material_ui as mui\npn.ui.Dialog()", "Unsupported PMUI module import"),
 ])

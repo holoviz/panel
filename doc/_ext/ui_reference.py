@@ -113,6 +113,12 @@ def _cells(path):
     return json.loads(path.read_text(encoding='utf-8'))['cells']
 
 
+def _ui_submodule(ui, name):
+    module = getattr(ui, name, None)
+    if inspect.ismodule(module) and module.__name__ == f'{ui.__name__}.{name}':
+        return module
+
+
 def _material_codes(cells, ui):
     """Rewrite PMUI imports and references only for components exported by panel.ui."""
     imported = set()
@@ -185,9 +191,20 @@ def _material_codes(cells, ui):
             elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute)
                   and isinstance(node.value.value, ast.Name) and node.value.value.id == 'pn'
                   and node.value.attr == 'ui'):
+                if _ui_submodule(ui, node.attr):
+                    continue
                 if node.attr not in ui.__all__:
                     raise ValueError(f'Component is not exported by panel.ui: {node.attr}')
-                used.add(node.attr)
+                if isinstance(node.ctx, ast.Load):
+                    used.add(node.attr)
+            elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute)
+                  and isinstance(node.value.value, ast.Attribute)
+                  and isinstance(node.value.value.value, ast.Name) and node.value.value.value.id == 'pn'
+                  and node.value.value.attr == 'ui' and (module := _ui_submodule(ui, node.value.attr))):
+                if node.attr not in module.__all__:
+                    raise ValueError(f'Component is not exported by {module.__name__}: {node.attr}')
+                if isinstance(node.ctx, ast.Load):
+                    used.add(node.attr)
             elif isinstance(node, ast.Name) and node.id in imported | {'pmui'} and isinstance(node.ctx, (ast.Store, ast.Del)):
                 raise ValueError(f'PMUI alias is reassigned: {node.id}')
             elif (isinstance(node, ast.Name) and node.id == 'pmui' and isinstance(node.ctx, ast.Load)
