@@ -1003,6 +1003,13 @@ def link_axes(root_view, root_model, changed=None, old_models=None):
 
     for (tag), axes in range_map.items():
         fig, p, ax, axis = axes[0]
+        if len(axes) > 1:
+            # Without the shared flag a framewise update replaces the
+            # range with its own extents instead of merging with it.
+            for afig, aplot, _, arange in axes:
+                shared = getattr(aplot, '_shared', None)
+                if isinstance(shared, dict):
+                    shared['x-main-range' if arange is afig.x_range else 'y-main-range'] = True
         if isinstance(axis, Range1d):
             start, end = max_range([
                 (ax[-1].start, ax[-1].end) for ax in axes

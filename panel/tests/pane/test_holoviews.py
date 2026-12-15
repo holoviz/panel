@@ -749,6 +749,30 @@ def test_holoviews_linked_axes_merged_ranges(document, comm):
 
 @pytest.mark.usefixtures("hv_bokeh")
 @hv_available
+def test_holoviews_linked_axes_framewise_update_keeps_other_ranges(document, comm):
+    stream = hv.streams.Stream.define('Scale', scale=-5)()
+    dmap = hv.DynamicMap(
+        lambda scale: hv.Curve(scale * np.ones(10)).opts(framewise=True),
+        streams=[stream]
+    )
+    curve = hv.Curve(np.zeros(10))
+
+    layout = Row(HoloViews(curve, backend='bokeh'), HoloViews(dmap, backend='bokeh'))
+
+    row_model = layout.get_root(document, comm=comm)
+
+    p1, p2 = row_model.select({'type': figure})
+
+    assert p1.y_range is p2.y_range
+
+    stream.event(scale=5)
+
+    assert p1.y_range.start <= 0
+    assert p1.y_range.end >= 5
+
+
+@pytest.mark.usefixtures("hv_bokeh")
+@hv_available
 def test_holoviews_linked_datetime_axes_after_scroll_and_update(document, comm):
     dates = [dt.datetime(2021, 1, 1), dt.datetime(2021, 6, 1), dt.datetime(2021, 12, 31)]
     c1 = hv.Curve((dates, [1, 2, 3]))
