@@ -16,7 +16,7 @@ The dispatcher picks the worker as follows:
 
 The dispatcher routes whole TCP connections, so every later request on a kept-alive HTTP connection stays with the worker the connection was handed to, whatever cookie it carries. If a worker crashes the dispatcher restarts it in the same slot; the sessions it held are lost, and clients with its cookie are routed to the restarted worker.
 
-Sticky routing is only available on POSIX systems, over plain HTTP and TCP. With TLS (`--ssl-certfile`, or `ssl_options` in `http_server_kwargs`) or `--unix-socket` the dispatcher cannot be used, and `panel serve` logs a warning and falls back to the shared mode.
+`--num-procs` greater than one requires a POSIX system; Bokeh rejects it on Windows. Sticky routing is only available over plain HTTP and TCP. With TLS (`--ssl-certfile`, or `ssl_options` in `http_server_kwargs`) or `--unix-socket` the dispatcher cannot be used, and `panel serve` logs a warning and falls back to the shared mode.
 
 Behind a reverse proxy that terminates TLS, sticky routing works as long as the proxy opens a separate upstream connection per client connection. A proxy that pools upstream connections and reuses one for requests from different clients sends all of them to the worker that connection was handed to, ignoring their cookies. In that case, or when you want the proxy to control affinity, run one single-process `panel serve` per port and let the proxy route to those endpoints with its own sticky sessions. A sticky proxy pointed at a single `--num-procs` port cannot pick the worker, since the worker is chosen by the dispatcher (or, in shared mode, by the operating system) when the connection is accepted.
 

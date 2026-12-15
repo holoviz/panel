@@ -343,6 +343,39 @@ def test_dispatcher_queues_handoff_to_stalled_worker(dispatcher):
 
 
 @unix_only
+def test_dispatcher_rejects_assigned_connection_when_owner_queue_is_full(dispatcher, monkeypatch):
+    dispatcher, port, workers = dispatcher
+    monkeypatch.setattr(sticky, 'MAX_QUEUED_HANDOFFS', 2)
+    stall(dispatcher.controls[1])
+    clients = []
+    for _ in range(3):
+        client = socket.create_connection(('127.0.0.1', port))
+        client.sendall(b'GET / HTTP/1.1\r\nCookie: panel_worker=1\r\n\r\n')
+        clients.append(client)
+        pump(dispatcher, 0.1)
+    assert dispatcher.alive == [True, True]
+    assert len(dispatcher._handoffs[1]) == 2
+    workers[0].setblocking(False)
+    assert drain_fds(workers[0]) == []
+    clients[2].settimeout(2)
+    try:
+        assert clients[2].recv(1) == b''
+    except ConnectionResetError:
+        pass
+    drain(workers[1])
+    pump(dispatcher, 0.1)
+    retry = socket.create_connection(('127.0.0.1', port))
+    retry.sendall(b'GET / HTTP/1.1\r\nCookie: panel_worker=1\r\n\r\n')
+    pump(dispatcher, 0.1)
+    received = []
+    while len(received) < 3:
+        received.append(receive(workers[1]))
+    assert drain_fds(workers[0]) == []
+    for sock in [*clients, retry, *received]:
+        sock.close()
+
+
+@unix_only
 def test_dispatcher_requeues_handoffs_of_a_lost_worker(dispatcher):
     dispatcher, port, workers = dispatcher
     stall(dispatcher.controls[1])
@@ -499,3 +532,26 @@ def test_server_stop_detaches_sticky_worker(dispatcher, stop):
     worker.detach()
     pump(dispatcher, 0.05)
     assert dispatcher.alive == [False, True]
+
+
+@unix_only
+def test_worker_interleaved_reports_keep_only_the_latest_load(worker):
+    worker, parent = worker
+    fd = worker.control.fileno()
+    ids = [f'session-{i:05d}' for i in range(3000)]
+    for i, session_id in enumerate(ids):
+        worker._server.get_sessions = lambda i=i: range(i)
+        worker._report_load()
+        worker._send(f'S{session_id}')
+        assert worker._outbox.count(b'L') <= 1
+    worker._server.get_sessions = lambda: range(7)
+    worker._report_load()
+    received = b''
+    while worker._outbox or worker._load is not None:
+        received += drain(parent)
+        worker._on_control(fd, IOLoop.WRITE)
+    received += drain(parent)
+    lines = received.decode().split('\n')[:-1]
+    assert [line[1:] for line in lines if line.startswith('S')] == ids
+    loads = [line for line in lines if line.startswith('L')]
+    assert loads[-1] == 'L7'

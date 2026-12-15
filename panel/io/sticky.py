@@ -127,6 +127,26 @@ def worker_index(value: Any, num_workers: int) -> int | None:
     return index if index < num_workers else None
 
 
+def owner_worker(
+    head: RequestHead | None,
+    alive: list[bool],
+    sessions: Mapping[str, int],
+    cookie_name: str = COOKIE_NAME,
+) -> int | None:
+    """Returns the live worker a request is assigned to by its session or cookie."""
+    if head is None:
+        return None
+    if head.websocket:
+        session_id = session_id_from_protocols(head.protocols)
+        index = sessions.get(session_id) if session_id else None
+        if index is not None and alive[index]:
+            return index
+    index = worker_index(head.cookies.get(cookie_name), len(alive))
+    if index is not None and alive[index]:
+        return index
+    return None
+
+
 def choose_worker(
     head: RequestHead | None,
     alive: list[bool],
@@ -143,15 +163,9 @@ def choose_worker(
     to the least loaded live worker (ties broken round robin from
     ``start``). Returns None when no worker is alive.
     """
-    if head is not None:
-        if head.websocket:
-            session_id = session_id_from_protocols(head.protocols)
-            index = sessions.get(session_id) if session_id else None
-            if index is not None and alive[index]:
-                return index
-        index = worker_index(head.cookies.get(cookie_name), len(alive))
-        if index is not None and alive[index]:
-            return index
+    index = owner_worker(head, alive, sessions, cookie_name)
+    if index is not None:
+        return index
     n = len(alive)
     candidates = [(start + i) % n for i in range(n) if alive[(start + i) % n]]
     if not candidates:
@@ -420,6 +434,7 @@ class StickyDispatcher:
         tried: set[int] = set()
         while True:
             alive = [a and i not in tried for i, a in enumerate(self.alive)]
+            owner = owner_worker(head, alive, self.sessions, self.cookie_name)
             try:
                 index = choose_worker(
                     head, alive, self.loads, self.sessions, self.cookie_name, self._next
@@ -434,8 +449,11 @@ class StickyDispatcher:
             queue = self._handoffs[index]
             if queue:
                 if len(queue) >= MAX_QUEUED_HANDOFFS:
-                    # A worker that stopped reading its handoffs for this
-                    # long is stuck; serve the client elsewhere.
+                    if index == owner:
+                        # Serving it elsewhere would create a second
+                        # session; refuse so the client retries.
+                        conn.close()
+                        return
                     tried.add(index)
                     continue
                 queue.append(conn)
@@ -636,10 +654,14 @@ class StickyWorker:
     def _flush(self) -> None:
         if not self._attached:
             return
-        if self._load is not None:
-            self._outbox += f'L{self._load}\n'.encode('ascii')
-            self._load = None
-        while self._outbox:
+        while True:
+            # The load only joins the queue once everything before it
+            # was written, so a stalled socket never holds stale loads.
+            if not self._outbox and self._load is not None:
+                self._outbox += f'L{self._load}\n'.encode('ascii')
+                self._load = None
+            if not self._outbox:
+                break
             try:
                 sent = self.control.send(self._outbox)
             except (BlockingIOError, InterruptedError):

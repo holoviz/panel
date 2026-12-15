@@ -15,7 +15,9 @@ from bokeh.util.token import get_session_id
 from tornado.httpclient import HTTPRequest
 from tornado.websocket import websocket_connect
 
-from panel.tests.util import NBSR, run_panel_serve, unix_only
+from panel.tests.util import (
+    NBSR, run_panel_serve, terminate_panel_serve, unix_only,
+)
 
 pytestmark = unix_only
 
@@ -220,7 +222,7 @@ def test_programmatic_tls_falls_back_to_shared_mode(tmp_path):
         port = s.getsockname()[1]
     p = subprocess.Popen(
         [sys.executable, str(script), str(cert), str(key), str(port)],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
     )
     try:
         output = Output(p.stdout)
@@ -239,5 +241,6 @@ def test_programmatic_tls_falls_back_to_shared_mode(tmp_path):
             assert r.status_code == 200
             assert 'panel_worker' not in r.headers.get('Set-Cookie', '')
     finally:
-        p.terminate()
-        p.wait(10)
+        terminate_panel_serve(p)
+    with pytest.raises(requests.ConnectionError):
+        requests.get(f'https://localhost:{port}/app', verify=str(cert), timeout=5)
