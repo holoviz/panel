@@ -2,12 +2,19 @@
 Tests that a session's notification area follows the session's design, even
 when the area is created before the design is selected.
 """
+import gc
+import weakref
+
 import pytest
+
+from bokeh.client import pull_session
 
 from panel.config import config
 from panel.io.document import MockSessionContext
 from panel.io.notifications import NotificationArea
 from panel.io.state import set_curdoc, state
+from panel.pane import Markdown
+from panel.tests.util import serve_and_request, wait_until
 
 
 @pytest.fixture
@@ -54,3 +61,28 @@ def test_notification_area_resolution_skips_destroyed(panel_ui, session):
         resolved = state._resolve_notifications()
 
     assert [n.message for n in resolved.notifications] == ['Kept']
+
+
+def test_material_notifications_release_expired_sessions(panel_ui):
+    refs = []
+
+    def app():
+        config.design = panel_ui.MaterialUIDesign
+        config.notifications = True
+        refs.append(weakref.ref(state.curdoc))
+        return Markdown('Hello')
+
+    response = serve_and_request(
+        app, check_unused_sessions_milliseconds=200, unused_session_lifetime_milliseconds=200
+    )
+    with pull_session(url=response.url) as session:
+        assert session.document.get_model_by_name('notifications') is not None
+
+    assert len(refs) == 2
+
+    def collected():
+        assert not state._views
+        gc.collect()
+        assert all(ref() is None for ref in refs)
+
+    wait_until(collected, timeout=10000)
