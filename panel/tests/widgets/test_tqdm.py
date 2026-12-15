@@ -3,6 +3,7 @@ import time
 
 import numpy as np
 import pandas as pd
+import param
 import pytest
 
 from tqdm.contrib.concurrent import process_map
@@ -10,6 +11,7 @@ from tqdm.contrib.concurrent import process_map
 import panel as pn
 
 from panel.config import config
+from panel.custom import PyComponent
 from panel.theme import (
     Bootstrap, Design, Material, Native,
 )
@@ -59,6 +61,53 @@ def test_tqdm_progress_resolves_from_design():
     for _ in tqdm(range(2)):
         pass
     assert tqdm.progress.value == tqdm.max == 2
+
+
+class RecordingProgress(PyComponent):
+
+    active = param.Boolean(default=True)
+
+    max = param.Number(default=100)
+
+    value = param.Number(default=-1)
+
+    def __init__(self, **params):
+        self.init_kwargs = dict(params)
+        super().__init__(**params)
+
+    def __panel__(self):
+        return pn.pane.Str(self.param.value)
+
+
+@pytest.mark.parametrize('params', [{}, {'value': 5, 'max': 20}])
+def test_tqdm_constructs_design_progress_with_value_and_max(params):
+    design = type('RecordingDesign', (Design,), {'component_mapping': {Progress: RecordingProgress}})
+    with config.set(design=design):
+        tqdm = Tqdm(**params)
+
+    progress = tqdm.progress
+    assert type(progress) is RecordingProgress
+    assert progress.init_kwargs['value'] == tqdm.value
+    assert progress.init_kwargs['max'] == tqdm.max
+    assert progress.init_kwargs['active'] is False
+
+    for _ in tqdm(range(4)):
+        pass
+    assert (progress.value, progress.max) == (4, 4)
+
+    tqdm.reset()
+    assert progress.value == 0
+
+
+def test_tqdm_constructs_progress_with_resolved_value_reference():
+    design = type('RecordingDesign', (Design,), {'component_mapping': {Progress: RecordingProgress}})
+    slider = pn.widgets.IntSlider(value=7, end=50)
+    with config.set(design=design):
+        tqdm = Tqdm(value=slider, max=slider.param.end)
+
+    assert tqdm.progress.init_kwargs['value'] == 7
+    assert tqdm.progress.init_kwargs['max'] == 50
+
 
 def test_process_map():
     pytest.skip('Skip due to issues pickling callers on Parameterized objects.')

@@ -31,6 +31,7 @@ import numpy as np
 import param
 
 from bokeh.models import ColumnDataSource, FixedTicker, Tooltip
+from param.parameterized import resolve_value
 
 from .._param import Align, Margin
 from ..config import config
@@ -1498,7 +1499,12 @@ class Tqdm(Indicator):
             )
         if "progress" not in params:
             from ..theme.base import resolve_component
+
+            # Design-system progress bars may fix their mode at construction,
+            # so the initial value and max have to be passed in up front.
             params["progress"] = resolve_component(self._progress_type)(
+                value=resolve_value(params.get('value', type(self).param.value.default)),
+                max=resolve_value(params.get('max', type(self).param.max.default)),
                 active=False,
                 sizing_mode="stretch_width",
                 min_width=100,
