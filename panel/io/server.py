@@ -1291,12 +1291,72 @@ class Server(BokehServer):
         # Tornado application setting; gzips the pages, scripts and
         # stylesheets served to clients accepting it.
         kwargs.setdefault('compress_response', True)
-        super().__init__(*args, **kwargs)
+        worker = self._start_sticky_workers(args, kwargs)
+        if worker is None:
+            super().__init__(*args, **kwargs)
+        else:
+            with worker.without_binding():
+                super().__init__(*args, **{**kwargs, 'num_procs': 1})
+            worker.attach(self, state._on_session_created_internal.append)
         self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
         _match_subpath_routes_last(self._tornado)
         self._autoreload_stop_event = None
         if state._admin_context:
             state._admin_context._loop = self._loop
+
+    @staticmethod
+    def _start_sticky_workers(args, kwargs):
+        """
+        With ``num_procs > 1`` in sticky mode forks the workers behind a
+        dispatcher. Returns the ``StickyWorker`` in each worker; the
+        parent process stays in the dispatcher until it exits.
+        """
+        from collections.abc import Mapping
+
+        from bokeh.server.server import _ServerOpts
+        from bokeh.server.util import bind_sockets
+        from tornado.process import cpu_count
+
+        from .sticky import (
+            StickyDispatcher, StickyWorker, start_workers, sticky_supported,
+        )
+
+        mode = kwargs.pop('num_procs_mode', None) or 'sticky'
+        if mode not in ('sticky', 'shared'):
+            raise ValueError(f"num_procs_mode must be 'sticky' or 'shared', got {mode!r}")
+        num_procs = kwargs.get('num_procs', 1)
+        if num_procs is None or num_procs <= 0:
+            num_procs = cpu_count()
+        if num_procs == 1 or mode == 'shared':
+            return None
+        io_loop = kwargs.get('io_loop', args[1] if len(args) > 1 else None)
+        reason = sticky_supported(kwargs, io_loop)
+        if reason is not None:
+            logger.warning(
+                "Sticky --num-procs routing is disabled because %s; workers "
+                "share the listening socket instead.", reason
+            )
+            return None
+        applications = args[0] if args else kwargs.get('applications')
+        if isinstance(applications, Mapping):
+            apps = list(applications.values())
+        else:
+            apps = [applications]
+        if not all(getattr(app, 'safe_to_fork', True) for app in apps):
+            raise RuntimeError(
+                'User application code has run before attempting to start '
+                'multiple processes. This is considered an unsafe operation.'
+            )
+        opts = _ServerOpts(dict(kwargs))
+        sockets, port = bind_sockets(opts.address, opts.port)
+        logger.info(
+            "Starting %d workers behind a sticky dispatcher (process id: %d)",
+            num_procs, os.getpid()
+        )
+        dispatcher = StickyDispatcher(sockets, num_procs)
+        index = start_workers(dispatcher)
+        assert dispatcher.control is not None
+        return StickyWorker(index, dispatcher.control, port)
 
     def start(self) -> None:
         super().start()
