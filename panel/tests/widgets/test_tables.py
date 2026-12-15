@@ -4499,12 +4499,15 @@ def test_tabulator_multiindex_editable(document, comm):
     hier_table = Tabulator(df, hierarchical=True)
     hier_model = hier_table.get_root(document, comm=comm)
     assert hier_model.editable is False
+    hier_hidden = Tabulator(df, hierarchical=True, show_index=False)
+    hier_hidden_model = hier_hidden.get_root(document, comm=comm)
+    assert hier_hidden_model.editable is False
 
 
 @pytest.mark.parametrize('show_index', [True, False])
 def test_tabulator_multiindex_remote_pagination_filtered_edit(show_index):
     df = pd.DataFrame(
-        {'A': [1, 2, 3, 4], 'B': [10, 20, 30, 40]},
+        {'A': ['A', 'A', 'B', 'B'], 'B': [10, 20, 30, 40]},
         index=pd.MultiIndex.from_tuples(
             [('A', 'a'), ('A', 'b'), ('B', 'a'), ('B', 'b')],
             names=['Level1', 'Level2'],
@@ -4514,10 +4517,61 @@ def test_tabulator_multiindex_remote_pagination_filtered_edit(show_index):
     table = Tabulator(
         df, pagination='remote', page_size=2, header_filters=True, show_index=show_index
     )
-    table.filters = [{'field': 'A', 'type': '<=', 'value': 3}]
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'A', 'type': '=', 'value': 'B'}]
     data = {k: list(v) for k, v in table._get_data()[1].items()}
-    table._process_event(TableEditEvent(None, column='A', row=0, value=100, old=1))
-    data['A'][0] = 100
+    table._process_event(TableEditEvent(None, column='A', row=0, value='Q', old='B'))
+    data['A'][0] = 'Q'
     table._process_data(data)
 
-    assert table.value.iloc[0]['A'] == 100
+    assert table.value.iloc[2]['A'] == 'Q'
+    assert edits == [('A', 2, 'B', 'Q')]
+
+
+def test_tabulator_multiindex_datetime_remote_pagination_filtered_edit():
+    dates = pd.date_range('2024-01-01', periods=4, freq='D')
+    df = pd.DataFrame(
+        {'A': ['A', 'A', 'B', 'B']},
+        index=pd.MultiIndex.from_arrays([dates, ['a', 'b', 'a', 'b']], names=['Date', 'Level2']),
+    )
+
+    table = Tabulator(
+        df, pagination='remote', page_size=2, header_filters=True, show_index=True
+    )
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'A', 'type': '=', 'value': 'B'}]
+    data = {k: list(v) for k, v in table._get_data()[1].items()}
+    # Simulate browser sending datetime index values as epoch milliseconds
+    data['Date'] = [int(pd.Timestamp(v).value // 10**6) for v in data['Date']]
+    table._process_event(TableEditEvent(None, column='A', row=0, value='Q', old='B'))
+    data['A'][0] = 'Q'
+    table._process_data(data)
+
+    assert table.value.iloc[2]['A'] == 'Q'
+    assert edits == [('A', 2, 'B', 'Q')]
+
+
+@pytest.mark.parametrize('pagination', [None, 'remote'])
+def test_tabulator_multiindex_index_level_filter_edit_callback(pagination):
+    df = pd.DataFrame(
+        {'A': [1, 2, 3, 4], 'B': [10, 20, 30, 40]},
+        index=pd.MultiIndex.from_tuples(
+            [('A', 'a'), ('A', 'b'), ('B', 'a'), ('B', 'b')],
+            names=['Level1', 'Level2'],
+        ),
+    )
+
+    table = Tabulator(df, pagination=pagination, header_filters=True)
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'Level2', 'type': '=', 'value': 'b'}]
+    data = {k: list(v) for k, v in table._get_data()[1].items()}
+    row = 0 if pagination == 'remote' else 1
+    table._process_event(TableEditEvent(None, column='A', row=row, value=99, old=2))
+    data['A'][row] = 99
+    table._process_data(data)
+
+    assert table.value.iloc[1]['A'] == 99
+    assert edits == [('A', 1, 2, 99)]

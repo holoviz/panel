@@ -746,12 +746,16 @@ class BaseTable(ReactiveData, Widget):
             df, getattr(self, 'filters', []), getattr(self, 'header_filters', {}) or {}
         )
 
-    def _get_header_filters(self, df: pd.DataFrame) -> list[pd.Series | np.ndarray]:
+    def _get_header_filters(
+        self, df: pd.DataFrame, columns: Sequence[str] | None = None
+    ) -> list[pd.Series | np.ndarray]:
         filters = []
         header_filters = getattr(self, 'header_filters', None)
         filt_def = header_filters if isinstance(header_filters, dict) else {}
         for filt in getattr(self, 'filters', []):
             col_name = filt['field']
+            if columns is not None and col_name not in columns:
+                continue
             op = filt['type']
             val = filt['value']
             if col_name in df.columns:
@@ -1918,7 +1922,9 @@ class Tabulator(BaseTable):
 
             if indexed:
                 import pandas as pd
-                filters = self._get_header_filters(pd.DataFrame({event.column: [event.value]}))
+                filters = self._get_header_filters(
+                    pd.DataFrame({event.column: [event.value]}), columns=(event.column,)
+                )
             else:
                 filter_df = frame_from_columns({event.column: [event.value]}, self.value)
                 exprs = self._header_filter_exprs(filter_df)
@@ -2025,14 +2031,14 @@ class Tabulator(BaseTable):
                 mask &= f
             if self._edited_indexes:
                 if isinstance(self.value.index, pd.MultiIndex):
-                    if self.indexes:
-                        edited_mask = pd.MultiIndex.from_frame(df[self.indexes]).isin(self._edited_indexes)
-                    else:
-                        edited_locs = [self.value.index.get_loc(idx) for idx in self._edited_indexes]
-                        edited_mask = df['index'].isin(edited_locs)
+                    nrows = self.page_size or self.initial_page_size
+                    start = (self.page - 1) * nrows
+                    page_index = self._processed.iloc[start:start+nrows].index
+                    if len(page_index) == len(df):
+                        mask = mask | page_index.isin(self._edited_indexes)
                 else:
                     edited_mask = df[self.value.index.name or 'index'].isin(self._edited_indexes)
-                mask = mask | edited_mask
+                    mask = mask | edited_mask
             df = df[mask]
         data = {
             col: df[col].values for col in df.columns
@@ -2591,7 +2597,9 @@ class Tabulator(BaseTable):
                 ]
         params = Reactive._process_param_change(self, params)
         if 'disabled' in params:
-            params['editable'] = not params.pop('disabled') and not (self.hierarchical and len(self.indexes) > 1)
+            params['editable'] = not params.pop('disabled') and not (
+                self.hierarchical and has_index(self.value) and self.value.index.nlevels > 1
+            )
         if 'frozen_rows' in params:
             length = self._length
             params['frozen_rows'] = [
