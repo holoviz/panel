@@ -177,11 +177,11 @@ export class AcePlotView extends HTMLBoxView {
   }
 
   protected readonly _sync_completion: Ace.execEventHandler = ({command, editor}) => {
-    const completer = editor.completer as any
+    const completer = editor.completer
     // An open popup keeps filtering from its original start, even across operators.
     if (command.name === "insertstring" && !identifier.test(editor.session.getPrecedingCharacter())) {
       completer?.detach()
-    } else if (completer?.activated && completer.changeTimer.isPending()) {
+    } else if (completer?.activated === true && completer.changeTimer.isPending()) {
       // Ace refilters the popup on a timer, which queued key events run
       // before, so Enter could insert the match over a stale prefix. Before
       // the first results arrive the timer gathers again but never shows the
