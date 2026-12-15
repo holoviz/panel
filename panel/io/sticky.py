@@ -17,13 +17,14 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import re
 import selectors
 import signal
 import socket
 import sys
 import time
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
@@ -43,7 +44,13 @@ HEAD_TIMEOUT = 10.0
 MAX_PENDING = 1024
 MAX_SESSIONS = 100_000
 MAX_RESTARTS = 100
+MAX_QUEUED_HANDOFFS = 256
+MAX_OUTBOX_BYTES = 1 << 20
+ACCEPT_BATCH = 128
+CONTROL_BATCH = 64
 LOAD_REPORT_INTERVAL = 1000
+
+_WORKER_INDEX = re.compile(r'(?:0|[1-9][0-9]{0,3})')
 
 _FIRST_RETRY = 0.005
 _MAX_RETRY = 0.2
@@ -52,8 +59,6 @@ _MAX_RETRY = 0.2
 @dataclass
 class RequestHead:
 
-    method: str = ''
-    path: str = ''
     cookies: dict[str, str] = field(default_factory=dict)
     websocket: bool = False
     protocols: list[str] = field(default_factory=list)
@@ -70,9 +75,6 @@ def parse_request_head(data: bytes) -> RequestHead | None:
         return None
     lines = data[:end].decode('latin-1').split('\r\n')
     head = RequestHead()
-    request_line = lines[0].split(' ')
-    if len(request_line) >= 2:
-        head.method, head.path = request_line[0], request_line[1]
     upgrade = False
     for line in lines[1:]:
         name, sep, value = line.partition(':')
@@ -107,9 +109,22 @@ def session_id_from_protocols(protocols: list[str]) -> str | None:
         return None
     from bokeh.util.token import get_session_id
     try:
-        return get_session_id(protocols[1])
+        session_id = get_session_id(protocols[1])
     except Exception:
         return None
+    # The token payload is client controlled and not validated here.
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    return session_id
+
+
+def worker_index(value: Any, num_workers: int) -> int | None:
+    """Returns the worker a cookie value names, or None if it is not a
+    canonical index of an existing worker."""
+    if not isinstance(value, str) or not _WORKER_INDEX.fullmatch(value):
+        return None
+    index = int(value)
+    return index if index < num_workers else None
 
 
 def choose_worker(
@@ -134,9 +149,9 @@ def choose_worker(
             index = sessions.get(session_id) if session_id else None
             if index is not None and alive[index]:
                 return index
-        value = head.cookies.get(cookie_name, '')
-        if value.isdigit() and int(value) < len(alive) and alive[int(value)]:
-            return int(value)
+        index = worker_index(head.cookies.get(cookie_name), len(alive))
+        if index is not None and alive[index]:
+            return index
     n = len(alive)
     candidates = [(start + i) % n for i in range(n) if alive[(start + i) % n]]
     if not candidates:
@@ -211,6 +226,7 @@ class StickyDispatcher:
         self.controls: list[socket.socket | None] = [None] * num_procs
         self.sessions: OrderedDict[str, int] = OrderedDict()
         self._buffers = [b''] * num_procs
+        self._handoffs: list[deque[socket.socket]] = [deque() for _ in range(num_procs)]
         self._pending: dict[int, _Pending] = {}
         self._selector: selectors.BaseSelector | None = None
         self._next = 0
@@ -243,6 +259,7 @@ class StickyDispatcher:
         self.alive[index] = True
         self.loads[index] = 0
         self._buffers[index] = b''
+        self._handoffs[index] = deque()
         assert self._selector is not None
         self._selector.register(parent, selectors.EVENT_READ, ('control', index))
         return False
@@ -259,9 +276,15 @@ class StickyDispatcher:
         for pending in self._pending.values():
             pending.sock.close()
         self._pending.clear()
+        for queue in self._handoffs:
+            for conn in queue:
+                conn.close()
+            queue.clear()
         signal.signal(signal.SIGINT, signal.default_int_handler)
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        tornado.process._task_id = index
+        # tornado has no public setter, but pn.serve(show=True) and user
+        # code rely on task_id() to tell the workers apart.
+        tornado.process._task_id = index  # type: ignore[assignment]
         self.control = control
 
     def _run(self) -> int:
@@ -278,21 +301,27 @@ class StickyDispatcher:
                 events = self._selector.select(timeout)
             except InterruptedError:
                 continue
-            # Session reports are read before new heads so that a
-            # websocket opened right after its page finds its session.
-            events.sort(key=lambda e: {'control': 0, 'listen': 1, 'conn': 2}[e[0].data[0]])
-            for key, _ in events:
-                kind, value = key.data
-                if kind == 'control':
-                    self._read_control(value)
-                elif kind == 'listen':
-                    self._accept(key.fileobj)  # type: ignore[arg-type]
-                elif value in self._pending:
-                    self._peek(self._pending[value])
-            self._check_pending()
+            self._handle_events(events)
             if not self._reap():
                 return 0
         return self._shutdown()
+
+    def _handle_events(self, events: list[tuple[selectors.SelectorKey, int]]) -> None:
+        # Session reports are read before new heads so that a
+        # websocket opened right after its page finds its session.
+        events.sort(key=lambda e: {'control': 0, 'listen': 1, 'conn': 2}[e[0].data[0]])
+        for key, mask in events:
+            kind, value = key.data
+            if kind == 'control':
+                if mask & selectors.EVENT_WRITE:
+                    self._flush_handoffs(value)
+                if mask & selectors.EVENT_READ:
+                    self._read_control(value)
+            elif kind == 'listen':
+                self._accept(key.fileobj)  # type: ignore[arg-type]
+            elif value in self._pending:
+                self._peek(self._pending[value])
+        self._check_pending()
 
     def _on_signal(self, signum: int, frame: Any) -> None:
         self._stopping = True
@@ -313,7 +342,7 @@ class StickyDispatcher:
         return 0
 
     def _accept(self, listener: socket.socket) -> None:
-        while True:
+        for _ in range(ACCEPT_BATCH):
             try:
                 conn, _ = listener.accept()
             except (BlockingIOError, InterruptedError):
@@ -348,7 +377,13 @@ class StickyDispatcher:
             self._drop(pending)
             pending.sock.close()
             return
-        head = parse_request_head(data)
+        try:
+            head = parse_request_head(data)
+        except Exception:
+            log.exception('Could not parse a request head, routing it without hints')
+            self._drop(pending)
+            self._dispatch(pending.sock, None)
+            return
         if head is not None or len(data) >= MAX_HEAD_BYTES:
             self._drop(pending)
             self._dispatch(pending.sock, head)
@@ -385,23 +420,68 @@ class StickyDispatcher:
         tried: set[int] = set()
         while True:
             alive = [a and i not in tried for i, a in enumerate(self.alive)]
-            index = choose_worker(
-                head, alive, self.loads, self.sessions, self.cookie_name, self._next
-            )
+            try:
+                index = choose_worker(
+                    head, alive, self.loads, self.sessions, self.cookie_name, self._next
+                )
+            except Exception:
+                log.exception('Could not route a connection by its hints')
+                head = None
+                continue
             if index is None:
                 conn.close()
                 return
-            control = self.controls[index]
-            assert control is not None
-            try:
-                socket.send_fds(control, [b'\0'], [conn.fileno()])
-            except OSError:
+            queue = self._handoffs[index]
+            if queue:
+                if len(queue) >= MAX_QUEUED_HANDOFFS:
+                    # A worker that stopped reading its handoffs for this
+                    # long is stuck; serve the client elsewhere.
+                    tried.add(index)
+                    continue
+                queue.append(conn)
+                return
+            sent = self._send_handoff(index, conn)
+            if sent is None:
                 tried.add(index)
                 continue
-            self._next = (index + 1) % self.num_procs
-            self.loads[index] += 1
-            conn.close()
+            if not sent:
+                queue.append(conn)
+                self._set_writable(index, True)
             return
+
+    def _send_handoff(self, index: int, conn: socket.socket) -> bool | None:
+        """Hands a connection to a worker. Returns False if the worker
+        cannot take it yet and None if the worker is gone."""
+        control = self.controls[index]
+        if control is None:
+            return None
+        try:
+            socket.send_fds(control, [b'\0'], [conn.fileno()])
+        except (BlockingIOError, InterruptedError):
+            return False
+        except OSError:
+            self._lost(index)
+            return None
+        self._next = (index + 1) % self.num_procs
+        self.loads[index] += 1
+        conn.close()
+        return True
+
+    def _flush_handoffs(self, index: int) -> None:
+        queue = self._handoffs[index]
+        while queue:
+            if not self._send_handoff(index, queue[0]):
+                return
+            queue.popleft()
+        self._set_writable(index, False)
+
+    def _set_writable(self, index: int, writable: bool) -> None:
+        control = self.controls[index]
+        if control is None:
+            return
+        events = selectors.EVENT_READ | (selectors.EVENT_WRITE if writable else 0)
+        assert self._selector is not None
+        self._selector.modify(control, events, ('control', index))
 
     def _read_control(self, index: int) -> None:
         control = self.controls[index]
@@ -420,7 +500,7 @@ class StickyDispatcher:
         *lines, self._buffers[index] = buffer.split(b'\n')
         for line in lines:
             kind, payload = line[:1], line[1:].decode('ascii', 'replace')
-            if kind == b'L' and payload.isdigit():
+            if kind == b'L' and payload.isascii() and payload.isdigit():
                 self.loads[index] = int(payload)
             elif kind == b'S' and payload:
                 self.sessions[payload] = index
@@ -436,6 +516,10 @@ class StickyDispatcher:
             self._selector.unregister(control)
             control.close()
             self.controls[index] = None
+        queued = list(self._handoffs[index])
+        self._handoffs[index].clear()
+        for conn in queued:
+            self._dispatch(conn, None)
 
     def _reap(self) -> bool:
         """Collects exited workers, restarts crashed ones and returns
@@ -490,7 +574,12 @@ class StickyWorker:
         self.control = control
         self.port = port
         self._server: Any = None
-        self._last_load: int | None = None
+        self._callbacks: list[Callable[[Any], None]] | None = None
+        self._reporter: Any = None
+        self._outbox = bytearray()
+        self._load: int | None = None
+        self._writing = False
+        self._attached = False
 
     @contextmanager
     def without_binding(self) -> Iterator[None]:
@@ -506,7 +595,7 @@ class StickyWorker:
         finally:
             bk_server.bind_sockets = bind_sockets
 
-    def attach(self, server: Any, register_session: Callable[[Callable[[Any], None]], None]) -> None:
+    def attach(self, server: Any, session_callbacks: list[Callable[[Any], None]]) -> None:
         from tornado.ioloop import IOLoop, PeriodicCallback
 
         self._server = server
@@ -514,27 +603,83 @@ class StickyWorker:
         tornado_app.transforms.append(cookie_transform(self.index, server.prefix or '/'))
         self.control.setblocking(False)
         server.io_loop.add_handler(self.control.fileno(), self._on_control, IOLoop.READ)
-        register_session(self._on_session_created)
+        self._callbacks = session_callbacks
+        session_callbacks.append(self._on_session_created)
         self._reporter = PeriodicCallback(self._report_load, LOAD_REPORT_INTERVAL)
         self._reporter.start()
+        self._attached = True
+
+    def detach(self) -> None:
+        """Stops reporting and closes the control socket, which tells
+        the dispatcher to stop routing to this worker."""
+        if not self._attached:
+            return
+        self._attached = False
+        if self._reporter is not None:
+            self._reporter.stop()
+        if self._callbacks is not None and self._on_session_created in self._callbacks:
+            self._callbacks.remove(self._on_session_created)
+        try:
+            self._server.io_loop.remove_handler(self.control.fileno())
+        except (KeyError, ValueError):
+            pass
+        self.control.close()
+        self._outbox.clear()
 
     def _send(self, message: str) -> None:
-        try:
-            self.control.send(message.encode('ascii') + b'\n')
-        except (BlockingIOError, InterruptedError):
-            pass
-        except OSError:
-            pass
+        if len(self._outbox) >= MAX_OUTBOX_BYTES:
+            log.warning('Dispatcher is not reading reports from worker %d, dropping one', self.index)
+            return
+        self._outbox += message.encode('ascii') + b'\n'
+        self._flush()
+
+    def _flush(self) -> None:
+        if not self._attached:
+            return
+        if self._load is not None:
+            self._outbox += f'L{self._load}\n'.encode('ascii')
+            self._load = None
+        while self._outbox:
+            try:
+                sent = self.control.send(self._outbox)
+            except (BlockingIOError, InterruptedError):
+                break
+            except OSError:
+                # The dispatcher is gone; _on_control sees the EOF.
+                self._outbox.clear()
+                break
+            del self._outbox[:sent]
+        self._set_writing(bool(self._outbox))
+
+    def _set_writing(self, writing: bool) -> None:
+        from tornado.ioloop import IOLoop
+
+        if writing == self._writing:
+            return
+        self._writing = writing
+        events = IOLoop.READ | (IOLoop.WRITE if writing else 0)
+        self._server.io_loop.update_handler(self.control.fileno(), events)
 
     def _on_session_created(self, session_context: Any) -> None:
         self._send(f'S{session_context.id}')
 
     def _report_load(self) -> None:
-        load = len(self._server.get_sessions())
-        self._send(f'L{load}')
+        # Only the latest load matters, so a report waiting behind a
+        # stalled socket is replaced rather than queued.
+        self._load = len(self._server.get_sessions())
+        if not self._writing:
+            self._flush()
 
     def _on_control(self, fd: int, events: int) -> None:
-        while True:
+        from tornado.ioloop import IOLoop
+
+        if events & IOLoop.WRITE:
+            self._flush()
+        if not events & IOLoop.READ:
+            return
+        # Yield to the HTTP handlers between batches; the handler is
+        # level triggered and runs again while handoffs are waiting.
+        for _ in range(CONTROL_BATCH):
             try:
                 msg, fds, _, _ = socket.recv_fds(self.control, 64, 64)
             except (BlockingIOError, InterruptedError):
@@ -543,6 +688,7 @@ class StickyWorker:
                 msg, fds = b'', []
             if not msg and not fds:
                 self._server.io_loop.remove_handler(self.control.fileno())
+                self._attached = False
                 log.warning('Lost the connection to the dispatcher, shutting down worker %d', self.index)
                 os.kill(os.getpid(), signal.SIGTERM)
                 return
@@ -565,13 +711,15 @@ class StickyWorker:
         http.handle_stream(stream, address)
 
 
-def sticky_supported(kwargs: Mapping[str, Any], io_loop: Any) -> str | None:
+def sticky_supported(
+    kwargs: Mapping[str, Any], io_loop: Any, http_server_kwargs: Mapping[str, Any] | None = None
+) -> str | None:
     """Returns why sticky routing cannot be used, or None if it can."""
     if sys.platform == 'win32':
         return 'it requires a POSIX platform'
     if io_loop is not None:
         return 'an explicit io_loop was supplied'
-    if kwargs.get('ssl_certfile'):
+    if kwargs.get('ssl_certfile') or (http_server_kwargs or {}).get('ssl_options') is not None:
         return 'the dispatcher cannot read the request head of a TLS connection'
     if kwargs.get('unix_socket'):
         return 'it only supports TCP sockets'

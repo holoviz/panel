@@ -1,8 +1,11 @@
 import asyncio
 import os
 import re
+import shutil
 import signal
 import socket
+import subprocess
+import sys
 import time
 
 import pytest
@@ -149,8 +152,11 @@ def test_sticky_waits_for_a_slow_request_head(sticky_server):
         time.sleep(0.3)
         slow.sendall(b'Cookie: panel_worker=1\r\n\r\n')
         slow.settimeout(10)
-        response = slow.recv(65536)
+        response = b''
+        while b'\r\n\r\n' not in response and (chunk := slow.recv(65536)):
+            response += chunk
         slow.close()
+        response = response.split(b'\r\n\r\n')[0]
         assert response.startswith(b'HTTP/1.1 200')
         assert b'panel_worker=' not in response
 
@@ -182,3 +188,56 @@ def test_sticky_cookie_is_scoped_to_prefix(sticky_server):
         r = requests.get(f'http://localhost:{port}/sub/app', timeout=10)
         assert r.status_code == 200
         assert 'Path=/sub;' in r.headers['Set-Cookie']
+
+
+TLS_SCRIPT = """
+import ssl
+import sys
+
+import panel as pn
+
+context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+context.load_cert_chain(sys.argv[1], sys.argv[2])
+pn.serve(
+    {'app': lambda: pn.pane.Markdown('Hello')}, port=int(sys.argv[3]),
+    num_procs=2, http_server_kwargs={'ssl_options': context}, show=False,
+)
+"""
+
+
+@pytest.mark.skipif(shutil.which('openssl') is None, reason='requires openssl')
+def test_programmatic_tls_falls_back_to_shared_mode(tmp_path):
+    cert, key = tmp_path / 'cert.pem', tmp_path / 'key.pem'
+    subprocess.run([
+        'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+        '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
+        '-keyout', str(key), '-out', str(cert),
+    ], check=True, capture_output=True)
+    script = tmp_path / 'serve_tls.py'
+    script.write_text(TLS_SCRIPT)
+    with socket.socket() as s:
+        s.bind(('localhost', 0))
+        port = s.getsockname()[1]
+    p = subprocess.Popen(
+        [sys.executable, str(script), str(cert), str(key), str(port)],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    try:
+        output = Output(p.stdout)
+        output.wait_for(re.compile(r'Sticky --num-procs routing is disabled .* TLS'))
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                requests.get(f'https://localhost:{port}/app', verify=str(cert), timeout=10)
+                break
+            except requests.ConnectionError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.2)
+        for _ in range(4):
+            r = requests.get(f'https://localhost:{port}/app', verify=str(cert), timeout=10)
+            assert r.status_code == 200
+            assert 'panel_worker' not in r.headers.get('Set-Cookie', '')
+    finally:
+        p.terminate()
+        p.wait(10)

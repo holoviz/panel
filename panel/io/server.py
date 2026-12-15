@@ -1292,12 +1292,13 @@ class Server(BokehServer):
         # stylesheets served to clients accepting it.
         kwargs.setdefault('compress_response', True)
         worker = self._start_sticky_workers(args, kwargs)
+        self._sticky_worker = worker
         if worker is None:
             super().__init__(*args, **kwargs)
         else:
             with worker.without_binding():
                 super().__init__(*args, **{**kwargs, 'num_procs': 1})
-            worker.attach(self, state._on_session_created_internal.append)
+            worker.attach(self, state._on_session_created_internal)
         self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
         _match_subpath_routes_last(self._tornado)
         self._autoreload_stop_event = None
@@ -1330,7 +1331,14 @@ class Server(BokehServer):
         if num_procs == 1 or mode == 'shared':
             return None
         io_loop = kwargs.get('io_loop', args[1] if len(args) > 1 else None)
-        reason = sticky_supported(kwargs, io_loop)
+        http_server_kwargs = kwargs.get(
+            'http_server_kwargs', args[2] if len(args) > 2 else None
+        )
+        opts = _ServerOpts(dict(kwargs))
+        reason = sticky_supported(
+            {'ssl_certfile': opts.ssl_certfile, 'unix_socket': opts.unix_socket},
+            io_loop, http_server_kwargs
+        )
         if reason is not None:
             logger.warning(
                 "Sticky --num-procs routing is disabled because %s; workers "
@@ -1347,7 +1355,6 @@ class Server(BokehServer):
                 'User application code has run before attempting to start '
                 'multiple processes. This is considered an unsafe operation.'
             )
-        opts = _ServerOpts(dict(kwargs))
         sockets, port = bind_sockets(opts.address, opts.port)
         logger.info(
             "Starting %d workers behind a sticky dispatcher (process id: %d)",
@@ -1394,6 +1401,8 @@ class Server(BokehServer):
                 self._loop.asyncio_loop.run_until_complete(self._stop_autoreload())
             except RuntimeError:
                 pass # Ignore if the event loop is still running
+        if self._sticky_worker is not None:
+            self._sticky_worker.detach()
         super().stop(wait=wait)
         if state._admin_context:
             state._admin_context.run_unload_hook()
@@ -1401,6 +1410,8 @@ class Server(BokehServer):
     async def stop_async(self) -> None:
         if self._autoreload_stop_event:
             await self._stop_autoreload()
+        if self._sticky_worker is not None:
+            self._sticky_worker.detach()
         await super().stop_async()
         if state._admin_context:
             state._admin_context.run_unload_hook()

@@ -1,14 +1,21 @@
 import selectors
 import socket
+import sys
 import time
 
 import pytest
 
 from bokeh.util.token import generate_jwt_token, generate_session_id
+from tornado.ioloop import IOLoop
 
+import panel.io.sticky as sticky
+
+from panel.io.server import Server
+from panel.io.state import state
 from panel.io.sticky import (
-    MAX_HEAD_BYTES, StickyDispatcher, choose_worker, parse_request_head,
-    session_id_from_protocols, sticky_supported, worker_cookie,
+    MAX_HEAD_BYTES, StickyDispatcher, StickyWorker, choose_worker,
+    parse_request_head, session_id_from_protocols, sticky_supported,
+    worker_cookie, worker_index,
 )
 from panel.tests.util import unix_only
 
@@ -22,8 +29,6 @@ def test_parse_request_head_cookies():
         b'GET /app?x=1 HTTP/1.1\r\nHost: localhost\r\n'
         b'Cookie: a=1; panel_worker=3\r\ncookie: b=2\r\n\r\nbody'
     )
-    assert head.method == 'GET'
-    assert head.path == '/app?x=1'
     assert head.cookies == {'a': '1', 'panel_worker': '3', 'b': '2'}
     assert not head.websocket
 
@@ -51,6 +56,21 @@ def test_session_id_from_protocols():
     assert session_id_from_protocols([]) is None
 
 
+@pytest.mark.parametrize('decoded', [1, None, '', {'a': 1}, ['x']])
+def test_session_id_from_protocols_rejects_non_string_ids(monkeypatch, decoded):
+    monkeypatch.setattr('bokeh.util.token.get_session_id', lambda token: decoded)
+    assert session_id_from_protocols(['bokeh', 'token']) is None
+
+
+@pytest.mark.parametrize('value,expected', [
+    ('0', 0), ('2', 2), ('3', None), ('01', None), ('-1', None), ('+1', None),
+    (' 1', None), ('\u00b2', None), ('\u0661', None), ('99999', None),
+    ('9' * 5000, None), ('', None), (None, None), (1, None),
+])
+def test_worker_index(value, expected):
+    assert worker_index(value, 3) == expected
+
+
 def ws_head(session_id, cookie=None):
     token = generate_jwt_token(session_id)
     lines = [
@@ -67,9 +87,9 @@ def test_choose_worker_by_cookie():
     assert choose_worker(head, [True] * 3, [0, 0, 9], {}) == 2
 
 
-@pytest.mark.parametrize('cookie', ['3', '-1', 'x', ''])
+@pytest.mark.parametrize('cookie', ['3', '-1', 'x', '', '\u00b2', '01', '9' * 5000])
 def test_choose_worker_ignores_invalid_cookie(cookie):
-    head = parse_request_head(f'GET / HTTP/1.1\r\nCookie: panel_worker={cookie}\r\n\r\n'.encode())
+    head = parse_request_head(f'GET / HTTP/1.1\r\nCookie: panel_worker={cookie}\r\n\r\n'.encode('utf-8'))
     assert choose_worker(head, [True] * 3, [5, 1, 9], {}) == 1
 
 
@@ -135,20 +155,35 @@ def dispatcher():
 def pump(dispatcher, duration=0.3):
     end = time.monotonic() + duration
     while time.monotonic() < end:
-        for key, _ in dispatcher._selector.select(0.01):
-            kind, value = key.data
-            if kind == 'control':
-                dispatcher._read_control(value)
-            elif kind == 'listen':
-                dispatcher._accept(key.fileobj)
-            elif value in dispatcher._pending:
-                dispatcher._peek(dispatcher._pending[value])
-        dispatcher._check_pending()
+        dispatcher._handle_events(dispatcher._selector.select(0.01))
 
 
 def receive(worker):
-    _, fds, _, _ = socket.recv_fds(worker, 1, 1)
-    return socket.socket(fileno=fds[0])
+    while True:
+        _, fds, _, _ = socket.recv_fds(worker, 4096, 1)
+        if fds:
+            return socket.socket(fileno=fds[0])
+
+
+def stall(sock):
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    while True:
+        try:
+            sock.send(b'x' * 4096)
+        except BlockingIOError:
+            return
+
+
+def drain(sock):
+    sock.setblocking(False)
+    data = b''
+    try:
+        while chunk := sock.recv(65536):
+            data += chunk
+    except BlockingIOError:
+        pass
+    sock.settimeout(2)
+    return data
 
 
 @unix_only
@@ -251,15 +286,216 @@ def test_dispatcher_stops_routing_to_lost_worker(dispatcher):
     conn.close()
 
 
-@pytest.mark.parametrize('kwargs,io_loop,reason', [
-    ({'ssl_certfile': 'cert.pem'}, None, 'TLS'),
-    ({'unix_socket': '/tmp/panel.sock'}, None, 'TCP'),
-    ({}, object(), 'io_loop'),
+@unix_only
+@pytest.mark.parametrize('header', ['', 'Cookie: panel_worker=\u00b2', 'Cookie: panel_worker=01'])
+def test_dispatcher_routes_invalid_hints_and_keeps_serving(dispatcher, header):
+    dispatcher, port, workers = dispatcher
+    token = generate_jwt_token(generate_session_id())
+    bad = socket.create_connection(('127.0.0.1', port))
+    bad.sendall(
+        f'GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Protocol: bokeh, {token}\r\n{header}\r\n\r\n'.encode()
+    )
+    pump(dispatcher, 0.1)
+    good = socket.create_connection(('127.0.0.1', port))
+    good.sendall(b'GET / HTTP/1.1\r\nCookie: panel_worker=1\r\n\r\n')
+    pump(dispatcher, 0.1)
+    assert not dispatcher._pending
+    for worker in workers:
+        worker.setblocking(False)
+    received = drain_fds(workers[0]) + drain_fds(workers[1])
+    assert len(received) == 2
+    for sock in [bad, good, *received]:
+        sock.close()
+
+
+def drain_fds(worker):
+    received = []
+    while True:
+        try:
+            _, fds, _, _ = socket.recv_fds(worker, 4096, 8)
+        except BlockingIOError:
+            return received
+        received.extend(socket.socket(fileno=fd) for fd in fds)
+
+
+@unix_only
+def test_dispatcher_queues_handoff_to_stalled_worker(dispatcher):
+    dispatcher, port, workers = dispatcher
+    session_id = generate_session_id()
+    dispatcher.sessions[session_id] = 1
+    stall(dispatcher.controls[1])
+    client = socket.create_connection(('127.0.0.1', port))
+    token = generate_jwt_token(session_id)
+    client.sendall(
+        f'GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Protocol: bokeh, {token}\r\n\r\n'.encode()
+    )
+    pump(dispatcher, 0.1)
+    assert dispatcher.alive == [True, True]
+    assert len(dispatcher._handoffs[1]) == 1
+    workers[0].setblocking(False)
+    assert drain_fds(workers[0]) == []
+    drain(workers[1])
+    pump(dispatcher, 0.1)
+    assert not dispatcher._handoffs[1]
+    conn = receive(workers[1])
+    client.close()
+    conn.close()
+
+
+@unix_only
+def test_dispatcher_requeues_handoffs_of_a_lost_worker(dispatcher):
+    dispatcher, port, workers = dispatcher
+    stall(dispatcher.controls[1])
+    client = socket.create_connection(('127.0.0.1', port))
+    client.sendall(b'GET / HTTP/1.1\r\nCookie: panel_worker=1\r\n\r\n')
+    pump(dispatcher, 0.1)
+    assert len(dispatcher._handoffs[1]) == 1
+    workers[1].close()
+    pump(dispatcher, 0.1)
+    assert dispatcher.alive == [True, False]
+    conn = receive(workers[0])
+    client.close()
+    conn.close()
+
+
+@unix_only
+def test_dispatcher_bounds_accepts_per_turn(dispatcher, monkeypatch):
+    monkeypatch.setattr(sticky, 'ACCEPT_BATCH', 2)
+    dispatcher, port, workers = dispatcher
+    pending = socket.create_connection(('127.0.0.1', port))
+    pending.sendall(b'GET / HTTP/1.1\r\n')
+    workers[1].sendall(b'L5\n')
+    pump(dispatcher, 0.05)
+    clients = [socket.create_connection(('127.0.0.1', port)) for _ in range(5)]
+    time.sleep(0.05)
+    events = dispatcher._selector.select(0.1)
+    dispatcher._handle_events(events)
+    assert len(dispatcher._pending) == 3
+    pending.sendall(b'Cookie: panel_worker=1\r\n\r\n')
+    workers[1].sendall(b'L9\n')
+    pump(dispatcher, 0.3)
+    assert dispatcher.loads[1] >= 9
+    conn = receive(workers[1])
+    for sock in [pending, conn, *clients]:
+        sock.close()
+
+
+@unix_only
+@pytest.mark.parametrize('kwargs,http_server_kwargs,io_loop,reason', [
+    ({'ssl_certfile': 'cert.pem'}, None, None, 'TLS'),
+    ({}, {'ssl_options': {'certfile': 'cert.pem'}}, None, 'TLS'),
+    ({'unix_socket': '/tmp/panel.sock'}, None, None, 'TCP'),
+    ({}, None, object(), 'io_loop'),
 ])
-def test_sticky_supported_falls_back(kwargs, io_loop, reason):
-    assert reason in sticky_supported(kwargs, io_loop)
+def test_sticky_supported_falls_back(kwargs, http_server_kwargs, io_loop, reason):
+    assert reason in sticky_supported(kwargs, io_loop, http_server_kwargs)
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows only')
+def test_sticky_supported_requires_posix():
+    assert 'POSIX' in sticky_supported({}, None)
 
 
 @unix_only
 def test_sticky_supported_plain_http():
     assert sticky_supported({'port': 0}, None) is None
+
+
+class FakeLoop:
+
+    READ, WRITE = IOLoop.READ, IOLoop.WRITE
+
+    def __init__(self):
+        self.events = {}
+
+    def add_handler(self, fd, handler, events):
+        self.events[fd] = events
+
+    def update_handler(self, fd, events):
+        self.events[fd] = events
+
+    def remove_handler(self, fd):
+        del self.events[fd]
+
+
+class FakeServer:
+
+    def __init__(self):
+        self.io_loop = FakeLoop()
+        self.handled = []
+
+    def get_sessions(self):
+        return [1, 2]
+
+
+@pytest.fixture
+def worker():
+    parent, child = socket.socketpair()
+    worker = StickyWorker(0, child, None)
+    worker._server = FakeServer()
+    worker._attached = True
+    child.setblocking(False)
+    worker._server.io_loop.add_handler(child.fileno(), None, IOLoop.READ)
+    worker.handled = []
+    worker._handle = worker.handled.append
+    yield worker, parent
+    parent.close()
+    child.close()
+
+
+@unix_only
+def test_worker_queues_reports_while_dispatcher_is_stalled(worker):
+    worker, parent = worker
+    fd = worker.control.fileno()
+    ids = [f'session-{i:05d}' for i in range(3000)]
+    for session_id in ids:
+        worker._send(f'S{session_id}')
+    assert worker._outbox
+    assert worker._server.io_loop.events[fd] == IOLoop.READ | IOLoop.WRITE
+    worker._report_load()
+    worker._report_load()
+    received = b''
+    while worker._outbox or worker._load is not None:
+        received += drain(parent)
+        worker._on_control(fd, IOLoop.WRITE)
+    received += drain(parent)
+    assert worker._server.io_loop.events[fd] == IOLoop.READ
+    lines = received.decode().split('\n')[:-1]
+    assert [line[1:] for line in lines if line.startswith('S')] == ids
+    assert [line for line in lines if line.startswith('L')] == ['L2']
+
+
+@unix_only
+def test_worker_bounds_handoffs_per_turn(worker, monkeypatch):
+    monkeypatch.setattr(sticky, 'CONTROL_BATCH', 2)
+    worker, parent = worker
+    sockets = [socket.socketpair() for _ in range(3)]
+    for a, _ in sockets:
+        socket.send_fds(parent, [b'\0'], [a.fileno()])
+    worker._on_control(worker.control.fileno(), IOLoop.READ)
+    assert len(worker.handled) == 2
+    worker._on_control(worker.control.fileno(), IOLoop.READ)
+    assert len(worker.handled) == 3
+    for sock in [*worker.handled, *(s for pair in sockets for s in pair)]:
+        sock.close()
+
+
+@unix_only
+@pytest.mark.parametrize('stop', ['stop', 'stop_async'])
+def test_server_stop_detaches_sticky_worker(dispatcher, stop):
+    dispatcher, _, workers = dispatcher
+    server = Server({'/': lambda doc: None}, port=0)
+    worker = StickyWorker(0, workers[0], None)
+    worker.attach(server, state._on_session_created_internal)
+    server._sticky_worker = worker
+    assert worker._on_session_created in state._on_session_created_internal
+    if stop == 'stop':
+        server.stop()
+    else:
+        server.io_loop.asyncio_loop.run_until_complete(server.stop_async())
+    assert worker._on_session_created not in state._on_session_created_internal
+    assert not worker._reporter.is_running()
+    assert worker.control.fileno() == -1
+    worker.detach()
+    pump(dispatcher, 0.05)
+    assert dispatcher.alive == [False, True]
