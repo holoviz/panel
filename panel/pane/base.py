@@ -853,9 +853,32 @@ class ReplacementPane(Pane):
             with param.edit_constant(old):
                 old.param.update(**new_params)
 
+    @staticmethod
+    def _is_internal(pane: Viewable | ServableMixin, obj: t.Any) -> bool:
+        return pane is not obj and not hasattr(obj, '__panel__')
+
+    @staticmethod
+    def _can_reuse_pane(pane: Viewable | None, obj: t.Any) -> bool:
+        if (
+            not isinstance(pane, PaneBase) or pane._applies_kw or
+            type(pane.object) is not type(obj) or isinstance(obj, Viewable) or hasattr(obj, '__panel__')
+        ):
+            return False
+        try:
+            applies = pane.applies(obj)
+        except Exception:
+            # As in get_pane_type, a failed probe shouldn't prevent another pane from matching.
+            return False
+        if pane.priority is not None:
+            return bool(applies)
+        return applies is not False and applies is not None
+
     @classmethod
     def _update_from_object(cls, object: t.Any, old_object: t.Any, was_internal: bool, inplace: bool=False, **kwargs):
-        pane_type = cls.get_pane_type(object)
+        if was_internal and cls._can_reuse_pane(old_object, object):
+            pane_type = type(old_object)
+        else:
+            pane_type = cls.get_pane_type(object)
         try:
             links = Link.registry.get(object)
         except TypeError:
@@ -896,7 +919,7 @@ class ReplacementPane(Pane):
             # Replace pane entirely
             pane_params = {k: v for k, v in kwargs.items() if k in pane_type.param}
             pane = panel(object, **pane_params)
-            internal = pane is not object
+            internal = cls._is_internal(pane, object)
         return pane, internal
 
     def _update_inner(self, new_object: t.Any) -> None:
@@ -910,7 +933,8 @@ class ReplacementPane(Pane):
             if self._pane is None and self.get_pane_type(new_object) is self.get_pane_type(None):
                 # Mirrors the in-place update the placeholder would have
                 # received, which does not apply the kwargs to the pane.
-                new_pane, internal = panel(new_object), True
+                new_pane = panel(new_object)
+                internal = self._is_internal(new_pane, new_object)
             else:
                 new_pane, internal = self._update_from_object(
                     new_object, self._pane, self._internal, **kwargs
