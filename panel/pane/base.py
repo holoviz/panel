@@ -854,6 +854,10 @@ class ReplacementPane(Pane):
                 old.param.update(**new_params)
 
     @staticmethod
+    def _is_internal(pane: Viewable | ServableMixin, obj: t.Any) -> bool:
+        return pane is not obj and not hasattr(obj, '__panel__')
+
+    @staticmethod
     def _can_reuse_pane(pane: Viewable | None, obj: t.Any) -> bool:
         if (
             not isinstance(pane, PaneBase) or pane._applies_kw or
@@ -865,6 +869,8 @@ class ReplacementPane(Pane):
         except Exception:
             # As in get_pane_type, a failed probe shouldn't prevent another pane from matching.
             return False
+        if pane.priority is not None:
+            return bool(applies)
         return applies is not False and applies is not None
 
     @classmethod
@@ -913,7 +919,7 @@ class ReplacementPane(Pane):
             # Replace pane entirely
             pane_params = {k: v for k, v in kwargs.items() if k in pane_type.param}
             pane = panel(object, **pane_params)
-            internal = pane is not object and not hasattr(object, '__panel__')
+            internal = cls._is_internal(pane, object)
         return pane, internal
 
     def _update_inner(self, new_object: t.Any) -> None:
@@ -928,7 +934,7 @@ class ReplacementPane(Pane):
                 # Mirrors the in-place update the placeholder would have
                 # received, which does not apply the kwargs to the pane.
                 new_pane = panel(new_object)
-                internal = new_pane is not new_object and not hasattr(new_object, '__panel__')
+                internal = self._is_internal(new_pane, new_object)
             else:
                 new_pane, internal = self._update_from_object(
                     new_object, self._pane, self._internal, **kwargs

@@ -265,7 +265,8 @@ def test_replacement_pane_reuses_video_for_bytes():
 
 
 @pytest.mark.parametrize('wrapped', [False, True])
-def test_replacement_pane_does_not_reuse_explicit_pane(wrapped):
+@pytest.mark.parametrize(('value', 'expected'), [('logo.png', pn.pane.PNG), (5, Str)])
+def test_replacement_pane_does_not_reuse_explicit_pane(wrapped, value, expected):
     explicit = Str('text')
 
     class Wrapper:
@@ -273,9 +274,19 @@ def test_replacement_pane_does_not_reuse_explicit_pane(wrapped):
             return explicit
 
     pane = pn.pane.Placeholder(Wrapper() if wrapped else explicit)
-    pane.update('logo.png')
-    assert isinstance(pane.current_pane, pn.pane.PNG)
+    assert pane.current_pane is explicit
+    pane.update(value)
     assert explicit.object == 'text'
+    assert pane.current_pane is not explicit
+    assert isinstance(pane.current_pane, expected)
+    assert pane.current_pane.object == value
+
+
+def test_replacement_pane_rejects_non_image_url_after_png():
+    pane = pn.pane.Placeholder('logo.png')
+    assert isinstance(pane.current_pane, pn.pane.PNG)
+    pane.update('https://example.com/note.txt')
+    assert isinstance(pane.current_pane, Markdown)
 
 
 def test_replacement_pane_falls_back_when_applies_raises(monkeypatch):
