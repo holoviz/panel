@@ -1278,6 +1278,7 @@ class Viewable(Renderable, Layoutable, ServableMixin):
                 notification = state._resolve_notifications()
                 if notification:
                     notification_model = notification.get_root(doc)
+                    notification._documents[doc] = notification_model
                     notification_model.name = 'notifications'
                     doc.add_root(notification_model)
             if config.browser_info and doc is state.curdoc:

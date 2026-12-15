@@ -48,11 +48,11 @@ from .pane import DataFrame as DataFramePane
 from .pane.base import Pane, ReplacementPane
 from .reactive import Reactive, ReactiveData
 from .util import (
-    abbreviated_repr, flatten, fullpath, is_parameterized, param_name,
-    recursive_parameterized, to_async_gen,
+    abbreviated_repr, flatten, full_groupby, fullpath, is_parameterized,
+    param_name, recursive_parameterized, to_async_gen,
 )
 from .util.checks import is_dataframe, is_mpl_axes, is_series
-from .util.parameters import watch_weakly
+from .util.parameters import watch_ref_weakly, watch_weakly
 from .viewable import Layoutable, Viewable, _added_subtrees
 from .widgets import (
     ArrayInput, Button, Checkbox, ColorPicker, DatePicker, DateRangeSlider,
@@ -70,6 +70,12 @@ if t.TYPE_CHECKING:
     from pyviz_comms import Comm
 
     from .theme.base import Design
+
+
+def _reference_inputs(reference, recursive=False):
+    if hasattr(param.parameterized, 'watch_ref'):
+        return resolve_ref(reference, recursive, flat=False)
+    return resolve_ref(reference, recursive)
 
 
 def SingleFileSelector(pobj: param.Parameter) -> type[Widget]:
@@ -932,7 +938,7 @@ class ParamRef(ReplacementPane):
 
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
-        return bool(resolve_ref(object))
+        return bool(_reference_inputs(object))
 
     def _validate_object(self):
         return
@@ -1051,8 +1057,20 @@ class ParamRef(ReplacementPane):
             self._replace_pane(force=not deferred)
         return super()._get_model(doc, root, parent, comm)
 
+    def _link_rx(self, deps):
+        if not any(isinstance(dep, rx) for dep in deps):
+            return False
+        self._internal_callbacks.extend(watch_ref_weakly(self.object, self._replace_pane))
+        if self.loading_indicator:
+            # Browser-side loading links need the actual widgets, not the expression.
+            for _, group in full_groupby(resolve_ref(self.object), lambda p: id(p.owner)):
+                self._link_loading(group[0].owner, [p.name for p in group])
+        return True
+
     def _link_object_params(self):
-        dep_params = resolve_ref(self.object)
+        dep_params = _reference_inputs(self.object)
+        if self._link_rx(dep_params):
+            return
         if callable(self.object) and not (dep_params or self.lazy or self.defer_load or iscoroutinefunction(self.object)):
             fn = getattr(self.object, '__bound_function__', self.object)
             fn_name = getattr(fn, '__name__', repr(self.object))
@@ -1066,16 +1084,15 @@ class ParamRef(ReplacementPane):
                 "actual parameter object not the current value, i.e. use "
                 "object.param.parameter not object.parameter."
             )
-        grouped = defaultdict(list)
-        for dep in dep_params:
-            grouped[id(dep.owner)].append(dep)
-        for group in grouped.values():
-            pobj = group[0].owner
-            self._watch_dependencies(pobj, self._replace_pane, [dep.name for dep in group])
+        for _, group in full_groupby(dep_params, lambda p: id(p.owner)):
+            self._watch_dependencies(group[0].owner, self._replace_pane, [dep.name for dep in group])
 
     def _watch_dependencies(self, owner, method, names, what='value'):
         watcher = watch_weakly(owner, method, names, what)
         self._internal_callbacks.append(watcher)
+        self._link_loading(owner, names)
+
+    def _link_loading(self, owner, names):
         if isinstance(owner, Reactive) and self.loading_indicator:
             props = {name: 'loading' for name in names if name in owner._linkable_params}
             if props:
@@ -1132,6 +1149,8 @@ class ParamMethod(ParamRef):
         self._replace_pane()
 
     def _link_object_params(self):
+        if hasattr(param.parameterized, 'watch_ref') and self._link_rx(_reference_inputs(self.object)):
+            return
         parameterized = get_method_owner(self.object)
         params = parameterized.param.method_dependencies(self.object.__name__)
         groups = defaultdict(list)
@@ -1311,10 +1330,7 @@ class ReactiveExpr(Pane):
 
             # Recurse into object
             if hasattr(op_arg, '_dinfo'):
-                dinfo = op_arg._dinfo
-                args = list(dinfo.get('dependencies', []))
-                kwargs = dinfo.get('kw', {})
-                nested_op = {"args": args, "kwargs": kwargs}
+                nested_op = {"args": _reference_inputs(op_arg), "kwargs": {}}
             elif isinstance(op_arg, slice):
                 nested_op = {"args": [op_arg.start, op_arg.stop, op_arg.step], "kwargs": {}}
             elif isinstance(op_arg, (list, tuple)):

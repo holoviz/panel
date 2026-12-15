@@ -41,6 +41,42 @@ def Pane(obj, **kwargs):
     return PaneBase.get_pane_type(obj, **kwargs)(obj, **kwargs)
 
 
+@pytest.mark.parametrize('kind', ['function', 'method', 'refs'])
+def test_rx_pane_subscriptions(kind):
+    slider = IntInput(value=1)
+    cell = param.rx(slider.param.value) * 2
+    before = len(slider.param.watchers['value']['value'])
+    if kind == 'refs':
+        pane = Markdown(refs=bind(lambda x: {'object': str(x)}, cell))
+    elif kind == 'method':
+        if not hasattr(param.parameterized, 'watch_ref'):
+            pytest.skip('Requires Param support for rx dependencies on methods')
+
+        class View(param.Parameterized):
+            @param.depends(cell)
+            def view(self):
+                return str(cell.rx.value)
+
+        pane = ParamMethod(View().view)
+    else:
+        pane = ParamFunction(bind(str, cell))
+
+    if hasattr(param.parameterized, 'watch_ref'):
+        assert len(slider.param.watchers['value']['value']) == before
+    slider.value = 3
+    assert (pane if kind == 'refs' else pane._pane).object == '6'
+    if kind == 'function':
+        pane.object = bind(str, slider.param.value)
+        slider.value = 4
+        assert pane._pane.object == '4'
+
+    pane_ref = weakref.ref(pane)
+    del pane
+    gc.collect()
+    assert pane_ref() is None
+    assert len(slider.param.watchers['value']['value']) == before
+
+
 def test_instantiate_from_class():
 
     class Test(param.Parameterized):
@@ -1495,6 +1531,26 @@ def test_param_function_watches_multiple_owners_while_alive(document):
     gc.collect()
     assert not left.param.watchers['a']['value']
     assert not right.param.watchers['a']['value']
+
+
+def test_discarded_param_function_releases_mixed_inputs():
+    left, right = View(a=1), View(a=2)
+    cell = left.param.a.rx() * 2
+    pane = ParamFunction(bind(lambda a, b: str(a + b), cell, right.param.a))
+    right.a = 3
+    assert pane.current_pane.object == '5'
+
+    pane_ref = weakref.ref(pane)
+    del pane
+    gc.collect()
+    assert pane_ref() is None
+    assert not right.param.watchers['a']['value']
+
+    cell_ref = weakref.ref(cell)
+    del cell
+    gc.collect()
+    assert cell_ref() is None
+    assert not left.param.watchers['a']['value']
 
 
 def test_param_ref_rebind_to_class_parameter():
