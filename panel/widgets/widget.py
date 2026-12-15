@@ -4,12 +4,14 @@ import typing as t
 
 from collections.abc import Iterable, Mapping
 from decimal import Decimal
-from inspect import Parameter
+from inspect import Parameter, isasyncgenfunction, iscoroutinefunction
 from numbers import Integral, Real
 
 empty = Parameter.empty
 
 import param
+
+from param.parameterized import resolve_ref
 
 from .base import Widget, WidgetBase
 from .input import Checkbox, TextInput
@@ -144,15 +146,27 @@ class widget(param.ParameterizedFunction):
     @staticmethod
     def _construct(cls: type[Widget], default=empty, **params) -> Widget:
         # Design-system widgets may depend on their initial state, so a
-        # function default goes to the constructor; an invalid one is ignored.
+        # literal function default goes to the constructor.
         from ..theme.base import resolve_component
         widget_type = resolve_component(cls)
-        if default is not empty:
-            try:
-                return widget_type(**dict(params, value=default))
-            except Exception:
-                pass
-        return widget_type(**params)
+        is_ref = default is not empty and bool(
+            resolve_ref(default, widget_type.param['value'].nested_refs)
+            or iscoroutinefunction(default) or isasyncgenfunction(default)
+        )
+        if default is empty or is_ref:
+            widget = widget_type(**params)
+            # A reference is assigned once as sliders copy a constructor
+            # value into value_throttled, evaluating it a second time.
+            if is_ref:
+                try:
+                    widget.value = default
+                except Exception:
+                    pass
+            return widget
+        try:
+            return widget_type(**dict(params, value=default))
+        except (TypeError, ValueError):
+            return widget_type(**params)
 
     @staticmethod
     def widget_from_single_value(o, label: str) -> Widget | None:

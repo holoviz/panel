@@ -1,6 +1,7 @@
 from datetime import date
 from fractions import Fraction
 
+import param
 import pytest
 
 from bokeh.models import Column as BkColumn, Div as BkDiv
@@ -181,6 +182,45 @@ def test_interact_ignores_invalid_function_default():
     widget = pane._widgets['y']
     assert widget.init_kwargs['value'] == 5
     assert widget.value == 5
+
+
+@pytest.mark.parametrize('abbrev', [(0, 10), [1, 2, 3]], ids=['tuple', 'list'])
+def test_interact_evaluates_reference_default_once(abbrev):
+    source = widgets.IntSlider(value=1)
+    calls = []
+
+    def double(value):
+        calls.append(value)
+        return value
+
+    ref = param.bind(double, source)
+    with config.set(design=RecordingDesign):
+        pane = interactive(lambda x=ref: x, x=abbrev)
+    assert calls == [1]
+    assert pane._widgets['x'].value == 1
+
+    source.value = 2
+    assert calls == [1, 2]
+    assert pane._widgets['x'].value == 2
+
+
+def test_interact_evaluates_one_shot_reference_default():
+    values = iter([3])
+    ref = param.bind(lambda _: next(values), widgets.IntSlider(value=1))
+    pane = interactive(lambda x=ref: x, x=(0, 10))
+    assert pane._widgets['x'].value == 3
+
+
+def test_interact_propagates_widget_constructor_errors():
+    class Failing(widgets.IntSlider):
+        def __init__(self, **params):
+            if params.get('value') == 3:
+                raise RuntimeError('broken widget')
+            super().__init__(**params)
+
+    design = type('FailingDesign', (Design,), {'component_mapping': {widgets.IntSlider: Failing}})
+    with config.set(design=design), pytest.raises(RuntimeError, match='broken widget'):
+        interactive(lambda x=3: x, x=(0, 10))
 
 
 def test_interact_generator_options():
