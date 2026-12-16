@@ -1,9 +1,17 @@
 """
 Tests pn.config variables
 """
+import copy
+import threading
+
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
+from bokeh.document import Document
+
 from panel import config, state
+from panel.io.state import set_curdoc
 from panel.pane import HTML, panel
 from panel.param import ParamFunction
 from panel.tests.conftest import set_env_var
@@ -190,3 +198,38 @@ def test_config_set_restores_notifications_with_notification_messages():
 def test_config_theme_from_query_arg(monkeypatch, query, theme):
     monkeypatch.setattr(type(state), 'session_args', property(lambda self: {'theme': [query]}))
     assert config.theme == theme
+
+
+def test_validating_global_config_does_not_expose_value():
+    events = []
+    watcher = config.param.watch(lambda event: events.append(event.new), '_console_output')
+    try:
+        config.console_output = 'disable'
+    finally:
+        config.param.unwatch(watcher)
+        config.console_output = 'accumulate'
+    assert events == []
+
+
+def test_session_config_first_access_from_concurrent_threads(monkeypatch):
+    doc = Document()
+    barrier = threading.Barrier(2)
+    original = copy.copy
+    css = config.raw_css
+    copying = threading.local()
+
+    def copy_css(value):
+        if value is css and not getattr(copying, 'started', False):
+            copying.started = True
+            barrier.wait(timeout=5)
+        return original(value)
+
+    def access():
+        with set_curdoc(doc):
+            return config.raw_css
+
+    monkeypatch.setattr(copy, 'copy', copy_css)
+    with ThreadPoolExecutor(2) as pool:
+        first, second = [pool.submit(access) for _ in range(2)]
+    assert first.result() is second.result()
+    assert first.result() is not css

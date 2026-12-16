@@ -65,8 +65,6 @@ def _eval_panel(
             """)
         )
 
-    doc.on_event('document_ready', partial(state._schedule_on_load, doc))
-
     with set_curdoc(doc):
         if isinstance(panel, (FunctionType, MethodType)):
             panel = panel()
