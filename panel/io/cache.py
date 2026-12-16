@@ -512,6 +512,7 @@ class _HashTables:
             for native, hash_func in _DEFAULT_SCALAR_HASHERS.items()
         )
 
+_DEFAULT_TABLES: _HashTables
 _REGISTRY_VERSION = 0
 
 def _rebuild_hash_tables():
