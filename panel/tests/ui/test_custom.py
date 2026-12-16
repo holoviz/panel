@@ -3018,3 +3018,33 @@ def test_children_change_while_the_view_initializes(page):
     expect(page.get_by_text('Gated')).to_be_visible()
     expect(page.get_by_text('After')).to_be_visible()
     expect(page.get_by_text('Before')).to_have_count(0)
+
+
+def test_react_child_replaced_while_parent_removed_releases_views(page):
+    old, new = JSUpdate(text='Old'), JSUpdate(text='New')
+    holder = ReactChild(child=old)
+    layout = Column(holder, new, old)
+
+    serve_component(page, layout)
+    expect(page.locator('h1')).to_have_count(3)
+
+    ids = {
+        name: next(iter(obj._models.values()))[0].ref['id']
+        for name, obj in [('holder', holder), ('old', old), ('new', new), ('root', layout)]
+    }
+    page.evaluate(f"""async () => {{
+      const get = (id) => Bokeh.documents[0].get_model_by_id(id)
+      window.__old = get('{ids['old']}')
+      window.__new = get('{ids['new']}')
+      window.__old_views = [...window.__old._event_views]
+      get('{ids['holder']}').data.child = window.__new
+      // Removes the holder while it is still building the new child's view.
+      await Promise.resolve()
+      const root = get('{ids['root']}')
+      root.children = root.children.slice(1)
+    }}""")
+
+    wait_until(lambda: page.evaluate(
+        '[window.__old._event_views.size, window.__new._event_views.size]'
+    ) == [1, 1], page)
+    assert page.evaluate('window.__old_views.map((view) => view.is_destroyed).sort()') == [False, True]
