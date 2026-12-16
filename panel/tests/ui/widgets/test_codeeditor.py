@@ -8,6 +8,8 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect
 
 from panel.config import config
+from panel.custom import Child, JSComponent, ReactComponent
+from panel.io.document import hold
 from panel.layout import Column
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import CodeEditor, TextInput
@@ -698,3 +700,51 @@ def test_code_editor_format_with_completion_open(page):
     expect(page.locator('.ace_autocomplete')).not_to_be_visible()
     page.keyboard.press('ControlOrMeta+z')
     wait_until(lambda: editor.value_input == 'pr', page)
+
+
+class JSHolder(JSComponent):
+
+    child = Child()
+
+    _esm = """
+    export function render({ model }) {
+      return model.get_child('child')
+    }"""
+
+
+class ReactHolder(ReactComponent):
+
+    child = Child()
+
+    _esm = """
+    export function render({ model }) {
+      return <div>{model.get_child('child')}</div>
+    }"""
+
+
+@pytest.mark.parametrize('holder_type', [JSHolder, ReactHolder])
+def test_code_editor_undo_with_view_built_for_removed_parent(page, holder_type):
+    editor = CodeEditor(value='one two', on_keyup=True)
+    holder = holder_type()
+    layout = Column(holder, Column(editor))
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    serve_component(page, layout)
+    ace_input = page.locator('.ace_content')
+    expect(ace_input).to_have_count(1)
+
+    # The holder builds a view for the editor after its own view was removed.
+    with hold():
+        holder.child = editor
+        layout.objects = layout.objects[1:]
+
+    ace_input.click()
+    page.keyboard.press('End')
+    page.keyboard.type('!')
+    wait_until(lambda: editor.value == editor.value_input == 'one two!', page)
+    editor.replace('X', start=(0, 0), end=(0, 3))
+    wait_until(lambda: editor.value_input == 'X two!', page)
+    for expected in ('one two!', 'one two'):
+        page.keyboard.press('ControlOrMeta+z')
+        wait_until(lambda expected=expected: editor.value_input == expected, page)
+    assert errors == []

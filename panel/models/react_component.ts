@@ -14,6 +14,7 @@ import {isArray, isString} from "@bokehjs/core/util/types"
 import type {UIElementView} from "@bokehjs/models/ui/ui_element"
 import type {Transform} from "sucrase"
 
+import {discard_if_removed} from "./layout"
 import {
   ReactiveESM, ReactiveESMView, model_getter, model_setter,
 } from "./reactive_esm"
@@ -342,6 +343,9 @@ export class ReactComponentView extends ReactiveESMView {
 
   protected override async _update_children_pass(): Promise<void> {
     const created_children = new Set(await this.build_child_views())
+    if (discard_if_removed(this, created_children)) {
+      return
+    }
 
     const new_views = this._group_new_views(created_children)
 

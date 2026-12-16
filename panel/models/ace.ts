@@ -62,22 +62,28 @@ export class AcePlotView extends HTMLBoxView {
 
     const {code, theme, language, filename, print_margin, annotations, markers, soft_tabs, indent, readonly, keyboard_accessible, soft_wrap} = this.model.properties
     const {cursor, completions, run_key, format_key} = this.model.properties
-    this.connect(this.model.command, (data) => this._command(data))
-    this.on_change(cursor, () => this._update_cursor())
-    this.on_change(completions, () => this._update_completions())
-    this.on_change([run_key, format_key, this.model.properties.on_keyup], () => this._update_shortcuts())
-    this.on_change(code, () => this._update_code_from_model())
-    this.on_change(theme, () => this._update_theme())
-    this.on_change(language, () => this._update_language())
-    this.on_change(filename, () => this._update_filename())
-    this.on_change(print_margin, () => this._update_print_margin())
-    this.on_change(annotations, () => this._add_annotations())
-    this.on_change(markers, () => this._update_markers())
-    this.on_change(indent, () => this._editor.setOptions({tabSize: this.model.indent}))
-    this.on_change(soft_tabs, () => this._editor.setOptions({useSoftTabs: this.model.soft_tabs}))
-    this.on_change(keyboard_accessible, () => this._editor.setOptions({enableKeyboardAccessibility: this.model.keyboard_accessible}))
-    this.on_change(soft_wrap, () => this._editor.setOptions({wrap: this.model.soft_wrap}))
-    this.on_change(readonly, () => this._update_readonly())
+    // A view that was built but never rendered has no editor to update.
+    const rendered = <T extends unknown[]>(fn: (...args: T) => void) => (...args: T) => {
+      if (this._editor != null) {
+        fn(...args)
+      }
+    }
+    this.connect(this.model.command, rendered((data: Command) => this._command(data)))
+    this.on_change(cursor, rendered(() => this._update_cursor()))
+    this.on_change(completions, rendered(() => this._update_completions()))
+    this.on_change([run_key, format_key, this.model.properties.on_keyup], rendered(() => this._update_shortcuts()))
+    this.on_change(code, rendered(() => this._update_code_from_model()))
+    this.on_change(theme, rendered(() => this._update_theme()))
+    this.on_change(language, rendered(() => this._update_language()))
+    this.on_change(filename, rendered(() => this._update_filename()))
+    this.on_change(print_margin, rendered(() => this._update_print_margin()))
+    this.on_change(annotations, rendered(() => this._add_annotations()))
+    this.on_change(markers, rendered(() => this._update_markers()))
+    this.on_change(indent, rendered(() => this._editor.setOptions({tabSize: this.model.indent})))
+    this.on_change(soft_tabs, rendered(() => this._editor.setOptions({useSoftTabs: this.model.soft_tabs})))
+    this.on_change(keyboard_accessible, rendered(() => this._editor.setOptions({enableKeyboardAccessibility: this.model.keyboard_accessible})))
+    this.on_change(soft_wrap, rendered(() => this._editor.setOptions({wrap: this.model.soft_wrap})))
+    this.on_change(readonly, rendered(() => this._update_readonly()))
   }
 
   override stylesheets(): StyleSheetLike[] {
