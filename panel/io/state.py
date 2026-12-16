@@ -745,8 +745,8 @@ class _state(param.Parameterized):
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
-        loop = self._document_loop(self.curdoc) if not self._is_pyodide else running
-        if loop is None and running is None:
+        loop = running if self._is_pyodide else self._document_loop(self.curdoc) or running
+        if loop is None:
             from tornado.ioloop import IOLoop
 
             # A thread without an event loop of its own schedules on the
@@ -759,8 +759,6 @@ class _state(param.Parameterized):
                         'event loop while no Panel server is running.'
                     )
                 loop = IOLoop.current()
-        elif loop is None:
-            loop = running
         deadline = loop.time() + delay
 
         def _run() -> None:
