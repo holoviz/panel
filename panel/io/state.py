@@ -16,11 +16,11 @@ import typing as t
 
 from collections import defaultdict
 from collections.abc import (
-    Awaitable, Callable, Coroutine, Hashable, Iterator, Iterator as TIterator,
+    Callable, Coroutine, Hashable, Iterator, Iterator as TIterator,
 )
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from functools import partial, wraps
 from urllib.parse import urljoin
 from weakref import WeakKeyDictionary, WeakSet
@@ -94,15 +94,11 @@ class _Undefined: pass
 _tasks: set[asyncio.Task] = set()
 
 
-def _run_without_document_lock(fn, /, *args, **kwargs):
-    # Workers may inherit the submitter's context when they are spawned
-    # (sys.flags.thread_inherit_context), which must not make them count
-    # as holding the document lock.
-    token = _state._document_lock.set(None)
-    try:
-        return fn(*args, **kwargs)
-    finally:
-        _state._document_lock.reset(token)
+def _run_in_new_context(fn, /, *args, **kwargs):
+    # Submitted work belongs to no session unless it says so itself, e.g.
+    # by setting the curdoc or by being an asyncio.to_thread call that
+    # carries a copy of its caller's context.
+    return Context().run(fn, *args, **kwargs)
 
 
 class _SharedThreadPoolExecutor(ThreadPoolExecutor):
@@ -118,7 +114,13 @@ class _SharedThreadPoolExecutor(ThreadPoolExecutor):
     """
 
     def submit(self, fn, /, *args, **kwargs):
-        return super().submit(_run_without_document_lock, fn, *args, **kwargs)
+        # Workers are spawned lazily inside submit and, with
+        # sys.flags.thread_inherit_context (the default on free-threaded
+        # builds), keep a copy of the spawning context for their lifetime,
+        # i.e. the curdoc of whichever session happened to spawn them.
+        return Context().run(
+            super().submit, _run_in_new_context, fn, *args, **kwargs
+        )
 
     def shutdown(self, wait=True, *, cancel_futures=False, _shared=True):
         if _shared:
@@ -244,6 +246,7 @@ class _state(param.Parameterized):
 
     # Scheduled callbacks
     _scheduled: t.ClassVar[dict[str, tuple[TIterator[int] | None, Callable[[], None]]]] = {}
+    _scheduled_lock: t.ClassVar[threading.RLock] = threading.RLock()
     _periodic: t.ClassVar[WeakKeyDictionary[Document, list[PeriodicCallback]]] = WeakKeyDictionary()
     _change_callbacks: t.ClassVar[WeakKeyDictionary[Document, dict[str, Callable[[], Coroutine[t.Any, t.Any, None]]]]] = WeakKeyDictionary()
 
@@ -297,8 +300,10 @@ class _state(param.Parameterized):
     _busy_cleanup_scheduled: t.ClassVar[PeriodicCallback | None] = None
     # Callbacks currently being processed as event_id -> started_at
     _busy_counter: t.ClassVar[dict[str, float]] = {}
-    # Reentrant since the busy watcher may process events that touch the counter
-    _busy_lock: t.ClassVar[threading.RLock] = threading.RLock()
+    _busy_lock: t.ClassVar[threading.Lock] = threading.Lock()
+    # Held by the one thread applying busy transitions. Busy watchers update
+    # every session's indicators, so they must not run under _busy_lock.
+    _busy_notify_lock: t.ClassVar[threading.Lock] = threading.Lock()
     # Held across read, assignment and watcher notification so concurrent
     # session events neither lose updates nor notify out of order; reentrant
     # since watchers run synchronously and may update session_info again
@@ -496,14 +501,10 @@ class _state(param.Parameterized):
             pobj.readonly = pobj.constant = True
 
     def _add_busy_event(self, event_id: str) -> None:
-        # Busy events are added and removed from any thread, so without the
-        # lock a concurrent update could resurrect an event that was removed
-        # and leave state.busy stuck until the event expires.
         with self._busy_lock:
             self._busy_counter[event_id] = time.monotonic()
-            if not self.busy:
-                self._set_busy(True)
             self._schedule_busy_cleanup()
+        self._sync_busy()
 
     def _remove_busy_event(self, event_id: str) -> None:
         self._cleanup_busy_counter(event_id)
@@ -518,9 +519,20 @@ class _state(param.Parameterized):
                 for eid, started_at in list(counter.items()):
                     if started_at < expired:
                         del counter[eid]
-            busy = bool(counter)
-            if busy is not self.busy:
-                self._set_busy(busy)
+        self._sync_busy()
+
+    def _sync_busy(self) -> None:
+        # A thread that finds another one notifying leaves its change to it,
+        # which checks the counter again after releasing the lock, so the
+        # last change is never lost.
+        while bool(self._busy_counter) is not self.busy:
+            if not self._busy_notify_lock.acquire(blocking=False):
+                return
+            try:
+                while (busy := bool(self._busy_counter)) is not self.busy:
+                    self._set_busy(busy)
+            finally:
+                self._busy_notify_lock.release()
 
     def _schedule_busy_cleanup(self) -> None:
         if _state._busy_cleanup_scheduled:
@@ -543,8 +555,19 @@ class _state(param.Parameterized):
 
     @param.depends('busy', watch=True)
     def _update_busy(self) -> None:
-        for indicator in self._indicators:
-            indicator.value = self.busy
+        for indicator in list(self._indicators):
+            docs = {model.document for model, _ in indicator._models.copy().values()}
+            docs.discard(None)
+            if not docs:
+                self._sync_indicator(indicator)
+            for doc in docs:
+                # Other sessions' indicators are updated through their own
+                # Document, i.e. on its event loop when it is not unblocked here.
+                with set_curdoc(doc):
+                    self.execute(partial(self._sync_indicator, indicator))
+
+    def _sync_indicator(self, indicator: BooleanIndicator) -> None:
+        indicator.value = self.busy
 
     def _init_session(self, event):
         if not self.curdoc.session_context:
@@ -698,30 +721,59 @@ class _state(param.Parameterized):
                 self.param.trigger('_profiles')
         self._loaded[doc] = True
 
-    def _call_later(self, delay: float, callback: Callable[[], Awaitable[None]]) -> None:
+    def _server_loop(self) -> IOLoop | None:
+        """
+        Returns the event loop of a running Panel server, if any.
+        """
+        for server, _, _ in list(self._servers.values()):
+            io_loop = getattr(server, 'io_loop', None)
+            asyncio_loop = getattr(io_loop, 'asyncio_loop', io_loop)
+            if asyncio_loop is not None and asyncio_loop.is_running():
+                return io_loop
+        return None
+
+    def _call_later(
+        self, delay: float, callback: Callable[[], Coroutine[t.Any, t.Any, None]],
+        context: Context | None = None
+    ) -> None:
         """
         Schedules a coroutine function on the server event loop after a
-        delay. Tornado IOLoops accept coroutine callbacks directly while
-        plain asyncio loops (which back the ASGI servers) do not, and may
-        be scheduled on from a worker thread.
+        delay, as a task running in the given context (by default a copy
+        of the caller's). May be called from a worker thread.
         """
-        loop = self._ioloop
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
+        loop = self._document_loop(self.curdoc) if not self._is_pyodide else running
+        if loop is None and running is None:
+            from tornado.ioloop import IOLoop
+
+            # A thread without an event loop of its own schedules on the
+            # server, IOLoop.current() would create a loop nothing runs
+            loop = IOLoop.current(instance=False) or self._server_loop()
+            if loop is None:
+                if threading.current_thread() is not threading.main_thread():
+                    raise RuntimeError(
+                        'Cannot schedule a callback from a thread without an '
+                        'event loop while no Panel server is running.'
+                    )
+                loop = IOLoop.current()
+        elif loop is None:
+            loop = running
         deadline = loop.time() + delay
-        if not isinstance(loop, asyncio.AbstractEventLoop):
-            if running is getattr(loop, 'asyncio_loop', None):
-                loop.call_at(deadline, callback)
-            else:
-                loop.add_callback(loop.call_at, deadline, callback)
-            return
 
         def _run() -> None:
-            task = asyncio.ensure_future(callback())
+            task = asyncio.get_running_loop().create_task(callback(), context=context)
             _tasks.add(task)
             task.add_done_callback(_tasks.discard)
+
+        if not isinstance(loop, asyncio.AbstractEventLoop):
+            if running is getattr(loop, 'asyncio_loop', None):
+                loop.call_at(deadline, _run)
+            else:
+                loop.add_callback(loop.call_at, deadline, _run)
+            return
 
         if running is loop:
             loop.call_at(deadline, _run)
@@ -729,18 +781,19 @@ class _state(param.Parameterized):
             loop.call_soon_threadsafe(loop.call_at, deadline, _run)
 
     async def _scheduled_cb(self, name: str, threaded: bool = False) -> None:
-        if name not in self._scheduled:
-            return
-        diter, cb = self._scheduled[name]
-        if diter:
-            try:
-                at = next(diter)
-            except Exception:
-                at = None
-                del self._scheduled[name]
-        else:
+        with self._scheduled_lock:
+            task = self._scheduled.get(name)
+            if task is None:
+                return
+            diter, cb = task
             at = None
-            del self._scheduled[name]
+            if diter:
+                try:
+                    at = next(diter)
+                except Exception:
+                    pass
+            if at is None and self._scheduled.get(name) is task:
+                del self._scheduled[name]
         if at is not None:
             now = dt.datetime.now().timestamp()
             call_time_seconds = (at - now)
@@ -750,7 +803,7 @@ class _state(param.Parameterized):
             loop = asyncio.get_running_loop()
 
             def _reschedule():
-                task = asyncio.ensure_future(self._scheduled_cb(name, threaded))
+                task = loop.create_task(self._scheduled_cb(name, threaded), context=Context())
                 _tasks.add(task)
                 task.add_done_callback(_tasks.discard)
 
@@ -891,9 +944,7 @@ class _state(param.Parameterized):
         if start:
             cb.start()
         if self.curdoc:
-            if self.curdoc not in self._periodic:
-                self._periodic[self.curdoc] = []
-            self._periodic[self.curdoc].append(cb)
+            self._periodic.setdefault(self.curdoc, []).append(cb)
         return cb
 
     def block_expiration(self):
@@ -940,12 +991,12 @@ class _state(param.Parameterized):
             Whether to wait until after the next execution.
         """
         key = f"{os.getpid()}_{name}"
-        if key not in self._scheduled:
-            raise KeyError(f'No task with the name {name!r} has been scheduled.')
-        if wait:
-            self._scheduled[key] = (None, self._scheduled[key][1])
-        else:
-            del self._scheduled[key]
+        with self._scheduled_lock:
+            task = self._scheduled.pop(key, None)
+            if task is None:
+                raise KeyError(f'No task with the name {name!r} has been scheduled.')
+            if wait:
+                self._scheduled[key] = (None, task[1])
 
     def clear_caches(self):
         """
@@ -1176,8 +1227,7 @@ class _state(param.Parameterized):
             _state._busy_cleanup_scheduled = None
         with self._busy_lock:
             self._busy_counter.clear()
-            if self.busy:
-                self._set_busy(False)
+        self._sync_busy()
         self._scheduled.clear()
         if self._thread_pool is not None:
             self._thread_pool.shutdown(wait=True, _shared=False)
@@ -1253,8 +1303,13 @@ class _state(param.Parameterized):
           config.nthreads to be set).
         """
         key = f"{os.getpid()}_{name}"
-        if key in self._scheduled:
-            if callback is not self._scheduled[key][1]:
+        # The name is claimed before the task is set up, so concurrent
+        # calls, e.g. from the sessions of an app, schedule it once.
+        claim = task = (None, callback)
+        with self._scheduled_lock:
+            existing = self._scheduled.setdefault(key, claim)
+        if existing is not claim:
+            if callback is not existing[1]:
                 self.param.warning(
                     "A separate task was already scheduled under the "
                     f"name {name!r}. The new task will be ignored. If "
@@ -1263,62 +1318,81 @@ class _state(param.Parameterized):
                     "adding a new task under the same name."
                 )
             return
-        if getattr(callback, '__module__', '').startswith('bokeh_app_'):
-            raise RuntimeError(
-                "Cannot schedule a task from within the context of an "
-                "application. Either import the task callback from a "
-                "separate module or schedule the task from a setup "
-                "script that you provide to `panel serve` using the "
-                "--setup commandline argument."
-            )
-        if cron is None:
-            if isinstance(period, str):
-                period_str, period = period, parse_timedelta(period)
-                if period is None:
-                    raise ValueError(
-                        f"Could not parse period {period_str!r}. Express it "
-                        "as a number followed by a unit, e.g. '1w', '1d', "
-                        "'1.5h', '30m', '1s', or pass a datetime.timedelta."
-                    )
-            if period is not None and period <= dt.timedelta(0):
-                raise ValueError(
-                    f"The period of a scheduled task must be positive, got {period!r}."
-                )
-            def dgen():
-                if isinstance(at, Iterator):
-                    while True:
-                        new = next(at)
-                        yield new.timestamp()
-                elif callable(at):
-                    while True:
-                        new = at(dt.datetime.now(dt.timezone.utc).replace(tzinfo=None))
-                        if new is None:
-                            raise StopIteration
-                        yield new.replace(tzinfo=dt.timezone.utc).astimezone().timestamp()
-                elif period is None:
-                    yield at.timestamp()
-                    raise StopIteration
-                new_time = at or dt.datetime.now()
-                while True:
-                    yield new_time.timestamp()
-                    new_time += period
-            diter = dgen()
-        elif isinstance(at, Iterator) or callable(at):
-            raise ValueError(
-                "When scheduling a task with croniter the at value must "
-                "be a concrete datetime value."
-            )
-        else:
-            from croniter import croniter
-            base = dt.datetime.now(dt.timezone.utc) if at is None else at
-            diter = croniter(cron, base)
-        now = dt.datetime.now().timestamp()
         try:
-            call_time_seconds = (next(diter) - now)
-        except StopIteration:
-            return
-        self._scheduled[key] = (diter, callback)
-        self._call_later(call_time_seconds, partial(self._scheduled_cb, key, threaded))
+            if getattr(callback, '__module__', '').startswith('bokeh_app_'):
+                raise RuntimeError(
+                    "Cannot schedule a task from within the context of an "
+                    "application. Either import the task callback from a "
+                    "separate module or schedule the task from a setup "
+                    "script that you provide to `panel serve` using the "
+                    "--setup commandline argument."
+                )
+            if cron is None:
+                if isinstance(period, str):
+                    period_str, period = period, parse_timedelta(period)
+                    if period is None:
+                        raise ValueError(
+                            f"Could not parse period {period_str!r}. Express it "
+                            "as a number followed by a unit, e.g. '1w', '1d', "
+                            "'1.5h', '30m', '1s', or pass a datetime.timedelta."
+                        )
+                if period is not None and period <= dt.timedelta(0):
+                    raise ValueError(
+                        f"The period of a scheduled task must be positive, got {period!r}."
+                    )
+                def dgen():
+                    if isinstance(at, Iterator):
+                        while True:
+                            new = next(at)
+                            yield new.timestamp()
+                    elif callable(at):
+                        while True:
+                            new = at(dt.datetime.now(dt.timezone.utc).replace(tzinfo=None))
+                            if new is None:
+                                raise StopIteration
+                            yield new.replace(tzinfo=dt.timezone.utc).astimezone().timestamp()
+                    elif period is None:
+                        yield at.timestamp()
+                        raise StopIteration
+                    new_time = at or dt.datetime.now()
+                    while True:
+                        yield new_time.timestamp()
+                        new_time += period
+                diter = dgen()
+            elif isinstance(at, Iterator) or callable(at):
+                raise ValueError(
+                    "When scheduling a task with croniter the at value must "
+                    "be a concrete datetime value."
+                )
+            else:
+                from croniter import croniter
+                base = dt.datetime.now(dt.timezone.utc) if at is None else at
+                diter = croniter(cron, base)
+            now = dt.datetime.now().timestamp()
+            try:
+                call_time_seconds = (next(diter) - now)
+            except StopIteration:
+                call_time_seconds = None
+            with self._scheduled_lock:
+                if self._scheduled.get(key) is not claim:
+                    # Cancelled while it was set up
+                    return
+                if call_time_seconds is None:
+                    del self._scheduled[key]
+                    return
+                self._scheduled[key] = task = (diter, callback)
+            # Tasks are process-wide, so they must not run as part of the
+            # session that happened to schedule them.
+            self._call_later(
+                call_time_seconds, partial(self._scheduled_cb, key, threaded), context=Context()
+            )
+        except BaseException:
+            # Only reserve the name once the task was scheduled
+            with self._scheduled_lock:
+                current = self._scheduled.get(key)
+                if current is claim or current is task:
+                    del self._scheduled[key]
+            raise
 
     def sync_busy(self, indicator: BooleanIndicator) -> None:
         """
@@ -1332,8 +1406,9 @@ class _state(param.Parameterized):
         if not isinstance(indicator.param.value, param.Boolean):
             raise ValueError("Busy indicator must have a value parameter"
                              "of Boolean type.")
-        if indicator not in self._indicators:
-            self._indicators.append(indicator)
+        with self._busy_lock:
+            if indicator not in self._indicators:
+                self._indicators.append(indicator)
 
     #----------------------------------------------------------------
     # Public Properties

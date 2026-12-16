@@ -1,16 +1,26 @@
+import asyncio
 import sys
 import threading
 import time
 import uuid
+import weakref
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 
 import param
 import pytest
 
+from bokeh.document import Document
+
 from panel.io.callbacks import PeriodicCallback
-from panel.io.state import _state, set_curdoc, state
-from panel.widgets import TextInput
+from panel.io.state import (
+    _SharedThreadPoolExecutor, _state, set_curdoc, state,
+)
+from panel.io.threads import StoppableThread
+from panel.pane import Markdown
+from panel.tests.util import async_wait_until, serve_and_request, wait_until
+from panel.widgets import BooleanStatus, TextInput
 
 
 def test_as_cached_key_only():
@@ -142,6 +152,60 @@ def test_busy_events_from_concurrent_threads_are_not_lost():
 
     assert state._busy_counter == {}
     assert state.busy is False
+
+
+
+def test_busy_watchers_do_not_block_other_threads_busy_events():
+    """
+    A watcher on state.busy must not run under a process-wide lock, or a
+    thread it waits on deadlocks as soon as it reports a busy event itself.
+    """
+    joined = []
+
+    def other_session():
+        state._add_busy_event('other')
+        state._remove_busy_event('other')
+
+    def watcher(event):
+        if event.new:
+            thread = threading.Thread(target=other_session)
+            thread.start()
+            thread.join(1)
+            joined.append(not thread.is_alive())
+
+    watcher_ref = state.param.watch(watcher, 'busy')
+    try:
+        state._add_busy_event('this')
+        state._remove_busy_event('this')
+    finally:
+        state.param.unwatch(watcher_ref)
+
+    assert joined == [True]
+    assert state._busy_counter == {}
+    assert state.busy is False
+
+
+def test_busy_indicator_updated_in_its_own_document():
+    """A busy event from another thread updates each indicator as the session it is rendered in."""
+    indicator = BooleanStatus()
+    doc = Document()
+    doc.add_root(indicator.get_root(doc))
+    seen = []
+    indicator.param.watch(lambda event: seen.append((event.new, state.curdoc)), 'value')
+    state.sync_busy(indicator)
+
+    def other_thread():
+        state._add_busy_event('busy')
+        state._remove_busy_event('busy')
+
+    try:
+        thread = threading.Thread(target=other_thread)
+        thread.start()
+        thread.join(5)
+    finally:
+        state._indicators.remove(indicator)
+
+    assert seen == [(True, doc), (False, doc)]
 
 
 def test_busy_cleanup_not_scheduled_without_running_loop():
@@ -329,3 +393,189 @@ def test_session_info_concurrent_session_destruction_is_not_lost():
 
     assert state.session_info['live'] == 0
     assert all(s['ended'] is not None for s in state.session_info['sessions'].values())
+
+
+def test_thread_pool_workers_do_not_inherit_spawning_curdoc():
+    # Workers are spawned by these submissions while a session is current
+    pool = _SharedThreadPoolExecutor(max_workers=2)
+    barrier = threading.Barrier(3)
+    try:
+        with set_curdoc(Document()):
+            spawned = [pool.submit(barrier.wait, 5) for _ in range(2)]
+            barrier.wait(5)
+        for future in spawned:
+            future.result()
+
+        done_callback, called = [], threading.Event()
+
+        def on_done(future):
+            done_callback.append(state.curdoc)
+            called.set()
+
+        futures = [pool.submit(lambda: state.curdoc) for _ in range(4)]
+        futures[-1].add_done_callback(on_done)
+        assert [f.result() for f in futures] == [None] * 4
+        # Done callbacks run on the worker after result() waiters are woken
+        assert called.wait(5)
+        assert done_callback == [None]
+    finally:
+        pool.shutdown(_shared=False)
+
+
+def test_thread_pool_tasks_do_not_share_context():
+    var = ContextVar('var', default=None)
+    pool = _SharedThreadPoolExecutor(max_workers=1)
+    try:
+        pool.submit(var.set, 'leaked').result()
+        assert pool.submit(var.get).result() is None
+    finally:
+        pool.shutdown(_shared=False)
+
+
+async def test_thread_pool_to_thread_keeps_callers_context(threads):
+    state._install_thread_pool()
+    doc = Document()
+    with set_curdoc(doc):
+        result = await asyncio.to_thread(lambda: state.curdoc)
+    assert result is doc
+
+
+def test_stoppable_thread_does_not_inherit_curdoc():
+    seen = []
+    thread = StoppableThread(io_loop=None, target=lambda: seen.append(state.curdoc))
+    with set_curdoc(Document()):
+        thread.start()
+    thread.join(5)
+    assert seen == [None]
+
+
+@pytest.mark.parametrize('threaded', [False, True])
+async def test_schedule_task_does_not_run_in_scheduling_session(threaded, threads):
+    seen = []
+
+    def task():
+        seen.append(state.curdoc)
+
+    with set_curdoc(Document()):
+        state.schedule_task('scheduled_from_session', task, period='1s', threaded=threaded)
+    try:
+        await async_wait_until(lambda: len(seen) > 0)
+    finally:
+        state.cancel_task('scheduled_from_session')
+    assert seen[0] is None
+
+
+async def test_global_periodic_callback_does_not_run_in_starting_session():
+    seen = []
+    cb = PeriodicCallback(
+        callback=lambda: seen.append(state.curdoc), period=10, session_scoped=False
+    )
+    with set_curdoc(Document()):
+        cb.start()
+    try:
+        await async_wait_until(lambda: len(seen) > 0)
+    finally:
+        cb.stop()
+    assert seen[0] is None
+
+
+def test_schedule_task_from_concurrent_threads_schedules_once(monkeypatch):
+    barrier = threading.Barrier(2)
+
+    class Scheduled(dict):
+        def __contains__(self, key):
+            contains = super().__contains__(key)
+            try:
+                # Both calls check for the name before either stores it
+                barrier.wait(0.5)
+            except threading.BrokenBarrierError:
+                pass
+            return contains
+
+    scheduled = []
+    monkeypatch.setattr(_state, '_scheduled', Scheduled())
+    monkeypatch.setattr(state, '_call_later', lambda *args, **kwargs: scheduled.append(args))
+
+    def task():
+        pass
+
+    threads = [
+        threading.Thread(target=state.schedule_task, args=('concurrent', task), kwargs={'period': '1s'})
+        for _ in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+
+    assert len(scheduled) == 1
+
+
+@pytest.mark.xdist_group(name="server")
+def test_schedule_task_from_thread_without_loop_runs_on_server():
+    serve_and_request(Markdown('a'))
+    calls = []
+
+    def task():
+        calls.append(1)
+
+    thread = threading.Thread(
+        target=state.schedule_task, args=('from_thread', task), kwargs={'period': '1s'}
+    )
+    thread.start()
+    thread.join(5)
+    try:
+        wait_until(lambda: len(calls) > 0)
+    finally:
+        state.cancel_task('from_thread')
+
+
+def test_periodic_callback_count_from_overlapping_threaded_runs():
+    calls = []
+    cb = PeriodicCallback(callback=lambda: calls.append(1), period=10, count=200)
+    with param.discard_events(cb):
+        cb.running = True
+    n_threads = 8
+    barrier = threading.Barrier(n_threads)
+
+    def run():
+        barrier.wait(5)
+        for _ in range(100):
+            cb._exec_callback()
+
+    threads = [threading.Thread(target=run) for _ in range(n_threads)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    assert len(calls) == 200
+
+
+def test_add_periodic_callback_from_concurrent_threads(monkeypatch):
+    doc = Document()
+    barrier = threading.Barrier(2)
+
+    class Periodic(weakref.WeakKeyDictionary):
+        def __contains__(self, key):
+            contains = super().__contains__(key)
+            try:
+                barrier.wait(0.5)
+            except threading.BrokenBarrierError:
+                pass
+            return contains
+
+    monkeypatch.setattr(_state, '_periodic', Periodic())
+    added = []
+
+    def add():
+        with set_curdoc(doc):
+            added.append(state.add_periodic_callback(lambda: None, start=False))
+
+    threads = [threading.Thread(target=add) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+
+    assert state._periodic[doc] == added or state._periodic[doc] == added[::-1]

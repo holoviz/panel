@@ -605,16 +605,18 @@ def test_own_document_lock_restores_outer_owner():
 
 
 def test_thread_pool_tasks_do_not_inherit_document_lock():
-    from panel.io.state import _run_without_document_lock
+    from panel.io.state import _SharedThreadPoolExecutor
 
-    seen = []
+    pool = _SharedThreadPoolExecutor(max_workers=1)
     token = state._document_lock.set(object())
     try:
-        _run_without_document_lock(lambda: seen.append(state._document_lock.get()))
+        future = pool.submit(state._document_lock.get)
     finally:
         state._document_lock.reset(token)
-
-    assert seen == [None]
+    try:
+        assert future.result() is None
+    finally:
+        pool.shutdown(_shared=False)
 
 
 @pytest.mark.xdist_group(name="server")

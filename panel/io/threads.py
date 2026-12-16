@@ -7,6 +7,8 @@ import threading
 import typing as t
 import weakref
 
+from contextvars import Context
+
 from tornado.ioloop import IOLoop
 
 from .state import state
@@ -63,7 +65,9 @@ class StoppableThread(threading.Thread):
     def start(self) -> None:
         _register_exit_hook()
         _started_threads.add(self)
-        super().start()
+        # Threads inherit the caller's context on free-threaded builds
+        # (sys.flags.thread_inherit_context), a server must not.
+        Context().run(super().start)
 
     def run(self) -> None:
         if hasattr(self, '_target'):
