@@ -483,7 +483,41 @@ def test_ui_reference_material_page_binds_pn_for_pmui_only_imports(panel_ui, tmp
 
     page = _ui_reference()._material_page(notebook, tmp_path, panel_ui)
 
-    assert "import panel as pn\nimport panel.ui\npn.ui.Dialog()" in page
+    assert "import panel.ui, panel as pn\npn.ui.Dialog()" in page
+
+
+@doc_available
+@pytest.mark.parametrize("cells", [
+    (
+        "import panel",
+        "def example(pn):\n    import panel_material_ui as pmui\n    return pmui.Dialog()\nexample(panel)",
+    ),
+    (
+        "def example():\n    from panel_material_ui import COLORS, Dialog\n    return Dialog()\nexample()",
+    ),
+    ("import panel_material_ui as pmui", "pmui.Dialog()", "import panel as pn"),
+])
+def test_ui_reference_material_codes_run_in_order(panel_ui, tmp_path, cells):
+    notebook = _write_notebook(tmp_path / "Dialog.ipynb", *(("code", cell) for cell in cells))
+    module = _ui_reference()
+
+    codes, _ = module._material_codes(module._cells(notebook), panel_ui)
+
+    namespace = {}
+    for code in codes:
+        exec(compile(code, str(notebook), "exec"), namespace)
+
+
+@doc_available
+@pytest.mark.parametrize("code", [
+    "import panel as pn\npn.ui.layout.modal.Dialog()",
+    "from panel.ui.layout.modal import Dialog as D\nD()",
+])
+def test_ui_reference_material_page_ignores_unexported_imports(panel_ui, tmp_path, code):
+    notebook = _write_notebook(tmp_path / "layouts" / "Dialog.ipynb", ("code", code))
+
+    with pytest.raises(ValueError, match="does not demonstrate"):
+        _ui_reference()._material_page(notebook, tmp_path, panel_ui)
 
 
 @doc_available

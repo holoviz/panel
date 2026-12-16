@@ -124,6 +124,11 @@ def _ui_member(module, name, ui):
     return obj
 
 
+def _public_component(module, name, obj, ui):
+    # A module may import a component for internal use without exporting it
+    return name in getattr(module, '__all__', ()) and name in ui.__all__ and obj is getattr(ui, name)
+
+
 def _ui_module(dotted, ui):
     module = ui
     for name in dotted.split('.')[2:]:
@@ -158,8 +163,8 @@ def _material_codes(cells, ui):
                     if _is_ui_namespace(obj, ui):
                         namespaces[local] = obj
                     else:
-                        exported = alias.name in ui.__all__ and obj is getattr(ui, alias.name)
-                        components[local] = alias.name if exported else None
+                        public = _public_component(module, alias.name, obj, ui)
+                        components[local] = alias.name if public else None
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == 'panel' and alias.asname in (None, 'pn'):
@@ -172,8 +177,6 @@ def _material_codes(cells, ui):
                     elif alias.name == 'panel_material_ui':
                         pmui_bound = True
                         material_imported |= alias.asname == 'pmui'
-    # PMUI references are rewritten to pn.ui, which the notebook may not have bound
-    bind_pn = pmui_bound and 'pn' not in roots
     if pmui_bound:
         roots.add('pn')
 
@@ -190,7 +193,8 @@ def _material_codes(cells, ui):
         obj = None if parent is None else getattr(parent, node.attr, None)
         return obj if _is_ui_namespace(obj, ui) else None
 
-    panel_import = 'import panel as pn\nimport panel.ui' if bind_pn else 'import panel.ui'
+    # One statement keeps the indentation and binds pn in the scope PMUI was bound in
+    panel_import = 'import panel.ui, panel as pn'
     codes = []
     used = set()
     for cell in cells:
@@ -215,7 +219,7 @@ def _material_codes(cells, ui):
                 imports = [alias.name for alias in node.names]
                 replacement = panel_import
                 if 'COLORS' in imports:
-                    replacement += '\nCOLORS = ["default", "primary", "secondary", "error", "info", "success", "warning", "light", "dark", "danger"]'
+                    replacement += '; COLORS = ["default", "primary", "secondary", "error", "info", "success", "warning", "light", "dark", "danger"]'
                 spans.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset, replacement))
             elif isinstance(node, ast.ImportFrom) and node.module and node.module.startswith('panel_material_ui.'):
                 if any(alias.name in ui.__all__ or alias.asname for alias in node.names):
@@ -246,7 +250,7 @@ def _material_codes(cells, ui):
                     continue
                 if isinstance(node.ctx, (ast.Store, ast.Del)):
                     raise ValueError(f'Component is reassigned: {node.attr}')
-                if node.attr in ui.__all__ and obj is getattr(ui, node.attr):
+                if _public_component(module, node.attr, obj, ui):
                     used.add(node.attr)
             elif (isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))
                   and node.id in imported | components.keys() | namespaces.keys() | {'pmui'}):
