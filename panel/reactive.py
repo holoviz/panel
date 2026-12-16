@@ -14,6 +14,7 @@ import pathlib
 import re
 import sys
 import textwrap
+import threading
 import typing as t
 import uuid
 
@@ -61,7 +62,7 @@ from .util.dataframe import (
 )
 from .util.parameters import watch_ref_weakly, watch_weakly
 from .viewable import (
-    Child, Children, Layoutable, Renderable, Viewable,
+    _SYNC_CLOCK, Child, Children, Layoutable, Renderable, Viewable,
 )
 
 if t.TYPE_CHECKING:
@@ -283,6 +284,10 @@ class Syncable(Renderable):
         # A dictionary of parameter changes being processed
         self._in_process__events = {}
 
+        # The _SYNC_CLOCK value and thread of the last change of each
+        # parameter applied to the models
+        self._sync_versions: dict[str, tuple[int, int]] = {}
+
         # Whether the component is watching the stylesheets
         self._watching_stylesheets = False
 
@@ -463,23 +468,76 @@ class Syncable(Renderable):
         by changes in the manual params.
         """
 
+    def _stamp_sync(self, events: Iterable[param.parameterized.Event]) -> None:
+        stamp = (next(_SYNC_CLOCK), threading.get_ident())
+        versions = self._sync_versions
+        for event in events:
+            versions[event.name] = stamp
+
     def _update_manual(self, *events: param.parameterized.Event) -> None:
+        self._stamp_sync(events)
         for ref, (model, parent) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
-                continue
-            viewable, root, doc, comm = state._views[ref]
-            if comm or state._unblocked(doc):
-                with unlocked():
-                    self._manual_update(events, model, doc, root, parent, comm)
-                if comm and 'embedded' not in root.tags:
-                    push(doc, comm)
+            self._apply_manual_update(events, ref, model, parent)
+
+    def _apply_manual_update(
+        self, events: tuple[param.parameterized.Event, ...], ref: str,
+        model: Model, parent: Model | None
+    ) -> None:
+        view = state._views.get(ref)
+        if view is None or ref in state._fake_roots:
+            return
+        viewable, root, doc, comm = view
+        if comm or state._unblocked(doc):
+            with unlocked():
+                self._manual_update(events, model, doc, root, parent, comm)
+            if comm and 'embedded' not in root.tags:
+                push(doc, comm)
+        else:
+            cb = partial(self._manual_update, events, model, doc, root, parent, comm)
+            if doc.session_context:
+                with set_curdoc(doc):
+                    state.execute(cb, schedule=True)
             else:
-                cb = partial(self._manual_update, events, model, doc, root, parent, comm)
-                if doc.session_context:
-                    with set_curdoc(doc):
-                        state.execute(cb, schedule=True)
-                else:
-                    cb()
+                cb()
+
+    def _resync(self, ref: str, since: int) -> None:
+        versions = self._sync_versions
+        rendered = self._models.get(ref)
+        if not versions or rendered is None:
+            return
+        # Changes made by the rendering thread itself, e.g. by hooks
+        # run during the render, are not changes the render missed
+        ident = threading.get_ident()
+        changed = [
+            name for name, (version, thread) in versions.copy().items()
+            if version > since and thread != ident
+        ]
+        if not changed:
+            return
+        model, parent = rendered
+        events = {
+            name: param.parameterized.Event(
+                what='value', name=name, obj=self, cls=type(self),
+                old=getattr(self, name), new=getattr(self, name), type='changed'
+            ) for name in changed
+        }
+        if 'objects' in events:
+            event = events['objects']
+            old = model.__dict__.pop('_panel_old_objects', event.old)
+            events['objects'] = event._replace(old=old)
+        manual = tuple(e for e in events.values() if e.name in self._manual_params)
+        if manual:
+            self._apply_manual_update(manual, ref, model, parent)
+        synced = self._synced_params
+        events = {name: event for name, event in events.items() if name in synced}
+        if not events:
+            return
+        view = state._views.get(ref)
+        doc = model.document if view is None else view[2]
+        with set_curdoc(doc), stylesheet_scope(doc):
+            properties = self._update_properties(*events.values(), doc=doc)
+        if properties:
+            self._apply_update(events, properties, model, ref)
 
     def _scheduled_update_model(
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
@@ -498,9 +556,13 @@ class Syncable(Renderable):
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
         model: Model, ref: str
     ) -> bool:
-        if ref not in state._views or ref in state._fake_roots:
+        view = state._views.get(ref)
+        if view is None or ref in state._fake_roots:
+            if view is None and 'objects' in events and ref not in state._fake_roots:
+                # A resync needs the original children to release models removed during rendering.
+                model.__dict__.setdefault('_panel_old_objects', events['objects'].old)
             return True
-        viewable, root, doc, comm = state._views[ref]
+        viewable, root, doc, comm = view
         # bokeh destroys the Document, clearing its models, before Panel's
         # session_destroyed callbacks drop the views, so watchers firing in
         # between must not touch the models.
@@ -632,15 +694,17 @@ class Syncable(Renderable):
             self.param.trigger('stylesheets')
 
     def _param_change(self, *events: param.parameterized.Event) -> None:
+        self._stamp_sync(events)
         named_events = {event.name: event for event in events}
         for ref, (model, _) in self._models.copy().items():
             # Resolve the design and config of the session the model was
             # rendered in, not the session that triggered the change.
-            doc = state._views[ref][2] if ref in state._views else model.document
+            view = state._views.get(ref)
+            doc = model.document if view is None else view[2]
             with set_curdoc(doc), stylesheet_scope(doc):
                 properties = self._update_properties(*events, doc=doc)
             if not properties:
-                return
+                continue
             self._apply_update(named_events, properties, model, ref)
 
     def _process_events(self, events: dict[str, t.Any]) -> None:
@@ -1192,10 +1256,11 @@ class Reactive(Syncable, Viewable):
             Event(model=model, **event_kwargs)
         """
         for ref, (model, _) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
+            view = state._views.get(ref)
+            if view is None or ref in state._fake_roots:
                 continue
             event = Event(model=model, **event_kwargs)
-            _viewable, root, doc, comm = state._views[ref]
+            _viewable, root, doc, comm = view
             if comm or state._unblocked(doc) or not doc.session_context:
                 with unlocked():
                     doc.callbacks.send_event(event)
@@ -1789,6 +1854,15 @@ class ReactiveMetaBase(ParameterizedMetaclass):
     _loaded_extensions: t.ClassVar[set[str]] = set()
 
     _name_counter: t.ClassVar[Counter] = Counter()
+    _name_counter_lock: t.ClassVar[threading.Lock] = threading.Lock()
+
+    @staticmethod
+    def _unique_model_name(name: str) -> str:
+        # Classes are defined concurrently when sessions run an app script
+        # declaring them, and two of them must not share a model name
+        with ReactiveMetaBase._name_counter_lock:
+            ReactiveMetaBase._name_counter[name] += 1
+            return f'{name}{ReactiveMetaBase._name_counter[name]}'
 
 
 class ReactiveHTMLMetaclass(ReactiveMetaBase):
@@ -1901,8 +1975,7 @@ class ReactiveHTMLMetaclass(ReactiveMetaBase):
         ignored.remove('name')
 
         # Create model with unique name
-        ReactiveHTMLMetaclass._name_counter[name] += 1
-        model_name = f'{name}{ReactiveHTMLMetaclass._name_counter[name]}'
+        model_name = ReactiveMetaBase._unique_model_name(name)
 
         mcs._data_model = construct_data_model(
             mcs, name=model_name, ignore=ignored, types=types

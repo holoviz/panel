@@ -4,6 +4,7 @@ try:
 except ImportError:
     hv = None
 
+import threading
 import typing as t
 
 import param
@@ -15,7 +16,9 @@ from bokeh.plotting import figure
 from panel.custom import JSComponent
 from panel.io.state import set_curdoc
 from panel.layout import Row
-from panel.links import Callback, CallbackGenerator, Link
+from panel.links import (
+    Callback, CallbackGenerator, JSLinkCallbackGenerator, Link,
+)
 from panel.pane import Bokeh, HoloViews
 from panel.reactive import Reactive
 from panel.tests.util import hv_available
@@ -578,3 +581,55 @@ def test_appending_unlinked_children_skips_link_processing(document, comm, monke
         row.append(Div(text='unlinked'))
 
     assert not processed
+
+
+class _LinkingOnAccessLink(Link):
+    """
+    Registers a link on a new source whenever its target is looked up,
+    like another session building its app while this one renders.
+    """
+
+    @property
+    def target(self):
+        if getattr(self, 'linked', None) is not None:
+            source = TextInput()
+            self.linked.append(source)
+            source.jslink(self.linked[0], value='value')
+        return super().target
+
+_LinkingOnAccessLink.register_callback(callback=JSLinkCallbackGenerator)
+
+
+def test_process_callbacks_while_other_session_links(document, comm):
+    target = TextInput()
+    row = Row(target)
+    row.get_root(document, comm)
+    source = TextInput()
+    link = _LinkingOnAccessLink(source, target, properties={'value': 'value'})
+    link.linked = [target]
+    try:
+        row.append(source)
+    finally:
+        link.linked = None
+        link.unlink()
+
+    assert len(row.objects) == 2
+
+
+def test_concurrent_jslink_on_shared_source_keeps_all_links():
+    n_threads = 8
+    for _ in range(50):
+        source = TextInput()
+        targets = [TextInput() for _ in range(n_threads)]
+        barrier = threading.Barrier(n_threads, timeout=5)
+
+        def link(target, source=source, barrier=barrier):
+            barrier.wait()
+            source.jslink(target, value='value')
+
+        threads = [threading.Thread(target=link, args=(t,)) for t in targets]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        assert len(Callback.registry[source]) == n_threads

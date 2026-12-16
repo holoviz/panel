@@ -251,3 +251,19 @@ def test_template_notifications_keep_zero_fixed_size(sizing_mode, document, comm
         assert model.sizing_mode == 'fixed'
         assert model.width == 0
         assert model.height == 0
+
+
+def test_template_render_while_other_session_adds_to_main(document, comm):
+    tmpl = BootstrapTemplate()
+
+    class AddsToMain(Markdown):
+        # Another session's callback appends to the shared template
+        # while this session renders it
+        def get_root(self, *args, **kwargs):
+            tmpl.main.append(Markdown('Added'))
+            return super().get_root(*args, **kwargs)
+
+    tmpl.main.append(AddsToMain('A'))
+    tmpl._init_doc(document, comm, notebook=True)
+
+    assert len(tmpl.main) == 2

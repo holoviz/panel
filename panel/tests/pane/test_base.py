@@ -333,3 +333,16 @@ def test_get_pane_type_picks_up_late_subclass_and_releases_it():
     gc.collect()
     assert ref() is None, 'the dispatch cache must not keep pane classes alive'
     assert PaneBase.get_pane_type(1j) is Str
+
+
+def test_scheduled_pane_update_after_session_destroyed(document, comm):
+    pane = Markdown('A')
+    row = Row(pane)
+    root = row.get_root(document, comm)
+    ref = root.ref['id']
+    parent = pane._models[ref][1]
+    pane._cleanup(root)
+
+    pane._update_object(ref, document, root, parent, comm)
+
+    assert ref not in pane._models
