@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import pickle
 import threading
 import unittest.mock
+import weakref
 
 from functools import partial
 
@@ -19,7 +22,7 @@ from panel.io.document import _cleanup_doc
 from panel.io.loading import loading_css
 from panel.io.resources import stylesheet_url
 from panel.io.state import set_curdoc, state
-from panel.layout import Tabs, WidgetBox
+from panel.layout import Column, Tabs, WidgetBox
 from panel.pane import Markdown
 from panel.reactive import Reactive, ReactiveHTML, drop_default_properties
 from panel.viewable import Viewable
@@ -1387,6 +1390,37 @@ async def test_shared_component_changes_processed_per_document():
     assert model_b.value == 'b'
     assert not widget._events
 
+async def test_shared_component_keeps_pending_edit_when_moved_between_layouts():
+    widget = TextInput(value='old')
+    source, target = Column(widget), Column()
+    (doc,), scheduled = _scheduling_server_docs(1)
+    doc.session_context.server_context = None
+    root = Column(source, target).get_root(doc)
+    doc.add_root(root)
+    seen = []
+    widget.param.watch(lambda event: seen.append(event.new), 'value')
+
+    root.children[0].children[0].value = 'typed'
+    with set_curdoc(doc):
+        source.remove(widget)
+        target.append(widget)
+    moved = root.children[1].children[0]
+    await _run_scheduled(scheduled)
+
+    assert widget.value == 'typed'
+    assert moved.value == 'typed'
+    assert seen == ['typed']
+
+def test_pending_edits_are_not_pickled():
+    widget = TextInput(value='old')
+    doc = Document()
+    widget._events[doc] = {'value': 'pending'}
+
+    restored = pickle.loads(pickle.dumps(widget))
+
+    assert restored.value == 'old'
+    assert not restored._events
+
 def test_shared_component_cleanup_keeps_events_for_another_root():
     widget = TextInput()
     doc = Document()
@@ -1407,8 +1441,12 @@ def test_shared_component_cleanup_discards_only_closed_session_events():
     widget._events[doc_a] = {'value': 'a'}
     widget._events[doc_b] = {'value': 'b'}
 
+    ref = weakref.ref(doc_a)
     _cleanup_doc(doc_a, destroy=True)
+    del doc_a
+    gc.collect()
 
+    assert ref() is None
     assert widget._events == {doc_b: {'value': 'b'}}
 
 def test_other_session_update_keeps_in_process_events():

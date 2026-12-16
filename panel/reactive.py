@@ -228,6 +228,13 @@ def _on_event(model: Model, events: Sequence[str], callback: Callable[[Event], N
     model.subscribed_events.update(events)
 
 
+class _PendingEvents(WeakKeyDictionary['Document', dict[str, t.Any]]):
+
+    def __reduce__(self):
+        # Session callbacks and their pending edits do not survive pickling.
+        return type(self), ()
+
+
 class Syncable(Renderable):
     """
     Syncable is an extension of the Renderable object which can not
@@ -287,8 +294,8 @@ class Syncable(Renderable):
         self._themer = None
         super().__init__(**params)
 
-        # Pending frontend property changes per Document
-        self._events: dict[Document, dict[str, t.Any]] = {}
+        # A widget can lose its last model during a move within a live session.
+        self._events = _PendingEvents()
 
         # Model properties per root ref last changed from Python rather
         # than from the frontend
@@ -462,6 +469,12 @@ class Syncable(Renderable):
             return
         ref = root.ref['id']
 
+        # A newly built model hasn't seen the pending edits, so they aren't echoes.
+        if self._events:
+            with _EVENTS_LOCK:
+                if pending := self._events.get(doc):
+                    self._python_changed.setdefault(ref, set()).update(pending)
+
         # One callback per subpath is shared by all its properties
         callbacks: dict[str | None, Callable[..., None]] = {}
         for p in properties:
@@ -633,12 +646,6 @@ class Syncable(Renderable):
         if ref in self._models:
             model, _ = self._models.pop(ref, None)
             self._cleanup_model_callbacks(model, ref)
-        if self._events:
-            view = state._views.get(ref)
-            doc = view[2] if view else root.document
-            if doc is not None and not any(m.document is doc for m, _ in self._models.copy().values()):
-                with _EVENTS_LOCK:
-                    self._events.pop(doc, None)
         if not self._models and self._watching_stylesheets:
             self._watching_stylesheets.set()
             if self._watching_stylesheets in state._watch_events:
