@@ -233,6 +233,28 @@ def test_generic_oauth_via_prefix_stripping_proxy(py_file, page, server, root_pa
     assert not [(code, uri) for code, uri in proxy['requests'] if code >= 400]
 
 
+def test_generic_oauth_via_path_remapping_proxy(py_file, page):
+    write_file(USER_APP, py_file.file)
+    app_name = os.path.basename(py_file.name)[:-3]
+
+    with proxied_oauth_provider(path_map={'app': app_name}) as proxy:
+        base = f"http://localhost:{proxy['port']}/proxy"
+        cmd = [
+            *_generic_oauth_args(proxy), '--use-xheaders', '--cookie-path', '/proxy',
+            py_file.name,
+        ]
+        with run_panel_serve(cmd) as process:
+            proxy['upstream'] = wait_for_port(process.stdout)
+            page.goto(f'{base}/app')
+
+            expect(page.locator('.markdown')).to_have_text(proxy['user'], timeout=10000)
+            expect(page).to_have_url(f'{base}/app')
+            assert proxy['websockets'] == ['/proxy/app/ws']
+            assert proxy['redirect_uris'] == [base]
+
+    assert not [(code, uri) for code, uri in proxy['requests'] if code >= 400]
+
+
 @linux_only
 @linux_only
 def test_generic_oauth_with_root_path_accessed_directly(py_file, page):

@@ -58,6 +58,7 @@ With `--use-xheaders` Panel reads the following headers:
 | `X-Forwarded-Proto` | The protocol, `http` or `https` |
 | `X-Forwarded-Host` | The public host, if the proxy does not pass on the `Host` header |
 | `X-Forwarded-Prefix` (or `X-Script-Name`) | The path prefix the proxy stripped |
+| `X-Forwarded-Uri` | The original request URI when the proxy also renames an app path |
 | `X-Forwarded-For` | The address of the client |
 
 Some proxies set these on their own, e.g. the `StripPrefix` middleware of Traefik adds `X-Forwarded-Prefix`. `X-Script-Name` is only read if `X-Forwarded-Prefix` is not set. If several proxies are chained and each appends to a header, the first value is used. A value that is not a plain host or a plain absolute path is ignored and logged as a warning.
@@ -90,6 +91,25 @@ location /myapp/ {
 ```
 
 `--prefix` and `--root-path` may be combined if the proxy strips only part of the path.
+
+### The proxy renames an app path
+
+If the public path `/site/report` reaches Panel as `/dashboard`, the prefix
+alone cannot describe the redirect back to the app. Start Panel with
+`--use-xheaders` and have the proxy send the original request URI in
+`X-Forwarded-Uri`, alongside `X-Forwarded-Prefix: /site`:
+
+```nginx
+proxy_set_header X-Forwarded-Prefix /site;
+proxy_set_header X-Forwarded-Uri $request_uri;
+```
+
+Route `/site/report` and its subpaths to `/dashboard` and its subpaths.
+Also route `/site/login` and `/site/static` to the corresponding Panel paths.
+Panel then sends unauthenticated users to `/site/login` with
+`next=/site/report`, and the OAuth callback returns them to `/site/report`.
+If you set `--cookie-path`, use the public path, such as `/site`, so the
+browser sends the authentication cookie to the app.
 
 ## OAuth behind a proxy
 

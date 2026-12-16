@@ -24,7 +24,7 @@ PREFIX_HEADERS = ('X-Forwarded-Prefix', 'X-Script-Name')
 
 HOST_HEADER = 'X-Forwarded-Host'
 
-PROXY_HEADERS = (*PREFIX_HEADERS, HOST_HEADER, 'X-Forwarded-For', 'X-Forwarded-Proto')
+PROXY_HEADERS = (*PREFIX_HEADERS, HOST_HEADER, 'X-Forwarded-For', 'X-Forwarded-Proto', 'X-Forwarded-Uri')
 
 _HOST_RE = re.compile(r'^(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$')
 
@@ -91,6 +91,26 @@ def forwarded_host(headers: Mapping[str, str]) -> str | None:
     return None
 
 
+def forwarded_uri(headers: Mapping[str, str]) -> str | None:
+    """The original request path supplied by a trusted reverse proxy."""
+    value = _header(headers, 'X-Forwarded-Uri')
+    if not value:
+        return None
+    parsed = urlsplit(value)
+    path = parsed.path
+    checked_path = path[:-1] if path.endswith('/') and path != '/' else path
+    segments = path.split('/')
+    if (
+        value.isprintable() and '\\' not in value and '#' not in value
+        and (path == '/' or _PATH_RE.fullmatch(checked_path))
+        and '.' not in segments and '..' not in segments
+        and not parsed.scheme and not parsed.netloc
+    ):
+        return path
+    log.warning("Ignoring invalid X-Forwarded-Uri header: %r", value)
+    return None
+
+
 def uses_xheaders(handler: RequestHandler) -> bool:
     """
     Whether the server was told to trust the headers set by a proxy.
@@ -139,6 +159,10 @@ def external_path(handler: RequestHandler, path: str) -> str:
     requested. Requests reaching the server through an ASGI root path
     already include it.
     """
+    request_path = handler.request.path
+    original_path = forwarded_uri(handler.request.headers) if uses_xheaders(handler) else None
+    if original_path and (path == request_path or path.startswith((f'{request_path}/', f'{request_path}?'))):
+        return original_path + path[len(request_path):]
     root = root_path(handler)
     if not root or path == root or path.startswith((f'{root}/', f'{root}?')):
         return path
@@ -184,14 +208,15 @@ def login_redirect_url(handler: RequestHandler, login_url: str) -> str:
     The URL to send an unauthenticated request to. It is relative to
     the request, so that it is valid whether the request was proxied
     or not, unless the request is known to have come through a proxy
-    serving the server on a root path. The absolute URL returned in
+    declaring a root path or the original URI. The absolute URL returned in
     that case is also correct if the proxy dropped a trailing slash.
     """
     if not login_url.startswith('/') or login_url.startswith('//'):
         return login_url
     target = (getattr(handler.application, 'prefix', None) or '') + login_url
     request = handler.request
-    if not (root_path(handler) and _is_proxied(handler)):
+    original_path = forwarded_uri(request.headers) if uses_xheaders(handler) else None
+    if not (_is_proxied(handler) and (root_path(handler) or original_path)):
         return relative_url(request.path, target)
     url = external_path(handler, target)
     if '?' not in url:

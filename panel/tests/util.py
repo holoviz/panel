@@ -769,6 +769,10 @@ class _PrefixProxyMixin:
         self.proxy = proxy
 
     def _upstream(self, scheme, path):
+        for public, internal in self.proxy.get('path_map', {}).items():
+            if path == public or path.startswith(f'{public}/'):
+                path = internal + path[len(public):]
+                break
         query = f'?{self.request.query}' if self.request.query else ''
         return f"{scheme}://localhost:{self.proxy['upstream']}/{path}{query}"
 
@@ -782,6 +786,11 @@ class _PrefixProxyMixin:
         headers['X-Forwarded-Proto'] = self.request.protocol
         if self.proxy.get('forward_prefix', True):
             headers['X-Forwarded-Prefix'] = self.proxy['prefix']
+        for public in self.proxy.get('path_map', {}):
+            public_path = f"{self.proxy['prefix']}/{public}"
+            if self.request.path == public_path or self.request.path.startswith(f'{public_path}/'):
+                headers['X-Forwarded-Uri'] = self.request.uri
+                break
         headers.update(self.proxy.get('headers', {}))
         return headers
 

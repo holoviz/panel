@@ -8,7 +8,7 @@ from tornado.web import HTTPError
 from panel.auth import OAuthLoginHandler, _default_next_url, _validate_next_url
 from panel.config import config
 from panel.io.proxy import (
-    external_path, external_url, forwarded_host, forwarded_prefix,
+    external_path, external_url, forwarded_host, forwarded_prefix, forwarded_uri,
     login_redirect_url, relative_url, root_path,
 )
 from panel.io.state import state
@@ -85,6 +85,22 @@ def test_forwarded_host(value, expected):
     assert forwarded_host({'X-Forwarded-Host': value}) == expected
 
 
+@pytest.mark.parametrize('value, expected', [
+    ('/proxy/app?x=1', '/proxy/app'),
+    ('/app', '/app'),
+    ('/app/', '/app/'),
+    ('/', '/'),
+    ('/app//', None),
+    ('//evil.org/app', None),
+    ('https://evil.org/app', None),
+    ('/app/../login', None),
+    ('/app\\evil.org', None),
+    ('/app#fragment', None),
+])
+def test_forwarded_uri(value, expected):
+    assert forwarded_uri({'X-Forwarded-Uri': value}) == expected
+
+
 @pytest.mark.parametrize('path, target, expected', [
     ('/', '/login', './login'),
     ('/app', '/login', './login'),
@@ -111,6 +127,25 @@ def test_proxy_headers_are_trusted_with_xheaders():
     assert root_path(handler) == '/proxy'
     assert external_url(handler) == 'https://example.org/proxy'
     assert login_redirect_url(handler, '/login') == '/proxy/login?next=%2Fproxy%2Fapp'
+
+
+def test_remapped_app_path_in_oauth_redirect():
+    headers = {
+        'X-Forwarded-Prefix': '/proxy',
+        'X-Forwarded-Uri': '/proxy/app?x=1',
+    }
+    handler = make_handler('/myapp?x=1', headers=headers, use_xheaders=True)
+    assert external_path(handler, '/myapp?x=1') == '/proxy/app?x=1'
+    assert external_path(handler, '/login') == '/proxy/login'
+    assert login_redirect_url(handler, '/login') == '/proxy/login?next=%2Fproxy%2Fapp%3Fx%3D1'
+    assert _validate_next_url('/proxy/app?x=1', handler) == '/proxy/app?x=1'
+    assert _validate_next_url('/myapp?x=1', handler) == '/proxy/app?x=1'
+
+
+def test_remapped_app_path_requires_xheaders():
+    handler = make_handler('/myapp', headers={'X-Forwarded-Uri': '/app'})
+    assert external_path(handler, '/myapp') == '/myapp'
+    assert login_redirect_url(handler, '/login') == './login'
 
 
 def test_invalid_proxy_headers_fall_back_to_request():
