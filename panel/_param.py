@@ -38,6 +38,17 @@ class Align(Parameter):
             f"horizontal) values for the alignment, not {value!r}."
         )
 
+    def get_range(self) -> dict[str, AlignmentType | tuple[AlignmentType, AlignmentType]]:
+        """Return valid scalar and 2-tuple alignment options for selector widgets."""
+        alignments: tuple[AlignmentType, ...] = t.get_args(AlignmentType)
+        options: dict[str, AlignmentType | tuple[AlignmentType, AlignmentType]] = {
+            v: v for v in alignments
+        }
+        for v1 in alignments:
+            for v2 in alignments:
+                options[f"({v1}, {v2})"] = (v1, v2)
+        return options
+
 
 class Aspect(Parameter):
     """

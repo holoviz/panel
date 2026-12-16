@@ -19,6 +19,7 @@ from bokeh.models import (
 from packaging.version import Version
 
 from panel import config
+from panel._param import Align
 from panel.depends import bind
 from panel.io.state import set_curdoc, state
 from panel.layout import Column, Row, Tabs
@@ -32,8 +33,8 @@ from panel.param import (
 from panel.tests.util import async_wait_until, mpl_available, mpl_figure
 from panel.widgets import (
     AutocompleteInput, Button, Checkbox, DatePicker, DatetimeInput,
-    EditableFloatSlider, EditableRangeSlider, FloatInput, IntInput,
-    LiteralInput, NumberInput, RangeSlider, Tabulator,
+    EditableFloatSlider, EditableRangeSlider, FloatInput, IntInput, IntSlider,
+    LiteralInput, NumberInput, RangeSlider, Select as SelectWidget, Tabulator,
 )
 
 
@@ -474,6 +475,70 @@ def test_integer_param(document, comm):
     assert slider.end == 6
     assert slider.disabled == True
 
+def test_align_param_widget_type():
+    slider = IntSlider()
+    assert Param.widget_type(slider.param['align']) is SelectWidget
+
+
+def test_align_param_scalar(document, comm):
+    class Test(param.Parameterized):
+        align = Align(default='start')
+
+    test = Test()
+    test_pane = Param(test)
+    model = test_pane.get_root(document, comm=comm)
+
+    widget = test_pane._widgets['align']
+    assert isinstance(widget, SelectWidget)
+    assert widget.value == 'start'
+    for val in ('auto', 'start', 'center', 'end'):
+        assert val in widget.options.values()
+
+    select = model.children[1]
+    assert isinstance(select, Select)
+    assert select.value == 'start'
+
+    for val in ('auto', 'center', 'end', 'start'):
+        widget._process_events({'value': val})
+        assert test.align == val
+        assert widget.value == val
+        assert select.value == val
+
+    test.align = 'center'
+    assert widget.value == 'center'
+    assert select.value == 'center'
+
+
+@pytest.mark.parametrize('initial', [('start', 'end'), ('center', 'start')])
+def test_align_param_tuple(document, comm, initial):
+    class Test(param.Parameterized):
+        align = Align(default=initial)
+
+    test = Test()
+    test_pane = Param(test)
+    model = test_pane.get_root(document, comm=comm)
+
+    widget = test_pane._widgets['align']
+    assert isinstance(widget, SelectWidget)
+    assert isinstance(widget.value, tuple)
+    assert widget.value == initial
+
+    label = f'({initial[0]}, {initial[1]})'
+    assert label in widget.options
+    assert widget.options[label] == initial
+
+    select = model.children[1]
+    assert isinstance(select, Select)
+    assert select.value == str(initial)
+
+    widget._process_events({'value': "('center', 'start')"})
+    assert isinstance(test.align, tuple)
+    assert test.align == ('center', 'start')
+    assert widget.value == ('center', 'start')
+
+    with pytest.raises(ValueError):
+        widget._process_events({'value': 'invalid'})
+    assert test.align == ('center', 'start')
 
 def test_object_selector_param(document, comm):
     class Test(param.Parameterized):

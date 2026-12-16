@@ -22,7 +22,7 @@ from panel.pane import Markdown
 from panel.reactive import Reactive, ReactiveHTML, drop_default_properties
 from panel.viewable import Viewable
 from panel.widgets import (
-    Button, Checkbox, IntInput, IntRangeSlider, IntSlider, RangeSlider,
+    Button, Checkbox, IntInput, IntRangeSlider, IntSlider, RangeSlider, Select,
     StaticText, TextInput,
 )
 
@@ -305,6 +305,30 @@ def test_text_input_controls():
 
     assert not len(params1 - params2)
     assert not len(params2 - params1)
+
+@pytest.mark.parametrize('jslink', [True, False])
+@pytest.mark.parametrize('initial', ['start', ('start', 'end')])
+def test_align_controls(document, comm, jslink, initial):
+    slider = IntSlider(align=initial)
+    controls = slider.controls(['align'], jslink=jslink)
+    align_select = controls[1]
+
+    assert isinstance(align_select, Select)
+    assert align_select.value == initial
+
+    controls.get_root(document, comm=comm)
+
+    align_select._process_events({'value': "('center', 'start')"})
+    assert slider.align == ('center', 'start')
+    assert align_select.value == ('center', 'start')
+
+    align_select._process_events({'value': 'end'})
+    assert slider.align == 'end'
+    assert align_select.value == 'end'
+
+    slider.align = 'center'
+    assert align_select.value == 'center'
+
 
 def test_pass_widget_by_reference():
     int_input = IntInput(start=0, end=400, value=42)

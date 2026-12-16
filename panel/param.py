@@ -37,6 +37,7 @@ from param.parameterized import (
 )
 from param.reactive import rx
 
+from ._param import Align
 from .config import config
 from .io import state
 from .io.cache import is_equal
@@ -215,6 +216,7 @@ class Param(Pane):
         to widget class.""")
 
     mapping: t.ClassVar[dict[type[param.Parameter], type[WidgetBase] | Callable[[param.Parameter], type[WidgetBase]]]] = {
+        Align:                   Select,
         param.Action:            Button,
         param.Array:             ArrayInput,
         param.Boolean:           Checkbox,
