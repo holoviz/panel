@@ -8,8 +8,8 @@ from tornado.web import HTTPError
 from panel.auth import OAuthLoginHandler, _default_next_url, _validate_next_url
 from panel.config import config
 from panel.io.proxy import (
-    external_path, external_url, forwarded_host, forwarded_prefix, forwarded_uri,
-    login_redirect_url, relative_url, root_path,
+    external_path, external_url, forwarded_host, forwarded_prefix,
+    forwarded_uri, login_redirect_url, relative_url, root_path,
 )
 from panel.io.state import state
 from panel.util import edit_readonly
