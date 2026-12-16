@@ -699,7 +699,7 @@ def _blocking_completer(items):
         prefixes.append(prefix)
         received.set()
         release.wait(5)
-        return items
+        return [item for item in items if item.startswith(prefix)]
 
     return complete, received, release, prefixes
 
@@ -707,11 +707,21 @@ def _blocking_completer(items):
 def _record_completion_replies(page):
     page.evaluate("""() => {
         const ace = [...Bokeh.documents[0].all_models].find((m) => 'completions' in m.properties)
+        window.completion_requests = 0
         window.completion_replies = 0
+        const trigger_event = ace.trigger_event.bind(ace)
+        ace.trigger_event = (event) => {
+            if (event.values?.data?.action === 'complete') window.completion_requests++
+            trigger_event(event)
+        }
         ace.command.connect((data) => {
             if (data.command === 'complete') window.completion_replies++
         })
     }""")
+
+
+def _wait_for_completion_replies(page):
+    page.wait_for_function('window.completion_replies >= window.completion_requests')
 
 
 def test_code_editor_completion_refilters_before_next_key(page):
@@ -814,6 +824,66 @@ def test_code_editor_completion_escape_while_pending(page, keyboard_accessible):
     if not keyboard_accessible:
         page.keyboard.press('Enter')
         wait_until(lambda: editor.value == 'gro\n', page)
+
+
+def test_code_editor_completion_exact_keyword_typed_while_pending(page):
+    complete, received, release, _ = _blocking_completer(['passenger'])
+    editor = CodeEditor(language='python', completions=complete)
+    serve_component(page, editor)
+    _record_completion_replies(page)
+    page.locator('.ace_content').click()
+    page.keyboard.type('p')
+    assert received.wait(5)
+    page.keyboard.type('ass')
+    page.keyboard.press('Enter')
+    release.set()
+    _wait_for_completion_replies(page)
+    expect(page.locator('.ace_autocomplete')).not_to_be_visible()
+    wait_until(lambda: editor.value == 'pass\n', page)
+
+
+@pytest.mark.parametrize('key', ['Enter', 'Tab'])
+def test_code_editor_completion_accept_exact_keyword_while_pending(page, key):
+    complete, received, release, _ = _blocking_completer(['selection'])
+    editor = CodeEditor(language='sql', completions=complete)
+    serve_component(page, editor)
+    _record_completion_replies(page)
+    page.locator('.ace_content').click()
+    page.keyboard.type('s')
+    assert received.wait(5)
+    page.keyboard.type('elec')
+    popup = page.locator('.ace_autocomplete')
+    expect(popup).to_contain_text('select')
+    page.keyboard.press(key)
+    release.set()
+    _wait_for_completion_replies(page)
+    expect(popup).not_to_be_visible()
+    page.keyboard.press('Enter')
+    wait_until(lambda: editor.value == 'select\n', page)
+
+
+@pytest.mark.parametrize('edit', ['indent', 'paste'])
+def test_code_editor_completion_new_word_while_pending(page, edit):
+    complete, received, release, prefixes = _blocking_completer(['growth', 'revenue'])
+    editor = CodeEditor(completions=complete)
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.type('g')
+    assert received.wait(5)
+    if edit == 'indent':
+        page.keyboard.press('Tab')
+        page.keyboard.type('rev')
+    else:
+        page.locator('.ace_editor:not(.ace_autocomplete)').evaluate(
+            "el => el.env.editor.onPaste(' + rev')"
+        )
+    release.set()
+    popup = page.locator('.ace_autocomplete')
+    expect(popup).to_contain_text('revenue')
+    assert prefixes[-1] == 'rev'
+    page.keyboard.press('Enter')
+    expected = r'g\s+revenue' if edit == 'indent' else r'g \+ revenue'
+    wait_until(lambda: re.fullmatch(expected, editor.value), page)
 
 
 def test_code_editor_format_with_completion_open(page):

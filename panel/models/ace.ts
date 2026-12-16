@@ -14,6 +14,7 @@ import {ID} from "./util"
 import ace_css from "styles/models/ace.css"
 
 const identifier = /[a-zA-Z_0-9$\u00A2-\u2000\u2070-\uFFFF]/
+const word = new RegExp(`^${identifier.source}+$`)
 
 type Position = [number, number]
 type Completion = {value: string, meta?: string}
@@ -191,11 +192,14 @@ export class AcePlotView extends HTMLBoxView {
         // and asks again if the prefix has moved on.
         return
       }
+      const {completions} = completer
       const pending = this._pending != null
       completer.updateCompletions(true)
-      if (pending && !completer.activated && "showPopup" in completer) {
-        // The keywords ran out, but the Python completer may still match.
-        completer.showPopup(editor)
+      // When the keywords run out Python may still match, but a sole exact
+      // match also closes the popup and must stay closed so Enter starts a
+      // new line and an accepted match is not reopened.
+      if (pending && completions.filtered.length === 0) {
+        this._restart_completion()
       }
     }
   }
@@ -244,6 +248,16 @@ export class AcePlotView extends HTMLBoxView {
     this.model.trigger_event(new AceEvent({data: {action: "complete", prefix, request}}))
   }
 
+  _restart_completion(): void {
+    const editor = this._editor
+    const completer = editor.completer!
+    if (identifier.test(editor.session.getPrecedingCharacter()) && "showPopup" in completer) {
+      completer.showPopup(editor)
+    } else {
+      completer.detach()
+    }
+  }
+
   _command(data: Command): void {
     const editor = this._editor
     if (data.command === "focus") {
@@ -256,11 +270,14 @@ export class AcePlotView extends HTMLBoxView {
       const {prefix, callback} = this._pending
       this._pending = undefined
       const {base} = editor.completer!
-      const current = base == null ? prefix : editor.session.getTextRange({start: base, end: editor.getCursorPosition()})
+      const current = editor.session.getTextRange({start: base, end: editor.getCursorPosition()})
       if (current === prefix) {
         callback(null, data.items.map((item) => ({...item, score: 1000})))
-      } else {
+      } else if (word.test(current)) {
         this._request_completions(current, callback)
+      } else {
+        // Indenting or pasting moved the cursor past the anchored word.
+        this._restart_completion()
       }
     } else {
       this._replace(data.text, data.start, data.end)
