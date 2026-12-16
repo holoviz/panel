@@ -1061,9 +1061,10 @@ class Reactive(Syncable, Viewable):
         -------
         A layout of the controls
         """
+        from ._param import Align
         from .layout import Tabs, WidgetBox
         from .param import Param
-        from .widgets import LiteralInput
+        from .widgets import LiteralInput, Select
 
         if parameters:
             linkable = parameters
@@ -1088,9 +1089,29 @@ class Reactive(Syncable, Viewable):
                     widget.serializer = 'json'
             for p in layout_params:
                 widget = style._widgets[p]
-                widget.jslink(self, value=p, bidirectional=p != 'loading')._strict = False
-                if isinstance(widget, LiteralInput):
-                    widget.serializer = 'json'
+                if isinstance(self.param[p], Align) and isinstance(widget, Select):
+                    # Select encodes tuple values as strings on its Bokeh model,
+                    # whereas Bokeh's align property expects a string or 2-element array.
+                    widget.jslink(self, code={
+                        'value': (
+                            "const m = /^\\('([^']+)', '([^']+)'\\)$/.exec(source.value); "
+                            "const next = m ? [m[1], m[2]] : source.value; "
+                            "if (Array.isArray(next) ? (!Array.isArray(target.align) || "
+                            "target.align[0] !== next[0] || target.align[1] !== next[1]) "
+                            ": target.align !== next) { target.align = next; }"
+                        )
+                    })._strict = False
+                    self.jslink(widget, code={
+                        'align': (
+                            "const next = Array.isArray(source.align) ? "
+                            "`('${source.align[0]}', '${source.align[1]}')` : source.align; "
+                            "if (target.value !== next) { target.value = next; }"
+                        )
+                    })._strict = False
+                else:
+                    widget.jslink(self, value=p, bidirectional=p != 'loading')._strict = False
+                    if isinstance(widget, LiteralInput):
+                        widget.serializer = 'json'
 
         if params and layout_params:
             return Tabs(controls.layout[0], style.layout[0])

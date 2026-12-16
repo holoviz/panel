@@ -330,6 +330,63 @@ def test_align_controls(document, comm, jslink, initial):
     assert align_select.value == 'center'
 
 
+def test_align_controls_jslink_callbacks(document, comm):
+    import json
+    import shutil
+    import subprocess
+
+    from panel.layout import Row
+
+    slider = IntSlider(align=('start', 'end'))
+    controls = slider.controls(['align'], jslink=True)
+    align_select = controls[1]
+
+    row = Row(slider, controls)
+    root = row.get_root(document, comm=comm)
+    ref = root.ref['id']
+    m_slider = slider._models[ref][0]
+    m_select = align_select._models[ref][0]
+
+    assert m_select.value == "('start', 'end')"
+    assert m_slider.align == ('start', 'end')
+
+    forward_cbs = m_select.js_property_callbacks.get('change:value', [])
+    reverse_cbs = m_slider.js_property_callbacks.get('change:align', [])
+    assert len(forward_cbs) == 1
+    assert len(reverse_cbs) == 1
+    fwd_code = forward_cbs[0].code
+    rev_code = reverse_cbs[0].code
+    assert 'Array.isArray' in fwd_code
+    assert 'target.align = next' in fwd_code
+    assert 'Array.isArray(source.align)' in rev_code
+    assert 'target.value = next' in rev_code
+
+    node = shutil.which('node')
+    if node:
+        js_check = (
+            "const assert = require('assert');"
+            f"const fwd = new Function('source', 'target', {json.dumps(fwd_code)});"
+            f"const rev = new Function('source', 'target', {json.dumps(rev_code)});"
+            "let sliderWrites = 0, selectWrites = 0;"
+            "const sliderState = { _align: 'start' }, selectState = { _value: 'start' };"
+            "const sliderObj = { get align() { return sliderState._align; }, set align(v) { sliderWrites++; sliderState._align = v; } };"
+            "const selectObj = { get value() { return selectState._value; }, set value(v) { selectWrites++; selectState._value = v; } };"
+            "selectState._value = \"('center', 'end')\";"
+            "fwd(selectObj, sliderObj);"
+            "assert.deepStrictEqual(sliderObj.align, ['center', 'end']);"
+            "assert.strictEqual(sliderWrites, 1);"
+            "rev(sliderObj, selectObj);"
+            "assert.strictEqual(selectWrites, 0);"
+            "sliderState._align = 'auto';"
+            "rev(sliderObj, selectObj);"
+            "assert.strictEqual(selectObj.value, 'auto');"
+            "assert.strictEqual(selectWrites, 1);"
+            "fwd(selectObj, sliderObj);"
+            "assert.strictEqual(sliderWrites, 1);"
+        )
+        subprocess.run([node, '-e', js_check], check=True)
+
+
 def test_pass_widget_by_reference():
     int_input = IntInput(start=0, end=400, value=42)
     text_input = TextInput(width=int_input)
