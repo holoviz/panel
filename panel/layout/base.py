@@ -4,13 +4,14 @@ in flexible ways to build complex dashboards.
 """
 from __future__ import annotations
 
+import threading
 import typing as t
 
 from collections import defaultdict, namedtuple
 from collections.abc import (
     Generator, Iterable, Iterator, Mapping,
 )
-from contextvars import ContextVar
+from contextlib import contextmanager
 
 import param
 
@@ -44,9 +45,7 @@ _SCROLL_MAPPING = {
     'y': 'scroll-vertical',
 }
 
-# Whether an enclosing layout update in the current call stack runs the
-# preprocessing hooks, so nested updates can skip them
-_BATCH_UPDATE: ContextVar[bool] = ContextVar('_BATCH_UPDATE', default=False)
+_batch = threading.local()
 
 _row = namedtuple("row", ["children"]) # type: ignore
 _col = namedtuple("col", ["children"]) # type: ignore
@@ -54,6 +53,17 @@ _col = namedtuple("col", ["children"]) # type: ignore
 _SIZING_PROPS = ('sizing_mode', 'width', 'min_width', 'height', 'min_height')
 
 _SIZING_DEFAULTS: dict[type, tuple[t.Any, ...]] = {}
+
+
+@contextmanager
+def _batch_update() -> Iterator[bool]:
+    """Only the outermost synchronous update on this thread runs preprocessing hooks."""
+    depth = getattr(_batch, 'depth', 0)
+    _batch.depth = depth + 1
+    try:
+        yield depth == 0
+    finally:
+        _batch.depth = depth
 
 
 def _sizing_props(child: t.Any) -> tuple[t.Any, ...]:
@@ -362,20 +372,13 @@ class Panel(Reactive, SizingModeMixin):
         else:
             old_children = None
 
-        with hold(doc):
-            update = _BATCH_UPDATE.get()
-            token = _BATCH_UPDATE.set(True)
-            try:
-                with freeze_doc(doc, model, msg, force=update_children):
-                    super()._update_model(events, msg, root, model, doc, comm)
-                    if update:
-                        return
-                    from ..io import state
-                    ref = root.ref['id']
-                    if ref in state._views and preprocess:
-                        state._views[ref][0]._preprocess(root, self, old_children)
-            finally:
-                _BATCH_UPDATE.reset(token)
+        with hold(doc), _batch_update() as outermost:
+            with freeze_doc(doc, model, msg, force=update_children):
+                super()._update_model(events, msg, root, model, doc, comm)
+                from ..io import state
+                ref = root.ref['id']
+                if outermost and preprocess and ref in state._views:
+                    state._views[ref][0]._preprocess(root, self, old_children)
 
     #----------------------------------------------------------------
     # Model API

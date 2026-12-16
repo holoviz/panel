@@ -607,10 +607,7 @@ class Syncable(Renderable):
                 attrs.append(attr)
 
         if attrs:
-            if python_changed is None:
-                self._python_changed[ref] = set(attrs)
-            else:
-                python_changed.update(attrs)
+            self._python_changed.setdefault(ref, set()).update(attrs)
         try:
             model.update(**msg)
         finally:
@@ -632,14 +629,16 @@ class Syncable(Renderable):
         if root is None:
             return
         ref = root.ref['id']
-        if self._events:
-            with _EVENTS_LOCK:
-                for doc in [doc for doc in self._events if _is_destroyed(doc)]:
-                    del self._events[doc]
         self._python_changed.pop(ref, None)
         if ref in self._models:
             model, _ = self._models.pop(ref, None)
             self._cleanup_model_callbacks(model, ref)
+        if self._events:
+            view = state._views.get(ref)
+            doc = view[2] if view else root.document
+            if doc is not None and not any(m.document is doc for m, _ in self._models.copy().values()):
+                with _EVENTS_LOCK:
+                    self._events.pop(doc, None)
         if not self._models and self._watching_stylesheets:
             self._watching_stylesheets.set()
             if self._watching_stylesheets in state._watch_events:

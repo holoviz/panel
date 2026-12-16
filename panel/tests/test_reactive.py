@@ -15,6 +15,7 @@ from bokeh.io.doc import patch_curdoc
 from bokeh.models import Div, ImportedStyleSheet, InlineStyleSheet
 
 from panel.depends import bind, depends
+from panel.io.document import _cleanup_doc
 from panel.io.loading import loading_css
 from panel.io.resources import stylesheet_url
 from panel.io.state import set_curdoc, state
@@ -1385,6 +1386,30 @@ async def test_shared_component_changes_processed_per_document():
     assert model_a.value == 'b'
     assert model_b.value == 'b'
     assert not widget._events
+
+def test_shared_component_cleanup_keeps_events_for_another_root():
+    widget = TextInput()
+    doc = Document()
+    first = widget.get_root(doc)
+    doc.add_root(first)
+    doc.add_root(widget.get_root(doc))
+    widget._events[doc] = {'value': 'pending'}
+
+    widget._cleanup(first)
+
+    assert widget._events[doc] == {'value': 'pending'}
+
+def test_shared_component_cleanup_discards_only_closed_session_events():
+    widget = TextInput()
+    doc_a, doc_b = Document(), Document()
+    doc_a.add_root(widget.get_root(doc_a))
+    doc_b.add_root(widget.get_root(doc_b))
+    widget._events[doc_a] = {'value': 'a'}
+    widget._events[doc_b] = {'value': 'b'}
+
+    _cleanup_doc(doc_a, destroy=True)
+
+    assert widget._events == {doc_b: {'value': 'b'}}
 
 def test_other_session_update_keeps_in_process_events():
     widget = TextInput(value='')

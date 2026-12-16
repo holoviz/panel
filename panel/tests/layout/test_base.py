@@ -1,4 +1,5 @@
 
+import asyncio
 import threading
 import typing as t
 
@@ -1098,6 +1099,24 @@ def test_layout_sizing_after_mutation_matches_fresh_layout(
     fresh_model = layout(*mutated.objects, **params).get_root(Document())
 
     assert sizing == {p: getattr(fresh_model, p) for p in _LAYOUT_SIZING}
+
+
+async def test_layout_update_preprocesses_in_task_started_by_hook():
+    first, second = Column(), Column()
+    first.get_root(Document())
+    second_root = second.get_root(Document())
+    preprocessed = []
+    tasks = []
+
+    async def update_second():
+        second.append('B')
+
+    first._hooks.append(lambda view, root: tasks.append(asyncio.create_task(update_second())))
+    second._hooks.append(lambda view, root: preprocessed.append(root))
+    first.append('A')
+    await asyncio.gather(*tasks)
+
+    assert preprocessed == [second_root]
 
 
 def test_layout_update_preprocesses_during_concurrent_update(monkeypatch):

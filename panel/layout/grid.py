@@ -18,7 +18,7 @@ from ..io.document import freeze_doc, hold
 from ..io.resources import CDN_DIST
 from ..viewable import ChildDict
 from .base import (
-    _BATCH_UPDATE, ListPanel, Panel, _col, _row,
+    ListPanel, Panel, _batch_update, _col, _row,
 )
 
 if t.TYPE_CHECKING:
@@ -215,20 +215,13 @@ class GridBox(ListPanel):
         else:
             old_models = None
 
-        with hold(doc):
+        with hold(doc), _batch_update() as outermost:
             msg = {k: v for k, v in msg.items() if k not in ('nrows', 'ncols')}
-            update = _BATCH_UPDATE.get()
-            token = _BATCH_UPDATE.set(True)
-            try:
-                with freeze_doc(doc, model, msg, force=update_children):
-                    super(Panel, self)._update_model(events, msg, root, model, doc, comm)
-                    if update:
-                        return
-                    ref = root.ref['id']
-                    if ref in state._views and preprocess:
-                        state._views[ref][0]._preprocess(root, self, old_models)
-            finally:
-                _BATCH_UPDATE.reset(token)
+            with freeze_doc(doc, model, msg, force=update_children):
+                super(Panel, self)._update_model(events, msg, root, model, doc, comm)
+                ref = root.ref['id']
+                if outermost and preprocess and ref in state._views:
+                    state._views[ref][0]._preprocess(root, self, old_models)
 
 
 class GridSpec(Panel):
