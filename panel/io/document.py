@@ -71,10 +71,9 @@ _HOLD_THREAD: WeakKeyDictionary[Document, int] = WeakKeyDictionary()
 
 @dataclasses.dataclass
 class _ThreadedHold:
-    # Worker threads inside hold() on the Document
     count: int = 0
-    # Whether they established the hold, so the last one out releases it
     owned: bool = False
+    policy: HoldPolicyType = 'combine'
 
 _THREADED_HOLDS: WeakKeyDictionary[Document, _ThreadedHold] = WeakKeyDictionary()
 # The Documents the current context holds from a worker thread
@@ -1245,8 +1244,16 @@ def _release_hold(doc: Document) -> None:
     event loop made while a worker thread held the Document, which join
     its hold at any point until it is released.
     """
-    _suppress_property_callbacks(doc.callbacks._held_events)
-    doc.unhold()
+    if doc.callbacks.hold_value is None:
+        return
+    # Bokeh's unhold clears the queue after copying it, which can erase
+    # events a new holder queued during the copy.
+    doc.callbacks._hold = None
+    events = _suppress_property_callbacks(_swap_held_events(doc))
+    if doc.callbacks.hold_value:
+        _restore_held_events(doc, events)
+    else:
+        _dispatch_events(doc, events)
 
 def _suppress_property_callbacks(
     events: list[DocumentChangedEvent]
@@ -1514,11 +1521,13 @@ def _enter_threaded_hold(doc: Document, policy: HoldPolicyType) -> _ThreadedHold
     entry = _THREADED_HOLDS.get(doc)
     if entry is None:
         entry = _THREADED_HOLDS[doc] = _ThreadedHold()
+    # A pending release still belongs to the same batch, even at count zero.
+    if policy == 'collect' or not (entry.count or entry.owned):
+        entry.policy = policy
     if not doc.callbacks.hold_value:
-        _hold_doc(doc, policy)
+        _hold_doc(doc, entry.policy)
         entry.owned = True
     elif entry.owned and policy == 'collect':
-        # Combining would merge changes this holder asked to keep apart
         _HOLD_POLICY[doc] = 'collect'
     entry.count += 1
     return entry
@@ -1579,7 +1588,7 @@ def _hold_for_threaded_holders(doc: Document, event: DocumentChangedEvent) -> bo
         if not entry.count:
             return False
         if not doc.callbacks.hold_value:
-            _hold_doc(doc)
+            _hold_doc(doc, entry.policy)
             entry.owned = True
         doc.callbacks._held_events.append(event)
     return True
@@ -1596,6 +1605,11 @@ def hold(
     allowing them all to be collected and dispatched when the context
     manager exits. This allows multiple events on the same object to
     be combined if the policy is set to 'combine'.
+
+    If another context releases a server document's hold while a worker
+    is still inside ``hold``, Panel queues the worker's next change again.
+    Other ``doc.on_change`` callbacks can see that change twice, once
+    when the worker makes it and again when the last worker exits.
 
     Parameters
     ----------

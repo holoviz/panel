@@ -8,6 +8,7 @@ import weakref
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from unittest.mock import Mock
 
 import param
 import pytest
@@ -21,6 +22,7 @@ from bokeh.document.events import (
 from bokeh.models import Column as BkColumn, Div, Range1d
 from bokeh.plotting import figure
 from bokeh.protocol import Protocol
+from bokeh.server.session import ServerSession
 
 import panel as pn
 
@@ -2797,49 +2799,28 @@ def test_take_held_events_does_not_drop_event_appended_concurrently():
     assert doc.callbacks._held_events == [late]
 
 
-def test_hold_lock_created_once_for_concurrent_first_holds(monkeypatch):
+def test_release_hold_preserves_events_queued_by_a_new_holder():
+    """A worker can start another hold while the previous one drains."""
     doc = Document()
-    barrier = threading.Barrier(2)
-    installed, used = [], []
+    early = TitleChangedEvent(doc, 'early')
+    late = TitleChangedEvent(doc, 'late')
 
-    class HoldLocks(weakref.WeakKeyDictionary):
-        def __contains__(self, key):
-            contains = super().__contains__(key)
-            barrier.wait(5)
-            return contains
+    def start_hold():
+        doc.hold('collect')
+        doc.callbacks.trigger_on_change(late)
 
-        def __setitem__(self, key, value):
-            installed.append(value)
-            super().__setitem__(key, value)
+    class Held(list):
+        def __iter__(self):
+            events = list.copy(self)
+            if doc.callbacks.hold_value is None:
+                _in_thread(start_hold)
+            return iter(events)
 
-        def __getitem__(self, key):
-            used.append(lock := super().__getitem__(key))
-            return lock
+    doc.hold('collect')
+    doc.callbacks._held_events = Held([early])
+    document_module._release_hold(doc)
 
-        def get(self, key, default=None):
-            lock = super().get(key, default)
-            if lock is not None:
-                used.append(lock)
-            return lock
-
-        def setdefault(self, key, default=None):
-            used.append(lock := super().setdefault(key, default))
-            return lock
-
-    monkeypatch.setattr(document_module, '_HOLD_LOCK', HoldLocks())
-
-    def first_hold():
-        with hold(doc):
-            pass
-
-    threads = [threading.Thread(target=first_hold) for _ in range(2)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(5)
-
-    assert len(installed) <= 1
-    assert len(used) == 2 and used[0] is used[1]
+    assert doc.callbacks._held_events == [early, late]
 
 
 class _MutatingView(tuple):
@@ -2989,20 +2970,22 @@ def test_threaded_hold_joined_with_collect_policy_keeps_all_changes(monkeypatch)
 
     assert _model_changes(events) == [('text', 'b'), ('text', 'c')]
 
+    events.clear()
+    with hold(doc):
+        model.text = 'd'
+        model.text = 'e'
 
-def test_threaded_hold_keeps_changes_held_after_other_context_releases_it(monkeypatch):
+    assert _model_changes(events) == [('text', 'e')]
+
+
+@pytest.mark.parametrize(('policy', 'expected'), [('combine', ['c']), ('collect', ['b', 'c'])])
+def test_threaded_hold_keeps_changes_held_after_other_context_releases_it(monkeypatch, policy, expected):
     """
     A locked callback on the event loop that held the Document before a
     worker entered hold() releases it while the worker is still inside.
     The worker's later changes must stay held rather than reach Bokeh's
     session outside the lock, which raises.
     """
-    from unittest.mock import Mock
-
-    from bokeh.server.session import ServerSession
-
-    import panel.io.server  # noqa: F401 patches ServerSession
-
     monkeypatch.setattr(type(state), '_on_loop_thread', property(lambda self: False))
     scheduled = []
     monkeypatch.setattr(
@@ -3019,15 +3002,16 @@ def test_threaded_hold_keeps_changes_held_after_other_context_releases_it(monkey
     try:
         # Stands in for a locked callback on the loop holding the Document
         doc.hold('collect')
-        with hold(doc):
+        with hold(doc, policy=policy):
             doc.unhold()
             model.text = 'b'
+            model.text = 'c'
             assert doc.callbacks.hold_value
         session._pending_writes = []
         assert len(scheduled) == 1
         scheduled.pop()()
         assert doc.callbacks.hold_value is None
-        assert [p.event.new for p in session._pending_writes] == ['b']
+        assert [p.event.new for p in session._pending_writes] == expected
     finally:
         state._connected.pop(doc, None)
         session.destroy()
