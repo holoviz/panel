@@ -372,7 +372,7 @@ Default: None | Type: String
 
 The profiler engine to enable.
 
-Default: None | Type: Literal | Options: 'pyinstrument', 'snakeviz', 'memray'
+Default: None | Type: Literal | Options: 'pyinstrument', 'snakeviz', 'memray', 'tachyon'
 
 ### `raw_css`
 

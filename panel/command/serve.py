@@ -394,7 +394,7 @@ class Serve(_BkServe):
         ('--profiler', Argument(
             action  = 'store',
             type    = str,
-            help    = "The profiler to use by default, e.g. pyinstrument, snakeviz or memray."
+            help    = "The profiler to use by default, e.g. pyinstrument, snakeviz, memray or tachyon (Python 3.15+)."
         )),
         ('--dev', Argument(
             action  = 'store_true',
