@@ -410,7 +410,8 @@ class Location(Syncable):
         else:
             ref = None
         super()._cleanup(root)
-        state._views.pop(ref, None)
+        if ref is not None:
+            state._views.pop(ref, None)
 
     def _update_synced(self, event: param.parameterized.Event | None = None) -> None:
         if self._syncing:

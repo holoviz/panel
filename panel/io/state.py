@@ -1369,8 +1369,9 @@ class _state(param.Parameterized):
         """
         Returns the OAuth access_token if enabled.
         """
-        overrides = self._oauth_user_overrides.get(self.user) or {}
-        if 'access_token' in overrides:
+        user = self.user
+        overrides = self._oauth_user_overrides.get(user) if user is not None else None
+        if overrides and 'access_token' in overrides:
             return overrides['access_token']
         access_token = self._decode_cookie('access_token')
         if not access_token:
@@ -1625,8 +1626,9 @@ class _state(param.Parameterized):
         """
         Returns the OAuth refresh_token if enabled and available.
         """
-        overrides = self._oauth_user_overrides.get(self.user) or {}
-        if 'refresh_token' in overrides:
+        user = self.user
+        overrides = self._oauth_user_overrides.get(user) if user is not None else None
+        if overrides and 'refresh_token' in overrides:
             return overrides['refresh_token']
         refresh_token = self._decode_cookie('refresh_token')
         if not refresh_token:
