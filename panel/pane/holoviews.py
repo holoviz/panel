@@ -25,6 +25,7 @@ from ..io import state, unlocked
 from ..layout import (
     Column, HSpacer, ListLike, Row, WidgetBox,
 )
+from ..util import thread_local_flag
 from ..util.parameters import watch_weakly
 from ..viewable import Layoutable, Viewable, _added_subtrees
 from ..widgets import (
@@ -193,6 +194,10 @@ class HoloViews(Pane):
         'width', 'height', 'max_width', 'max_height'
     )
 
+    # Whether layout properties are being synced from the plot rather
+    # than set by the user
+    _syncing_props = thread_local_flag()
+
     def __init__(self, object=None, **params):
         HoloViews._instantiated = True
         self._initialized = False
@@ -203,7 +208,6 @@ class HoloViews(Pane):
         self.widget_box = self.widget_layout()
         self._widget_container = []
         self._plots = {}
-        self._syncing_props = False
         self._overrides = [
             p for p, v in params.items()
             if p in Layoutable.param and v != self.param[p].default

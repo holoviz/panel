@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import unittest.mock
 
 from functools import partial
@@ -60,6 +61,30 @@ def test_link():
 
     assert obj.a == 1
     assert obj2.a == 1
+
+
+def test_link_change_from_other_thread_not_dropped():
+    source, target = IntInput(value=0), IntInput(value=0)
+    source.link(target, value='value')
+    entered, release = threading.Event(), threading.Event()
+
+    def block(event):
+        if event.new == 1:
+            entered.set()
+            release.wait(5)
+
+    target.param.watch(block, 'value')
+    thread = threading.Thread(target=source.param.update, kwargs={'value': 1})
+    thread.start()
+    try:
+        assert entered.wait(5)
+        # The link is still propagating the first change on the other thread
+        source.value = 2
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert target.value == 2
 
 
 def test_link_holoviews_stream():
@@ -549,7 +574,7 @@ def test_rapid_toggle_disabled(document, comm):
 
     assert model.disabled is False
     assert button.disabled is False
-    assert 'disabled' not in button._events
+    assert not button._events.get(document)
 
 def test_rapid_toggle_disabled_repeated(document, comm):
     button = Button(label="dummy")
@@ -561,21 +586,21 @@ def test_rapid_toggle_disabled_repeated(document, comm):
 
     assert model.disabled is False
     assert button.disabled is False
-    assert 'disabled' not in button._events
+    assert not button._events.get(document)
 
 def test_python_update_clears_stale_events(document, comm):
     text_input = TextInput(value='A')
     model = text_input.get_root(document, comm)
 
     # Simulate stale frontend event contaminating _events
-    text_input._events['value'] = 'stale'
+    text_input._events[document] = {'value': 'stale'}
 
     # Python sets a new value
     text_input.value = 'C'
 
     assert model.value == 'C'
     assert text_input.value == 'C'
-    assert 'value' not in text_input._events
+    assert 'value' not in text_input._events.get(document, {})
 
 def test_boomerang_value_is_skipped(document, comm):
     # When the Python update matches the recorded frontend value
@@ -584,7 +609,7 @@ def test_boomerang_value_is_skipped(document, comm):
     model = text_input.get_root(document, comm)
 
     # Prime _events as if the frontend just pushed 'frontend'
-    text_input._events['value'] = 'frontend'
+    text_input._events[document] = {'value': 'frontend'}
 
     # Python sets the same value — treated as a boomerang echo
     text_input.value = 'frontend'
@@ -592,7 +617,7 @@ def test_boomerang_value_is_skipped(document, comm):
     # Model stays at its original value since the echo is skipped
     assert model.value == 'A'
     assert text_input.value == 'frontend'
-    assert 'value' not in text_input._events
+    assert 'value' not in text_input._events.get(document, {})
 
 def test_reactive_html_child_config_data_model_name():
 
@@ -1318,3 +1343,123 @@ def test_refs_enabled_for_parameter_added_after_instantiation():
 
     source.value = '4'
     assert obj.other == '4'
+
+
+def _scheduling_server_docs(n):
+    """
+    Documents that look like server sessions and queue their timeout and
+    next tick callbacks so a test can run them in order.
+    """
+    scheduled, docs = [], []
+    for _ in range(n):
+        doc = Document()
+        session_context = unittest.mock.Mock(session=None)
+        doc._session_context = lambda session_context=session_context: session_context
+        doc.add_timeout_callback = lambda cb, timeout: scheduled.append(cb)
+        doc.add_next_tick_callback = scheduled.append
+        docs.append(doc)
+    return docs, scheduled
+
+async def _run_scheduled(scheduled):
+    while scheduled:
+        result = scheduled.pop(0)()
+        if asyncio.iscoroutine(result):
+            await result
+
+async def test_shared_component_changes_processed_per_document():
+    widget = TextInput(value='')
+    (doc_a, doc_b), scheduled = _scheduling_server_docs(2)
+    model_a, model_b = widget.get_root(doc_a), widget.get_root(doc_b)
+    seen = []
+    widget.param.watch(lambda event: seen.append((state.curdoc, event.new)), 'value')
+
+    # Both sessions send a change within the debounce period
+    model_a.value = 'a'
+    widget._server_change(doc_a, model_a.ref['id'], None, 'value', '', 'a')
+    model_b.value = 'b'
+    widget._server_change(doc_b, model_b.ref['id'], None, 'value', '', 'b')
+    await _run_scheduled(scheduled)
+
+    assert seen == [(doc_a, 'a'), (doc_b, 'b')]
+    assert widget.value == 'b'
+    assert model_a.value == 'b'
+    assert model_b.value == 'b'
+    assert not widget._events
+
+def test_other_session_update_keeps_in_process_events():
+    widget = TextInput(value='')
+    (doc,), scheduled = _scheduling_server_docs(1)
+    widget.get_root(doc)
+    entered, release = threading.Event(), threading.Event()
+    in_process = []
+
+    def watcher(event):
+        entered.set()
+        release.wait(5)
+        in_process.append(dict(widget._in_process__events.get(doc, {})))
+
+    widget.param.watch(watcher, 'value')
+
+    def process():
+        with set_curdoc(doc):
+            widget._process_events({'value': 'b'})
+
+    thread = threading.Thread(target=process)
+    thread.start()
+    try:
+        assert entered.wait(5)
+        # Another session updates the shared widget while the frontend
+        # change is still being processed
+        widget.placeholder = 'other'
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert in_process == [{'value': 'b'}]
+    assert not widget._in_process__events
+
+async def test_in_process_events_not_visible_to_tasks_started_while_processing():
+    widget = TextInput(value='')
+    (doc,), scheduled = _scheduling_server_docs(1)
+    widget.get_root(doc)
+    tasks = []
+    widget.param.watch(lambda event: tasks.append(asyncio.ensure_future(asyncio.sleep(0))), 'value')
+
+    with set_curdoc(doc):
+        widget._process_events({'value': 'b'})
+
+    in_process = tasks[0].get_context().run(lambda: widget._in_process__events.get(doc))
+    await asyncio.gather(*tasks)
+    assert not in_process
+
+def test_server_change_concurrent_with_change_event_is_not_lost():
+    widget = TextInput(value='')
+    (doc,), scheduled = _scheduling_server_docs(1)
+    n = 100000
+    barrier = threading.Barrier(2, timeout=5)
+    sent = threading.Event()
+
+    def frontend():
+        barrier.wait()
+        for i in range(n):
+            widget._server_change(doc, 'ref', None, 'value', None, str(i))
+        sent.set()
+
+    def process():
+        barrier.wait()
+        while not sent.is_set() or scheduled:
+            if scheduled:
+                scheduled.pop(0)
+                widget._change_event(doc)
+
+    threads = [threading.Thread(target=frontend), threading.Thread(target=process)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+    finally:
+        state._change_callbacks.pop(doc, None)
+
+    assert widget.value == str(n-1)
+    assert not widget._events

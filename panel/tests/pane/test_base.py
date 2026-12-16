@@ -1,4 +1,5 @@
 import pathlib
+import threading
 
 import numpy as np
 import pandas as pd
@@ -18,6 +19,7 @@ from panel.pane import (
     Bokeh, HoloViews, Interactive, IPyWidget, Markdown, PaneBase, RGGPlot, Str,
     Vega,
 )
+from panel.pane.base import ReplacementPane
 from panel.param import (
     Param, ParamFunction, ParamMethod, ParamRef, ReactiveExpr,
 )
@@ -333,3 +335,25 @@ def test_get_pane_type_picks_up_late_subclass_and_releases_it():
     gc.collect()
     assert ref() is None, 'the dispatch cache must not keep pane classes alive'
     assert PaneBase.get_pane_type(1j) is Str
+
+
+def test_pane_param_change_from_other_thread_during_recursive_update(document, comm):
+    pane = Markdown('a')
+    model = pane.get_root(document, comm)
+    entered, release = threading.Event(), threading.Event()
+
+    def block(event):
+        entered.set()
+        release.wait(5)
+
+    pane.param.watch(block, 'object')
+    thread = threading.Thread(target=ReplacementPane._recursive_update, args=(pane, Markdown('b')))
+    thread.start()
+    try:
+        assert entered.wait(5)
+        pane.width = 300
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert model.width == 300

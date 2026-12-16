@@ -1,3 +1,5 @@
+import threading
+
 from importlib.util import find_spec
 from unittest.mock import Mock
 
@@ -251,6 +253,30 @@ def test_bokeh_pane_servable_with_global_template(document):
         assert pane in state.template.main.objects
 
     assert pane.design is Fast
+
+
+def test_bokeh_pane_override_from_other_thread_while_syncing_properties(document, comm):
+    pane = Bokeh(figure())
+    pane.get_root(document, comm)
+    entered, release = threading.Event(), threading.Event()
+
+    def block(event):
+        if event.new == 123:
+            entered.set()
+            release.wait(5)
+
+    pane.param.watch(block, 'height')
+    thread = threading.Thread(target=pane.param.update, kwargs={'object': figure(height=123)})
+    thread.start()
+    try:
+        assert entered.wait(5)
+        pane.width = 321
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert 'width' in pane._overrides
+    assert pane.object.width == 321
 
 
 @mpl_available

@@ -30,7 +30,7 @@ from ..models import (
     ReactiveESM as _ReactiveESM, ReactiveHTML as _BkReactiveHTML,
 )
 from ..reactive import Reactive, drop_default_properties
-from ..util import _descendents, param_reprs
+from ..util import _descendents, param_reprs, thread_local_flag
 from ..util.checks import is_dataframe, is_series
 from ..util.parameters import get_params_to_inherit
 from ..viewable import (
@@ -156,10 +156,12 @@ class PaneBase(Layoutable):
     # Whether updates to object are checked with applies like the constructor does
     _validate_on_update: t.ClassVar[bool] = False
 
+    # Whether the object is being updated in place by a ReplacementPane
+    _object_changing = thread_local_flag()
+
     __abstract = True
 
     def __init__(self, object=None, **params):
-        self._object_changing = False
         super().__init__(object=object, **params)
         if not hasattr(self, '_internal_callbacks'):
             self._internal_callbacks = []

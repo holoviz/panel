@@ -10,6 +10,7 @@ from collections import defaultdict, namedtuple
 from collections.abc import (
     Generator, Iterable, Iterator, Mapping,
 )
+from contextvars import ContextVar
 
 import param
 
@@ -42,6 +43,10 @@ _SCROLL_MAPPING = {
     'x': 'scroll-horizontal',
     'y': 'scroll-vertical',
 }
+
+# Whether an enclosing layout update in the current call stack runs the
+# preprocessing hooks, so nested updates can skip them
+_BATCH_UPDATE: ContextVar[bool] = ContextVar('_BATCH_UPDATE', default=False)
 
 _row = namedtuple("row", ["children"]) # type: ignore
 _col = namedtuple("col", ["children"]) # type: ignore
@@ -286,9 +291,6 @@ class Panel(Reactive, SizingModeMixin):
     Abstract baseclass for a layout of Viewables.
     """
 
-    # Used internally to optimize updates
-    _batch_update: t.ClassVar[bool] = False
-
     # Bokeh model used to render this Panel
     _bokeh_model: t.ClassVar[type[Model]]
 
@@ -361,8 +363,8 @@ class Panel(Reactive, SizingModeMixin):
             old_children = None
 
         with hold(doc):
-            update = Panel._batch_update
-            Panel._batch_update = True
+            update = _BATCH_UPDATE.get()
+            token = _BATCH_UPDATE.set(True)
             try:
                 with freeze_doc(doc, model, msg, force=update_children):
                     super()._update_model(events, msg, root, model, doc, comm)
@@ -373,7 +375,7 @@ class Panel(Reactive, SizingModeMixin):
                     if ref in state._views and preprocess:
                         state._views[ref][0]._preprocess(root, self, old_children)
             finally:
-                Panel._batch_update = update
+                _BATCH_UPDATE.reset(token)
 
     #----------------------------------------------------------------
     # Model API

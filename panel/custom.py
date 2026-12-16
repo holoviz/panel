@@ -26,7 +26,7 @@ from .io.resource_spec import resource_spec
 from .io.resources import component_resource_path, notebook_extension_url
 from .io.state import state
 from .io.watcher import get_path_watcher
-from .layout.base import Panel
+from .layout.base import _BATCH_UPDATE
 from .models import (
     AnyWidgetComponent as _BkAnyWidgetComponent,
     ReactComponent as _BkReactComponent, ReactiveESM as _BkReactiveESM,
@@ -803,9 +803,9 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
         ref = root.ref['id']
         prev_changing = self._changing.get(ref, [])
+        update = _BATCH_UPDATE.get()
+        token = _BATCH_UPDATE.set(True)
         try:
-            update = Panel._batch_update
-            Panel._batch_update = True
             with hold(doc):
                 changing = []
                 # The children live on the data model, so that is what is
@@ -824,7 +824,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                         state._views[ref][0]._preprocess(root, self, old_children)
                 self._changing[ref] = changing
         finally:
-            Panel._batch_update = update
+            _BATCH_UPDATE.reset(token)
             if prev_changing:
                 self._changing[ref] = prev_changing
             elif ref in self._changing:
