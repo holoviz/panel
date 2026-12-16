@@ -116,6 +116,7 @@ def _cells(path):
 def _material_codes(cells, ui):
     """Rewrite PMUI imports and references only for components exported by panel.ui."""
     imported = set()
+    ui_imported = set()
     material_imported = False
     for cell in cells:
         if cell['cell_type'] != 'code':
@@ -128,6 +129,11 @@ def _material_codes(cells, ui):
                         raise ValueError(f'Unsupported PMUI import: {alias.name}')
                     if alias.name != 'COLORS':
                         imported.add(alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module == 'panel.ui':
+                for alias in node.names:
+                    if alias.asname or alias.name not in ui.__all__:
+                        raise ValueError(f'Unsupported panel.ui import: {alias.name}')
+                    ui_imported.add(alias.name)
             elif isinstance(node, ast.Import) and any(alias.name == 'panel_material_ui' and alias.asname == 'pmui'
                                                         for alias in node.names):
                 material_imported = True
@@ -182,7 +188,15 @@ def _material_codes(cells, ui):
                     raise ValueError(f'Unsupported PMUI namespace: {node.value.attr}.{node.attr}')
                 spans.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset, f'pn.ui.{node.attr}'))
                 used.add(node.attr)
-            elif isinstance(node, ast.Name) and node.id in imported | {'pmui'} and isinstance(node.ctx, (ast.Store, ast.Del)):
+            elif isinstance(node, ast.Name) and node.id in ui_imported and isinstance(node.ctx, ast.Load):
+                used.add(node.id)
+            elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute)
+                  and isinstance(node.value.value, ast.Name) and node.value.value.id in ('pn', 'panel')
+                  and node.value.attr == 'ui'):
+                if node.attr not in ui.__all__:
+                    raise ValueError(f'Component is not exported by panel.ui: {node.attr}')
+                used.add(node.attr)
+            elif isinstance(node, ast.Name) and node.id in imported | ui_imported | {'pmui'} and isinstance(node.ctx, (ast.Store, ast.Del)):
                 raise ValueError(f'PMUI alias is reassigned: {node.id}')
             elif (isinstance(node, ast.Name) and node.id == 'pmui' and isinstance(node.ctx, ast.Load)
                   and id(node) not in attribute_bases):

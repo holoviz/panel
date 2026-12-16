@@ -391,6 +391,71 @@ def test_ui_reference_plain_page(tmp_path):
     assert '````{pyodide}\nmd = """\n```python' in page
 
 
+def _write_notebook(path, *cells):
+    import nbformat
+    nb = nbformat.v4.new_notebook(cells=[
+        nbformat.v4.new_code_cell(cell) if kind == "code" else nbformat.v4.new_markdown_cell(cell)
+        for kind, cell in cells
+    ])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    nbformat.write(nb, path)
+    return path
+
+
+@doc_available
+@pytest.mark.parametrize("code", [
+    "pn.ui.Dialog('Hello', title='Dialog')",
+    "panel.ui.Dialog('Hello', title='Dialog')",
+    "from panel.ui import Dialog\nDialog('Hello', title='Dialog')",
+])
+def test_ui_reference_material_page_uses_panel_ui(panel_ui, tmp_path, code):
+    imports = "import panel\nimport panel as pn" if code.startswith("panel.") else "import panel as pn"
+    notebook = _write_notebook(
+        tmp_path / "layouts" / "Dialog.ipynb",
+        ("markdown", "Open it with a [Button](../widgets/Button.ipynb)."),
+        ("code", f"{imports}\npn.extension()"),
+        ("code", code),
+    )
+    _write_notebook(tmp_path / "widgets" / "Button.ipynb", ("code", "import panel as pn"))
+
+    page = _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+
+    assert "import panel as pn\nimport panel.ui\n" in page
+    assert page.count("import panel.ui") == 1
+    assert f"```{{pyodide}}\n{code}\n```" in page
+    assert "[Button](../widgets/Button)" in page
+
+
+@doc_available
+def test_ui_reference_material_page_mixes_pmui_and_panel_ui(panel_ui, tmp_path):
+    notebook = _write_notebook(
+        tmp_path / "widgets" / "Button.ipynb",
+        ("code", "import panel as pn\nimport panel_material_ui as pmui\npn.extension()"),
+        ("code", "pmui.Row(pmui.Button(label='A'), pn.ui.TextInput(label='B'))"),
+    )
+
+    page = _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+
+    assert "pmui" not in page
+    assert "pn.ui.Row(pn.ui.Button(label='A'), pn.ui.TextInput(label='B'))" in page
+
+
+@doc_available
+@pytest.mark.parametrize("code", [
+    "pn.ui.NotAComponent()",
+    "from panel.ui import NotAComponent",
+])
+def test_ui_reference_material_page_rejects_unknown_panel_ui_names(panel_ui, tmp_path, code):
+    notebook = _write_notebook(
+        tmp_path / "layouts" / "Dialog.ipynb",
+        ("code", "import panel as pn"),
+        ("code", f"{code}\npn.ui.Dialog()"),
+    )
+
+    with pytest.raises(ValueError, match="NotAComponent"):
+        _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+
+
 @ref_available
 @doc_available
 def test_ui_reference_custom_component_links_resolve():
