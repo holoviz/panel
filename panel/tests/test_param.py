@@ -2759,3 +2759,77 @@ def test_param_function_current_pane():
 
     with pytest.raises(AttributeError):
         pane.current_pane = None
+
+
+async def test_stale_coroutine_started_late_does_not_cancel_newer_result():
+    pane = ParamFunction(bind(str, IntInput()))
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def current():
+        started.set()
+        await release.wait()
+        return 'current'
+
+    task = asyncio.create_task(pane._eval_async(current(), pane._run))
+    await asyncio.wait_for(started.wait(), 5)
+    try:
+        await pane._eval_async(asyncio.sleep(0, result='stale'), pane._run - 1)
+    finally:
+        release.set()
+        await task
+    assert pane._pane.object == 'current'
+
+
+def test_param_function_slow_stale_evaluation_does_not_overwrite_newer():
+    widget = IntInput(value=0)
+    entered, release = threading.Event(), threading.Event()
+
+    def render(value):
+        if value == 1:
+            entered.set()
+            release.wait(5)
+        return f'value: {value}'
+
+    pane = ParamFunction(bind(render, widget))
+    # A slow evaluation started by one thread is overtaken by a fast one
+    thread = threading.Thread(target=widget.param.update, kwargs={'value': 1})
+    thread.start()
+    try:
+        assert entered.wait(5)
+        widget.value = 2
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert pane._pane.object == 'value: 2'
+
+
+def test_param_function_concurrent_update_does_not_modify_user_pane():
+    user_pane = Markdown('user')
+    pane = ParamFunction(bind(lambda value: Str('initial'), IntInput()))
+    first = None
+    entered, release = threading.Event(), threading.Event()
+
+    def block(event):
+        if threading.current_thread() is first:
+            entered.set()
+            release.wait(5)
+
+    pane._inner_layout.param.watch(block, 'objects')
+    # Displays the user supplied pane, which must never be updated in place
+    first = threading.Thread(target=pane._update_inner, args=(user_pane,))
+    first.start()
+    try:
+        assert entered.wait(5)
+        second = threading.Thread(target=pane._update_inner, args=('text',))
+        second.start()
+        # Either applied or waiting for the first update to finish
+        second.join(0.5)
+    finally:
+        release.set()
+        first.join(5)
+        second.join(5)
+
+    assert user_pane.object == 'user'
+    assert pane._inner_layout.objects == [pane._pane]
+    assert pane._pane.object == 'text'

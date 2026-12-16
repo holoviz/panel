@@ -19,6 +19,7 @@ import typing as t
 import urllib.parse as urlparse
 import weakref
 
+from _thread import RLock
 from collections import OrderedDict, defaultdict
 from collections.abc import MutableMapping, MutableSequence
 from datetime import datetime
@@ -357,6 +358,35 @@ def lazy_load(module, model, notebook=False, root=None, ext=None):
             f'\n\npn.extension(\'{ext}\')\n'
         )
     return getattr(import_module(module), model)
+
+
+class _UpdateLock(RLock):
+    # Copied components need independent locks, not the original lock's state.
+    def __reduce__(self):
+        return type(self), ()
+
+
+def cancel_task(task: asyncio.Task) -> None:
+    """
+    Cancels a task from any thread. Task.cancel is not thread-safe, so a
+    task whose event loop is running in another thread is cancelled on
+    that loop.
+    """
+    loop = task.get_loop()
+    if loop.is_running() and not on_loop(loop):
+        loop.call_soon_threadsafe(task.cancel)
+    else:
+        task.cancel()
+
+
+def on_loop(loop: asyncio.AbstractEventLoop) -> bool:
+    """
+    Whether the current thread is running the supplied event loop.
+    """
+    try:
+        return asyncio.get_running_loop() is loop
+    except RuntimeError:
+        return False
 
 
 def updating(fn):
