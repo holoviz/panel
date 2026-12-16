@@ -113,33 +113,86 @@ def _cells(path):
     return json.loads(path.read_text(encoding='utf-8'))['cells']
 
 
+def _is_ui_namespace(obj, ui):
+    return inspect.ismodule(obj) and (obj is ui or obj.__name__.startswith(f'{ui.__name__}.'))
+
+
+def _ui_member(module, name, ui):
+    obj = getattr(module, name, None)
+    if obj is None or (module is ui and name not in ui.__all__ and not _is_ui_namespace(obj, ui)):
+        raise ValueError(f'Component is not exported by panel.ui: {name}')
+    return obj
+
+
+def _ui_module(dotted, ui):
+    module = ui
+    for name in dotted.split('.')[2:]:
+        module = _ui_member(module, name, ui)
+    return module
+
+
 def _material_codes(cells, ui):
     """Rewrite PMUI imports and references only for components exported by panel.ui."""
     imported = set()
-    ui_imported = set()
     material_imported = False
+    # Local names bound to Panel, to a panel.ui namespace and to a panel.ui component
+    roots, namespaces, components = set(), {}, {}
+    pmui_bound = False
     for cell in cells:
         if cell['cell_type'] != 'code':
             continue
         tree = ast.parse(''.join(cell['source']))
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module == 'panel_material_ui':
+                pmui_bound = True
                 for alias in node.names:
                     if alias.asname or alias.name not in set(ui.__all__) | {'COLORS'}:
                         raise ValueError(f'Unsupported PMUI import: {alias.name}')
                     if alias.name != 'COLORS':
                         imported.add(alias.name)
-            elif isinstance(node, ast.ImportFrom) and node.module == 'panel.ui':
+            elif isinstance(node, ast.ImportFrom) and f'{node.module}.'.startswith('panel.ui.'):
+                module = _ui_module(node.module, ui)
                 for alias in node.names:
-                    if alias.asname or alias.name not in ui.__all__:
-                        raise ValueError(f'Unsupported panel.ui import: {alias.name}')
-                    ui_imported.add(alias.name)
-            elif isinstance(node, ast.Import) and any(alias.name == 'panel_material_ui' and alias.asname == 'pmui'
-                                                        for alias in node.names):
-                material_imported = True
+                    obj = _ui_member(module, alias.name, ui)
+                    local = alias.asname or alias.name
+                    if _is_ui_namespace(obj, ui):
+                        namespaces[local] = obj
+                    else:
+                        exported = alias.name in ui.__all__ and obj is getattr(ui, alias.name)
+                        components[local] = alias.name if exported else None
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == 'panel' and alias.asname in (None, 'pn'):
+                        roots.add(alias.asname or alias.name)
+                    elif f'{alias.name}.'.startswith('panel.ui.'):
+                        if alias.asname:
+                            namespaces[alias.asname] = _ui_module(alias.name, ui)
+                        else:
+                            roots.add('panel')
+                    elif alias.name == 'panel_material_ui':
+                        pmui_bound = True
+                        material_imported |= alias.asname == 'pmui'
+    # PMUI references are rewritten to pn.ui, which the notebook may not have bound
+    bind_pn = pmui_bound and 'pn' not in roots
+    if pmui_bound:
+        roots.add('pn')
+
+    def namespace(node):
+        if isinstance(node, ast.Name):
+            return namespaces.get(node.id)
+        if not isinstance(node, ast.Attribute):
+            return None
+        if node.attr == 'ui' and isinstance(node.value, ast.Name) and node.value.id in ('pn', 'panel'):
+            if node.value.id not in roots:
+                raise ValueError(f'Notebook uses {node.value.id} without importing it')
+            return ui
+        parent = namespace(node.value)
+        obj = None if parent is None else getattr(parent, node.attr, None)
+        return obj if _is_ui_namespace(obj, ui) else None
+
+    panel_import = 'import panel as pn\nimport panel.ui' if bind_pn else 'import panel.ui'
     codes = []
     used = set()
-    has_import = False
     for cell in cells:
         if cell['cell_type'] != 'code':
             continue
@@ -154,20 +207,16 @@ def _material_codes(cells, ui):
                 if any(alias.name == 'panel_material_ui' and alias.asname != 'pmui'
                        or alias.name.startswith('panel_material_ui.') for alias in node.names):
                     raise ValueError('Unsupported PMUI module import')
-                if any(alias.name == 'panel' and alias.asname == 'pn' for alias in node.names):
-                    has_import = True
                 if any(alias.name == 'panel_material_ui' for alias in node.names):
                     if len(node.names) != 1:
                         raise ValueError('Combined PMUI imports are unsupported')
-                    spans.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset, 'import panel.ui'))
-                    has_import = True
+                    spans.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset, panel_import))
             elif isinstance(node, ast.ImportFrom) and node.module == 'panel_material_ui':
                 imports = [alias.name for alias in node.names]
-                replacement = 'import panel.ui'
+                replacement = panel_import
                 if 'COLORS' in imports:
                     replacement += '\nCOLORS = ["default", "primary", "secondary", "error", "info", "success", "warning", "light", "dark", "danger"]'
                 spans.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset, replacement))
-                has_import = True
             elif isinstance(node, ast.ImportFrom) and node.module and node.module.startswith('panel_material_ui.'):
                 if any(alias.name in ui.__all__ or alias.asname for alias in node.names):
                     raise ValueError('Unsupported PMUI submodule import')
@@ -188,21 +237,25 @@ def _material_codes(cells, ui):
                     raise ValueError(f'Unsupported PMUI namespace: {node.value.attr}.{node.attr}')
                 spans.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset, f'pn.ui.{node.attr}'))
                 used.add(node.attr)
-            elif isinstance(node, ast.Name) and node.id in ui_imported and isinstance(node.ctx, ast.Load):
-                used.add(node.id)
-            elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute)
-                  and isinstance(node.value.value, ast.Name) and node.value.value.id in ('pn', 'panel')
-                  and node.value.attr == 'ui'):
-                if node.attr not in ui.__all__:
-                    raise ValueError(f'Component is not exported by panel.ui: {node.attr}')
-                used.add(node.attr)
-            elif isinstance(node, ast.Name) and node.id in imported | ui_imported | {'pmui'} and isinstance(node.ctx, (ast.Store, ast.Del)):
-                raise ValueError(f'PMUI alias is reassigned: {node.id}')
+            elif isinstance(node, ast.Name) and node.id in components and isinstance(node.ctx, ast.Load):
+                if components[node.id]:
+                    used.add(components[node.id])
+            elif isinstance(node, ast.Attribute) and (module := namespace(node.value)) is not None:
+                obj = _ui_member(module, node.attr, ui)
+                if _is_ui_namespace(obj, ui):
+                    continue
+                if isinstance(node.ctx, (ast.Store, ast.Del)):
+                    raise ValueError(f'Component is reassigned: {node.attr}')
+                if node.attr in ui.__all__ and obj is getattr(ui, node.attr):
+                    used.add(node.attr)
+            elif (isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))
+                  and node.id in imported | components.keys() | namespaces.keys() | {'pmui'}):
+                raise ValueError(f'Imported component or module is reassigned: {node.id}')
             elif (isinstance(node, ast.Name) and node.id == 'pmui' and isinstance(node.ctx, ast.Load)
                   and id(node) not in attribute_bases):
                 raise ValueError('Unsupported direct use of pmui module')
         codes.append(_rewrite(source, spans))
-    if not has_import:
+    if not (roots or namespaces or components):
         raise ValueError('Notebook does not import Panel or PMUI')
     if any('pmui' in {node.id for node in ast.walk(ast.parse(''.join(cell['source'])))
                       if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
@@ -351,12 +404,17 @@ def _material_page(path, examples, ui, name=None):
     if (name or path.stem) not in used and path.stem not in used:
         raise ValueError(f'{path} does not demonstrate pn.ui.{name or path.stem}')
     chunks = []
+    imports_ui = any(re.search(r'(?m)^\s*(?:import|from) panel\.ui\b', code) for code in codes)
     code_iter = iter(codes)
     for cell in cells:
         if cell['cell_type'] == 'code':
             source = next(code_iter)
-            if 'import panel as pn' in source and 'import panel.ui' not in source:
-                source = source.replace('import panel as pn', 'import panel as pn\nimport panel.ui', 1)
+            if not imports_ui:
+                source, count = re.subn(
+                    r'(?m)^([ \t]*)(import panel(?: as pn)?(?![ \t]*(?:[.,\w])).*)$',
+                    r'\1\2\n\1import panel.ui', source, count=1,
+                )
+                imports_ui = bool(count)
             fence = '````' if '```' in source else '```'
             chunks.append(f'{fence}{{pyodide}}\n{source}\n{fence}')
         elif cell['cell_type'] == 'markdown':

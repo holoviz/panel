@@ -403,27 +403,87 @@ def _write_notebook(path, *cells):
 
 
 @doc_available
-@pytest.mark.parametrize("code", [
-    "pn.ui.Dialog('Hello', title='Dialog')",
-    "panel.ui.Dialog('Hello', title='Dialog')",
-    "from panel.ui import Dialog\nDialog('Hello', title='Dialog')",
+@pytest.mark.parametrize("code, expected", [
+    ("import panel as pn\npn.ui.Dialog()", "import panel as pn\nimport panel.ui\npn.ui.Dialog()"),
+    ("import panel\npanel.ui.Dialog()", "import panel\nimport panel.ui\npanel.ui.Dialog()"),
+    ("import panel.ui\npanel.ui.Dialog()", "import panel.ui\npanel.ui.Dialog()"),
+    ("import panel.ui as ui\nui.Dialog()", "import panel.ui as ui\nui.Dialog()"),
+    ("from panel.ui import Dialog\nDialog()", "from panel.ui import Dialog\nDialog()"),
+    ("from panel.ui import Dialog as D\nD", "from panel.ui import Dialog as D\nD"),
+    ("from panel.ui.layout import Dialog\nDialog()", "from panel.ui.layout import Dialog\nDialog()"),
+    ("import panel as pn\npn.ui.layout.Dialog()", "import panel as pn\nimport panel.ui\npn.ui.layout.Dialog()"),
 ])
-def test_ui_reference_material_page_uses_panel_ui(panel_ui, tmp_path, code):
-    imports = "import panel\nimport panel as pn" if code.startswith("panel.") else "import panel as pn"
+def test_ui_reference_material_page_uses_panel_ui(panel_ui, tmp_path, code, expected):
     notebook = _write_notebook(
         tmp_path / "layouts" / "Dialog.ipynb",
         ("markdown", "Open it with a [Button](../widgets/Button.ipynb)."),
-        ("code", f"{imports}\npn.extension()"),
         ("code", code),
     )
     _write_notebook(tmp_path / "widgets" / "Button.ipynb", ("code", "import panel as pn"))
 
     page = _ui_reference()._material_page(notebook, tmp_path, panel_ui)
 
-    assert "import panel as pn\nimport panel.ui\n" in page
-    assert page.count("import panel.ui") == 1
-    assert f"```{{pyodide}}\n{code}\n```" in page
+    assert f"```{{pyodide}}\n{expected}\n```" in page
     assert "[Button](../widgets/Button)" in page
+
+
+@doc_available
+@pytest.mark.parametrize("code", [
+    "pn.ui.Dialog()",
+    "import panel\npn.ui.Dialog()",
+])
+def test_ui_reference_material_page_rejects_unbound_panel(panel_ui, tmp_path, code):
+    notebook = _write_notebook(tmp_path / "layouts" / "Dialog.ipynb", ("code", code))
+
+    with pytest.raises(ValueError, match="without importing"):
+        _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+
+
+@doc_available
+@pytest.mark.parametrize("code", [
+    "pn.ui.Dialog = None",
+    "del pn.ui.Dialog",
+    "from panel.ui import Dialog\nDialog = None",
+])
+def test_ui_reference_material_page_rejects_reassigned_components(panel_ui, tmp_path, code):
+    notebook = _write_notebook(
+        tmp_path / "layouts" / "Dialog.ipynb",
+        ("code", "import panel as pn"),
+        ("code", code),
+    )
+
+    with pytest.raises(ValueError, match="reassigned"):
+        _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+
+
+@doc_available
+@pytest.mark.parametrize("imports, child, rewritten", [
+    ("", "pn.ui.widgets.Button()", "pn.ui.widgets.Button()"),
+    ("from panel.ui import Button as B\n", "B()", "B()"),
+    ("from panel.ui import widgets\n", "widgets.Button()", "widgets.Button()"),
+])
+def test_ui_reference_material_page_mixes_pmui_and_ui_namespaces(panel_ui, tmp_path, imports, child, rewritten):
+    notebook = _write_notebook(
+        tmp_path / "layouts" / "Dialog.ipynb",
+        ("code", f"import panel as pn\nimport panel_material_ui as pmui\n{imports}pn.extension()"),
+        ("code", f"pmui.Dialog({child})"),
+    )
+
+    page = _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+
+    assert f"pn.ui.Dialog({rewritten})" in page
+
+
+@doc_available
+def test_ui_reference_material_page_binds_pn_for_pmui_only_imports(panel_ui, tmp_path):
+    notebook = _write_notebook(
+        tmp_path / "layouts" / "Dialog.ipynb",
+        ("code", "import panel_material_ui as pmui\npmui.Dialog()"),
+    )
+
+    page = _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+
+    assert "import panel as pn\nimport panel.ui\npn.ui.Dialog()" in page
 
 
 @doc_available
@@ -443,7 +503,9 @@ def test_ui_reference_material_page_mixes_pmui_and_panel_ui(panel_ui, tmp_path):
 @doc_available
 @pytest.mark.parametrize("code", [
     "pn.ui.NotAComponent()",
+    "pn.ui.widgets.NotAComponent()",
     "from panel.ui import NotAComponent",
+    "from panel.ui.widgets import NotAComponent",
 ])
 def test_ui_reference_material_page_rejects_unknown_panel_ui_names(panel_ui, tmp_path, code):
     notebook = _write_notebook(
