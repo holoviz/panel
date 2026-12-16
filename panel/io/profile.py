@@ -4,6 +4,7 @@ import io
 import os
 import re
 import tempfile
+import threading
 import typing as t
 import uuid
 
@@ -24,6 +25,11 @@ if t.TYPE_CHECKING:
     _R = t.TypeVar("_R")
 
 ProfilingEngine = t.Literal["pyinstrument", "snakeviz", "memray"]
+
+# cProfile (through sys.monitoring) and memray allow one active profiler
+# per process, so sessions profiled concurrently take turns. An RLock so
+# that nested profiling in one thread still raises instead of deadlocking.
+_PROCESS_PROFILER_LOCK = threading.RLock()
 
 
 def render_pyinstrument(sessions, timeline=False, show_all=False):
@@ -199,6 +205,14 @@ def profile_ctx(engine: ProfilingEngine | None = 'pyinstrument') -> Iterator[lis
     sessions: list
       A list containing the profiling session.
     """
+    if engine in ('snakeviz', 'memray'):
+        with _PROCESS_PROFILER_LOCK:
+            yield from _profile_ctx(engine)
+    else:
+        yield from _profile_ctx(engine)
+
+
+def _profile_ctx(engine: ProfilingEngine | None) -> Iterator[list[Profile | bytes | Session]]:
     if engine == 'pyinstrument':
         from pyinstrument import Profiler
         try:

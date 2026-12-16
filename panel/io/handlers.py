@@ -11,7 +11,9 @@ import traceback
 import typing as t
 import urllib.parse as urlparse
 
+from collections import defaultdict
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 import bokeh.command.util
 
@@ -45,6 +47,12 @@ log = logging.getLogger('panel.io.handlers')
 _ANSI_ESCAPE = re.compile(r'\033\[[0-9;]*m')
 
 CELL_DISPLAY: list = []
+# The display() calls of the notebook being run in this context
+_CELL_DISPLAY_RUN: ContextVar[list | None] = ContextVar('cell_display', default=None)
+
+def _cell_display() -> list:
+    run = _CELL_DISPLAY_RUN.get()
+    return CELL_DISPLAY if run is None else run
 
 
 @contextmanager
@@ -95,17 +103,18 @@ def get_figure():
         return fig
 
 def display(*args, **kwargs):
+    cell_display = _cell_display()
     if kwargs.get('raw'):
         for arg in args:
             for mime_type in arg:
                 if mime_type in MIME_RENDERERS:
                     out = MIME_RENDERERS[mime_type](arg[mime_type], {}, mime_type)
-                    CELL_DISPLAY.append(out)
+                    cell_display.append(out)
                     break
             else:
-                CELL_DISPLAY.append(arg)
+                cell_display.append(arg)
     else:
-        CELL_DISPLAY.extend(args)
+        cell_display.extend(args)
 
 def extract_code(
     filehandle: t.IO, supported_syntax: tuple[str, ...] = ('{pyodide}', 'python')
@@ -653,7 +662,8 @@ class NotebookHandler(PanelCodeHandler):
 
     _imports = [
         'from panel import state as _pn__state',
-        'from panel.io.handlers import CELL_DISPLAY as _CELL__DISPLAY, display, get_figure as _get__figure\n'
+        'from panel.io.handlers import _cell_display as _cell__display, display, get_figure as _get__figure',
+        '_CELL__DISPLAY = _cell__display()\n'
     ]
 
     _logger_text = "%s: call to %s() ignored when running notebooks with the 'panel' command."
@@ -816,9 +826,15 @@ class NotebookHandler(PanelCodeHandler):
                 self._render_template(doc, path)
             state._cell_outputs.clear()
 
-        with _patch_ipython_display():
-            with set_env_vars(MPLBACKEND='agg'):
-                run_app(self, module, doc, post_run, allow_empty=True)
+        outputs_token = state._cell_outputs_run.set(defaultdict(list))
+        display_token = _CELL_DISPLAY_RUN.set([])
+        try:
+            with _patch_ipython_display():
+                with set_env_vars(MPLBACKEND='agg'):
+                    run_app(self, module, doc, post_run, allow_empty=True)
+        finally:
+            _CELL_DISPLAY_RUN.reset(display_token)
+            state._cell_outputs_run.reset(outputs_token)
 
     def _update_position_metadata(self, event):
         """

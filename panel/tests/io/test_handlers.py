@@ -1,3 +1,5 @@
+import threading
+
 from html import unescape
 from io import StringIO
 
@@ -7,9 +9,10 @@ from bokeh.document import Document
 
 from panel.config import config
 from panel.io.handlers import (
-    FunctionHandler, ScriptHandler, _create_copy_button, capture_code_cell,
-    extract_code, parse_notebook,
+    FunctionHandler, NotebookHandler, ScriptHandler, _create_copy_button,
+    capture_code_cell, extract_code, parse_notebook,
 )
+from panel.io.state import state
 from panel.layout import Column
 from panel.pane import Alert, Markdown
 from panel.theme.base import Design
@@ -372,3 +375,48 @@ def test_script_syntax_error_uses_design_role(served, tmp_path, role_design):
     (args, kwargs), = role_design
     assert kwargs['title'].startswith('Invalid syntax in')
     assert 'SyntaxError' in kwargs['traceback']
+
+
+@nbformat_available
+def test_notebook_handler_concurrent_runs_render_their_own_outputs(tmp_path, monkeypatch):
+    """
+    Two notebook sessions built concurrently must each render only their
+    own cell outputs, even when one builds while the other renders.
+    """
+    pytest.importorskip('nbconvert')
+    handlers = {}
+    for name in ('first', 'second'):
+        path = tmp_path / f'{name}.ipynb'
+        cell = nbformat.v4.new_code_cell(f"display('{name}-display')\n'{name}-output'")
+        nbformat.write(nbformat.v4.new_notebook(cells=[cell]), path)
+        handlers[name] = NotebookHandler(filename=str(path))
+
+    rendering, second_done = threading.Event(), threading.Event()
+    render_template = NotebookHandler._render_template
+
+    def paused_render(self, doc, path):
+        if self is handlers['first']:
+            rendering.set()
+            second_done.wait(5)
+        return render_template(self, doc, path)
+
+    monkeypatch.setattr(NotebookHandler, '_render_template', paused_render)
+
+    docs = {'first': Document(), 'second': Document()}
+
+    def build(name, done=None):
+        handlers[name].modify_document(docs[name])
+        if done:
+            done.set()
+
+    first = threading.Thread(target=build, args=('first',))
+    first.start()
+    assert rendering.wait(5)
+    second = threading.Thread(target=build, args=('second', second_done))
+    second.start()
+    second.join(5)
+    first.join(5)
+
+    for name, doc in docs.items():
+        rendered = [str(obj.object) for column in state._session_outputs[doc].values() for obj in column]
+        assert rendered == [f'{name}-output', f'{name}-display']

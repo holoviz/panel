@@ -1,6 +1,7 @@
 import ast
 import re
 import textwrap
+import threading
 
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -336,4 +337,40 @@ def test_save_png_template_reaches_export_backends(screenshots):
     for name in BACKEND_MODULES:
         assert "overflow: hidden" in screenshots[0]["html"][name]
         assert screenshots[0]["wait"][name] == save_module._WAIT_SCRIPT
+    assert {name: module.get_layout_html for name, module in BACKEND_MODULES.items()} == originals
+
+
+def test_save_png_concurrent_exports_are_serialized(monkeypatch):
+    """Concurrent save_png calls must not overlap: they share one browser and patch Bokeh's export modules."""
+    originals = {name: module.get_layout_html for name, module in BACKEND_MODULES.items()}
+    first_in, second_in, release = threading.Event(), threading.Event(), threading.Event()
+    html = {}
+
+    def fake_screenshot(model, **kwargs):
+        name = threading.current_thread().name
+        html[name] = bk_webdriver.get_layout_html(model, resources=kwargs["resources"], width=None, height=None)
+        if name == 'first':
+            first_in.set()
+            release.wait(5)
+        else:
+            second_in.set()
+        return Image.new("RGB", (10, 10))
+
+    monkeypatch.setattr(save_module, "get_screenshot_as_png", fake_screenshot)
+
+    def export(name):
+        Alert(name).save(BytesIO(), as_png=True, backend='playwright')
+
+    first = threading.Thread(target=export, args=('first',), name='first')
+    second = threading.Thread(target=export, args=('second',), name='second')
+    first.start()
+    assert first_in.wait(5)
+    second.start()
+    overlapped = second_in.wait(0.5)
+    release.set()
+    first.join(5)
+    second.join(5)
+
+    assert not overlapped
+    assert all("overflow: hidden" in page for page in html.values()) and len(html) == 2
     assert {name: module.get_layout_html for name, module in BACKEND_MODULES.items()} == originals
