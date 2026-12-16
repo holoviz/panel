@@ -124,11 +124,6 @@ class StoppableThread(threading.Thread):
         elif self.server_id and self.server_id in state._servers:
             server, _, _ = state._servers[self.server_id]
             if hasattr(server, 'should_exit'):
-                # By default uvicorn waits indefinitely for open connections
-                # and running requests to finish, so a connection that never
-                # closes would block the join below forever.
-                if getattr(server.config, 'timeout_graceful_shutdown', 0) is None:
-                    server.config.timeout_graceful_shutdown = _SHUTDOWN_TIMEOUT
                 server.should_exit = True
                 self.join()
                 return

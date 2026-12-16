@@ -221,52 +221,45 @@ def test_kill_all_servers_stops_uvicorn_server():
             state._server_config.pop(asgi, None)
 
 
-def test_stopping_threaded_uvicorn_server_does_not_wait_for_open_requests():
+@pytest.mark.parametrize('server_implementation', ['fastapi'], indirect=True)
+def test_serve_and_wait_bounds_uvicorn_shutdown(server_implementation):
     """
     uvicorn waits indefinitely for running requests to finish before it
-    shuts down, so a request that never completes would block stopping a
-    threaded server forever.
+    shuts down, so a request that never completes would hang the teardown
+    of a test serving a threaded app.
     """
-    pytest.importorskip('uvicorn')
+    pytest.importorskip('uvicorn', minversion='0.24')
     import asyncio
     import socket
     import threading
-    import time
 
-    from panel.io.fastapi import serve
-    from panel.io.threads import _SHUTDOWN_TIMEOUT
+    from panel.tests.util import UVICORN_SHUTDOWN_TIMEOUT, serve_and_wait
 
-    started = threading.Event()
+    started, release = threading.Event(), threading.Event()
 
-    async def never():
+    async def hang():
         started.set()
-        await asyncio.Event().wait()
+        while not release.is_set():
+            await asyncio.sleep(0.05)
 
-    server = serve(
-        {'/app': markdown_app}, port=0, address='127.0.0.1', threaded=True, show=False
-    )
-    client = None
+    server_id = 'bounded-shutdown'
+    serve_and_wait({'/app': markdown_app}, server_id=server_id)
+    uv_server = state._servers[server_id][0]
+    thread = state._threads[server_id]
+    uv_server.config.app.add_api_route('/hang', hang)
+    client = socket.create_connection(('127.0.0.1', uv_server.port))
+    stopper = threading.Thread(target=thread.stop, daemon=True)
     try:
-        deadline = time.monotonic() + 10
-        while server.server_id not in state._servers and time.monotonic() < deadline:
-            time.sleep(0.01)
-        uv_server = state._servers[server.server_id][0]
-        uv_server.config.app.add_api_route('/never', never)
-        while not uv_server.started and time.monotonic() < deadline:
-            time.sleep(0.01)
-        client = socket.create_connection(('127.0.0.1', uv_server.port))
-        client.sendall(b'GET /never HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+        client.sendall(b'GET /hang HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
         assert started.wait(10)
-
-        stopper = threading.Thread(target=server.stop, daemon=True)
         stopper.start()
-        stopper.join(_SHUTDOWN_TIMEOUT * 3)
-        assert not stopper.is_alive()
-        assert not server.is_alive()
+        stopper.join(UVICORN_SHUTDOWN_TIMEOUT * 3)
+        assert not thread.is_alive()
     finally:
-        if client is not None:
-            client.close()
-        state._servers.clear()
-        state._threads.clear()
+        release.set()
+        client.close()
+        if stopper.is_alive():
+            stopper.join(10)
+        thread.join(10)
         for asgi in list(state._server_config):
             state._server_config.pop(asgi, None)
