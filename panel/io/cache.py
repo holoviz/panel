@@ -1009,29 +1009,36 @@ def cache(
         func_hash, sweep = bucket
 
         func_hashes[0] = func_hash
-        func_cache, store_lock = _memo_store(func_hash, to_disk, cache_path)
+        while True:
+            func_cache, store_lock = _memo_store(func_hash, to_disk, cache_path)
+            if ttl is None and not to_disk:
+                entry = func_cache.get(hash_value)
+                break
 
-        if ttl is None and not to_disk:
-            return func_cache, store_lock, hash_value, time, func_cache.get(hash_value)
+            with store_lock:
+                # A clear may have removed the disk directory while we waited.
+                if _STORE_LOCKS.get(func_hash) is not store_lock:
+                    continue
+                entry = func_cache.get(hash_value)
+                if ttl is not None:
+                    if entry is not None and (time - entry[1]) > ttl:
+                        func_cache.pop(hash_value, None)
+                        entry = None
+                    if (time - sweep[0]) > ttl:
+                        # An expired hit is dropped above, so the sweep that
+                        # frees the other expired entries only has to run
+                        # once per ttl rather than on every call
+                        sweep[0] = time
+                        _cleanup_ttl(func_cache, ttl, time)
+                break
 
-        with store_lock:
-            entry = func_cache.get(hash_value)
-            if ttl is not None:
-                if entry is not None and (time - entry[1]) > ttl:
-                    func_cache.pop(hash_value, None)
-                    entry = None
-                if (time - sweep[0]) > ttl:
-                    # An expired hit is dropped above, so the sweep that
-                    # frees the other expired entries only has to run
-                    # once per ttl rather than on every call
-                    sweep[0] = time
-                    _cleanup_ttl(func_cache, ttl, time)
+        return func_hash, func_cache, store_lock, hash_value, time, entry
 
-        return func_cache, store_lock, hash_value, time, entry
-
-    def record_miss(func_cache, store_lock, hash_value, time, ret):
+    def record_miss(func_hash, func_cache, store_lock, hash_value, time, ret):
         # Other misses can finish while the function runs outside the lock.
         with store_lock:
+            if _STORE_LOCKS.get(func_hash) is not store_lock:
+                return
             if track_usage and len(func_cache) >= max_items and hash_value not in func_cache:
                 if ttl is not None:
                     # Expired entries should not cost live ones their slot
@@ -1039,8 +1046,10 @@ def cache(
                 _cleanup_cache(func_cache, policy, max_items, time)
             func_cache[hash_value] = (ret, time, 0, time)
 
-    def record_hit(func_cache, store_lock, hash_value, time):
+    def record_hit(func_hash, func_cache, store_lock, hash_value, time):
         with store_lock:
+            if _STORE_LOCKS.get(func_hash) is not store_lock:
+                return
             entry = func_cache.get(hash_value)
             if entry is None:
                 return
@@ -1052,34 +1061,36 @@ def cache(
     if iscoroutinefunction(func):
         @functools.wraps(func)
         async def wrapped_func(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-            func_cache, store_lock, hash_value, time, entry = lookup(args, kwargs)
+            func_hash, func_cache, store_lock, hash_value, time, entry = lookup(args, kwargs)
             if entry is not None:
                 if track_usage:
-                    record_hit(func_cache, store_lock, hash_value, time)
+                    record_hit(func_hash, func_cache, store_lock, hash_value, time)
                 return entry[0]
             ret = await t.cast("Awaitable[t.Any]", func(*args, **kwargs))
-            record_miss(func_cache, store_lock, hash_value, time, ret)
+            record_miss(func_hash, func_cache, store_lock, hash_value, time, ret)
             return ret
     else:
         @functools.wraps(func)
         def wrapped_func(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-            func_cache, store_lock, hash_value, time, entry = lookup(args, kwargs)
+            func_hash, func_cache, store_lock, hash_value, time, entry = lookup(args, kwargs)
             if entry is not None:
                 if track_usage:
-                    record_hit(func_cache, store_lock, hash_value, time)
+                    record_hit(func_hash, func_cache, store_lock, hash_value, time)
                 return entry[0]
             ret = func(*args, **kwargs)
-            record_miss(func_cache, store_lock, hash_value, time, ret)
+            record_miss(func_hash, func_cache, store_lock, hash_value, time, ret)
             return ret
 
     def clear(func_hashes=func_hashes):
         # clear called before anything is cached.
-        if func_hashes[0] is None:
+        func_hash = func_hashes[0]
+        if func_hash is None:
             return
-        store, lock = _memo_store(func_hashes[0], to_disk, cache_path, create=False)
+        store, lock = _memo_store(func_hash, to_disk, cache_path, create=False)
         if store is not None:
             with lock:
-                store.clear()
+                if _STORE_LOCKS.get(func_hash) is lock:
+                    store.clear()
 
     wrapped_func.clear = clear  # type: ignore[attr-defined]
 

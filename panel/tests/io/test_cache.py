@@ -1223,6 +1223,54 @@ def test_clear_disk_cache_during_concurrent_call(tmp_path, monkeypatch):
     assert lookup(1) == replacement
 
 
+@diskcache_available
+@pytest.mark.parametrize('operation', ['lookup', 'clear'])
+def test_disk_cache_clear_before_lock(tmp_path, monkeypatch, operation):
+    """A caller can lose its disk store between selection and locking."""
+    calls = 0
+
+    @cache(to_disk=True, cache_path=tmp_path)
+    def count():
+        nonlocal calls
+        calls += 1
+        return calls
+
+    assert count() == 1
+    store, = state._memoize_cache.values()
+    store.cache.close()
+    memo_store = cache_module._memo_store
+
+    def select_then_clear(*args, **kwargs):
+        pair = memo_store(*args, **kwargs)
+        monkeypatch.setattr(cache_module, '_memo_store', memo_store)
+        state.clear_caches()
+        return pair
+
+    monkeypatch.setattr(cache_module, '_memo_store', select_then_clear)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        if operation == 'lookup':
+            assert pool.submit(count).result() == 2
+            replacement, = state._memoize_cache.values()
+            pool.submit(replacement.cache.close).result()
+        else:
+            pool.submit(count.clear).result()
+            assert not state._memoize_cache
+    assert count() == 2
+    state.clear_caches()
+
+
+@diskcache_available
+def test_disk_cache_clear_during_miss(tmp_path):
+    """A result computed across a clear must not repopulate the disk cache."""
+    @cache(to_disk=True, cache_path=tmp_path)
+    def compute():
+        state.clear_caches()
+        return 42
+
+    assert compute() == 42
+    assert not state._memoize_cache
+
+
 def test_cache_concurrent_misses_respect_max_items(monkeypatch):
     monkeypatch.setattr(state, '_memoize_cache', {})
     barrier = threading.Barrier(2)
