@@ -26,9 +26,9 @@ if t.TYPE_CHECKING:
 
 ProfilingEngine = t.Literal["pyinstrument", "snakeviz", "memray"]
 
-# cProfile (through sys.monitoring) and memray allow one active profiler
-# per process, so sessions profiled concurrently take turns. An RLock so
-# that nested profiling in one thread still raises instead of deadlocking.
+# cProfile and memray allow one profiler per process. If the server loop
+# waits for a profiled worker, all sessions on that loop pause until it finishes.
+# An RLock lets nested profiling raise instead of deadlocking.
 _PROCESS_PROFILER_LOCK = threading.RLock()
 
 

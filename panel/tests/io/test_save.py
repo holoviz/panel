@@ -3,6 +3,7 @@ import re
 import textwrap
 import threading
 
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO, StringIO
 from pathlib import Path
 
@@ -344,16 +345,15 @@ def test_save_png_concurrent_exports_are_serialized(monkeypatch):
     """Concurrent save_png calls must not overlap: they share one browser and patch Bokeh's export modules."""
     originals = {name: module.get_layout_html for name, module in BACKEND_MODULES.items()}
     first_in, second_in, release = threading.Event(), threading.Event(), threading.Event()
-    html = {}
+    html = []
 
     def fake_screenshot(model, **kwargs):
-        name = threading.current_thread().name
-        html[name] = bk_webdriver.get_layout_html(model, resources=kwargs["resources"], width=None, height=None)
-        if name == 'first':
-            first_in.set()
-            release.wait(5)
-        else:
+        html.append(bk_webdriver.get_layout_html(model, resources=kwargs["resources"], width=None, height=None))
+        if first_in.is_set():
             second_in.set()
+        else:
+            first_in.set()
+            assert release.wait(5)
         return Image.new("RGB", (10, 10))
 
     monkeypatch.setattr(save_module, "get_screenshot_as_png", fake_screenshot)
@@ -361,16 +361,18 @@ def test_save_png_concurrent_exports_are_serialized(monkeypatch):
     def export(name):
         Alert(name).save(BytesIO(), as_png=True, backend='playwright')
 
-    first = threading.Thread(target=export, args=('first',), name='first')
-    second = threading.Thread(target=export, args=('second',), name='second')
-    first.start()
-    assert first_in.wait(5)
-    second.start()
-    overlapped = second_in.wait(0.5)
-    release.set()
-    first.join(5)
-    second.join(5)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(export, 'first')
+        try:
+            assert first_in.wait(5)
+            second = pool.submit(export, 'second')
+            overlapped = second_in.wait(0.5)
+        finally:
+            release.set()
+            first.result(timeout=5)
+        second.result(timeout=5)
 
     assert not overlapped
-    assert all("overflow: hidden" in page for page in html.values()) and len(html) == 2
+    assert len(html) == 2
+    assert all("overflow: hidden" in page for page in html)
     assert {name: module.get_layout_html for name, module in BACKEND_MODULES.items()} == originals

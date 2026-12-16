@@ -7,6 +7,7 @@ import os
 import pathlib
 import re
 import sys
+import threading
 import traceback
 import typing as t
 import urllib.parse as urlparse
@@ -14,6 +15,7 @@ import urllib.parse as urlparse
 from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import wraps
 
 import bokeh.command.util
 
@@ -47,8 +49,11 @@ log = logging.getLogger('panel.io.handlers')
 _ANSI_ESCAPE = re.compile(r'\033\[[0-9;]*m')
 
 CELL_DISPLAY: list = []
-# The display() calls of the notebook being run in this context
 _CELL_DISPLAY_RUN: ContextVar[list | None] = ContextVar('cell_display', default=None)
+_DISPLAY_LOCK = threading.Lock()
+_display_users = 0
+_original_display: Callable[..., t.Any]
+
 
 def _cell_display() -> list:
     run = _CELL_DISPLAY_RUN.get()
@@ -57,17 +62,36 @@ def _cell_display() -> list:
 
 @contextmanager
 def _patch_ipython_display():
+    global _display_users, _original_display
     try:
-        import IPython
-        _orig_display = IPython.display
-        IPython.display.display = display
-    except Exception:
-        pass
-    yield
+        import IPython.display as ip_display
+    except ImportError:
+        yield
+        return
+
+    # Overlapping notebooks can finish in either order. Only the last one
+    # can restore IPython's display function.
+    with _DISPLAY_LOCK:
+        if not _display_users:
+            original = _original_display = ip_display.display
+
+            @wraps(original)
+            def dispatch(*args, **kwargs):
+                if _CELL_DISPLAY_RUN.get() is None:
+                    return original(*args, **kwargs)
+                return display(*args, **kwargs)
+
+            ip_display.display = dispatch
+        _display_users += 1
     try:
-        IPython.display.display = _orig_display
-    except Exception:
-        pass
+        yield
+    finally:
+        with _DISPLAY_LOCK:
+            _display_users -= 1
+            if not _display_users:
+                ip_display.display = _original_display
+                del _original_display
+
 
 @contextmanager
 def _monkeypatch_io(loggers: dict[str, Callable[..., None]] | None) -> Iterator[None]:

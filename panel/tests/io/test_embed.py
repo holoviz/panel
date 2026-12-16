@@ -4,6 +4,7 @@ import os
 import threading
 import typing as t
 
+from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 
 import pytest
@@ -692,15 +693,12 @@ def test_always_changed_is_local_to_the_embedding_thread():
     value elsewhere must still be no-ops, and concurrent embeds must not
     leave each other's override installed.
     """
-    entered = [threading.Event(), threading.Event()]
-    exit_first, exit_second, first_exited = threading.Event(), threading.Event(), threading.Event()
+    entered, release = threading.Event(), threading.Event()
 
-    def embed(i, release, done=None):
+    def embed():
         with always_changed(True):
-            entered[i].set()
-            release.wait(5)
-        if done:
-            done.set()
+            entered.set()
+            assert release.wait(5)
 
     def assigns_unchanged_value():
         div = Div(text='a')
@@ -709,18 +707,15 @@ def test_always_changed_is_local_to_the_embedding_thread():
         div.text = 'a'
         return changes
 
-    first = threading.Thread(target=embed, args=(0, exit_first, first_exited))
-    second = threading.Thread(target=embed, args=(1, exit_second))
-    first.start()
-    assert entered[0].wait(5)
-    second.start()
-    assert entered[1].wait(5)
-    during = assigns_unchanged_value()
-    exit_first.set()
-    assert first_exited.wait(5)
-    exit_second.set()
-    first.join(5)
-    second.join(5)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(embed)
+        ready = entered.wait(5)
+        during = assigns_unchanged_value()
+        with always_changed(True):
+            release.set()
+            first.result(timeout=5)
+            assert assigns_unchanged_value() == ['a']
 
+    assert ready
     assert during == []
     assert assigns_unchanged_value() == []
