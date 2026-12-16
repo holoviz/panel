@@ -21,6 +21,7 @@ import warnings
 
 from inspect import isclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -368,7 +369,7 @@ def _ui_reference():
 
 
 @doc_available
-def test_ui_reference_plain_page(tmp_path):
+def test_ui_reference_plain_page(panel_ui, tmp_path):
     import nbformat
     nb = nbformat.v4.new_notebook(cells=[
         nbformat.v4.new_markdown_cell(
@@ -378,16 +379,17 @@ def test_ui_reference_plain_page(tmp_path):
         nbformat.v4.new_code_cell("import panel as pn"),
         nbformat.v4.new_code_cell('md = """\n```python\nx = 1\n```\n"""'),
     ])
-    notebook = tmp_path / "Example.ipynb"
+    notebook = tmp_path / "custom_components" / "Example.ipynb"
+    notebook.parent.mkdir()
     nbformat.write(nb, notebook)
 
-    page = _ui_reference()._plain_page(notebook)
+    page = _ui_reference()._notebook_page(notebook, panel_ui)
 
     assert "[JSComponent](JSComponent.md#examples)" in page
     assert "[Viewer](Viewer.md)" in page
     assert "[guide](../../how_to/index.ipynb)" in page
     assert "![image](assets/logo.ipynb)" in page
-    assert "```{pyodide}\nimport panel as pn\n```" in page
+    assert "```{pyodide}\nimport panel as pn\nimport panel.ui\n```" in page
     assert '````{pyodide}\nmd = """\n```python' in page
 
 
@@ -421,7 +423,7 @@ def test_ui_reference_material_page_uses_panel_ui(panel_ui, tmp_path, code, expe
     )
     _write_notebook(tmp_path / "widgets" / "Button.ipynb", ("code", "import panel as pn"))
 
-    page = _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+    page = _ui_reference()._notebook_page(notebook, panel_ui, notebook.stem)
 
     assert f"```{{pyodide}}\n{expected}\n```" in page
     assert "[Button](../widgets/Button)" in page
@@ -436,7 +438,7 @@ def test_ui_reference_material_page_rejects_unbound_panel(panel_ui, tmp_path, co
     notebook = _write_notebook(tmp_path / "layouts" / "Dialog.ipynb", ("code", code))
 
     with pytest.raises(ValueError, match="without importing"):
-        _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+        _ui_reference()._notebook_page(notebook, panel_ui, notebook.stem)
 
 
 @doc_available
@@ -455,7 +457,7 @@ def test_ui_reference_material_page_rejects_reassigned_components(panel_ui, tmp_
     )
 
     with pytest.raises(ValueError, match="reassigned"):
-        _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+        _ui_reference()._notebook_page(notebook, panel_ui, notebook.stem)
 
 
 @doc_available
@@ -471,7 +473,7 @@ def test_ui_reference_material_page_mixes_pmui_and_ui_namespaces(panel_ui, tmp_p
         ("code", f"pmui.Dialog({child})"),
     )
 
-    page = _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+    page = _ui_reference()._notebook_page(notebook, panel_ui, notebook.stem)
 
     assert f"pn.ui.Dialog({rewritten})" in page
 
@@ -483,7 +485,7 @@ def test_ui_reference_material_page_binds_pn_for_pmui_only_imports(panel_ui, tmp
         ("code", "import panel_material_ui as pmui\npmui.Dialog()"),
     )
 
-    page = _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+    page = _ui_reference()._notebook_page(notebook, panel_ui, notebook.stem)
 
     assert "import panel.ui, panel as pn\npn.ui.Dialog()" in page
 
@@ -499,11 +501,11 @@ def test_ui_reference_material_page_binds_pn_for_pmui_only_imports(panel_ui, tmp
     ),
     ("import panel_material_ui as pmui", "pmui.Dialog()", "import panel as pn"),
 ])
-def test_ui_reference_material_codes_run_in_order(panel_ui, tmp_path, cells):
+def test_ui_reference_notebook_codes_run_in_order(panel_ui, tmp_path, cells):
     notebook = _write_notebook(tmp_path / "Dialog.ipynb", *(("code", cell) for cell in cells))
     module = _ui_reference()
 
-    codes, _ = module._material_codes(module._cells(notebook), panel_ui)
+    codes, _ = module._notebook_codes(module._cells(notebook), panel_ui)
 
     namespace = {}
     for code in codes:
@@ -512,7 +514,7 @@ def test_ui_reference_material_codes_run_in_order(panel_ui, tmp_path, cells):
 
 @doc_available
 @pytest.mark.parametrize("statement", ["import panel_material_ui as pmui", "from panel_material_ui import Dialog"])
-def test_ui_reference_material_codes_keep_global_pn(panel_ui, tmp_path, statement):
+def test_ui_reference_notebook_codes_keep_global_pn(panel_ui, tmp_path, statement):
     call = "pmui.Dialog()" if "as pmui" in statement else "Dialog()"
     notebook = _write_notebook(
         tmp_path / "Dialog.ipynb",
@@ -521,7 +523,7 @@ def test_ui_reference_material_codes_keep_global_pn(panel_ui, tmp_path, statemen
     )
     module = _ui_reference()
 
-    codes, used = module._material_codes(module._cells(notebook), panel_ui)
+    codes, used = module._notebook_codes(module._cells(notebook), panel_ui)
 
     namespace = {}
     for code in codes:
@@ -530,7 +532,7 @@ def test_ui_reference_material_codes_keep_global_pn(panel_ui, tmp_path, statemen
 
 
 @doc_available
-def test_ui_reference_material_codes_provide_pn_at_notebook_scope(panel_ui, tmp_path):
+def test_ui_reference_notebook_codes_provide_pn_at_notebook_scope(panel_ui, tmp_path):
     notebook = _write_notebook(
         tmp_path / "Dialog.ipynb",
         ("code", "def show():\n    pn.extension()\n    from panel_material_ui import Dialog\n    return Dialog()"),
@@ -538,7 +540,7 @@ def test_ui_reference_material_codes_provide_pn_at_notebook_scope(panel_ui, tmp_
     )
     module = _ui_reference()
 
-    codes, _ = module._material_codes(module._cells(notebook), panel_ui)
+    codes, _ = module._notebook_codes(module._cells(notebook), panel_ui)
 
     assert codes[0].startswith("import panel as pn\n")
     namespace = {}
@@ -551,7 +553,7 @@ def test_ui_reference_material_codes_provide_pn_at_notebook_scope(panel_ui, tmp_
     ("Dialog", "Button", {"Dialog"}),
     ("Button", "Dialog", {"Button"}),
 ])
-def test_ui_reference_material_codes_follow_alias_order(panel_ui, tmp_path, first, second, used):
+def test_ui_reference_notebook_codes_follow_alias_order(panel_ui, tmp_path, first, second, used):
     notebook = _write_notebook(
         tmp_path / "Dialog.ipynb",
         ("code", f"from panel.ui import {first} as D"),
@@ -560,7 +562,7 @@ def test_ui_reference_material_codes_follow_alias_order(panel_ui, tmp_path, firs
     )
     module = _ui_reference()
 
-    assert module._material_codes(module._cells(notebook), panel_ui)[1] == used
+    assert module._notebook_codes(module._cells(notebook), panel_ui)[1] == used
 
 
 @doc_available
@@ -574,7 +576,7 @@ def test_ui_reference_material_page_rejects_unavailable_bindings(panel_ui, tmp_p
     notebook = _write_notebook(tmp_path / "layouts" / "Dialog.ipynb", *(("code", cell) for cell in cells))
 
     with pytest.raises(ValueError, match="without importing"):
-        _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+        _ui_reference()._notebook_page(notebook, panel_ui, notebook.stem)
 
 
 @doc_available
@@ -586,7 +588,7 @@ def test_ui_reference_material_page_ignores_unexported_imports(panel_ui, tmp_pat
     notebook = _write_notebook(tmp_path / "layouts" / "Dialog.ipynb", ("code", code))
 
     with pytest.raises(ValueError, match="does not demonstrate"):
-        _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+        _ui_reference()._notebook_page(notebook, panel_ui, notebook.stem)
 
 
 @doc_available
@@ -597,7 +599,7 @@ def test_ui_reference_material_page_mixes_pmui_and_panel_ui(panel_ui, tmp_path):
         ("code", "pmui.Row(pmui.Button(label='A'), pn.ui.TextInput(label='B'))"),
     )
 
-    page = _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+    page = _ui_reference()._notebook_page(notebook, panel_ui, notebook.stem)
 
     assert "pmui" not in page
     assert "pn.ui.Row(pn.ui.Button(label='A'), pn.ui.TextInput(label='B'))" in page
@@ -618,18 +620,18 @@ def test_ui_reference_material_page_rejects_unknown_panel_ui_names(panel_ui, tmp
     )
 
     with pytest.raises(ValueError, match="NotAComponent"):
-        _ui_reference()._material_page(notebook, tmp_path, panel_ui)
+        _ui_reference()._notebook_page(notebook, panel_ui, notebook.stem)
 
 
 @ref_available
 @doc_available
-def test_ui_reference_custom_component_links_resolve():
+def test_ui_reference_custom_component_links_resolve(panel_ui):
     ui_reference = _ui_reference()
     notebooks = sorted((REF_PATH / ui_reference.CUSTOM_SECTION).glob("*.ipynb"))
     assert notebooks
     page_dir = DOC_PATH / "reference" / ui_reference.CUSTOM_SECTION
     for notebook in notebooks:
-        page = ui_reference._plain_page(notebook)
+        page = ui_reference._notebook_page(notebook, panel_ui)
         for target in re.findall(r"(?<!!)\]\(([^)#\s]+)(?:#[^)]*)?\)", page):
             if "://" in target or target.startswith("mailto:"):
                 continue
@@ -662,9 +664,23 @@ def test_ui_reference_is_component(panel_ui):
         assert ("panes", "VTK") in components
 
 
+@pytest.fixture
+def ui_reference_material(tmp_path):
+    if os.environ.get("PANEL_UI_REFERENCE_PMUI_SOURCE"):
+        return _ui_reference()._material_examples(SimpleNamespace(config=SimpleNamespace()))
+    # Wheels omit the PMUI examples. Keep the Dialog regression reproducible offline.
+    _write_notebook(
+        tmp_path / "layouts/Dialog.ipynb",
+        ("code", "import panel as pn\npn.extension()"),
+        ("code", "close = pn.ui.Button(label='Close')\ndialog = pn.ui.Dialog('# This is a dialog', close)\n"
+                 "pn.ui.Column(dialog).preview()"),
+    )
+    return tmp_path
+
+
 @ref_available
 @doc_available
-def test_ui_reference_covers_classic_gallery(panel_ui, tmp_path):
+def test_ui_reference_covers_classic_gallery(panel_ui, ui_reference_material):
     ui_reference = _ui_reference()
 
     # Classic notebooks intentionally absent from the panel.ui gallery.
@@ -686,15 +702,133 @@ def test_ui_reference_covers_classic_gallery(panel_ui, tmp_path):
         (ui_reference.CUSTOM_SECTION, nb.stem)
         for nb in (REF_PATH / ui_reference.CUSTOM_SECTION).glob("*.ipynb")
     }
-    pages = {
-        (section, name): classic
-        for section, name, _, classic in ui_reference.reference_pages(REF_PATH, tmp_path)
-    }
+    pages = {}
+    for section, name, content, classic in ui_reference.reference_pages(REF_PATH, ui_reference_material):
+        assert classic is None, (section, name)
+        pages[section, name] = content
 
     assert classic_pages - omitted - discovered == set()
     assert classic_pages - omitted - set(pages) == set()
-    for name in ("Folium", "WebP"):
-        assert pages[("panes", name)] == REF_PATH / "panes" / f"{name}.ipynb"
-    for name in ("VTK", "VTKVolume"):
-        if hasattr(panel_ui, name):
-            assert pages[("panes", name)] == REF_PATH / "panes" / f"{name}.ipynb"
+    for section, name in classic_pages - omitted:
+        assert "{pyodide}" in pages[section, name], name
+
+    allowed = {
+        "HoloViews": {"pn.layout.Panel"}, "Reacton": {"pn.layout.Panel"},
+        "Textual": {"pn.template.FastListTemplate"},
+    }
+    for (section, name), page in pages.items():
+        if "{pyodide}" not in page:
+            continue
+        if section != ui_reference.CUSTOM_SECTION:
+            assert re.search(rf"\bpn\.ui\.{name}\b", page), name
+        remaining = set(re.findall(r"\bpn\.(?:widgets|pane|layout|indicators|chat|template)\.\w+", page))
+        assert remaining <= allowed.get(name, set()), name
+        assert not set(re.findall(r"\bpn\.(\w+)", page)).intersection(panel_ui.__all__), name
+        assert "../classic/" not in page
+
+    assert "pn.ui.Markdown.param.code_theme" in pages["panes", "Markdown"]
+    assert "[PNG](PNG)" in pages["panes", "Image"]
+    assert "pn.ui.Column(" in pages["layouts", "GridStack"]
+
+
+@doc_available
+def test_ui_reference_material_page_rewrites_classic_examples_and_links(panel_ui, tmp_path):
+    path = _write_notebook(
+        tmp_path / "widgets/IconButton.ipynb",
+        ("markdown", "Use `pn.Row` with [a page](../page/Page.ipynb#header) and `pmui.IconButton`."),
+        ("code", "import panel as pn\nimport panel_material_ui as pmui"),
+        ("code", "pn.Row(pmui.IconButton(icon='save'), pn.widgets.TextInput())"),
+    )
+    page = _ui_reference()._notebook_page(path, panel_ui, "ButtonIcon")
+    assert "Use `pn.ui.Row` with [a page](../templates/Page#header) and `pn.ui.ButtonIcon`." in page
+    assert "pn.ui.Row(pn.ui.ButtonIcon(icon='save'), pn.ui.TextInput())" in page
+
+
+@ref_available
+@doc_available
+def test_ui_reference_banners(panel_ui, tmp_path):
+    module = _ui_reference()
+    config = {"examples_dir": str(REF_PATH.parent), "galleries": {"reference/classic": {"source": "reference"}}}
+    app = SimpleNamespace(
+        config=SimpleNamespace(nbsite_gallery_conf=config), builder=SimpleNamespace(srcdir=tmp_path),
+        _ui_reference_material=tmp_path,
+    )
+    module.generate_ui_reference(app)
+
+    reference = tmp_path / "reference"
+    markdown = (reference / "panes/Markdown.md").read_text(encoding="utf-8")
+    assert "`pn.ui.Markdown` is the same component as `pn.pane.Markdown`" in markdown
+    assert "(../classic/panes/Markdown.md)" in markdown
+    assert "http-equiv" not in markdown
+    modal = (reference / "layouts/Modal.md").read_text(encoding="utf-8")
+    assert "`pn.ui.Modal` supersedes `pn.layout.Modal`" in modal
+    assert "(../classic/layouts/Modal.md)" in modal
+    assert not (reference / "classic").exists()
+
+
+@ref_available
+@doc_available
+def test_ui_reference_preserves_classic_sources(panel_ui, tmp_path, ui_reference_material):
+    module = _ui_reference()
+    listeners = []
+    app = SimpleNamespace(builder=SimpleNamespace(srcdir=tmp_path))
+    app.connect = lambda event, handler, **kwargs: listeners.append((event, handler))
+    module.setup(app)
+    originals = {p: p.read_bytes() for p in REF_PATH.glob("*/*.ipynb")}
+    list(module.reference_pages(REF_PATH, ui_reference_material))
+    for path, contents in originals.items():
+        assert path.read_bytes() == contents, path
+        docname = f"reference/classic/{path.parent.name}/{path.stem}"
+        page = tmp_path / f"{docname}.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        body = "\n\n".join("".join(cell["source"]) for cell in module._cells(path))
+        page.write_text(body, encoding="utf-8")
+        source = [body]
+        for event, handler in listeners:
+            if event == "source-read":
+                handler(app, docname, source)
+        assert source[0].encode() == body.encode(), path
+
+
+@doc_available
+def test_ui_reference_classic_links_resolve_after_parsing():
+    class Node(dict):
+        def __init__(self, tagname, **kwargs):
+            super().__init__(**kwargs)
+            self.tagname = tagname
+
+    lite = Node("reference", refuri="https://panelite.holoviz.org/lab?path=/reference/panes/Markdown.ipynb")
+    guide = Node("pending_xref", reftype="myst", reftarget="../../how_to/layout/size.md#width")
+    sibling = Node("pending_xref", reftype="myst", reftarget="../widgets/Tabulator")
+    doctree = SimpleNamespace(findall=lambda: [lite, guide, sibling])
+    app = SimpleNamespace(env=SimpleNamespace(docname="reference/classic/panes/Markdown", found_docs={"how_to/layout/size"}))
+    _ui_reference().resolve_classic_links(app, doctree)
+    assert lite["refuri"].endswith("?path=/reference/classic/panes/Markdown.ipynb")
+    assert guide["reftarget"] == "how_to/layout/size"
+    assert guide["reftargetid"] == "width"
+    assert sibling["reftarget"] == "../widgets/Tabulator"
+
+
+@ref_available
+@doc_available
+@pytest.mark.parametrize("section, name", [
+    ("panes", "Markdown"), ("widgets", "Tabulator"), ("indicators", "Number"),
+    ("layouts", "GridStack"), ("layouts", "Dialog"),
+    ("layouts", "Modal"), ("layouts", "Divider"), ("widgets", "SpeechToText"),
+    ("panes", "HoloViews"), ("widgets", "ToggleGroup"), ("indicators", "Tqdm"),
+])
+def test_ui_reference_examples_execute(panel_ui, ui_reference_material, section, name):
+    from markdown_it import MarkdownIt
+
+    pages = _ui_reference().reference_pages(REF_PATH, ui_reference_material)
+    page = next(body for s, n, body, _ in pages if (s, n) == (section, name))
+    assert f"pn.ui.{name}" in page
+    namespace = {}
+    try:
+        for block in MarkdownIt().parse(page):
+            if block.info == "{pyodide}":
+                exec(compile(block.content, name, "exec"), namespace)
+        assert namespace["pn"] is pn
+    finally:
+        if "con" in namespace:
+            namespace["con"].close()
