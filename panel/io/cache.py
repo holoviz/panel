@@ -26,7 +26,7 @@ import unittest.mock
 import uuid
 
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import param
 
@@ -704,18 +704,21 @@ def _cleanup_cache(cache, policy, max_items, time):
             key = min(cache.items(), key=lambda o: o[1][2])[0]
         del cache[key]
 
-def _memo_store(func_hash, to_disk, cache_path):
+def _memo_store(func_hash, to_disk, cache_path, *, create=True):
     """
     Returns the memoization store for a bucket and the lock guarding
     it, creating them once.
     """
-    store = state._memoize_cache.get(func_hash)
     store_lock = _STORE_LOCKS.get(func_hash)
-    if store is not None and store_lock is not None:
+    store = state._memoize_cache.get(func_hash)
+    # A concurrent clear can replace both between the two lookups.
+    if store is not None and store_lock is not None and _STORE_LOCKS.get(func_hash) is store_lock:
         return store, store_lock
     with _STORES_LOCK:
         store = state._memoize_cache.get(func_hash)
         if store is None:
+            if not create:
+                return None, None
             if to_disk:
                 from diskcache import Index
                 store = Index(os.path.join(cache_path, func_hash))
@@ -951,6 +954,20 @@ def cache(
     # The bucket and the time of its last ttl sweep per method owner and
     # session, since the bucket hash is otherwise fixed for the function
     buckets: dict[tuple, tuple[str, list[float]]] = {}
+    # Active sessions can outlive entries in the bounded bucket memo.
+    session_hashes: dict[int, dict[tuple, str]] = {}
+
+    def server_clear(session_context):
+        with _STORES_LOCK:
+            hashes = session_hashes.pop(id(session_context.document), {})
+            stores = []
+            for scope, key in hashes.items():
+                buckets.pop(scope, None)
+                stores.append((state._memoize_cache.pop(key, None), _STORE_LOCKS.pop(key, None)))
+        for store, lock in stores:
+            if store is not None:
+                with lock or nullcontext():
+                    store.clear()
 
     def lookup(args, kwargs):
         # Handle param.depends method by adding parameters to arguments
@@ -964,9 +981,10 @@ def cache(
 
         time = _TIME_FN()
 
+        doc = state.curdoc if per_session else None
         scope = (
             type(args[0]).__name__ if is_method else None,
-            id(state.curdoc) if per_session else None,
+            id(doc) if per_session else None,
         )
         bucket = buckets.get(scope)
         if bucket is None:
@@ -980,15 +998,21 @@ def cache(
             if per_session:
                 func_hash += (scope[1],)
             func_hash = hashlib.sha256(_generate_hash(func_hash)).hexdigest()
+            if doc is not None and doc.session_context:
+                doc_id = id(doc)
+                with _STORES_LOCK:
+                    if doc_id not in session_hashes:
+                        doc.on_session_destroyed(server_clear)
+                        session_hashes[doc_id] = {}
+                    session_hashes[doc_id][scope] = func_hash
             buckets[scope] = bucket = (func_hash, [time])
         func_hash, sweep = bucket
 
         func_hashes[0] = func_hash
         func_cache, store_lock = _memo_store(func_hash, to_disk, cache_path)
 
-        entry = func_cache.get(hash_value)
-        if ttl is None:
-            return func_cache, store_lock, hash_value, time, entry
+        if ttl is None and not to_disk:
+            return func_cache, store_lock, hash_value, time, func_cache.get(hash_value)
 
         with store_lock:
             entry = func_cache.get(hash_value)
@@ -1052,32 +1076,12 @@ def cache(
         # clear called before anything is cached.
         if func_hashes[0] is None:
             return
-        key = func_hashes[0]
-        lock = _STORE_LOCKS.get(key)
-        if lock is not None:
+        store, lock = _memo_store(func_hashes[0], to_disk, cache_path, create=False)
+        if store is not None:
             with lock:
-                cache = state._memoize_cache.get(key)
-                if cache is not None:
-                    cache.clear()
+                store.clear()
 
     wrapped_func.clear = clear  # type: ignore[attr-defined]
-
-    if per_session and state.curdoc and state.curdoc.session_context:
-        doc_id = id(state.curdoc)
-
-        def server_clear(session_context):
-            # Another session may have been the last caller.
-            for scope in [scope for scope in buckets.copy() if scope[1] == doc_id]:
-                bucket = buckets.pop(scope, None)
-                if bucket is None:
-                    continue
-                with _STORES_LOCK:
-                    store = state._memoize_cache.pop(bucket[0], None)
-                    lock = _STORE_LOCKS.pop(bucket[0], None)
-                if store is not None and lock is not None:
-                    with lock:
-                        store.clear()
-        state.curdoc.on_session_destroyed(server_clear)
 
     try:
         wrapped_func.__dict__.update(func.__dict__)

@@ -12,6 +12,7 @@ import time
 import uuid
 
 from collections import Counter, namedtuple
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -532,11 +533,14 @@ def test_cache_with_kwargs():
     assert fn(a=0, b=0) == 0
     assert fn(a=0, b=0) == 0
 
-def test_cache_clear():
+@pytest.mark.parametrize('missing_lock', [False, True])
+def test_cache_clear(missing_lock):
     global OFFSET
     OFFSET.clear()
     fn = cache(function_with_args)
     assert fn(0, 0) == 0
+    if missing_lock:
+        cache_module._STORE_LOCKS.clear()
     fn.clear()
     assert fn(0, 0) == 1
 
@@ -1122,6 +1126,7 @@ def _run_concurrently(fn, n_threads=8, iterations=1000):
     {'ttl': 0.0001},
 ], ids=['fifo', 'lru', 'lfu', 'ttl'])
 def test_cache_eviction_from_concurrent_threads(settings):
+    """Exercise overlapping eviction and TTL sweeps on free-threaded builds."""
     @cache(**settings)
     def identity(value):
         return value
@@ -1130,6 +1135,43 @@ def test_cache_eviction_from_concurrent_threads(settings):
     errors = _run_concurrently(lambda i: identity(i % 6 if i % 2 else i))
 
     assert errors == []
+
+
+def test_clear_caches_during_concurrent_calls():
+    """Clearing a busy store must not clear its replacement or drop its lock."""
+    clearing = threading.Event()
+    resume = threading.Event()
+
+    class Store(dict):
+        def clear(self):
+            clearing.set()
+            assert resume.wait(5)
+            super().clear()
+
+    @cache(max_items=2, policy='LFU')
+    def identity(value):
+        return value
+
+    identity(0)
+    key, = state._memoize_cache
+    store = state._memoize_cache[key] = Store(state._memoize_cache[key])
+    lock = cache_module._STORE_LOCKS[key]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(state.clear_caches)
+        try:
+            assert clearing.wait(5)
+            assert not lock.acquire(blocking=False)
+            for i in range(4):
+                assert identity(i) == i
+            replacement = cache_module._STORE_LOCKS[key]
+            assert replacement is not lock
+        finally:
+            resume.set()
+        future.result()
+
+    assert not store
+    assert len(state._memoize_cache[key]) == 2
+    assert cache_module._STORE_LOCKS[key] is replacement
 
 
 def test_cache_concurrent_misses_respect_max_items(monkeypatch):
@@ -1176,7 +1218,9 @@ def test_cache_store_created_once_for_concurrent_first_calls(monkeypatch):
     assert len(store) == 2
 
 
-def test_per_session_cache_cleared_for_destroyed_session_only():
+def test_per_session_cache_cleared_for_destroyed_session_only(monkeypatch):
+    """Session cleanup must survive eviction from the decorator's bucket memo."""
+    monkeypatch.setattr(cache_module, '_MAX_BUCKETS', 1)
     docs = [Document(), Document()]
     for doc in docs:
         doc._session_context = lambda doc=doc: MockSessionContext(doc)
@@ -1202,3 +1246,7 @@ def test_per_session_cache_cleared_for_destroyed_session_only():
     with set_curdoc(docs[0]):
         identity(0)
     assert len(calls) == 3
+
+    for callback in docs[1].session_destroyed_callbacks:
+        callback(MockSessionContext(docs[1]))
+    assert len(state._memoize_cache) == len(cache_module._STORE_LOCKS) == 1
