@@ -15,6 +15,7 @@ import {ID} from "./util"
 import ace_css from "styles/models/ace.css"
 
 const identifier = /[a-zA-Z_0-9$\u00A2-\u2000\u2070-\uFFFF]/
+const word = new RegExp(`^${identifier.source}+$`)
 
 type Position = [number, number]
 type Completion = {value: string, meta?: string}
@@ -51,7 +52,7 @@ export class AcePlotView extends HTMLBoxView {
   protected _ace_editor: Ace.Editor | null = null
   protected _langTools: {keyWordCompleter: Ace.Completer}
   protected _default_completers: Ace.Completer[]
-  protected _pending?: {request: string, callback: Ace.CompleterCallback}
+  protected _pending?: {request: string, prefix: string, callback: Ace.CompleterCallback}
   protected _editing = false
   protected _modelist: ModeList
   protected _container: HTMLDivElement
@@ -188,16 +189,51 @@ export class AcePlotView extends HTMLBoxView {
     }
   }
 
-  protected readonly _end_completion: Ace.execEventHandler = ({command, editor}) => {
+  protected readonly _sync_completion: Ace.execEventHandler = ({command, editor}) => {
+    const completer = editor.completer
     // An open popup keeps filtering from its original start, even across operators.
     if (command.name === "insertstring" && !identifier.test(editor.session.getPrecedingCharacter())) {
-      editor.completer?.detach()
+      completer?.detach()
+    } else if (completer?.activated === true && command.readOnly === true && !this._in_word(completer.base)) {
+      // Moving or selecting past the word must not restart completion on another one.
+      completer.detach()
+    } else if (completer?.activated === true && completer.changeTimer.isPending()) {
+      // Ace refilters the popup on a timer, which queued key events run
+      // before, so Enter could insert the match over a stale prefix.
+      completer.changeTimer.cancel()
+      if (completer.completions == null) {
+        // Before the first results arrive the timer would gather again on a
+        // new anchor and never show the popup. The pending request shows it
+        // and asks again if the prefix has moved on.
+        return
+      }
+      const {completions} = completer
+      const pending = this._pending != null
+      completer.updateCompletions(true)
+      // When the keywords run out Python may still match, but a sole exact
+      // match also closes the popup and must stay closed so Enter starts a
+      // new line and an accepted match is not reopened.
+      if (pending && completions.filtered.length === 0) {
+        this._restart_completion()
+      }
     }
+  }
+
+  // Ace only handles Escape once the popup is open, so a completion still
+  // waiting for Python would open after it.
+  protected readonly _escape_completion = {
+    handleKeyboard: (_data: unknown, hashId: number, keyString: string) => {
+      const {completer} = this._editor
+      if (hashId === 0 && keyString === "esc" && completer?.activated === true) {
+        completer.detach()
+      }
+    },
   }
 
   _update_completions(): void {
     const {completions} = this.model
-    this._editor.commands.off("afterExec", this._end_completion)
+    this._editor.commands.off("afterExec", this._sync_completion)
+    this._editor.keyBinding.removeKeyboardHandler(this._escape_completion)
     this._editor.completer?.detach()
     this._pending = undefined
     this._editor.setOptions({enableLiveAutocompletion: completions != null})
@@ -205,21 +241,42 @@ export class AcePlotView extends HTMLBoxView {
       this._editor.completers = this._default_completers
       return
     }
-    this._editor.commands.on("afterExec", this._end_completion)
+    this._editor.commands.on("afterExec", this._sync_completion)
+    this._editor.keyBinding.addKeyboardHandler(this._escape_completion)
     const words: Ace.Completer = {
       identifierRegexps: [identifier],
       getCompletions: (_editor, _session, _position, prefix, callback) => {
         if (Array.isArray(completions)) {
           callback(null, completions.map((item) => ({...item, score: 1000})))
         } else {
-          const request = ID()
-          this._pending = {request, callback}
-          this.model.trigger_event(new AceEvent({data: {action: "complete", prefix, request}}))
+          this._request_completions(prefix, callback)
         }
       },
       cancel: () => { this._pending = undefined },
     }
     this._editor.completers = [words, this._langTools.keyWordCompleter]
+  }
+
+  _request_completions(prefix: string, callback: Ace.CompleterCallback): void {
+    const request = ID()
+    this._pending = {request, prefix, callback}
+    this.model.trigger_event(new AceEvent({data: {action: "complete", prefix, request}}))
+  }
+
+  _in_word(base: Ace.Point): boolean {
+    const editor = this._editor
+    const current = editor.session.getTextRange({start: base, end: editor.getCursorPosition()})
+    return current === "" || word.test(current)
+  }
+
+  _restart_completion(): void {
+    const editor = this._editor
+    const completer = editor.completer!
+    if (identifier.test(editor.session.getPrecedingCharacter()) && "showPopup" in completer) {
+      completer.showPopup(editor)
+    } else {
+      completer.detach()
+    }
   }
 
   _command(data: Command): void {
@@ -228,10 +285,20 @@ export class AcePlotView extends HTMLBoxView {
       editor.focus()
       editor.renderer.scrollCursorIntoView()
     } else if (data.command === "complete") {
-      if (this._pending?.request === data.request) {
-        const {callback} = this._pending
-        this._pending = undefined
+      if (this._pending?.request !== data.request) {
+        return
+      }
+      const {prefix, callback} = this._pending
+      this._pending = undefined
+      const {base} = editor.completer!
+      const current = editor.session.getTextRange({start: base, end: editor.getCursorPosition()})
+      if (current === prefix) {
         callback(null, data.items.map((item) => ({...item, score: 1000})))
+      } else if (word.test(current)) {
+        this._request_completions(current, callback)
+      } else {
+        // Indenting or pasting moved the cursor past the anchored word.
+        this._restart_completion()
       }
     } else {
       this._replace(data.text, data.start, data.end)
