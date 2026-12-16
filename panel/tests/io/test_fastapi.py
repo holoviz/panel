@@ -219,3 +219,54 @@ def test_kill_all_servers_stops_uvicorn_server():
     finally:
         for asgi in list(state._server_config):
             state._server_config.pop(asgi, None)
+
+
+def test_stopping_threaded_uvicorn_server_does_not_wait_for_open_requests():
+    """
+    uvicorn waits indefinitely for running requests to finish before it
+    shuts down, so a request that never completes would block stopping a
+    threaded server forever.
+    """
+    pytest.importorskip('uvicorn')
+    import asyncio
+    import socket
+    import threading
+    import time
+
+    from panel.io.fastapi import serve
+    from panel.io.threads import _SHUTDOWN_TIMEOUT
+
+    started = threading.Event()
+
+    async def never():
+        started.set()
+        await asyncio.Event().wait()
+
+    server = serve(
+        {'/app': markdown_app}, port=0, address='127.0.0.1', threaded=True, show=False
+    )
+    client = None
+    try:
+        deadline = time.monotonic() + 10
+        while server.server_id not in state._servers and time.monotonic() < deadline:
+            time.sleep(0.01)
+        uv_server = state._servers[server.server_id][0]
+        uv_server.config.app.add_api_route('/never', never)
+        while not uv_server.started and time.monotonic() < deadline:
+            time.sleep(0.01)
+        client = socket.create_connection(('127.0.0.1', uv_server.port))
+        client.sendall(b'GET /never HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+        assert started.wait(10)
+
+        stopper = threading.Thread(target=server.stop, daemon=True)
+        stopper.start()
+        stopper.join(_SHUTDOWN_TIMEOUT * 3)
+        assert not stopper.is_alive()
+        assert not server.is_alive()
+    finally:
+        if client is not None:
+            client.close()
+        state._servers.clear()
+        state._threads.clear()
+        for asgi in list(state._server_config):
+            state._server_config.pop(asgi, None)
