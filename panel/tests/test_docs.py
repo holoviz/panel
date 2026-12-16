@@ -790,7 +790,7 @@ def test_ui_reference_preserves_classic_sources(panel_ui, ui_reference_material)
 @pytest.mark.filterwarnings("ignore:.*MystReferenceResolver.app.*:PendingDeprecationWarning")
 def test_ui_reference_classic_links_resolve_after_parsing(tmp_path, request):
     pytest.importorskip("myst_parser")
-    from sphinx.testing.util import SphinxTestApp
+    sphinx_testing = pytest.importorskip("sphinx.testing.util")
 
     src = tmp_path / "src"
     classic = src / "reference/classic"
@@ -813,7 +813,7 @@ def test_ui_reference_classic_links_resolve_after_parsing(tmp_path, request):
     )
     (classic / "panes/LaTeX.md").write_text(source, encoding="utf-8")
 
-    app = SphinxTestApp(srcdir=src)
+    app = sphinx_testing.SphinxTestApp(srcdir=src)
     request.addfinalizer(app.cleanup)
     out = app.outdir
     # Register after builder-inited so nbsite doesn't generate the entire gallery.
