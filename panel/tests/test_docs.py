@@ -444,6 +444,8 @@ def test_ui_reference_material_page_rejects_unbound_panel(panel_ui, tmp_path, co
     "pn.ui.Dialog = None",
     "del pn.ui.Dialog",
     "from panel.ui import Dialog\nDialog = None",
+    "import panel_material_ui as pmui\npmui.Dialog = None",
+    "import panel_material_ui as pmui\ndel pmui.widgets.Dialog",
 ])
 def test_ui_reference_material_page_rejects_reassigned_components(panel_ui, tmp_path, code):
     notebook = _write_notebook(
@@ -506,6 +508,73 @@ def test_ui_reference_material_codes_run_in_order(panel_ui, tmp_path, cells):
     namespace = {}
     for code in codes:
         exec(compile(code, str(notebook), "exec"), namespace)
+
+
+@doc_available
+@pytest.mark.parametrize("statement", ["import panel_material_ui as pmui", "from panel_material_ui import Dialog"])
+def test_ui_reference_material_codes_keep_global_pn(panel_ui, tmp_path, statement):
+    call = "pmui.Dialog()" if "as pmui" in statement else "Dialog()"
+    notebook = _write_notebook(
+        tmp_path / "Dialog.ipynb",
+        ("code", "import panel as pn"),
+        ("code", f"def show():\n    pn.extension()\n    {statement}\n    return {call}\nshow()"),
+    )
+    module = _ui_reference()
+
+    codes, used = module._material_codes(module._cells(notebook), panel_ui)
+
+    namespace = {}
+    for code in codes:
+        exec(compile(code, str(notebook), "exec"), namespace)
+    assert used == {"Dialog"}
+
+
+@doc_available
+def test_ui_reference_material_codes_provide_pn_at_notebook_scope(panel_ui, tmp_path):
+    notebook = _write_notebook(
+        tmp_path / "Dialog.ipynb",
+        ("code", "def show():\n    pn.extension()\n    from panel_material_ui import Dialog\n    return Dialog()"),
+        ("code", "show()\npn.ui.Dialog()"),
+    )
+    module = _ui_reference()
+
+    codes, _ = module._material_codes(module._cells(notebook), panel_ui)
+
+    assert codes[0].startswith("import panel as pn\n")
+    namespace = {}
+    for code in codes:
+        exec(compile(code, str(notebook), "exec"), namespace)
+
+
+@doc_available
+@pytest.mark.parametrize("first, second, used", [
+    ("Dialog", "Button", {"Dialog"}),
+    ("Button", "Dialog", {"Button"}),
+])
+def test_ui_reference_material_codes_follow_alias_order(panel_ui, tmp_path, first, second, used):
+    notebook = _write_notebook(
+        tmp_path / "Dialog.ipynb",
+        ("code", f"from panel.ui import {first} as D"),
+        ("code", "example = D()"),
+        ("code", f"from panel.ui import {second} as D"),
+    )
+    module = _ui_reference()
+
+    assert module._material_codes(module._cells(notebook), panel_ui)[1] == used
+
+
+@doc_available
+@pytest.mark.parametrize("cells", [
+    ("pn.ui.Dialog()", "import panel as pn"),
+    ("def load():\n    import panel as pn", "pn.ui.Dialog()"),
+    ("import panel as pn\npn = None", "pn.ui.Dialog()"),
+    ("import panel_material_ui as pmui\npn = None\npmui.Dialog()",),
+])
+def test_ui_reference_material_page_rejects_unavailable_bindings(panel_ui, tmp_path, cells):
+    notebook = _write_notebook(tmp_path / "layouts" / "Dialog.ipynb", *(("code", cell) for cell in cells))
+
+    with pytest.raises(ValueError, match="without importing"):
+        _ui_reference()._material_page(notebook, tmp_path, panel_ui)
 
 
 @doc_available
