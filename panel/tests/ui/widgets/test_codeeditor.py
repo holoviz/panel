@@ -724,6 +724,14 @@ def _wait_for_completion_replies(page):
     page.wait_for_function('window.completion_replies >= window.completion_requests')
 
 
+def _wait_for_mode(page, language):
+    # Ace fetches the mode, and with it the keywords, from the CDN.
+    ace_editor = page.locator('.ace_editor:not(.ace_autocomplete)').element_handle()
+    page.wait_for_function(
+        '([el, mode]) => el.env.editor.session.$modeId === mode', arg=[ace_editor, f'ace/mode/{language}']
+    )
+
+
 def test_code_editor_completion_refilters_before_next_key(page):
     editor = CodeEditor(language='sql', completions=['revenue'])
     serve_component(page, editor)
@@ -765,6 +773,7 @@ def test_code_editor_completion_after_keywords_run_out(page, language, text, com
     complete, received, release, prefixes = _blocking_completer([completion])
     editor = CodeEditor(language=language, completions=complete)
     serve_component(page, editor)
+    _wait_for_mode(page, language)
     page.locator('.ace_content').click()
     page.keyboard.type(text[0])
     assert received.wait(5)
@@ -803,33 +812,63 @@ def test_code_editor_completion_pending_does_not_leak_listeners(page):
 def test_code_editor_completion_escape_while_pending(page, keyboard_accessible):
     complete, received, release, prefixes = _blocking_completer(['growth'])
     editor = CodeEditor(completions=complete, keyboard_accessible=keyboard_accessible)
-    serve_component(page, editor)
+    after = TextInput(label="After")
+    serve_component(page, Column(editor, after))
     _record_completion_replies(page)
-    ace_editor = page.locator('.ace_editor:not(.ace_autocomplete)')
-    ace_editor.evaluate("""el => {
-        window.commands = []
-        el.env.editor.commands.on('exec', (e) => window.commands.push(e.command.name))
-    }""")
     page.locator('.ace_content').click()
+    expect(page.locator(".ace_editor.ace_focus")).to_have_count(1)
+    # See test_code_editor_keyboard_accessible_escape_then_tab_leaves.
+    page.evaluate("() => new Promise((resolve) => setTimeout(resolve))")
     page.keyboard.type('gro')
     assert received.wait(5)
     page.keyboard.press('Escape')
     if keyboard_accessible:
-        # Escape still leaves the editor.
-        assert page.evaluate('window.commands.at(-1)') == 'blurTextInput'
+        page.keyboard.press('Tab')
+        page.keyboard.type('x')
+        # The server is blocked on the completion, so check the browser.
+        expect(page.locator('input.bk-input')).to_have_value('x')
     release.set()
     page.wait_for_function('window.completion_replies >= 1')
     expect(page.locator('.ace_autocomplete')).not_to_be_visible()
     assert prefixes == ['g']
-    if not keyboard_accessible:
+    if keyboard_accessible:
+        wait_until(lambda: after.value_input == 'x', page)
+        assert editor.value == 'gro'
+    else:
         page.keyboard.press('Enter')
         wait_until(lambda: editor.value == 'gro\n', page)
+
+
+@pytest.mark.parametrize('key, expected', [
+    ('End', 'result = g + rev\n'),
+    ('Shift+End', 'result = g\n'),
+])
+def test_code_editor_completion_navigate_away_while_pending(page, key, expected):
+    complete, received, release, prefixes = _blocking_completer(['growth', 'reversed'])
+    editor = CodeEditor(value='result =  + rev', language='python', completions=complete)
+    serve_component(page, editor)
+    _wait_for_mode(page, 'python')
+    _record_completion_replies(page)
+    page.locator('.ace_content').click()
+    page.keyboard.press('End')
+    for _ in range(6):
+        page.keyboard.press('ArrowLeft')
+    page.keyboard.type('g')
+    assert received.wait(5)
+    page.keyboard.press(key)
+    release.set()
+    _wait_for_completion_replies(page)
+    expect(page.locator('.ace_autocomplete')).not_to_be_visible()
+    page.keyboard.press('Enter')
+    wait_until(lambda: editor.value == expected, page)
+    assert prefixes == ['g']
 
 
 def test_code_editor_completion_exact_keyword_typed_while_pending(page):
     complete, received, release, _ = _blocking_completer(['passenger'])
     editor = CodeEditor(language='python', completions=complete)
     serve_component(page, editor)
+    _wait_for_mode(page, 'python')
     _record_completion_replies(page)
     page.locator('.ace_content').click()
     page.keyboard.type('p')
@@ -847,6 +886,7 @@ def test_code_editor_completion_accept_exact_keyword_while_pending(page, key):
     complete, received, release, _ = _blocking_completer(['selection'])
     editor = CodeEditor(language='sql', completions=complete)
     serve_component(page, editor)
+    _wait_for_mode(page, 'sql')
     _record_completion_replies(page)
     page.locator('.ace_content').click()
     page.keyboard.type('s')

@@ -182,6 +182,9 @@ export class AcePlotView extends HTMLBoxView {
     // An open popup keeps filtering from its original start, even across operators.
     if (command.name === "insertstring" && !identifier.test(editor.session.getPrecedingCharacter())) {
       completer?.detach()
+    } else if (completer?.activated === true && command.readOnly === true && !this._in_word(completer.base)) {
+      // Moving or selecting past the word must not restart completion on another one.
+      completer.detach()
     } else if (completer?.activated === true && completer.changeTimer.isPending()) {
       // Ace refilters the popup on a timer, which queued key events run
       // before, so Enter could insert the match over a stale prefix.
@@ -246,6 +249,12 @@ export class AcePlotView extends HTMLBoxView {
     const request = ID()
     this._pending = {request, prefix, callback}
     this.model.trigger_event(new AceEvent({data: {action: "complete", prefix, request}}))
+  }
+
+  _in_word(base: Ace.Point): boolean {
+    const editor = this._editor
+    const current = editor.session.getTextRange({start: base, end: editor.getCursorPosition()})
+    return current === "" || word.test(current)
   }
 
   _restart_completion(): void {
