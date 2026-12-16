@@ -1341,19 +1341,21 @@ def test_param_change_updates_remaining_documents_after_empty_update():
 
 def test_update_skips_view_destroyed_after_lookup(document, monkeypatch):
     widget = TextInput(value='')
-    widget.get_root(document)
+    model = widget.get_root(document)
 
-    class DestroyedOnCheck(dict):
-        # The session is destroyed right after the membership test
+    class DestroyedOnLookup(dict):
+        def get(self, key, default=None):
+            return self.pop(key, default)
+
         def __contains__(self, key):
-            found = super().__contains__(key)
-            self.pop(key, None)
-            return found
+            return self.get(key) is not None
 
-    monkeypatch.setattr(state, '_views', DestroyedOnCheck(state._views))
+    views = DestroyedOnLookup({model.id: state._views[model.id]})
+    monkeypatch.setattr(state, '_views', views)
     widget.value = 'new'
 
-    assert widget.value == 'new'
+    assert not views
+    assert model.value == ''
 
 
 def test_reactive_html_classes_defined_concurrently_get_unique_model_names():

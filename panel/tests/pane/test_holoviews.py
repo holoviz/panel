@@ -1072,7 +1072,6 @@ def test_holoviews_pane_mpl_inherits_renderer_dpi(document, comm):
 
 @hv_available
 def test_holoviews_theme_update_scheduled_on_other_sessions_documents():
-    from bokeh.document import Document
     from bokeh.themes import built_in_themes
 
     from panel.io.document import MockSessionContext, _apply_scheduled_updates

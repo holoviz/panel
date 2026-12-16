@@ -16,9 +16,7 @@ from bokeh.plotting import figure
 from panel.custom import JSComponent
 from panel.io.state import set_curdoc
 from panel.layout import Row
-from panel.links import (
-    Callback, CallbackGenerator, JSLinkCallbackGenerator, Link,
-)
+from panel.links import Callback, CallbackGenerator, Link
 from panel.pane import Bokeh, HoloViews
 from panel.reactive import Reactive
 from panel.tests.util import hv_available
@@ -583,37 +581,22 @@ def test_appending_unlinked_children_skips_link_processing(document, comm, monke
     assert not processed
 
 
-class _LinkingOnAccessLink(Link):
-    """
-    Registers a link on a new source whenever its target is looked up,
-    like another session building its app while this one renders.
-    """
+def test_process_callbacks_while_other_session_links(document, comm, monkeypatch):
+    source, target, other = TextInput(), TextInput(), TextInput()
+    row = Row(source, target)
+    root = row.get_root(document, comm)
+    link = source.jslink(target, value='value')
 
-    @property
-    def target(self):
-        if getattr(self, 'linked', None) is not None:
-            source = TextInput()
-            self.linked.append(source)
-            source.jslink(self.linked[0], value='value')
-        return super().target
+    def register_during_lookup():
+        other.jslink(target, value='value')
+        return target
 
-_LinkingOnAccessLink.register_callback(callback=JSLinkCallbackGenerator)
+    monkeypatch.setattr(link, '_target', register_during_lookup)
+    Callback._process_callbacks(row, root, changed=row)
 
-
-def test_process_callbacks_while_other_session_links(document, comm):
-    target = TextInput()
-    row = Row(target)
-    row.get_root(document, comm)
-    source = TextInput()
-    link = _LinkingOnAccessLink(source, target, properties={'value': 'value'})
-    link.linked = [target]
-    try:
-        row.append(source)
-    finally:
-        link.linked = None
-        link.unlink()
-
-    assert len(row.objects) == 2
+    assert other in Callback.registry
+    callbacks = root.children[0].js_property_callbacks['change:value']
+    assert callbacks[0].args['target'] is root.children[1]
 
 
 def test_concurrent_jslink_on_shared_source_keeps_all_links():

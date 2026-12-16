@@ -287,6 +287,7 @@ class Syncable(Renderable):
         # The _SYNC_CLOCK value and thread of the last change of each
         # parameter applied to the models
         self._sync_versions: dict[str, tuple[int, int]] = {}
+        self._pending_objects: dict[str, t.Any] = {}
 
         # Whether the component is watching the stylesheets
         self._watching_stylesheets = False
@@ -502,6 +503,7 @@ class Syncable(Renderable):
 
     def _resync(self, ref: str, since: int) -> None:
         versions = self._sync_versions
+        old_objects = self._pending_objects.pop(ref, None)
         rendered = self._models.get(ref)
         if not versions or rendered is None:
             return
@@ -521,10 +523,8 @@ class Syncable(Renderable):
                 old=getattr(self, name), new=getattr(self, name), type='changed'
             ) for name in changed
         }
-        if 'objects' in events:
-            event = events['objects']
-            old = model.__dict__.pop('_panel_old_objects', event.old)
-            events['objects'] = event._replace(old=old)
+        if old_objects is not None and 'objects' in events:
+            events['objects'] = events['objects']._replace(old=old_objects)
         manual = tuple(e for e in events.values() if e.name in self._manual_params)
         if manual:
             self._apply_manual_update(manual, ref, model, parent)
@@ -557,10 +557,14 @@ class Syncable(Renderable):
         model: Model, ref: str
     ) -> bool:
         view = state._views.get(ref)
-        if view is None or ref in state._fake_roots:
-            if view is None and 'objects' in events and ref not in state._fake_roots:
-                # A resync needs the original children to release models removed during rendering.
-                model.__dict__.setdefault('_panel_old_objects', events['objects'].old)
+        if ref in state._fake_roots:
+            return True
+        if view is None:
+            if 'objects' in events:
+                # Resync needs the original children to release models removed during rendering.
+                self._pending_objects.setdefault(ref, events['objects'].old)
+                if ref not in self._models:
+                    self._pending_objects.pop(ref, None)
             return True
         viewable, root, doc, comm = view
         # bokeh destroys the Document, clearing its models, before Panel's
@@ -648,6 +652,7 @@ class Syncable(Renderable):
         if ref in self._models:
             model, _ = self._models.pop(ref, None)
             self._cleanup_model_callbacks(model, ref)
+        self._pending_objects.pop(ref, None)
         if not self._models and self._watching_stylesheets:
             self._watching_stylesheets.set()
             if self._watching_stylesheets in state._watch_events:

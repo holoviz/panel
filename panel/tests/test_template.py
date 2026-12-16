@@ -253,17 +253,17 @@ def test_template_notifications_keep_zero_fixed_size(sizing_mode, document, comm
         assert model.height == 0
 
 
-def test_template_render_while_other_session_adds_to_main(document, comm):
+def test_template_render_while_other_session_adds_to_main(document, comm, monkeypatch):
     tmpl = BootstrapTemplate()
+    pane = Markdown('A')
+    get_root = pane.get_root
 
-    class AddsToMain(Markdown):
-        # Another session's callback appends to the shared template
-        # while this session renders it
-        def get_root(self, *args, **kwargs):
-            tmpl.main.append(Markdown('Added'))
-            return super().get_root(*args, **kwargs)
+    def append_during_render(*args, **kwargs):
+        tmpl.main.append(Markdown('Added'))
+        return get_root(*args, **kwargs)
 
-    tmpl.main.append(AddsToMain('A'))
+    monkeypatch.setattr(pane, 'get_root', append_during_render)
+    tmpl.main.append(pane)
     tmpl._init_doc(document, comm, notebook=True)
 
     assert len(tmpl.main) == 2
