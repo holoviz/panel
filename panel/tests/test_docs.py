@@ -17,6 +17,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tempfile
 import warnings
 
 from inspect import isclass
@@ -27,12 +28,21 @@ import pytest
 
 import panel as pn
 
-from panel.tests.util import global_design, set_global_design
+from panel.tests.util import global_design, import_panel_ui, set_global_design
 
 pytestmark = pytest.mark.docs
 
 REF_PATH = Path(__file__).parents[2] / "examples" / "reference"
 ref_available = pytest.mark.skipif(not REF_PATH.is_dir(), reason="folder 'examples/reference' not found")
+
+CLASSIC_PAGES = {
+    (path.parent.name, path.stem) for path in REF_PATH.glob("*/*.ipynb") if path.parent.name != "templates"
+} - {
+    ("panes", "Alert"),          # superseded by layouts/Alert
+    ("panes", "VTKJS"),          # internal class behind the VTK factory
+    ("widgets", "DataFrame"),    # deprecated in favour of Tabulator
+    ("global", "Notifications"), # global section is omitted from the panel.ui gallery
+}
 
 REPO_PATH = Path(__file__).parents[2]
 REPO_RAW_URL = "https://raw.githubusercontent.com/holoviz/panel/main/"
@@ -664,11 +674,14 @@ def test_ui_reference_is_component(panel_ui):
         assert ("panes", "VTK") in components
 
 
-@pytest.fixture
-def ui_reference_material(tmp_path):
-    if os.environ.get("PANEL_UI_REFERENCE_PMUI_SOURCE"):
-        return _ui_reference()._material_examples(SimpleNamespace(config=SimpleNamespace()))
+@pytest.fixture(scope="module")
+def ui_reference_material(tmp_path_factory):
+    # conftest.py removes PANEL_* variables before collecting tests.
+    if source := os.environ.get("PMUI_REFERENCE_SOURCE"):
+        config = SimpleNamespace(ui_reference_pmui_source=source)
+        return _ui_reference()._material_examples(SimpleNamespace(config=config))
     # Wheels omit the PMUI examples. Keep the Dialog regression reproducible offline.
+    tmp_path = tmp_path_factory.mktemp("pmui")
     _write_notebook(
         tmp_path / "layouts/Dialog.ipynb",
         ("code", "import panel as pn\npn.extension()"),
@@ -678,38 +691,30 @@ def ui_reference_material(tmp_path):
     return tmp_path
 
 
+@pytest.fixture(scope="module")
+def ui_reference_pages(ui_reference_material):
+    import_panel_ui()
+    pages = {}
+    for section, name, content, classic in _ui_reference().reference_pages(REF_PATH, ui_reference_material):
+        assert classic is None, (section, name)
+        pages[section, name] = content
+    return pages
+
+
 @ref_available
 @doc_available
-def test_ui_reference_covers_classic_gallery(panel_ui, ui_reference_material):
+def test_ui_reference_covers_classic_gallery(panel_ui, ui_reference_pages):
     ui_reference = _ui_reference()
-
-    # Classic notebooks intentionally absent from the panel.ui gallery.
-    omitted = {
-        ("panes", "Alert"),          # superseded by layouts/Alert
-        ("panes", "VTKJS"),          # internal class behind the VTK factory
-        ("widgets", "DataFrame"),    # deprecated in favour of Tabulator
-        ("global", "Notifications"), # global section is omitted from the panel.ui gallery
-    }
-    classic_pages = {
-        (section_dir.name, notebook.stem)
-        for section_dir in REF_PATH.iterdir()
-        if section_dir.is_dir() and section_dir.name != "templates"
-        for notebook in section_dir.glob("*.ipynb")
-    }
+    pages = ui_reference_pages
     discovered = {
         (section, name) for section, name, _ in ui_reference.ui_components()
     } | {
         (ui_reference.CUSTOM_SECTION, nb.stem)
         for nb in (REF_PATH / ui_reference.CUSTOM_SECTION).glob("*.ipynb")
     }
-    pages = {}
-    for section, name, content, classic in ui_reference.reference_pages(REF_PATH, ui_reference_material):
-        assert classic is None, (section, name)
-        pages[section, name] = content
-
-    assert classic_pages - omitted - discovered == set()
-    assert classic_pages - omitted - set(pages) == set()
-    for section, name in classic_pages - omitted:
+    assert CLASSIC_PAGES <= discovered
+    assert CLASSIC_PAGES <= pages.keys()
+    for section, name in CLASSIC_PAGES:
         assert "{pyodide}" in pages[section, name], name
 
     allowed = {
@@ -723,12 +728,17 @@ def test_ui_reference_covers_classic_gallery(panel_ui, ui_reference_material):
             assert re.search(rf"\bpn\.ui\.{name}\b", page), name
         remaining = set(re.findall(r"\bpn\.(?:widgets|pane|layout|indicators|chat|template)\.\w+", page))
         assert remaining <= allowed.get(name, set()), name
+        if name == "NestedSelect":
+            assert "layout=pn.Row" in page
+            page = page.replace("layout=pn.Row", "", 1)
         assert not set(re.findall(r"\bpn\.(\w+)", page)).intersection(panel_ui.__all__), name
         assert "../classic/" not in page
 
     assert "pn.ui.Markdown.param.code_theme" in pages["panes", "Markdown"]
     assert "[PNG](PNG)" in pages["panes", "Image"]
     assert "pn.ui.Column(" in pages["layouts", "GridStack"]
+    assert "debug_info.btns" not in pages["widgets", "Debugger"]
+    assert "floppy disk" not in pages["widgets", "Debugger"]
 
 
 @doc_available
@@ -768,67 +778,101 @@ def test_ui_reference_banners(panel_ui, tmp_path):
 
 @ref_available
 @doc_available
-def test_ui_reference_preserves_classic_sources(panel_ui, tmp_path, ui_reference_material):
-    module = _ui_reference()
-    listeners = []
-    app = SimpleNamespace(builder=SimpleNamespace(srcdir=tmp_path))
-    app.connect = lambda event, handler, **kwargs: listeners.append((event, handler))
-    module.setup(app)
+def test_ui_reference_preserves_classic_sources(panel_ui, ui_reference_material):
     originals = {p: p.read_bytes() for p in REF_PATH.glob("*/*.ipynb")}
-    list(module.reference_pages(REF_PATH, ui_reference_material))
+    list(_ui_reference().reference_pages(REF_PATH, ui_reference_material))
     for path, contents in originals.items():
         assert path.read_bytes() == contents, path
-        docname = f"reference/classic/{path.parent.name}/{path.stem}"
-        page = tmp_path / f"{docname}.md"
-        page.parent.mkdir(parents=True, exist_ok=True)
-        body = "\n\n".join("".join(cell["source"]) for cell in module._cells(path))
-        page.write_text(body, encoding="utf-8")
-        source = [body]
-        for event, handler in listeners:
-            if event == "source-read":
-                handler(app, docname, source)
-        assert source[0].encode() == body.encode(), path
-
-
-@doc_available
-def test_ui_reference_classic_links_resolve_after_parsing():
-    class Node(dict):
-        def __init__(self, tagname, **kwargs):
-            super().__init__(**kwargs)
-            self.tagname = tagname
-
-    lite = Node("reference", refuri="https://panelite.holoviz.org/lab?path=/reference/panes/Markdown.ipynb")
-    guide = Node("pending_xref", reftype="myst", reftarget="../../how_to/layout/size.md#width")
-    sibling = Node("pending_xref", reftype="myst", reftarget="../widgets/Tabulator")
-    doctree = SimpleNamespace(findall=lambda: [lite, guide, sibling])
-    app = SimpleNamespace(env=SimpleNamespace(docname="reference/classic/panes/Markdown", found_docs={"how_to/layout/size"}))
-    _ui_reference().resolve_classic_links(app, doctree)
-    assert lite["refuri"].endswith("?path=/reference/classic/panes/Markdown.ipynb")
-    assert guide["reftarget"] == "how_to/layout/size"
-    assert guide["reftargetid"] == "width"
-    assert sibling["reftarget"] == "../widgets/Tabulator"
 
 
 @ref_available
 @doc_available
-@pytest.mark.parametrize("section, name", [
-    ("panes", "Markdown"), ("widgets", "Tabulator"), ("indicators", "Number"),
-    ("layouts", "GridStack"), ("layouts", "Dialog"),
-    ("layouts", "Modal"), ("layouts", "Divider"), ("widgets", "SpeechToText"),
-    ("panes", "HoloViews"), ("widgets", "ToggleGroup"), ("indicators", "Tqdm"),
-])
-def test_ui_reference_examples_execute(panel_ui, ui_reference_material, section, name):
+@pytest.mark.filterwarnings("ignore:.*MystReferenceResolver.app.*:PendingDeprecationWarning")
+def test_ui_reference_classic_links_resolve_after_parsing(tmp_path, request):
+    pytest.importorskip("myst_parser")
+    from sphinx.testing.util import SphinxTestApp
+
+    src = tmp_path / "src"
+    classic = src / "reference/classic"
+    (classic / "panes").mkdir(parents=True)
+    (classic / "widgets").mkdir()
+    (src / "how_to").mkdir()
+    (src / "assets").mkdir()
+    (src / "conf.py").write_text(
+        'extensions = ["myst_parser"]\nmyst_heading_anchors = 2\nroot_doc = "reference/classic/panes/LaTeX"\n',
+        encoding="utf-8",
+    )
+    (src / "how_to/size.md").write_text("# Size\n\n## Width", encoding="utf-8")
+    (classic / "widgets/Tabulator.md").write_text("# Tabulator", encoding="utf-8")
+    image = (REF_PATH.parent / "assets/panel-sympy.png").read_bytes()
+    (src / "assets/panel-sympy.png").write_bytes(image)
+    source = (
+        "# LaTeX\n\n[Guide](../../how_to/size.md#width)\n\n[Widget](../widgets/Tabulator.md)\n\n"
+        "[Panelite](https://panelite.holoviz.org/lab?path=/reference/panes/LaTeX.ipynb)\n\n"
+        "![Sympy](../../assets/panel-sympy.png)\n"
+    )
+    (classic / "panes/LaTeX.md").write_text(source, encoding="utf-8")
+
+    app = SphinxTestApp(srcdir=src)
+    request.addfinalizer(app.cleanup)
+    out = app.outdir
+    # Register after builder-inited so nbsite doesn't generate the entire gallery.
+    _ui_reference().setup(app)
+    app.build()
+
+    html = (out / "reference/classic/panes/LaTeX.html").read_text(encoding="utf-8")
+    assert 'href="../../../how_to/size.html#width"' in html
+    assert 'href="../widgets/Tabulator.html"' in html
+    assert '?path=/reference/classic/panes/LaTeX.ipynb"' in html
+    assert 'src="../../../_images/panel-sympy.png"' in html
+    assert (out / "_images/panel-sympy.png").read_bytes() == image
+    assert (out / "_sources/reference/classic/panes/LaTeX.md.txt").read_text(encoding="utf-8") == source
+
+
+@ref_available
+@doc_available
+@pytest.mark.filterwarnings(
+    "default::DeprecationWarning", "default::PendingDeprecationWarning",
+    "default:CartoDB tiles now require an API key", "default:Series.values returning an ndarray",
+)
+@pytest.mark.parametrize("section, name", sorted(CLASSIC_PAGES) + [("layouts", "Dialog")])
+def test_ui_reference_examples_execute(ui_reference_pages, section, name, tmp_path, monkeypatch):
     from markdown_it import MarkdownIt
 
-    pages = _ui_reference().reference_pages(REF_PATH, ui_reference_material)
-    page = next(body for s, n, body, _ in pages if (s, n) == (section, name))
-    assert f"pn.ui.{name}" in page
+    if not os.environ.get("PMUI_REFERENCE_SOURCE") and name in {
+        "CheckButtonGroup", "DateRangeSlider", "DatetimeRangeSlider", "FloatPanel", "MenuButton", "Progress",
+        "RadioButtonGroup",
+    }:
+        pytest.skip(f"{name} needs its PMUI notebook, not the classic API example")
+
+    monkeypatch.chdir(tmp_path)
+    if name == "FileDownload":
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        notebook = REF_PATH / "widgets/FileDownload.ipynb"
+        (tmp_path / notebook.name).write_bytes(notebook.read_bytes())
+    elif name == "Terminal":
+        from panel.widgets.terminal import TerminalSubprocess
+
+        # Don't fork the pytest worker or redirect its output.
+        monkeypatch.setattr(TerminalSubprocess, "run", lambda *args: None)
+        monkeypatch.setattr(sys, "__stdout__", sys.stdout)
+        logger = logging.getLogger("terminal")
+        monkeypatch.setattr(logger, "handlers", [])
+        monkeypatch.setattr(logger, "level", logging.DEBUG)
+
+    page = ui_reference_pages[section, name]
     namespace = {}
     try:
         for block in MarkdownIt().parse(page):
             if block.info == "{pyodide}":
                 exec(compile(block.content, name, "exec"), namespace)
         assert namespace["pn"] is pn
+    except ModuleNotFoundError as e:
+        if not e.name or e.name.split(".")[0] in {"panel", "panel_material_ui"}:
+            raise
+        pytest.skip(f"Missing optional dependency: {e.name}")
     finally:
-        if "con" in namespace:
+        if name == "Tabulator" and "con" in namespace:
             namespace["con"].close()
+        if name == "FileDownload" and "tmp" in namespace:
+            namespace["tmp"].close()
