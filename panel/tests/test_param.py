@@ -2805,31 +2805,21 @@ def test_param_function_slow_stale_evaluation_does_not_overwrite_newer():
 
 
 def test_param_function_concurrent_update_does_not_modify_user_pane():
+    """A text update must not reuse a user pane while it replaces an internal pane."""
+    pane = ParamFunction(bind(int, IntInput()))
     user_pane = Markdown('user')
-    pane = ParamFunction(bind(lambda value: Str('initial'), IntInput()))
-    first = None
-    entered, release = threading.Event(), threading.Event()
+    update = threading.Thread(target=pane._update_inner, args=('text',))
 
-    def block(event):
-        if threading.current_thread() is first:
-            entered.set()
-            release.wait(5)
+    def update_during_replacement(event):
+        if event.new[0] is user_pane:
+            update.start()
+            # Give an unprotected update time to mutate the user pane in place.
+            update.join(0.5)
 
-    pane._inner_layout.param.watch(block, 'objects')
-    # Displays the user supplied pane, which must never be updated in place
-    first = threading.Thread(target=pane._update_inner, args=(user_pane,))
-    first.start()
-    try:
-        assert entered.wait(5)
-        second = threading.Thread(target=pane._update_inner, args=('text',))
-        second.start()
-        # Either applied or waiting for the first update to finish
-        second.join(0.5)
-    finally:
-        release.set()
-        first.join(5)
-        second.join(5)
+    pane._inner_layout.param.watch(update_during_replacement, 'objects')
+    pane._update_inner(user_pane)
+    update.join(5)
 
     assert user_pane.object == 'user'
-    assert pane._inner_layout.objects == [pane._pane]
-    assert pane._pane.object == 'text'
+    assert pane._inner_layout.objects == [pane.current_pane]
+    assert pane.current_pane.object == 'text'

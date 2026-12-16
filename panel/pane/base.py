@@ -736,10 +736,8 @@ class ReplacementPane(Pane):
     def __init__(self, object: t.Any=None, **params):
         self._kwargs =  {p: params.pop(p) for p in list(params)
                          if p not in self.param}
-        # Updates decide whether to update the current pane in place or
-        # replace it based on _pane and _internal, so concurrent updates
-        # from several threads must not interleave. Reentrant since
-        # watchers may update the pane again.
+        # Keep _pane and _internal consistent when deciding whether to reuse a pane.
+        # Take this lock before the inner layout's mutation lock, never the reverse.
         self._update_lock = _UpdateLock()
         super().__init__(object, **params)
         self._internal = True

@@ -774,9 +774,6 @@ class ChatFeed(ListPanel):
         if self.callback is None:
             return
 
-        stopped = False
-        token = object()
-        self._disable_for_response(token)
         old_callback_id = self._current_callback_id
         callback_id = (self._current_callback_id or 0) + 1
         self._callback_ids.add(callback_id)
@@ -793,6 +790,9 @@ class ChatFeed(ListPanel):
             if old_callback_id is not None:
                 self._cleanup_callback_ids(old_callback_id)
 
+        stopped = False
+        token = object()
+        self._disable_for_response(token)
         try:
             with param.parameterized.batch_call_watchers(self):
                 self.disabled = True
@@ -1249,11 +1249,12 @@ class ChatFeed(ListPanel):
         """
         Cancels the current callback task if possible.
 
-        Improved to properly cancel asyncio tasks.
-
         Returns
         -------
-        Whether the task was successfully stopped or done.
+        bool
+            True if cancellation was requested, False otherwise. From
+            another thread, True means the request was scheduled on the
+            callback's event loop, not that the callback has stopped.
         """
         task = self._callback_task
         if task is not None and not task.done():

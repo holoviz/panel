@@ -1261,6 +1261,28 @@ class TestChatFeedCallback:
         await asyncio.sleep(1)
         assert chat_feed.objects[-1].object == "A"
 
+    async def test_interrupt_restores_disabled_when_callback_cleanup_raises(self, chat_feed):
+        started = asyncio.Event()
+
+        async def callback(msg, user, instance):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError as exc:
+                raise RuntimeError("cleanup failed") from exc
+
+        chat_feed.when_busy = "interrupt"
+        chat_feed.callback = callback
+        chat_feed.send("Message", respond=False)
+        first = asyncio.create_task(chat_feed._prepare_response())
+        await asyncio.wait_for(started.wait(), 5)
+        assert chat_feed.disabled
+        with pytest.raises(RuntimeError, match="cleanup failed"):
+            await chat_feed._prepare_response()
+        with pytest.raises(RuntimeError, match="cleanup failed"):
+            await first
+        assert not chat_feed.disabled
+
     async def test_callback_stop_restores_disabled_state(self, chat_feed):
         started = asyncio.Event()
 
