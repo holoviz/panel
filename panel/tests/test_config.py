@@ -204,11 +204,11 @@ def test_validating_global_config_does_not_expose_value():
     events = []
     watcher = config.param.watch(lambda event: events.append(event.new), '_console_output')
     try:
-        config.console_output = 'disable'
+        with config.set(console_output='disable'):
+            assert config.console_output == 'disable'
+            assert events == []
     finally:
         config.param.unwatch(watcher)
-        config.console_output = 'accumulate'
-    assert events == []
 
 
 def test_session_config_first_access_from_concurrent_threads(monkeypatch):

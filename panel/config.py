@@ -48,9 +48,7 @@ def validate_config(config, parameter, value):
     """
     Validates parameter setting on a hidden config parameter.
     """
-    # Validated against the Parameter rather than by setting and
-    # restoring it, which would expose the value to every other thread
-    # and session in the meantime.
+    # Even a temporary assignment would expose the value to other sessions.
     config.param[parameter]._validate(value)
 
 

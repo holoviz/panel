@@ -10,13 +10,14 @@ import param
 import pytest
 
 from bokeh.document import Document
+from bokeh.events import DocumentReady
 
 from panel.config import config
+from panel.io.application import build_applications
 from panel.io.callbacks import PeriodicCallback
 from panel.io.document import MockSessionContext
 from panel.io.state import _state, set_curdoc, state
 from panel.pane import Markdown
-from panel.tests.util import serve_and_request, wait_until
 from panel.widgets import TextInput
 
 
@@ -344,20 +345,18 @@ def _session_doc():
     return doc
 
 
-@pytest.mark.xdist_group(name="server")
-def test_function_app_schedules_onload_once():
-    docs = []
+def test_function_app_schedules_onload_once(monkeypatch):
+    scheduled = []
 
-    def app():
-        docs.append(state.curdoc)
-        return Markdown('a')
+    def schedule(self, doc, event):
+        scheduled.append(doc)
 
-    serve_and_request(app)
-    wait_until(lambda: bool(docs))
+    monkeypatch.setattr(_state, '_schedule_on_load', schedule)
+    app = build_applications(lambda: Markdown('a'))['/']
+    doc = app.create_document()
+    doc.callbacks.trigger_event(DocumentReady())
 
-    callbacks = docs[0].callbacks._event_callbacks['document_ready']
-    on_load = [cb for cb in callbacks if getattr(cb, 'func', None) == state._schedule_on_load]
-    assert len(on_load) == 1
+    assert scheduled == [doc]
 
 
 def test_second_onload_does_not_mark_document_loaded_early():
@@ -378,14 +377,17 @@ def test_onload_registered_while_finishing_load_runs(monkeypatch):
 
     class Loaded(weakref.WeakKeyDictionary):
         def __setitem__(self, key, value):
-            # Another thread of the session registers a callback just
-            # as the load completes
+            registering = threading.Event()
+
             def register():
                 with set_curdoc(doc):
+                    registering.set()
                     state.onload(lambda: calls.append('late'))
+
             thread = threading.Thread(target=register)
             thread.start()
-            thread.join(0.5)
+            assert registering.wait(5)
+            thread.join(0.05)
             super().__setitem__(key, value)
             self.thread = thread
 

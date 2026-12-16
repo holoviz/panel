@@ -1419,8 +1419,8 @@ class _state(param.Parameterized):
         self, registry: WeakKeyDictionary[Document, T], doc: Document, factory: Callable[[], T]
     ) -> T:
         """
-        Returns the object registered for the Document, creating it once
-        even when it is first accessed from several threads.
+        Create the object once per document. The factory holds the document's
+        initialization lock, so it must not wait for other session threads.
         """
         obj = registry.get(doc)
         if obj is not None:
