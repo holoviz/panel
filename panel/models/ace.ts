@@ -50,7 +50,7 @@ export class AcePlotView extends HTMLBoxView {
   protected _editor: Ace.Editor
   protected _langTools: {keyWordCompleter: Ace.Completer}
   protected _default_completers: Ace.Completer[]
-  protected _pending?: {request: string, callback: Ace.CompleterCallback}
+  protected _pending?: {request: string, prefix: string, callback: Ace.CompleterCallback}
   protected _editing = false
   protected _modelist: ModeList
   protected _container: HTMLDivElement
@@ -183,17 +183,38 @@ export class AcePlotView extends HTMLBoxView {
       completer?.detach()
     } else if (completer?.activated === true && completer.changeTimer.isPending()) {
       // Ace refilters the popup on a timer, which queued key events run
-      // before, so Enter could insert the match over a stale prefix. Before
-      // the first results arrive the timer gathers again but never shows the
-      // popup, so gather as if the popup were opening.
+      // before, so Enter could insert the match over a stale prefix.
       completer.changeTimer.cancel()
-      completer.updateCompletions(completer.completions != null)
+      if (completer.completions == null) {
+        // Before the first results arrive the timer would gather again on a
+        // new anchor and never show the popup. The pending request shows it
+        // and asks again if the prefix has moved on.
+        return
+      }
+      const pending = this._pending != null
+      completer.updateCompletions(true)
+      if (pending && !completer.activated && "showPopup" in completer) {
+        // The keywords ran out, but the Python completer may still match.
+        completer.showPopup(editor)
+      }
     }
+  }
+
+  // Ace only handles Escape once the popup is open, so a completion still
+  // waiting for Python would open after it.
+  protected readonly _escape_completion = {
+    handleKeyboard: (_data: unknown, hashId: number, keyString: string) => {
+      const {completer} = this._editor
+      if (hashId === 0 && keyString === "esc" && completer?.activated === true) {
+        completer.detach()
+      }
+    },
   }
 
   _update_completions(): void {
     const {completions} = this.model
     this._editor.commands.off("afterExec", this._sync_completion)
+    this._editor.keyBinding.removeKeyboardHandler(this._escape_completion)
     this._editor.completer?.detach()
     this._pending = undefined
     this._editor.setOptions({enableLiveAutocompletion: completions != null})
@@ -202,20 +223,25 @@ export class AcePlotView extends HTMLBoxView {
       return
     }
     this._editor.commands.on("afterExec", this._sync_completion)
+    this._editor.keyBinding.addKeyboardHandler(this._escape_completion)
     const words: Ace.Completer = {
       identifierRegexps: [identifier],
       getCompletions: (_editor, _session, _position, prefix, callback) => {
         if (Array.isArray(completions)) {
           callback(null, completions.map((item) => ({...item, score: 1000})))
         } else {
-          const request = ID()
-          this._pending = {request, callback}
-          this.model.trigger_event(new AceEvent({data: {action: "complete", prefix, request}}))
+          this._request_completions(prefix, callback)
         }
       },
       cancel: () => { this._pending = undefined },
     }
     this._editor.completers = [words, this._langTools.keyWordCompleter]
+  }
+
+  _request_completions(prefix: string, callback: Ace.CompleterCallback): void {
+    const request = ID()
+    this._pending = {request, prefix, callback}
+    this.model.trigger_event(new AceEvent({data: {action: "complete", prefix, request}}))
   }
 
   _command(data: Command): void {
@@ -224,10 +250,17 @@ export class AcePlotView extends HTMLBoxView {
       editor.focus()
       editor.renderer.scrollCursorIntoView()
     } else if (data.command === "complete") {
-      if (this._pending?.request === data.request) {
-        const {callback} = this._pending
-        this._pending = undefined
+      if (this._pending?.request !== data.request) {
+        return
+      }
+      const {prefix, callback} = this._pending
+      this._pending = undefined
+      const {base} = editor.completer!
+      const current = base == null ? prefix : editor.session.getTextRange({start: base, end: editor.getCursorPosition()})
+      if (current === prefix) {
         callback(null, data.items.map((item) => ({...item, score: 1000})))
+      } else {
+        this._request_completions(current, callback)
       }
     } else {
       this._replace(data.text, data.start, data.end)
