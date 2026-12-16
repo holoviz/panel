@@ -3,8 +3,8 @@ Custom bokeh Widget models.
 """
 from bokeh.core.enums import ButtonType
 from bokeh.core.properties import (
-    Any, Bool, Either, Enum, Float, Instance, Int, List, Nullable, Override,
-    String, Tuple,
+    Any, Bool, Bytes, Either, Enum, Float, Instance, Int, List, Nullable,
+    Override, String, Tuple,
 )
 from bokeh.events import ModelEvent
 from bokeh.models.ui import Tooltip
@@ -198,7 +198,7 @@ class FileDownload(InputWidget):
     A private property that used to trigger ``on_click`` event handler.
     """)
 
-    data = String(help="""Encoded URI data.""")
+    data = Nullable(String, help="""Encoded URI data.""")
 
     embed = Bool(False, help="""Whether the data is pre-embedded.""")
 
@@ -211,6 +211,8 @@ class FileDownload(InputWidget):
     label = String("", help="""The text label for the button to display.""")
 
     filename = String(help="""Filename to use on download""")
+
+    _file_bytes = Nullable(Tuple(Bytes, String), help="""Binary file contents and MIME type.""")
 
     _transfers = Int(0, help="""
     A private property to create and click the link.
