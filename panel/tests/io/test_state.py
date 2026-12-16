@@ -13,6 +13,29 @@ from panel.io.state import _state, set_curdoc, state
 from panel.widgets import TextInput
 
 
+def test_as_cached_from_concurrent_threads():
+    n_threads = 8
+    barrier = threading.Barrier(n_threads)
+    errors = []
+
+    def work():
+        barrier.wait(5)
+        for i in range(1000):
+            try:
+                state.as_cached('concurrent', lambda a: a, a=i % 4)
+            except Exception as e:
+                errors.append(e)
+
+    threads = [threading.Thread(target=work) for _ in range(n_threads)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    assert errors == []
+    assert len(state._cache_locks) == 1
+
+
 def test_as_cached_key_only():
     def test_fn(i=[0]):
         i[0] += 1

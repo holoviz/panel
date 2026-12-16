@@ -7,6 +7,7 @@ import ipaddress
 import math
 import pathlib
 import sys
+import threading
 import time
 import uuid
 
@@ -19,6 +20,8 @@ import param
 import pytest
 import requests
 
+from bokeh.document import Document
+
 try:
     import diskcache
 except Exception:
@@ -29,6 +32,7 @@ from panel.config import config
 from panel.io.cache import (
     _HASH_MAP, _generate_hash, _get_fqn, cache, compute_hash, is_equal,
 )
+from panel.io.document import MockSessionContext
 from panel.io.state import set_curdoc, state
 from panel.tests.util import serve_and_wait
 
@@ -175,14 +179,72 @@ def test_hash_funcs_registered_directly_apply_immediately():
         del cache_module._hash_funcs[Versioned]
     assert not hashes_equal(a, b)
 
+class _Blocking:
+
+    def __init__(self):
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def hash(self, obj):
+        self.entered.set()
+        assert self.release.wait(5)
+        return b'blocking'
+
+
+def _hash_in_thread(blocking, hash_funcs):
+    thread = threading.Thread(
+        target=compute_hash, args=(function_with_args, {**hash_funcs, _Blocking: blocking.hash}, (blocking,), {})
+    )
+    thread.start()
+    assert blocking.entered.wait(5)
+    return thread
+
+
+def test_hash_funcs_do_not_apply_to_other_threads():
+    blocking = _Blocking()
+    thread = _hash_in_thread(blocking, {str: lambda obj: b'same'})
+    try:
+        # Hashed in another thread while the custom hash functions are in use
+        assert not hashes_equal('a', 'b')
+    finally:
+        blocking.release.set()
+        thread.join(5)
+
+
+def test_hash_funcs_of_overlapping_calls_are_not_left_installed():
+    registry = dict(cache_module._hash_funcs)
+    first, second = _Blocking(), _Blocking()
+    try:
+        first_thread = _hash_in_thread(first, {str: lambda obj: b'first'})
+        second_thread = _hash_in_thread(second, {str: lambda obj: b'second'})
+        first.release.set()
+        first_thread.join(5)
+        second.release.set()
+        second_thread.join(5)
+
+        assert cache_module._hash_funcs == registry
+        assert not hashes_equal('a', 'b')
+    finally:
+        first.release.set()
+        second.release.set()
+        cache_module._hash_funcs.replace(registry)
+
+
+def test_hash_funcs_of_outer_call_do_not_apply_to_nested_call():
+    hash_funcs = {str: lambda obj: b'same'}
+    with cache_module._hash_context(hash_funcs):
+        assert hashes_equal('a', 'b')
+        assert compute_hash(function_with_args, {}, ('a',), {}) != compute_hash(function_with_args, {}, ('b',), {})
+
+
 def test_hash_func_lookup_not_memoized_for_instance_dependent_matches():
     # Dataclass instances are matched by a predicate, which may depend
     # on the instance rather than its type
     assert hashes_equal(_Point(1), _Point(1))
     assert not hashes_equal(_Point(1), _Point(2))
-    assert _Point not in cache_module._HASH_FUNC_CACHE
+    assert _Point not in cache_module._DEFAULT_TABLES.func_cache
     _generate_hash([1])
-    assert cache_module._HASH_FUNC_CACHE[list] is cache_module._container_hash
+    assert cache_module._DEFAULT_TABLES.func_cache[list] is cache_module._container_hash
 
 def test_list_hash_recursive():
     # Recursion
@@ -1031,3 +1093,112 @@ def test_cache_temporary_value_arguments():
     assert [as_str(uuid.UUID(int=i))[-1] for i in range(1, 6)] == ['1', '2', '3', '4', '5']
     assert [as_str(dt.timedelta(days=i)) for i in range(1, 4)] == ['1 day, 0:00:00', '2 days, 0:00:00', '3 days, 0:00:00']
     assert [as_str(dt.time(i)) for i in range(1, 4)] == ['01:00:00', '02:00:00', '03:00:00']
+
+
+def _run_concurrently(fn, n_threads=8, iterations=1000):
+    barrier = threading.Barrier(n_threads)
+    errors = []
+
+    def work(i):
+        barrier.wait(5)
+        for j in range(iterations):
+            try:
+                fn(i * iterations + j)
+            except Exception as e:
+                errors.append(e)
+
+    threads = [threading.Thread(target=work, args=(i,)) for i in range(n_threads)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    return errors
+
+
+@pytest.mark.parametrize('settings', [
+    {'max_items': 4, 'policy': 'FIFO'},
+    {'max_items': 4, 'policy': 'LRU'},
+    {'max_items': 4, 'policy': 'LFU'},
+    {'ttl': 0.0001},
+], ids=['fifo', 'lru', 'lfu', 'ttl'])
+def test_cache_eviction_from_concurrent_threads(settings):
+    @cache(**settings)
+    def identity(value):
+        return value
+
+    # Hits on a few keys interleaved with misses that evict
+    errors = _run_concurrently(lambda i: identity(i % 6 if i % 2 else i))
+
+    assert errors == []
+
+
+def test_cache_concurrent_misses_respect_max_items(monkeypatch):
+    monkeypatch.setattr(state, '_memoize_cache', {})
+    barrier = threading.Barrier(2)
+
+    @cache(max_items=1)
+    def identity(value):
+        barrier.wait(timeout=5)
+        return value
+
+    assert not _run_concurrently(identity, n_threads=2, iterations=1)
+    store, = state._memoize_cache.values()
+    assert len(store) == 1
+
+
+def test_cache_store_created_once_for_concurrent_first_calls(monkeypatch):
+    barrier = threading.Barrier(2)
+
+    class Stores(dict):
+        def get(self, key, default=None):
+            store = super().get(key, default)
+            if store is None and barrier.n_waiting < 2 and not barrier.broken:
+                # Both first calls look the store up before either creates it
+                try:
+                    barrier.wait(1)
+                except threading.BrokenBarrierError:
+                    pass
+            return store
+
+    monkeypatch.setattr(state, '_memoize_cache', Stores())
+
+    @cache
+    def identity(value):
+        return value
+
+    threads = [threading.Thread(target=identity, args=(i,)) for i in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+
+    store, = state._memoize_cache.values()
+    assert len(store) == 2
+
+
+def test_per_session_cache_cleared_for_destroyed_session_only():
+    docs = [Document(), Document()]
+    for doc in docs:
+        doc._session_context = lambda doc=doc: MockSessionContext(doc)
+    calls = []
+
+    with set_curdoc(docs[0]):
+        @cache(per_session=True)
+        def identity(value):
+            calls.append(value)
+            return value
+
+        identity(0)
+    with set_curdoc(docs[1]):
+        identity(0)
+    assert len(calls) == 2
+
+    for callback in docs[0].session_destroyed_callbacks:
+        callback(MockSessionContext(docs[0]))
+
+    with set_curdoc(docs[1]):
+        identity(0)
+    assert len(calls) == 2
+    with set_curdoc(docs[0]):
+        identity(0)
+    assert len(calls) == 3
