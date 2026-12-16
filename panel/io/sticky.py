@@ -45,6 +45,8 @@ MAX_PENDING = 1024
 MAX_SESSIONS = 100_000
 MAX_RESTARTS = 100
 MAX_QUEUED_HANDOFFS = 256
+# recv_fds must have room for every unacknowledged handoff from the dispatcher.
+MAX_INFLIGHT_HANDOFFS = 64
 MAX_OUTBOX_BYTES = 1 << 20
 ACCEPT_BATCH = 128
 CONTROL_BATCH = 64
@@ -245,7 +247,6 @@ class StickyDispatcher:
         self._buffers = [b''] * num_procs
         self._handoffs: list[deque[socket.socket]] = [deque() for _ in range(num_procs)]
         # macOS can discard unread data if the sender closes before recv_fds.
-        # Keep at most one control batch per worker until acknowledged.
         self._inflight: list[deque[socket.socket]] = [deque() for _ in range(num_procs)]
         self._pending: dict[int, _Pending] = {}
         self._selector: selectors.BaseSelector | None = None
@@ -453,7 +454,7 @@ class StickyDispatcher:
                 conn.close()
                 return
             queue = self._handoffs[index]
-            if queue or len(self._inflight[index]) >= CONTROL_BATCH:
+            if queue or len(self._inflight[index]) >= MAX_INFLIGHT_HANDOFFS:
                 if len(queue) >= MAX_QUEUED_HANDOFFS:
                     if index == owner:
                         # Serving it elsewhere would create a second
@@ -493,7 +494,7 @@ class StickyDispatcher:
 
     def _flush_handoffs(self, index: int) -> None:
         queue = self._handoffs[index]
-        while queue and len(self._inflight[index]) < CONTROL_BATCH:
+        while queue and len(self._inflight[index]) < MAX_INFLIGHT_HANDOFFS:
             if not self._send_handoff(index, queue[0]):
                 return
             queue.popleft()
@@ -525,7 +526,7 @@ class StickyDispatcher:
         for line in lines:
             kind, payload = line[:1], line[1:].decode('ascii', 'replace')
             if line == b'A' and self._inflight[index]:
-                if len(self._inflight[index]) == CONTROL_BATCH and self._handoffs[index]:
+                if len(self._inflight[index]) == MAX_INFLIGHT_HANDOFFS and self._handoffs[index]:
                     self._set_writable(index, True)
                 self._inflight[index].popleft().close()
             elif kind == b'L' and payload.isascii() and payload.isdigit():
@@ -715,10 +716,16 @@ class StickyWorker:
         # level triggered and runs again while handoffs are waiting.
         for _ in range(CONTROL_BATCH):
             try:
-                msg, fds, _, _ = socket.recv_fds(self.control, 64, 64)
+                msg, fds, _, _ = socket.recv_fds(self.control, MAX_INFLIGHT_HANDOFFS, MAX_INFLIGHT_HANDOFFS)
             except (BlockingIOError, InterruptedError):
                 return
-            except OSError:
+            except OSError as e:
+                if e.errno in (errno.EMSGSIZE, errno.EMFILE, errno.ENFILE):
+                    # macOS leaves the handoff byte queued after dropping the fd.
+                    log.warning('Worker %d could not receive a descriptor: %s', self.index, e)
+                    continue
+                if e.errno not in (errno.ECONNRESET, errno.EBADF):
+                    raise
                 msg, fds = b'', []
             if not msg and not fds:
                 self._server.io_loop.remove_handler(self.control.fileno())
@@ -726,8 +733,8 @@ class StickyWorker:
                 log.warning('Lost the connection to the dispatcher, shutting down worker %d', self.index)
                 os.kill(os.getpid(), signal.SIGTERM)
                 return
-            # Unlike session reports, acknowledgments must never be dropped.
-            self._outbox += b'A\n' * len(fds)
+            # Each byte releases one dispatcher socket, even if the kernel dropped its fd.
+            self._outbox += b'A\n' * len(msg)
             self._flush()
             for fd in fds:
                 self._handle(socket.socket(fileno=fd))

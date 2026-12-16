@@ -1,7 +1,10 @@
+import errno
 import selectors
 import socket
 import sys
 import time
+
+from unittest.mock import patch
 
 import pytest
 
@@ -161,7 +164,7 @@ def pump(dispatcher, duration=0.3):
 
 def receive(worker):
     while True:
-        _, fds, _, _ = socket.recv_fds(worker, 4096, 1)
+        _, fds, _, _ = socket.recv_fds(worker, 1, 1)
         if fds:
             return socket.socket(fileno=fds[0])
 
@@ -206,7 +209,7 @@ def test_dispatcher_hands_over_unconsumed_connection(dispatcher):
 
 @unix_only
 def test_dispatcher_keeps_handoffs_until_ack_or_worker_loss(dispatcher, monkeypatch):
-    monkeypatch.setattr(sticky, 'CONTROL_BATCH', 2)
+    monkeypatch.setattr(sticky, 'MAX_INFLIGHT_HANDOFFS', 2)
     dispatcher, _, workers = dispatcher
     head = parse_request_head(b'GET / HTTP/1.1\r\nCookie: panel_worker=1\r\n\r\n')
     with socket.socket() as first, socket.socket() as second, socket.socket() as third:
@@ -342,6 +345,24 @@ def drain_fds(worker):
         except BlockingIOError:
             return received
         received.extend(socket.socket(fileno=fd) for fd in fds)
+
+
+@unix_only
+@pytest.mark.parametrize('error', [errno.EMSGSIZE, errno.ENOBUFS])
+def test_dispatcher_retries_full_control_socket(dispatcher, error):
+    dispatcher, _, workers = dispatcher
+    control = dispatcher.controls[0]
+    with socket.socket() as conn:
+        with patch.object(socket, 'send_fds', side_effect=OSError(error, 'full')):
+            dispatcher._dispatch(conn, None)
+        assert dispatcher.alive[0]
+        assert list(dispatcher._handoffs[0]) == [conn]
+        assert dispatcher._selector.get_key(control).events & selectors.EVENT_WRITE
+
+        dispatcher._handle_events(dispatcher._selector.select(0.1))
+        assert not dispatcher._handoffs[0]
+        assert dispatcher._selector.get_key(control).events == selectors.EVENT_READ
+        receive(workers[0]).close()
 
 
 @unix_only
@@ -525,6 +546,56 @@ def test_worker_queues_reports_while_dispatcher_is_stalled(worker):
 
 
 @unix_only
+@pytest.mark.parametrize('error', [errno.EMSGSIZE, errno.ENOBUFS])
+def test_worker_retries_full_control_socket(worker, error):
+    worker, parent = worker
+    fd = worker.control.fileno()
+    with patch.object(socket.socket, 'send', side_effect=OSError(error, 'full')):
+        worker._send('Sabc')
+    assert worker._outbox == b'Sabc\n'
+    assert worker._writing
+    assert worker._server.io_loop.events[fd] & IOLoop.WRITE
+
+    worker._on_control(fd, IOLoop.WRITE)
+    assert drain(parent) == b'Sabc\n'
+    assert not worker._writing
+
+
+@unix_only
+def test_worker_acknowledges_handoff_without_descriptor(worker):
+    worker, parent = worker
+    parent.sendall(b'\0')
+    worker._on_control(worker.control.fileno(), IOLoop.READ)
+    assert drain(parent) == b'A\n'
+    assert not worker.handled
+
+
+@unix_only
+@pytest.mark.parametrize('error', [errno.EMSGSIZE, errno.EMFILE, errno.ENFILE])
+def test_worker_acknowledges_dropped_descriptor_once(worker, error):
+    worker, parent = worker
+    reads = [OSError(error, 'descriptor limit'), (b'\0', [], 0, None), BlockingIOError()]
+    with patch.object(socket, 'recv_fds', side_effect=reads), patch.object(sticky.os, 'kill') as kill:
+        worker._on_control(worker.control.fileno(), IOLoop.READ)
+    kill.assert_not_called()
+    assert worker._attached
+    assert drain(parent) == b'A\n'
+    assert not worker.handled
+
+
+@unix_only
+@pytest.mark.parametrize('error', [None, errno.ECONNRESET, errno.EBADF])
+def test_worker_stops_when_dispatcher_is_gone(worker, error):
+    worker, parent = worker
+    result = OSError(error, 'lost dispatcher') if error else (b'', [], 0, None)
+    with patch.object(socket, 'recv_fds', side_effect=[result]), patch.object(sticky.os, 'kill') as kill:
+        worker._on_control(worker.control.fileno(), IOLoop.READ)
+    kill.assert_called_once()
+    assert not worker._attached
+    assert not drain(parent)
+
+
+@unix_only
 def test_worker_acknowledges_handoffs_even_with_full_outbox(worker, monkeypatch):
     monkeypatch.setattr(sticky, 'MAX_OUTBOX_BYTES', 1)
     worker, parent = worker
@@ -556,7 +627,7 @@ def test_worker_bounds_handoffs_per_turn(worker, monkeypatch):
 
 @unix_only
 @pytest.mark.parametrize('stop', ['stop', 'stop_async'])
-def test_server_stop_detaches_sticky_worker(dispatcher, stop):
+def test_server_stop_detaches_sticky_worker(dispatcher, stop, asyncio_loop):
     dispatcher, _, workers = dispatcher
     server = Server({'/': lambda doc: None}, port=0)
     worker = StickyWorker(0, workers[0], None)
@@ -566,7 +637,7 @@ def test_server_stop_detaches_sticky_worker(dispatcher, stop):
     if stop == 'stop':
         server.stop()
     else:
-        server.io_loop.asyncio_loop.run_until_complete(server.stop_async())
+        asyncio_loop.run_until_complete(server.stop_async())
     assert worker._on_session_created not in state._on_session_created_internal
     assert not worker._reporter.is_running()
     assert worker.control.fileno() == -1
