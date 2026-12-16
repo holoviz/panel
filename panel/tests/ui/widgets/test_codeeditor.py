@@ -12,7 +12,7 @@ from panel.custom import Child, JSComponent, ReactComponent
 from panel.io.document import hold
 from panel.layout import Column
 from panel.tests.util import serve_component, wait_until
-from panel.widgets import CodeEditor, TextInput
+from panel.widgets import Button, CodeEditor, TextInput
 
 pytestmark = pytest.mark.ui
 
@@ -722,21 +722,57 @@ class ReactHolder(ReactComponent):
     }"""
 
 
-@pytest.mark.parametrize('holder_type', [JSHolder, ReactHolder])
-def test_code_editor_undo_with_view_built_for_removed_parent(page, holder_type):
+_RECORD_ACE_VIEWS = """
+(editor_id) => {
+  const views = (view) => [view, ...(view.child_views ?? []).flatMap(views)]
+  const ace_view = Object.values(Bokeh.index).flatMap(views).find((view) => view.model.id === editor_id)
+  const proto = ace_view.constructor.prototype
+  const connect_signals = proto.connect_signals
+  window.__ace_views = [ace_view]
+  proto.connect_signals = function() {
+    window.__ace_views.push(this)
+    return connect_signals.call(this)
+  }
+}
+"""
+
+
+@pytest.mark.parametrize('holder_type', [JSHolder, ReactHolder, Column])
+def test_code_editor_undo_after_move_with_view_built_for_removed_parent(page, holder_type):
     editor = CodeEditor(value='one two', on_keyup=True)
     holder = holder_type()
-    layout = Column(holder, Column(editor))
+    source = Column(editor, css_classes=['source'])
+    dest = Column(css_classes=['dest'])
+    button = Button(label='Race')
+
+    def race(event):
+        # One patch: the holder starts building a view for the editor and
+        # is removed before that build finishes.
+        with hold():
+            if isinstance(holder, Column):
+                holder.append(editor)
+            else:
+                holder.child = editor
+            layout.remove(holder)
+
+    button.on_click(race)
+    layout = Column(button, holder, source, dest)
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
-    serve_component(page, layout)
-    ace_input = page.locator('.ace_content')
-    expect(ace_input).to_have_count(1)
+    msgs, _ = serve_component(page, layout)
+    expect(page.locator('.source .ace_content')).to_have_count(1)
 
-    # The holder builds a view for the editor after its own view was removed.
-    with hold():
-        holder.child = editor
-        layout.objects = layout.objects[1:]
+    source.clear()
+    dest.append(editor)
+    ace_input = page.locator('.dest .ace_content')
+    expect(ace_input).to_have_count(1)
+    expect(page.locator('.source .ace_content')).to_have_count(0)
+
+    editor_id = editor._models[next(iter(editor._models))][0].ref['id']
+    page.evaluate(_RECORD_ACE_VIEWS, editor_id)
+    page.locator('button').click()
+    wait_until(lambda: holder not in layout, page)
+    expect(page.locator('.ace_content')).to_have_count(1)
 
     ace_input.click()
     page.keyboard.press('End')
@@ -747,4 +783,8 @@ def test_code_editor_undo_with_view_built_for_removed_parent(page, holder_type):
     for expected in ('one two!', 'one two'):
         page.keyboard.press('ControlOrMeta+z')
         wait_until(lambda expected=expected: editor.value_input == expected, page)
+
     assert errors == []
+    assert [str(msg) for msg in msgs if msg.type == 'error'] == []
+    live = page.evaluate('window.__ace_views.filter((view) => !view.is_destroyed).length')
+    assert live == 1

@@ -1,6 +1,7 @@
 import {UserEvent, event, server_event} from "@bokehjs/core/bokeh_events"
 import type * as p from "@bokehjs/core/properties"
 import {Signal} from "@bokehjs/core/signaling"
+import {assert} from "@bokehjs/core/util/assert"
 import {div} from "@bokehjs/core/dom"
 import type {StyleSheetLike} from "@bokehjs/core/dom"
 import {HTMLBox, HTMLBoxView} from "./layout"
@@ -47,7 +48,7 @@ declare type ModeList = {
 export class AcePlotView extends HTMLBoxView {
   declare model: AcePlot
 
-  protected _editor: Ace.Editor
+  protected _ace_editor: Ace.Editor | null = null
   protected _langTools: {keyWordCompleter: Ace.Completer}
   protected _default_completers: Ace.Completer[]
   protected _pending?: {request: string, callback: Ace.CompleterCallback}
@@ -57,6 +58,11 @@ export class AcePlotView extends HTMLBoxView {
   protected _marker_ids: number[] = []
   protected _gutter_marks: [number, string][] = []
 
+  protected get _editor(): Ace.Editor {
+    assert(this._ace_editor != null, "the editor is only available once the view rendered")
+    return this._ace_editor
+  }
+
   override connect_signals(): void {
     super.connect_signals()
 
@@ -64,7 +70,7 @@ export class AcePlotView extends HTMLBoxView {
     const {cursor, completions, run_key, format_key} = this.model.properties
     // A view that was built but never rendered has no editor to update.
     const rendered = <T extends unknown[]>(fn: (...args: T) => void) => (...args: T) => {
-      if (this._editor != null) {
+      if (this._ace_editor != null) {
         fn(...args)
       }
     }
@@ -91,12 +97,12 @@ export class AcePlotView extends HTMLBoxView {
   }
 
   override remove(): void {
-    this._editor?.destroy()
+    this._ace_editor?.destroy()
     super.remove()
   }
 
   override render(): void {
-    this._editor?.destroy()
+    this._ace_editor?.destroy()
     super.render()
 
     this._container = div({
@@ -117,7 +123,7 @@ export class AcePlotView extends HTMLBoxView {
       }
     })
     this._container.textContent = this.model.code
-    this._editor = ace.edit(this._container)
+    this._ace_editor = ace.edit(this._container)
     this._editor.renderer.attachToShadowRoot()
     this._langTools = (ace as any).require("ace/ext/language_tools")
     this._modelist = (ace as any).require("ace/ext/modelist")
@@ -279,7 +285,7 @@ export class AcePlotView extends HTMLBoxView {
   }
 
   _update_code_from_model(): void {
-    if (this._editor && this._editor.getValue() != this.model.code) {
+    if (this._editor.getValue() != this.model.code) {
       const scrollTop = this._editor.session.getScrollTop()
       const scrollLeft = this._editor.session.getScrollLeft()
       this._edit(() => this._editor.setValue(this.model.code, -1), true)
@@ -349,9 +355,6 @@ export class AcePlotView extends HTMLBoxView {
   }
 
   _update_theme(): void {
-    if (!this._editor) {
-      return
-    }
     if (this.model.theme === "panel") {
       // ace.css, installed in the shadow root, styles the theme, so there
       // is no CSS for Ace to inject.
@@ -405,8 +408,8 @@ export class AcePlotView extends HTMLBoxView {
 
   override after_layout(): void {
     super.after_layout()
-    if (this._editor !== undefined) {
-      this._editor.resize()
+    if (this._ace_editor != null) {
+      this._ace_editor.resize()
       this._update_dark()
     }
   }

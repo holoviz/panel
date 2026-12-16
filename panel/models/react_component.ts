@@ -344,6 +344,8 @@ export class ReactComponentView extends ReactiveESMView {
   protected override async _update_children_pass(): Promise<void> {
     const created_children = new Set(await this.build_child_views())
     if (discard_if_removed(this, created_children)) {
+      // The views this build replaced were queued after remove() flushed.
+      this.flush_scheduled_removals()
       return
     }
 
