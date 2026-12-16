@@ -678,58 +678,6 @@ def module_cleanup():
     }
     ReactiveMetaBase._loaded_extensions = set()
 
-def _diagnose_hung_uvicorn():
-    # TEMPORARY diagnostic for the Windows FastAPI teardown hang
-    import io
-    import traceback
-    reports = []
-    for server_id, (server, _, _) in list(state._servers.items()):
-        thread = state._threads.get(server_id)
-        if thread is None or not hasattr(server, 'should_exit') or not thread.is_alive():
-            continue
-        server.should_exit = True
-        thread.join(30)
-        if not thread.is_alive():
-            continue
-        loop = thread.asyncio_loop
-
-        async def collect(server=server):
-            out = io.StringIO()
-            ss = server.server_state
-            out.write(f'connections={len(ss.connections)} tasks={len(ss.tasks)} force_exit={server.force_exit}\n')
-            for conn in list(ss.connections):
-                transport = getattr(conn, 'transport', None)
-                out.write(f'  conn {conn!r} transport={transport!r} closing={transport.is_closing() if transport else None}\n')
-                for attr in ('handshake_completed_event', 'closed_event', 'close_sent', 'cycle'):
-                    if hasattr(conn, attr):
-                        out.write(f'    {attr}={getattr(conn, attr)!r}\n')
-            for srv in getattr(server, 'servers', []):
-                out.write(f'  asyncio server active={getattr(srv, "_active_count", "?")} waiters={getattr(srv, "_waiters", "?")!r} serving={srv.is_serving()}\n')
-            for task in asyncio.all_tasks():
-                if task is asyncio.current_task():
-                    continue
-                out.write(f'--- {task!r}\n')
-                coro = task.get_coro()
-                while coro is not None:
-                    frame = getattr(coro, 'cr_frame', None) or getattr(coro, 'gi_frame', None) or getattr(coro, 'ag_frame', None)
-                    if frame is not None:
-                        out.write(f'    {frame.f_code.co_filename}:{frame.f_lineno} in {frame.f_code.co_name}\n')
-                    else:
-                        out.write(f'    {coro!r}\n')
-                    coro = getattr(coro, 'cr_await', None) or getattr(coro, 'gi_yieldfrom', None) or getattr(coro, 'ag_await', None)
-            return out.getvalue()
-
-        try:
-            text = asyncio.run_coroutine_threadsafe(collect(), loop).result(10)
-        except Exception:
-            text = traceback.format_exc()
-        server.force_exit = True
-        thread.join(10)
-        if thread.is_alive():
-            state._threads.pop(server_id, None)
-        reports.append(f'uvicorn server thread did not stop within 30s (stopped after force_exit: {not thread.is_alive()})\n{text}')
-    return '\n'.join(reports)
-
 @pytest.fixture(autouse=True)
 def server_cleanup():
     """
@@ -740,13 +688,10 @@ def server_cleanup():
     finally:
         _PATCHED_CURDOCS.set(())
         _STATE.document = Document()
-        hung = _diagnose_hung_uvicorn()
         state.reset()
         _watched_files.clear()
         _modules.clear()
         _local_modules.clear()
-        if hung:
-            pytest.fail(hung, pytrace=False)
 
 @pytest.fixture
 def panel_ui():
