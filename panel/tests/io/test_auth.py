@@ -992,8 +992,10 @@ class StubCodeChallengeLoginHandler(CodeChallengeLoginHandler):
 
     code_verifiers: t.ClassVar[list[str]] = []
 
-    async def get_authenticated_user(self, redirect_uri, client_id, state, code=None):
-        self.code_verifiers.append(self.get_code_cookie())
+    async def get_authenticated_user(
+        self, redirect_uri, client_id, state, client_secret=None, code=None, code_verifier=None
+    ):
+        self.code_verifiers.append(code_verifier)
         return OAuthLoginHandler.set_auth_cookies(self, {'email': OAUTH_USER}, 'access-token')
 
 
@@ -1466,3 +1468,252 @@ def test_authorize_websocket_does_not_raise_on_expired_token(auth_apps):
         request = asgi._request(scope)
         context = asgi._core.applications['/app']
         assert isinstance(client.portal.call(asgi._authorize_websocket, context, request), bool)
+
+
+def _make_token_capture_handler(handler_cls, code_verifier_cookie=None):
+    from unittest.mock import MagicMock
+
+    class _TestHandler(handler_cls):
+        _OAUTH_ACCESS_TOKEN_URL = 'https://dex.example.com/token'
+        _OAUTH_USER_URL = 'https://dex.example.com/userinfo'
+        _USER_KEY = 'email'
+
+    handler = _TestHandler.__new__(_TestHandler)
+    handler.request = MagicMock(protocol='http')
+    handler.get_secure_cookie = MagicMock(
+        return_value=code_verifier_cookie.encode('utf-8') if code_verifier_cookie else None
+    )
+    handler.clear_cookie = MagicMock()
+    handler.set_secure_cookie = MagicMock()
+
+    captured = {}
+
+    async def fake_fetch(req, **kwargs):
+        if getattr(req, 'body', None):
+            captured['body'] = parse_qs(req.body.decode())
+        resp = MagicMock()
+        resp.error = None
+        resp.body = b'{"access_token": "tok", "email": "u1@example.com"}'
+        return resp
+
+    http_client = MagicMock()
+    http_client.fetch = fake_fetch
+    handler.get_auth_http_client = MagicMock(return_value=http_client)
+    return handler, captured
+
+
+def _make_code_challenge_get_handler(state_val, code, code_verifier_cookie=None):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from panel.auth import CodeChallengeLoginHandler
+
+    get_handler = CodeChallengeLoginHandler.__new__(CodeChallengeLoginHandler)
+    args = {'code': code, 'state': state_val}
+    get_handler.get_argument = lambda k, default='': args.get(k, default)
+    get_handler.get_state_cookie = MagicMock(return_value=state_val)
+    get_handler.get_code_cookie = MagicMock(return_value=code_verifier_cookie or '')
+    get_handler.get_authenticated_user = AsyncMock(return_value={'email': 'u1@example.com'})
+    get_handler.redirect = MagicMock()
+    get_handler.request = MagicMock(protocol='http', host='localhost:5006', headers={})
+    get_handler.application = MagicMock(prefix='')
+    return get_handler
+
+
+@pytest.mark.asyncio
+async def test_pkce_confidential_client_sends_client_secret_and_code_verifier():
+    from panel.auth import CodeChallengeLoginHandler, _serialize_state
+
+    handler, captured = _make_token_capture_handler(CodeChallengeLoginHandler)
+    await handler._fetch_access_token(
+        client_id='my-client',
+        redirect_uri='http://localhost:5006/',
+        client_secret='my-secret',
+        code='auth-code-1',
+        code_verifier='verifier-xyz',
+    )
+    assert captured['body']['client_secret'] == ['my-secret']
+    assert captured['body']['code_verifier'] == ['verifier-xyz']
+
+    state_val = _serialize_state({'state_id': 's1', 'next_url': '/'})
+    get_handler = _make_code_challenge_get_handler(
+        state_val, 'auth-code-1', code_verifier_cookie='verifier-xyz'
+    )
+    with config.set(
+        oauth_key='my-client',
+        oauth_secret='my-secret',
+        oauth_confidential=True,
+        oauth_redirect_uri='http://localhost:5006/',
+    ):
+        await get_handler.get()
+
+    get_handler.get_authenticated_user.assert_awaited_once_with(
+        'http://localhost:5006/',
+        'my-client',
+        state_val,
+        client_secret='my-secret',
+        code='auth-code-1',
+        code_verifier='verifier-xyz',
+    )
+
+
+@pytest.mark.asyncio
+async def test_pkce_public_client_sends_code_verifier_without_client_secret():
+    from panel.auth import CodeChallengeLoginHandler, _serialize_state
+
+    handler, captured = _make_token_capture_handler(CodeChallengeLoginHandler)
+    await handler._fetch_access_token(
+        client_id='public-client',
+        redirect_uri='http://localhost:5006/',
+        client_secret=None,
+        code='auth-code-2',
+        code_verifier='verifier-pub',
+    )
+    assert captured['body']['code_verifier'] == ['verifier-pub']
+    assert 'client_secret' not in captured['body']
+
+    state_val = _serialize_state({'state_id': 's2', 'next_url': '/'})
+    get_handler = _make_code_challenge_get_handler(
+        state_val, 'auth-code-2', code_verifier_cookie='verifier-pub'
+    )
+    with config.set(oauth_key='public-client', oauth_secret='', oauth_redirect_uri='http://localhost:5006/'):
+        await get_handler.get()
+
+    get_handler.get_authenticated_user.assert_awaited_once_with(
+        'http://localhost:5006/',
+        'public-client',
+        state_val,
+        client_secret=None,
+        code='auth-code-2',
+        code_verifier='verifier-pub',
+    )
+
+
+@pytest.mark.asyncio
+async def test_pkce_secret_without_oauth_confidential_warns_and_omits_client_secret(caplog):
+    import logging
+
+    from panel.auth import _serialize_state
+
+    state_val = _serialize_state({'state_id': 's3', 'next_url': '/'})
+    get_handler = _make_code_challenge_get_handler(
+        state_val, 'auth-code-3', code_verifier_cookie='verifier-warn'
+    )
+    with caplog.at_level(logging.WARNING, logger='panel.auth'):
+        with config.set(
+            oauth_key='my-client',
+            oauth_secret='my-secret',
+            oauth_confidential=False,
+            oauth_redirect_uri='http://localhost:5006/',
+        ):
+            await get_handler.get()
+
+    get_handler.get_authenticated_user.assert_awaited_once_with(
+        'http://localhost:5006/',
+        'my-client',
+        state_val,
+        client_secret=None,
+        code='auth-code-3',
+        code_verifier='verifier-warn',
+    )
+    assert 'oauth_confidential is False' in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_non_pkce_oauth_client_ignores_code_cookie_and_sends_client_secret():
+    handler, captured = _make_token_capture_handler(
+        OAuthLoginHandler, code_verifier_cookie='stale-verifier'
+    )
+    await handler._fetch_access_token(
+        client_id='my-client',
+        redirect_uri='http://localhost:5006/',
+        client_secret='my-secret',
+        code='auth-code-3',
+    )
+    assert captured['body']['client_secret'] == ['my-secret']
+    assert 'code_verifier' not in captured['body']
+    handler.get_secure_cookie.assert_not_called()
+    assert all(c.args[0] != 'panel-oauth-code' for c in handler.clear_cookie.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_refresh_token_grant_omits_code_verifier():
+    handler, captured = _make_token_capture_handler(
+        OAuthLoginHandler, code_verifier_cookie='stale-verifier'
+    )
+    await handler._fetch_access_token(
+        client_id='public-client',
+        redirect_uri='http://localhost:5006/',
+        client_secret=None,
+        refresh_token='refresh-tok-1',
+    )
+    assert captured['body']['grant_type'] == ['refresh_token']
+    assert 'code_verifier' not in captured['body']
+    handler.get_secure_cookie.assert_not_called()
+
+
+@pytest.mark.parametrize('confidential', [True, False])
+def test_pkce_round_trip_confidential_and_public(auth_apps, caplog, confidential):
+    import logging
+
+    from types import SimpleNamespace
+
+    captured = {}
+
+    class StubPKCEHttpClient:
+        async def fetch(self, req, **kwargs):
+            if getattr(req, 'body', None):
+                captured['body'] = parse_qs(req.body.decode())
+                return SimpleNamespace(
+                    error=None,
+                    code=200,
+                    body=b'{"access_token": "tok"}',
+                )
+            return SimpleNamespace(
+                error=None,
+                code=200,
+                body=f'{{"email": "{OAUTH_USER}"}}'.encode(),
+            )
+
+    class StubRoundTripPKCEHandler(CodeChallengeLoginHandler):
+        _OAUTH_AUTHORIZE_URL = 'https://auth.example.com/authorize'
+        _OAUTH_ACCESS_TOKEN_URL = 'https://auth.example.com/token'
+        _OAUTH_USER_URL = 'https://auth.example.com/userinfo'
+        _USER_KEY = 'email'
+
+        def get_auth_http_client(self):
+            return StubPKCEHttpClient()
+
+    AUTH_PROVIDERS['stub_pkce_e2e'] = StubRoundTripPKCEHandler
+    provider_param = config.param.objects(False)['_oauth_provider']
+    provider_param.objects = list(AUTH_PROVIDERS)
+    try:
+        asgi = auth_apps(
+            oauth_provider='stub_pkce_e2e',
+            oauth_key='client-id',
+            oauth_secret='client-secret',
+        )
+        with config.set(oauth_confidential=confidential):
+            with caplog.at_level(logging.WARNING, logger='panel.auth'):
+                with TestClient(asgi) as client:
+                    r = client.get('/login?next=%2Fapp', follow_redirects=False)
+                    assert r.status_code == 302
+                    assert 'panel-oauth-code' in set_cookies(r)
+                    params = parse_qs(urlparse(r.headers['location']).query)
+                    r = client.get(
+                        f'/login?code=authorization-code&state={params["state"][0]}',
+                        follow_redirects=False,
+                    )
+                    assert r.status_code == 302
+                    assert client.get('/app').status_code == 200
+    finally:
+        del AUTH_PROVIDERS['stub_pkce_e2e']
+        provider_param.objects = list(AUTH_PROVIDERS)
+
+    assert captured['body']['code'] == ['authorization-code']
+    assert captured['body']['code_verifier'][0]
+    if confidential:
+        assert captured['body']['client_secret'] == ['client-secret']
+        assert 'oauth_confidential is False' not in caplog.text
+    else:
+        assert 'client_secret' not in captured['body']
+        assert 'oauth_confidential is False' in caplog.text
