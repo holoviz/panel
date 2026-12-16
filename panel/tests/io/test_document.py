@@ -15,13 +15,16 @@ import tornado.locks
 
 from bokeh.core.serialization import Deserializer
 from bokeh.document import Document
-from bokeh.document.events import MessageSentEvent, ModelChangedEvent
+from bokeh.document.events import (
+    MessageSentEvent, ModelChangedEvent, TitleChangedEvent,
+)
 from bokeh.models import Column as BkColumn, Div, Range1d
 from bokeh.plotting import figure
 from bokeh.protocol import Protocol
 
 import panel as pn
 
+from panel.io import document as document_module
 from panel.io.application import _on_session_destroyed
 from panel.io.browser import BrowserInfo
 from panel.io.document import (
@@ -29,8 +32,8 @@ from panel.io.document import (
     _client_has_document, _defer_until_unlocked, _destroy_document,
     _drop_undefined_changes, _is_write_blocked, _keep_unsent_models_new,
     _schedule_locked, _socket_dispatcher, _suppress_property_callbacks,
-    _track_unwritten, _untrack_unwritten, _write_tasks, dispatch_django,
-    dispatch_tornado, extra_socket_handlers, hold, init_doc,
+    _take_held_events, _track_unwritten, _untrack_unwritten, _write_tasks,
+    dispatch_django, dispatch_tornado, extra_socket_handlers, hold, init_doc,
     schedule_write_events, unlocked, write_events,
 )
 from panel.io.state import _state, set_curdoc, state
@@ -2764,3 +2767,267 @@ def test_unlocked_message_to_model_attached_by_lock_holder_is_written_after(monk
         event['kind'] == 'MessageSent' for msg in messages for event in msg.content['events']
     ))
     assert _undefined_references(messages, known) == []
+
+
+def _in_thread(fn):
+    thread = threading.Thread(target=fn)
+    thread.start()
+    thread.join(5)
+
+
+def test_take_held_events_does_not_drop_event_appended_concurrently():
+    doc = Document()
+    late = TitleChangedEvent(doc, 'late')
+
+    class Held(list):
+        def __iter__(self):
+            events = list.copy(self)
+            # Bokeh appends held events from whichever thread changes a model
+            _in_thread(lambda: doc.callbacks.trigger_on_change(late))
+            return iter(events)
+
+    doc.callbacks._hold = 'collect'
+    early = TitleChangedEvent(doc, 'early')
+    doc.callbacks._held_events = Held([early])
+    document_module._HOLD_POLICY[doc] = 'collect'
+
+    taken = _take_held_events(doc)
+
+    assert taken == [early]
+    assert doc.callbacks._held_events == [late]
+
+
+def test_hold_lock_created_once_for_concurrent_first_holds(monkeypatch):
+    doc = Document()
+    barrier = threading.Barrier(2)
+    installed, used = [], []
+
+    class HoldLocks(weakref.WeakKeyDictionary):
+        def __contains__(self, key):
+            contains = super().__contains__(key)
+            barrier.wait(5)
+            return contains
+
+        def __setitem__(self, key, value):
+            installed.append(value)
+            super().__setitem__(key, value)
+
+        def __getitem__(self, key):
+            used.append(lock := super().__getitem__(key))
+            return lock
+
+        def get(self, key, default=None):
+            lock = super().get(key, default)
+            if lock is not None:
+                used.append(lock)
+            return lock
+
+        def setdefault(self, key, default=None):
+            used.append(lock := super().setdefault(key, default))
+            return lock
+
+    monkeypatch.setattr(document_module, '_HOLD_LOCK', HoldLocks())
+
+    def first_hold():
+        with hold(doc):
+            pass
+
+    threads = [threading.Thread(target=first_hold) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+
+    assert len(installed) <= 1
+    assert len(used) == 2 and used[0] is used[1]
+
+
+class _MutatingView(tuple):
+    """
+    A view whose fields are read while another thread registers a view.
+    """
+
+    def _register_other(self):
+        if not self.mutated:
+            self.mutated.append(True)
+            _in_thread(lambda: state._views.update({'other': (None, None, None, None)}))
+
+    def __getitem__(self, index):
+        self._register_other()
+        return super().__getitem__(index)
+
+    def __iter__(self):
+        self._register_other()
+        return super().__iter__()
+
+
+@pytest.mark.parametrize('check', [_cleanup_doc, _client_has_document])
+def test_views_iterated_while_views_are_added_concurrently(check):
+    doc = Document()
+    view = _MutatingView((param.Parameterized(), None, Document(), None))
+    view.mutated = []
+    state._views['mutating'] = view
+    try:
+        check(doc)
+    finally:
+        state._views.pop('mutating', None)
+        state._views.pop('other', None)
+    assert view.mutated
+
+
+def test_init_doc_started_not_lost_to_concurrent_session_info_update():
+    doc = Document()
+    session_context = MockSessionContext(doc)
+    session_context._id = 'abc'
+    doc._session_context = lambda: session_context
+    state.session_info = {
+        'total': 1, 'live': 0, 'sessions': {'abc': {
+            'launched': 0.0, 'started': None, 'rendered': None, 'ended': None,
+            'user_agent': None,
+        }}
+    }
+    thread = threading.Thread(target=init_doc, args=(doc,))
+    # Another writer copies the session entry under the lock meanwhile
+    with state._session_info_lock:
+        info = state.session_info
+        entry = {**info['sessions']['abc'], 'rendered': 1.0}
+        thread.start()
+        thread.join(0.5)
+        state.session_info = {**info, 'sessions': {'abc': entry}}
+    thread.join(5)
+
+    entry = state.session_info['sessions']['abc']
+    assert entry['rendered'] == 1.0
+    assert entry['started'] is not None
+
+
+def _model_changes(events):
+    return [(event.attr, event.new) for event in events if isinstance(event, ModelChangedEvent)]
+
+
+def test_overlapping_threaded_holds_release_after_last_holder(monkeypatch):
+    """
+    A worker that enters a hold another worker established must keep
+    the Document held until it exits too. Otherwise its changes are
+    dispatched mid-hold, which on a server happens outside the lock.
+    """
+    monkeypatch.setattr(type(state), '_on_loop_thread', property(lambda self: False))
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    events = []
+    doc.on_change(events.append)
+    first_in, second_in, first_out = threading.Event(), threading.Event(), threading.Event()
+    seen = {}
+
+    def first():
+        with hold(doc):
+            first_in.set()
+            second_in.wait(5)
+        first_out.set()
+
+    def second():
+        first_in.wait(5)
+        with hold(doc):
+            second_in.set()
+            first_out.wait(5)
+            model.text = 'b'
+            seen['hold'] = doc.callbacks.hold_value
+            seen['dispatched'] = _model_changes(events)
+
+    threads = [threading.Thread(target=first), threading.Thread(target=second)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+
+    assert seen == {'hold': 'collect', 'dispatched': []}
+    assert _model_changes(events) == [('text', 'b')]
+    assert doc.callbacks.hold_value is None
+
+
+def test_threaded_hold_release_waits_for_holder_entering_before_it_runs(monkeypatch):
+    monkeypatch.setattr(type(state), '_on_loop_thread', property(lambda self: False))
+    scheduled = []
+    monkeypatch.setattr(
+        document_module, '_schedule_locked',
+        lambda doc, func, *args: scheduled.append(partial(func, *args))
+    )
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    doc._session_context = lambda: MockSessionContext(doc)
+    state._connected[doc] = True
+    try:
+        with hold(doc):
+            model.text = 'b'
+        assert len(scheduled) == 1
+        with hold(doc):
+            # The release scheduled by the first holder runs meanwhile
+            scheduled.pop()()
+            assert doc.callbacks.hold_value == 'collect'
+            model.text = 'c'
+        assert len(scheduled) == 1
+        scheduled.pop()()
+        assert doc.callbacks.hold_value is None
+    finally:
+        state._connected.pop(doc, None)
+
+
+def test_threaded_hold_joined_with_collect_policy_keeps_all_changes(monkeypatch):
+    monkeypatch.setattr(type(state), '_on_loop_thread', property(lambda self: False))
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    events = []
+    doc.on_change(events.append)
+
+    with hold(doc):
+        with hold(doc, policy='collect'):
+            model.text = 'b'
+            model.text = 'c'
+
+    assert _model_changes(events) == [('text', 'b'), ('text', 'c')]
+
+
+def test_threaded_hold_keeps_changes_held_after_other_context_releases_it(monkeypatch):
+    """
+    A locked callback on the event loop that held the Document before a
+    worker entered hold() releases it while the worker is still inside.
+    The worker's later changes must stay held rather than reach Bokeh's
+    session outside the lock, which raises.
+    """
+    from unittest.mock import Mock
+
+    from bokeh.server.session import ServerSession
+
+    import panel.io.server  # noqa: F401 patches ServerSession
+
+    monkeypatch.setattr(type(state), '_on_loop_thread', property(lambda self: False))
+    scheduled = []
+    monkeypatch.setattr(
+        document_module, '_schedule_locked',
+        lambda doc, func, *args: scheduled.append(partial(func, *args))
+    )
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    session = ServerSession('fake', doc, None)
+    session._subscribed_connections.add(Mock())
+    doc._session_context = lambda: MockSessionContext(doc)
+    state._connected[doc] = True
+    try:
+        # Stands in for a locked callback on the loop holding the Document
+        doc.hold('collect')
+        with hold(doc):
+            doc.unhold()
+            model.text = 'b'
+            assert doc.callbacks.hold_value
+        session._pending_writes = []
+        assert len(scheduled) == 1
+        scheduled.pop()()
+        assert doc.callbacks.hold_value is None
+        assert [p.event.new for p in session._pending_writes] == ['b']
+    finally:
+        state._connected.pop(doc, None)
+        session.destroy()
