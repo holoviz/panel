@@ -1174,6 +1174,55 @@ def test_clear_caches_during_concurrent_calls():
     assert cache_module._STORE_LOCKS[key] is replacement
 
 
+@diskcache_available
+def test_clear_disk_cache_during_concurrent_call(tmp_path, monkeypatch):
+    """Clearing a disk store must not delete its replacement's database."""
+    clearing = threading.Event()
+    resume = threading.Event()
+    lock = cache_module._STORES_LOCK
+
+    class StoresLock:
+        def __enter__(self):
+            if not lock.acquire(blocking=False):
+                resume.set()
+                lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    @cache(to_disk=True, cache_path=tmp_path)
+    def caller(key):
+        return threading.get_ident()
+
+    def lookup(key):
+        result = caller(key)
+        store, = state._memoize_cache.values()
+        store.cache.close()
+        return result
+
+    lookup(0)
+    store, = state._memoize_cache.values()
+    clear = store.clear
+
+    def blocked_clear():
+        clearing.set()
+        assert resume.wait(5)
+        clear()
+
+    monkeypatch.setattr(store, 'clear', blocked_clear)
+    monkeypatch.setattr(cache_module, '_STORES_LOCK', StoresLock())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        teardown = pool.submit(state.clear_caches)
+        assert clearing.wait(5)
+        call = pool.submit(lookup, 1)
+        # Resume once the caller either blocks on the lock or finishes.
+        call.add_done_callback(lambda _: resume.set())
+        teardown.result()
+        replacement = call.result()
+
+    assert lookup(1) == replacement
+
+
 def test_cache_concurrent_misses_respect_max_items(monkeypatch):
     monkeypatch.setattr(state, '_memoize_cache', {})
     barrier = threading.Barrier(2)

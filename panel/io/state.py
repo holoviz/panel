@@ -963,21 +963,27 @@ class _state(param.Parameterized):
         """
         from .cache import _STORE_LOCKS, _STORES_LOCK
 
-        # Detach each store with its lock before allowing replacements.
+        disk_stores = []
+        memory_stores = []
         with _STORES_LOCK:
-            stores = self._memoize_cache.copy()
-            locks = _STORE_LOCKS.copy()
+            for key, cache in self._memoize_cache.items():
+                stores = disk_stores if hasattr(cache, 'directory') else memory_stores
+                stores.append((cache, _STORE_LOCKS.get(key)))
             self._memoize_cache.clear()
             _STORE_LOCKS.clear()
-        for key, cache in stores.items():
-            with locks.get(key) or nullcontext():
-                cache.clear()
-                if hasattr(cache, 'directory'):
+
+            # A replacement disk store would reopen the same directory.
+            for cache, lock in disk_stores:
+                with lock or nullcontext():
+                    cache.clear()
                     cache.cache.close()
                     try:
                         shutil.rmtree(cache.directory)
                     except OSError:  # Windows wonkiness
                         pass
+        for cache, lock in memory_stores:
+            with lock or nullcontext():
+                cache.clear()
 
     def _execute_on_thread(self, doc, callback):
         with set_curdoc(doc):
