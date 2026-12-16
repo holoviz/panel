@@ -15,11 +15,11 @@ import os
 import pathlib
 import re
 import sys
+import threading
 import typing as t
 import urllib.parse as urlparse
 import weakref
 
-from _thread import RLock
 from collections import OrderedDict, defaultdict
 from collections.abc import MutableMapping, MutableSequence
 from datetime import datetime
@@ -360,7 +360,16 @@ def lazy_load(module, model, notebook=False, root=None, ext=None):
     return getattr(import_module(module), model)
 
 
-class _UpdateLock(RLock):
+class _UpdateLock:
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    def __enter__(self) -> None:
+        self._lock.acquire()
+
+    def __exit__(self, *exc: t.Any) -> None:
+        self._lock.release()
+
     # Copied components need independent locks, not the original lock's state.
     def __reduce__(self):
         return type(self), ()
