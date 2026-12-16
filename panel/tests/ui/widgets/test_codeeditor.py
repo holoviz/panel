@@ -925,7 +925,7 @@ def test_code_editor_completion_new_word_while_pending(page, edit):
     assert prefixes[-1] == 'rev'
     page.keyboard.press('Enter')
     expected = r'g\s+revenue' if edit == 'indent' else r'g \+ revenue'
-    wait_until(lambda: re.fullmatch(expected, editor.value), page)
+    wait_until(lambda: re.fullmatch(expected, editor.value) is not None, page)
 
 
 def test_code_editor_format_with_completion_open(page):

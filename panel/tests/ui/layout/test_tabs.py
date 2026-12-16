@@ -143,4 +143,4 @@ def test_tabs_plot_added_to_hidden_tab_receives_range_on_activation(page):
 
     page.locator('.bk-tab').last.click()
 
-    wait_until(lambda: ranges2 and ranges2[-1] == pytest.approx(zoomed), page)
+    wait_until(lambda: bool(ranges2) and ranges2[-1] == pytest.approx(zoomed), page)

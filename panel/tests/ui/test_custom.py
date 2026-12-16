@@ -1138,7 +1138,7 @@ def test_send_event(page, component):
 
     page.locator('#button').click()
 
-    wait_until(lambda: button.clicks, page)
+    wait_until(lambda: button.clicks > 0, page)
 
 
 class JSSendMsg(JSComponent):
@@ -1187,7 +1187,7 @@ def test_send_msg(page, component):
 
     page.locator('#button').click()
 
-    wait_until(lambda: button.clicks, page)
+    wait_until(lambda: button.clicks > 0, page)
     assert button.msg == 'click'
 
 
@@ -1615,7 +1615,7 @@ def test_children_bokeh_plot_with_size_bar(page, component):
 
     size_bar = page.locator('.bk-SizeBar .bk-Canvas')
     expect(size_bar).to_be_visible()
-    wait_until(lambda: (box := size_bar.bounding_box()) and box['width'] > 0 and box['height'] > 0, page)
+    wait_until(lambda: (box := size_bar.bounding_box()) is not None and box['width'] > 0 and box['height'] > 0, page)
     x = size_bar.bounding_box()['x']
 
     page.set_viewport_size({'width': 600, 'height': 500})
