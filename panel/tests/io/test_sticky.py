@@ -146,9 +146,10 @@ def dispatcher():
         child.settimeout(2)
         workers.append(child)
     yield dispatcher, listener.getsockname()[1], workers
-    for sock in [listener, *workers, *dispatcher.controls]:
-        if sock is not None:
-            sock.close()
+    for index, worker in enumerate(workers):
+        worker.close()
+        dispatcher._lost(index)
+    listener.close()
     dispatcher._selector.close()
 
 
@@ -201,6 +202,31 @@ def test_dispatcher_hands_over_unconsumed_connection(dispatcher):
     assert not dispatcher._pending
     client.close()
     conn.close()
+
+
+@unix_only
+def test_dispatcher_keeps_handoffs_until_ack_or_worker_loss(dispatcher, monkeypatch):
+    monkeypatch.setattr(sticky, 'CONTROL_BATCH', 2)
+    dispatcher, _, workers = dispatcher
+    head = parse_request_head(b'GET / HTTP/1.1\r\nCookie: panel_worker=1\r\n\r\n')
+    with socket.socket() as first, socket.socket() as second, socket.socket() as third:
+        for conn in (first, second, third):
+            dispatcher._dispatch(conn, head)
+        assert first.fileno() != -1
+        assert list(dispatcher._handoffs[1]) == [third]
+        assert not dispatcher._selector.select(0)
+
+        with receive(workers[1]):
+            workers[1].sendall(b'A\n')
+            pump(dispatcher, 0.05)
+        assert first.fileno() == -1
+        assert second.fileno() != -1
+        assert third.fileno() != -1
+        assert not dispatcher._handoffs[1]
+
+        workers[1].close()
+        pump(dispatcher, 0.05)
+        assert second.fileno() == third.fileno() == -1
 
 
 @unix_only
@@ -496,6 +522,21 @@ def test_worker_queues_reports_while_dispatcher_is_stalled(worker):
     lines = received.decode().split('\n')[:-1]
     assert [line[1:] for line in lines if line.startswith('S')] == ids
     assert [line for line in lines if line.startswith('L')] == ['L2']
+
+
+@unix_only
+def test_worker_acknowledges_handoffs_even_with_full_outbox(worker, monkeypatch):
+    monkeypatch.setattr(sticky, 'MAX_OUTBOX_BYTES', 1)
+    worker, parent = worker
+    stall(worker.control)
+    worker._send('Sabc')
+    with socket.socket() as conn:
+        socket.send_fds(parent, [b'\0'], [conn.fileno()])
+        worker._on_control(worker.control.fileno(), IOLoop.READ)
+    worker.handled[0].close()
+    drain(parent)
+    worker._on_control(worker.control.fileno(), IOLoop.WRITE)
+    assert drain(parent) == b'Sabc\nA\n'
 
 
 @unix_only

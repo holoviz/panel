@@ -52,6 +52,9 @@ LOAD_REPORT_INTERVAL = 1000
 
 _WORKER_INDEX = re.compile(r'(?:0|[1-9][0-9]{0,3})')
 
+# A full Unix socket can report EMSGSIZE or ENOBUFS on BSDs, even for one fd.
+_SEND_RETRY = (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR, errno.EMSGSIZE, errno.ENOBUFS)
+
 _FIRST_RETRY = 0.005
 _MAX_RETRY = 0.2
 
@@ -241,6 +244,9 @@ class StickyDispatcher:
         self.sessions: OrderedDict[str, int] = OrderedDict()
         self._buffers = [b''] * num_procs
         self._handoffs: list[deque[socket.socket]] = [deque() for _ in range(num_procs)]
+        # macOS can discard unread data if the sender closes before recv_fds.
+        # Keep at most one control batch per worker until acknowledged.
+        self._inflight: list[deque[socket.socket]] = [deque() for _ in range(num_procs)]
         self._pending: dict[int, _Pending] = {}
         self._selector: selectors.BaseSelector | None = None
         self._next = 0
@@ -290,7 +296,7 @@ class StickyDispatcher:
         for pending in self._pending.values():
             pending.sock.close()
         self._pending.clear()
-        for queue in self._handoffs:
+        for queue in (*self._handoffs, *self._inflight):
             for conn in queue:
                 conn.close()
             queue.clear()
@@ -447,7 +453,7 @@ class StickyDispatcher:
                 conn.close()
                 return
             queue = self._handoffs[index]
-            if queue:
+            if queue or len(self._inflight[index]) >= CONTROL_BATCH:
                 if len(queue) >= MAX_QUEUED_HANDOFFS:
                     if index == owner:
                         # Serving it elsewhere would create a second
@@ -475,19 +481,19 @@ class StickyDispatcher:
             return None
         try:
             socket.send_fds(control, [b'\0'], [conn.fileno()])
-        except (BlockingIOError, InterruptedError):
-            return False
-        except OSError:
+        except OSError as e:
+            if e.errno in _SEND_RETRY:
+                return False
             self._lost(index)
             return None
         self._next = (index + 1) % self.num_procs
         self.loads[index] += 1
-        conn.close()
+        self._inflight[index].append(conn)
         return True
 
     def _flush_handoffs(self, index: int) -> None:
         queue = self._handoffs[index]
-        while queue:
+        while queue and len(self._inflight[index]) < CONTROL_BATCH:
             if not self._send_handoff(index, queue[0]):
                 return
             queue.popleft()
@@ -518,7 +524,11 @@ class StickyDispatcher:
         *lines, self._buffers[index] = buffer.split(b'\n')
         for line in lines:
             kind, payload = line[:1], line[1:].decode('ascii', 'replace')
-            if kind == b'L' and payload.isascii() and payload.isdigit():
+            if line == b'A' and self._inflight[index]:
+                if len(self._inflight[index]) == CONTROL_BATCH and self._handoffs[index]:
+                    self._set_writable(index, True)
+                self._inflight[index].popleft().close()
+            elif kind == b'L' and payload.isascii() and payload.isdigit():
                 self.loads[index] = int(payload)
             elif kind == b'S' and payload:
                 self.sessions[payload] = index
@@ -534,6 +544,8 @@ class StickyDispatcher:
             self._selector.unregister(control)
             control.close()
             self.controls[index] = None
+        while self._inflight[index]:
+            self._inflight[index].popleft().close()
         queued = list(self._handoffs[index])
         self._handoffs[index].clear()
         for conn in queued:
@@ -664,9 +676,9 @@ class StickyWorker:
                 break
             try:
                 sent = self.control.send(self._outbox)
-            except (BlockingIOError, InterruptedError):
-                break
-            except OSError:
+            except OSError as e:
+                if e.errno in _SEND_RETRY:
+                    break
                 # The dispatcher is gone; _on_control sees the EOF.
                 self._outbox.clear()
                 break
@@ -714,6 +726,9 @@ class StickyWorker:
                 log.warning('Lost the connection to the dispatcher, shutting down worker %d', self.index)
                 os.kill(os.getpid(), signal.SIGTERM)
                 return
+            # Unlike session reports, acknowledgments must never be dropped.
+            self._outbox += b'A\n' * len(fds)
+            self._flush()
             for fd in fds:
                 self._handle(socket.socket(fileno=fd))
 
