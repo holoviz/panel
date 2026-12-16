@@ -548,14 +548,16 @@ class Pane(PaneBase, Reactive):
 
     def _update_pane(self, *events) -> None:
         self._stamp_sync(events)
-        for ref, (_, parent) in self._models.copy().items():
-            self._apply_object_update(ref, parent)
+        for ref in self._models.copy():
+            self._apply_object_update(ref)
 
-    def _apply_object_update(self, ref: str, parent: Model | None) -> None:
+    def _apply_object_update(self, ref: str) -> None:
         view = state._views.get(ref)
-        if view is None or ref in state._fake_roots:
+        rendered = self._models.get(ref)
+        if view is None or rendered is None or ref in state._fake_roots:
             return
-        viewable, root, doc, comm = view
+        _, parent = rendered
+        _, root, doc, comm = view
         if comm or state._unblocked(doc) or not doc.session_context:
             with unlocked():
                 self._update_object(ref, doc, root, parent, comm)
@@ -570,11 +572,8 @@ class Pane(PaneBase, Reactive):
         versions = self._sync_versions
         ident = threading.get_ident()
         stamps = [versions.get(p) for p in self._rerender_params] if versions else []
-        model = self._models.get(ref)
-        if model is not None and any(
-            stamp and stamp[0] > since and stamp[1] != ident for stamp in stamps
-        ):
-            self._apply_object_update(ref, model[1])
+        if any(stamp and stamp[0] > since and stamp[1] != ident for stamp in stamps):
+            self._apply_object_update(ref)
         super()._resync(ref, since)
 
     def _update(self, ref: str, model: Model) -> None:
