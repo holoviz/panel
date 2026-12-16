@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sys
 import threading
 import time
@@ -152,7 +153,6 @@ def test_busy_events_from_concurrent_threads_are_not_lost():
 
     assert state._busy_counter == {}
     assert state.busy is False
-
 
 
 def test_busy_watchers_do_not_block_other_threads_busy_events():
@@ -480,35 +480,56 @@ async def test_global_periodic_callback_does_not_run_in_starting_session():
 
 
 def test_schedule_task_from_concurrent_threads_schedules_once(monkeypatch):
-    barrier = threading.Barrier(2)
-
-    class Scheduled(dict):
-        def __contains__(self, key):
-            contains = super().__contains__(key)
-            try:
-                # Both calls check for the name before either stores it
-                barrier.wait(0.5)
-            except threading.BrokenBarrierError:
-                pass
-            return contains
-
+    started = threading.Event()
+    resume = threading.Event()
     scheduled = []
-    monkeypatch.setattr(_state, '_scheduled', Scheduled())
     monkeypatch.setattr(state, '_call_later', lambda *args, **kwargs: scheduled.append(args))
 
     def task():
         pass
 
-    threads = [
-        threading.Thread(target=state.schedule_task, args=('concurrent', task), kwargs={'period': '1s'})
-        for _ in range(2)
-    ]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(5)
+    def at(now):
+        started.set()
+        assert resume.wait(5)
+        return now
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(state.schedule_task, 'concurrent', task, at=at)
+        try:
+            assert started.wait(5)
+            state.schedule_task('concurrent', task, period='1s')
+            assert not scheduled
+        finally:
+            resume.set()
+        first.result()
 
     assert len(scheduled) == 1
+
+
+async def test_cancel_task_wait_during_setup_releases_name():
+    key = f'{os.getpid()}_cancel_during_setup'
+    called = asyncio.Event()
+
+    def at(now):
+        state.cancel_task('cancel_during_setup', wait=True)
+        return now
+
+    task = called.set
+    state.schedule_task('cancel_during_setup', task, at=at)
+    assert key not in state._scheduled
+
+    state.schedule_task('cancel_during_setup', task, period='1s')
+    state.cancel_task('cancel_during_setup', wait=True)
+    await asyncio.wait_for(called.wait(), timeout=5)
+    assert key not in state._scheduled
+
+
+def test_schedule_task_from_thread_without_loop_or_server_releases_name():
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(state.schedule_task, 'no_loop', lambda: None, period='1s')
+        with pytest.raises(RuntimeError, match='no Panel server is running'):
+            future.result()
+    assert f'{os.getpid()}_no_loop' not in state._scheduled
 
 
 @pytest.mark.xdist_group(name="server")
@@ -559,23 +580,22 @@ def test_add_periodic_callback_from_concurrent_threads(monkeypatch):
     class Periodic(weakref.WeakKeyDictionary):
         def __contains__(self, key):
             contains = super().__contains__(key)
-            try:
-                barrier.wait(0.5)
-            except threading.BrokenBarrierError:
-                pass
+            barrier.wait(5)
             return contains
 
+        def setdefault(self, key, default):
+            callbacks = super().setdefault(key, default)
+            barrier.wait(5)
+            return callbacks
+
     monkeypatch.setattr(_state, '_periodic', Periodic())
-    added = []
 
     def add():
         with set_curdoc(doc):
-            added.append(state.add_periodic_callback(lambda: None, start=False))
+            return state.add_periodic_callback(lambda: None, start=False)
 
-    threads = [threading.Thread(target=add) for _ in range(2)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(5)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(add) for _ in range(2)]
+        added = [future.result() for future in futures]
 
     assert state._periodic[doc] == added or state._periodic[doc] == added[::-1]

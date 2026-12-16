@@ -257,7 +257,6 @@ class PeriodicCallback(param.Parameterized):
         self._cb = None
         doc = self._doc or curdoc_locked()
         if doc and self.session_scoped:
-            # Discarded in place, since rebuilding the set could drop a
-            # callback another thread registers meanwhile
-            doc.callbacks._session_destroyed_callbacks.discard(self._cleanup)
+            # Replacing the set could lose callbacks registered concurrently.
+            doc.session_destroyed_callbacks.discard(self._cleanup)
             self._doc = None

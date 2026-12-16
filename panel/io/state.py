@@ -784,12 +784,12 @@ class _state(param.Parameterized):
             if task is None:
                 return
             diter, cb = task
-            at = None
-            if diter:
-                try:
-                    at = next(diter)
-                except Exception:
-                    pass
+            if diter is None:
+                return
+            try:
+                at = next(diter)
+            except Exception:
+                at = None
             if at is None and self._scheduled.get(name) is task:
                 del self._scheduled[name]
         if at is not None:
@@ -986,15 +986,17 @@ class _state(param.Parameterized):
         name: str
             The name of the scheduled task.
         wait: boolean
-            Whether to wait until after the next execution.
+            Whether to wait until after the next execution. If the task
+            is still being set up, it is cancelled immediately.
         """
         key = f"{os.getpid()}_{name}"
         with self._scheduled_lock:
             task = self._scheduled.pop(key, None)
             if task is None:
                 raise KeyError(f'No task with the name {name!r} has been scheduled.')
-            if wait:
-                self._scheduled[key] = (None, task[1])
+            if wait and task[0] is not None:
+                # Keep the queued run but give it no further execution times.
+                self._scheduled[key] = (iter(()), task[1])
 
     def clear_caches(self):
         """
@@ -1226,7 +1228,6 @@ class _state(param.Parameterized):
         with self._busy_lock:
             self._busy_counter.clear()
         self._sync_busy()
-        self._scheduled.clear()
         if self._thread_pool is not None:
             self._thread_pool.shutdown(wait=True, _shared=False)
             self._thread_pool = None
@@ -1237,7 +1238,8 @@ class _state(param.Parameterized):
         self._stylesheets.clear()
         self._inline_stylesheets.clear()
         self._loading_stylesheets.clear()
-        self._scheduled.clear()
+        with self._scheduled_lock:
+            self._scheduled.clear()
         self._periodic.clear()
         self.session_info = {'total': 0, 'live': 0, 'sessions': {}}
 
@@ -1272,6 +1274,10 @@ class _state(param.Parameterized):
         a task from within your application code, the task is only
         scheduled once.
 
+        A worker thread without an event loop schedules the task on a
+        running Panel server. If no server is running, this raises
+        `RuntimeError`.
+
         Parameters
         ----------
         name: str
@@ -1303,7 +1309,7 @@ class _state(param.Parameterized):
         key = f"{os.getpid()}_{name}"
         # The name is claimed before the task is set up, so concurrent
         # calls, e.g. from the sessions of an app, schedule it once.
-        claim = task = (None, callback)
+        claim = (None, callback)
         with self._scheduled_lock:
             existing = self._scheduled.setdefault(key, claim)
         if existing is not claim:
@@ -1313,7 +1319,7 @@ class _state(param.Parameterized):
                     f"name {name!r}. The new task will be ignored. If "
                     "you want to replace the existing task cancel it "
                     f"with `state.cancel_task({name!r})` before adding "
-                    "adding a new task under the same name."
+                    "a new task under the same name."
                 )
             return
         try:
@@ -1378,17 +1384,14 @@ class _state(param.Parameterized):
                 if call_time_seconds is None:
                     del self._scheduled[key]
                     return
-                self._scheduled[key] = task = (diter, callback)
-            # Tasks are process-wide, so they must not run as part of the
-            # session that happened to schedule them.
-            self._call_later(
-                call_time_seconds, partial(self._scheduled_cb, key, threaded), context=Context()
-            )
+                # A process-wide task must not inherit the scheduling session.
+                self._call_later(
+                    call_time_seconds, partial(self._scheduled_cb, key, threaded), context=Context()
+                )
+                self._scheduled[key] = (diter, callback)
         except BaseException:
-            # Only reserve the name once the task was scheduled
             with self._scheduled_lock:
-                current = self._scheduled.get(key)
-                if current is claim or current is task:
+                if self._scheduled.get(key) is claim:
                     del self._scheduled[key]
             raise
 
