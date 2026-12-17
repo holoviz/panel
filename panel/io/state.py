@@ -274,6 +274,14 @@ class _state(param.Parameterized):
     # Locks
     _cache_locks: t.ClassVar[dict[str | tuple[t.Any, ...], threading.Lock]] = {'main': threading.Lock()}
 
+    # Guards the creation of the per-Document singletons
+    _document_locks: t.ClassVar[WeakKeyDictionary[Document, threading.RLock]] = WeakKeyDictionary()
+    _singleton_lock: t.ClassVar[threading.RLock] = threading.RLock()
+
+    # Makes registering onload callbacks atomic with draining them
+    _onload_lock: t.ClassVar[threading.RLock] = threading.RLock()
+    _loading_docs: t.ClassVar[set[Document]] = set()
+
     # Sessions
     _sessions: t.ClassVar[dict[Hashable, ServerSession]] = {}
     _session_key_funcs: t.ClassVar[dict[str, Callable[[t.Any], t.Any]]] = {}
@@ -666,6 +674,17 @@ class _state(param.Parameterized):
         doc = doc or self.curdoc
         if not doc:
             return
+        with self._onload_lock:
+            if doc in self._loading_docs:
+                return
+            self._loading_docs.add(doc)
+        try:
+            self._load_document(doc)
+        finally:
+            with self._onload_lock:
+                self._loading_docs.remove(doc)
+
+    def _load_document(self, doc: Document) -> None:
         self._connected[doc] = True
 
         # Events held before the session connected which the full
@@ -674,29 +693,35 @@ class _state(param.Parameterized):
         from .document import _dispatch_unconnected_events
         _dispatch_unconnected_events(doc)
 
-        if doc not in self._onload:
-            self._loaded[doc] = True
-            return
+        with self._onload_lock:
+            if doc not in self._onload:
+                self._loaded[doc] = True
+                return
 
         from ..config import config
         from .profile import profile_ctx
         with set_curdoc(doc):
             if (doc and doc in self._launching) or not config.profiler:
-                while doc in self._onload:
-                    for cb, threaded in self._onload.pop(doc):
-                        self.execute(cb, schedule='thread' if threaded else False)
-                self._loaded[doc] = True
+                self._run_onload_callbacks(doc)
                 return
 
             with profile_ctx(config.profiler) as sessions:
-                while doc in self._onload:
-                    for cb, threaded in self._onload.pop(doc):
-                        self.execute(cb, schedule='thread' if threaded else False)
+                self._run_onload_callbacks(doc)
             if doc.session_context:
                 path = doc.session_context.request.path
                 self._profiles[(path+':on_load', config.profiler)] += sessions
                 self.param.trigger('_profiles')
-        self._loaded[doc] = True
+
+    def _run_onload_callbacks(self, doc: Document) -> None:
+        while True:
+            # A late registration must either join the queue or see loaded=True.
+            with self._onload_lock:
+                callbacks = self._onload.pop(doc, None)
+                if callbacks is None:
+                    self._loaded[doc] = True
+                    return
+            for cb, threaded in callbacks:
+                self.execute(cb, schedule='thread' if threaded else False)
 
     def _call_later(self, delay: float, callback: Callable[[], Awaitable[None]]) -> None:
         """
@@ -1078,15 +1103,16 @@ class _state(param.Parameterized):
         threaded: bool
           Whether the onload callback can be threaded
         """
-        if self.curdoc is None or self._is_pyodide or self.loaded:
-            if self._thread_pool:
-                self.execute(callback, schedule='thread')
-            else:
-                self.execute(callback, schedule=False)
-        elif self.curdoc in self._onload:
-            self._onload[self.curdoc].append((callback, threaded))
+        doc = self.curdoc
+        if doc is not None and not self._is_pyodide:
+            with self._onload_lock:
+                if not self.loaded:
+                    self._onload.setdefault(doc, []).append((callback, threaded))
+                    return
+        if self._thread_pool:
+            self.execute(callback, schedule='thread')
         else:
-            self._onload[self.curdoc] = [(callback, threaded)]
+            self.execute(callback, schedule=False)
 
     def on_session_created(self, callback: Callable[[SessionContext], None]) -> None:
         """
@@ -1389,19 +1415,38 @@ class _state(param.Parameterized):
         app_url = app_url[1:] if app_url.startswith('/') else app_url
         return urljoin(self.base_url, app_url)
 
+    def _get_or_create(
+        self, registry: WeakKeyDictionary[Document, T], doc: Document, factory: Callable[[], T]
+    ) -> T:
+        """
+        Create the object once per document. The factory holds the document's
+        initialization lock, so it must not wait for other session threads.
+        """
+        obj = registry.get(doc)
+        if obj is not None:
+            return obj
+        lock = self._document_locks.get(doc) or self._document_locks.setdefault(doc, threading.RLock())
+        with lock:
+            obj = registry.get(doc)
+            if obj is None:
+                obj = registry[doc] = factory()
+        return obj
+
     @property
     def browser_info(self) -> BrowserInfo | None:
         from ..config import config
         from .browser import BrowserInfo
-        if (config.browser_info and self.curdoc and self.curdoc.session_context and
-            self.curdoc not in self._browsers):
-            browser = self._browsers[self.curdoc] = BrowserInfo()
-        elif self.curdoc is None:
+        doc = self.curdoc
+        if config.browser_info and doc and doc.session_context:
+            browser = self._get_or_create(self._browsers, doc, BrowserInfo)
+        elif doc is None:
             if self._browser is None and config.browser_info:
-                _state._browser = BrowserInfo()
+                with self._singleton_lock:
+                    if self._browser is None:
+                        _state._browser = BrowserInfo()
             browser = self._browser  # type: ignore
         else:
-            browser = self._browsers.get(self.curdoc) if self.curdoc else None  # type: ignore
+            browser = self._browsers.get(doc)  # type: ignore
         return browser
 
     @property
@@ -1516,18 +1561,16 @@ class _state(param.Parameterized):
 
     @property
     def location(self) -> Location | None:
-        if self.curdoc and self.curdoc not in self._locations:
+        doc = self.curdoc
+        if doc is None:
+            return self._location
+
+        def create() -> Location:
             from .location import Location
-            if self.curdoc.session_context:
-                loc = Location.from_request(self.curdoc.session_context.request)
-            else:
-                loc = Location()
-            self._locations[self.curdoc] = loc
-        elif self.curdoc is None:
-            loc = self._location
-        else:
-            loc = self._locations.get(self.curdoc) if self.curdoc else None
-        return loc
+            if doc.session_context:
+                return Location.from_request(doc.session_context.request)
+            return Location()
+        return self._get_or_create(self._locations, doc, create)
 
     @property
     def log_terminal(self):
@@ -1549,18 +1592,19 @@ class _state(param.Parameterized):
         if self.curdoc is None:
             return self._notification
 
-        is_session = (self.curdoc.session_context is not None or self._is_pyodide)
-        if self.curdoc in self._notifications:
-            return self._notifications[self.curdoc]
+        doc = self.curdoc
+        is_session = (doc.session_context is not None or self._is_pyodide)
+        notifications = self._notifications.get(doc)
+        if notifications is not None:
+            return notifications
 
         from panel.config import config
         if not (config.notifications and is_session):
             return None if is_session else self._notification
 
-        js_events = self._notification_js_events()
-        notifications = self._notification_area_type()(js_events=js_events)
-        self._notifications[self.curdoc] = notifications
-        return notifications
+        def create() -> NotificationAreaBase:
+            return self._notification_area_type()(js_events=self._notification_js_events())
+        return self._get_or_create(self._notifications, doc, create)
 
     def _notification_area_type(self) -> type[NotificationAreaBase]:
         """
@@ -1669,18 +1713,21 @@ class _state(param.Parameterized):
     @property
     def template(self) -> BaseTemplate | None:
         from ..config import config
-        if self.curdoc and self.curdoc in self._templates:
-            return self._templates[self.curdoc]
-        elif self.curdoc is None and self._template:
-            return self._template
-        template = config.template(theme=config.theme)  # type: ignore[operator]
-        if not config.design:
-            config.design = template.design
-        if self.curdoc is None:
-            _state._template = template
-        else:
-            self._templates[self.curdoc] = template
-        return template
+        doc = self.curdoc
+
+        def create() -> BaseTemplate:
+            template = config.template(theme=config.theme)  # type: ignore[operator]
+            if not config.design:
+                config.design = template.design
+            return template
+
+        if doc is not None:
+            return self._get_or_create(self._templates, doc, create)
+        if self._template is None:
+            with self._singleton_lock:
+                if self._template is None:
+                    _state._template = create()
+        return self._template
 
     def _decode_signed(self, name: str, value: str) -> bytes | None:
         from tornado.web import decode_signed_value
