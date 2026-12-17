@@ -52,6 +52,7 @@ from .util import (
     param_name, recursive_parameterized, to_async_gen,
 )
 from .util.checks import is_dataframe, is_mpl_axes, is_series
+from .util.parameters import watch_ref_weakly, watch_weakly
 from .viewable import Layoutable, Viewable, _added_subtrees
 from .widgets import (
     ArrayInput, Button, Checkbox, ColorPicker, DatePicker, DateRangeSlider,
@@ -69,6 +70,12 @@ if t.TYPE_CHECKING:
     from pyviz_comms import Comm
 
     from .theme.base import Design
+
+
+def _reference_inputs(reference, recursive=False):
+    if hasattr(param.parameterized, 'watch_ref'):
+        return resolve_ref(reference, recursive, flat=False)
+    return resolve_ref(reference, recursive)
 
 
 def SingleFileSelector(pobj: param.Parameter) -> type[Widget]:
@@ -218,6 +225,7 @@ class Param(Pane):
         param.DateRange:         DatetimeRangeSlider,
         param.CalendarDateRange: DateRangeSlider,
         param.DataFrame:         Tabulator,
+        param.DataFrameLike:     Tabulator,
         param.Dict:              LiteralInputTyped,
         param.FileSelector:      SingleFileSelector,
         param.Filename:          TextInput,
@@ -480,7 +488,7 @@ class Param(Pane):
         if value is not None or allow_None:
             kw['value'] = value
 
-        if hasattr(p_obj, 'get_range'):
+        if hasattr(p_obj, 'get_range') and 'options' in widget_class.param:
             options = p_obj.get_range()
             # This applies to widgets whose `options` Parameter is a List type,
             # such as AutoCompleteInput.
@@ -906,6 +914,7 @@ class ParamRef(ReplacementPane):
 
     loading_indicator = param.Boolean(default=config.loading_indicator, doc="""
         Whether to show a loading indicator while the pane is updating.
+        For generators, the indicator is cleared after the first output.
         Can be set as parameter or by setting panel.config.loading_indicator.""")
 
     priority: t.ClassVar[float | bool | None] = 0
@@ -917,6 +926,7 @@ class ParamRef(ReplacementPane):
             params['loading_indicator'] = ParamMethod.loading_indicator
         super().__init__(object, **params)
         self._async_task = None
+        self._run = 0
         self._evaled = not (self.lazy or self.defer_load)
         self._link_object_params()
         if object is not None:
@@ -928,7 +938,7 @@ class ParamRef(ReplacementPane):
 
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
-        return bool(resolve_ref(object))
+        return bool(_reference_inputs(object))
 
     def _validate_object(self):
         return
@@ -941,7 +951,7 @@ class ParamRef(ReplacementPane):
     def eval(cls, ref):
         return resolve_value(ref)
 
-    async def _eval_async(self, awaitable):
+    async def _eval_async(self, awaitable, run):
         if self._async_task:
             self._async_task.cancel()
         self._async_task = task = asyncio.current_task()
@@ -955,6 +965,8 @@ class ParamRef(ReplacementPane):
                 if append_mode:
                     self._inner_layout[:] = []
                 async for new_obj in awaitable:
+                    if self._run != run:
+                        break
                     if append_mode:
                         self._inner_layout.append(new_obj)
                         self._pane = self._inner_layout[-1]
@@ -962,7 +974,8 @@ class ParamRef(ReplacementPane):
                         try:
                             self._update_inner(new_obj)
                         except Skip:
-                            pass
+                            continue
+                    self._inner_layout.loading = False
             else:
                 try:
                     new = await awaitable
@@ -979,6 +992,7 @@ class ParamRef(ReplacementPane):
         finally:
             if self._async_task is task:
                 self._async_task = None
+            if self._run == run:
                 self._inner_layout.loading = False
 
     def _replace_pane(self, *args, force=False):
@@ -988,6 +1002,7 @@ class ParamRef(ReplacementPane):
         self._evaled |= force or not (self.lazy or deferred)
         if not self._evaled:
             return
+        self._run += 1
         scheduled = False
         try:
             if self.object is None:
@@ -1006,7 +1021,7 @@ class ParamRef(ReplacementPane):
             if isinstance(new_object, Generator):
                 new_object = to_async_gen(new_object)
             if inspect.isawaitable(new_object) or isinstance(new_object, types.AsyncGeneratorType):
-                param.parameterized.async_executor(partial(self._eval_async, new_object))
+                param.parameterized.async_executor(partial(self._eval_async, new_object, self._run))
                 scheduled = True
                 return
             else:
@@ -1023,7 +1038,7 @@ class ParamRef(ReplacementPane):
             if obj is self:
                 callbacks.append(watcher)
                 continue
-            obj.param.unwatch(watcher)
+            watcher.remove()
         self._internal_callbacks = callbacks
         self._link_object_params()
         self._replace_pane()
@@ -1042,8 +1057,20 @@ class ParamRef(ReplacementPane):
             self._replace_pane(force=not deferred)
         return super()._get_model(doc, root, parent, comm)
 
+    def _link_rx(self, deps):
+        if not any(isinstance(dep, rx) for dep in deps):
+            return False
+        self._internal_callbacks.extend(watch_ref_weakly(self.object, self._replace_pane))
+        if self.loading_indicator:
+            # Browser-side loading links need the actual widgets, not the expression.
+            for _, group in full_groupby(resolve_ref(self.object), lambda p: id(p.owner)):
+                self._link_loading(group[0].owner, [p.name for p in group])
+        return True
+
     def _link_object_params(self):
-        dep_params = resolve_ref(self.object)
+        dep_params = _reference_inputs(self.object)
+        if self._link_rx(dep_params):
+            return
         if callable(self.object) and not (dep_params or self.lazy or self.defer_load or iscoroutinefunction(self.object)):
             fn = getattr(self.object, '__bound_function__', self.object)
             fn_name = getattr(fn, '__name__', repr(self.object))
@@ -1057,18 +1084,19 @@ class ParamRef(ReplacementPane):
                 "actual parameter object not the current value, i.e. use "
                 "object.param.parameter not object.parameter."
             )
-        grouped = defaultdict(list)
-        for dep in dep_params:
-            grouped[id(dep.owner)].append(dep)
-        for group in grouped.values():
-            pobj = group[0].owner
-            watcher = pobj.param.watch(self._replace_pane, [dep.name for dep in group])
-            if isinstance(pobj, Reactive) and self.loading_indicator:
-                props = {dep.name: 'loading' for dep in group
-                         if dep.name in pobj._linkable_params}
-                if props:
-                    pobj.jslink(self._inner_layout, **props)
-            self._internal_callbacks.append(watcher)
+        for _, group in full_groupby(dep_params, lambda p: id(p.owner)):
+            self._watch_dependencies(group[0].owner, self._replace_pane, [dep.name for dep in group])
+
+    def _watch_dependencies(self, owner, method, names, what='value'):
+        watcher = watch_weakly(owner, method, names, what)
+        self._internal_callbacks.append(watcher)
+        self._link_loading(owner, names)
+
+    def _link_loading(self, owner, names):
+        if isinstance(owner, Reactive) and self.loading_indicator:
+            props = {name: 'loading' for name in names if name in owner._linkable_params}
+            if props:
+                owner.jslink(self._inner_layout, **props)
 
 
 @param.depends(config.param.defer_load, watch=True)
@@ -1115,47 +1143,35 @@ class ParamMethod(ParamRef):
             "class or global state in an application's namespace."
         )
 
+    def _update_from_method(self, *events):
+        if any(is_parameterized(event.new) for event in events):
+            self._link_object_params()
+        self._replace_pane()
+
     def _link_object_params(self):
+        if hasattr(param.parameterized, 'watch_ref') and self._link_rx(_reference_inputs(self.object)):
+            return
         parameterized = get_method_owner(self.object)
         params = parameterized.param.method_dependencies(self.object.__name__)
-        deps = params
+        groups = defaultdict(list)
+        for p in params:
+            owner = p.cls if p.inst is None else p.inst
+            groups[owner, p.what].append(p.name)
 
-        def update_pane(*events):
-            # Update nested dependencies if parameterized object events
-            if any(is_parameterized(event.new) for event in events):
-                new_deps = parameterized.param.method_dependencies(self.object.__name__)
-                for p in list(deps):
-                    if p in new_deps: continue
-                    watchers = self._internal_callbacks
-                    for w in list(watchers):
-                        if (w.inst is p.inst and w.cls is p.cls and
-                            p.name in w.parameter_names):
-                            obj = p.cls if p.inst is None else p.inst
-                            obj.param.unwatch(w)
-                            watchers.remove(w)
-                    deps.remove(p)
+        # Keep unchanged groups when a nested dependency is replaced.
+        for watcher in list(self._internal_callbacks):
+            owner = watcher.cls if watcher.inst is None else watcher.inst
+            if owner is self:
+                continue
+            key = (owner, watcher.what)
+            if groups.get(key) == list(watcher.parameter_names):
+                del groups[key]
+            else:
+                watcher.remove()
+                self._internal_callbacks.remove(watcher)
 
-                new_deps = [dep for dep in new_deps if dep not in deps]
-                for _, params in full_groupby(new_deps, lambda x: (x.inst or x.cls, x.what)):
-                    p = params[0]
-                    pobj = p.cls if p.inst is None else p.inst
-                    ps = [_p.name for _p in params]
-                    watcher = pobj.param.watch(update_pane, ps, p.what)
-                    self._internal_callbacks.append(watcher)
-                    for p in params:
-                        deps.append(p)
-            self._replace_pane()
-
-        for _, sub_params in full_groupby(params, lambda x: (x.inst or x.cls, x.what)):
-            p = sub_params[0]
-            pobj = (p.inst or p.cls)
-            ps = [_p.name for _p in sub_params]
-            if isinstance(pobj, Reactive) and self.loading_indicator:
-                props = {p: 'loading' for p in ps if p in pobj._linkable_params}
-                if props:
-                    pobj.jslink(self._inner_layout, **props)
-            watcher = pobj.param.watch(update_pane, ps, p.what)
-            self._internal_callbacks.append(watcher)
+        for (owner, what), names in groups.items():
+            self._watch_dependencies(owner, self._update_from_method, names, what)
 
     #----------------------------------------------------------------
     # Public API
@@ -1314,10 +1330,7 @@ class ReactiveExpr(Pane):
 
             # Recurse into object
             if hasattr(op_arg, '_dinfo'):
-                dinfo = op_arg._dinfo
-                args = list(dinfo.get('dependencies', []))
-                kwargs = dinfo.get('kw', {})
-                nested_op = {"args": args, "kwargs": kwargs}
+                nested_op = {"args": _reference_inputs(op_arg), "kwargs": {}}
             elif isinstance(op_arg, slice):
                 nested_op = {"args": [op_arg.start, op_arg.stop, op_arg.step], "kwargs": {}}
             elif isinstance(op_arg, (list, tuple)):

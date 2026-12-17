@@ -172,3 +172,18 @@ def test_fast_list_template_unknown_theme_query_arg(page):
     expect(page.locator('.alert')).to_have_count(0)
     expect(page.locator('img[src="x"]')).to_have_count(0)
     assert page.title() != 'XSS'
+
+
+def test_fast_list_template_theme_toggle_does_not_add_history_entries(page):
+    def app():
+        return FastListTemplate(main=[Markdown('Initial')])
+
+    serve_component(page, app)
+    expect(page.locator(".markdown").locator("div")).to_have_text('Initial\n')
+    length = page.evaluate("window.history.length")
+
+    for theme in ('dark', 'default'):
+        page.locator('#theme-switch').click()
+        page.wait_for_url(f'**theme={theme}')
+        expect(page.locator(".markdown").locator("div")).to_have_text('Initial\n')
+        assert page.evaluate("window.history.length") == length

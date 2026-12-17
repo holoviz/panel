@@ -107,6 +107,57 @@ def test_markdown_pane_disable_math_synced(document, comm, disable_math):
     assert model.disable_math is not disable_math
 
 
+def _code_theme_sheets(model):
+    return [sheet for sheet in model.stylesheets if isinstance(sheet, str) and '--code-' in sheet]
+
+
+def test_markdown_pane_code_theme(document, comm):
+    pytest.importorskip('pygments')
+    pane = Markdown('```python\nx = 1\n```')
+    model = pane.get_root(document, comm=comm)
+    assert not _code_theme_sheets(model)
+
+    pane.code_theme = 'monokai'
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and '#272822' in sheets[0]
+
+    pane.code_theme = 'solarized'
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and '--code-block-bg: light-dark(#fdf6e3, #002b36);' in sheets[0]
+
+    pane.code_theme = ('friendly', 'monokai')
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and 'light-dark(#f0f0f0, #272822)' in sheets[0]
+
+    pane.code_theme = None
+    assert not _code_theme_sheets(model)
+
+
+def test_markdown_pane_code_theme_default_adds_no_stylesheet(document, comm):
+    pane = Markdown('```python\nx = 1\n```', code_theme='default')
+    model = pane.get_root(document, comm=comm)
+    assert model.stylesheets == Markdown('').get_root(document, comm=comm).stylesheets
+
+
+def test_markdown_pane_code_theme_unknown():
+    pytest.importorskip('pygments')
+    with pytest.raises(ValueError, match="Unknown code theme 'not-a-style'"):
+        Markdown('```python\nx = 1\n```', code_theme='not-a-style')
+
+
+@pytest.mark.parametrize('theme', ['not-a-style', ('monokai',), ('monokai', 'not-a-style'), ('a', 'b', 'c')])
+def test_markdown_pane_code_theme_invalid_keeps_value(document, comm, theme):
+    pytest.importorskip('pygments')
+    pane = Markdown('```python\nx = 1\n```', code_theme='monokai')
+    model = pane.get_root(document, comm=comm)
+    with pytest.raises(ValueError):
+        pane.code_theme = theme
+    assert pane.code_theme == 'monokai'
+    pane.object = '```python\ny = 2\n```'
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and '#272822' in sheets[0]
+
+
 def test_markdown_pane_code_highlight_failure_escapes(document, comm):
     pane = Markdown("```python\n<img src=x onerror=alert(1)>\n```")
 
@@ -284,6 +335,16 @@ def test_html_pane_sanitize_html(document, comm):
     pane.sanitize_html = False
 
     assert model.text.endswith('&lt;h1&gt;&lt;strong&gt;HTML&lt;/h1&gt;&lt;/strong&gt;&lt;script&gt;&lt;/script&gt;')
+
+def test_html_pane_pandas_series(document, comm):
+    pane = HTML(pd.Series([1, 2, 3], name="A"))
+
+    model = pane.get_root(document, comm=comm)
+    assert model.text.startswith('&lt;div')
+    assert '&lt;th&gt;A&lt;/th&gt;' in model.text
+
+    pane.object = pd.Series([4, 5], name="B")
+    assert '&lt;th&gt;B&lt;/th&gt;' in model.text
 
 def test_dataframe_pane_pandas(document, comm):
     pane = DataFrame(pd.DataFrame({"A": [1, 2, 3]}))

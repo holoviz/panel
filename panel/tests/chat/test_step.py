@@ -3,7 +3,11 @@ from html import unescape
 import pytest
 
 from panel.chat.step import ChatStep
-from panel.pane import HTML, Alert, Str
+from panel.config import config
+from panel.pane import (
+    HTML, Alert, Markdown, Str,
+)
+from panel.theme.base import Design
 
 
 class TestChatStep:
@@ -141,6 +145,28 @@ class TestChatStep:
         model = alert.get_root()
         assert model.disable_math
         assert "<img" not in unescape(model.text)
+
+    @pytest.mark.parametrize("context_exception", ["summary", "verbose"])
+    def test_context_exception_uses_design_role(self, context_exception):
+        calls = []
+
+        def traceback_role(*args, **kwargs):
+            calls.append(kwargs)
+            return Markdown("error")
+
+        class RoleDesign(Design):
+            component_roles = {"traceback": traceback_role}
+
+        step = ChatStep(context_exception=context_exception)
+        with config.set(design=RoleDesign):
+            with step:
+                raise ValueError("Testing")
+        assert step.objects[-1].object == "error"
+        kwargs, = calls
+        if context_exception == "verbose":
+            assert kwargs["traceback"].startswith("Traceback (most recent call last):")
+        else:
+            assert kwargs == {"message": "Testing"}
 
     def test_context_exception_verbose(self):
         step = ChatStep(context_exception="verbose")

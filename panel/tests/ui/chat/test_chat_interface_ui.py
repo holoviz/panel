@@ -6,7 +6,8 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
-from panel.chat import ChatInterface
+from panel.chat import ChatInterface, ChatMessage
+from panel.pane import SVG
 from panel.tests.util import serve_component
 
 pytestmark = [pytest.mark.ui, pytest.mark.internet]
@@ -156,3 +157,87 @@ def test_chat_interface_adaptive(page):
     messages = page.locator(".message")  # Re-query to get final count
     message_count = messages.count()
     assert message_count < 8, f"Expected less than 8 messages, got {message_count}"
+
+
+def test_chat_interface_queue(page):
+    released = []
+
+    async def callback(contents, user, instance):
+        turn = len(released)
+        while len(released) == turn:
+            await asyncio.sleep(0.05)
+        return f"Re: {contents}"
+
+    # The callback is held open, so without this the placeholder message
+    # would appear after a second and be counted as a message.
+    chat_interface = ChatInterface(when_busy="queue", callback=callback, placeholder_threshold=0)
+    serve_component(page, chat_interface)
+
+    chat_input = page.locator(".bk-input").first
+    chat_input.fill("First")
+    chat_input.press("Enter")
+    expect(page.locator(".message").first).to_have_text("First")
+    expect(page.get_by_role("button", name="Stop")).to_be_visible()
+
+    expect(chat_input).to_be_enabled()
+    chat_input.fill("Second")
+    chat_input.press("Enter")
+    expect(chat_input).to_have_value("")
+    chat_input.fill("Third")
+    page.get_by_role("button", name="Send").click()
+    expect(chat_input).to_have_value("")
+
+    expect(page.locator(".message")).to_have_count(1)
+    expect(page.get_by_text("Queued")).to_have_count(2)
+    expect(page.get_by_text("Second")).to_be_visible()
+
+    released.append(True)
+    expect(page.locator(".message").nth(1)).to_have_text("Re: First")
+    expect(page.locator(".message").nth(2)).to_contain_text("Second")
+    expect(page.locator(".message").nth(2)).to_contain_text("Third")
+    expect(page.get_by_text("Queued")).to_have_count(0)
+
+    released.append(True)
+    expect(page.locator(".message").nth(3)).to_contain_text("Re: Second")
+    expect(page.get_by_role("button", name="Stop")).to_be_hidden()
+    assert chat_interface.queued == []
+
+
+def test_chat_interface_exception_renders_classic_alert(page):
+    def callback(contents, user, instance):
+        raise KeyError('prices')
+
+    chat_interface = ChatInterface(callback=callback, callback_exception='verbose')
+    serve_component(page, chat_interface)
+    chat_interface.send('Summarise', respond=True)
+
+    alert = page.locator('.alert-danger')
+    expect(alert).to_contain_text('Traceback (most recent call last)')
+    expect(alert).to_contain_text("KeyError: 'prices'")
+    expect(page.locator('.MuiAlert-root')).to_have_count(0)
+
+
+def test_chat_interface_text_input_renders_as_text(page, tmp_path):
+    svg_path = tmp_path / "diagram.svg"
+    svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'><circle r='5'/></svg>", encoding="utf-8")
+
+    chat_interface = ChatInterface()
+    serve_component(page, chat_interface)
+
+    chat_input = page.locator(".bk-input").first
+    chat_input.fill(str(svg_path))
+    chat_input.press("Enter")
+
+    expect(page.locator(".message").first).to_have_text(str(svg_path))
+    expect(page.locator("img")).to_have_count(0)
+
+
+def test_chat_message_file_pane_hides_edit_icon(page, tmp_path):
+    svg_path = tmp_path / "diagram.svg"
+    svg_path.write_text("<svg xmlns='http://www.w3.org/2000/svg'><circle r='5'/></svg>", encoding="utf-8")
+
+    message = ChatMessage(SVG(str(svg_path)), show_edit_icon=True)
+    serve_component(page, message)
+
+    expect(page.locator("img")).to_be_visible()
+    expect(page.locator(".ti-edit")).to_be_hidden()

@@ -355,6 +355,28 @@ def test_index_page_items_applies_index_titles():
     assert items == [('/b', 'Alpha'), ('/a', 'Zulu')]
 
 
+def test_index_page_items_ignores_query_string():
+    assert index_page_items(
+        ['/app'], '/prefix', index='index.html', uri='/prefix/?search=app'
+    ) == [('/app', 'app')]
+    assert index_page_items(
+        ['/app'], '/prefix', index='index.html', uri='/prefix?search=app'
+    ) == [('/prefix/app', 'app')]
+
+
+def test_index_page_items_applies_index_titles_with_prefix():
+    config.index_titles = {'/a': 'Zulu', '/b': 'Alpha'}
+    try:
+        assert index_page_items(
+            ['/a', '/b'], '/prefix', index='index.html', uri='/prefix'
+        ) == [('/prefix/b', 'Alpha'), ('/prefix/a', 'Zulu')]
+        assert index_page_items(
+            ['/a', '/b'], '/prefix', index='index.html', uri='/prefix/?search=a'
+        ) == [('/b', 'Alpha'), ('/a', 'Zulu')]
+    finally:
+        config.index_titles = {}
+
+
 def test_sanitize_route_context_truncates():
     params, app_path = _sanitize_route_context(
         {'name': 'a' * 2000, 'k' * 200: 'v'}, '/app'

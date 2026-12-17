@@ -291,7 +291,7 @@ table.panel-df {
   border-radius: calc(var(--control-corner-radius) * 1px);
   color: var(--neutral-foreground-rest);
   font-size: var(--type-ramp-base-font-size);
-  height: calc(
+  min-height: calc(
     (var(--base-height-multiplier) + var(--density)) * var(--design-unit) * 1px
   );
   line-height: var(--type-ramp-base-line-height);

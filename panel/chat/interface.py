@@ -10,20 +10,23 @@ import typing as t
 
 from dataclasses import dataclass
 from functools import partial
+from html import escape
 from io import BytesIO
 
 import param
 
 from ..io.resources import CDN_DIST
-from ..layout import Row, Tabs
+from ..layout import Column, Row, Tabs
 from ..layout.base import ListLike, NamedListLike
 from ..pane.image import ImageBase
+from ..pane.markup import HTML
 from ..widgets.base import WidgetBase
 from ..widgets.button import Button
+from ..widgets.icon import ButtonIcon
 from ..widgets.input import FileInput, TextInput
 from .feed import CallbackState, ChatFeed
 from .input import ChatAreaInput
-from .message import ChatMessage, _FileInputMessage
+from .message import ChatMessage, _FileInputMessage, _render_text
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
@@ -196,10 +199,47 @@ class ChatInterface(ChatFeed):
         self._init_widgets()
         if active is not None:
             self.active = active
+        queued_display = self._init_queued_display()
         self._card.param.update(
-            objects=self._card.objects + [self._input_container],
+            objects=[
+                *self._card.objects,
+                *([queued_display] if queued_display is not None else []),
+                self._input_container,
+            ],
             css_classes=["chat-interface"],
         )
+
+    def _init_queued_display(self) -> Viewable | None:
+        """
+        Creates the list of queued messages shown above the input.
+        """
+        self._queued_display = Column(
+            css_classes=["chat-interface-queued"],
+            stylesheets=self._stylesheets,
+            sizing_mode="stretch_width",
+            margin=(0, 5),
+            visible=False,
+        )
+        self.param.watch(self._update_queued_display, "queued")
+        return self._queued_display
+
+    def _remove_queued_on_click(self, id: str, event: param.parameterized.Event) -> None:
+        self.remove_queued(id)
+
+    def _update_queued_display(self, event: param.parameterized.Event):
+        rows = []
+        for entry in self.queued:
+            remove = ButtonIcon(
+                icon="x", description="Remove queued message", size="1em",
+                margin=(0, 5), align="center",
+            )
+            remove.on_click(partial(self._remove_queued_on_click, entry.id))
+            text = HTML(
+                f"<b>Queued</b>&nbsp; {escape(entry.text)}", sizing_mode="stretch_width",
+                margin=(0, 5), styles={"opacity": "0.65", "font-size": "0.9em"},
+            )
+            rows.append(Row(text, remove, sizing_mode="stretch_width", margin=0))
+        self._queued_display.param.update(objects=rows, visible=bool(rows))
 
     def _link_disabled_loading(self, obj: Viewable):
         """
@@ -335,7 +375,7 @@ class ChatInterface(ChatFeed):
                 sizing_mode="stretch_width",
                 css_classes=["chat-interface-input-widget"]
             )
-            if isinstance(widget, self._input_type) and not self.adaptive:
+            if isinstance(widget, self._input_type) and self.when_busy == "block":
                 self.link(widget, disabled="disabled_enter")
 
             self._buttons = {}
@@ -358,7 +398,7 @@ class ChatInterface(ChatFeed):
                     align="center",
                     visible=visible
                 )
-                if action != "stop" and not (action == "send" and self.adaptive):
+                if action != "stop" and not (action == "send" and self.when_busy != "block"):
                     self._link_disabled_loading(button)
                 if button_data.callback:
                     callback = partial(button_data.callback, self)
@@ -438,9 +478,9 @@ class ChatInterface(ChatFeed):
         """
         Send the input when the user presses Enter.
         """
-        # In adaptive mode, allow sending even when disabled (to interrupt ongoing callbacks)
-        # In normal mode, wait until the chat feed's callback is done executing
-        if self.disabled and not self.adaptive:
+        # In interrupt and queue mode, allow sending while the callback runs
+        # In block mode, wait until the chat feed's callback is done executing
+        if self.disabled and self.when_busy == "block":
             return
 
         active_widget = self.active_widget
@@ -469,7 +509,12 @@ class ChatInterface(ChatFeed):
         else:
             return  # no message entered
         self._reset_button_data()
-        self.send(value=value, user=self.user, avatar=self.avatar, respond=True)
+        send_kwargs: dict[str, t.Any] = {}
+        if isinstance(value, str):
+            send_kwargs["renderers"] = [*self.renderers, _render_text]
+        self.send(
+            value=value, user=self.user, avatar=self.avatar, respond=True, **send_kwargs
+        )
 
     def _click_stop(
         self,
@@ -679,7 +724,7 @@ class ChatInterface(ChatFeed):
             self._buttons["send"].visible = True
             self._buttons["stop"].visible = False
         else:
-            self._buttons["send"].visible = False
+            self._buttons["send"].visible = self.when_busy == "queue"
             self._buttons["stop"].visible = True
 
     async def _cleanup_response(self):

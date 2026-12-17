@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import functools
 import importlib
 import os
@@ -21,15 +22,42 @@ from ..io.resources import (
 )
 from ..io.state import set_curdoc, state
 from ..util import _descendents, relative_to
+from ..viewable import _added_subtrees
 
 if t.TYPE_CHECKING:
     from bokeh.document import Document
     from bokeh.model import Model
 
+    from ..io.notifications import NotificationAreaBase
     from ..io.resources import ResourceTypes
     from ..viewable import Viewable
 
 T = t.TypeVar('T', bound=type)
+
+_ALERT_TYPES = {'error': 'danger', 'warning': 'warning', 'info': 'info'}
+
+
+def _traceback_alert(
+    object: BaseException | str | None = None, *, title: str | None = None,
+    message: str | None = None, traceback: str | None = None,
+    severity: str = 'error', **params: t.Any
+) -> Viewable:
+    """
+    The classic 'traceback' role: an Alert with the title, message and
+    traceback separated by blank lines.
+    """
+    import traceback as tb
+
+    from ..pane import Alert
+    if isinstance(object, BaseException):
+        if title is None:
+            title = f"{type(object).__name__}: {object}"
+        if traceback is None and object.__traceback__ is not None:
+            traceback = ''.join(tb.format_exception(type(object), object, object.__traceback__))
+    elif object is not None and traceback is None:
+        traceback = str(object)
+    text = '\n\n'.join(part for part in (title, message, traceback) if part)
+    return Alert(text, alert_type=_ALERT_TYPES[severity], escape=True, **params)
 
 
 class Inherit:
@@ -132,6 +160,15 @@ class Design(param.Parameterized, ResourceComponent):
     # Substitutes for classic components in generated widgets.
     component_mapping: t.ClassVar[dict[type, type]] = {}
 
+    # Components that Panel itself builds by role rather than by class, so a
+    # design can supply its own without a classic counterpart. Each entry
+    # is a callable returning a Viewable; see resolve_role for the roles
+    # and the contract a factory has to meet, e.g. rendering the text of a
+    # 'traceback' as plain text.
+    component_roles: t.ClassVar[dict[str, t.Callable[..., Viewable]]] = {
+        'traceback': _traceback_alert,
+    }
+
     # Parameter type -> widget type (or callable returning one). Takes
     # precedence over component_mapping since a design may split or merge
     # the classic mapping.
@@ -139,6 +176,10 @@ class Design(param.Parameterized, ResourceComponent):
 
     # Defines the resources required to render this theme
     _resources = {}
+
+    # Notification area used by sessions rendered with this design, if
+    # it differs from the default.
+    _notification_area: t.ClassVar[type[NotificationAreaBase] | None] = None
 
     # Default variables for page templates.
     _template_variables: t.ClassVar[dict[str, t.Any]] = {}
@@ -167,49 +208,90 @@ class Design(param.Parameterized, ResourceComponent):
         isolated: bool = True, cache=None, document: Document | None = None
     ) -> None:
         ref = root.ref['id']
+        theme = self.theme
+        old = {id(model) for model in old_models} if old_models else set()
         seen = set()
-        for o in viewable.select():
-            if o.design and not isolated:
-                continue
-            elif not o.design and not isolated:
-                o._design = self
-
-            if ref in o._models:
-                model = o._models[ref][0]
-                if (old_models and model in old_models) or model in seen:
+        objects = viewable.select()
+        # Theme hook may be applied during callback triggered from a different document
+        # we must set_curdoc to ensure style caches are not shared across documents
+        with set_curdoc(document) if document else contextlib.nullcontext():
+            for o in objects:
+                if o.design and not isolated:
                     continue
-                seen.add(model)
-            theme = self.theme
-            if theme is None:
-                continue
-            if document:
-                # Theme hook may be applied during callback triggered from a different document
-                # we must set_curdoc to ensure style caches are not shared across documents
-                with set_curdoc(document):
-                    self._apply_modifiers(o, ref, theme, isolated, cache, document)
-            else:
+                elif not o.design and not isolated:
+                    o._design = self
+
+                if ref in o._models:
+                    model_id = id(o._models[ref][0])
+                    if model_id in old or model_id in seen:
+                        continue
+                    seen.add(model_id)
+                if theme is None:
+                    continue
                 self._apply_modifiers(o, ref, theme, isolated, cache, document)
 
-    def _apply_hooks(self, viewable: Viewable, root: Model, changed: Viewable, old_models=None) -> None:
-        cache: dict[str, ImportedStyleSheet] = {} if root.document is None else _stylesheet_cache(root.document)
-        if root.document:
-            with root.document.models.freeze():
-                self._reapply(changed, root, old_models, isolated=False, cache=cache, document=root.document)
-        else:
-            self._reapply(changed, root, old_models, isolated=False, cache=cache)
+    def _apply_child_modifiers(
+        self, parent: Viewable, children: list[Viewable], ref: str,
+        cache: dict[str, ImportedStyleSheet], document: Document | None
+    ) -> None:
+        """
+        Applies the child modifiers of the parent to newly added
+        children, which is otherwise done when restyling the parent.
+        """
+        if parent.design or self.theme is None or ref not in parent._models:
+            return
+        _, child_modifiers = self._get_modifiers(parent, self.theme, False)
+        if not child_modifiers:
+            return
+        child_modifiers = dict(child_modifiers)
+        doc = parent._models[ref][0].document or document
+        self._patch_modifiers(doc, child_modifiers, cache)
+        with set_curdoc(document) if document else contextlib.nullcontext():
+            for child in children:
+                self._apply_params(child, ref, child_modifiers, document)
+
+    def _apply_hooks(self, viewable: Viewable, root: Model, changed: Viewable | None, old_models=None) -> None:
+        document = root.document
+        cache: dict[str, ImportedStyleSheet] = {} if document is None else _stylesheet_cache(document)
+        ref = root.ref['id']
+        changed = viewable if changed is None else changed
+        subtrees = _added_subtrees(viewable, changed, ref, old_models)
+        with document.models.freeze() if document else contextlib.nullcontext():
+            if old_models is None or (len(subtrees) == 1 and subtrees[0] is changed):
+                # Initial render, or the added children cannot be
+                # determined, so the whole changed subtree is restyled.
+                self._reapply(changed, root, old_models, isolated=False, cache=cache, document=document)
+                return
+            self._apply_child_modifiers(changed, subtrees, ref, cache, document)
+            for subtree in subtrees:
+                self._reapply(subtree, root, isolated=False, cache=cache, document=document)
 
     def _wrapper(self, viewable):
         return viewable
 
     @classmethod
     def _resolve_stylesheets(cls, value, defining_cls, inherited):
-        from ..io.resources import resolve_stylesheet
+        from ..io.resources import (
+            _is_file_path, resolve_custom_path, resolve_stylesheet,
+        )
         stylesheets = []
         for stylesheet in value:
             if stylesheet is Inherit:
                 stylesheets.extend(inherited)
                 continue
-            resolved = resolve_stylesheet(defining_cls, stylesheet, 'modifiers')
+            owner = defining_cls
+            path = os.fspath(stylesheet)
+            if (not path.startswith('http') and _is_file_path(path)
+                    and resolve_custom_path(defining_cls, path) is None):
+                # A subclass that copies its parent's modifiers, e.g.
+                # {**Parent.modifiers, ...}, also copies paths relative
+                # to the parent's module.
+                owner = next(
+                    (base for base in defining_cls.__mro__[1:]
+                     if 'modifiers' in vars(base) and resolve_custom_path(base, path)),
+                    defining_cls
+                )
+            resolved = resolve_stylesheet(owner, stylesheet, 'modifiers')
             if resolved not in stylesheets:
                 stylesheets.append(resolved)
         return stylesheets
@@ -430,6 +512,38 @@ class Design(param.Parameterized, ResourceComponent):
         itself if the design system does not declare one.
         """
         return t.cast('T', cls.component_mapping.get(component, component))
+
+    @classmethod
+    def resolve_role(cls, role: str) -> t.Callable[..., Viewable]:
+        """
+        Resolves the component factory this design declares for a role.
+
+        Roles and the signature of their factories:
+
+        - 'traceback': ``(object=None, *, title=None, message=None,
+          traceback=None, severity='error', **params)`` displays an error.
+          ``object`` is an exception or a formatted traceback, from which
+          the title and traceback are derived unless given; ``severity``
+          is one of 'error', 'warning' or 'info' and ``params`` are layout
+          parameters. The title, message and traceback can contain user
+          input, e.g. the value of a widget in an exception message, so
+          the factory must render them as plain text, never as HTML or
+          Markdown.
+
+        Parameters
+        ----------
+        role: str
+            The name of the role.
+
+        Returns
+        -------
+        The callable that creates the component for the role.
+        """
+        for klass in cls.__mro__:
+            roles = klass.__dict__.get('component_roles', {})
+            if role in roles:
+                return roles[role]
+        raise KeyError(f'{cls.__name__} does not declare a component for the {role!r} role.')
 
     @classmethod
     def loading_options(cls) -> dict[str, t.Any]:
@@ -758,6 +872,26 @@ def resolve_component(component: T, design: type[Design] | None = None) -> T:
     if design is None:
         return component
     return design.resolve_component(component)
+
+
+def resolve_role(role: str, design: type[Design] | None = None) -> t.Callable[..., Viewable]:
+    """
+    Resolves the component factory for a role given the currently active
+    design system, see `Design.resolve_role`.
+
+    Parameters
+    ----------
+    role: str
+        The name of the role, e.g. 'traceback'.
+    design: type[Design] | None
+        The design to resolve against, defaults to the active design.
+
+    Returns
+    -------
+    The callable that creates the component for the role.
+    """
+    design = design or config.design or Design
+    return design.resolve_role(role)
 
 
 def design_template_variables() -> dict[str, t.Any]:

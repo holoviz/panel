@@ -93,8 +93,8 @@ Serve session data and functions over HTTP, and read the OpenAPI docs.
 :::
 
 :::{grid-item-card} {octicon}`package;2.5em;sd-mr-1` Configure the Websocket
-:link: endpoints
-:link-type: websockets
+:link: websockets
+:link-type: doc
 
 Discover how configure the web socket settings to enable larger data transfers
 :::

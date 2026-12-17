@@ -73,7 +73,10 @@ def basic_auth_client(auth_apps):
     def create(panel=None, **kwargs):
         kwargs.setdefault('basic_auth', PASSWORD)
         return TestClient(auth_apps(panel, **kwargs))
-    return create
+    try:
+        yield create
+    finally:
+        state._active_users.clear()
 
 
 def login(client, username='user', password=PASSWORD, endpoint='/login', next=None):
@@ -421,6 +424,57 @@ def test_guest_session_reconnects(basic_auth_client):
         token = _token(client)
         assert _ws_acks(client, token)
         assert _ws_acks(client, token)
+
+
+def test_reconnecting_websocket_counts_session_once(basic_auth_client):
+    from bokeh.util.token import get_session_id
+
+    with basic_auth_client() as client:
+        _login_as(client, 'alice')
+        token = _token(client)
+        assert _ws_acks(client, token)
+        assert _ws_acks(client, token)
+        assert state._active_users == {'alice': {get_session_id(token)}}
+    # Shutting down the server destroys the session
+    assert state._active_users == {}
+
+
+def test_rejected_websocket_does_not_count_user(basic_auth_client):
+    from bokeh.util.token import get_session_id
+
+    with basic_auth_client() as client:
+        _login_as(client, 'alice')
+        token = _token(client)
+        _login_as(client, 'bob')
+        assert not _ws_acks(client, _unsigned_token(get_session_id(token)))
+        client.cookies.clear()
+        assert not _ws_acks(client, token)
+        assert state._active_users == {'alice': {get_session_id(token)}}
+    assert state._active_users == {}
+
+
+def _session_context(session_id, user):
+    from types import SimpleNamespace
+    cookies = {'user': create_signed_value(COOKIE_SECRET, 'user', user).decode()}
+    return SimpleNamespace(id=session_id, request=SimpleNamespace(cookies=cookies, uri='/app'))
+
+
+def test_user_is_active_until_last_session_is_destroyed():
+    provider = BasicAuthProvider.__new__(BasicAuthProvider)
+    first, second = _session_context('s1', 'alice'), _session_context('s2', 'alice')
+    try:
+        with config.set(cookie_secret=COOKIE_SECRET):
+            provider._add_user(first)
+            provider._add_user(first)
+            provider._add_user(second)
+            assert provider._remove_user(first) is None
+            assert provider._remove_user(first) is None
+            assert state._active_users == {'alice': {'s2'}}
+            assert provider._remove_user(second) == 'alice'
+            assert provider._remove_user(second) is None
+        assert state._active_users == {}
+    finally:
+        state._active_users.clear()
 
 
 def _context_app(contexts):
@@ -1023,6 +1077,49 @@ def test_oauth_refreshes_expired_access_token_on_websocket(oauth_client, refresh
         assert state._oauth_user_overrides[OAUTH_USER]['access_token'] == (
             'refreshed-access-token'
         )
+
+
+def test_oauth_failed_refresh_does_not_block_later_requests(oauth_client, monkeypatch):
+    from tornado.web import HTTPError
+
+    original = StubLoginHandler._fetch_access_token
+
+    async def failing(self, *args, **kwargs):
+        if kwargs.get('refresh_token'):
+            raise HTTPError(400, 'invalid_grant')
+        return await original(self, *args, **kwargs)
+
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        expire_access_token(client)
+        state._oauth_user_overrides.clear()
+        monkeypatch.setattr(StubLoginHandler, '_fetch_access_token', failing)
+        r = client.get('/app', follow_redirects=False)
+        assert r.status_code == 302
+        # An unfilled placeholder would make every later request for the
+        # user wait for a refresh that is no longer running.
+        assert OAUTH_USER not in state._oauth_user_overrides
+
+
+async def test_oauth_refresh_waiting_on_failed_refresh_gives_up():
+    import asyncio
+
+    provider = OAuthProvider.__new__(OAuthProvider)
+    state._oauth_user_overrides[OAUTH_USER] = {}
+
+    async def fail():
+        await asyncio.sleep(0.2)
+        state._oauth_user_overrides.pop(OAUTH_USER, None)
+
+    try:
+        failure = asyncio.ensure_future(fail())
+        result = await asyncio.wait_for(
+            provider._scheduled_refresh(OAUTH_USER, 'refresh-token', None, None), 5
+        )
+        await failure
+    finally:
+        state._oauth_user_overrides.clear()
+    assert result == (None, None, None)
 
 
 @pytest.mark.parametrize('encrypted', [False, True])

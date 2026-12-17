@@ -78,8 +78,8 @@ Explore the [`panel-org`](https://py.cafe/panel-org) gallery examples below:
 
 ## Expert Tutorials
 
-- [Mario Chime Button | AnyWidget](https://py.cafe/panel-org/panel-mario-chime-anywidget) from the [Custom AnyWidget Tutorial](../../tutorials/expert/custom_anywidget_components).
-- [Mario Chime Button | JSComponent](https://py.cafe/panel-org/panel-mario-chime-jscomponent) from the [Custom JSComponent Tutorial](../../tutorials/expert/custom_js_components).
+- [Mario Chime Button | AnyWidget](https://py.cafe/panel-org/panel-mario-chime-anywidget) from the [Custom Component Tutorial](../../tutorials/expert/custom_components).
+- [Mario Chime Button | JSComponent](https://py.cafe/panel-org/panel-mario-chime-jscomponent) from the [Custom Component Tutorial](../../tutorials/expert/custom_components).
 
 ### App Gallery
 

@@ -2,3 +2,212 @@
   position: absolute;
   background: rgba(255, 213, 79, 0.3);
 }
+
+/* The 'panel' Ace theme takes its colors from the same --code-* variables as
+   the highlighted code blocks in markdown.css, falling back to the same
+   colors, so it follows the theme and any code_theme. The colors may use
+   light-dark(), which resolves against the color scheme set here. */
+.ace-panel {
+  --ace-panel-bg: var(--code-block-bg, var(--code-bg-color, #263238));
+  --ace-panel-text: var(--code-text, var(--code-text-color, #82aaff));
+  color-scheme: var(--code-color-scheme);
+  background-color: var(--ace-panel-bg);
+  color: var(--ace-panel-text);
+  /* Lets ace.ts see changes of the background, see _update_dark. */
+  transition: background-color 1ms;
+}
+
+.ace-panel .ace_gutter {
+  background: var(--ace-panel-bg);
+  color: var(--code-comment, #546e7a);
+}
+
+/* Not --code-highlight-bg: Pygments styles pick it to make a few lines stand
+   out, which is too loud for the line the cursor is on. */
+.ace-panel .ace_gutter-active-line,
+.ace-panel .ace_marker-layer .ace_active-line {
+  background: color-mix(in srgb, var(--ace-panel-text) 8%, transparent);
+}
+
+.ace-panel .ace_print-margin {
+  width: 1px;
+  background: color-mix(in srgb, var(--ace-panel-text) 15%, transparent);
+}
+
+.ace-panel .ace_cursor {
+  color: var(--ace-panel-text);
+}
+
+.ace-panel .ace_marker-layer .ace_selection {
+  background: color-mix(in srgb, var(--ace-panel-text) 25%, transparent);
+}
+
+.ace-panel.ace_multiselect .ace_selection.ace_start {
+  box-shadow: 0 0 3px 0 var(--ace-panel-bg);
+}
+
+.ace-panel .ace_marker-layer .ace_step {
+  background: color-mix(in srgb, var(--code-name-class, var(--code-name, #ffcb6b)) 30%, transparent);
+}
+
+.ace-panel .ace_marker-layer .ace_bracket,
+.ace-panel .ace_marker-layer .ace_selected-word {
+  border: 1px solid color-mix(in srgb, var(--ace-panel-text) 50%, transparent);
+}
+
+.ace-panel .ace_marker-layer .ace_bracket {
+  margin: -1px 0 0 -1px;
+}
+
+.ace-panel .ace_invisible {
+  color: color-mix(in srgb, var(--code-comment, #546e7a) 60%, transparent);
+}
+
+.ace-panel .ace_indent-guide {
+  background: none;
+  box-shadow: inset -1px 0 color-mix(in srgb, var(--code-comment, #546e7a) 30%, transparent);
+}
+
+.ace-panel .ace_indent-guide-active {
+  background: none;
+  box-shadow: inset -1px 0 color-mix(in srgb, var(--code-comment, #546e7a) 80%, transparent);
+}
+
+.ace-panel .ace_fold {
+  background-color: var(--code-name-function, var(--code-name, #82aaff));
+  border-color: var(--ace-panel-text);
+}
+
+/* Tokens, each mapped to the closest Pygments token. */
+.ace-panel .ace_comment,
+.ace-panel .ace_xml-pe {
+  color: var(--code-comment, #546e7a);
+  font-style: italic;
+}
+
+.ace-panel .ace_keyword {
+  color: var(--code-keyword, #bb80b3);
+}
+
+.ace-panel .ace_storage {
+  color: var(--code-keyword-declaration, var(--code-keyword, #bb80b3));
+}
+
+.ace-panel .ace_storage.ace_type {
+  color: var(--code-keyword-type, var(--code-keyword, #bb80b3));
+}
+
+.ace-panel .ace_keyword.ace_operator {
+  color: var(--code-operator, #89ddff);
+}
+
+.ace-panel .ace_paren,
+.ace-panel .ace_punctuation,
+.ace-panel .ace_meta.ace_tag.ace_punctuation {
+  color: var(--code-punctuation, #89ddff);
+}
+
+.ace-panel .ace_identifier,
+.ace-panel .ace_variable.ace_parameter {
+  color: var(--code-name, #eeffff);
+}
+
+.ace-panel .ace_variable {
+  color: var(--code-name-variable, var(--code-name, #89ddff));
+}
+
+.ace-panel .ace_variable.ace_language {
+  color: var(--code-name-builtin-pseudo, var(--code-name-builtin, var(--code-name, #89ddff)));
+}
+
+.ace-panel .ace_support.ace_function,
+.ace-panel .ace_support.ace_constant,
+.ace-panel .ace_support.ace_variable {
+  color: var(--code-name-builtin, var(--code-name, #82aaff));
+}
+
+.ace-panel .ace_support.ace_class,
+.ace-panel .ace_support.ace_type,
+.ace-panel .ace_entity.ace_name.ace_class,
+.ace-panel .ace_entity.ace_name.ace_type {
+  color: var(--code-name-class, var(--code-name, #ffcb6b));
+}
+
+.ace-panel .ace_entity.ace_name.ace_function {
+  color: var(--code-name-function, var(--code-name, #82aaff));
+}
+
+.ace-panel .ace_entity.ace_name.ace_tag,
+.ace-panel .ace_meta.ace_tag {
+  color: var(--code-name-tag, var(--code-name, #ff5370));
+}
+
+.ace-panel .ace_entity.ace_other.ace_attribute-name {
+  color: var(--code-name-attribute, var(--code-name, #bb80b3));
+}
+
+.ace-panel .ace_constant {
+  color: var(--code-name-constant, var(--code-name, #eeffff));
+}
+
+.ace-panel .ace_constant.ace_language {
+  color: var(--code-keyword-constant, var(--code-keyword, #89ddff));
+}
+
+.ace-panel .ace_constant.ace_numeric,
+.ace-panel .ace_keyword.ace_other.ace_unit {
+  color: var(--code-literal-number, var(--code-literal, #f78c6c));
+}
+
+.ace-panel .ace_string {
+  color: var(--code-literal-string, var(--code-literal, #c3e88d));
+}
+
+.ace-panel .ace_constant.ace_character {
+  color: var(--code-literal-string-char, var(--code-literal-string, var(--code-literal, #c3e88d)));
+}
+
+.ace-panel .ace_constant.ace_language.ace_escape,
+.ace-panel .ace_constant.ace_character.ace_escape,
+.ace-panel .ace_escape {
+  color: var(--code-literal-string-escape, var(--code-literal-string, var(--code-literal, #eeffff)));
+}
+
+.ace-panel .ace_regexp,
+.ace-panel .ace_regexp.ace_keyword.ace_operator {
+  color: var(--code-literal-string-regex, var(--code-literal-string, var(--code-literal, #89ddff)));
+}
+
+.ace-panel .ace_invalid {
+  color: var(--code-error, #ff5370);
+}
+
+.ace-panel .ace_markup {
+  color: var(--code-generic, #efffff);
+}
+
+.ace-panel .ace_markup.ace_heading,
+.ace-panel .ace_heading {
+  color: var(--code-generic-heading, var(--code-generic, #c3e88d));
+}
+
+.ace-panel .ace_markup.ace_list {
+  color: var(--code-generic-prompt, var(--code-generic, #ffcb6b));
+}
+
+.ace-panel .ace_markup.ace_inserted {
+  color: var(--code-generic-inserted, var(--code-generic, #c3e88d));
+}
+
+.ace-panel .ace_markup.ace_deleted {
+  color: var(--code-generic-deleted, var(--code-generic, #ff5370));
+}
+
+.ace-panel .ace_string.ace_emphasis {
+  color: var(--code-generic-emph, var(--code-generic, #89ddff));
+  font-style: italic;
+}
+
+.ace-panel .ace_string.ace_strong {
+  color: var(--code-generic-strong, var(--code-generic, #ff5370));
+}

@@ -21,6 +21,11 @@ from .widgets import (
     Tabulator, Terminal, TextEditor, TupleInput,
 )
 
+# Newer panel-material-ui versions replace the classic materialize theme with
+# their own base theme and stylesheet, which tabulator_mui.css was not written
+# against.
+_MATERIAL_TABULATOR_STYLED = MaterialDesign.modifiers.get(Tabulator, {}).get('theme') != 'materialize'
+
 
 def _material_equivalents() -> dict[type, type]:
     """
@@ -96,10 +101,12 @@ class MaterialUIDesign(MaterialDesign):
         Markdown: {
             'stylesheets': [Inherit, f'{CDN_DIST}css/markdown_mui.css'],
         },
-        Tabulator: {
-            **MaterialDesign.modifiers.get(Tabulator, {}),
-            'stylesheets': [Inherit, f'{CDN_DIST}css/tabulator_mui.css'],
-        },
+        **({} if _MATERIAL_TABULATOR_STYLED else {
+            Tabulator: {
+                **MaterialDesign.modifiers.get(Tabulator, {}),
+                'stylesheets': [Inherit, f'{CDN_DIST}css/tabulator_mui.css'],
+            },
+        }),
         Terminal: {
             'stylesheets': [Inherit, f'{CDN_DIST}css/terminal_mui.css'],
         },

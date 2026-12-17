@@ -45,15 +45,16 @@ from .proxy import forwarded_prefix, forwarded_proto
 from .reload import record_modules
 from .resources import COMPONENT_PATH, DIST_DIR, Resources
 from .server import (
-    INDEX_HTML, _app_route_path, _sanitize_route_context,
-    authorize_app_request, authorize_request, autoload_cors_headers,
-    autoload_js_script, bind_request_user, client_token,
-    compile_route_template, credential_allowlist, credentials_allowed,
-    index_redirect, public_session_info, register_issued_token,
-    render_auth_error, render_index_page, resolve_component_resource,
-    resolve_session, sanitize_token_argument, server_html_page_for_session,
-    session_user_allowed, strip_request_credentials, token_payload_for_request,
-    validate_static_dirs,
+    COMPONENT_RESOURCE_PATH, INDEX_HTML, _app_route_path,
+    _sanitize_route_context, app_route_order, authorize_app_request,
+    authorize_request, autoload_cors_headers, autoload_js_script,
+    bind_request_user, client_token, compile_route_template,
+    credential_allowlist, credentials_allowed, display_route, index_redirect,
+    public_session_info, register_issued_token, render_auth_error,
+    render_index_page, resolve_component_resource, resolve_session,
+    sanitize_token_argument, server_html_page_for_session,
+    session_user_allowed, strip_request_credentials, subpath_param,
+    token_payload_for_request, validate_static_dirs,
 )
 from .session import generate_session
 from .state import set_curdoc, state
@@ -96,15 +97,15 @@ _WS_SCHEMES = {'http': 'ws', 'https': 'wss'}
 
 __all__ = ("PanelASGI", "build_asgi_app", "dispatch_asgi")
 
-# Application sub-routes, in the order Tornado registers them so that
-# ambiguous wildcard routes (e.g. /files/{path:path}) resolve identically
-# on both transports.
+# Application sub-routes, ordered so that ambiguous wildcard routes (e.g.
+# /files/{path:path}) resolve as on Tornado, which matches the static
+# files of an app handling its subpaths before the app itself.
 _APP_SUFFIXES: tuple[str, ...] = (
     r'(?P<__suffix__>/ws)',
     r'(?P<__suffix__>/metadata)',
     r'(?P<__suffix__>/autoload\.js)',
-    r'(?P<__suffix__>/?)',
     r'(?P<__suffix__>/static/.*)',
+    r'(?P<__suffix__>/?)',
 )
 
 
@@ -222,6 +223,7 @@ class PanelASGI(BokehASGI):
         self._icon = self._load_icon(ico_path)
         self._static_dirs = validate_static_dirs(static_dirs or {})
         self._app_routes = self._compile_app_routes()
+        self._handles_subpaths = any(subpath_param(path) for path in self._core.applications)
         self._extra_routes: list[tuple[re.Pattern[str], RouteHandler]] = []
         self._panel_started = False
         self._autoreload_stop_event: asyncio.Event | None = None
@@ -239,7 +241,7 @@ class PanelASGI(BokehASGI):
             if not endpoint.startswith('/'):
                 endpoint = f'/{endpoint}'
             self._add_route(rf'{re.escape(endpoint)}/?$', self._liveness)
-        self._add_route(rf'/{COMPONENT_PATH}(?P<path>.*)$', self._component_resource)
+        self._add_route(rf'/{COMPONENT_PATH}(?P<path>{COMPONENT_RESOURCE_PATH})$', self._component_resource)
         for slug, path in self._static_dirs.items():
             self._add_route(
                 rf'{re.escape(slug)}(?:/(?P<path>.*))?$', partial(self._static_dir, path)
@@ -278,11 +280,16 @@ class PanelASGI(BokehASGI):
         application sub-route.
         """
         routes = []
-        for app_path in self._core.applications:
+        for app_path in sorted(self._core.applications, key=app_route_order):
             pattern, _ = compile_route_template(app_path)
             base = '' if app_path == '/' else pattern
+            # The static files of an app handling its subpaths are served
+            # below its route, not below each of its subpaths.
+            static_pattern, _ = compile_route_template(display_route(app_path))
+            static_base = '' if static_pattern == '/' else static_pattern
             for suffix in _APP_SUFFIXES:
-                routes.append((re.compile(f'^{base}{suffix}$'), app_path))
+                prefix = static_base if 'static' in suffix else base
+                routes.append((re.compile(f'^{prefix}{suffix}$'), app_path))
         return routes
 
     def _add_route(self, pattern: str, handler: RouteHandler) -> None:
@@ -471,7 +478,15 @@ class PanelASGI(BokehASGI):
             await self._global_static(route, request, send)
             return
 
-        if (resolved := self._resolve_route(route)) is not None:
+        resolved = self._resolve_route(route)
+        if resolved is not None and self._handles_subpaths:
+            # As on Tornado, other endpoints, e.g. the liveness check, take
+            # precedence over the apps when an app handles its subpaths.
+            for pattern, handler in self._extra_routes:
+                if (match := pattern.match(route)) is not None:
+                    await handler(request, t.cast('Receive', receive), send, match.groupdict())
+                    return
+        if resolved is not None:
             context, suffix, _ = resolved
             if suffix in ('', '/'):
                 await self._document(context, request, send)
@@ -787,7 +802,8 @@ class PanelASGI(BokehASGI):
         old_request = key_func(request) in state._sessions
         try:
             session = await resolve_session(
-                request, partial(self._create_session, context, request)
+                request, partial(self._create_session, context, request),
+                app_route=context.url
             )
         except SessionError as error:
             await self._respond(
@@ -823,6 +839,7 @@ class PanelASGI(BokehASGI):
             token = session.token
 
         logger.info(LOG_SESSION_CREATED, id(session.document))
+        status = state._response_status.get(session.document, 200)
         with set_curdoc(session.document):
             resources = Resources.from_bokeh(core.resources(root_path=request.root_path))
             authorized, auth_error, redirect = self._authorize(request, session=True)
@@ -832,7 +849,6 @@ class PanelASGI(BokehASGI):
                     token=token, template=session.document.template,
                     template_variables=session.document.template_variables,
                 )
-                status = 200
             elif redirect is not None:
                 await self._redirect(request, send, redirect)
                 return
@@ -843,6 +859,21 @@ class PanelASGI(BokehASGI):
         await self._respond(
             request, send, status, page.encode(), 'text/html; charset=UTF-8', head=head
         )
+
+    async def _metadata(
+        self, context: ApplicationContext, request: ServerRequest, send: Send
+    ) -> None:
+        if not await self._check_method(request, send):
+            return
+        head = request.method.upper() == 'HEAD'
+        if not await self._authenticate_http(request, send, head=head):
+            return
+        data = context.application.metadata
+        if callable(data):
+            data = data()
+        url = None if context.url is None else display_route(context.url)
+        body = json.dumps({'url': url, 'data': data or {}}).encode()
+        await self._respond(request, send, 200, body, 'application/json', head=head)
 
     async def _autoload(
         self, context: ApplicationContext, request: ServerRequest, send: Send
@@ -958,6 +989,7 @@ def build_asgi_app(
     admin: bool = False,
     warm: bool = False,
     websocket_origin: str | list[str] | None = None,
+    subpaths: bool | list[str] = False,
     **kwargs
 ) -> PanelASGI:
     """
@@ -981,6 +1013,9 @@ def build_asgi_app(
         all imports and caches are fully warmed up.
     websocket_origin: str or list(str)
         A list of hosts that can connect to the websocket.
+    subpaths: bool or list(str)
+        Whether the applications, or the applications with the given
+        slugs, also handle every path below their route.
     kwargs: dict
         Additional keyword arguments to pass to ``PanelASGI``, including
         the authentication arguments applied by
@@ -989,7 +1024,7 @@ def build_asgi_app(
     """
     auth_provider, server_config = configure_auth(**pop_auth_kwargs(kwargs))
     apps: dict[str, BkApplication] = build_applications(
-        panel, title=title, location=location, admin=admin
+        panel, title=title, location=location, admin=admin, subpaths=subpaths
     )
     if websocket_origin:
         if not isinstance(websocket_origin, list):

@@ -46,7 +46,7 @@ class PlayerBase(Widget):
     show_value = param.Boolean(default=False, doc="""
         Whether to show the widget value""")
 
-    step = param.Integer(default=1, doc="""
+    step = param.Integer(default=1, bounds=(1, None), doc="""
         Number of frames to step forward and back by on each event.""")
 
     height = param.Integer(default=80, allow_None=True)

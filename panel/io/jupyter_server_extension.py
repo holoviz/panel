@@ -23,8 +23,6 @@ from the server to the kernel.
 from __future__ import annotations
 
 import asyncio
-import calendar
-import datetime as dt
 import importlib.util
 import inspect
 import json
@@ -135,8 +133,8 @@ def find_extension_dist(name: str) -> pathlib.Path | None:
     # Namespace packages match any directory of that name on sys.path.
     if spec is None or spec.origin in (None, 'namespace') or not spec.submodule_search_locations:
         return None
-    for location in spec.submodule_search_locations:
-        location = pathlib.Path(location).resolve()
+    for search_location in spec.submodule_search_locations:
+        location = pathlib.Path(search_location).resolve()
         if _implicit_cwd_package(location):
             continue
         dist = location / 'dist'
@@ -403,15 +401,18 @@ class PanelJupyterHandler(PanelBaseHandler):
         which the executor code requires.
         """
         ksm = self.kernel_manager.kernel_spec_manager
-        available = list(await ensure_async(ksm.find_kernel_specs()))
+        available: list[str] = []
         python_kernels = []
-        for name in available:
-            try:
-                spec = await ensure_async(ksm.get_kernel_spec(name))
-            except Exception:
-                continue
-            if (getattr(spec, 'language', None) or '').lower() == 'python':
-                python_kernels.append(name)
+        # Without a spec manager no kernel can be verified, so fail closed
+        if ksm is not None:
+            available = list(await ensure_async(ksm.find_kernel_specs()))
+            for name in available:
+                try:
+                    spec = await ensure_async(ksm.get_kernel_spec(name))
+                except Exception:
+                    continue
+                if (getattr(spec, 'language', None) or '').lower() == 'python':
+                    python_kernels.append(name)
         if requested_kernel not in available:
             error = f"No such kernel '{requested_kernel}'"
         elif requested_kernel not in python_kernels:
@@ -576,7 +577,7 @@ class PanelWSProxy(WSHandler, JupyterHandler):  # type: ignore
             self.close()
             raise ProtocolError("Invalid token signature")
 
-        now = calendar.timegm(dt.datetime.utcnow().utctimetuple())
+        now = int(time.time())
         payload = get_token_payload(token)
         if 'session_expiry' not in payload:
             self.close()

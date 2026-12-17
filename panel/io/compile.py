@@ -93,6 +93,9 @@ def npm_install(verbose, out):
 def esbuild(components, file_loaders, minify, verbose, out):
     esbuild_cmd = check_cli_tool("esbuild")
     extra_args = []
+    externals = dict.fromkeys(e for c in components for e in c._esm_externals)
+    for external in externals:
+        extra_args.append(f'--external:{external}*' if external.endswith('/') else f'--external:{external}')
     if verbose:
         extra_args.append('--log-level=debug')
     if any(issubclass(c, ReactComponent) for c in components):
@@ -288,7 +291,9 @@ def replace_imports(esm_code: str, replacements: dict[str, str]) -> str:
     return modified_code
 
 
-def packages_from_importmap(esm_code: str, imports: dict[str, str]) -> tuple[str, dict[str, str]]:
+def packages_from_importmap(
+    esm_code: str, imports: dict[str, str], externals: list[str] | None = None
+) -> tuple[str, dict[str, str]]:
     """
     Extracts package version definitions from an import map.
 
@@ -298,6 +303,8 @@ def packages_from_importmap(esm_code: str, imports: dict[str, str]) -> tuple[str
         The ESM code to replace import names in.
     imports : dict[str, str]
         A dictionary representing the import map, where keys are package names and values are URLs.
+    externals: list[str] | None
+        Import map keys that are left to the import map rather than installed.
 
     Returns
     -------
@@ -306,6 +313,8 @@ def packages_from_importmap(esm_code: str, imports: dict[str, str]) -> tuple[str
     """
     dependencies, replacements = {}, {}
     for key, url in imports.items():
+        if externals and key in externals:
+            continue
         match = _ESM_URL_RE.search(url)
         if not match:
             raise RuntimeError(
@@ -339,7 +348,9 @@ def extract_dependencies(component: type[ReactiveESM]) -> tuple[str, dict[str, t
     """
     importmap = component._process_importmap()
     esm = component._render_esm(compiled='compiling')
-    esm, dependencies = packages_from_importmap(esm, importmap.get('imports', {}))
+    esm, dependencies = packages_from_importmap(
+        esm, importmap.get('imports', {}), component._esm_externals
+    )
     esm, packages = packages_from_code(esm)
     dependencies.update(packages)
     return esm, dependencies

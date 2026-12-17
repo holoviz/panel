@@ -3,13 +3,20 @@ import time
 
 import numpy as np
 import pandas as pd
+import param
 import pytest
 
 from tqdm.contrib.concurrent import process_map
 
 import panel as pn
 
-from panel.widgets import Tqdm
+from panel.config import config
+from panel.custom import PyComponent
+from panel.tests.util import async_wait_until
+from panel.theme import (
+    Bootstrap, Design, Material, Native,
+)
+from panel.widgets import Progress, Tqdm
 
 
 def test_tqdm():
@@ -25,6 +32,128 @@ def test_tqdm():
     assert isinstance(tqdm.progress, pn.widgets.indicators.Progress)
     assert isinstance(tqdm.text_pane, pn.pane.Str)
     assert isinstance(tqdm.layout, pn.Row)
+
+
+def test_tqdm_layout_follows_configured_design():
+    with config.set(design=Material):
+        tqdm = Tqdm()
+        assert isinstance(tqdm.layout._design, Material)
+        assert isinstance(tqdm.text_pane._design, Material)
+
+
+def test_tqdm_forwards_explicit_design_to_layout():
+    tqdm = Tqdm(design=Bootstrap)
+    assert isinstance(tqdm.layout._design, Bootstrap)
+
+    with config.set(design=Material):
+        tqdm = Tqdm(design=None)
+        assert isinstance(tqdm.layout._design, Native)
+
+
+def test_tqdm_progress_resolves_from_design():
+    class AlternateProgress(Progress):
+        pass
+
+    design = type('AlternateDesign', (Design,), {'component_mapping': {Progress: AlternateProgress}})
+    with config.set(design=design):
+        tqdm = Tqdm()
+    assert type(tqdm.progress) is AlternateProgress
+
+    for _ in tqdm(range(2)):
+        pass
+    assert tqdm.progress.value == tqdm.max == 2
+
+
+class RecordingProgress(PyComponent):
+
+    active = param.Boolean(default=True)
+
+    max = param.Number(default=100)
+
+    value = param.Number(default=-1)
+
+    def __init__(self, **params):
+        self.init_kwargs = dict(params)
+        super().__init__(**params)
+
+    def __panel__(self):
+        return pn.pane.Str(self.param.value)
+
+
+RecordingDesign = type('RecordingDesign', (Design,), {'component_mapping': {Progress: RecordingProgress}})
+
+
+@pytest.mark.parametrize('params', [{}, {'value': 5, 'max': 20}])
+def test_tqdm_constructs_design_progress_with_value_and_max(params):
+    with config.set(design=RecordingDesign):
+        tqdm = Tqdm(**params)
+
+    progress = tqdm.progress
+    assert type(progress) is RecordingProgress
+    assert progress.init_kwargs['value'] == tqdm.value
+    assert progress.init_kwargs['max'] == tqdm.max
+    assert progress.init_kwargs['active'] is False
+
+    for _ in tqdm(range(4)):
+        pass
+    assert (progress.value, progress.max) == (4, 4)
+
+    tqdm.reset()
+    assert progress.value == 0
+
+
+@pytest.mark.parametrize('layout', ['row', 'column'])
+def test_tqdm_layout_order_with_design_progress(layout):
+    with config.set(design=RecordingDesign):
+        tqdm = Tqdm(layout=layout)
+    expected = [tqdm.progress, tqdm.text_pane]
+    assert list(tqdm.layout) == (expected if layout == 'row' else expected[::-1])
+
+
+@pytest.mark.parametrize('name', ['value', 'max'])
+def test_tqdm_evaluates_bound_reference_once(name):
+    slider = pn.widgets.IntSlider(value=7, end=50)
+    calls = []
+
+    def compute(v):
+        calls.append(v)
+        return v * 2
+
+    with config.set(design=RecordingDesign):
+        tqdm = Tqdm(**{name: pn.bind(compute, slider)})
+
+    assert calls == [7]
+    assert tqdm.progress.init_kwargs[name] == 14
+    slider.value = 9
+    assert calls == [7, 9]
+    assert getattr(tqdm.progress, name) == 18
+
+
+def test_tqdm_skipped_reference_keeps_default():
+    slider = pn.widgets.IntSlider(value=7)
+
+    def compute(v):
+        if v == 7:
+            raise param.Skip
+        return v
+
+    with config.set(design=RecordingDesign):
+        tqdm = Tqdm(value=pn.bind(compute, slider))
+
+    assert tqdm.progress.init_kwargs['value'] == 0
+    slider.value = 3
+    assert tqdm.progress.value == 3
+
+
+async def test_tqdm_async_reference_value():
+    async def compute():
+        return 10
+
+    with config.set(design=RecordingDesign):
+        tqdm = Tqdm(value=compute, max=compute)
+
+    await async_wait_until(lambda: tqdm.value == 10 and tqdm.max == 10)
+    assert (tqdm.progress.value, tqdm.progress.max) == (10, 10)
 
 
 def test_process_map():

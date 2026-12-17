@@ -19,7 +19,7 @@ import {Model} from "@bokehjs/model"
 
 import {serializeEvent} from "./event-to-object"
 import {DOMEvent} from "./html"
-import {HTMLBox, HTMLBoxView, prepare_nested_layouts, rerender_view, reset_size, set_size} from "./layout"
+import {HTMLBox, HTMLBoxView, discard_if_removed, prepare_nested_layouts, rerender_view, reset_size, set_size} from "./layout"
 import {resource_url, resources} from "./resources"
 import {convertUndefined, formatError} from "./util"
 
@@ -318,6 +318,14 @@ export class ReactiveESMView extends HTMLBoxView {
       this.connect(cp.change, () => this.update_children())
     }
     this.model._event_views.add(this)
+    // The child views were built from the children as they were when this
+    // view started to initialize; a change that arrived before now had no
+    // listener.
+    const built = this._child_views
+    const wanted = this.child_models
+    if (wanted.length !== built.size || wanted.some((model) => !built.has(model))) {
+      this.update_children()
+    }
   }
 
   override disconnect_signals(): void {
@@ -775,6 +783,9 @@ export class ReactiveESMView extends HTMLBoxView {
 
   protected async _update_children_pass(): Promise<void> {
     const created_children = new Set(await this.build_child_views())
+    if (discard_if_removed(this, created_children)) {
+      return
+    }
 
     const all_views = this.child_views
     if (this.model.render_policy !== "manual") {

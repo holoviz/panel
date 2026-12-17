@@ -18,7 +18,7 @@ The high-level steps needed for converting `AnyWidgets` components to Panel comp
 
 #### Step 1: Base Class Conversion
 
-Convert from the `AnyWidget` base class to the Panel [`JSComponent`](../../../reference/custom_components/JSComponent) base class. If the `_esm` script is based on [React](https://react.dev/), use the [`ReactComponent`](../../../reference/custom_components/ReactComponent).
+Convert from the `AnyWidget` base class to the Panel [`JSComponent`](../../../reference/custom_components/JSComponent.md) base class. If the `_esm` script is based on [React](https://react.dev/), use the [`ReactComponent`](../../../reference/custom_components/ReactComponent.md).
 
 #### Step 2: Attribute Conversion
 
@@ -169,15 +169,15 @@ CounterButton().servable()
 
 ### Mario Button
 
-Check out our [Custom Components Tutorial](../../../tutorials/expert/custom_anywidget_components) to see a converted version of the [ipymario](https://github.com/manzt/ipymario) widget.
+Check out our [Custom Components Tutorial](../../../tutorials/expert/custom_components) to see a converted version of the [ipymario](https://github.com/manzt/ipymario) widget.
 
-[![Mario Button](https://assets.holoviz.org/panel/tutorials/ipymario.gif)](../../../tutorials/expert/custom_anywidget_components)
+[![Mario Button](https://assets.holoviz.org/panel/tutorials/ipymario.gif)](../../../tutorials/expert/custom_components)
 
 ## References
 
 ### Tutorials
 
-- [Build Custom AnyWidget Components](../../../tutorials/expert/custom_anywidget_components)
+- [Build a Custom Component](../../../tutorials/expert/custom_components)
 
 ### How-To Guides
 
@@ -185,8 +185,8 @@ Check out our [Custom Components Tutorial](../../../tutorials/expert/custom_anyw
 
 ### Reference Guides
 
-- [`JSComponent`](../../../reference/custom_components/JSComponent)
-- [`ReactComponent`](../../../reference/custom_components/ReactComponent)
-- [`AnyWidgetComponent`](../../../reference/custom_components/AnyWidgetComponent)
+- [`JSComponent`](../../../reference/custom_components/JSComponent.md)
+- [`ReactComponent`](../../../reference/custom_components/ReactComponent.md)
+- [`AnyWidgetComponent`](../../../reference/custom_components/AnyWidgetComponent.md)
 
 With these skills, you are now equipped to pioneer and push the boundaries of what can be achieved with Panel. Happy coding!

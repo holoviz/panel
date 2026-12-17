@@ -153,6 +153,9 @@ class PaneBase(Layoutable):
     # Whether the Pane layout can be safely unpacked
     _unpack: t.ClassVar[bool] = True
 
+    # Whether updates to object are checked with applies like the constructor does
+    _validate_on_update: t.ClassVar[bool] = False
+
     __abstract = True
 
     def __init__(self, object=None, **params):
@@ -160,9 +163,14 @@ class PaneBase(Layoutable):
         super().__init__(object=object, **params)
         if not hasattr(self, '_internal_callbacks'):
             self._internal_callbacks = []
-        applies = self.applies(self.object, **(params if self._applies_kw else {}))
-        if (isinstance(applies, bool) and not applies) and self.object is not None:
-            self._type_error(self.object)
+        self._check_object_type(self.object, **(params if self._applies_kw else {}))
+        if self._validate_on_update:
+            # Runs before every other object watcher so a rejected object is
+            # never rendered; watchers of other parameters updated in the same
+            # batch are skipped once it raises.
+            self._internal_callbacks.append(
+                self.param._watch(self._revert_invalid_object, ['object'], precedence=-1)
+            )
 
         kwargs = {
             k: v for k, v in params.items() if k in Layoutable.param and
@@ -230,6 +238,21 @@ class PaneBase(Layoutable):
                 kwargs['height'] = kwargs['height'] + t + b
         old_values = {p: getattr(self.layout, p) for p in self.layout.param}
         self.layout.param.update({k: v for k, v in kwargs.items() if v != old_values[k]})
+
+    def _check_object_type(self, obj: t.Any, **kwargs) -> None:
+        if obj is None:
+            return
+        applies = self.applies(obj, **kwargs)
+        if isinstance(applies, bool) and not applies:
+            self._type_error(obj)
+
+    def _revert_invalid_object(self, event: param.parameterized.Event) -> None:
+        try:
+            self._check_object_type(event.new)
+        except ValueError:
+            with param.parameterized.discard_events(self):
+                self.object = event.old
+            raise
 
     def _type_error(self, object):
         raise ValueError(f"{type(self).__name__} pane does not support objects of type '{type(object).__name__}'.")
@@ -722,6 +745,14 @@ class ReplacementPane(Pane):
             self.param.watch(self._update_inner_layout, list(Layoutable.param))
         )
 
+    @property
+    def current_pane(self) -> Viewable | None:
+        """
+        The pane currently rendered by this ReplacementPane (read-only).
+        Reading it does not re-evaluate the underlying object.
+        """
+        return self._pane
+
     def _init_placeholder(self) -> None:
         if self._pane is None:
             self._pane = panel(None)
@@ -822,9 +853,32 @@ class ReplacementPane(Pane):
             with param.edit_constant(old):
                 old.param.update(**new_params)
 
+    @staticmethod
+    def _is_internal(pane: Viewable | ServableMixin, obj: t.Any) -> bool:
+        return pane is not obj and not hasattr(obj, '__panel__')
+
+    @staticmethod
+    def _can_reuse_pane(pane: Viewable | None, obj: t.Any) -> bool:
+        if (
+            not isinstance(pane, PaneBase) or pane._applies_kw or
+            type(pane.object) is not type(obj) or isinstance(obj, Viewable) or hasattr(obj, '__panel__')
+        ):
+            return False
+        try:
+            applies = pane.applies(obj)
+        except Exception:
+            # As in get_pane_type, a failed probe shouldn't prevent another pane from matching.
+            return False
+        if pane.priority is not None:
+            return bool(applies)
+        return applies is not False and applies is not None
+
     @classmethod
     def _update_from_object(cls, object: t.Any, old_object: t.Any, was_internal: bool, inplace: bool=False, **kwargs):
-        pane_type = cls.get_pane_type(object)
+        if was_internal and cls._can_reuse_pane(old_object, object):
+            pane_type = type(old_object)
+        else:
+            pane_type = cls.get_pane_type(object)
         try:
             links = Link.registry.get(object)
         except TypeError:
@@ -865,7 +919,7 @@ class ReplacementPane(Pane):
             # Replace pane entirely
             pane_params = {k: v for k, v in kwargs.items() if k in pane_type.param}
             pane = panel(object, **pane_params)
-            internal = pane is not object
+            internal = cls._is_internal(pane, object)
         return pane, internal
 
     def _update_inner(self, new_object: t.Any) -> None:
@@ -879,7 +933,8 @@ class ReplacementPane(Pane):
             if self._pane is None and self.get_pane_type(new_object) is self.get_pane_type(None):
                 # Mirrors the in-place update the placeholder would have
                 # received, which does not apply the kwargs to the pane.
-                new_pane, internal = panel(new_object), True
+                new_pane = panel(new_object)
+                internal = self._is_internal(new_pane, new_object)
             else:
                 new_pane, internal = self._update_from_object(
                     new_object, self._pane, self._internal, **kwargs

@@ -55,7 +55,10 @@ class ReactiveESM(HTMLBox):
 
     events = bp.List(bp.String)
 
-    importmap = bp.Dict(bp.String, bp.Dict(bp.String, bp.String))
+    importmap = bp.Dict(bp.String, bp.Either(
+        bp.Dict(bp.String, bp.String),
+        bp.Dict(bp.String, bp.Dict(bp.String, bp.String))
+    ))
 
     render_policy = bp.Enum('manual', 'children', default="children")
 

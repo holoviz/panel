@@ -10,7 +10,9 @@ from panel.io.handlers import (
     FunctionHandler, ScriptHandler, _create_copy_button, capture_code_cell,
     extract_code, parse_notebook,
 )
-from panel.pane import Alert
+from panel.layout import Column
+from panel.pane import Alert, Markdown
+from panel.theme.base import Design
 from panel.viewable import ServableMixin
 from panel.widgets import ButtonIcon
 
@@ -298,3 +300,75 @@ def test_script_syntax_error_renders_escaped_text(served, tmp_path):
     assert alert.object.startswith('Invalid syntax in')
     assert XSS_PAYLOAD in alert.object
     assert XSS_PAYLOAD not in unescape(alert._transform_object(alert.object)['object'])
+
+
+_role_calls: list[tuple[tuple, dict]] = []
+
+
+def _record_traceback(*args, **kwargs):
+    _role_calls.append((args, kwargs))
+    return Markdown('error')
+
+
+class _RoleDesign(Design):
+
+    component_roles = {'traceback': _record_traceback}
+
+
+@pytest.fixture
+def role_design():
+    _role_calls.clear()
+    with config.set(design=_RoleDesign):
+        yield _role_calls
+
+
+def test_autoreload_error_classic_has_copy_button(served, tmp_path):
+    app = tmp_path / 'app.py'
+    app.write_text("raise ValueError('bad')")
+    with config.set(autoreload=True, design=None):
+        ScriptHandler(filename=str(app)).modify_document(Document())
+
+    container = served[0]
+    assert isinstance(container, Column)
+    alert, button = container
+    assert isinstance(alert, Alert)
+    assert isinstance(button, ButtonIcon)
+    assert alert.styles == {'position': 'relative', 'padding-right': '2.5rem'}
+
+
+def test_autoreload_error_uses_design_role(served, tmp_path, role_design):
+    app = tmp_path / 'app.py'
+    app.write_text("raise ValueError('\\033[1mbad\\033[0m')")
+    with config.set(autoreload=True):
+        ScriptHandler(filename=str(app)).modify_document(Document())
+
+    assert isinstance(served[0], Markdown)
+    (args, kwargs), = role_design
+    assert isinstance(args[0], ValueError)
+    assert kwargs['title'] == 'ValueError: bad'
+    assert kwargs['traceback'].startswith('Traceback (most recent call last):')
+    assert '\033' not in kwargs['traceback']
+
+
+def test_function_handler_error_uses_design_role(served, role_design):
+    def app(doc):
+        raise KeyError('missing')
+
+    FunctionHandler(app).modify_document(Document())
+
+    assert isinstance(served[0], Markdown)
+    (args, kwargs), = role_design
+    assert args == ()
+    assert kwargs['traceback'].startswith('Traceback (most recent call last):')
+
+
+def test_script_syntax_error_uses_design_role(served, tmp_path, role_design):
+    app = tmp_path / 'app.py'
+    app.write_text("x = (")
+    with config.set(autoreload=True):
+        ScriptHandler(filename=str(app)).modify_document(Document())
+
+    assert isinstance(served[0], Markdown)
+    (args, kwargs), = role_design
+    assert kwargs['title'].startswith('Invalid syntax in')
+    assert 'SyntaxError' in kwargs['traceback']

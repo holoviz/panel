@@ -92,6 +92,7 @@ options:
   --websocket-compression-mem-level LEVEL
                         Set the Tornado WebSocket compression mem_level
   --glob                Process all filename arguments as globs
+  --subpaths [APP ...]  Serve the applications, or the named applications, on every path below their route as well, e.g. /app/projects/alpha as well as /app, so that an app can reflect the page it shows in the URL path with pn.state.location.sync_path. Combined with --index the index application handles every path of the server that nothing else does.
   --static-dirs KEY=VALUE [KEY=VALUE ...]
                         Static directories to serve specified as key=value pairs mapping from URL route to static file directory.
   --basic-auth BASIC_AUTH
