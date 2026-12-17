@@ -1,21 +1,59 @@
+import asyncio
 import datetime as dt
+import sys
+import threading
 
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from importlib import import_module
+from types import SimpleNamespace
 
 import param
 import pytest
 
 from bokeh.models import Div
 
+from panel import util
+from panel.config import panel_extension
 from panel.depends import bind
 from panel.io.notebook import render_mimebundle
+from panel.models.markup import HTML
 from panel.pane import PaneBase
 from panel.tests.util import mpl_available
 from panel.util import (
     abbreviated_repr, edit_readonly, extract_dependencies, get_method_owner,
-    parse_query, parse_timedelta, splice_diff, styler_update, suffix_length,
-    utf16_offset,
+    lazy_load, parse_query, parse_timedelta, splice_diff, styler_update,
+    suffix_length, utf16_offset,
 )
+
+
+def test_lazy_load_waits_for_concurrent_import(tmp_path, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    module = '_panel_slow_model'
+    monkeypatch.setitem(panel_extension._imports, 'slow', module)
+    monkeypatch.setitem(sys.modules, '_panel_import_events', SimpleNamespace(started=started, release=release))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / f'{module}.py').write_text(
+        'from _panel_import_events import started, release\n'
+        'started.set()\n'
+        'assert release.wait(5)\n'
+        'from panel.models.markup import HTML\n'
+    )
+
+    def finish_import(name):
+        release.set()
+        return import_module(name)
+
+    monkeypatch.setattr('panel.util.import_module', finish_import)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        importing = pool.submit(import_module, module)
+        try:
+            assert started.wait(5)
+            assert lazy_load(module, 'HTML') is HTML
+        finally:
+            release.set()
+            importing.result(timeout=5)
+            sys.modules.pop(module)
 
 
 def test_get_method_owner_class():
@@ -299,3 +337,60 @@ def test_edit_readonly_reference_keeps_syncing():
         obj.busy = source.param.source
     source.source = True
     assert obj.busy is True
+
+
+def test_edit_readonly_does_not_unlock_other_instances():
+    obj, other = _Locked(), _Locked()
+    with edit_readonly(obj):
+        # Another session's instance of the same class
+        with pytest.raises(TypeError):
+            other.frozen = 10
+        with pytest.raises(TypeError):
+            other.fixed = 20
+        obj.frozen = 10
+    assert other.param.frozen.constant
+    assert type(obj).param.frozen.constant
+    assert obj.param.frozen.constant
+
+
+def test_edit_readonly_overlapping_blocks_exit_out_of_order():
+    # Two threads editing a shared component, the first one exits first
+    obj = _Locked()
+    first, second = edit_readonly(obj), edit_readonly(obj)
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    obj.frozen = 10
+    obj.fixed = 20
+    second.__exit__(None, None, None)
+    assert (obj.frozen, obj.fixed) == (10, 20)
+    assert obj.param.frozen.constant
+    assert obj.param.fixed.readonly
+
+
+def test_cancel_task_from_other_thread_cancels_on_loop():
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever)
+    thread.start()
+    try:
+        task = asyncio.run_coroutine_threadsafe(_create_sleeping_task(), loop).result(5)
+        cancelling_threads = []
+        original_cancel = task.cancel
+
+        def cancel(*args, **kwargs):
+            cancelling_threads.append(threading.current_thread())
+            return original_cancel(*args, **kwargs)
+
+        task.cancel = cancel
+        util.cancel_task(task)
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0.01), loop).result(5)
+        assert cancelling_threads == [thread]
+        assert task.cancelled()
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+        loop.close()
+
+
+async def _create_sleeping_task():
+    return asyncio.get_running_loop().create_task(asyncio.sleep(10))
