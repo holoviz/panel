@@ -899,28 +899,9 @@ class ReplacementPane(Pane):
     def _is_internal(pane: Viewable | ServableMixin, obj: t.Any) -> bool:
         return pane is not obj and not hasattr(obj, '__panel__')
 
-    @staticmethod
-    def _can_reuse_pane(pane: Viewable | None, obj: t.Any) -> bool:
-        if (
-            not isinstance(pane, PaneBase) or pane._applies_kw or
-            type(pane.object) is not type(obj) or isinstance(obj, Viewable) or hasattr(obj, '__panel__')
-        ):
-            return False
-        try:
-            applies = pane.applies(obj)
-        except Exception:
-            # As in get_pane_type, a failed probe shouldn't prevent another pane from matching.
-            return False
-        if pane.priority is not None:
-            return bool(applies)
-        return applies is not False and applies is not None
-
     @classmethod
     def _update_from_object(cls, object: t.Any, old_object: t.Any, was_internal: bool, inplace: bool=False, **kwargs):
-        if was_internal and cls._can_reuse_pane(old_object, object):
-            pane_type = type(old_object)
-        else:
-            pane_type = cls.get_pane_type(object)
+        pane_type = cls.get_pane_type(object)
         try:
             links = Link.registry.get(object)
         except TypeError:
