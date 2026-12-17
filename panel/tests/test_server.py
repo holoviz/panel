@@ -1165,10 +1165,11 @@ def test_server_session_is_not_bound_without_auth():
 
 
 def test_server_guest_session_reconnects():
-    port = _serve_with_auth(oauth_optional=True)
-    guest = requests.Session()
-    token = _page_token(port, 'app', guest)
-    assert asyncio.run(_ws_open(port, 'app', token, guest)) == 'ACK'
+    with config.set():
+        port = _serve_with_auth(oauth_optional=True)
+        guest = requests.Session()
+        token = _page_token(port, 'app', guest)
+        assert asyncio.run(_ws_open(port, 'app', token, guest)) == 'ACK'
 
 
 FORGED_CONTEXT = {
