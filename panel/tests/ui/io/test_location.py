@@ -341,6 +341,20 @@ class _Route(param.Parameterized):
     item = param.Integer(default=None, allow_None=True)
 
 
+@pytest.mark.parametrize(('query', 'project'), [
+    ('?item=&view=&project=beta', 'beta'),
+    ('?project=beta&view=missing', 'alpha'),
+])
+def test_sync_query_on_load(page, query, project):
+    def app():
+        state = _Route()
+        pn.state.location.sync(state, ['project', 'view', 'item'])
+        return TextInput.from_param(state.param.project)
+
+    serve_component(page, app, suffix=f'/{query}')
+    expect(page.get_by_role('textbox')).to_have_value(project)
+
+
 def test_sync_replace_only_for_registered_parameters(page):
     def app():
         state = _Route()

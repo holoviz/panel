@@ -117,6 +117,13 @@ def _check_syncable(
         )
 
 
+def _apply_url_params(obj: param.Parameterized, values: dict[str, t.Any]) -> None:
+    # Param batches notifications but assigns values one at a time.
+    for name, value in values.items():
+        obj.param[name]._validate(value)
+    obj.param.update(**values)
+
+
 class _QuerySync(t.NamedTuple):
     parameterized: param.Parameterized
     parameters: dict[str, str]
@@ -422,7 +429,7 @@ class Location(Syncable):
     def _update_synced(self, event: param.parameterized.Event | None = None) -> None:
         if self._syncing:
             return
-        query_params = self.query_params
+        query_params = parse_query(self.search, keep_blank_values=True)
         raw_params = self._raw_query()
         for p, parameters, _, on_error in self._synced:
             mapping = {v: k for k, v in parameters.items()}
@@ -431,11 +438,18 @@ class Location(Syncable):
                 if k not in mapping:
                     continue
                 pname = mapping[k]
-                if isinstance(p.param[pname], param.String):
+                parameter = p.param[pname]
+                if isinstance(parameter, param.String):
                     # parse_query converts numeric, boolean and JSON-like
                     # strings, but a String parameter takes the raw value
                     v = raw_params[k]
-                elif pname == 'value' and k in raw_params:
+                elif raw_params[k] == '':
+                    # Empty form fields are missing unless the parameter accepts ''.
+                    try:
+                        parameter._validate('')
+                    except (TypeError, ValueError):
+                        continue
+                elif pname == 'value':
                     # Selectors hold their options as given, so an option
                     # such as '02' must not be coerced to the int 2
                     try:
@@ -444,7 +458,7 @@ class Location(Syncable):
                     except Exception:
                         pass
                 try:
-                    v = _deserialize(p.param[pname], v)
+                    v = _deserialize(parameter, v)
                 except Exception:
                     pass
                 try:
@@ -456,7 +470,7 @@ class Location(Syncable):
                     mapped[pname] = v
             with self._applying_url() as touched:
                 try:
-                    p.param.update(**mapped)
+                    _apply_url_params(p, mapped)
                 except Exception:
                     if on_error:
                         on_error(mapped)
@@ -472,6 +486,15 @@ class Location(Syncable):
         callback = partial(self._update_query, owner, mapping)
         watcher = owner.param.watch(callback, list(mapping)) if mapping else None
         if previous := self._query_watchers.pop(id(owner), None):
+            # Keep the URL update ahead of callbacks registered after sync.
+            for name in mapping.keys() & previous.parameter_names:
+                if isinstance(owner, type):
+                    watchers = owner.param[name].watchers['value']
+                else:
+                    watchers = owner.param.watchers[name]['value']
+                if previous in watchers:
+                    watchers.remove(watcher)
+                    watchers.insert(watchers.index(previous), watcher)
             owner.param.unwatch(previous)
         if watcher is not None:
             self._query_watchers[id(owner)] = watcher
@@ -585,7 +608,7 @@ class Location(Syncable):
 
     @property
     def query_params(self) -> dict[str, t.Any]:
-        return parse_query(self.search, keep_blank_values=True)
+        return parse_query(self.search)
 
     def _raw_query(self) -> dict[str, str]:
         return dict(urlparse.parse_qsl(self.search[1:], keep_blank_values=True))
@@ -1051,10 +1074,7 @@ class Location(Syncable):
             return
         with self._applying_url() as touched:
             try:
-                # Param batches notifications but assigns values one at a time.
-                for name, value in mapped.items():
-                    obj.param[name]._validate(value)
-                obj.param.update(**mapped)
+                _apply_url_params(obj, mapped)
             except Exception as e:
                 self._not_found()
                 if route.on_error:

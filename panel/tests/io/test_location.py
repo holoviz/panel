@@ -72,9 +72,13 @@ def test_location_sync_blank_query_value(location):
     assert obj.string == 'panel'
     location._process_events({'search': '?term=&integer=1', 'navigation': 2})
     assert obj.string == ''
-    assert location.query_params == {'term': '', 'integer': 1}
     location.unsync(obj, ['integer'])
     assert location.search == '?term='
+
+
+def test_location_query_params_omits_blank_values(location):
+    location.search = '?term=&integer=1'
+    assert location.query_params == {'integer': 1}
 
 
 def test_location_sync_query_init(location):
@@ -494,6 +498,18 @@ class RouteParameterized(param.Parameterized):
     path = param.String(default='')
 
 
+@pytest.mark.parametrize('allow_blank', [False, True])
+def test_location_sync_ignores_invalid_blanks(location, allow_blank):
+    obj = RouteParameterized()
+    if allow_blank:
+        obj.param.view.objects = ['overview', '']
+    errors = []
+    location.search = '?item=&view=&project=beta'
+    location.sync(obj, ['item', 'view', 'project'], on_error=errors.append)
+    assert (obj.item, obj.view, obj.project) == (None, '' if allow_blank else 'overview', 'beta')
+    assert errors == []
+
+
 def test_location_sync_path_applies_and_renders_path(location):
     location.pathname = '/app/beta/tasks/3'
     obj = RouteParameterized()
@@ -584,6 +600,25 @@ def test_location_sync_replace_per_registration(location, unsync):
     obj.integer = 2
     assert model.replace is False
     assert location.query_params == ({'integer': 2} if unsync else {'theme': 'dark', 'integer': 2})
+
+
+@pytest.mark.parametrize('unsync', [False, True])
+@pytest.mark.parametrize('on_class', [False, True])
+def test_location_sync_preserves_watcher_order(location, unsync, on_class):
+    class Settings(param.Parameterized):
+        integer = param.Integer(default=1)
+        string = param.String(default='abc')
+
+    obj = Settings if on_class else Settings()
+    location.sync(obj, ['integer', 'string'] if unsync else ['integer'])
+    searches = []
+    obj.param.watch(lambda e: searches.append(location.search), 'integer')
+    if unsync:
+        location.unsync(obj, ['string'])
+    else:
+        location.sync(obj, ['string'])
+    obj.integer = 2
+    assert searches == ['?integer=2' if unsync else '?integer=2&string=abc']
 
 
 @pytest.mark.parametrize('replace_first', [False, True])
@@ -761,18 +796,27 @@ def test_location_sync_path_invalid_value_calls_on_error_and_sets_status(served_
 
 
 @pytest.mark.parametrize('handle_error', [False, True])
-def test_location_sync_path_rejects_all_segments_together(handle_error):
+@pytest.mark.parametrize('source', ['path', 'query'])
+def test_location_sync_rejects_all_values_together(source, handle_error):
     location = Location(pathname='/')
     obj = RouteParameterized()
     errors, changes = [], []
     obj.param.watch(changes.append, 'project')
-    location.sync_path(obj, '/{project}/{view}', on_error=errors.append if handle_error else None)
-    location.navigate('/beta/missing')
+    on_error = errors.append if handle_error else None
+    if source == 'path':
+        location.sync_path(obj, '/{project}/{view}', on_error=on_error)
+        location.navigate('/beta/missing')
+    else:
+        location.sync(obj, ['project', 'view'], on_error=on_error)
+        location.navigate(query='?project=beta&view=missing')
     assert (obj.project, obj.view) == ('alpha', 'overview')
     assert changes == []
     assert errors == ([{'project': 'beta', 'view': 'missing'}] if handle_error else [])
 
-    location.navigate('/gamma/tasks')
+    if source == 'path':
+        location.navigate('/gamma/tasks')
+    else:
+        location.navigate(query='?project=gamma&view=tasks')
     assert (obj.project, obj.view) == ('gamma', 'tasks')
     assert [(e.old, e.new) for e in changes] == [('alpha', 'gamma')]
 
