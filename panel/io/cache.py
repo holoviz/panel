@@ -27,7 +27,7 @@ import uuid
 
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
-from weakref import WeakKeyDictionary
+from weakref import finalize
 
 import param
 
@@ -42,8 +42,6 @@ from .state import state
 
 if t.TYPE_CHECKING:
     from collections.abc import Awaitable, Hashable
-
-    from bokeh.document import Document
     _P = t.ParamSpec("_P")
     _R = t.TypeVar("_R")
     _CallableT = t.TypeVar("_CallableT", bound=Callable)
@@ -93,8 +91,8 @@ _CUSTOM_TABLES_MAX_ITEMS = 64
 # which grows with the sessions seen when caching per session
 _MAX_BUCKETS = 256
 
-# Guards the creation of memoization stores and of their locks
-_STORES_LOCK = threading.Lock()
+# Document finalizers can run while another store is being created.
+_STORES_LOCK = threading.RLock()
 
 # The lock guarding each memoization store, by bucket hash. A store is
 # shared by every decoration of a function, e.g. one per session when
@@ -899,7 +897,9 @@ def cache(
     per_session: bool
         Whether to cache data only for the current session. In this case
         ``.clear()`` only clears the current document's cache. Without a
-        document it only clears results cached without a document.
+        document it only clears results cached without a document. Use
+        ``pn.state.clear_caches()`` to clear all cached functions across
+        all sessions in the current process.
     approximate: bool
         Whether DataFrames, Series and arrays above 100k rows (or
         elements) may be hashed from a sample of their contents, which
@@ -960,11 +960,14 @@ def cache(
     # session, since the bucket hash is otherwise fixed for the function
     buckets: dict[tuple, tuple[str, list[float]]] = {}
     # Active sessions can outlive entries in the bounded bucket memo.
-    session_hashes: WeakKeyDictionary[Document, dict[tuple, str]] = WeakKeyDictionary()
+    session_hashes: dict[int, dict[tuple, str]] = {}
 
     def server_clear(session_context):
+        clear_session(id(session_context.document))
+
+    def clear_session(doc_id):
         with _STORES_LOCK:
-            hashes = session_hashes.pop(session_context.document, {})
+            hashes = session_hashes.pop(doc_id, {})
             stores = []
             for scope, key in hashes.items():
                 buckets.pop(scope, None)
@@ -1005,12 +1008,14 @@ def cache(
             with _hash_context(None):
                 func_hash = hashlib.sha256(_generate_hash(func_hash)).hexdigest()
             if doc is not None:
+                doc_id = id(doc)
                 with _STORES_LOCK:
-                    if doc not in session_hashes:
+                    if doc_id not in session_hashes:
                         if doc.session_context:
                             doc.on_session_destroyed(server_clear)
-                        session_hashes[doc] = {}
-                    session_hashes[doc][scope] = func_hash
+                        finalize(doc, clear_session, doc_id)
+                        session_hashes[doc_id] = {}
+                    session_hashes[doc_id][scope] = func_hash
             buckets[scope] = bucket = (func_hash, [time])
         func_hash, sweep = bucket
 
@@ -1091,7 +1096,7 @@ def cache(
     def clear(func_hashes=func_hashes):
         if per_session and (doc := state.curdoc) is not None:
             with _STORES_LOCK:
-                func_hashes = tuple(session_hashes.get(doc, {}).values())
+                func_hashes = tuple(session_hashes.get(id(doc), {}).values())
         for func_hash in func_hashes:
             if func_hash is None:
                 continue

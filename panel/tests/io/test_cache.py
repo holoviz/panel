@@ -2,6 +2,7 @@ import datetime as dt
 import decimal
 import enum
 import fractions
+import gc
 import io
 import ipaddress
 import math
@@ -10,6 +11,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 
 from collections import Counter, namedtuple
 from concurrent.futures import ThreadPoolExecutor
@@ -1369,6 +1371,30 @@ def test_per_session_cache_clear_only_current_scope(monkeypatch, scope):
         assert value() is not a
     with set_curdoc(second):
         assert value() is b
+
+
+def test_per_session_cache_reused_document_id(monkeypatch):
+    monkeypatch.setattr(cache_module, 'id', lambda obj: 42 if isinstance(obj, Document) else id(obj), raising=False)
+
+    @cache(per_session=True)
+    def value():
+        return object()
+
+    first = Document()
+    ref = weakref.ref(first)
+    with set_curdoc(first):
+        a = value()
+    del first
+    gc.collect()
+    assert ref() is None
+    assert not state._memoize_cache
+    assert not cache_module._STORE_LOCKS
+
+    with set_curdoc(Document()):
+        b = value()
+        assert b is not a
+        value.clear()
+        assert value() is not b
 
 
 def test_per_session_cache_cleared_for_destroyed_session_only(monkeypatch):
