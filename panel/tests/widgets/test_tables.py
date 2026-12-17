@@ -481,18 +481,65 @@ def test_tabulator_flattened_remote_patch(document, comm, page_size, field, posi
     pd.testing.assert_frame_equal(table._processed, expected)
 
 
+@pytest.mark.parametrize('timestamps', [False, True])
+def test_tabulator_flattened_remote_patch_precision(document, comm, timestamps):
+    values = (
+        pd.date_range('2024-01-01', periods=3, tz='America/New_York') if timestamps
+        else pd.array([2**60 + 1, 2, 3], dtype='Int64')
+    )
+    df = pd.DataFrame({'value': values, 'normal': [4, 5, 6]})
+    df.columns = [('value', 'A'), 'normal']
+    expected = df.copy()
+    table = Tabulator(df, pagination='remote', page_size=2)
+    model = table.get_root(document, comm)
+
+    model.source.patch({'normal': [(0, 99)]})
+    expected.iloc[0, 1] = 99
+    pd.testing.assert_frame_equal(df, expected, check_exact=True)
+
+    replacement = (
+        int((values[2].tz_localize(None) - pd.Timestamp('1970-01-01')) // pd.Timedelta('1ms'))
+        if timestamps else 42
+    )
+    model.source.patch({'value_A': [(1, replacement)]})
+    expected.iloc[1, 0] = values[2] if timestamps else 42
+    pd.testing.assert_frame_equal(df, expected, check_exact=True)
+    pd.testing.assert_frame_equal(table._processed, expected, check_exact=True)
+
+
+def test_tabulator_flattened_remote_header_filter_patch(document, comm):
+    df = pd.DataFrame([[1, 2], [3, 4], [5, 6]], columns=[('value', 'A'), 'normal'])
+    expected = df.copy()
+    table = Tabulator(df, pagination='remote', page_size=2, header_filters=True)
+    model = table.get_root(document, comm)
+    table.filters = [{'field': 'value_A', 'type': '=', 'value': 3}]
+    assert len(table._processed) == 1
+    assert list(model.source.data['normal']) == [4]
+
+    model.source.patch({'normal': [(0, 99)]})
+    expected.iloc[1, 1] = 99
+    pd.testing.assert_frame_equal(df, expected)
+    pd.testing.assert_frame_equal(table._processed, expected.iloc[[1]])
+
+
 def test_tabulator_flattened_remote_patch_second_page(document, comm):
-    index = pd.date_range('2024-01-01', periods=3)
+    index = pd.date_range('2024-01-01', periods=3, tz='UTC')
     df = pd.DataFrame([[1], [2], [3]], columns=[('value', 'A')], index=index)
     expected = df.copy()
     expected.iloc[2, 0] = 99
     table = Tabulator(df, pagination='remote', page_size=2, page=2)
     model = table.get_root(document, comm)
 
+    edits = []
+    table.on_edit(edits.append)
+    table._process_event(TableEditEvent(model, 'value_A', 0, value=99, old=3))
+    assert not edits
     model.source.patch({'value_A': [(0, 99)]})
 
     pd.testing.assert_frame_equal(df, expected)
     pd.testing.assert_frame_equal(table._processed, expected)
+    assert [(e.column, e.row, e.old, e.value) for e in edits] == [('value_A', 2, 3, 99)]
+    assert table._pending_edits == {}
 
 
 @pd_old

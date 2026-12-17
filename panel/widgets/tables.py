@@ -767,7 +767,10 @@ class BaseTable(ReactiveData, Widget):
             col_name = filt['field']
             op = filt['type']
             val = filt['value']
-            if col_name in df.columns:
+            orig_col = self._renamed_cols.get(col_name, col_name)
+            if orig_col in df.columns:
+                col = df[orig_col]
+            elif col_name in df.columns:
                 col = df[col_name]
             elif col_name in self.indexes:
                 if len(self.indexes) == 1:
@@ -825,7 +828,7 @@ class BaseTable(ReactiveData, Widget):
             elif op == 'ends':
                 filters.append(col.str.lower().str.endswith(val.lower()))
             elif op == 'keywords':
-                col_def = filt_def.get(col_name)
+                col_def = filt_def.get(col_name, filt_def.get(orig_col))
                 if not isinstance(col_def, dict):
                     col_def = {}
                 match_all = col_def.get('matchAll', False)
@@ -2022,6 +2025,16 @@ class Tabulator(BaseTable):
                 return
         model.configuration = self._get_configuration(model.columns)
 
+    def _get_old_column(self, raw, col):
+        column = super()._get_old_column(raw, col)
+        if self.pagination != 'remote':
+            return column
+        nrows = self.page_size or self.initial_page_size
+        start = (self.page-1)*nrows
+        if is_indexless(raw):
+            return column[start:start+nrows]
+        return column.iloc[start:start+nrows]
+
     def _process_data(self, data):
         # Extending _process_data to cover the case when header filters are
         # active and a cell is edited. In that case the data received from the
@@ -2458,7 +2471,7 @@ class Tabulator(BaseTable):
             indices = []
             if indexed:
                 index = self.value.iloc[self.selection].index
-                for ind in index.values:
+                for ind in index:
                     try:
                         iloc = self._processed.index.get_loc(ind)
                         self._validate_iloc(ind, iloc)
@@ -2508,7 +2521,6 @@ class Tabulator(BaseTable):
             return
 
         flat_tuple = isinstance(column, tuple) and self.value.columns.nlevels == 1
-        index = row_index if flat_tuple and not self._pending_edits else row_index.values
         with _stringdtype_error(self.value, column, array):
             if flat_tuple:
                 # .loc interprets a flat tuple as multiple column labels.
@@ -2517,15 +2529,15 @@ class Tabulator(BaseTable):
                     raise KeyError(row_index[rows < 0])
                 self.value.iloc[rows, self.value.columns.get_loc(column)] = array
             else:
-                self.value.loc[index, column] = array
+                self.value.loc[row_index, column] = array
         with _silence_chained_assignment():
             if remote and flat_tuple:
                 self._processed.iloc[start:start+nrows, self._processed.columns.get_loc(column)] = array
             elif remote:
-                self._processed.loc[index, column] = array
+                self._processed.loc[row_index, column] = array
             else:
                 self._processed[column] = array
-        self._fire_pending_edits(column, index)
+        self._fire_pending_edits(column, row_index)
 
     def _map_indexes(self, indexes: list[int], existing: list[int] = [], add: bool = True) -> list[int]:
         if self.pagination == 'remote':
@@ -2549,7 +2561,7 @@ class Tabulator(BaseTable):
             index = self._processed.iloc[[start+ind for ind in indexes]].index
         except IndexError:
             index = self._processed.iloc[[]].index
-        for v in index.values:
+        for v in index:
             try:
                 iloc = self.value.index.get_loc(v)
                 self._validate_iloc(v, iloc)
