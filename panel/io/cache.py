@@ -27,6 +27,7 @@ import uuid
 
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
+from weakref import WeakKeyDictionary
 
 import param
 
@@ -41,6 +42,8 @@ from .state import state
 
 if t.TYPE_CHECKING:
     from collections.abc import Awaitable, Hashable
+
+    from bokeh.document import Document
     _P = t.ParamSpec("_P")
     _R = t.TypeVar("_R")
     _CallableT = t.TypeVar("_CallableT", bound=Callable)
@@ -894,7 +897,9 @@ def cache(
         Directory to cache to on disk (if not provided default will be
         inherited from config.cache_path).
     per_session: bool
-        Whether to cache data only for the current session.
+        Whether to cache data only for the current session. In this case
+        ``.clear()`` only clears the current document's cache. Without a
+        document it only clears results cached without a document.
     approximate: bool
         Whether DataFrames, Series and arrays above 100k rows (or
         elements) may be hashed from a sample of their contents, which
@@ -955,11 +960,11 @@ def cache(
     # session, since the bucket hash is otherwise fixed for the function
     buckets: dict[tuple, tuple[str, list[float]]] = {}
     # Active sessions can outlive entries in the bounded bucket memo.
-    session_hashes: dict[int, dict[tuple, str]] = {}
+    session_hashes: WeakKeyDictionary[Document, dict[tuple, str]] = WeakKeyDictionary()
 
     def server_clear(session_context):
         with _STORES_LOCK:
-            hashes = session_hashes.pop(id(session_context.document), {})
+            hashes = session_hashes.pop(session_context.document, {})
             stores = []
             for scope, key in hashes.items():
                 buckets.pop(scope, None)
@@ -997,18 +1002,20 @@ def cache(
             func_hash += (closure_key, settings)
             if per_session:
                 func_hash += (scope[1],)
-            func_hash = hashlib.sha256(_generate_hash(func_hash)).hexdigest()
-            if doc is not None and doc.session_context:
-                doc_id = id(doc)
+            with _hash_context(None):
+                func_hash = hashlib.sha256(_generate_hash(func_hash)).hexdigest()
+            if doc is not None:
                 with _STORES_LOCK:
-                    if doc_id not in session_hashes:
-                        doc.on_session_destroyed(server_clear)
-                        session_hashes[doc_id] = {}
-                    session_hashes[doc_id][scope] = func_hash
+                    if doc not in session_hashes:
+                        if doc.session_context:
+                            doc.on_session_destroyed(server_clear)
+                        session_hashes[doc] = {}
+                    session_hashes[doc][scope] = func_hash
             buckets[scope] = bucket = (func_hash, [time])
         func_hash, sweep = bucket
 
-        func_hashes[0] = func_hash
+        if doc is None:
+            func_hashes[0] = func_hash
         while True:
             func_cache, store_lock = _memo_store(func_hash, to_disk, cache_path)
             if ttl is None and not to_disk:
@@ -1082,15 +1089,17 @@ def cache(
             return ret
 
     def clear(func_hashes=func_hashes):
-        # clear called before anything is cached.
-        func_hash = func_hashes[0]
-        if func_hash is None:
-            return
-        store, lock = _memo_store(func_hash, to_disk, cache_path, create=False)
-        if store is not None:
-            with lock:
-                if _STORE_LOCKS.get(func_hash) is lock:
-                    store.clear()
+        if per_session and (doc := state.curdoc) is not None:
+            with _STORES_LOCK:
+                func_hashes = tuple(session_hashes.get(doc, {}).values())
+        for func_hash in func_hashes:
+            if func_hash is None:
+                continue
+            store, lock = _memo_store(func_hash, to_disk, cache_path, create=False)
+            if store is not None:
+                with lock:
+                    if _STORE_LOCKS.get(func_hash) is lock:
+                        store.clear()
 
     wrapped_func.clear = clear  # type: ignore[attr-defined]
 

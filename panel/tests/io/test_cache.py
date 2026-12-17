@@ -238,6 +238,38 @@ def test_hash_funcs_of_outer_call_do_not_apply_to_nested_call():
         assert compute_hash(function_with_args, {}, ('a',), {}) != compute_hash(function_with_args, {}, ('b',), {})
 
 
+def test_nested_cache_uses_distinct_function_keys():
+    class Item:
+        pass
+
+    calls = []
+
+    @cache
+    def alpha(x):
+        calls.append('a')
+        return 'a'
+
+    @cache
+    def beta(x):
+        calls.append('b')
+        return 'b'
+
+    results = []
+
+    def hash_item(item):
+        results.append((alpha(1), beta(1)))
+        return b'item'
+
+    @cache(hash_funcs={str: lambda s: b'same', Item: hash_item})
+    def outer(item):
+        return item
+
+    outer(Item())
+    assert results == [('a', 'b')]
+    assert (alpha(1), beta(1)) == ('a', 'b')
+    assert calls == ['a', 'b']
+
+
 def test_hash_func_lookup_not_memoized_for_instance_dependent_matches():
     # Dataclass instances are matched by a predicate, which may depend
     # on the instance rather than its type
@@ -1313,6 +1345,30 @@ def test_cache_store_created_once_for_concurrent_first_calls(monkeypatch):
 
     store, = state._memoize_cache.values()
     assert len(store) == 2
+
+
+@pytest.mark.parametrize('scope', ['session', 'document', 'no_document'])
+def test_per_session_cache_clear_only_current_scope(monkeypatch, scope):
+    monkeypatch.setattr(cache_module, '_MAX_BUCKETS', 1)
+    first = Document() if scope != 'no_document' else None
+    if scope == 'session':
+        first._session_context = lambda: MockSessionContext(first)
+    second = Document()
+    second._session_context = lambda: MockSessionContext(second)
+
+    @cache(per_session=True)
+    def value():
+        return object()
+
+    with set_curdoc(first):
+        a = value()
+    with set_curdoc(second):
+        b = value()
+    with set_curdoc(first):
+        value.clear()
+        assert value() is not a
+    with set_curdoc(second):
+        assert value() is b
 
 
 def test_per_session_cache_cleared_for_destroyed_session_only(monkeypatch):
