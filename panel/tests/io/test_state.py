@@ -5,6 +5,7 @@ import uuid
 import weakref
 
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock
 
 import param
 import pytest
@@ -426,18 +427,26 @@ def test_refresh_token_from_user_overrides(monkeypatch):
 
 def test_kill_all_servers_while_server_registers(monkeypatch):
     monkeypatch.setattr(_state, '_servers', {})
+    monkeypatch.setattr(_state, '_threads', {})
+    late_thread = Mock()
 
     class Server:
         def stop(self):
-            # A threaded server registers itself meanwhile
-            thread = threading.Thread(
-                target=state._servers.update, args=({'late': (Server(), None, []),},)
-            )
+            def register():
+                state._threads['late'] = late_thread
+                state._servers['late'] = (Server(), None, [])
+
+            thread = threading.Thread(target=register)
             thread.start()
             thread.join(5)
 
     state._servers['first'] = (Server(), None, [])
     state.kill_all_servers()
+
+    assert list(state._servers) == ['late']
+    assert list(state._threads) == ['late']
+    state.kill_all_servers()
+    late_thread.stop.assert_called_once_with()
 
 
 def _session_doc():

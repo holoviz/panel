@@ -1096,23 +1096,25 @@ class _state(param.Parameterized):
         """
         Stop all servers and clear them from the current state.
         """
-        # Copied since threaded servers register themselves meanwhile
-        for server_id, (server, _, _) in self._servers.copy().items():
+        # A server can register while another one is stopping.
+        for server_id, entry in self._servers.copy().items():
+            server, _, _ = entry
             thread = self._threads.get(server_id)
             if thread is not None:
                 thread.stop()
-                continue
-            if hasattr(server, 'should_exit'):
+            elif hasattr(server, 'should_exit'):
                 # uvicorn.Server has no stop method, setting the exit flag is
                 # the only way to shut it down from the outside.
                 server.should_exit = True
-                continue
-            try:
-                server.stop()
-            except AssertionError:  # can't stop a server twice
-                pass
-        self._servers.clear()
-        self._threads.clear()
+            else:
+                try:
+                    server.stop()
+                except AssertionError:  # can't stop a server twice
+                    pass
+            if self._servers.get(server_id) is entry:
+                self._servers.pop(server_id, None)
+            if thread is not None and self._threads.get(server_id) is thread:
+                self._threads.pop(server_id, None)
 
     def log(self, msg: str, level: str = 'info') -> None:
         """
