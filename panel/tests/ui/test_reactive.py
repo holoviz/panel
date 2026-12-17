@@ -34,12 +34,19 @@ def test_align_controls_select_and_slider_sync(page):
 
 
 def test_align_controls_material_select_and_slider_sync(page, panel_ui):
-    pn.config.design = panel_ui.MaterialUIDesign
-    slider = IntSlider(align='start')
-    controls = slider.controls(['align'])
-    align_select = controls[1]
+    holder = {}
 
-    serve_component(page, Row(slider, controls))
+    def app():
+        # The design is session-scoped inside the served app, so it does not
+        # leak into the classic test suite.
+        pn.config.design = panel_ui.MaterialUIDesign
+        slider = IntSlider(align='start')
+        controls = slider.controls(['align'])
+        holder['slider'], holder['select'] = slider, controls[1]
+        return Row(slider, controls)
+
+    serve_component(page, app)
+    slider, align_select = holder['slider'], holder['select']
 
     combo = page.get_by_role('combobox').first
     expect(combo).to_have_text('start')
