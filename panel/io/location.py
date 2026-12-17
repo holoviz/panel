@@ -117,6 +117,13 @@ def _check_syncable(
         )
 
 
+class _QuerySync(t.NamedTuple):
+    parameterized: param.Parameterized
+    parameters: dict[str, str]
+    replace: bool
+    on_error: Callable[[dict[str, t.Any]], None] | None
+
+
 class _PathRoute(t.NamedTuple):
     parameterized: param.Parameterized
     # (name, is_parameter, is_path) for each segment of the route
@@ -306,14 +313,13 @@ class Location(Syncable):
 
     def __init__(self, **params):
         super().__init__(**params)
-        self._synced = []
+        self._synced: list[_QuerySync] = []
+        self._query_watchers: dict[int, param.parameterized.Watcher] = {}
         self._syncing = False
         # Whether the URL update being sent replaces the history entry
         self._replace = False
         # Whether the URL change being processed is a browser navigation
         self._navigating = False
-        # Synced parameterized objects whose updates replace the history entry
-        self._replacing: set[int] = set()
         self._path_route: _PathRoute | None = None
         # The pathname of the page as loaded, before the frontend reports it
         self._path_anchor: str | None = None
@@ -417,7 +423,7 @@ class Location(Syncable):
         if self._syncing:
             return
         query_params = self.query_params
-        raw_params = dict(urlparse.parse_qsl(self.search[1:]))
+        raw_params = self._raw_query()
         for p, parameters, _, on_error in self._synced:
             mapping = {v: k for k, v in parameters.items()}
             mapped = {}
@@ -456,27 +462,33 @@ class Location(Syncable):
                         on_error(mapped)
             self._write_corrections(touched, {id(p): mapped})
 
+    def _set_query_syncs(self, owner: param.Parameterized, synced: list[_QuerySync]) -> None:
+        # One watcher sees the whole batch even when it spans several sync calls.
+        mapping: dict[str, tuple[str, bool]] = {}
+        for registration in synced:
+            if registration.parameterized is owner:
+                for name, key in registration.parameters.items():
+                    mapping.setdefault(name, (key, registration.replace))
+        callback = partial(self._update_query, owner, mapping)
+        watcher = owner.param.watch(callback, list(mapping)) if mapping else None
+        if previous := self._query_watchers.pop(id(owner), None):
+            owner.param.unwatch(previous)
+        if watcher is not None:
+            self._query_watchers[id(owner)] = watcher
+        self._synced = synced
+
     def _update_query(
-        self, *events: param.parameterized.Event, query: dict[str, t.Any] | None = None
+        self, owner: param.Parameterized, mapping: dict[str, tuple[str, bool]],
+        *events: param.parameterized.Event
     ) -> None:
         if self._syncing:
             return
-        serialized = query or {}
-        # Writing the current state of a newly synced object to the URL
-        # does not navigate anywhere.
-        replace = query is not None
-        for e in events:
-            matches = [
-                ps for o, ps, _, _ in self._synced
-                if o in (e.cls, e.obj) and e.name in ps
-            ]
-            if not matches:
-                continue
-            owner = e.cls if e.obj is None else e.obj
-            replace = id(owner) in self._replacing
-            serialized[matches[0][e.name]] = self._serialize_query_value(owner, e.name, e.new)
-        with self._writing_url(replace):
-            self.update_query(**{k: v for k, v in serialized.items() if v is not None})
+        query = {
+            mapping[e.name][0]: self._serialize_query_value(owner, e.name, e.new)
+            for e in events
+        }
+        with self._writing_url(all(mapping[e.name][1] for e in events)):
+            self.update_query(**query)
 
     @contextmanager
     def _applying_url(self):
@@ -573,12 +585,15 @@ class Location(Syncable):
 
     @property
     def query_params(self) -> dict[str, t.Any]:
-        return parse_query(self.search)
+        return parse_query(self.search, keep_blank_values=True)
+
+    def _raw_query(self) -> dict[str, str]:
+        return dict(urlparse.parse_qsl(self.search[1:], keep_blank_values=True))
 
     def update_query(self, **kwargs: Mapping[str, t.Any]) -> None:
         # query_params holds parsed values, encoding those again would
         # rewrite parameters this call does not touch (e.g. 02134 -> 2134)
-        query: dict[str, t.Any] = dict(urlparse.parse_qsl(self.search[1:]))
+        query: dict[str, t.Any] = self._raw_query()
         query.update(kwargs)
         self.search = '?' + urlparse.urlencode(query)
 
@@ -609,6 +624,8 @@ class Location(Syncable):
           Whether changes to the parameters replace the current entry
           in the browser history instead of adding one, e.g. for
           settings such as a theme, which Back should not step through.
+          A batched update on one object adds a history entry unless all
+          changed synced parameters use ``replace=True``.
         """
         explicit = bool(parameters)
         unsyncable = _unsyncable_params(parameterized.param.cls)
@@ -632,24 +649,18 @@ class Location(Syncable):
                     f"{type(parameterized).__name__} with the URL."
                 )
             _check_syncable(parameterized, parameters)
-        watcher = parameterized.param.watch(self._update_query, list(parameters))
-        self._synced.append((parameterized, parameters, watcher, on_error))
-        if replace:
-            self._replacing.add(id(parameterized))
+        registration = _QuerySync(parameterized, parameters, replace, on_error)
+        self._set_query_syncs(parameterized, [*self._synced, registration])
         self._update_synced()
-        query = {}
-        for p, name in parameters.items():
-            v = getattr(parameterized, p)
-            if v is None:
-                continue
-            try:
-                v = parameterized.param[p].serialize(v)
-            except Exception:
-                pass
-            if not isinstance(v, str):
-                v = json.dumps(v)
-            query[name] = v
-        self._update_query(query=query)
+        if self._syncing:
+            return
+        query = {
+            key: self._serialize_query_value(parameterized, name, value)
+            for name, key in parameters.items()
+            if (value := getattr(parameterized, name)) is not None
+        }
+        with self._writing_url(True):
+            self.update_query(**query)
 
     def unsync(self, parameterized: param.Parameterized, parameters: list[str] | None = None) -> None:
         """
@@ -670,24 +681,21 @@ class Location(Syncable):
             raise ValueError(f"Cannot unsync {ptype} object since it "
                              "was never synced in the first place.")
         synced, unsynced = [], []
-        for p, params, watcher, on_error in self._synced:
-            if parameterized is not p:
-                synced.append((p, params, watcher, on_error))
+        for registration in self._synced:
+            if registration.parameterized is not parameterized:
+                synced.append(registration)
                 continue
-            parameterized.param.unwatch(watcher)
-            if parameters is None:
-                unsynced.extend(list(params.values()))
-            else:
-                unsynced.extend([q for p, q in params.items() if p in parameters])
-                new_params = {p: q for p, q in params.items()
-                              if p not in parameters}
-                new_watcher = parameterized.param.watch(watcher.fn, list(new_params))
-                synced.append((p, new_params, new_watcher, on_error))
-        self._synced = synced
-        if not any(p is parameterized for p, *_ in synced):
-            self._replacing.discard(id(parameterized))
+            remaining = {}
+            for name, key in registration.parameters.items():
+                if parameters is None or name in parameters:
+                    unsynced.append(key)
+                else:
+                    remaining[name] = key
+            if remaining:
+                synced.append(registration._replace(parameters=remaining))
+        self._set_query_syncs(parameterized, synced)
         query = {
-            k: v for k, v in urlparse.parse_qsl(self.search[1:])
+            k: v for k, v in self._raw_query().items()
             if k not in unsynced
         }
         self.search = '?' + urlparse.urlencode(query) if query else ''
@@ -1043,6 +1051,9 @@ class Location(Syncable):
             return
         with self._applying_url() as touched:
             try:
+                # Param batches notifications but assigns values one at a time.
+                for name, value in mapped.items():
+                    obj.param[name]._validate(value)
                 obj.param.update(**mapped)
             except Exception as e:
                 self._not_found()

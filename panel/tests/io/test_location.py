@@ -62,6 +62,21 @@ def test_location_sync_unsync_preserves_other_params(location):
     location.unsync(p)
     assert location.search == "?zip=02134"
 
+def test_location_sync_blank_query_value(location):
+    obj = SyncParameterized(string='', integer=1)
+    location.sync(obj, {'string': 'term'})
+    location.sync(obj, ['integer'])
+    assert location.search == '?term=&integer=1'
+    obj.string = 'panel'
+    location._process_events({'search': '?integer=1', 'navigation': 1})
+    assert obj.string == 'panel'
+    location._process_events({'search': '?term=&integer=1', 'navigation': 2})
+    assert obj.string == ''
+    assert location.query_params == {'term': '', 'integer': 1}
+    location.unsync(obj, ['integer'])
+    assert location.search == '?term='
+
+
 def test_location_sync_query_init(location):
     p = SyncParameterized(integer=1, string='abc')
     location.sync(p)
@@ -556,6 +571,34 @@ def test_location_sync_replace_flag(location):
     assert parse_query(model.search) == {'string': 'a', 'integer': 2}
 
 
+@pytest.mark.parametrize('unsync', [False, True])
+def test_location_sync_replace_per_registration(location, unsync):
+    obj = SyncParameterized(string='light', integer=1)
+    location.sync(obj, {'string': 'theme'}, replace=True)
+    location.sync(obj, ['integer'])
+    model = location.get_root(Document())
+    obj.string = 'dark'
+    assert model.replace is True
+    if unsync:
+        location.unsync(obj, ['string'])
+    obj.integer = 2
+    assert model.replace is False
+    assert location.query_params == ({'integer': 2} if unsync else {'theme': 'dark', 'integer': 2})
+
+
+@pytest.mark.parametrize('replace_first', [False, True])
+def test_location_sync_mixed_batch_adds_one_history_entry(location, replace_first):
+    obj = SyncParameterized(string='light', integer=1)
+    location.sync(obj, ['string'], replace=replace_first)
+    location.sync(obj, ['integer'], replace=not replace_first)
+    model = location.get_root(Document())
+    searches = []
+    location.param.watch(lambda e: searches.append(e.new), 'search')
+    obj.param.update(integer=2, string='dark')
+    assert searches == ['?string=dark&integer=2']
+    assert model.replace is False
+
+
 def test_location_sync_writes_back_values_corrected_while_applying_url(location):
     class Corrects(param.Parameterized):
         integer = param.Integer(default=None)
@@ -715,6 +758,23 @@ def test_location_sync_path_invalid_value_calls_on_error_and_sets_status(served_
         location.sync_path(RouteParameterized(), '/{view}', on_error=errors.append)
     assert state._response_status[doc] == 404
     assert errors == [{'view': 'missing'}]
+
+
+@pytest.mark.parametrize('handle_error', [False, True])
+def test_location_sync_path_rejects_all_segments_together(handle_error):
+    location = Location(pathname='/')
+    obj = RouteParameterized()
+    errors, changes = [], []
+    obj.param.watch(changes.append, 'project')
+    location.sync_path(obj, '/{project}/{view}', on_error=errors.append if handle_error else None)
+    location.navigate('/beta/missing')
+    assert (obj.project, obj.view) == ('alpha', 'overview')
+    assert changes == []
+    assert errors == ([{'project': 'beta', 'view': 'missing'}] if handle_error else [])
+
+    location.navigate('/gamma/tasks')
+    assert (obj.project, obj.view) == ('gamma', 'tasks')
+    assert [(e.old, e.new) for e in changes] == [('alpha', 'gamma')]
 
 
 def test_location_root_without_server_is_the_pathname():
