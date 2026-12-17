@@ -280,6 +280,8 @@ class _state(param.Parameterized):
     _document_locks: t.ClassVar[WeakKeyDictionary[Document, threading.RLock]] = WeakKeyDictionary()
     _singleton_lock: t.ClassVar[threading.RLock] = threading.RLock()
 
+    _startup_locks: t.ClassVar[WeakKeyDictionary[Renderable, threading.RLock]] = WeakKeyDictionary()
+
     # Makes registering onload callbacks atomic with draining them
     _onload_lock: t.ClassVar[threading.RLock] = threading.RLock()
     _loading_docs: t.ClassVar[set[Document]] = set()
@@ -668,6 +670,14 @@ class _state(param.Parameterized):
                             del _updating[id(obj)]
         return link
 
+    def _startup_change_lock(self, doc: Document, component: Renderable) -> threading.RLock | nullcontext:
+        if self._loaded.get(doc) or (
+            component is not self._browsers.get(doc) and component is not self._locations.get(doc)
+        ):
+            return nullcontext()
+        # A worker may have dequeued the patch without updating Param yet.
+        return self._startup_locks.setdefault(component, threading.RLock())
+
     def _schedule_on_load(self, doc: Document, event) -> None:
         if self._thread_pool:
             future = self._thread_pool.submit(self._on_load, doc)
@@ -698,10 +708,10 @@ class _state(param.Parameterized):
         from .document import _dispatch_unconnected_events
         _dispatch_unconnected_events(doc)
 
-        # DocumentReady can arrive before the browser info debounce expires.
-        browser = self._browsers.get(doc)
-        if browser is not None and doc in browser._events:
-            browser._change_event(doc)
+        # DocumentReady can arrive before the startup patches finish debouncing.
+        for component in (self._browsers.get(doc), self._locations.get(doc)):
+            if component is not None:
+                component._change_event(doc)
 
         with self._onload_lock:
             if doc not in self._onload:

@@ -867,10 +867,11 @@ class Syncable(Renderable):
             )
 
     def _change_event(self, doc: Document) -> None:
-        with _EVENTS_LOCK:
-            events = self._events.pop(doc, {})
-        with set_curdoc(doc):
-            self._process_events(events)
+        with state._startup_change_lock(doc, self), set_curdoc(doc):
+            with _EVENTS_LOCK:
+                events = self._events.pop(doc, {})
+            if events:
+                self._process_events(events)
 
     def _schedule_change(self, doc: Document, comm: Comm | None) -> None:
         with hold(doc, comm=comm):

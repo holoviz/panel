@@ -475,6 +475,54 @@ def test_onload_sees_pending_browser_info():
     assert calls == [('en', False)]
 
 
+def test_onload_sees_pending_location_hash():
+    doc = _session_doc()
+    hashes = []
+    with set_curdoc(doc):
+        model = state.location.get_root(doc)
+        doc.add_root(model)
+        state.onload(lambda: hashes.append(state.location.hash))
+
+        model.hash = '#section'
+        state._on_load(doc)
+
+    assert hashes == ['#section']
+
+
+async def test_onload_waits_for_in_flight_browser_info(threads, monkeypatch):
+    """The debounce worker may have popped the changes but not updated Param yet."""
+    doc = _session_doc()
+    processing = threading.Event()
+    resume = threading.Event()
+    languages = []
+    with set_curdoc(doc), config.set(browser_info=True):
+        browser = state.browser_info
+        model = browser.get_root(doc)
+        doc.add_root(model)
+        process = browser._process_events
+
+        def pause(events):
+            processing.set()
+            assert resume.wait(5)
+            process(events)
+
+        monkeypatch.setattr(browser, '_process_events', pause)
+        state.onload(lambda: languages.append(browser.language))
+        model.language = 'en'
+        callback, = state._change_callbacks[doc].values()
+        await callback()
+        try:
+            assert processing.wait(5)
+            future = state._thread_pool.submit(state._on_load, doc)
+            wait_until(lambda: doc in state._connected)
+            assert not languages
+        finally:
+            resume.set()
+        future.result(timeout=5)
+
+    assert languages == ['en']
+
+
 def test_second_onload_does_not_mark_document_loaded_early():
     doc = _session_doc()
     with set_curdoc(doc), ThreadPoolExecutor(1) as pool:

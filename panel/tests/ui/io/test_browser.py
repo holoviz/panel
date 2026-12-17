@@ -10,30 +10,41 @@ from panel.pane import Markdown
 from panel.tests.util import serve_component, wait_until
 
 
-def test_browser_sync(page):
-    frames = []
-    page.on('websocket', lambda ws: ws.on('framesent', frames.append))
+@pytest.mark.parametrize('threaded', [False, True])
+def test_browser_sync(page, threaded, request):
+    if threaded:
+        request.getfixturevalue('threads')
+    patches = []
     updates = []
     loaded = {}
+
+    def record_patch(frame):
+        if not isinstance(frame, str):
+            return
+        try:
+            message = json.loads(frame)
+        except json.JSONDecodeError:
+            return
+        if isinstance(message, dict) and 'events' in message:
+            patches.append({e['model']['id'] for e in message['events'] if e['kind'] == 'ModelChanged'})
+
+    page.on('websocket', lambda ws: ws.on('framesent', record_patch))
 
     def app():
         with config.set(browser_info=True):
             browser = state.browser_info
             browser.param.watch_values(lambda **values: updates.append(values), list(browser.param))
-            state.onload(lambda: loaded.update(browser.param.values()))
+            state.onload(lambda: loaded.update(browser.param.values(), hash=state.location.hash))
             Markdown('# Test').servable()
 
     serve_component(page, app, suffix='/#section')
     wait_until(lambda: bool(loaded and updates), page)
 
-    patches = [
-        {e['model']['id'] for e in json.loads(frame).get('events', []) if e['kind'] == 'ModelChanged'}
-        for frame in frames if isinstance(frame, str)
-    ]
     for name in ('browser_info', 'location'):
         model_id = page.evaluate('name => Bokeh.documents[0].get_model_by_name(name).id', name)
         assert sum(model_id in patch for patch in patches) == 1, name
 
+    assert loaded['hash'] == '#section'
     assert len(updates) == 1
     info = updates[0]
     assert {name: loaded[name] for name in info} == info
