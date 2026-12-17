@@ -410,6 +410,21 @@ class Serve(_BkServe):
             help    = "Whether to start a thread pool which events are dispatched to.",
             default = None
         )),
+        ('--num-procs-mode', Argument(
+            action  = 'store',
+            type    = str,
+            choices = ('sticky', 'shared'),
+            default = 'sticky',
+            help    = (
+                "How connections reach the --num-procs workers. 'sticky' "
+                "(default) keeps the listening socket in a dispatcher process "
+                "that hands each connection to a worker chosen by a worker "
+                "cookie or the Bokeh session, so a page, its websocket and "
+                "reconnects stay on one worker. 'shared' lets all workers "
+                "accept from the shared socket, as before. TLS (--ssl-certfile) "
+                "and --unix-socket always use 'shared'."
+            )
+        )),
         ('--setup', Argument(
             action  = 'store',
             type    = str,
@@ -567,6 +582,7 @@ class Serve(_BkServe):
         '''
         kwargs = self._configure_panel(args, server_kwargs)
         self._tornado_routes(args, kwargs)
+        kwargs['num_procs_mode'] = getattr(args, 'num_procs_mode', None)
         return kwargs
 
     def _configure_panel(self, args, server_kwargs):
