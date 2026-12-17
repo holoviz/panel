@@ -1765,7 +1765,7 @@ class Tabulator(BaseTable):
     ]
 
     _config_params: t.ClassVar[list[str]] = [
-        'frozen_columns', 'groups', 'selectable', 'hierarchical', 'sortable'
+        'frozen_columns', 'groups', 'header_filters', 'selectable', 'hierarchical', 'sortable'
     ]
 
     _content_params: t.ClassVar[list[str]] = _data_params + ['expanded', 'row_content', 'embed_content']
@@ -1843,6 +1843,11 @@ class Tabulator(BaseTable):
     @param.depends('pagination', watch=True)
     def _set_explicict_pagination(self):
         self._explicit_pagination = True
+
+    @param.depends('header_filters', watch=True)
+    def _clear_header_filters(self):
+        if self.filters:
+            self.filters = []
 
     @staticmethod
     def _validate_iloc(idx, iloc):

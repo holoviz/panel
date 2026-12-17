@@ -4484,3 +4484,55 @@ def test_tabulator_header_filter_false_string_on_bool_column():
     table = Tabulator(df, pagination='remote')
     table.filters = [{'field': 'b', 'type': '=', 'value': 'false'}]
     assert list(table._processed['b']) == [False]
+
+
+def test_tabulator_header_filters_dynamic_update(document, comm):
+    df = pd.DataFrame({'A': [1, 2, 3, 4], 'B': ['ab', 'ba', 'cb', 'bb']})
+    like_filters = {
+        'A': {'type': 'input', 'func': 'like', 'placeholder': 'Contains A...'},
+        'B': {'type': 'input', 'func': 'like', 'placeholder': 'Contains B...'},
+    }
+    starts_filters = {
+        'A': {'type': 'input', 'func': 'starts', 'placeholder': 'Starts with A...'},
+        'B': {'type': 'input', 'func': 'starts', 'placeholder': 'Starts with B...'},
+    }
+
+    table = Tabulator(df, header_filters=like_filters)
+    model = table.get_root(document, comm)
+    cols = {c['field']: c for c in model.configuration['columns']}
+    assert cols['B']['headerFilterFunc'] == 'like'
+    assert cols['B']['headerFilterPlaceholder'] == 'Contains B...'
+
+    table.header_filters = starts_filters
+    cols = {c['field']: c for c in model.configuration['columns']}
+    assert cols['B']['headerFilterFunc'] == 'starts'
+    assert cols['B']['headerFilterPlaceholder'] == 'Starts with B...'
+
+    table.header_filters = False
+    cols = {c['field']: c for c in model.configuration['columns']}
+    assert 'headerFilter' not in cols['A']
+    assert 'headerFilter' not in cols['B']
+
+    table.header_filters = True
+    cols = {c['field']: c for c in model.configuration['columns']}
+    assert cols['A']['headerFilter'] is True
+    assert cols['B']['headerFilter'] is True
+
+
+@pytest.mark.parametrize('pagination', [None, 'remote'])
+def test_tabulator_header_filters_update_clears_active_filters(document, comm, pagination):
+    df = pd.DataFrame({'A': [1, 2, 3, 4], 'B': ['ab', 'ba', 'cb', 'bb']})
+    initial_filter = [{'field': 'B', 'type': 'like', 'value': 'b'}]
+    table = Tabulator(
+        df,
+        pagination=pagination,
+        header_filters={'B': {'type': 'input', 'func': 'like'}},
+        filters=initial_filter,
+    )
+    model = table.get_root(document, comm)
+    assert table.filters == initial_filter
+
+    table.header_filters = {'B': {'type': 'input', 'func': 'starts'}}
+    assert table.filters == []
+    assert model.filters == []
+    assert len(table.current_view) == 4
