@@ -1,3 +1,6 @@
+import errno
+import socket
+
 from urllib.parse import quote
 
 import pytest
@@ -10,7 +13,8 @@ from panel import config, state
 from panel.layout import Column
 from panel.pane import Markdown
 from panel.template import BootstrapTemplate
-from panel.tests.util import serve_component, wait_until
+from panel.tests.conftest import PROACTOR_SHUTDOWN_BUG
+from panel.tests.util import serve_and_wait, serve_component, wait_until
 from panel.widgets import Button, IntSlider
 
 pytestmark = pytest.mark.ui
@@ -95,6 +99,35 @@ def test_fastapi_server(page, server_implementation):
     slider = IntSlider(label="Slider", start=0, end=10, value=3)
     serve_component(page, slider)
     expect(page.locator(".noUi-target")).to_be_visible()
+
+
+@pytest.mark.skipif(not PROACTOR_SHUTDOWN_BUG, reason='Only affected Windows Proactor loops')
+@pytest.mark.parametrize('server_implementation', ['fastapi'], indirect=True)
+@pytest.mark.parametrize('error', [errno.ECONNRESET, errno.ENOTCONN])
+def test_proactor_server_shutdown_closes_disconnected_socket(server_implementation, monkeypatch, error):
+    """A failed shutdown must not leave the socket attached to the server (CPython #163645)."""
+    port = serve_and_wait(Markdown('# Title'), server_id='proactor')
+    server = state._servers['proactor'][0]
+    connections = server.server_state.connections
+    wait_until(lambda: not connections)
+    with socket.create_connection(('127.0.0.1', port)):
+        wait_until(lambda: len(connections) == 1)
+        transport = next(iter(connections)).transport
+        sock = transport._sock
+        shutdown = socket.socket.shutdown
+        attempts = []
+
+        def disconnect(self, how):
+            if self is sock:
+                attempts.append(how)
+                raise OSError(error, 'peer disconnected')
+            return shutdown(self, how)
+
+        monkeypatch.setattr(socket.socket, 'shutdown', disconnect)
+        state._threads['proactor'].stop()
+        assert attempts == [socket.SHUT_RDWR]
+        assert sock.fileno() == -1
+        assert transport._server is None
 
 
 def test_server_dynamic_layout_with_bokeh_model_mutation(page):
