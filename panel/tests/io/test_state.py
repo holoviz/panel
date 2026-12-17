@@ -489,6 +489,34 @@ def test_onload_sees_pending_location_hash():
     assert hashes == ['#section']
 
 
+@pytest.mark.parametrize('with_handler', [False, True])
+def test_onload_runs_after_startup_watcher_errors(with_handler):
+    doc = _session_doc()
+    errors = []
+    calls = []
+
+    def fail(event):
+        raise ValueError(event.name)
+
+    handler = errors.append if with_handler else None
+    with set_curdoc(doc), config.set(browser_info=True, exception_handler=handler):
+        browser = state.browser_info.get_root(doc)
+        location = state.location.get_root(doc)
+        doc.add_root(browser)
+        doc.add_root(location)
+        state.browser_info.param.watch(fail, 'language')
+        state.location.param.watch(fail, 'hash')
+        state.onload(lambda: calls.append((state.browser_info.language, state.location.hash)))
+
+        browser.language = 'en'
+        location.hash = '#section'
+        state._on_load(doc)
+        assert state.loaded
+
+    assert calls == [('en', '#section')]
+    assert sorted(map(str, errors)) == (['hash', 'language'] if with_handler else [])
+
+
 async def test_onload_waits_for_in_flight_browser_info(threads, monkeypatch):
     """The debounce worker may have popped the changes but not updated Param yet."""
     doc = _session_doc()
