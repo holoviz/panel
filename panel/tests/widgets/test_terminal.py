@@ -2,10 +2,13 @@
 # pylint: disable=missing-function-docstring,protected-access
 import logging
 import sys
+import threading
 import time
 import uuid
 
 import pytest
+
+from bokeh.document import Document
 
 import panel as pn
 
@@ -332,3 +335,30 @@ def test_terminal_history_is_separate_from_incremental_output(document):
 
     terminal.write('after clear\n')
     assert model.history == model.output == 'after clear\n'
+
+
+def test_terminal_held_output_check_while_other_sessions_render():
+    terminal = pn.widgets.Terminal()
+    stop, errors = threading.Event(), []
+
+    def render():
+        while not stop.is_set():
+            root = terminal.get_root(Document())
+            terminal._cleanup(root)
+
+    def check():
+        while not stop.is_set():
+            try:
+                terminal._has_held_output()
+            except Exception as e:
+                errors.append(e)
+                stop.set()
+
+    threads = [threading.Thread(target=render), threading.Thread(target=check)]
+    for thread in threads:
+        thread.start()
+    stop.wait(2)
+    stop.set()
+    for thread in threads:
+        thread.join(5)
+    assert not errors

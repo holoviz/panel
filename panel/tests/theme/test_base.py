@@ -597,3 +597,22 @@ def test_design_hooks_without_document(document, comm):
 
     assert new._models[ref][0].styles == {'color': 'green'}
     assert col[0]._models[ref][0].styles == {}
+
+
+def test_template_design_does_not_leak_into_other_documents(comm):
+    from panel.layout import Column
+    from panel.template import MaterialTemplate
+
+    widget = TextInput()
+    doc_a, doc_b = Document(), Document()
+    # Session A renders the shared widget in a template with a design
+    template = MaterialTemplate()
+    template.main.append(Column(widget))
+    template._init_doc(doc_a, comm, notebook=True)
+    # Session B renders it without one
+    Column(widget).get_root(doc_b, comm)
+
+    with set_curdoc(doc_a):
+        assert isinstance(widget._design, Material)
+    with set_curdoc(doc_b):
+        assert isinstance(widget._design, Native)

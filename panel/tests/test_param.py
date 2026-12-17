@@ -1,8 +1,10 @@
 import asyncio
 import datetime as dt
+import gc
 import os
 import threading
 import typing as t
+import weakref
 
 import pandas as pd
 import param
@@ -19,13 +21,13 @@ from packaging.version import Version
 from panel import config
 from panel.depends import bind
 from panel.io.state import set_curdoc, state
-from panel.layout import Row, Tabs
+from panel.layout import Column, Row, Tabs
 from panel.models import HTML as BkHTML
 from panel.pane import (
     HTML, Bokeh, Markdown, Matplotlib, PaneBase, Str, panel,
 )
 from panel.param import (
-    JSONInit, Param, ParamFunction, ParamMethod, Skip,
+    JSONInit, Param, ParamFunction, ParamMethod, ParamRef, Skip,
 )
 from panel.tests.util import async_wait_until, mpl_available, mpl_figure
 from panel.widgets import (
@@ -37,6 +39,42 @@ from panel.widgets import (
 
 def Pane(obj, **kwargs):
     return PaneBase.get_pane_type(obj, **kwargs)(obj, **kwargs)
+
+
+@pytest.mark.parametrize('kind', ['function', 'method', 'refs'])
+def test_rx_pane_subscriptions(kind):
+    slider = IntInput(value=1)
+    cell = param.rx(slider.param.value) * 2
+    before = len(slider.param.watchers['value']['value'])
+    if kind == 'refs':
+        pane = Markdown(refs=bind(lambda x: {'object': str(x)}, cell))
+    elif kind == 'method':
+        if not hasattr(param.parameterized, 'watch_ref'):
+            pytest.skip('Requires Param support for rx dependencies on methods')
+
+        class View(param.Parameterized):
+            @param.depends(cell)
+            def view(self):
+                return str(cell.rx.value)
+
+        pane = ParamMethod(View().view)
+    else:
+        pane = ParamFunction(bind(str, cell))
+
+    if hasattr(param.parameterized, 'watch_ref'):
+        assert len(slider.param.watchers['value']['value']) == before
+    slider.value = 3
+    assert (pane if kind == 'refs' else pane._pane).object == '6'
+    if kind == 'function':
+        pane.object = bind(str, slider.param.value)
+        slider.value = 4
+        assert pane._pane.object == '4'
+
+    pane_ref = weakref.ref(pane)
+    del pane
+    gc.collect()
+    assert pane_ref() is None
+    assert len(slider.param.watchers['value']['value']) == before
 
 
 def test_instantiate_from_class():
@@ -1450,6 +1488,110 @@ def test_get_param_function_pane_type():
     assert PaneBase.get_pane_type(param.depends(test.param.a)(view)) is ParamFunction
 
 
+@pytest.mark.parametrize('rendered', [False, True])
+def test_discarded_param_functions_stop_watching(document, rendered):
+    source = View()
+    calls = []
+    panes = []
+    column = Column()
+    if rendered:
+        document.add_root(column.get_root(document))
+
+    def view(value):
+        calls.append(value)
+        return str(value)
+
+    for _ in range(5):
+        column[:] = [panel(bind(view, source.param.a))]
+        panes.append(weakref.ref(column[0]))
+    column.clear()
+    gc.collect()
+
+    assert all(ref() is None for ref in panes)
+    assert not source.param.watchers['a']['value']
+    calls.clear()
+    source.a = 1
+    assert calls == []
+
+
+def test_param_function_watches_multiple_owners_while_alive(document):
+    left, right = View(), View()
+    column = Column(bind(lambda a, b: str(a + b), left.param.a, right.param.a))
+    document.add_root(column.get_root(document))
+    gc.collect()
+    left.a = 1
+    assert column[0].current_pane.object == '1'
+
+    pane = column.pop(0)
+    gc.collect()
+    right.a = 2
+    assert pane.current_pane.object == '3'
+
+    del pane
+    gc.collect()
+    assert not left.param.watchers['a']['value']
+    assert not right.param.watchers['a']['value']
+
+
+def test_discarded_param_function_releases_mixed_inputs():
+    left, right = View(a=1), View(a=2)
+    cell = left.param.a.rx() * 2
+    pane = ParamFunction(bind(lambda a, b: str(a + b), cell, right.param.a))
+    right.a = 3
+    assert pane.current_pane.object == '5'
+
+    pane_ref = weakref.ref(pane)
+    del pane
+    gc.collect()
+    assert pane_ref() is None
+    assert not right.param.watchers['a']['value']
+
+    cell_ref = weakref.ref(cell)
+    del cell
+    gc.collect()
+    assert cell_ref() is None
+    assert not left.param.watchers['a']['value']
+
+
+def test_param_ref_rebind_to_class_parameter():
+    class Source(param.Parameterized):
+        value = param.String('class')
+
+    source = Source(value='instance')
+    pane = ParamRef(source.param.value)
+    pane.object = Source.param.value
+    assert not source.param.watchers['value']['value']
+    Source.value = 'updated'
+    assert pane.current_pane.object == 'updated'
+
+    del pane
+    gc.collect()
+    assert not Source.param.value.watchers['value']
+
+
+def test_discarded_reactive_expr_releases_param_function():
+    source = View()
+    expr = source.param.a.rx() + 1
+    layout = panel(expr, show_widgets=False)
+    pane_ref = weakref.ref(layout[0])
+    del layout
+    gc.collect()
+
+    assert pane_ref() is None
+    source.a = 1
+    assert expr.rx.value == 2
+
+
+def test_param_function_does_not_root_its_owner():
+    source = View()
+    source.b = panel(bind(str, source.param.a))
+    source_ref = weakref.ref(source)
+    del source
+    gc.collect()
+
+    assert source_ref() is None
+
+
 def test_param_function_pane(document, comm):
     test = View()
 
@@ -1665,6 +1807,23 @@ def test_param_method_pane(document, comm):
     pane._cleanup(row)
     assert pane._models == {}
     assert inner_pane._models == {}
+
+
+def test_discarded_param_method_unwatches_nested_dependencies():
+    old, new = View(), View()
+    source = View(b=old)
+    pane = panel(source.subobject_view)
+    source.b = new
+    assert not old.param.watchers['a']['value']
+    new.a = 1
+    assert pane.current_pane.object.text == '1'
+
+    pane_ref = weakref.ref(pane)
+    del pane
+    gc.collect()
+    assert pane_ref() is None
+    assert not source.param.watchers['b']['value']
+    assert not new.param.watchers['a']['value']
 
 
 def test_param_method_pane_subobject(document, comm):

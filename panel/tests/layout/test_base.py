@@ -1,10 +1,17 @@
 
+import asyncio
+import threading
 import typing as t
+
+from contextlib import contextmanager
 
 import param
 import pytest
 
+from bokeh.document import Document
 from bokeh.models import Column as BkColumn, Div, Row as BkRow
+
+import panel.layout.base as layout_base
 
 from panel.chat import ChatInterface
 from panel.config import config
@@ -16,6 +23,7 @@ from panel.pane import Bokeh, Markdown
 from panel.param import Param
 from panel.tests.util import check_layoutable_properties
 from panel.util import _descendents
+from panel.viewable import Viewable
 from panel.widgets import Debugger, MultiSelect
 
 excluded = (NamedListPanel, Debugger, ChatInterface)
@@ -1091,3 +1099,57 @@ def test_layout_sizing_after_mutation_matches_fresh_layout(
     fresh_model = layout(*mutated.objects, **params).get_root(Document())
 
     assert sizing == {p: getattr(fresh_model, p) for p in _LAYOUT_SIZING}
+
+
+async def test_layout_update_preprocesses_in_task_started_by_hook():
+    first, second = Column(), Column()
+    first.get_root(Document())
+    second_root = second.get_root(Document())
+    preprocessed = []
+    tasks = []
+
+    async def update_second():
+        second.append('B')
+
+    first._hooks.append(lambda view, root: tasks.append(asyncio.create_task(update_second())))
+    second._hooks.append(lambda view, root: preprocessed.append(root))
+    first.append('A')
+    await asyncio.gather(*tasks)
+
+    assert preprocessed == [second_root]
+
+
+def test_layout_update_preprocesses_during_concurrent_update(monkeypatch):
+    col_a, col_b = Column(), Column()
+    doc_a, doc_b = Document(), Document()
+    root_a, root_b = col_a.get_root(doc_a), col_b.get_root(doc_b)
+    entered, release = threading.Event(), threading.Event()
+    preprocessed = []
+    freeze_doc = layout_base.freeze_doc
+
+    @contextmanager
+    def blocking_freeze_doc(doc, *args, **kwargs):
+        with freeze_doc(doc, *args, **kwargs):
+            if doc is doc_a:
+                entered.set()
+                release.wait(5)
+            yield
+
+    def hook(viewable, root, changed=None, old_models=None):
+        preprocessed.append(root)
+
+    monkeypatch.setattr(layout_base, 'freeze_doc', blocking_freeze_doc)
+    monkeypatch.setattr(Viewable, '_preprocessing_hooks', [*Viewable._preprocessing_hooks, hook])
+    thread = threading.Thread(target=col_a.append, args=('A',))
+    thread.start()
+    try:
+        # Another session updates its own layout while the update in
+        # the first one is in progress
+        assert entered.wait(5)
+        col_b.append('B')
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert root_b in preprocessed
+    assert root_a in preprocessed
