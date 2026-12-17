@@ -334,3 +334,79 @@ def test_trend_stream_updates_auto_values(document, comm):
 
     assert model.value == 5.0
     assert model.value_change == 1.5
+
+
+@pytest.mark.parametrize("bounds", [(0, 100), (100, 200), (-100, -20)])
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_linear_gauge_bar_respects_bounds(document, comm, bounds, horizontal):
+    value = sum(bounds) / 2
+    gauge = LinearGauge(
+        value=value, bounds=bounds, horizontal=horizontal
+    )
+    model = gauge.get_root(document, comm)
+    source = model.select_one({"name": "bar_source"})
+
+    assert source.data["y0"][0] == bounds[0]
+    assert source.data["y1"][0] == value
+    assert source.data["y1"][-1] == bounds[1]
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_linear_gauge_boundary_ticks_respect_bounds(document, comm, horizontal):
+    gauge = LinearGauge(
+        value=50,
+        bounds=(20, 100),
+        colors=[(0.5, "green"), (1, "red")],
+        show_boundaries=True,
+        horizontal=horizontal,
+    )
+    model = gauge.get_root(document, comm)
+    axis = model.xaxis[0] if horizontal else model.yaxis[0]
+
+    assert axis.ticker.ticks == pytest.approx([20, 60, 100])
+
+
+def test_linear_gauge_colors_respect_bounds(document, comm):
+    gauge = LinearGauge(
+        value=150,
+        bounds=(100, 200),
+        colors=["green", "gold", "red"],
+    )
+    model = gauge.get_root(document, comm)
+    source = model.select_one({"name": "bar_source"})
+
+    assert source.data["color"][0] == "gold"
+    assert source.data["y1"][-1] == 200
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_linear_gauge_label_respects_bounds(document, comm, horizontal):
+    from bokeh.models import Text
+
+    gauge = LinearGauge(
+        value=150, bounds=(100, 200), horizontal=horizontal
+    )
+    model = gauge.get_root(document, comm)
+    glyph = next(
+        renderer.glyph
+        for renderer in model.renderers
+        if isinstance(renderer.glyph, Text)
+    )
+
+    assert (glyph.x if horizontal else glyph.y) == 100
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_linear_gauge_boundary_ticks_update(document, comm, horizontal):
+    gauge = LinearGauge(
+        value=50,
+        colors=[(0.5, "green"), (1, "red")],
+        show_boundaries=True,
+        horizontal=horizontal,
+    )
+    model = gauge.get_root(document, comm)
+
+    gauge.bounds = (20, 100)
+
+    axis = model.xaxis[0] if horizontal else model.yaxis[0]
+    assert axis.ticker.ticks == pytest.approx([20, 60, 100])

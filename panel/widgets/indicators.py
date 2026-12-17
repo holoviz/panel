@@ -1068,7 +1068,7 @@ class LinearGauge(ValueIndicator):
         ncolors = len(self.colors) if self.colors else 1
         interval = (vmax-vmin)
         if math.isfinite(value):
-            fraction = value / interval
+            fraction = (value - vmin) / interval
             idx = round(fraction * (ncolors-1))
         else:
             fraction = 0
@@ -1099,7 +1099,7 @@ class LinearGauge(ValueIndicator):
         above = False
         prev = None
         for (v, color) in self._color_intervals:
-            val = v*interval
+            val = vmin + v*interval
             if val == prev:
                 continue
             elif val > value:
@@ -1170,7 +1170,7 @@ class LinearGauge(ValueIndicator):
             )
             wedge_params = {'y': 0.5, 'x': 'y', 'angle': np.deg2rad(180)}
             text_params = {
-                'y': -0.4, 'x': 0, 'text_align': 'left',
+                'y': -0.4, 'x': self.bounds[0], 'text_align': 'left',
                 'text_baseline': 'top'
             }
         else:
@@ -1180,7 +1180,7 @@ class LinearGauge(ValueIndicator):
             )
             wedge_params = {'x': 0.5, 'y': 'y', 'angle': np.deg2rad(90)}
             text_params = {
-                'x': -0.4, 'y': 0, 'text_align': 'left',
+                'x': -0.4, 'y': self.bounds[0], 'text_align': 'left',
                 'text_baseline': 'bottom', 'angle': np.deg2rad(90)
             }
         model.scatter(
@@ -1206,7 +1206,7 @@ class LinearGauge(ValueIndicator):
         vmin, vmax = self.bounds
         interval = (vmax-vmin)
         if self.show_boundaries:
-            ticks = [vmin] + [v*interval for (v, _) in self._color_intervals]
+            ticks = [vmin] + [vmin + v*interval for (v, _) in self._color_intervals]
         else:
             ticks = [vmin, vmax]
         ticker = FixedTicker(ticks=ticks)
@@ -1234,6 +1234,7 @@ class LinearGauge(ValueIndicator):
                 self._update_figure(model)
             elif event.name == 'bounds':
                 self._update_bounds(model)
+                self._update_axes(model)
                 self._update_renderers(model)
             elif event.name in self._data_params:
                 update_data = True
