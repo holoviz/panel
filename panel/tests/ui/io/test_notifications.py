@@ -3,6 +3,7 @@ import pytest
 pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
+from tornado.web import RequestHandler
 
 from panel.config import config
 from panel.io.state import state
@@ -120,6 +121,42 @@ def test_reconnect_notification(page):
 
     # Ensure that session state persists
     expect(page.locator(".markdown").locator("div")).to_have_text('Foo\n')
+
+@pytest.mark.parametrize('reconnect', [False, True])
+def test_download_link_disconnect(page, reconnect):
+    """A same-tab attachment must not suppress connection handling (#9339)."""
+    class Download(RequestHandler):
+        def get(self):
+            # Firefox closes the socket on navigation. Reproduce that close in Chromium too.
+            for connection in doc.session_context.session._subscribed_connections:
+                connection._socket.close(code=1001)
+            self.set_header('Content-Disposition', 'attachment; filename=report.txt')
+            self.write('Report')
+
+    doc = None
+
+    def app():
+        nonlocal doc
+        doc = state.curdoc
+        config.reconnect = reconnect
+        config.disconnect_notification = 'Disconnected!'
+        button = Button(label='Ping')
+        button.on_click(lambda event: button.param.update(label='Pong'))
+        return Column(Markdown('[Download](/report)'), button)
+
+    serve_component(page, app, extra_patterns=[('/report', Download)])
+
+    with page.expect_download() as download:
+        page.get_by_role('link', name='Download').click()
+    assert download.value.failure() is None
+
+    if not reconnect:
+        expect(page.locator('.notyf__message')).to_have_text('Disconnected!')
+        return
+
+    expect(page.locator('.notyf__reconnect .notyf__message')).to_be_visible()
+    page.get_by_role('button', name='Ping').click()
+    expect(page.get_by_role('button', name='Pong')).to_be_visible()
 
 def test_onload_notification(page):
     def onload_callback():

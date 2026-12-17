@@ -264,11 +264,11 @@ that accepts these same parameters.
             showError('Resources could not be loaded.');
             return;
           }
-        } else if (window._panelConnectionError) {
-          showError('Connection with the server could not be established.');
-          return;
         } else if (Bokeh.index && Bokeh.index.roots[0] && Bokeh.index.roots[0].is_idle) {
           loader.style.display = 'none';
+          return;
+        } else if (window._panelConnectionError) {
+          showError('Connection with the server could not be established.');
           return;
         } else if (timeout > 30000) {
           loader.style.display = 'none';
