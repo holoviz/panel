@@ -1091,9 +1091,13 @@ class BasicAuthProvider(AuthProvider):
         if guest_endpoints and not config.oauth_guest_endpoints:
             config.oauth_guest_endpoints = guest_endpoints  # type: ignore
 
-        state._on_session_created_internal.append(self._add_user)
-        state.on_session_destroyed(self._remove_user)
         super().__init__()
+        # Track users before application callbacks, but only until state.reset().
+        state._on_session_created.insert(0, self._on_session_created)
+
+    def _on_session_created(self, session_context) -> None:
+        self._add_user(session_context)
+        session_context._document.on_session_destroyed(self._remove_user)
 
     @staticmethod
     def _session_user(session_context) -> str | None:

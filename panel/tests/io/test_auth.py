@@ -3,9 +3,11 @@ Tests for authentication on ASGI transports, i.e. Panel's Tornado auth
 handlers run headlessly by panel.io.auth.PanelAuthPolicy.
 """
 import datetime as dt
+import gc
 import json
 import time
 import typing as t
+import weakref
 
 from urllib.parse import parse_qs, urlparse
 
@@ -432,6 +434,31 @@ def test_guest_session_reconnects(basic_auth_client):
         token = _token(client)
         assert _ws_acks(client, token)
         assert _ws_acks(client, token)
+
+
+def test_reset_releases_auth_provider():
+    provider = BasicAuthProvider()
+    ref = weakref.ref(provider)
+    del provider
+    state.reset()
+    gc.collect()
+    assert ref() is None
+
+
+def test_reset_clears_auth_sessions(server_implementation):
+    internal = state._on_session_created_internal.copy()
+    for _ in range(2):
+        port = serve_and_wait({'/app': Markdown('Test')}, basic_auth=PASSWORD, cookie_secret=COOKIE_SECRET)
+        with requests.Session() as client:
+            client.post(
+                f'http://localhost:{port}/login', data={'username': 'alice', 'password': PASSWORD},
+                allow_redirects=False, timeout=10
+            )
+            _token(client, f'http://localhost:{port}/app')
+            assert state._active_users['alice']
+        state.reset()
+        assert state._active_users == {}
+        assert state._on_session_created_internal == internal
 
 
 def test_reconnecting_websocket_counts_session_once(basic_auth_client):
