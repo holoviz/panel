@@ -1193,6 +1193,42 @@ def test_layout_watchers_can_append_to_each_other(layout):
             assert obj.labels == ('first', 'second')
 
 
+@pytest.mark.parametrize('layout', [Column, Tabs])
+@pytest.mark.parametrize('mutate', [
+    pytest.param(lambda obj, fn: obj.append(fn), id='append'),
+    pytest.param(lambda obj, fn: obj.extend([fn]), id='extend'),
+    pytest.param(lambda obj, fn: obj.insert(0, fn), id='insert'),
+    pytest.param(lambda obj, fn: obj.__setitem__(0, fn), id='replace'),
+    pytest.param(lambda obj, fn: obj.__setitem__(slice(1), [fn]), id='slice'),
+])
+def test_layout_callables_can_append_to_each_other(layout, mutate):
+    left, right = layout('first'), layout('first')
+    barrier = threading.Barrier(2, timeout=5)
+
+    def update(obj, other):
+        def child():
+            barrier.wait()
+            other.append(Markdown('inner', name='inner'))
+            return 'outer'
+
+        mutate(obj, child)
+
+    threads = [
+        threading.Thread(target=update, args=pair, daemon=True)
+        for pair in ((left, right), (right, left))
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+        assert not thread.is_alive()
+
+    for obj in (left, right):
+        assert {'inner', 'outer'} <= {pane.object for pane in obj.select(Markdown)}
+        if layout is Tabs:
+            assert obj[obj.labels.index('inner')].name == 'inner'
+
+
 def test_tabs_concurrent_append_during_watcher_batch():
     tabs = Tabs()
     sizes = []
@@ -1206,7 +1242,7 @@ def test_tabs_concurrent_append_during_watcher_batch():
         assert not thread.is_alive()
         assert sizes == [2]
 
-    assert sizes == [2, 1]
+    assert sorted(sizes) == [1, 2]
     assert tabs.labels == ('One', 'Two')
     assert tabs.param.active.bounds == (-1, 1)
 
@@ -1215,6 +1251,8 @@ def test_tabs_concurrent_append_during_watcher_batch():
 def test_layout_concurrent_appends_keep_all_objects(layout):
     n_threads, n_appends = 8, 100
     obj = layout()
+    sizes = []
+    obj.param.watch(lambda event: sizes.append(len(event.new)), 'objects')
     barrier = threading.Barrier(n_threads, timeout=5)
 
     def append(i):
@@ -1229,5 +1267,7 @@ def test_layout_concurrent_appends_keep_all_objects(layout):
         thread.join(10)
 
     assert len(obj) == n_threads * n_appends
+    assert not obj.param._BATCH_WATCH
+    assert sorted(sizes) == list(range(1, len(obj) + 1))
     if layout is Tabs:
         assert obj._names == [o.name for o in obj]

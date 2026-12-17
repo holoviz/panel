@@ -34,7 +34,7 @@ if t.TYPE_CHECKING:
     from pyviz_comms import Comm
     from typing_extensions import Self
 
-    from ..viewable import Viewable
+    from ..viewable import ServableMixin
 
 _SCROLL_MAPPING = {
     'both-auto': 'scrollable',
@@ -56,6 +56,14 @@ def _isolate_watchers(obj: t.Any) -> None:
         state = _LayoutWatchState()
         state.data = obj._param__private.parameters_state
         obj._param__private.parameters_state = state
+
+
+def _to_pane(obj: t.Any) -> Viewable | ServableMixin:
+    # Pane construction can call user code that mutates another layout.
+    if isinstance(obj, Viewable):
+        return obj
+    from ..pane import panel
+    return panel(obj)
 
 
 @contextmanager
@@ -132,7 +140,11 @@ def _sizing_props(child: t.Any) -> tuple[t.Any, ...]:
 
 
 class _LayoutWatchState(threading.local, UserDict):
-    """Param 2.5 shares a batch flag and watcher queues between threads."""
+    """Param 2.5 shares a batch flag and watcher queues between threads.
+
+    A 2.5 param.batch() copied into another thread cannot flush that
+    thread's queue. Param 2.6 scopes transactions to the owning thread.
+    """
 
     def __init__(self) -> None:
         self.data = {'BATCH_WATCH': False, 'TRIGGER': False, 'events': [], 'watchers': []}
@@ -553,6 +565,7 @@ class ListLike(param.Parameterized):
     def __setitem__(self, index: slice, panes: Iterable[t.Any]) -> None: ...
 
     def __setitem__(self, index, panes) -> None:
+        panes = [_to_pane(pane) for pane in panes] if isinstance(index, slice) else _to_pane(panes)
         with _mutation_lock(self):
             new_objects = list(self)
             new_objects[index] = panes
@@ -593,6 +606,7 @@ class ListLike(param.Parameterized):
         ----------
         obj (object): Panel component to add to the layout.
         """
+        obj = _to_pane(obj)
         with _mutation_lock(self):
             new_objects = list(self)
             new_objects.append(obj)
@@ -619,6 +633,7 @@ class ListLike(param.Parameterized):
         ----------
         objects (list): List of panel components to add to the layout.
         """
+        objects = [_to_pane(obj) for obj in objects]
         with _mutation_lock(self):
             new_objects = list(self)
             new_objects.extend(objects)
@@ -647,6 +662,7 @@ class ListLike(param.Parameterized):
         index (int): Index at which to insert the object.
         object (object): Panel components to insert in the layout.
         """
+        obj = _to_pane(obj)
         with _mutation_lock(self):
             new_objects = list(self)
             new_objects.insert(index, obj)
@@ -834,12 +850,13 @@ class NamedListLike(param.Parameterized):
     def __setitem__(self, index: slice, panes: Iterable[t.Any]) -> None: ...
 
     def __setitem__(self, index, panes):
+        if isinstance(index, slice):
+            objects, names = self._to_objects_and_names(panes)
+        else:
+            objects, names = self._to_object_and_name(panes)
         with _mutation_lock(self):
             new_objects = list(self)
-            if isinstance(index, slice):
-                new_objects[index], self._names[index] = self._to_objects_and_names(panes)
-            else:
-                new_objects[index], self._names[index] = self._to_object_and_name(panes)
+            new_objects[index], self._names[index] = objects, names
             self.objects = new_objects
 
     def clone(self, *objects: t.Any, **params: t.Any) -> Self:
@@ -878,8 +895,8 @@ class NamedListLike(param.Parameterized):
         ----------
         obj (object): Panel component to add as a tab.
         """
+        new_object, new_name = self._to_object_and_name(pane)
         with _mutation_lock(self):
-            new_object, new_name = self._to_object_and_name(pane)
             new_objects = list(self)
             new_objects.append(new_object)
             self._names.append(new_name)
@@ -901,8 +918,8 @@ class NamedListLike(param.Parameterized):
         ----------
         objects (list): List of panel components to add as tabs.
         """
+        new_objects, new_names = self._to_objects_and_names(panes)
         with _mutation_lock(self):
-            new_objects, new_names = self._to_objects_and_names(panes)
             objects = list(self)
             objects.extend(new_objects)
             self._names.extend(new_names)
@@ -917,8 +934,8 @@ class NamedListLike(param.Parameterized):
         index (int): Index at which to insert the object.
         object (object): Panel components to insert as tabs.
         """
+        new_object, new_name = self._to_object_and_name(pane)
         with _mutation_lock(self):
-            new_object, new_name = self._to_object_and_name(pane)
             new_objects = list(self.objects)
             new_objects.insert(index, new_object)
             self._names.insert(index, new_name)
