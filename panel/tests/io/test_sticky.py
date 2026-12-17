@@ -11,6 +11,7 @@ import pytest
 from bokeh.application import Application
 from bokeh.core.types import ID
 from bokeh.util.token import generate_jwt_token, generate_session_id
+from tornado.httputil import HTTPHeaders, HTTPServerRequest, RequestStartLine
 from tornado.ioloop import IOLoop
 
 import panel.io.sticky as sticky
@@ -289,9 +290,31 @@ def test_dispatcher_never_bypasses_affinity(dispatcher, monkeypatch, limit, comp
             dispatcher._accept(listener)
         assert not dispatcher._inflight[0]
         assert len(dispatcher._inflight[1]) == int(complete)
-        assert len(dispatcher._pending) == int(limit == 'pending')
-        if not complete:
+        if limit == 'pending' and not complete:
+            assert idle_conn.fileno() == -1
+            assert list(dispatcher._pending) == [conn.fileno()]
+            token = generate_jwt_token('live')
+            client.sendall(f'Sec-WebSocket-Protocol: bokeh, {token}\r\n\r\n'.encode())
+            dispatcher._peek(dispatcher._pending[conn.fileno()])
+            assert len(dispatcher._inflight[1]) == 1
+        elif not complete:
             assert conn.fileno() == -1
+
+
+@unix_only
+@pytest.mark.parametrize('operation', ['parse_request_head', 'choose_worker'])
+def test_dispatcher_isolates_routing_errors(dispatcher, operation, caplog):
+    dispatcher, _, _ = dispatcher
+    client, conn = socket.socketpair()
+    listener = Mock()
+    listener.accept.side_effect = [(conn, None), BlockingIOError()]
+    with client, conn, patch.object(sticky, operation, side_effect=ValueError('bad hint')):
+        client.sendall(b'GET / HTTP/1.1\r\n\r\n')
+        dispatcher._accept(listener)
+        assert 'bad hint' in caplog.text
+        assert not dispatcher._pending
+        assert not any(dispatcher._inflight)
+        assert conn.fileno() == -1
 
 
 @unix_only
@@ -409,7 +432,8 @@ def test_dispatcher_retries_full_control_socket(dispatcher, error):
 @pytest.mark.parametrize('stall_kind', ['load', 'ack'])
 def test_stalled_worker_skipped_until_progress(dispatcher, monkeypatch, stall_kind):
     dispatcher, _, workers = dispatcher
-    dispatcher.sessions['live'] = 0
+    workers[0].sendall(b'L0\nSlive\n')
+    dispatcher._read_control(0)
     clock = Mock()
     clock.monotonic.return_value = time.monotonic()
     monkeypatch.setattr(sticky, 'time', clock)
@@ -418,31 +442,84 @@ def test_stalled_worker_skipped_until_progress(dispatcher, monkeypatch, stall_ki
     with client, first, socket.socket() as queued, socket.socket() as fresh, socket.socket() as pinned:
         dispatcher._dispatch(first, ws_head('live'))
         with receive(workers[0]) as received:
+            clock.monotonic.return_value += sticky.WORKER_TIMEOUT * 0.75
             dispatcher._dispatch(queued, ws_head('live'))
-            clock.monotonic.return_value += 120
+            clock.monotonic.return_value += sticky.WORKER_TIMEOUT * 0.75
             workers[1].sendall(b'L9\n')
             workers[0].sendall(b'A\n' if stall_kind == 'load' else b'L0\n')
             dispatcher._handle_events(dispatcher._selector.select(1))
-            assert queued.fileno() == -1
-            assert not dispatcher._handoffs[0]
-            if stall_kind == 'ack':
-                received.settimeout(1)
-                assert received.recv(1) == b''
-        dispatcher._dispatch(fresh, None)
-        assert len(dispatcher._inflight[1]) == 1
-        dispatcher._dispatch(pinned, ws_head('live'))
-        assert pinned.fileno() == -1
-        assert dispatcher.sessions['live'] == 0
-        workers[0].sendall(b'A\nL0\n')
-        dispatcher._read_control(0)
+            client.sendall(b'x')
+            assert received.recv(1) == b'x'
+            assert queued.fileno() != -1
+            dispatcher._dispatch(fresh, None)
+            assert dispatcher._inflight[1][0].sock is fresh
+            dispatcher._dispatch(pinned, ws_head('live', cookie=1))
+            assert dispatcher._handoffs[0][-1].sock is pinned
+            clock.monotonic.return_value += 120
+            workers[1].sendall(b'L9\n')
+            dispatcher._handle_events(dispatcher._selector.select(1))
+            workers[0].sendall(b'A\nL0\n' if stall_kind == 'ack' else b'L0\n')
+            dispatcher._read_control(0)
+        for conn in (queued, pinned):
+            dispatcher._flush_handoffs(0)
+            assert dispatcher._inflight[0][0].sock is conn
+            receive(workers[0]).close()
+            workers[0].sendall(b'A\n')
+            dispatcher._read_control(0)
         with socket.socket() as retry:
-            dispatcher._dispatch(retry, ws_head('live'))
-            with receive(workers[0]):
-                assert retry.fileno() != -1
+            dispatcher._dispatch(retry, None)
+            assert dispatcher._inflight[0][0].sock is retry
 
 
 @unix_only
-def test_dispatcher_expires_unsent_handoff_despite_load_reports(dispatcher, monkeypatch):
+@pytest.mark.parametrize('reported', [True, False])
+def test_dispatcher_routes_during_slow_startup(dispatcher, monkeypatch, reported):
+    dispatcher, _, workers = dispatcher
+    if reported:
+        workers[0].sendall(b'L0\n')
+        dispatcher._read_control(0)
+    clock = Mock()
+    clock.monotonic.return_value = time.monotonic() + 120
+    monkeypatch.setattr(sticky, 'time', clock)
+    workers[1].sendall(b'L9\n')
+    dispatcher._read_control(1)
+    head = parse_request_head(b'GET / HTTP/1.1\r\nCookie: panel_worker=0\r\n\r\n')
+    with socket.socket() as conn:
+        dispatcher._dispatch(conn, head)
+        expected = 1 if reported else 0
+        assert dispatcher._inflight[expected][0].sock is conn
+
+
+@unix_only
+def test_dispatcher_waits_if_all_workers_are_busy(dispatcher, monkeypatch):
+    dispatcher, _, workers = dispatcher
+    for index, worker in enumerate(workers):
+        worker.sendall(b'L0\n')
+        dispatcher._read_control(index)
+    clock = Mock()
+    clock.monotonic.return_value = time.monotonic() + 120
+    monkeypatch.setattr(sticky, 'time', clock)
+    with socket.socket() as conn:
+        dispatcher._dispatch(conn, None)
+        assert dispatcher._inflight[0][0].sock is conn
+
+
+@unix_only
+def test_dispatcher_restarts_after_unread_report_and_failed_restart(dispatcher):
+    dispatcher, _, workers = dispatcher
+    dispatcher.pids[0] = 100
+    dispatcher.max_restarts = 2
+    workers[0].sendall(b'L0\n')
+    with (
+        patch.object(sticky.os, 'waitpid', side_effect=[(100, 256), (101, 256), (102, 256)]),
+        patch.object(sticky.os, 'fork', side_effect=[101, 102]),
+        pytest.raises(RuntimeError, match='Too many worker restarts'),
+    ):
+        dispatcher._reap()
+
+
+@unix_only
+def test_dispatcher_reassigns_unsent_handoff_despite_load_reports(dispatcher, monkeypatch):
     dispatcher, _, workers = dispatcher
     stall(dispatcher.controls[0])
     with socket.socket() as conn:
@@ -452,9 +529,10 @@ def test_dispatcher_expires_unsent_handoff_despite_load_reports(dispatcher, monk
         clock.monotonic.return_value = time.monotonic() + 120
         monkeypatch.setattr(sticky, 'time', clock)
         workers[0].sendall(b'L0\n')
+        workers[1].sendall(b'L9\n')
         dispatcher._handle_events(dispatcher._selector.select(1))
         assert not dispatcher._handoffs[0]
-        assert conn.fileno() == -1
+        assert dispatcher._inflight[1][0].sock is conn
         assert dispatcher._selector.get_key(dispatcher.controls[0]).events == selectors.EVENT_READ
 
 
@@ -728,12 +806,15 @@ async def test_worker_keeps_live_session_during_churn(dispatcher, monkeypatch, a
     with patch.object(Server, '_start_sticky_workers', return_value=worker):
         server = Server({'/': app_type()}, port=0)
     context = server._tornado.applications['/']
+    request = HTTPServerRequest(
+        start_line=RequestStartLine('GET', '/', 'HTTP/1.1'), headers=HTTPHeaders({'Host': 'localhost'})
+    )
     try:
-        await context.create_session_if_needed('live')
+        await context.create_session_if_needed('live', request)
         dispatcher._read_control(1)
         assert dispatcher.sessions == {'live': 1}
         for session_id in ('one', 'two', 'three'):
-            session = await context.create_session_if_needed(session_id)
+            session = await context.create_session_if_needed(session_id, request)
             await context._discard_session(session, lambda session: True)
             dispatcher._read_control(1)
         assert dispatcher.sessions == {'live': 1}

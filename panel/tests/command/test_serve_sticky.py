@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 
+from http.client import HTTPResponse
 from unittest.mock import Mock
 
 import pytest
@@ -162,20 +163,31 @@ def test_sticky_clients_without_cookie_spread_over_workers(sticky_server):
 
 def test_sticky_waits_for_a_slow_request_head(sticky_server):
     with sticky_server() as p:
-        _, port, _ = start(p)
-        slow = socket.create_connection(('127.0.0.1', port))
-        slow.sendall(b'GET /app HTTP/1.1\r\nHost: 127.0.0.1\r\n')
-        get_page(port)
-        time.sleep(0.3)
-        slow.sendall(b'Cookie: panel_worker=1\r\n\r\n')
-        slow.settimeout(10)
-        response = b''
-        while b'\r\n\r\n' not in response and (chunk := slow.recv(65536)):
-            response += chunk
-        slow.close()
-        response = response.split(b'\r\n\r\n')[0]
-        assert response.startswith(b'HTTP/1.1 200')
-        assert b'panel_worker=' not in response
+        output, port, _ = start(p)
+        with socket.create_connection(('127.0.0.1', port), timeout=10) as slow:
+            slow.sendall(b'GET /app HTTP/1.1\r\nHost: 127.0.0.1\r\n')
+            page, token = get_page(port)
+            worker = page.cookies['panel_worker']
+            slow.sendall(f'Cookie: panel_worker={worker}\r\n\r\n'.encode())
+            with HTTPResponse(slow) as response:
+                response.begin()
+                assert response.status == 200
+                assert 'panel_worker=' not in response.getheader('Set-Cookie', '')
+                slow_token = TOKEN_PATTERN.search(response.read().decode()).group(1)
+        sessions = output.sessions()
+        assert sessions[get_session_id(slow_token)] == sessions[get_session_id(token)]
+
+
+def test_sticky_waits_for_slow_setup(sticky_server, tmp_path):
+    setup = tmp_path / 'setup.py'
+    setup.write_text('import time\nprint("Starting setup", flush=True)\ntime.sleep(12)\n')
+    with sticky_server('--setup', setup) as p:
+        output, port, _ = start(p)
+        output.wait_for(re.compile('Starting setup'), 2)
+        response = requests.get(
+            f'http://127.0.0.1:{port}/app', cookies={'panel_worker': '0'}, timeout=30
+        )
+        assert response.status_code == 200
 
 
 def test_sticky_shutdown_reaps_stopped_worker(sticky_server):

@@ -9,8 +9,7 @@ socket in an ``IOStream`` and passes it to its ``HTTPServer`` as if it
 had accepted the connection itself, so no bytes are proxied.
 
 A page request and the websocket it opens therefore reach the same
-worker, and a browser keeps talking to one worker across reloads and
-reconnects.
+worker. A cookie keeps reloads on that worker while it is responsive.
 """
 from __future__ import annotations
 
@@ -236,6 +235,12 @@ class _Handoff:
 
 
 @dataclass
+class _Queued(_Handoff):
+
+    pinned: bool
+
+
+@dataclass
 class _Pending(_Handoff):
 
     retry_at: float = 0.0
@@ -270,9 +275,9 @@ class StickyDispatcher:
         self.controls: list[socket.socket | None] = [None] * num_procs
         self.sessions: OrderedDict[str, int] = OrderedDict()
         self._buffers = [b''] * num_procs
-        self._ready = [False] * num_procs
-        self._report_deadlines = [time.monotonic() + WORKER_TIMEOUT] * num_procs
-        self._handoffs: list[deque[_Handoff]] = [deque() for _ in range(num_procs)]
+        self._ever_ready = [False] * num_procs
+        self._report_deadlines: list[float | None] = [None] * num_procs
+        self._handoffs: list[deque[_Queued]] = [deque() for _ in range(num_procs)]
         # macOS can discard unread data if the sender closes before recv_fds.
         self._inflight: list[deque[_Handoff]] = [deque() for _ in range(num_procs)]
         self._pending: dict[int, _Pending] = {}
@@ -305,8 +310,7 @@ class StickyDispatcher:
         self.pids[index] = pid
         self.controls[index] = parent
         self.alive[index] = True
-        self._ready[index] = False
-        self._report_deadlines[index] = time.monotonic() + WORKER_TIMEOUT
+        self._report_deadlines[index] = None
         self.loads[index] = 0
         self._buffers[index] = b''
         self._handoffs[index] = deque()
@@ -369,7 +373,7 @@ class StickyDispatcher:
             kind, value = key.data
             if kind == 'control' and mask & selectors.EVENT_READ:
                 self._read_control(value)
-        self._expire_handoffs()
+        self._retry_handoffs()
         for key, mask in events:
             kind, value = key.data
             if kind == 'control':
@@ -419,7 +423,9 @@ class StickyDispatcher:
             self._pending[conn.fileno()] = pending
             assert self._selector is not None
             self._selector.register(conn, selectors.EVENT_READ, ('conn', conn.fileno()))
-            self._peek(pending, final=len(self._pending) > MAX_PENDING)
+            self._peek(pending)
+            if len(self._pending) > MAX_PENDING:
+                self._peek(next(iter(self._pending.values())), final=True)
 
     def _peek(self, pending: _Pending, final: bool = False) -> None:
         try:
@@ -430,7 +436,13 @@ class StickyDispatcher:
             data = b''
         except OSError:
             data = b''
-        head = parse_request_head(data)
+        try:
+            head = parse_request_head(data)
+        except Exception:
+            log.exception('Could not parse request head')
+            self._drop(pending)
+            pending.sock.close()
+            return
         if head is not None:
             self._drop(pending)
             self._dispatch(pending.sock, head)
@@ -466,62 +478,77 @@ class StickyDispatcher:
                 self._peek(pending)
 
     def _responsive(self, index: int, now: float) -> bool:
+        deadline = self._report_deadlines[index]
+        if deadline is None:
+            return True
         inflight = self._inflight[index]
-        return now < self._report_deadlines[index] and (not inflight or now < inflight[0].deadline)
+        queued = self._handoffs[index]
+        return (
+            now < deadline and (not inflight or now < inflight[0].deadline)
+            and (not queued or now < queued[0].deadline)
+        )
 
-    def _expire_handoffs(self) -> None:
+    def _available_workers(self, now: float) -> list[bool]:
+        return [alive and self._responsive(i, now) for i, alive in enumerate(self.alive)]
+
+    def _retry_handoffs(self) -> None:
         now = time.monotonic()
         for index, queue in enumerate(self._handoffs):
-            responsive = self._responsive(index, now)
-            while queue and (not responsive or queue[0].deadline <= now):
-                queue.popleft().sock.close()
-                if not queue:
-                    self._set_writable(index, False)
-            if responsive:
+            if not queue or queue[0].deadline > now:
                 continue
-            for handoff in self._inflight[index]:
-                if handoff.sock.fileno() < 0:
-                    continue
-                # The worker may still receive its copy. Keep the ACK slot in order.
-                try:
-                    handoff.sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                handoff.sock.close()
+            available = self._available_workers(now)
+            if available[index] or not any(available):
+                continue
+            # Only unsent connections without a session can safely change workers.
+            for _ in range(len(queue)):
+                handoff = queue.popleft()
+                if handoff.pinned or handoff.deadline > now:
+                    queue.append(handoff)
+                else:
+                    self._dispatch(handoff.sock, None, available.copy())
+            if not queue:
+                self._set_writable(index, False)
 
-    def _dispatch(self, conn: socket.socket, head: RequestHead | None) -> None:
+    def _dispatch(
+        self, conn: socket.socket, head: RequestHead | None, available: list[bool] | None = None,
+    ) -> None:
         now = time.monotonic()
-        available = [a and self._responsive(i, now) for i, a in enumerate(self.alive)]
-        owner = owner_worker(head, self.alive, self.sessions, self.cookie_name)
-        if owner is not None and not available[owner]:
-            conn.close()
-            return
+        if available is None:
+            available = self._available_workers(now)
+            if not any(available):
+                available = self.alive.copy()
+        session_id = head.session_id if head else None
+        if session_id and session_id in self.sessions:
+            # A busy worker still owns its sessions, even when its IOLoop cannot report.
+            available[self.sessions[session_id]] = True
         while True:
-            index = choose_worker(
-                head, available, self.loads, self.sessions, self.cookie_name, self._next
-            )
+            try:
+                index = choose_worker(
+                    head, available, self.loads, self.sessions, self.cookie_name, self._next
+                )
+            except Exception:
+                log.exception('Could not select worker for request')
+                conn.close()
+                return
             if index is None:
                 conn.close()
                 return
             queue = self._handoffs[index]
-            if queue or len(self._inflight[index]) >= MAX_INFLIGHT_HANDOFFS:
-                if len(queue) >= MAX_QUEUED_HANDOFFS:
-                    if index == owner:
-                        # Serving it elsewhere would create a second
-                        # session; refuse so the client retries.
-                        conn.close()
-                        return
-                    available[index] = False
-                    continue
-                queue.append(_Handoff(conn, now + WORKER_TIMEOUT))
-                return
-            sent = self._send_handoff(index, conn)
-            if sent is None:
+            if len(queue) >= MAX_QUEUED_HANDOFFS:
+                if index == owner_worker(head, self.alive, self.sessions, self.cookie_name):
+                    conn.close()
+                    return
                 available[index] = False
                 continue
-            if not sent:
-                queue.append(_Handoff(conn, now + WORKER_TIMEOUT))
+            if not queue and len(self._inflight[index]) < MAX_INFLIGHT_HANDOFFS:
+                sent = self._send_handoff(index, conn)
+                if sent is None:
+                    available[index] = False
+                    continue
+                if sent:
+                    return
                 self._set_writable(index, True)
+            queue.append(_Queued(conn, now + WORKER_TIMEOUT, bool(session_id)))
             return
 
     def _send_handoff(self, index: int, conn: socket.socket) -> bool | None:
@@ -580,7 +607,7 @@ class StickyDispatcher:
                     self._set_writable(index, True)
                 self._inflight[index].popleft().sock.close()
             elif kind == b'L' and payload.isascii() and payload.isdigit():
-                self._ready[index] = True
+                self._ever_ready[index] = True
                 self._report_deadlines[index] = time.monotonic() + WORKER_TIMEOUT
                 self.loads[index] = int(payload)
             elif kind == b'S' and payload:
@@ -628,12 +655,15 @@ class StickyDispatcher:
                 continue
             index = self.pids.index(pid)
             self.pids[index] = None
+            if not self._ever_ready[index]:
+                # The worker may have reported readiness after the last select().
+                self._read_control(index)
             self._lost(index)
             code = os.waitstatus_to_exitcode(status)
             if code == 0 or self._stopping:
                 log.info('Worker %d (pid %d) exited', index, pid)
                 continue
-            if not self._ready[index]:
+            if not self._ever_ready[index]:
                 raise RuntimeError(f'Worker {index} exited with {code} during startup')
             if self._restarts >= self.max_restarts:
                 raise RuntimeError('Too many worker restarts, giving up')
