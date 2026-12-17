@@ -516,7 +516,10 @@ class _state(param.Parameterized):
     def _add_busy_event(self, event_id: str) -> None:
         with self._busy_lock:
             self._busy_counter[event_id] = time.monotonic()
-            self._schedule_busy_cleanup()
+            cleanup = self._prepare_busy_cleanup()
+        if cleanup is not None:
+            # An eager task factory runs cleanup immediately, taking _busy_lock again.
+            cleanup.start()
         self._sync_busy()
 
     def _remove_busy_event(self, event_id: str) -> None:
@@ -547,16 +550,16 @@ class _state(param.Parameterized):
             finally:
                 self._busy_notify_lock.release()
 
-    def _schedule_busy_cleanup(self) -> None:
+    def _prepare_busy_cleanup(self) -> PeriodicCallback | None:
         if _state._busy_cleanup_scheduled:
-            return
+            return None
         if self._on_loop_thread:
             try:
                 asyncio.get_running_loop()
             except RuntimeError:
                 # PeriodicCallback.start() would silently never run without a
                 # running loop, so leave it unscheduled and retry on the next event.
-                return
+                return None
         from .callbacks import PeriodicCallback
         _state._busy_cleanup_scheduled = PeriodicCallback(
             background=True,
@@ -564,7 +567,7 @@ class _state(param.Parameterized):
             session_scoped=False,
             period=10000
         )
-        _state._busy_cleanup_scheduled.start()
+        return _state._busy_cleanup_scheduled
 
     @param.depends('busy', watch=True)
     def _update_busy(self) -> None:

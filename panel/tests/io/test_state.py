@@ -268,9 +268,20 @@ def test_busy_cleanup_not_scheduled_without_running_loop():
     assert _state._busy_cleanup_scheduled is None
 
 
-async def test_busy_cleanup_scheduled_with_running_loop():
-    state._add_busy_event('loop')
-    state._remove_busy_event('loop')
+@pytest.mark.timeout(10, method='thread')
+@pytest.mark.parametrize('task_factory', [None, asyncio.eager_task_factory])
+async def test_busy_cleanup_scheduled_with_running_loop(task_factory):
+    """Textual starts tasks eagerly, so cleanup can run before the first busy event returns."""
+    loop = asyncio.get_running_loop()
+    previous = loop.get_task_factory()
+    loop.set_task_factory(task_factory)
+    try:
+        state._add_busy_event('loop')
+        assert state.busy
+        state._remove_busy_event('loop')
+        assert not state.busy
+    finally:
+        loop.set_task_factory(previous)
 
     cleanup = _state._busy_cleanup_scheduled
     assert cleanup is not None
