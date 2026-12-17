@@ -938,32 +938,44 @@ class _state(param.Parameterized):
         Blocks expiration of the current session, if used as a context manager
         it will be unblocked afterwards.
         """
-        if self.curdoc is None or self.curdoc.session_context is None:
+        session = self._current_session()
+        if session is None:
             @contextmanager
             def noop():
                 yield
             return noop()
 
-        for session in self.curdoc.session_context.server_context.sessions:
-            session.block_expiration()
+        self._on_session_loop(session.block_expiration)
 
         @contextmanager
         def unblock():
             try:
                 yield
             finally:
-                for session in self.curdoc.session_context.server_context.sessions:
-                    session.unblock_expiration()
+                self._on_session_loop(session.unblock_expiration)
         return unblock()
 
     def unblock_expiration(self):
         """
         Unblock the expiration of the current session.
         """
-        if self.curdoc is None or self.curdoc.session_context is None:
-            return
-        for session in self.curdoc.session_context.server_context.sessions:
-            session.unblock_expiration()
+        session = self._current_session()
+        if session is not None:
+            self._on_session_loop(session.unblock_expiration)
+
+    def _current_session(self) -> ServerSession | None:
+        return getattr(getattr(self.curdoc, 'session_context', None), 'session', None)
+
+    def _on_session_loop(self, callback: Callable[[], None]) -> None:
+        # Bokeh only reads and updates the session's expiration counter
+        # on its event loop, without a lock
+        loop = self._document_loop(self.curdoc)
+        if loop is None or self._on_loop_thread:
+            callback()
+        elif isinstance(loop, asyncio.AbstractEventLoop):
+            loop.call_soon_threadsafe(callback)
+        else:
+            loop.add_callback(callback)
 
     def cancel_task(self, name: str, wait: bool=False):
         """
@@ -1084,11 +1096,12 @@ class _state(param.Parameterized):
         """
         Stop all servers and clear them from the current state.
         """
-        for server_id in self._servers:
-            if server_id in self._threads:
-                self._threads[server_id].stop()
+        # Copied since threaded servers register themselves meanwhile
+        for server_id, (server, _, _) in self._servers.copy().items():
+            thread = self._threads.get(server_id)
+            if thread is not None:
+                thread.stop()
                 continue
-            server = self._servers[server_id][0]
             if hasattr(server, 'should_exit'):
                 # uvicorn.Server has no stop method, setting the exit flag is
                 # the only way to shut it down from the outside.
@@ -1413,8 +1426,10 @@ class _state(param.Parameterized):
         """
         Returns the OAuth access_token if enabled.
         """
-        if self.user in self._oauth_user_overrides and 'access_token' in self._oauth_user_overrides[self.user]:
-            return self._oauth_user_overrides[self.user]['access_token']
+        user = self.user
+        overrides = self._oauth_user_overrides.get(user) if user is not None else None
+        if overrides and 'access_token' in overrides:
+            return overrides['access_token']
         access_token = self._decode_cookie('access_token')
         if not access_token:
             return None
@@ -1686,8 +1701,10 @@ class _state(param.Parameterized):
         """
         Returns the OAuth refresh_token if enabled and available.
         """
-        if self.user in self._oauth_user_overrides and 'refresh_token' in self._oauth_user_overrides:
-            return self._oauth_user_overrides[self.user]['refresh_token']
+        user = self.user
+        overrides = self._oauth_user_overrides.get(user) if user is not None else None
+        if overrides and 'refresh_token' in overrides:
+            return overrides['refresh_token']
         refresh_token = self._decode_cookie('refresh_token')
         if not refresh_token:
             return None

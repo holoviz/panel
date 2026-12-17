@@ -89,8 +89,9 @@ from .admin_auth import (
 from .application import build_applications
 from .auth import configure_auth
 from .document import (  # noqa
-    _cleanup_doc, _owning_document_lock, _run_owning_document_lock,
-    _send_pending_patches_tracked, init_doc, unlocked, with_lock,
+    _cleanup_doc, _hold_for_threaded_holders, _owning_document_lock,
+    _run_owning_document_lock, _send_pending_patches_tracked, init_doc,
+    unlocked, with_lock,
 )
 from .liveness import LivenessHandler
 from .loading import _loading_css_classes
@@ -993,6 +994,14 @@ def sanitize_token_argument(app: t.Any, context: t.Any, request: t.Any) -> None:
     request.arguments['bokeh-token'] = [client_token(app, context, request, token).encode('utf-8')]
 
 
+# Sessions being created for reuse, by event loop and session key
+_PENDING_SESSIONS: dict[tuple[asyncio.AbstractEventLoop, t.Any], asyncio.Future] = {}
+
+
+def _default_session_key(request: t.Any) -> tuple[str, str]:
+    return (request.path, request.arguments.get('theme', [b'default'])[0].decode('utf-8', 'replace'))
+
+
 async def resolve_session(
     request: t.Any,
     create_session: Callable[[], Awaitable[ServerSession]],
@@ -1013,30 +1022,57 @@ async def resolve_session(
     app_route: str
         The route of the application serving the request.
     """
+    session, _ = await _resolve_session(request, create_session, path, app_route)
+    return session
+
+
+async def _resolve_session(
+    request: t.Any,
+    create_session: Callable[[], Awaitable[ServerSession]],
+    path: str | None = None, app_route: str | None = None
+) -> tuple[ServerSession, bool]:
+    """
+    Resolves the session like resolve_session and also returns whether
+    it is a session reused from another request.
+    """
     from ..config import config
+    if not config.reuse_sessions:
+        return await create_session(), False
     app_path: str = request.path if path is None else path
     # A reused session keeps the page it rendered first, and an app
     # handling its subpaths renders a different page on each of them,
     # which would each be cached for good, so only its root is reused.
     subpath = subpath_param(app_route)
-    reuse = config.reuse_sessions and not (
-        subpath and getattr(request, 'route_params', {}).get(subpath)
-    )
-    if not reuse:
-        return await create_session()
-    session = None
-    if app_path in state._session_key_funcs:
-        key = state._session_key_funcs[app_path](request)
+    if subpath and getattr(request, 'route_params', {}).get(subpath):
+        return await create_session(), False
+    key_func = state._session_key_funcs.get(app_path) or config.session_key_func or _default_session_key
+    key = key_func(request)
+    while True:
         session = state._sessions.get(key)
-    if session is None:
-        session = await create_session()
-        with set_curdoc(session.document):
-            key_func = config.session_key_func or (lambda r: (r.path, r.arguments.get('theme', [b'default'])[0].decode('utf-8', 'replace')))
+        if session is not None:
+            return session, True
+        # Requests arriving while the session is created await it, rather
+        # than each creating one that all but the last then leak.
+        loop = asyncio.get_running_loop()
+        pending = _PENDING_SESSIONS.get((loop, key))
+        if pending is None:
+            break
+        session = await asyncio.shield(pending)
+        if session is not None:
+            return session, True
+    future = _PENDING_SESSIONS[(loop, key)] = loop.create_future()
+    session = None
+    try:
+        created = await create_session()
+        with set_curdoc(created.document):
+            created.block_expiration()
             state._session_key_funcs[app_path] = key_func
-            key = key_func(request)
-            state._sessions[key] = session
-            session.block_expiration()
-    return session
+            state._sessions[key] = session = created
+    finally:
+        del _PENDING_SESSIONS[(loop, key)]
+        # Waiters create their own session if this one failed
+        future.set_result(session)
+    return session, False
 
 
 _REGEX_TOKENS = ('(', ')', '[', ']', '{', '}', '?', '+', '*', '|', '\\', '^', '$')
@@ -1195,6 +1231,22 @@ def _skip_patch_connection(document_patched):
     wrapper._panel_skips_patch_connection = True  # type: ignore[attr-defined]
     return wrapper
 
+
+def _hold_while_threads_hold(document_patched):
+    """
+    Bokeh raises for a change made outside the Document lock while the
+    Document is not held. Worker threads inside ``hold`` may have joined
+    a hold another context has since released, so their changes are
+    held for the last of them to release instead.
+    """
+    @wraps(document_patched)
+    def wrapper(self, event):
+        if self._pending_writes is None and _hold_for_threaded_holders(self.document, event):
+            return
+        return document_patched(self, event)
+    wrapper._panel_holds_for_threads = True  # type: ignore[attr-defined]
+    return wrapper
+
 # Record which context holds the document lock so state._unblocked can
 # tell the holder apart from other threads while the lock is taken.
 if not getattr(ServerSession.with_document_locked.__wrapped__, '_panel_tracks_lock', False):  # type: ignore[attr-defined]
@@ -1245,6 +1297,10 @@ if not getattr(ServerSession._send_pending_patches, '_panel_tracks_unwritten', F
 
 if not getattr(ServerSession._document_patched, '_panel_skips_patch_connection', False):
     ServerSession._document_patched = _skip_patch_connection(  # type: ignore[method-assign]
+        ServerSession._document_patched
+    )
+if not getattr(ServerSession._document_patched, '_panel_holds_for_threads', False):
+    ServerSession._document_patched = _hold_while_threads_hold(  # type: ignore[method-assign]
         ServerSession._document_patched
     )
 
@@ -1534,10 +1590,11 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
     @authenticated  # type: ignore
     async def get_session(self) -> ServerSession:
         _bind_handler_user(self)
-        return await resolve_session(
+        session, self._reused_session = await _resolve_session(
             self.request, partial(_get_owned_session, self, super().get_session),  # type: ignore
             app_route=self.application_context.url
         )
+        return session
 
     def _generate_token_payload(self) -> TokenPayload:
         payload = token_payload_for_request(self.application, self.request)
@@ -1599,10 +1656,9 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
                 return
 
         app = self.application
-        key_func = state._session_key_funcs.get(self.request.path, lambda r: r.path)
-        old_request = key_func(self.request) in state._sessions
+        self._reused_session = False
         session = await self.get_session()
-        if old_request and state._sessions.get(key_func(self.request)) is session:
+        if self._reused_session:
             session_id = generate_session_id(
                 secret_key=self.application.secret_key,
                 signed=self.application.sign_sessions

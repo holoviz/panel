@@ -18,6 +18,7 @@ from panel.io.callbacks import PeriodicCallback
 from panel.io.document import MockSessionContext
 from panel.io.state import _state, set_curdoc, state
 from panel.pane import Markdown
+from panel.tests.util import serve_and_request, wait_until
 from panel.widgets import TextInput
 
 
@@ -386,6 +387,57 @@ def test_session_info_concurrent_session_destruction_is_not_lost():
 
     assert state.session_info['live'] == 0
     assert all(s['ended'] is not None for s in state.session_info['sessions'].values())
+
+
+@pytest.mark.xdist_group(name="server")
+def test_block_expiration_from_thread_blocks_current_session_only():
+    docs = []
+
+    def app():
+        docs.append(state.curdoc)
+        return Markdown('a')
+
+    serve_and_request(app, n=2)
+    wait_until(lambda: len(docs) == 2)
+    sessions = [doc.session_context.session for doc in docs]
+
+    def in_thread(fn):
+        def run():
+            with set_curdoc(docs[0]):
+                fn()
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join(5)
+
+    in_thread(state.block_expiration)
+    wait_until(lambda: sessions[0]._expiration_blocked_count == 1)
+    assert sessions[1]._expiration_blocked_count == 0
+
+    in_thread(state.unblock_expiration)
+    wait_until(lambda: sessions[0]._expiration_blocked_count == 0)
+
+
+def test_refresh_token_from_user_overrides(monkeypatch):
+    monkeypatch.setattr(_state, 'user', property(lambda self: 'alice'))
+    monkeypatch.setitem(state._oauth_user_overrides, 'alice', {'refresh_token': 'refresh'})
+
+    assert state.refresh_token == 'refresh'
+
+
+def test_kill_all_servers_while_server_registers(monkeypatch):
+    monkeypatch.setattr(_state, '_servers', {})
+
+    class Server:
+        def stop(self):
+            # A threaded server registers itself meanwhile
+            thread = threading.Thread(
+                target=state._servers.update, args=({'late': (Server(), None, []),},)
+            )
+            thread.start()
+            thread.join(5)
+
+    state._servers['first'] = (Server(), None, [])
+    state.kill_all_servers()
 
 
 def _session_doc():

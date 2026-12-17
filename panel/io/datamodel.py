@@ -270,8 +270,9 @@ def create_linked_datamodel(obj, root=None):
             else:
                 ref = None
 
-            if ref and ref in state._views:
-                _, root_model, doc, comm = state._views[ref]
+            view = state._views.get(ref) if ref else None
+            if view is not None:
+                _, root_model, doc, comm = view
                 if comm or state._unblocked(doc) or not doc.session_context:
                     with unlocked():
                         model.update(**update)
