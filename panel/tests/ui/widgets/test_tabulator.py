@@ -1190,8 +1190,11 @@ def test_tabulator_header_filter_list_dismissed_with_its_modal(page):
         modal.open = True
         page.locator('.tabulator-header-filter input').click()
         expect(items).to_have_count(2)
+        # The browser reports every toggle back, so let it arrive before the next
+        page.wait_for_timeout(200)
         modal.open = False
         expect(items).to_have_count(0)
+        page.wait_for_timeout(200)
 
 
 @pytest.mark.parametrize('key', ['Tab', 'Shift+Tab'])
