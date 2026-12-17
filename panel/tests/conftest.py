@@ -59,6 +59,9 @@ JUPYTER_PORT = 8887
 JUPYTER_TIMEOUT = 15 # s
 JUPYTER_PROCESS = None
 
+# https://github.com/python/cpython/issues/160429
+PROACTOR_RESET_BUG = sys.version_info < (3, 14, 11) or (3, 15) <= sys.version_info < (3, 15, 3)
+
 if os.name != 'nt':
     import resource
 
@@ -175,6 +178,13 @@ def pytest_configure(config):
     for marker, info in optional_markers.items():
         config.addinivalue_line("markers",
                                 "{}: {}".format(marker, info['marker-descr']))
+    if config.option.ui and PROACTOR_RESET_BUG:
+        # After a reset on Windows, raising in __del__ skips the final socket close.
+        config.addinivalue_line(
+            'filterwarnings',
+            r'ignore:unclosed transport <_ProactorSocketTransport closing fd=(-1|[0-9]+)>$'
+            r':ResourceWarning:asyncio\.proactor_events$',
+        )
     if config.option.jupyter and not port_open(JUPYTER_PORT):
         start_jupyter()
 

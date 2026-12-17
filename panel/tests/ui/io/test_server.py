@@ -1,3 +1,7 @@
+import asyncio
+import gc
+
+from unittest.mock import Mock
 from urllib.parse import quote
 
 import pytest
@@ -10,8 +14,12 @@ from panel import config, state
 from panel.layout import Column
 from panel.pane import Markdown
 from panel.template import BootstrapTemplate
+from panel.tests.conftest import PROACTOR_RESET_BUG
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import Button, IntSlider
+
+if PROACTOR_RESET_BUG:
+    from asyncio.proactor_events import _ProactorSocketTransport
 
 pytestmark = pytest.mark.ui
 
@@ -95,6 +103,22 @@ def test_fastapi_server(page, server_implementation):
     slider = IntSlider(label="Slider", start=0, end=10, value=3)
     serve_component(page, slider)
     expect(page.locator(".noUi-target")).to_be_visible()
+
+
+@pytest.mark.skipif(not PROACTOR_RESET_BUG, reason='CPython handles the reset during shutdown')
+def test_proactor_socket_closes_after_peer_reset():
+    """A reset during shutdown leaves the finalizer responsible for closing the socket."""
+    sock = Mock()
+    sock.fileno.return_value = 740
+    sock.shutdown.side_effect = ConnectionResetError
+    transport = _ProactorSocketTransport(Mock(), sock, asyncio.Protocol())
+    transport.close()
+    with pytest.raises(ConnectionResetError):
+        transport._call_connection_lost(None)
+
+    del transport
+    gc.collect()
+    sock.close.assert_called_once()
 
 
 def test_server_dynamic_layout_with_bokeh_model_mutation(page):
