@@ -460,6 +460,21 @@ def test_function_app_schedules_onload_once(monkeypatch):
     assert scheduled == [doc]
 
 
+def test_onload_sees_pending_browser_info():
+    doc = _session_doc()
+    calls = []
+    with set_curdoc(doc), config.set(browser_info=True):
+        browser = state.browser_info
+        model = browser.get_root(doc)
+        doc.add_root(model)
+        state.onload(lambda: calls.append((browser.language, browser.webgl)))
+
+        model.update(language='en', webgl=False)
+        state._on_load(doc)
+
+    assert calls == [('en', False)]
+
+
 def test_second_onload_does_not_mark_document_loaded_early():
     doc = _session_doc()
     with set_curdoc(doc), ThreadPoolExecutor(1) as pool:

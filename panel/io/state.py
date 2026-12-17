@@ -698,6 +698,11 @@ class _state(param.Parameterized):
         from .document import _dispatch_unconnected_events
         _dispatch_unconnected_events(doc)
 
+        # DocumentReady can arrive before the browser info debounce expires.
+        browser = self._browsers.get(doc)
+        if browser is not None and doc in browser._events:
+            browser._change_event(doc)
+
         with self._onload_lock:
             if doc not in self._onload:
                 self._loaded[doc] = True

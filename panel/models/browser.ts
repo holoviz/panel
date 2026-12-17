@@ -8,35 +8,36 @@ export class BrowserInfoView extends View {
   override initialize(): void {
     super.initialize()
 
+    const info: Partial<BrowserInfo.Attrs> = {device_pixel_ratio: window.devicePixelRatio}
     if (window.matchMedia != null) {
       const darkModeMediaQuery = window.matchMedia("(prefers-color-scheme: dark)")
       darkModeMediaQuery.addEventListener("change", (e) => {
         this.model.dark_mode = e.matches
       })
-      this.model.dark_mode = darkModeMediaQuery.matches
+      info.dark_mode = darkModeMediaQuery.matches
     }
-    this.model.device_pixel_ratio = window.devicePixelRatio
     if (navigator != null) {
-      this.model.language = navigator.language
-      this.model.webdriver = navigator.webdriver
+      info.language = navigator.language
+      info.webdriver = navigator.webdriver
     }
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
     if (timezone != null) {
-      this.model.timezone = timezone
+      info.timezone = timezone
     }
     const timezone_offset = new Date().getTimezoneOffset()
     if (timezone_offset != null) {
-      this.model.timezone_offset = timezone_offset
+      info.timezone_offset = timezone_offset
     }
     try {
       const canvas = document.createElement("canvas")
-      this.model.webgl = !!(
+      info.webgl = !!(
         window.WebGLRenderingContext &&
           (canvas.getContext("webgl") || canvas.getContext("experimental-webgl"))
       )
     } catch (e) {
-      this.model.webgl = false
+      info.webgl = false
     }
+    this.model.setv(info)
     this._has_finished = true
     this.notify_finished()
   }
