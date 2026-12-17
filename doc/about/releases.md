@@ -3,62 +3,69 @@
 ## Version 1.12.0
 
 <!-- TODO: Add the release date. -->
-<!-- TODO: Add release fixes as they merge: #9356, #9359, #9360, #9361, #9362, #9363, #9364 and #9366 (follow-up to #9347). -->
+<!-- TODO: Add release fixes as they merge: #9356, #9359, #9360, #9361, #9362, #9363, #9364, #9365 and #9366 (follow-up to #9347). -->
 
-Panel 1.12.0 lets you bookmark a page within an app and use the browser's Back and Forward buttons to return to it. For example, opening `/app/projects/alpha` can set the app's `project` parameter to `'alpha'`. When you serve an app with several processes, Panel now routes a session's page and WebSocket to the same worker by default.
+Panel 1.12.0 lets you bookmark a page within an app and use the browser's Back and Forward buttons to return to it. For example, opening `/app/projects/alpha` can set the app's `project` parameter to `'alpha'`. On POSIX, `panel serve --num-procs N` now defaults to sticky routing.
 
-`CodeEditor` can suggest completions from a Python function and apply edits that users can undo. In a chat app, users can queue follow-up messages while a response is still streaming. This release also fixes a number of races in apps that run callbacks on several threads or share components between sessions.
+`CodeEditor` can suggest completions from a Python function and apply edits that users can undo. In a chat app, users can queue follow-up messages while a response is still streaming. Panel also fixes race conditions in apps that run callbacks on several threads or share components between sessions.
 
-If you're upgrading, `Perspective` grids are now editable by default and `Tabulator` headers follow the alignment of the cells below them. Panel now requires `param>=2.5.0,<3.0` and supports panel-material-ui 0.18.
+If you're upgrading, `Perspective` grids are now editable by default. `Tabulator` headers follow the alignment of the cells below them and boolean columns show ticks for true values. `pn.state.block_expiration()` now keeps only the current session alive. Panel requires `param>=2.5.0,<3.0` and supports panel-material-ui 0.18.
 
 Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @chiruu12, @JoeyTan21 and @TheoMathurin, and a warm welcome to our first-time contributors @abdullahbukhari006, @dineshjingar2001, @Evaloric-ZA, @FrustratedBoy420, @goul4rt, @khushalx, @MahnoorAhmed999, @MohamedO6, @riturajthakur1, @varun1006 and @Vishaltripathi1603.
 
 ### 🚀 Features
 
-* Map parameters to the URL path with `pn.state.location.sync_path(obj, '/projects/{project}')`. Serve the app with `panel serve app.py --subpaths` or `pn.serve(app, subpaths=True)` so a bookmarked path also works on reload. Use `location.url()` to build links relative to the app and `location.navigate()` to change the path, query and fragment in one history entry ([#9209](https://github.com/holoviz/panel/pull/9209), [#9267](https://github.com/holoviz/panel/pull/9267))
-* Add `focus()`, `goto()`, a two-way `cursor` and undoable `replace()` edits to `CodeEditor`. Supply `completions` as a list or a Python function of the prefix, and set `run_key` and `format_key` to trigger the `run` and `format` events ([#9323](https://github.com/holoviz/panel/pull/9323))
+* Map parameters to the URL path with `pn.state.location.sync_path(obj, '/projects/{project}')`. Serve the app with `panel serve app.py --subpaths` or `pn.serve(app, subpaths=True)` so a bookmarked path also works on reload. Use `location.url()` to build links relative to the app and `location.navigate()` to change the path, query and fragment in one history entry ([#9209](https://github.com/holoviz/panel/pull/9209), [#9267](https://github.com/holoviz/panel/pull/9267), [#9270](https://github.com/holoviz/panel/pull/9270))
+  * With `--subpaths`, `authorize_callback` receives the full request path. Check both the protected route and its subpaths, e.g. `path == '/admin' or path.startswith('/admin/')`
+* Add `focus()`, `goto()`, a two-way `cursor` and undoable `replace()` edits to `CodeEditor`. Supply `completions` as a list or a Python function of the prefix, and set `run_key` and `format_key` to trigger the `run` and `format` events ([#9323](https://github.com/holoviz/panel/pull/9323), [#9332](https://github.com/holoviz/panel/pull/9332), [#9333](https://github.com/holoviz/panel/pull/9333))
 * Set `when_busy='queue'` on `ChatFeed` or `ChatInterface` to hold new messages until the current callback finishes. The default is still `'block'`, and `'interrupt'` is equivalent to `adaptive=True` ([#9288](https://github.com/holoviz/panel/pull/9288))
-* Add WebGL charts to `Perspective`, including box plots, density plots and maps. Existing `d3_*` plugin names select the corresponding new charts, and the pane follows the app's theme unless you set `theme` explicitly ([#9251](https://github.com/holoviz/panel/pull/9251))
+* Add WebGL charts to `Perspective`, including box plots, density plots and maps. Existing `d3_*` plugin names select the corresponding new charts ([#9251](https://github.com/holoviz/panel/pull/9251))
 
 ### ⚠️ Behaviour changes
 
 * On POSIX, `panel serve --num-procs N` now uses sticky routing so a reconnect can return to the worker that owns the session. Pass `--num-procs-mode shared` to keep the previous behaviour. Panel warns and falls back to shared mode with TLS or `--unix-socket` ([#9329](https://github.com/holoviz/panel/pull/9329))
-* Back and Forward now update parameters synced with the path or query string. `pn.state.location.query_params` reflects the current query. Use `navigate(query=...)` to replace the entire query or `update_query()` to change individual keys. Pass `replace=True` to `sync()`, `sync_path()` or `navigate()` to avoid adding a history entry. Changing the theme in a Fast template no longer adds one ([#9209](https://github.com/holoviz/panel/pull/9209), [#9214](https://github.com/holoviz/panel/pull/9214))
-* `Perspective` now honours `editable=True`, the default, so users can edit datagrid cells. Edits stay in the browser and do not update the Python data. Set `editable=False` for a read-only grid ([#9251](https://github.com/holoviz/panel/pull/9251))
-* `Tabulator` headers now follow their column's alignment. Set `header_align='left'` for the old alignment. Boolean columns now show a tick for true and a blank for false unless you supply a formatter ([#9232](https://github.com/holoviz/panel/pull/9232), [#9233](https://github.com/holoviz/panel/pull/9233))
+* A route such as `/files/{name:path}` now also matches `/files`. Tornado checks static files and other server endpoints first. Among equally specific app routes, it tries routes ending in `{name:path}` last. Unmatched optional groups no longer appear as `"None"` in `pn.state.route_params` ([#9209](https://github.com/holoviz/panel/pull/9209))
+* Back and Forward now update parameters synced with the path or query string. `pn.state.location.query_params` reflects the current query, but `pn.state.rel_path` no longer changes with the pathname. Use `navigate(query=...)` to replace the entire query or `update_query()` to change individual keys. Pass `replace=True` to `sync()`, `sync_path()` or `navigate()` to avoid adding a history entry. Changing the theme in a Fast template no longer adds one ([#9209](https://github.com/holoviz/panel/pull/9209), [#9214](https://github.com/holoviz/panel/pull/9214))
+* `Perspective` now honours `editable=True`, the default, so users can edit datagrid cells. Edits stay in the browser and do not update the Python data. For a read-only grid, set `editable=False` and use `selectable` to control row selection. Unless you set `theme`, the pane follows `pn.config.theme` ([#9251](https://github.com/holoviz/panel/pull/9251))
+* `Tabulator` headers now follow their column's alignment. Set `header_align='left'` for the old alignment. Boolean columns now show a tick for true and a blank for false unless you supply a formatter. Users can no longer sort by the generated expand or button columns ([#9232](https://github.com/holoviz/panel/pull/9232), [#9233](https://github.com/holoviz/panel/pull/9233))
 * `Tabulator` and the `DataFrame` widget now validate `value` before assignment. Pass an eager DataFrame supported by Narwhals or `None`. A Series, dictionary or lazy frame raises `ValueError` and leaves the previous value in place ([#9216](https://github.com/holoviz/panel/pull/9216))
 * Sliders, numeric inputs and `Player` now reject `step <= 0` with a `ValueError`. Assigning to `GridSpec` with a negative index, an empty or reversed slice or a slice step other than 1 raises `IndexError` ([#9265](https://github.com/holoviz/panel/pull/9265), [#9264](https://github.com/holoviz/panel/pull/9264))
 * Image, PDF, audio and video panes now validate changes to `object` just as they do on construction and keep the previous object if the new one is invalid ([#9293](https://github.com/holoviz/panel/pull/9293))
 * `pn.state.block_expiration()` and `pn.state.unblock_expiration()` now affect only the current session. Call them in each session you want to keep alive ([#9347](https://github.com/holoviz/panel/pull/9347))
+* `location.sync(obj)` now skips parameters that cannot be represented safely in the URL. Explicitly syncing a file-backed pane's `object` or a `FileDownload` widget's `file` or `data` raises `ValueError` ([#9292](https://github.com/holoviz/panel/pull/9292))
+* Chat now renders typed or edited messages and uploaded `text/*` files as Markdown by default, so typing an image URL leaves it as text. Only text panes and text inputs show the edit icon ([#9294](https://github.com/holoviz/panel/pull/9294))
+* For generators, the loading indicator now clears after the first yield instead of waiting for the generator to finish ([#9245](https://github.com/holoviz/panel/pull/9245))
+* `panel serve` imports only the REST provider requested with `--rest-provider`. If your app relies on import side effects from another provider, import it explicitly ([#9261](https://github.com/holoviz/panel/pull/9261))
 
 ### ✨ Enhancements
 
 * Extend `pn.ui` with `Folium` and `WebP`, and with `NavigationRail`, `Table`, `Traceback` and `CommandPalette` when the installed version of panel-material-ui provides them ([#9296](https://github.com/holoviz/panel/pull/9296), [#9211](https://github.com/holoviz/panel/pull/9211), [#9241](https://github.com/holoviz/panel/pull/9241), [#9262](https://github.com/holoviz/panel/pull/9262), [#9295](https://github.com/holoviz/panel/pull/9295))
 * Set `code_theme` on `Markdown` and `CodeEditor` to use the same syntax highlighting in both. Choose a preset such as `'github'` that follows the page's light or dark mode, a Pygments style or a pair of styles. `panel.theme.code.code_theme_palettes()` returns the resolved colours ([#9255](https://github.com/holoviz/panel/pull/9255), [#9269](https://github.com/holoviz/panel/pull/9269), [#9268](https://github.com/holoviz/panel/pull/9268))
-* Show the visible row range and total row count on paginated `Tabulator` tables. Set `page_size_options` to let users choose the number of rows per page and `placeholder` to show a message when the table is empty ([#9233](https://github.com/holoviz/panel/pull/9233), [#9313](https://github.com/holoviz/panel/pull/9313))
+* Show the visible row range and total row count on paginated `Tabulator` tables. Set `page_size_options` to let users choose the number of rows per page and `placeholder` to show plain text when the table is empty ([#9233](https://github.com/holoviz/panel/pull/9233), [#9313](https://github.com/holoviz/panel/pull/9313), [#9270](https://github.com/holoviz/panel/pull/9270))
 * Read the labels of `Tabs` and `Accordion` in order with `labels`, and inspect the pane currently displayed by a bound function or reference with `current_pane` ([#9212](https://github.com/holoviz/panel/pull/9212), [#9222](https://github.com/holoviz/panel/pull/9222))
 * Let designs supply components by role through `Design.component_roles` and `Design.resolve_role()`. Panel uses the `'traceback'` role to display errors ([#9254](https://github.com/holoviz/panel/pull/9254))
 * Declare imports in `ReactiveESM._esm_externals` to let the browser resolve them from the import map instead of bundling a second copy with `panel compile` ([#9230](https://github.com/holoviz/panel/pull/9230))
 
 ### ⚡ Performance
 
-* With Param 2.6, watch reactive expressions directly in function and method panes and `refs=` instead of adding a watcher to every input. Release dependency watchers when the pane is collected ([#9326](https://github.com/holoviz/panel/pull/9326), [#9324](https://github.com/holoviz/panel/pull/9324))
-* Reuse the current pane when it still has the highest priority for a bound function's new result. Returning plain text and then SVG markup still switches panes even though both are strings ([#9327](https://github.com/holoviz/panel/pull/9327), [#9358](https://github.com/holoviz/panel/pull/9358))
+* Once Param 2.6 is released, Panel will watch reactive expressions directly in function and method panes and in `refs=` instead of watching every input ([#9326](https://github.com/holoviz/panel/pull/9326))
 * Detach removed models without walking the entire Bokeh document and apply design styles only to newly added children ([#9224](https://github.com/holoviz/panel/pull/9224), [#9225](https://github.com/holoviz/panel/pull/9225))
 * Share columns with Bokeh instead of keeping extra copies when streaming and patching `Perspective` data ([#9218](https://github.com/holoviz/panel/pull/9218))
-* Load REST providers only when requested and avoid recording duplicate extensions on repeated calls to `pn.extension()` ([#9261](https://github.com/holoviz/panel/pull/9261), [#9319](https://github.com/holoviz/panel/pull/9319))
+* Avoid recording duplicate extensions on repeated calls to `pn.extension()` ([#9319](https://github.com/holoviz/panel/pull/9319))
 
 ### 🔒 Security
 
-* Reject dot segments in synced paths and prevent navigation to other origins. When using `--subpaths`, check the full request path in `authorize_callback`, including paths below the app's route. Render `Tabulator` placeholder text as plain text rather than HTML ([#9270](https://github.com/holoviz/panel/pull/9270))
-* Skip parameters that cannot be represented safely in the URL when calling `location.sync(obj)`. Explicitly syncing a file-backed pane's `object` or a `FileDownload` widget's `file` or `data` raises `ValueError` ([#9292](https://github.com/holoviz/panel/pull/9292))
+* In apps that synced a file-backed pane's `object` with the URL, the query string could determine which path or URL the pane loaded. Panel now blocks URL sync for these parameters ([#9292](https://github.com/holoviz/panel/pull/9292))
 
 ### 🐛 Bug Fixes
 
 #### Threaded and free-threaded apps
 
-* Prevent duplicate session initialisation and `onload` callbacks, and coordinate simultaneous requests for a reusable session. Keep overlapping document holds until the last worker exits and avoid echoing Python updates back as browser events ([#9343](https://github.com/holoviz/panel/pull/9343), [#9347](https://github.com/holoviz/panel/pull/9347), [#9282](https://github.com/holoviz/panel/pull/9282))
-* Process shared widget events in the session that sent them, keep template designs local to each document and apply updates that arrive while a shared component renders. Discard stale callback results and prevent concurrent layout appends from overwriting one another ([#9348](https://github.com/holoviz/panel/pull/9348), [#9349](https://github.com/holoviz/panel/pull/9349), [#9350](https://github.com/holoviz/panel/pull/9350))
+* Initialise each session and run its `onload` callbacks only once, even when several requests arrive for the same reusable session ([#9343](https://github.com/holoviz/panel/pull/9343), [#9347](https://github.com/holoviz/panel/pull/9347))
+* Keep overlapping document holds until the last worker exits and avoid echoing Python updates back as browser events ([#9347](https://github.com/holoviz/panel/pull/9347), [#9282](https://github.com/holoviz/panel/pull/9282))
+* Process edits to shared widgets in the session that made them ([#9348](https://github.com/holoviz/panel/pull/9348))
+* Keep template designs local to each document and apply updates that arrive while a shared component renders ([#9349](https://github.com/holoviz/panel/pull/9349))
+* Discard stale callback results and prevent concurrent layout appends from overwriting one another ([#9350](https://github.com/holoviz/panel/pull/9350))
 * Scope custom `pn.cache` hash functions to the call that supplied them and synchronise cache creation and eviction ([#9344](https://github.com/holoviz/panel/pull/9344))
 * Give concurrent notebook runs separate cell output buffers, limit `safe_embed` to the current embed and serialise PNG exports that share a browser. Run `snakeviz` and `memray` profiles one session at a time ([#9351](https://github.com/holoviz/panel/pull/9351))
 
@@ -66,10 +73,11 @@ Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @
 
 * With `--use-xheaders`, use the original path in `X-Forwarded-Uri` for login redirects when a reverse proxy remaps an app. Configure the proxy to overwrite or clear this header on every route ([#9338](https://github.com/holoviz/panel/pull/9338))
 * Stop refreshing OAuth tokens when the user's last session ends, even after WebSocket reconnects ([#9217](https://github.com/holoviz/panel/pull/9217))
-* Load resources from the original page after navigation and on URLs ending in a slash, serve `/components` as an app subpath and preserve index page titles and links with a prefix or query string ([#9209](https://github.com/holoviz/panel/pull/9209), [#9317](https://github.com/holoviz/panel/pull/9317), [#9312](https://github.com/holoviz/panel/pull/9312))
-* Reject response statuses that cannot carry the app page, such as 204 and 304, in `pn.state.set_response_status()` ([#9270](https://github.com/holoviz/panel/pull/9270))
+* Load resources relative to the original page after navigation and on URLs ending in a slash ([#9209](https://github.com/holoviz/panel/pull/9209), [#9317](https://github.com/holoviz/panel/pull/9317))
+* Preserve index page titles and links when the URL has a prefix or query string ([#9312](https://github.com/holoviz/panel/pull/9312))
 * Match start and end counters in periodic callback logs and handle missing entries in the admin timeline ([#9291](https://github.com/holoviz/panel/pull/9291))
-* Handle a missing kernel spec manager in Jupyter preview ([0d4bebf](https://github.com/holoviz/panel/commit/0d4bebf4ae413cd3feea9ff1b6ea2609f4fe0f1d)) and avoid the deprecated `datetime.utcnow()` when checking token expiry ([#9205](https://github.com/holoviz/panel/pull/9205))
+* Handle a missing kernel spec manager in Jupyter preview ([0d4bebf](https://github.com/holoviz/panel/commit/0d4bebf4ae413cd3feea9ff1b6ea2609f4fe0f1d))
+* Avoid the deprecated `datetime.utcnow()` when checking token expiry ([#9205](https://github.com/holoviz/panel/pull/9205))
 
 #### Tables and widgets
 
@@ -77,8 +85,7 @@ Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @
 * Show mixed-type hierarchical index labels as text and apply pandas `Styler` cell styles to hierarchical `Tabulator` rows ([#9284](https://github.com/holoviz/panel/pull/9284), [#9279](https://github.com/holoviz/panel/pull/9279))
 * Keep `Tabulator` design stylesheets when switching themes, redraw on `theme_classes` changes and let panel-material-ui 0.18 supply its own table styles ([#9232](https://github.com/holoviz/panel/pull/9232), [#9233](https://github.com/holoviz/panel/pull/9233), [#9241](https://github.com/holoviz/panel/pull/9241))
 * Apply data and configuration changes made while `Perspective` loads and free the new table if the view is removed during a reload ([#9277](https://github.com/holoviz/panel/pull/9277), [#9271](https://github.com/holoviz/panel/pull/9271))
-* Keep `CodeEditor` completions up to date during fast typing and undo a whole edit rather than a single character ([#9332](https://github.com/holoviz/panel/pull/9332), [#9333](https://github.com/holoviz/panel/pull/9333))
-* Render typed and edited chat messages and uploaded text files as Markdown so a filename or URL stays text. Hide the edit button on file panes ([#9294](https://github.com/holoviz/panel/pull/9294))
+* Keep `Perspective.stream()` from adding an `index` column to the pandas DataFrame in `object`. Start the index at zero for an empty DataFrame and honour `rollover` and `reset_index` when streaming a dictionary ([#9218](https://github.com/holoviz/panel/pull/9218))
 * Validate a `DatetimeRangePicker` selection against the new bounds when both change together, and respect explicit input heights in the Material and Fast designs ([#9215](https://github.com/holoviz/panel/pull/9215), [#9280](https://github.com/holoviz/panel/pull/9280))
 * Make the `Tqdm` progress bar respect its initial value and maximum and follow the session's design and theme ([#9331](https://github.com/holoviz/panel/pull/9331), [#9253](https://github.com/holoviz/panel/pull/9253))
 * Let `Debugger` filter log records when used directly in a template without a parent layout ([#9318](https://github.com/holoviz/panel/pull/9318))
@@ -89,7 +96,8 @@ Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @
 * Draw interactive Matplotlib plots at the browser's device pixel ratio and redraw container-sized Vega charts when their parent resizes in the same frame ([#9309](https://github.com/holoviz/panel/pull/9309), [#9283](https://github.com/holoviz/panel/pull/9283))
 * Keep `DeckGL` layers paired with the right data sources and show a message when WebGL is unavailable ([#9200](https://github.com/holoviz/panel/pull/9200), [#9161](https://github.com/holoviz/panel/pull/9161))
 * Render pandas Series in the `HTML` pane and honour `justify` for column headings in the `DataFrame` pane ([#9116](https://github.com/holoviz/panel/pull/9116), [#9206](https://github.com/holoviz/panel/pull/9206))
-* Clear the loading overlay when a generator first displays a result ([#9245](https://github.com/holoviz/panel/pull/9245))
+* Prevent bound functions and `interact` from overwriting panes returned explicitly or through `__panel__` ([#9327](https://github.com/holoviz/panel/pull/9327), [#9358](https://github.com/holoviz/panel/pull/9358))
+* Release dependency watchers when bound panes are garbage collected ([#9324](https://github.com/holoviz/panel/pull/9324))
 * Mount replacement React children before the browser paints, yield between nested mounts and apply child changes received during rendering. Discard views that finish building after their parent is removed ([#9314](https://github.com/holoviz/panel/pull/9314), [#9322](https://github.com/holoviz/panel/pull/9322), [#9281](https://github.com/holoviz/panel/pull/9281), [#9333](https://github.com/holoviz/panel/pull/9333))
 * Keep the other entries in an import map when one specifier conflicts, and resolve stylesheets inherited from a parent design's modifiers ([#9290](https://github.com/holoviz/panel/pull/9290), [#9304](https://github.com/holoviz/panel/pull/9304))
 * Select the notification area for each session's design, keep it from taking up layout space in stretch mode and release built-in and Material notification views when the session expires ([#9204](https://github.com/holoviz/panel/pull/9204), [#9258](https://github.com/holoviz/panel/pull/9258), [#9223](https://github.com/holoviz/panel/pull/9223), [#9325](https://github.com/holoviz/panel/pull/9325))
@@ -98,8 +106,11 @@ Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @
 ### ⚙️ Compatibility
 
 * Raise the minimum Param version from 2.1 to 2.5 for `param.DataFrameLike` and support `panel-material-ui>=0.16.6,<0.19` ([#9216](https://github.com/holoviz/panel/pull/9216), [#9211](https://github.com/holoviz/panel/pull/9211))
-* Update Tabulator to 6.7.1, Perspective to 5.12.0 and DOMPurify to 3.5.1 ([#9235](https://github.com/holoviz/panel/pull/9235), [#9251](https://github.com/holoviz/panel/pull/9251), [#9220](https://github.com/holoviz/panel/pull/9220))
-* Update `ws` in the JupyterLite build, `cross-spawn` in Panel's development dependencies and Vite on the homepage ([#9213](https://github.com/holoviz/panel/pull/9213), [#9203](https://github.com/holoviz/panel/pull/9203), [#9346](https://github.com/holoviz/panel/pull/9346))
+* Update Tabulator to 6.7.1 and Perspective to 5.12.0 ([#9235](https://github.com/holoviz/panel/pull/9235), [#9251](https://github.com/holoviz/panel/pull/9251))
+* Update DOMPurify to 3.5.1 ([#9220](https://github.com/holoviz/panel/pull/9220))
+* Update `ws` in the JupyterLite build ([#9213](https://github.com/holoviz/panel/pull/9213))
+* Update `cross-spawn` in Panel's development dependencies ([#9203](https://github.com/holoviz/panel/pull/9203))
+* Update Vite on the homepage ([#9346](https://github.com/holoviz/panel/pull/9346))
 
 ### 📚 Documentation
 
