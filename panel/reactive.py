@@ -103,11 +103,12 @@ _BOKEH_DEFAULTS: dict[type[Model], dict[str, t.Any]] = {}
 _IMMUTABLE_TYPES = (bool, int, float, str, tuple)
 
 # JS transforms linking Bokeh's scalar-or-2-tuple align property to the Select
-# widget generated for the Align parameter. Select encodes values as strings,
-# either as (value, label) option pairs (default design) or as plain labels
-# (Material UI design), so the transforms resolve the encoding from the
-# options of the model on the other end of the link.
-_ALIGN_SOURCE_TRANSFORM = """
+# widget generated for the Align parameter. They are applied to the generated
+# control only, so ordinary Select links keep their existing semantics. Select
+# encodes values as strings, either as (value, label) option pairs (default
+# design) or as plain labels (Material UI design), so the transforms resolve
+# the encoding from the options of the model on the other end of the link.
+_ALIGN_ENCODE_TRANSFORM = """
 (() => {
   const options = target.options
   if (!Array.isArray(options)) { return value }
@@ -121,7 +122,7 @@ _ALIGN_SOURCE_TRANSFORM = """
 })()
 """
 
-_ALIGN_TARGET_TRANSFORM = """
+_ALIGN_DECODE_TRANSFORM = """
 (() => {
   const options = source.options
   if (!Array.isArray(options)) { return value }
@@ -314,12 +315,8 @@ class Syncable(Renderable):
     _js_transforms: t.ClassVar[Mapping[str, str]] = {}
 
     # Transforms from input value to bokeh property value
-    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {
-        'align': _ALIGN_SOURCE_TRANSFORM
-    }
-    _target_transforms: t.ClassVar[Mapping[str, str | None]] = {
-        'align': _ALIGN_TARGET_TRANSFORM
-    }
+    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {}
+    _target_transforms: t.ClassVar[Mapping[str, str | None]] = {}
 
     # A list of stylesheets specified as paths relative to the
     # panel/dist directory
@@ -1251,9 +1248,10 @@ class Reactive(Syncable, Viewable):
         -------
         A layout of the controls
         """
+        from ._param import Align
         from .layout import Tabs, WidgetBox
         from .param import Param
-        from .widgets import LiteralInput
+        from .widgets import LiteralInput, Select
 
         if parameters:
             linkable = parameters
@@ -1278,6 +1276,16 @@ class Reactive(Syncable, Viewable):
                     widget.serializer = 'json'
             for p in layout_params:
                 widget = style._widgets[p]
+                if isinstance(self.param[p], Align) and isinstance(widget, Select):
+                    # Scope the Align conversions to the generated control so
+                    # ordinary Select links and subclass transform overrides
+                    # cannot change them.
+                    widget._source_transforms = dict(
+                        widget._source_transforms, value=_ALIGN_DECODE_TRANSFORM
+                    )
+                    widget._target_transforms = dict(
+                        widget._target_transforms, value=_ALIGN_ENCODE_TRANSFORM
+                    )
                 widget.jslink(self, value=p, bidirectional=p != 'loading')._strict = False
                 if isinstance(widget, LiteralInput):
                     widget.serializer = 'json'

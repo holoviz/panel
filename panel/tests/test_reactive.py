@@ -22,13 +22,15 @@ from panel.io.document import _cleanup_doc
 from panel.io.loading import loading_css
 from panel.io.resources import stylesheet_url
 from panel.io.state import set_curdoc, state
-from panel.layout import Column, Tabs, WidgetBox
+from panel.layout import (
+    Column, Row, Tabs, WidgetBox,
+)
 from panel.pane import Markdown
 from panel.reactive import Reactive, ReactiveHTML, drop_default_properties
 from panel.viewable import Viewable
 from panel.widgets import (
-    Button, Checkbox, IntInput, IntRangeSlider, IntSlider, RangeSlider, Select,
-    StaticText, TextInput,
+    Button, Checkbox, IntInput, IntRangeSlider, IntSlider, LiteralInput,
+    RangeSlider, Select, StaticText, TextInput,
 )
 
 
@@ -419,6 +421,91 @@ def test_align_controls_jslink_callbacks(document, comm):
             "assert.deepStrictEqual(slider2.align, ['end', 'center']);"
         )
         subprocess.run([node, '-e', js_check], check=True)
+
+
+@pytest.mark.parametrize('component', [
+    Button(label='Button'),
+    Markdown('text'),
+    Row(),
+    Select(options={'A': 'a', 'B': 'b'}),
+], ids=['button', 'markdown', 'row', 'select'])
+def test_align_controls_transforms_are_scoped(document, comm, component):
+    controls = component.controls(['align'])
+    select = controls[1]
+
+    root = Row(component, controls).get_root(document, comm=comm)
+    ref = root.ref['id']
+
+    fwd_code = select._models[ref][0].js_property_callbacks['change:value'][0].code
+    rev_code = component._models[ref][0].js_property_callbacks['change:align'][0].code
+
+    # The conversions are declared on the generated control, not on the
+    # controlled class, whose transform dictionaries may be overridden.
+    assert 'source.options' in fwd_code
+    assert 'target.options' in rev_code
+
+
+def test_align_controls_multiple_widgets(document, comm):
+    slider1, slider2 = IntSlider(align='start'), IntSlider(align='end')
+    controls1, controls2 = slider1.controls(['align']), slider2.controls(['align'])
+
+    root = Row(slider1, controls1, slider2, controls2).get_root(document, comm=comm)
+    ref = root.ref['id']
+
+    for slider, controls in ((slider1, controls1), (slider2, controls2)):
+        select = controls[1]
+        fwd = select._models[ref][0].js_property_callbacks['change:value'][0]
+        rev = slider._models[ref][0].js_property_callbacks['change:align'][0]
+        assert fwd.args['target'] is slider._models[ref][0]
+        assert rev.args['source'] is slider._models[ref][0]
+
+
+def test_ordinary_jslink_select_to_align(document, comm):
+    slider = IntSlider()
+    select = Select(options={'Left': 'start', 'Right': 'end'})
+
+    select.jslink(slider, value='align')
+    root = Row(select, slider).get_root(document, comm=comm)
+    ref = root.ref['id']
+    cb = select._models[ref][0].js_property_callbacks['change:value'][0]
+
+    # No Align-specific decoding leaks into an ordinary Select link
+    assert 'options' not in cb.code
+
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which('node')
+    if node:
+        js_check = (
+            "const assert = require('assert');"
+            f"const fn = new Function('source', 'target', {json.dumps(cb.code)});"
+            "const target = {align: 'start', properties: {}};"
+            "fn({value: 'end'}, target);"
+            "assert.strictEqual(target.align, 'end');"
+            "fn({value: 'start'}, target);"
+            "assert.strictEqual(target.align, 'start');"
+        )
+        subprocess.run([node, '-e', js_check], check=True)
+
+
+@pytest.mark.parametrize('options', [
+    ['A', 'B'],
+    {'Auto': 'auto', 'Center': 'center'},
+    {1: 10, 2: 20},
+], ids=['list', 'labels-differ', 'numeric'])
+def test_ordinary_jslink_keeps_select_value_semantics(document, comm, options):
+    select = Select(options=options)
+    literal = LiteralInput()
+
+    select.jslink(literal, value='value')
+    root = Row(select, literal).get_root(document, comm=comm)
+    ref = root.ref['id']
+    cb = select._models[ref][0].js_property_callbacks['change:value'][0]
+
+    # No Align-specific decoding leaks into an ordinary Select link
+    assert 'options' not in cb.code
 
 
 def test_pass_widget_by_reference():

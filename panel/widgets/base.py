@@ -19,9 +19,7 @@ from .._param import Margin
 from ..io.resources import imported_stylesheet
 from ..io.state import state
 from ..layout.base import Row
-from ..reactive import (
-    _ALIGN_SOURCE_TRANSFORM, Reactive, drop_default_properties,
-)
+from ..reactive import Reactive, drop_default_properties
 from ..util import edit_readonly, unique_iterator
 from ..util.warnings import find_stack_level
 from ..viewable import Layoutable, Viewable
@@ -165,9 +163,7 @@ class Widget(Reactive, WidgetBase):
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {'label': 'title', 'name': None}
 
-    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {
-        'name': None, 'align': _ALIGN_SOURCE_TRANSFORM
-    }
+    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {'name': None}
 
     # Whether the widget supports embedding
     _supports_embed: bool = False

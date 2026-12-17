@@ -231,6 +231,49 @@ class Callback(param.Parameterized):
         ]
 
     @classmethod
+    def replace_model(cls, root_model: BkModel, old_model: BkModel, new_model: BkModel) -> None:
+        """
+        Retargets the JS callbacks referencing a model that has been
+        replaced in the document, so links keep operating on the model
+        that is actually rendered.
+        """
+        # Only retarget callbacks registered by Panel links, identified by
+        # their tags; internal widget callbacks may reference the model for
+        # unrelated purposes, e.g. to keep another widget's bounds in sync.
+        callbacks = [cb for cb in root_model.select({'type': CustomJS}) if cb.tags]
+        for callback_map in (old_model.js_property_callbacks, old_model.js_event_callbacks):
+            for cbs in callback_map.values():
+                callbacks.extend(cb for cb in cbs if cb.tags and cb not in callbacks)
+        for cb in callbacks:
+            # Only the models the link itself connects may be retargeted;
+            # extra arguments can reference a model for unrelated reasons.
+            for key in ('source', 'target'):
+                if cb.args.get(key) is old_model:
+                    cb.args[key] = new_model
+        for prop, cbs in list(old_model.js_property_callbacks.items()):
+            remaining = []
+            for cb in cbs:
+                if not cb.tags:
+                    remaining.append(cb)
+                elif cb not in new_model.js_property_callbacks.get(prop, []):
+                    new_model.js_on_change(prop.split(':')[-1], cb)
+            if remaining:
+                old_model.js_property_callbacks[prop] = remaining
+            else:
+                del old_model.js_property_callbacks[prop]
+        for event, cbs in list(old_model.js_event_callbacks.items()):
+            remaining = []
+            for cb in cbs:
+                if not cb.tags:
+                    remaining.append(cb)
+                elif cb not in new_model.js_event_callbacks.get(event, []):
+                    new_model.js_on_event(event, cb)
+            if remaining:
+                old_model.js_event_callbacks[event] = remaining
+            else:
+                del old_model.js_event_callbacks[event]
+
+    @classmethod
     def _links_new_objects(cls, changed: Viewable, ref: str, old_models) -> bool:
         """
         Whether a registered link involves an object added to the changed

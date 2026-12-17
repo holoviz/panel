@@ -162,14 +162,19 @@ class ContinuousSlider(_SliderBase):
         dw = DiscreteSlider(options=values, value=value,  **layout_opts)
         dw.link(self, value='value')
         self._models.pop(ref)
+        old_model = w_model
         index = parent.children.index(w_model)
         with config.set(embed=True):
-            w_model = dw._get_model(doc, root, parent, comm)
+            dw_model = dw._get_model(doc, root, parent, comm)
         link = CustomJS(code=dw._jslink.code['value'], args={
-            'source': w_model.children[1], 'target': w_model.children[0]})
-        parent.children[index] = w_model
-        w_model = w_model.children[1]
+            'source': dw_model.children[1], 'target': dw_model.children[0]})
+        parent.children[index] = dw_model
+        w_model = dw_model.children[1]
         w_model.js_on_change('value', link)
+
+        # Links created before the replacement still point at old_model.
+        from ..links import Callback
+        Callback.replace_model(root, old_model, w_model)
 
         return (dw, w_model, values, lambda x: x.value, 'value', 'cb_obj.value')
 
