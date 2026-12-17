@@ -410,3 +410,93 @@ def test_linear_gauge_boundary_ticks_update(document, comm, horizontal):
 
     axis = model.xaxis[0] if horizontal else model.yaxis[0]
     assert axis.ticker.ticks == pytest.approx([20, 60, 100])
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+@pytest.mark.parametrize(
+    "value, color",
+    [(28, "green"), (36, "green"), (50, "red"), (70, "red")],
+)
+def test_linear_gauge_uneven_thresholds(
+    document, comm, horizontal, value, color
+):
+    gauge = LinearGauge(
+        bounds=(20, 100),
+        value=value,
+        colors=[(0.2, "green"), (1, "red")],
+        horizontal=horizontal,
+    )
+    model = gauge.get_root(document, comm)
+    source = model.select_one({"name": "bar_source"})
+
+    assert source.data["color"][0] == color
+    assert source.data["y0"][0] == 20
+    assert source.data["y1"][0] == value
+    assert source.data["y1"][-1] == 100
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+@pytest.mark.parametrize(
+    "bounds, new_value",
+    [((-100, -20), -60), ((100, 200), 150)],
+)
+def test_linear_gauge_bounds_change_outside_value(
+    document, comm, horizontal, bounds, new_value
+):
+    gauge = LinearGauge(
+        value=25,
+        colors=["green", "gold", "red"],
+        horizontal=horizontal,
+    )
+    model = gauge.get_root(document, comm)
+
+    gauge.bounds = bounds
+
+    source = model.select_one({"name": "bar_source"})
+    assert source.data["y0"][0] == bounds[0]
+    assert source.data["y1"][-1] == bounds[1]
+
+    for start, end in zip(source.data["y0"], source.data["y1"]):
+        assert bounds[0] <= start <= end <= bounds[1]
+
+    gauge.value = new_value
+
+    source = model.select_one({"name": "bar_source"})
+    assert source.data["y1"][0] == new_value
+    assert source.data["color"][0] == "gold"
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_linear_gauge_exact_boundary_tick(
+    document, comm, horizontal
+):
+    gauge = LinearGauge(
+        value=0.05,
+        bounds=(-0.2, 0.1),
+        colors=[(0.5, "green"), (1, "red")],
+        show_boundaries=True,
+        horizontal=horizontal,
+    )
+    model = gauge.get_root(document, comm)
+    axis = model.xaxis[0] if horizontal else model.yaxis[0]
+
+    assert axis.ticker.ticks[0] == -0.2
+    assert axis.ticker.ticks[-1] == 0.1
+
+
+def test_linear_gauge_axis_visibility_on_orientation_change(document, comm):
+    gauge = LinearGauge(horizontal=False)
+    model = gauge.get_root(document, comm)
+
+    assert model.yaxis[0].visible
+    assert not model.xaxis[0].visible
+
+    gauge.horizontal = True
+
+    assert model.xaxis[0].visible
+    assert not model.yaxis[0].visible
+
+    gauge.horizontal = False
+
+    assert model.yaxis[0].visible
+    assert not model.xaxis[0].visible

@@ -1068,6 +1068,7 @@ class LinearGauge(ValueIndicator):
         ncolors = len(self.colors) if self.colors else 1
         interval = (vmax-vmin)
         if math.isfinite(value):
+            value = min(max(value, vmin), vmax)
             fraction = (value - vmin) / interval
             idx = round(fraction * (ncolors-1))
         else:
@@ -1084,22 +1085,31 @@ class LinearGauge(ValueIndicator):
                 for i, c in enumerate(self.colors)
             ]
         else:
+            if isinstance(self.colors[0], tuple):
+                color = next(
+                    (color for threshold, color in self.colors
+                     if fraction <= threshold),
+                    self.default_color
+                )
+            else:
+                color = self.colors[idx]
             intervals = [
-                self.colors[idx] if isinstance(self.colors[0], tuple)
-                else (fraction, self.colors[idx])
+                (fraction, color),
+                (1, self._unfilled_color)
             ]
-            intervals.append((1, self._unfilled_color))
         return intervals
 
     def _get_data(self, properties):
         vmin, vmax = self.bounds
         value = self._value
+        if math.isfinite(value):
+            value = min(max(value, vmin), vmax)
         interval = (vmax-vmin)
         colors, values = [], [vmin]
         above = False
         prev = None
         for (v, color) in self._color_intervals:
-            val = vmin + v*interval
+            val = vmax if v == 1 else vmin + v*interval
             if val == prev:
                 continue
             elif val > value:
@@ -1111,7 +1121,7 @@ class LinearGauge(ValueIndicator):
             colors.append(color)
             values.append(val)
             prev = val
-        value = self.format.format(value=value).replace('nan', self.nan_format)
+        value = self.format.format(value=self._value).replace('nan', self.nan_format)
         return (
             {'y0': values[:-1], 'y1': values[1:], 'color': colors},
             {'y': [self._value], 'text': [value]}
@@ -1206,7 +1216,10 @@ class LinearGauge(ValueIndicator):
         vmin, vmax = self.bounds
         interval = (vmax-vmin)
         if self.show_boundaries:
-            ticks = [vmin] + [vmin + v*interval for (v, _) in self._color_intervals]
+            ticks = [vmin] + [
+                vmax if v == 1 else vmin + v*interval
+                for v, _ in self._color_intervals
+            ]
         else:
             ticks = [vmin, vmax]
         ticker = FixedTicker(ticks=ticks)
