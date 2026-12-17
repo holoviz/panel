@@ -317,6 +317,10 @@ class ChatFeed(ListPanel):
 
     _callback_trigger = param.Event(doc="Triggers the callback to respond.")
 
+    _disabled_stack = param.List(item_type=bool, doc="""
+        Material ChatInterface reads the state before the first active
+        response to keep the input usable in queue and interrupt modes.""")
+
     _card_type: t.ClassVar[type[Card]] = Card
     _feed_type: t.ClassVar[type[ListLike]] = Feed
     _message_type: t.ClassVar[type[ChatMessage]] = ChatMessage
@@ -338,10 +342,7 @@ class ChatFeed(ListPanel):
         elif "adaptive" in params:
             params["when_busy"] = "interrupt" if params["adaptive"] else "block"
 
-        # Responses that disabled the feed and the disabled state to
-        # restore once the last of them has finished or was stopped
         self._disabling_responses: set[object] = set()
-        self._disabled_before = False
         self._disabled_lock = _UpdateLock()
         self._callback_token: object | None = None
 
@@ -454,7 +455,7 @@ class ChatFeed(ListPanel):
     def _disable_for_response(self, token: object) -> None:
         with self._disabled_lock:
             if not self._disabling_responses:
-                self._disabled_before = self.disabled
+                self._disabled_stack.append(self.disabled)
             self._disabling_responses.add(token)
 
     def _restore_disabled(self, token: object | None) -> None:
@@ -465,7 +466,7 @@ class ChatFeed(ListPanel):
                 return
             self._disabling_responses.discard(token)
             if not self._disabling_responses:
-                self.disabled = self._disabled_before
+                self.disabled = self._disabled_stack.pop()
 
     def _cleanup_callback_ids(self, callback_id: int) -> None:
         """Remove messages created by a cancelled task."""
