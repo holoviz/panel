@@ -396,6 +396,23 @@ def get_open_ports(n=1):
     return tuple(ports)
 
 
+UVICORN_SHUTDOWN_TIMEOUT = 5
+
+
+def bound_uvicorn_shutdown(server):
+    """
+    uvicorn waits indefinitely for open connections and running requests
+    when it shuts down, so a connection a browser never closes blocks the
+    test teardown until pytest-timeout kills the worker. Bound the wait;
+    uvicorn reads the option when it starts shutting down.
+
+    uvicorn < 0.24 waits for open connections before this timeout applies
+    on Python 3.12+, so it is not bounded there.
+    """
+    if getattr(server.config, 'timeout_graceful_shutdown', 0) is None:
+        server.config.timeout_graceful_shutdown = UVICORN_SHUTDOWN_TIMEOUT
+
+
 def serve_and_wait(app, page=None, prefix=None, port=None, proxy=None, **kwargs):
     server_id = kwargs.pop('server_id', uuid.uuid4().hex)
     if serve_and_wait.server_implementation == 'fastapi':
@@ -410,6 +427,8 @@ def serve_and_wait(app, page=None, prefix=None, port=None, proxy=None, **kwargs)
     # The server registers within milliseconds, a coarse poll would dominate
     wait_until(lambda: server_id in state._servers, page, interval=10)
     server = state._servers[server_id][0]
+    if hasattr(server, 'should_exit'):
+        bound_uvicorn_shutdown(server)
     if proxy:
         # The proxy answers the paths it does not route itself
         wait_for_server(server.port, prefix=prefix)
