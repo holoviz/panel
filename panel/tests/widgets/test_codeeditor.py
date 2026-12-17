@@ -1,8 +1,10 @@
+import threading
+
 from unittest.mock import patch
 
 import pytest
 
-from panel import config
+from panel import config, state
 from panel.models.ace import AceEvent
 from panel.widgets import CodeEditor
 
@@ -201,6 +203,41 @@ def test_code_editor_completions(document, comm):
 def test_code_editor_invalid_completions(items):
     with pytest.raises(ValueError):
         CodeEditor(completions=items)
+
+
+@pytest.mark.parametrize('action', ['run', 'format'])
+async def test_code_editor_shortcut_waits_for_inflight_edit(server_document, monkeypatch, action):
+    editor = CodeEditor(value='old', run_key='Ctrl-Enter', format_key='Shift-Alt-F')
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    seen = []
+    process = editor._process_events
+
+    def pause(events):
+        started.set()
+        assert release.wait(5)
+        process(events)
+
+    def record(event):
+        seen.append((editor.value, editor.value_input))
+        finished.set()
+
+    monkeypatch.setattr(editor, '_process_events', pause)
+    editor.param.watch(record, action)
+    with config.set(nthreads=2):
+        editor._server_change(server_document, 'ref', None, 'code', 'old', 'new')
+        change, = state._change_callbacks[server_document].values()
+        await change()
+        try:
+            assert started.wait(5)
+            await editor._event_coroutine(server_document, AceEvent(None, {'action': action}))
+            # Let the free worker finish anything submitted ahead of this marker.
+            state._thread_pool.submit(lambda: None).result(timeout=5)
+        finally:
+            release.set()
+        assert finished.wait(5)
+    assert seen == [('new', 'new')]
 
 
 @pytest.mark.parametrize('action', ['run', 'format'])
