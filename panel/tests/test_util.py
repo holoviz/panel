@@ -335,3 +335,32 @@ def test_edit_readonly_reference_keeps_syncing():
         obj.busy = source.param.source
     source.source = True
     assert obj.busy is True
+
+
+def test_edit_readonly_does_not_unlock_other_instances():
+    obj, other = _Locked(), _Locked()
+    with edit_readonly(obj):
+        # Another session's instance of the same class
+        with pytest.raises(TypeError):
+            other.frozen = 10
+        with pytest.raises(TypeError):
+            other.fixed = 20
+        obj.frozen = 10
+    assert other.param.frozen.constant
+    assert type(obj).param.frozen.constant
+    assert obj.param.frozen.constant
+
+
+def test_edit_readonly_overlapping_blocks_exit_out_of_order():
+    # Two threads editing a shared component, the first one exits first
+    obj = _Locked()
+    first, second = edit_readonly(obj), edit_readonly(obj)
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    obj.frozen = 10
+    obj.fixed = 20
+    second.__exit__(None, None, None)
+    assert (obj.frozen, obj.fixed) == (10, 20)
+    assert obj.param.frozen.constant
+    assert obj.param.fixed.readonly

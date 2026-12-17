@@ -26,7 +26,7 @@ from .io.resource_spec import resource_spec
 from .io.resources import component_resource_path, notebook_extension_url
 from .io.state import state
 from .io.watcher import get_path_watcher
-from .layout.base import Panel
+from .layout.base import _batch_update
 from .models import (
     AnyWidgetComponent as _BkAnyWidgetComponent,
     ReactComponent as _BkReactComponent, ReactiveESM as _BkReactiveESM,
@@ -803,9 +803,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         ref = root.ref['id']
         prev_changing = self._changing.get(ref, [])
         try:
-            update = Panel._batch_update
-            Panel._batch_update = True
-            with hold(doc):
+            with _batch_update() as outermost, hold(doc):
                 changing = []
                 # The children live on the data model, so that is what is
                 # frozen, with the resolved child models, for the document to
@@ -819,11 +817,10 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                         changing += self._set_on_model(model_msg, root, model)
                     if data_msg:
                         changing += self._set_on_model(data_msg, root, model.data)
-                    if not update and update_children and ref in state._views:
+                    if outermost and update_children and ref in state._views:
                         state._views[ref][0]._preprocess(root, self, old_children)
                 self._changing[ref] = changing
         finally:
-            Panel._batch_update = update
             if prev_changing:
                 self._changing[ref] = prev_changing
             elif ref in self._changing:

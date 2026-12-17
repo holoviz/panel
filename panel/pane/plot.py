@@ -21,6 +21,7 @@ from bokeh.util.callback_manager import _nargs
 
 from ..io import remove_root, state
 from ..io.notebook import push
+from ..util import thread_local_flag
 from ..viewable import Layoutable
 from .base import Pane
 from .image import (
@@ -110,9 +111,12 @@ class Bokeh(Pane):
         p for p in Layoutable.param if p != 'design'
     )
 
+    # Whether layout properties are being synced from the Bokeh model
+    # rather than set by the user
+    _syncing_props = thread_local_flag()
+
     def __init__(self, object=None, **params):
         super().__init__(object, **params)
-        self._syncing_props = False
         self._callback_wrappers: dict[str, list[_BokehNotebookCallback]] = {}
         self._overrides = [
             p for p, v in params.items()
