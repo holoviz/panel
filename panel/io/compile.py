@@ -17,7 +17,10 @@ from contextlib import contextmanager
 
 from bokeh.application.handlers.code_runner import CodeRunner
 
-from ..custom import ReactComponent, ReactiveESM
+from ..custom import (
+    _IMPORTMAP_HEADER, ReactComponent, ReactiveESM, _external_importmap,
+    _is_external,
+)
 
 if t.TYPE_CHECKING:
     from ..custom import ExportSpec
@@ -94,6 +97,8 @@ def esbuild(components, file_loaders, minify, verbose, out):
     esbuild_cmd = check_cli_tool("esbuild")
     extra_args = []
     externals = dict.fromkeys(e for c in components for e in c._esm_externals)
+    if len(components) > 1 and (importmap := _external_importmap(components)):
+        extra_args.append(f'--banner:js={_IMPORTMAP_HEADER}{json.dumps(importmap)}')
     for external in externals:
         extra_args.append(f'--external:{external}*' if external.endswith('/') else f'--external:{external}')
     if verbose:
@@ -313,7 +318,7 @@ def packages_from_importmap(
     """
     dependencies, replacements = {}, {}
     for key, url in imports.items():
-        if externals and key in externals:
+        if externals and _is_external(key, externals):
             continue
         match = _ESM_URL_RE.search(url)
         if not match:

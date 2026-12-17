@@ -202,6 +202,30 @@ def test_esm_bundle_resource_rel_path():
             state.rel_path = None
 
 
+def test_bundle_url_preserves_external_importmap(tmp_path, monkeypatch, server_document):
+    from bokeh.embed.bundle import extension_dirs
+
+    bundle = tmp_path / 'external.bundle.js'
+    bundle.write_text('import "lib"; import "icons/edit"')
+    monkeypatch.setitem(extension_dirs, 'panel-test-ext', tmp_path)
+
+    class ExternalBundle(ReactiveESM):
+        _bundle = bundle
+        _esm_externals = ['lib', 'icons/']
+        _importmap = {
+            'imports': {'lib': '/lib.js', 'icons/': '/icons/', 'bundled': '/unused.js'},
+            'scopes': {'/': {'lib': '/scoped.js', 'icons/edit': '/edit.js'}},
+        }
+
+    model = ExternalBundle().get_root(server_document)
+
+    assert model.bundle == 'url'
+    assert model.importmap == {
+        'imports': {'lib': '/lib.js', 'icons/': '/icons/'},
+        'scopes': {'/': {'lib': '/scoped.js', 'icons/edit': '/edit.js'}},
+    }
+
+
 def test_react_bundle_url_omits_importmap(tmp_path, monkeypatch, server_document):
     from bokeh.embed.bundle import extension_dirs
 

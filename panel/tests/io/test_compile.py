@@ -144,6 +144,7 @@ def external_esm():
         _importmap = {'imports': {
             'react': 'https://cdn.example.org/shims/react-shim.js',
             'icons/': 'https://cdn.example.org/icons/',
+            'icons/edit': 'https://cdn.example.org/edit.js',
         }}
     return ExternalESM
 

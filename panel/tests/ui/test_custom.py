@@ -2029,6 +2029,31 @@ def test_esm_compile_simple(page, component):
     expect(page.locator('h1')).to_have_text('1')
 
 
+def test_shared_bundle_resolves_externals_on_first_load(page, tmp_path, monkeypatch):
+    from bokeh.embed.bundle import extension_dirs
+
+    bundle = tmp_path / 'shared.bundle.js'
+    monkeypatch.setitem(extension_dirs, 'panel-test-ext', tmp_path)
+
+    class First(JSComponent):
+        _bundle = bundle
+        _esm = """
+        export function render({el}) {
+          el.textContent = 'Loaded shared bundle'
+        }
+        """
+
+    class Second(JSComponent):
+        _bundle = bundle
+        _esm_externals = ['external']
+        _importmap = {'imports': {'external': 'data:text/javascript,export default 42'}}
+        _esm = 'import value from "external"; export function render({el}) { el.textContent = value }'
+
+    compile_components([First, Second], outfile=bundle)
+    serve_component(page, First())
+    expect(page.get_by_text('Loaded shared bundle')).to_be_visible()
+
+
 class JSBase(JSComponent):
 
     _bundle = 'js.bundle.js'
