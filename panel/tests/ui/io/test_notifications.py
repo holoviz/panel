@@ -124,20 +124,53 @@ def test_reconnect_notification(page):
     # Ensure that session state persists
     expect(page.locator(".markdown").locator("div")).to_have_text('Foo\n')
 
-def test_slow_navigation_does_not_reconnect(page):
+def _disconnect_on_navigation(doc):
+    # Firefox closes the socket on navigation. Reproduce that close in Chromium too.
+    for connection in doc.session_context.session._subscribed_connections:
+        connection._socket.close(code=1001)
+
+def test_reconnect_on_page_restore(page):
+    """A socket closed in the back-forward cache needs recovery on restore."""
+    doc = None
+
+    def app():
+        nonlocal doc
+        doc = state.curdoc
+        config.reconnect = True
+        config.disconnect_notification = 'Disconnected!'
+        return Markdown('Ready')
+
+    serve_component(page, app)
+    page.evaluate("""() => {
+        dispatchEvent(new Event('beforeunload'))
+        dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}))
+    }""")
+    with page.expect_console_message(lambda msg: 'Lost websocket' in msg.text):
+        doc.session_context.session._loop.add_callback(_disconnect_on_navigation, doc)
+    expect(page.locator('.notyf__message')).to_have_count(0)
+    page.evaluate("dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))")
+    expect(page.get_by_text('Connection with server was re-established.')).to_be_visible()
+
+@pytest.mark.parametrize('reconnect', [True, False])
+def test_slow_navigation_does_not_reconnect(page, reconnect):
     """The outgoing page should stay quiet while the destination is loading (#9339)."""
+    doc = None
+
     class Destination(RequestHandler):
         async def get(self):
+            _disconnect_on_navigation(doc)
             await asyncio.sleep(2.5)
             self.write('Arrived')
 
     def app():
-        config.reconnect = True
+        nonlocal doc
+        doc = state.curdoc
+        config.reconnect = reconnect
         config.disconnect_notification = 'Disconnected!'
         return Markdown('[Leave](/destination)')
 
     sockets = []
-    page.on('websocket', sockets.append)
+    page.on('websocket', lambda ws: sockets.append(ws))
     serve_component(page, app, extra_patterns=[('/destination', Destination)])
     page.evaluate("""() => {
         for (const name of ['connection_lost', 'client_reconnected']) {
@@ -155,15 +188,10 @@ def test_slow_navigation_does_not_reconnect(page):
 ])
 def test_download_link_disconnect(page, reconnect, close_during_download):
     """A same-tab attachment must not suppress connection handling (#9339)."""
-    def disconnect():
-        for connection in doc.session_context.session._subscribed_connections:
-            connection._socket.close(code=1001)
-
     class Download(RequestHandler):
         def get(self):
             if close_during_download:
-                # Firefox closes the socket on navigation. Reproduce that close in Chromium too.
-                disconnect()
+                _disconnect_on_navigation(doc)
                 doc.add_next_tick_callback(lambda: button.param.update(label='Ping'))
             self.set_header('Content-Disposition', 'attachment; filename=report.txt')
             self.write('Report')
@@ -189,7 +217,7 @@ def test_download_link_disconnect(page, reconnect, close_during_download):
 
     if not close_during_download:
         page.clock.fast_forward(6000)
-        doc.session_context.session._loop.add_callback(disconnect)
+        doc.session_context.session._loop.add_callback(_disconnect_on_navigation, doc)
 
     if not reconnect:
         expect(page.locator('.notyf__message')).to_have_text('Disconnected!', timeout=10000)
