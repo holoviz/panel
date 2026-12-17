@@ -26,7 +26,7 @@ from panel.viewable import Layoutable
 
 from ..io.resources import CDN_DIST
 from ..io.state import state
-from ..layout.base import Column, ListPanel, NamedListPanel
+from ..layout.base import Column, ListLike, NamedListLike
 from ..models import (
     CheckboxButtonGroup as _BkCheckboxButtonGroup,
     CustomMultiSelect as _BkMultiSelect, CustomSelect,
@@ -47,7 +47,6 @@ if t.TYPE_CHECKING:
     from bokeh.model import Model
     from pyviz_comms import Comm
 
-    from ..layout.base import ListLike
     from ..models.widgets import DoubleClickEvent
 
 
@@ -529,7 +528,7 @@ class NestedSelect(CompositeWidget):
         if isinstance(self.layout, dict):
             layout_type = self.layout.pop("type", Column)
             layout_kwargs.update(self.layout.copy())
-        elif issubclass(self.layout, (ListPanel, NamedListPanel)):
+        elif issubclass(self.layout, (ListLike, NamedListLike)):
             layout_type = self.layout
         else:
             raise ValueError(
