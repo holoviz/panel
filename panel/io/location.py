@@ -401,7 +401,7 @@ class Location(Syncable):
     def _server_destroy(self, session_context: BokehSessionContext) -> None:
         for p, ps, _, _ in self._synced:
             try:
-                self.unsync(p, ps)
+                self.unsync(p, list(ps))
             except Exception:
                 pass
         if self._path_route is not None:
