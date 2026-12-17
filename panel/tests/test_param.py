@@ -540,6 +540,58 @@ def test_align_param_tuple(document, comm, initial):
         widget._process_events({'value': 'invalid'})
     assert test.align == ('center', 'start')
 
+def test_align_get_range_matches_bokeh():
+    from bokeh.core.enums import Align as BokehAlign
+
+    options = Align().get_range()
+    scalars = {v for v in options.values() if not isinstance(v, tuple)}
+    pairs = {v for v in options.values() if isinstance(v, tuple)}
+    assert scalars == {'auto', *BokehAlign}
+    assert pairs == {(v1, v2) for v1 in BokehAlign for v2 in BokehAlign}
+    assert None not in options.values()
+
+
+@pytest.mark.parametrize('align', [
+    v for v in Align().get_range().values() if v is not None
+])
+def test_align_options_render_on_model(document, comm, align):
+    # Bokeh validates the align property when it is set on the model.
+    slider = IntSlider(align=align)
+    model = slider.get_root(document, comm=comm)
+
+    assert model.align == align
+
+
+def test_align_param_allow_none(document, comm):
+    class Test(param.Parameterized):
+        align = Align(default=None, allow_None=True)
+
+    test = Test()
+    test_pane = Param(test)
+    model = test_pane.get_root(document, comm=comm)
+
+    widget = test_pane._widgets['align']
+    assert None in widget.options.values()
+    assert widget.value is None
+    assert model.children[1].value == 'None'
+
+    widget._process_events({'value': 'center'})
+    assert test.align == 'center'
+
+    widget._process_events({'value': 'None'})
+    assert test.align is None
+    assert widget.value is None
+
+
+def test_align_param_no_none_option():
+    class Test(param.Parameterized):
+        align = Align(default='start')
+
+    assert Test.param.align.allow_None is False
+    assert None not in Test.param.align.get_range().values()
+    with pytest.raises(ValueError):
+        Test(align=None)
+
 def test_object_selector_param(document, comm):
     class Test(param.Parameterized):
         a: t.Literal[1, 'b', 'c'] = param.Selector(

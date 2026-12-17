@@ -385,10 +385,10 @@ def test_align_controls_jslink_callbacks(document, comm):
     assert len(reverse_cbs) == 1
     fwd_code = forward_cbs[0].code
     rev_code = reverse_cbs[0].code
-    assert 'Array.isArray' in fwd_code
-    assert 'target.align = next' in fwd_code
-    assert 'Array.isArray(source.align)' in rev_code
-    assert 'target.value = next' in rev_code
+    assert 'source.options' in fwd_code
+    assert "target['align'] = value" in fwd_code
+    assert 'target.options' in rev_code
+    assert "target['value'] = value" in rev_code
 
     node = shutil.which('node')
     if node:
@@ -396,22 +396,27 @@ def test_align_controls_jslink_callbacks(document, comm):
             "const assert = require('assert');"
             f"const fwd = new Function('source', 'target', {json.dumps(fwd_code)});"
             f"const rev = new Function('source', 'target', {json.dumps(rev_code)});"
-            "let sliderWrites = 0, selectWrites = 0;"
-            "const sliderState = { _align: 'start' }, selectState = { _value: 'start' };"
-            "const sliderObj = { get align() { return sliderState._align; }, set align(v) { sliderWrites++; sliderState._align = v; } };"
-            "const selectObj = { get value() { return selectState._value; }, set value(v) { selectWrites++; selectState._value = v; } };"
-            "selectState._value = \"('center', 'end')\";"
-            "fwd(selectObj, sliderObj);"
-            "assert.deepStrictEqual(sliderObj.align, ['center', 'end']);"
-            "assert.strictEqual(sliderWrites, 1);"
-            "rev(sliderObj, selectObj);"
-            "assert.strictEqual(selectWrites, 0);"
-            "sliderState._align = 'auto';"
-            "rev(sliderObj, selectObj);"
-            "assert.strictEqual(selectObj.value, 'auto');"
-            "assert.strictEqual(selectWrites, 1);"
-            "fwd(selectObj, sliderObj);"
-            "assert.strictEqual(sliderWrites, 1);"
+            # Default design: Select options are (value, label) pairs
+            "const slider = {align: 'start', properties: {}};"
+            "const select = {options: [['start', 'start'], [\"('center', 'end')\", '(center, end)'], ['auto', 'auto']], "
+            "value: \"('center', 'end')\", properties: {}};"
+            "fwd(select, slider);"
+            "assert.deepStrictEqual(slider.align, ['center', 'end']);"
+            "slider.align = 'auto';"
+            "rev(slider, select);"
+            "assert.strictEqual(select.value, 'auto');"
+            # Material UI design: Select options are labels
+            "const slider2 = {align: 'start', properties: {}};"
+            "const select2 = {options: ['start', '(center, end)', '(end, center)', 'auto', 'None'], value: '(center, end)', properties: {}};"
+            "fwd(select2, slider2);"
+            "assert.deepStrictEqual(slider2.align, ['center', 'end']);"
+            "slider2.align = ['end', 'center'];"
+            "rev(slider2, select2);"
+            "assert.strictEqual(select2.value, '(end, center)');"
+            # None is not a valid Bokeh align, so the slider keeps its value
+            "select2.value = 'None';"
+            "fwd(select2, slider2);"
+            "assert.deepStrictEqual(slider2.align, ['end', 'center']);"
         )
         subprocess.run([node, '-e', js_check], check=True)
 

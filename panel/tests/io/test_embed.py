@@ -11,7 +11,7 @@ import pytest
 
 from bokeh.models import CustomJS, Div
 
-from panel import Row
+from panel import Column, Row
 from panel.config import config
 from panel.io.embed import always_changed, embed_state
 from panel.pane import Str
@@ -504,6 +504,29 @@ def test_embed_slider_str_jslink(document, comm):
       console.log(err)
     }
     """
+
+
+def test_embed_align_controls(document, comm):
+    slider = IntSlider(start=0, end=10)
+    out = Str()
+    slider.param.watch(lambda event: setattr(out, 'object', str(event.new)), 'value')
+    controls = slider.controls(['align'])
+    panel = Column(slider, controls, out)
+    with config.set(embed=True):
+        model = panel.get_root(document, comm)
+
+    state_model = embed_state(panel, model, document, progress=False)
+
+    assert state_model is not None
+    # The slider must remain embeddable even though the align Select links to it
+    assert set(state_model.state) == {0, 1, 2}
+    out_ref = model.children[-1].ref['id']
+    for key, value in state_model.state.items():
+        events = json.loads(value['content'])['events']
+        assert any(
+            event['model'] == {'id': out_ref} and event['attr'] == 'text'
+            for event in events
+        ), key
 
 
 def test_embed_merged_sliders(document, comm):

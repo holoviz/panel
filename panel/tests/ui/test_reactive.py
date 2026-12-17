@@ -5,10 +5,52 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
+import panel as pn
+
+from panel.layout import Row
 from panel.reactive import ReactiveHTML
 from panel.tests.util import serve_component, wait_until
+from panel.widgets import IntSlider
 
 pytestmark = pytest.mark.ui
+
+
+def test_align_controls_select_and_slider_sync(page):
+    slider = IntSlider(align='start')
+    controls = slider.controls(['align'])
+    align_select = controls[1]
+
+    serve_component(page, Row(slider, controls))
+
+    select = page.locator('select')
+    expect(select).to_have_value('start')
+
+    select.select_option(label='(center, end)')
+    wait_until(lambda: slider.align == ('center', 'end'), page)
+
+    slider.align = ('end', 'center')
+    wait_until(lambda: align_select.value == ('end', 'center'), page)
+    expect(page.locator('select option:checked')).to_have_text('(end, center)')
+
+
+def test_align_controls_material_select_and_slider_sync(page, panel_ui):
+    pn.config.design = panel_ui.MaterialUIDesign
+    slider = IntSlider(align='start')
+    controls = slider.controls(['align'])
+    align_select = controls[1]
+
+    serve_component(page, Row(slider, controls))
+
+    combo = page.get_by_role('combobox').first
+    expect(combo).to_have_text('start')
+
+    combo.click()
+    page.get_by_role('option', name='(center, end)', exact=True).click()
+    wait_until(lambda: slider.align == ('center', 'end'), page)
+
+    slider.align = ('end', 'center')
+    wait_until(lambda: align_select.value == ('end', 'center'), page)
+    expect(combo).to_have_text('(end, center)')
 
 
 class ReactiveComponent(ReactiveHTML):

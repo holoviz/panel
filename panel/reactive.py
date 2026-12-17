@@ -102,6 +102,46 @@ _BOKEH_DEFAULTS: dict[type[Model], dict[str, t.Any]] = {}
 
 _IMMUTABLE_TYPES = (bool, int, float, str, tuple)
 
+# JS transforms linking Bokeh's scalar-or-2-tuple align property to the Select
+# widget generated for the Align parameter. Select encodes values as strings,
+# either as (value, label) option pairs (default design) or as plain labels
+# (Material UI design), so the transforms resolve the encoding from the
+# options of the model on the other end of the link.
+_ALIGN_SOURCE_TRANSFORM = """
+(() => {
+  const options = target.options
+  if (!Array.isArray(options)) { return value }
+  const label = Array.isArray(value) ? `(${value[0]}, ${value[1]})` : String(value)
+  for (const option of options) {
+    if (Array.isArray(option) ? String(option[1]) === label : String(option) === label) {
+      return Array.isArray(option) ? option[0] : option
+    }
+  }
+  return label
+})()
+"""
+
+_ALIGN_TARGET_TRANSFORM = """
+(() => {
+  const options = source.options
+  if (!Array.isArray(options)) { return value }
+  let label = String(value)
+  for (const option of options) {
+    if (Array.isArray(option) ? String(option[0]) === String(value) : String(option) === String(value)) {
+      label = Array.isArray(option) ? String(option[1]) : String(option)
+      break
+    }
+  }
+  const text = label.trim()
+  if (!text || text === "None" || text === "null") { return target.align }
+  if (text[0] === "(" && text[text.length - 1] === ")") {
+    const parts = text.slice(1, -1).split(",").map((part) => part.trim().replace(/^['"]|['"]$/g, ""))
+    if (parts.length === 2) { return parts }
+  }
+  return text
+})()
+"""
+
 # Properties per bokeh model class whose type can hold a model reference
 _REF_PROPERTIES: WeakKeyDictionary[type[Model], tuple[str, ...]] = WeakKeyDictionary()
 
@@ -274,8 +314,12 @@ class Syncable(Renderable):
     _js_transforms: t.ClassVar[Mapping[str, str]] = {}
 
     # Transforms from input value to bokeh property value
-    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {}
-    _target_transforms: t.ClassVar[Mapping[str, str | None]] = {}
+    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {
+        'align': _ALIGN_SOURCE_TRANSFORM
+    }
+    _target_transforms: t.ClassVar[Mapping[str, str | None]] = {
+        'align': _ALIGN_TARGET_TRANSFORM
+    }
 
     # A list of stylesheets specified as paths relative to the
     # panel/dist directory
@@ -1207,10 +1251,9 @@ class Reactive(Syncable, Viewable):
         -------
         A layout of the controls
         """
-        from ._param import Align
         from .layout import Tabs, WidgetBox
         from .param import Param
-        from .widgets import LiteralInput, Select
+        from .widgets import LiteralInput
 
         if parameters:
             linkable = parameters
@@ -1235,29 +1278,9 @@ class Reactive(Syncable, Viewable):
                     widget.serializer = 'json'
             for p in layout_params:
                 widget = style._widgets[p]
-                if isinstance(self.param[p], Align) and isinstance(widget, Select):
-                    # Select encodes tuple values as strings on its Bokeh model,
-                    # whereas Bokeh's align property expects a string or 2-element array.
-                    widget.jslink(self, code={
-                        'value': (
-                            "const m = /^\\('([^']+)', '([^']+)'\\)$/.exec(source.value); "
-                            "const next = m ? [m[1], m[2]] : source.value; "
-                            "if (Array.isArray(next) ? (!Array.isArray(target.align) || "
-                            "target.align[0] !== next[0] || target.align[1] !== next[1]) "
-                            ": target.align !== next) { target.align = next; }"
-                        )
-                    })._strict = False
-                    self.jslink(widget, code={
-                        'align': (
-                            "const next = Array.isArray(source.align) ? "
-                            "`('${source.align[0]}', '${source.align[1]}')` : source.align; "
-                            "if (target.value !== next) { target.value = next; }"
-                        )
-                    })._strict = False
-                else:
-                    widget.jslink(self, value=p, bidirectional=p != 'loading')._strict = False
-                    if isinstance(widget, LiteralInput):
-                        widget.serializer = 'json'
+                widget.jslink(self, value=p, bidirectional=p != 'loading')._strict = False
+                if isinstance(widget, LiteralInput):
+                    widget.serializer = 'json'
 
         if params and layout_params:
             return Tabs(controls.layout[0], style.layout[0])
