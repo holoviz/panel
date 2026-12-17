@@ -8,6 +8,7 @@ import pytest
 pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
+from tornado.ioloop import IOLoop
 
 from panel import config, state
 from panel.layout import Column
@@ -170,6 +171,38 @@ def test_server_dynamic_layout_with_bokeh_model_mutation(page):
         expect(page.locator('.bk-Canvas')).to_have_count(i)
 
     assert not errors
+
+
+@pytest.mark.parametrize('threads', [None, 4])
+def test_server_session_owned_loops(context, threads):
+    builds = {}
+
+    def app():
+        doc = state.curdoc
+        session = doc.session_context
+        owner = session.server_context.application_context.io_loop
+        builds[session.id] = owner
+        button = Button(label='Click')
+
+        async def clicked(event):
+            if state.curdoc is doc and IOLoop.current() is owner:
+                button.label = 'Same loop'
+
+        button.on_click(clicked)
+        return button
+
+    config.nthreads = threads
+    port = serve_and_wait(app, num_loops=4)
+    pages = [context.new_page() for _ in range(16)]
+    for page in pages:
+        # Start every navigation before waiting for any page to render.
+        page.evaluate('url => location.assign(url)', f'http://localhost:{port}/')
+    for page in pages:
+        page.get_by_role('button', name='Click').click()
+    for page in pages:
+        expect(page.get_by_role('button', name='Same loop')).to_be_visible(timeout=15000)
+    assert len(builds) == 16
+    assert len(set(builds.values())) == 4
 
 
 def test_server_function_app_error_renders_as_text(page):

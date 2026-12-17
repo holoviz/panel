@@ -1,0 +1,210 @@
+import argparse
+import asyncio
+import socket
+import weakref
+
+from unittest.mock import Mock
+
+import pytest
+
+from bokeh.application import Application
+from bokeh.application.handlers.lifecycle import LifecycleHandler
+from bokeh.util.token import generate_jwt_token
+from tornado.httpclient import AsyncHTTPClient, HTTPRequest
+from tornado.ioloop import IOLoop
+from tornado.websocket import websocket_connect
+
+from panel.command.serve import Serve
+from panel.io.admin_auth import mark_admin_application
+from panel.io.server import Server
+
+
+@pytest.mark.parametrize(('flags', 'error'), [
+    (['--ssl-certfile', 'cert.pem'], 'Terminate TLS'),
+    (['--num-procs', '0'], '--num-procs'),
+    (['--num-procs', '2'], '--num-procs'),
+    (['--unix-socket', 'server.sock'], '--unix-socket'),
+    (['--reuse-sessions'], '--reuse-sessions'),
+    (['--autoreload'], '--autoreload'),
+    (['--dev'], '--dev'),
+    (['--server', 'fastapi'], '--server tornado'),
+])
+def test_cli_refuses_incompatible_options(flags, error):
+    parser = argparse.ArgumentParser()
+    serve = Serve(parser)
+    with pytest.raises(ValueError, match=error):
+        serve.invoke(parser.parse_args(['--num-loops', '2', *flags]))
+
+
+@pytest.mark.parametrize('kwargs', [
+    {'num_loops': 0}, {'num_loops': -1}, {'num_loops': 2, 'num_procs': 2},
+    {'num_loops': 2, 'http_server_kwargs': {'ssl_options': {'certfile': 'cert.pem'}}},
+])
+def test_server_refuses_incompatible_options(kwargs):
+    with pytest.raises(ValueError, match='--num-loops'):
+        Server(Application(), address='127.0.0.1', port=0, **kwargs)
+
+
+@pytest.fixture
+async def server():
+    apps = {'/app': Application(), '/manage': mark_admin_application(Application())}
+    server = Server(apps, port=0, address='127.0.0.1', num_loops=2, prefix='/prefix')
+    try:
+        yield server
+    finally:
+        await server.stop_async()
+
+
+def test_least_loaded_and_admin_routes(server):
+    group = server._loop_group
+    first, second = group.workers
+    assert group.route(b'/prefix/app', None, 1) is first
+    assert group.route(b'/prefix/static/index.js', None, 1) is second
+    assert group.route(b'/prefix/app', None, 1) is second
+    group.claim('busy', first, '/app')
+    assert group.route(b'/prefix/manage/ws', None, 10) is first
+    assert group.route(b'/prefix/management', None, 10) is second
+    assert group.route(b'/prefix/app', None, 10) is first
+    assert group.route(b'/prefix/app', None, 10) is second
+
+
+@pytest.mark.parametrize('request_head', [
+    'GET /app/ws HTTP/1.1\r\nUpgrade: WebSocket\r\nSec-WebSocket-Protocol: bokeh, {token}',
+    'GET /app/autoload.js?bokeh-token={token} HTTP/1.1',
+    'GET /app?bokeh-session-id=known HTTP/1.1',
+    'GET /app HTTP/1.1\r\nBokeh-Session-Id: known',
+])
+def test_partial_head_reaches_owner_unconsumed(server, request_head):
+    group = server._loop_group
+    owner = group.workers[1]
+    owner.io_loop = Mock()
+    group.claim('known', owner, '/app')
+    head = (request_head.format(token=generate_jwt_token('known')) + '\r\n\r\n').encode()
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        writer.sendall(head[:-1])
+        assert not group.acceptor.peek(reader, (), 1)
+        owner.io_loop.add_callback.assert_not_called()
+        writer.sendall(head[-1:])
+        assert group.acceptor.peek(reader, (), 2)
+        owner.io_loop.add_callback.assert_called_once_with(owner.http._handle_connection, reader, ())
+        assert reader.recv(len(head)) == head
+
+
+async def test_discard_checks_session_liveness(server):
+    context = server._tornado.applications['/app']
+    session = await context.create_session_if_needed('live')
+    await context._discard_session(session, lambda session: False)
+    assert server.get_sessions('/app') == [session]
+    await context._discard_session(session, lambda session: True)
+    assert not server._loop_group.owners
+    assert not server.get_sessions()
+
+
+async def test_session_creation_outlives_request(server, monkeypatch):
+    context = server._tornado.applications['/app']
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def initialize(doc):
+        entered.set()
+        await finish.wait()
+
+    monkeypatch.setattr(context, '_initialize_document_async', initialize)
+    request = asyncio.create_task(context.create_session_if_needed('pending'))
+    await entered.wait()
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    assert server._loop_group.owners['pending'].index == 0
+    finish.set()
+    assert await context.create_session_if_needed('pending') is server.get_session('/app', 'pending')
+
+
+async def test_removed_one_shots_release_callbacks(server):
+    context = server._tornado.applications['/app']
+    session = await context.create_session_if_needed('callbacks')
+    doc = session.document
+    called = asyncio.Event()
+    cancelled = doc.add_timeout_callback(called.set, 60_000)
+    ref = weakref.ref(cancelled)
+    doc.remove_timeout_callback(cancelled)
+    del cancelled
+    assert ref() is None
+
+    async def on_tick():
+        called.set()
+
+    doc.add_next_tick_callback(on_tick)
+    await asyncio.wait_for(called.wait(), 5)
+
+
+async def test_failed_creation_releases_owner(server, monkeypatch):
+    context = server._tornado.applications['/app']
+
+    async def initialize(doc):
+        raise ValueError('initialization failed')
+
+    monkeypatch.setattr(context, '_initialize_document_async', initialize)
+    with pytest.raises(ValueError, match='initialization failed'):
+        await context.create_session_if_needed('failed')
+    assert not server._loop_group.owners
+
+
+@pytest.mark.parametrize('wait', [True, False])
+def test_stop_releases_listeners_and_workers(asyncio_loop, wait):
+    server = Server(Application(), port=0, address='127.0.0.1', num_loops=2)
+    server.start()
+    asyncio_loop.run_until_complete(asyncio.sleep(0))
+    group = server._loop_group
+    server.stop(wait=wait)
+    if not wait:
+        group.workers[1].thread.join(5)
+    assert not group.acceptor.thread.is_alive()
+    assert all(s.fileno() == -1 for s in group.acceptor.sockets)
+    assert not group.workers[1].thread.is_alive()
+
+
+async def test_sessions_stay_on_their_loop():
+    created = {}
+    destroyed = {}
+    hooks = []
+
+    class Lifecycle(LifecycleHandler):
+        def on_server_loaded(self, context):
+            hooks.append(('loaded', IOLoop.current()))
+
+        def on_server_unloaded(self, context):
+            hooks.append(('unloaded', IOLoop.current()))
+
+        async def on_session_created(self, context):
+            created.setdefault(context.id, []).append(IOLoop.current())
+
+        async def on_session_destroyed(self, context):
+            destroyed[context.id] = IOLoop.current()
+
+    app = Application(Lifecycle())
+    server = Server(app, port=0, address='127.0.0.1', num_loops=3)
+    server.start()
+    url = f'http://127.0.0.1:{server.port}/'
+    client = AsyncHTTPClient()
+    try:
+        responses = await asyncio.gather(*(client.fetch(url) for _ in range(9)))
+        assert len(created) == len(server.get_sessions()) == 9
+        assert len({loops[0] for loops in created.values()}) == 3
+        assert all(response.headers['Connection'] == 'close' for response in responses)
+        for session_id in list(created):
+            await client.fetch(url, headers={'Bokeh-Session-Id': session_id})
+            request = HTTPRequest(url.replace('http:', 'ws:') + 'ws')
+            for _ in range(2):
+                ws = await websocket_connect(request, subprotocols=['bokeh', generate_jwt_token(session_id)])
+                try:
+                    assert 'ACK' in await ws.read_message()
+                finally:
+                    ws.close()
+        assert all(len(loops) == 1 for loops in created.values())
+    finally:
+        await server.stop_async()
+    assert hooks == [('loaded', server.io_loop), ('unloaded', server.io_loop)]
+    assert destroyed == {sid: loops[0] for sid, loops in created.items()}
+    assert not server._loop_group.owners
+    assert not any(w.thread.is_alive() for w in server._loop_group.workers)
