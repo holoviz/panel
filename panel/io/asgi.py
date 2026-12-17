@@ -187,6 +187,9 @@ class PanelASGI(BokehASGI):
         Whether to trust the ``X-Forwarded-Prefix`` and ``X-Forwarded-Host``
         headers of a reverse proxy to determine the external URL of the
         server. Only enable this behind a proxy which sets them.
+    use_forwarded_uri: bool
+        With use_xheaders, trust X-Forwarded-Uri for login redirects when
+        a proxy renames the app.
     """
 
     def __init__(
@@ -207,11 +210,13 @@ class PanelASGI(BokehASGI):
         auth_policy: AuthPolicy | None = None,
         server_config: dict[str, t.Any] | None = None,
         use_xheaders: bool = False,
+        use_forwarded_uri: bool = False,
         **kwargs
     ) -> None:
         if auth_policy is None and auth_provider is not None:
             auth_policy = PanelAuthPolicy(
-                auth_provider, server_config, prefix=prefix, use_xheaders=use_xheaders
+                auth_provider, server_config, prefix=prefix, use_xheaders=use_xheaders,
+                use_forwarded_uri=use_forwarded_uri,
             )
         self._use_xheaders = use_xheaders
         super().__init__(applications, prefix=prefix, auth_policy=auth_policy, **kwargs)

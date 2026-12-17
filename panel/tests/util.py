@@ -786,11 +786,8 @@ class _PrefixProxyMixin:
         headers['X-Forwarded-Proto'] = self.request.protocol
         if self.proxy.get('forward_prefix', True):
             headers['X-Forwarded-Prefix'] = self.proxy['prefix']
-        for public in self.proxy.get('path_map', {}):
-            public_path = f"{self.proxy['prefix']}/{public}"
-            if self.request.path == public_path or self.request.path.startswith(f'{public_path}/'):
-                headers['X-Forwarded-Uri'] = self.request.uri
-                break
+        if self.proxy.get('path_map'):
+            headers['X-Forwarded-Uri'] = self.request.uri
         headers.update(self.proxy.get('headers', {}))
         return headers
 

@@ -303,6 +303,13 @@ class Serve(_BkServe):
                 "or if they can access all applications as a guest."
             )
         )),
+        ('--use-forwarded-uri', Argument(
+            action='store_true',
+            help=(
+                "With --use-xheaders, trust X-Forwarded-Uri for login redirects "
+                "when a reverse proxy renames the app."
+            ),
+        )),
         ('--root-path', Argument(
             action  = 'store',
             type    = str,
@@ -476,7 +483,7 @@ class Serve(_BkServe):
         'mem_log_frequency_milliseconds', 'prefix', 'secret_key',
         'session_token_expiration', 'sign_sessions',
         'stats_log_frequency_milliseconds',
-        'unused_session_lifetime_milliseconds',
+        'unused_session_lifetime_milliseconds', 'use_forwarded_uri',
     )
 
     _rest_deprecation: t.ClassVar[str] = (
@@ -631,6 +638,7 @@ class Serve(_BkServe):
         config.global_loading_spinner = args.global_loading_spinner
         config.reuse_sessions = args.reuse_sessions
 
+        kwargs['use_forwarded_uri'] = args.use_forwarded_uri
         if args.root_path:
             root_path = args.root_path
             if not root_path.endswith('/'):

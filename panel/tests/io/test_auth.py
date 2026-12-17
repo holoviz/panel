@@ -107,6 +107,14 @@ def test_unauthenticated_document_redirects_to_login(basic_auth_client):
     assert r.headers['location'] == '/login?next=%2Fapp'
 
 
+@pytest.mark.parametrize('enabled, expected', [(False, '/site/app'), (True, '/site/report')])
+def test_forwarded_uri_requires_opt_in(basic_auth_client, enabled, expected):
+    headers = {'X-Forwarded-Prefix': '/site', 'X-Forwarded-Uri': '/site/report'}
+    with basic_auth_client(use_xheaders=True, use_forwarded_uri=enabled) as client:
+        response = client.get('/app', headers=headers, follow_redirects=False)
+    assert parse_qs(urlparse(response.headers['location']).query)['next'] == [expected]
+
+
 def test_unauthenticated_endpoints_redirect_to_login(basic_auth_client, tmp_path):
     (tmp_path / 'file.txt').write_text('static content')
     with basic_auth_client(static_dirs={'assets': str(tmp_path)}) as client:
@@ -995,6 +1003,17 @@ class StubCodeChallengeLoginHandler(CodeChallengeLoginHandler):
     async def get_authenticated_user(self, redirect_uri, client_id, state, code=None):
         self.code_verifiers.append(self.get_code_cookie())
         return OAuthLoginHandler.set_auth_cookies(self, {'email': OAUTH_USER}, 'access-token')
+
+
+@pytest.mark.parametrize('handler', [StubLoginHandler, StubCodeChallengeLoginHandler])
+def test_oauth_callback_validates_state_destination(oauth_client, monkeypatch, handler):
+    monkeypatch.setitem(AUTH_PROVIDERS, 'stub', handler)
+    monkeypatch.setattr('panel.auth._deserialize_state', lambda state: {'next_url': '//example.org'})
+    with oauth_client(use_xheaders=True, use_forwarded_uri=True) as client:
+        client.headers['X-Forwarded-Uri'] = '/login'
+        response = oauth_login(client)
+    assert response.status_code == 400
+    assert 'location' not in response.headers
 
 
 def test_code_challenge_flow_with_cookie_path(auth_apps):
