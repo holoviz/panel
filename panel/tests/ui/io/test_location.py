@@ -35,18 +35,13 @@ def test_set_url_params_update_document(page):
         w3 = RangeSlider(label='RangeSlider', start=0, end=10)
         widgets = pn.Row(w1, w2, w3)
 
-        if pn.state.location:
-            pn.state.location.sync(w1, {'value': 'slider_value'})
-            time.sleep(0.1)
-            pn.state.location.sync(w2, {'value': 'text_value'})
-            time.sleep(0.1)
-            pn.state.location.sync(w3, {'value': 'range_value'})
+        pn.state.location.sync(w1, {'value': 'slider_value'})
+        pn.state.location.sync(w2, {'value': 'text_value'})
+        pn.state.location.sync(w3, {'value': 'range_value'})
 
         def cb():
             w1.value = 2
-            time.sleep(0.1)
             w2.value = 'Simple Text'
-            time.sleep(0.1)
             w3.value = (1, 2)
 
         pn.state.onload(cb)
