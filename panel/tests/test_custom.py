@@ -206,23 +206,27 @@ def test_bundle_url_preserves_external_importmap(tmp_path, monkeypatch, server_d
     from bokeh.embed.bundle import extension_dirs
 
     bundle = tmp_path / 'external.bundle.js'
-    bundle.write_text('import "lib"; import "icons/edit"')
+    bundle.write_text('import "lib"; import "lib/sub"; import "icons/edit"')
     monkeypatch.setitem(extension_dirs, 'panel-test-ext', tmp_path)
 
     class ExternalBundle(ReactiveESM):
         _bundle = bundle
         _esm_externals = ['lib', 'icons/']
         _importmap = {
-            'imports': {'lib': '/lib.js', 'icons/': '/icons/', 'bundled': '/unused.js'},
-            'scopes': {'/': {'lib': '/scoped.js', 'icons/edit': '/edit.js'}},
+            'imports': {'lib': '/lib.js', 'lib/': '/lib/', 'icons/': '/icons/', 'library': '/unused.js'},
+            'scopes': {'/': {'lib/sub': '/scoped.js', 'icons/edit': '/edit.js'}},
         }
 
+    class OtherBundleComponent(ReactiveESM):
+        _bundle = bundle
+
+    assert OtherBundleComponent().get_root(server_document).importmap == {}
     model = ExternalBundle().get_root(server_document)
 
     assert model.bundle == 'url'
     assert model.importmap == {
-        'imports': {'lib': '/lib.js', 'icons/': '/icons/'},
-        'scopes': {'/': {'lib': '/scoped.js', 'icons/edit': '/edit.js'}},
+        'imports': {'lib': '/lib.js', 'lib/': '/lib/', 'icons/': '/icons/'},
+        'scopes': {'/': {'lib/sub': '/scoped.js', 'icons/edit': '/edit.js'}},
     }
 
 

@@ -97,8 +97,6 @@ def esbuild(components, file_loaders, minify, verbose, out):
     esbuild_cmd = check_cli_tool("esbuild")
     extra_args = []
     externals = dict.fromkeys(e for c in components for e in c._esm_externals)
-    if len(components) > 1 and (importmap := _external_importmap(components)):
-        extra_args.append(f'--banner:js={_IMPORTMAP_HEADER}{json.dumps(importmap)}')
     for external in externals:
         extra_args.append(f'--external:{external}*' if external.endswith('/') else f'--external:{external}')
     if verbose:
@@ -115,11 +113,18 @@ def esbuild(components, file_loaders, minify, verbose, out):
     if verbose:
         print(f"Running command: {' '.join(build_cmd)}\n")  # noqa
     result = subprocess.run(build_cmd+['--color=true'], check=True, capture_output=True, text=True)
-    if result.stderr:
-        if 'Done in' in result.stderr:
-            print(result.stderr)  # noqa
-            return result.stderr
+    if result.stderr and 'Done in' not in result.stderr:
         raise BuildError(f"esbuild errored with:\n{result.stderr}")  # noqa
+    if len(components) > 1 and (importmap := _external_importmap(components)):
+        # Keep import map URLs out of the Windows command shell.
+        header = f'{_IMPORTMAP_HEADER}{json.dumps(importmap)}\n'
+        if not out:
+            return header + result.stdout
+        bundle = pathlib.Path(out)
+        bundle.write_bytes(header.encode() + bundle.read_bytes())
+    if result.stderr:
+        print(result.stderr)  # noqa
+        return result.stderr
     return result.stdout
 
 

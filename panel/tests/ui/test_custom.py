@@ -21,6 +21,7 @@ from panel.layout import Column, Row
 from panel.layout.base import ListLike
 from panel.pane import Bokeh, Markdown
 from panel.tests.util import serve_component, wait_until
+from panel.widgets import Button
 
 pytestmark = [pytest.mark.ui, pytest.mark.usefixtures('cache_remote_requests')]
 
@@ -2046,12 +2047,17 @@ def test_shared_bundle_resolves_externals_on_first_load(page, tmp_path, monkeypa
     class Second(JSComponent):
         _bundle = bundle
         _esm_externals = ['external']
-        _importmap = {'imports': {'external': 'data:text/javascript,export default 42'}}
-        _esm = 'import value from "external"; export function render({el}) { el.textContent = value }'
+        _importmap = {'imports': {'external/sub': 'data:text/javascript,export default 42'}}
+        _esm = 'import value from "external/sub"; export function render({el}) { el.textContent = value }'
 
     compile_components([First, Second], outfile=bundle)
-    serve_component(page, First())
+    button = Button(label='Load second')
+    layout = Column(First(), button)
+    button.on_click(lambda event: layout.append(Second()))
+    serve_component(page, layout)
     expect(page.get_by_text('Loaded shared bundle')).to_be_visible()
+    page.get_by_role('button', name='Load second').click()
+    expect(page.get_by_text('42', exact=True)).to_be_visible()
 
 
 class JSBase(JSComponent):

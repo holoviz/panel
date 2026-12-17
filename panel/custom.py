@@ -105,7 +105,8 @@ def _read_esm_source(path: pathlib.Path) -> str:
 
 
 def _is_external(key: str, externals: list[str] | set[str]) -> bool:
-    return key in externals or any(name.endswith('/') and key.startswith(name) for name in externals)
+    # esbuild also leaves package subpaths bare for --external:package.
+    return key in externals or any(key.startswith(name.removesuffix('/') + '/') for name in externals)
 
 
 def _external_importmap(components: list[type[ReactiveESM]]) -> dict:
