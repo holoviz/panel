@@ -2,6 +2,7 @@ import datetime as dt
 import decimal
 import enum
 import fractions
+import gc
 import io
 import ipaddress
 import math
@@ -10,6 +11,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 
 from collections import Counter, namedtuple
 from concurrent.futures import ThreadPoolExecutor
@@ -236,6 +238,38 @@ def test_hash_funcs_of_outer_call_do_not_apply_to_nested_call():
     with cache_module._hash_context(hash_funcs):
         assert hashes_equal('a', 'b')
         assert compute_hash(function_with_args, {}, ('a',), {}) != compute_hash(function_with_args, {}, ('b',), {})
+
+
+def test_nested_cache_uses_distinct_function_keys():
+    class Item:
+        pass
+
+    calls = []
+
+    @cache
+    def alpha(x):
+        calls.append('a')
+        return 'a'
+
+    @cache
+    def beta(x):
+        calls.append('b')
+        return 'b'
+
+    results = []
+
+    def hash_item(item):
+        results.append((alpha(1), beta(1)))
+        return b'item'
+
+    @cache(hash_funcs={str: lambda s: b'same', Item: hash_item})
+    def outer(item):
+        return item
+
+    outer(Item())
+    assert results == [('a', 'b')]
+    assert (alpha(1), beta(1)) == ('a', 'b')
+    assert calls == ['a', 'b']
 
 
 def test_hash_func_lookup_not_memoized_for_instance_dependent_matches():
@@ -1313,6 +1347,90 @@ def test_cache_store_created_once_for_concurrent_first_calls(monkeypatch):
 
     store, = state._memoize_cache.values()
     assert len(store) == 2
+
+
+@pytest.mark.parametrize('scope', ['session', 'document', 'no_document'])
+def test_per_session_cache_clear_only_current_scope(monkeypatch, scope):
+    monkeypatch.setattr(cache_module, '_MAX_BUCKETS', 1)
+    first = Document() if scope != 'no_document' else None
+    if scope == 'session':
+        first._session_context = lambda: MockSessionContext(first)
+    second = Document()
+    second._session_context = lambda: MockSessionContext(second)
+
+    @cache(per_session=True)
+    def value():
+        return object()
+
+    with set_curdoc(first):
+        a = value()
+    with set_curdoc(second):
+        b = value()
+    with set_curdoc(first):
+        value.clear()
+        assert value() is not a
+    with set_curdoc(second):
+        assert value() is b
+
+
+def test_clear_caches_during_document_collection(monkeypatch):
+    """Collecting a document must not mutate the registry during a global clear."""
+    doc = Document()
+    doc._session_context = lambda doc=doc: MockSessionContext(doc)
+    ref = weakref.ref(doc)
+
+    class Stores(dict):
+        def items(self):
+            nonlocal doc
+            for item in super().items():
+                yield item
+                doc = None
+                gc.collect()
+
+    monkeypatch.setattr(state, '_memoize_cache', Stores())
+
+    @cache(per_session=True)
+    def value():
+        return object()
+
+    with set_curdoc(doc):
+        value()
+    state.clear_caches()
+    assert ref() is None
+    assert not state._memoize_cache
+    assert not cache_module._STORE_LOCKS
+
+
+@pytest.mark.parametrize('clear_first', [False, True])
+@pytest.mark.parametrize('to_disk', [False, pytest.param(True, marks=diskcache_available)])
+def test_per_session_cache_reused_document_id(monkeypatch, tmp_path, clear_first, to_disk):
+    monkeypatch.setattr(cache_module, 'id', lambda obj: 42 if isinstance(obj, Document) else id(obj), raising=False)
+
+    calls = 0
+
+    @cache(per_session=True, to_disk=to_disk, cache_path=tmp_path)
+    def value():
+        nonlocal calls
+        calls += 1
+        return calls
+
+    first = Document()
+    ref = weakref.ref(first)
+    with set_curdoc(first):
+        a = value()
+    del first
+    gc.collect()
+    assert ref() is None
+    if clear_first:
+        value.clear()
+        assert not state._memoize_cache
+        assert not cache_module._STORE_LOCKS
+
+    with set_curdoc(Document()):
+        b = value()
+        assert b != a
+        value.clear()
+        assert value() != b
 
 
 def test_per_session_cache_cleared_for_destroyed_session_only(monkeypatch):

@@ -25,8 +25,10 @@ import typing as t
 import unittest.mock
 import uuid
 
+from collections import deque
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
+from weakref import finalize
 
 import param
 
@@ -90,8 +92,10 @@ _CUSTOM_TABLES_MAX_ITEMS = 64
 # which grows with the sessions seen when caching per session
 _MAX_BUCKETS = 256
 
-# Guards the creation of memoization stores and of their locks
 _STORES_LOCK = threading.Lock()
+
+# GC can run under any store lock, even during registry iteration.
+_PENDING_SESSION_CLEARS: deque[tuple[Callable[[int], t.Iterable[str]], int]] = deque()
 
 # The lock guarding each memoization store, by bucket hash. A store is
 # shared by every decoration of a function, e.g. one per session when
@@ -704,6 +708,32 @@ def _cleanup_cache(cache, policy, max_items, time):
             key = min(cache.items(), key=lambda o: o[1][2])[0]
         del cache[key]
 
+def _drain_session_clears():
+    if not _PENDING_SESSION_CLEARS:
+        return
+    memory_stores = []
+    with _STORES_LOCK:
+        while _PENDING_SESSION_CLEARS:
+            # Keep cleanup visible to concurrent lookups until the old buckets are gone.
+            discard, doc_id = _PENDING_SESSION_CLEARS[0]
+            keys = discard(doc_id)
+            _PENDING_SESSION_CLEARS.popleft()
+            for key in keys:
+                store = state._memoize_cache.pop(key, None)
+                lock = _STORE_LOCKS.pop(key, None)
+                if store is None:
+                    continue
+                if hasattr(store, 'directory'):
+                    # A new document can reuse the same disk directory.
+                    with lock or nullcontext():
+                        store.clear()
+                        store.cache.close()
+                else:
+                    memory_stores.append((store, lock))
+    for store, lock in memory_stores:
+        with lock or nullcontext():
+            store.clear()
+
 def _memo_store(func_hash, to_disk, cache_path, *, create=True):
     """
     Returns the memoization store for a bucket and the lock guarding
@@ -894,7 +924,11 @@ def cache(
         Directory to cache to on disk (if not provided default will be
         inherited from config.cache_path).
     per_session: bool
-        Whether to cache data only for the current session.
+        Whether to cache data only for the current session. In this case
+        ``.clear()`` only clears the current document's cache. Without a
+        document it only clears results cached without a document. Use
+        ``pn.state.clear_caches()`` to clear all cached functions across
+        all sessions in the current process.
     approximate: bool
         Whether DataFrames, Series and arrays above 100k rows (or
         elements) may be hashed from a sample of their contents, which
@@ -958,18 +992,17 @@ def cache(
     session_hashes: dict[int, dict[tuple, str]] = {}
 
     def server_clear(session_context):
-        with _STORES_LOCK:
-            hashes = session_hashes.pop(id(session_context.document), {})
-            stores = []
-            for scope, key in hashes.items():
-                buckets.pop(scope, None)
-                stores.append((state._memoize_cache.pop(key, None), _STORE_LOCKS.pop(key, None)))
-        for store, lock in stores:
-            if store is not None:
-                with lock or nullcontext():
-                    store.clear()
+        _PENDING_SESSION_CLEARS.append((discard_session, id(session_context.document)))
+        _drain_session_clears()
+
+    def discard_session(doc_id):
+        hashes = session_hashes.pop(doc_id, {})
+        for scope in hashes:
+            buckets.pop(scope, None)
+        return hashes.values()
 
     def lookup(args, kwargs):
+        _drain_session_clears()
         # Handle param.depends method by adding parameters to arguments
         is_method = args and getattr(type(args[0]), func_name, None) is wrapped_func
         hash_args, hash_kwargs = args, kwargs
@@ -997,18 +1030,22 @@ def cache(
             func_hash += (closure_key, settings)
             if per_session:
                 func_hash += (scope[1],)
-            func_hash = hashlib.sha256(_generate_hash(func_hash)).hexdigest()
-            if doc is not None and doc.session_context:
+            with _hash_context(None):
+                func_hash = hashlib.sha256(_generate_hash(func_hash)).hexdigest()
+            if doc is not None:
                 doc_id = id(doc)
                 with _STORES_LOCK:
                     if doc_id not in session_hashes:
-                        doc.on_session_destroyed(server_clear)
+                        if doc.session_context:
+                            doc.on_session_destroyed(server_clear)
+                        finalize(doc, _PENDING_SESSION_CLEARS.append, (discard_session, doc_id))
                         session_hashes[doc_id] = {}
                     session_hashes[doc_id][scope] = func_hash
             buckets[scope] = bucket = (func_hash, [time])
         func_hash, sweep = bucket
 
-        func_hashes[0] = func_hash
+        if doc is None:
+            func_hashes[0] = func_hash
         while True:
             func_cache, store_lock = _memo_store(func_hash, to_disk, cache_path)
             if ttl is None and not to_disk:
@@ -1082,15 +1119,18 @@ def cache(
             return ret
 
     def clear(func_hashes=func_hashes):
-        # clear called before anything is cached.
-        func_hash = func_hashes[0]
-        if func_hash is None:
-            return
-        store, lock = _memo_store(func_hash, to_disk, cache_path, create=False)
-        if store is not None:
-            with lock:
-                if _STORE_LOCKS.get(func_hash) is lock:
-                    store.clear()
+        _drain_session_clears()
+        if per_session and (doc := state.curdoc) is not None:
+            with _STORES_LOCK:
+                func_hashes = tuple(session_hashes.get(id(doc), {}).values())
+        for func_hash in func_hashes:
+            if func_hash is None:
+                continue
+            store, lock = _memo_store(func_hash, to_disk, cache_path, create=False)
+            if store is not None:
+                with lock:
+                    if _STORE_LOCKS.get(func_hash) is lock:
+                        store.clear()
 
     wrapped_func.clear = clear  # type: ignore[attr-defined]
 
