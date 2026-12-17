@@ -21,6 +21,7 @@ from collections.abc import (
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext, suppress
 from contextvars import Context, ContextVar
+from dataclasses import dataclass, field
 from functools import partial, wraps
 from urllib.parse import urljoin
 from weakref import WeakKeyDictionary, WeakSet
@@ -99,6 +100,15 @@ def _run_in_new_context(fn, /, *args, **kwargs):
     # by setting the curdoc or by being an asyncio.to_thread call that
     # carries a copy of its caller's context.
     return Context().run(fn, *args, **kwargs)
+
+
+@dataclass
+class _ScheduledTask:
+    callback: Callable[[], None]
+    threaded: bool
+    times: TIterator[float] | None = None
+    # Queued timers must neither retain a cancelled task nor run its replacement.
+    token: object = field(default_factory=object)
 
 
 class _SharedThreadPoolExecutor(ThreadPoolExecutor):
@@ -245,7 +255,7 @@ class _state(param.Parameterized):
     _setup_file_callback: Callable[[], None] | None = None
 
     # Scheduled callbacks
-    _scheduled: t.ClassVar[dict[str, tuple[TIterator[int] | None, Callable[[], None]]]] = {}
+    _scheduled: t.ClassVar[dict[str, _ScheduledTask]] = {}
     _scheduled_lock: t.ClassVar[threading.RLock] = threading.RLock()
     _periodic: t.ClassVar[WeakKeyDictionary[Document, list[PeriodicCallback]]] = WeakKeyDictionary()
     _change_callbacks: t.ClassVar[WeakKeyDictionary[Document, dict[str, Callable[[], Coroutine[t.Any, t.Any, None]]]]] = WeakKeyDictionary()
@@ -834,20 +844,23 @@ class _state(param.Parameterized):
         else:
             loop.call_soon_threadsafe(loop.call_at, deadline, _run)
 
-    async def _scheduled_cb(self, name: str, threaded: bool = False) -> None:
+    async def _scheduled_cb(self, name: str, token: object) -> None:
         with self._scheduled_lock:
             task = self._scheduled.get(name)
-            if task is None:
+            if task is None or task.token is not token or task.times is None:
                 return
-            diter, cb = task
-            if diter is None:
+            times = task.times
+        # A user-supplied iterator may wait on another thread scheduling work.
+        try:
+            at = next(times)
+        except Exception:
+            at = None
+        with self._scheduled_lock:
+            if self._scheduled.get(name) is not task:
                 return
-            try:
-                at = next(diter)
-            except Exception:
-                at = None
-            if at is None and self._scheduled.get(name) is task:
+            if at is None or task.times is not times:
                 del self._scheduled[name]
+                at = None
         if at is not None:
             now = dt.datetime.now().timestamp()
             call_time_seconds = (at - now)
@@ -857,13 +870,13 @@ class _state(param.Parameterized):
             loop = asyncio.get_running_loop()
 
             def _reschedule():
-                task = loop.create_task(self._scheduled_cb(name, threaded), context=Context())
-                _tasks.add(task)
-                task.add_done_callback(_tasks.discard)
+                future = loop.create_task(self._scheduled_cb(name, token), context=Context())
+                _tasks.add(future)
+                future.add_done_callback(_tasks.discard)
 
             loop.call_later(call_time_seconds, _reschedule)
         try:
-            self.execute(cb, schedule='thread' if threaded else 'auto')
+            self.execute(task.callback, schedule='thread' if task.threaded else 'auto')
         except Exception as e:
             self._handle_exception(e)
 
@@ -1066,12 +1079,14 @@ class _state(param.Parameterized):
         """
         key = f"{os.getpid()}_{name}"
         with self._scheduled_lock:
-            task = self._scheduled.pop(key, None)
+            task = self._scheduled.get(key)
             if task is None:
                 raise KeyError(f'No task with the name {name!r} has been scheduled.')
-            if wait and task[0] is not None:
+            if wait and task.times is not None:
                 # Keep the queued run but give it no further execution times.
-                self._scheduled[key] = (iter(()), task[1])
+                task.times = iter(())
+            else:
+                del self._scheduled[key]
 
     def clear_caches(self):
         """
@@ -1403,11 +1418,11 @@ class _state(param.Parameterized):
         key = f"{os.getpid()}_{name}"
         # The name is claimed before the task is set up, so concurrent
         # calls, e.g. from the sessions of an app, schedule it once.
-        claim = (None, callback)
+        claim = _ScheduledTask(callback, threaded)
         with self._scheduled_lock:
             existing = self._scheduled.setdefault(key, claim)
         if existing is not claim:
-            if callback is not existing[1]:
+            if callback is not existing.callback:
                 self.param.warning(
                     "A separate task was already scheduled under the "
                     f"name {name!r}. The new task will be ignored. If "
@@ -1480,9 +1495,9 @@ class _state(param.Parameterized):
                     return
                 # A process-wide task must not inherit the scheduling session.
                 self._call_later(
-                    call_time_seconds, partial(self._scheduled_cb, key, threaded), context=Context()
+                    call_time_seconds, partial(self._scheduled_cb, key, claim.token), context=Context()
                 )
-                self._scheduled[key] = (diter, callback)
+                claim.times = diter
         except BaseException:
             with self._scheduled_lock:
                 if self._scheduled.get(key) is claim:

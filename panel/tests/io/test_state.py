@@ -1,4 +1,5 @@
 import asyncio
+import datetime as dt
 import os
 import sys
 import threading
@@ -569,6 +570,39 @@ def test_schedule_task_from_concurrent_threads_schedules_once(monkeypatch):
         first.result()
 
     assert len(scheduled) == 1
+
+
+async def test_cancelled_timer_does_not_run_replacement(monkeypatch):
+    """A queued timer belongs to the original task even if its name is reused."""
+    timers = []
+    monkeypatch.setattr(state, '_call_later', lambda delay, cb, **kwargs: timers.append(cb))
+    callback = Mock()
+    state.schedule_task('reused', callback, period='1h')
+    state.cancel_task('reused')
+    state.schedule_task('reused', callback, period='1h')
+
+    await timers[0]()
+    callback.assert_not_called()
+    await timers[1]()
+    callback.assert_called_once_with()
+
+
+async def test_schedule_at_can_wait_for_worker_cancelling_another_task():
+    """Computing the next execution time must not block other threads scheduling tasks."""
+    called = asyncio.Event()
+    joined = []
+
+    def times():
+        yield dt.datetime.now()
+        thread = threading.Thread(target=state.cancel_task, args=('other',))
+        thread.start()
+        thread.join(1)
+        joined.append(not thread.is_alive())
+
+    state.schedule_task('other', lambda: None, period='1h')
+    state.schedule_task('waiting', called.set, at=times())
+    await asyncio.wait_for(called.wait(), timeout=5)
+    assert joined == [True]
 
 
 async def test_cancel_task_wait_during_setup_releases_name():
