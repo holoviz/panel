@@ -448,3 +448,34 @@ async def test_resolve_session_reuse_retries_after_failed_creation(sessions):
 
     assert isinstance(results[0], RuntimeError)
     assert results[1] is created[0]
+
+
+@pytest.mark.asyncio
+async def test_resolve_session_reuse_honors_key_func_set_by_app_on_concurrent_requests(sessions):
+    created, create = sessions
+    config.reuse_sessions = True
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def create_app():
+        session = await create()
+        started.set()
+        await release.wait()
+        # The app sets its key function while its first session is created
+        with set_curdoc(session.document):
+            config.session_key_func = lambda request: request.arguments['city']
+        return session
+
+    async def resolve(city):
+        return await resolve_session(_Request(arguments={'city': city}), create_app)
+
+    paris = asyncio.create_task(resolve('Paris'))
+    await started.wait()
+    rome = asyncio.create_task(resolve('Rome'))
+    paris_again = asyncio.create_task(resolve('Paris'))
+    asyncio.get_running_loop().call_soon(release.set)
+
+    sessions_ = await asyncio.gather(paris, rome, paris_again)
+    assert len(created) == 2
+    assert sessions_[0] is sessions_[2] is created[0]
+    assert sessions_[1] is created[1]
