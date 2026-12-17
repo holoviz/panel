@@ -10,9 +10,13 @@ A Panel session lives in one process: the page request creates it and the websoc
 
 The dispatcher picks the worker as follows:
 
-- A websocket that belongs to a session goes to the worker that created the session.
+- A websocket or HTTP request for a known Bokeh session goes to the worker that created it. This includes pages opened with `show_session()`.
 - A request carrying the `panel_worker` cookie goes to the worker it names. Workers set this cookie (`HttpOnly`, `SameSite=Lax`, scoped to the `--prefix`) on their responses, so a browser stays on one worker across reloads and reconnects.
-- Any other request goes to the worker with the fewest sessions.
+- Any other request goes to the responsive worker with the fewest sessions.
+
+The dispatcher tracks up to 100,000 sessions. It forgets a session when Bokeh destroys it or its worker exits. If more sessions are live at once, the oldest entries drop out. Reconnects for those sessions then rely on the cookie or, without one, may reach a different worker.
+
+If a worker stops reporting its load or acknowledging connections for 10 seconds, the dispatcher stops sending it requests until it responds again. It closes connections pinned to that worker rather than starting the session on another worker. It also closes connections with incomplete headers after 10 seconds, at the 64 KiB header limit, or when 1,024 other connections are waiting for headers.
 
 The dispatcher routes whole TCP connections, so every later request on a kept-alive HTTP connection stays with the worker the connection was handed to, whatever cookie it carries. If a worker crashes the dispatcher restarts it in the same slot; the sessions it held are lost, and clients with its cookie are routed to the restarted worker.
 

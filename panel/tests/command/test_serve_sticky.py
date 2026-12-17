@@ -8,9 +8,12 @@ import subprocess
 import sys
 import time
 
+from unittest.mock import Mock
+
 import pytest
 import requests
 
+from bokeh.client import pull_session, show_session
 from bokeh.util.token import get_session_id
 from tornado.httpclient import HTTPRequest
 from tornado.websocket import websocket_connect
@@ -30,7 +33,7 @@ pn.pane.Markdown('Hello').servable()
 """
 
 PID_PATTERN = re.compile(r'Starting Bokeh server with process id: (\d+)')
-PORT_PATTERN = re.compile(r'Bokeh app running at: http://localhost:(\d+)/')
+PORT_PATTERN = re.compile(r'Bokeh app running at: http://127[.]0[.]0[.]1:(\d+)/')
 SESSION_PATTERN = re.compile(r'SESSION (\S+) PID (\d+)')
 TOKEN_PATTERN = re.compile(r'"token":\s*"([^"]+)"')
 
@@ -69,7 +72,8 @@ def sticky_server(tmp_path):
     py.write_text(APP)
 
     def serve(*args):
-        return run_panel_serve(['--port', '0', py, '--num-procs', 2, *args], cwd=tmp_path)
+        # A second bind for IPv6 can race another server using the same ephemeral port.
+        return run_panel_serve(['--address', '127.0.0.1', '--port', '0', py, '--num-procs', 2, *args], cwd=tmp_path)
     return serve
 
 
@@ -81,7 +85,7 @@ def start(p):
 
 
 def get_page(port, cookies=None):
-    r = requests.get(f'http://localhost:{port}/app', cookies=cookies, timeout=10)
+    r = requests.get(f'http://127.0.0.1:{port}/app', cookies=cookies, timeout=10)
     assert r.status_code == 200
     token = TOKEN_PATTERN.search(r.text).group(1)
     return r, token
@@ -91,7 +95,7 @@ async def open_ws(port, token, cookies=None):
     headers = {}
     if cookies:
         headers['Cookie'] = '; '.join(f'{k}={v}' for k, v in cookies.items())
-    request = HTTPRequest(f'ws://localhost:{port}/app/ws', headers=headers)
+    request = HTTPRequest(f'ws://127.0.0.1:{port}/app/ws', headers=headers)
     ws = await websocket_connect(request, subprotocols=['bokeh', token])
     # Bokeh acknowledges the connection once the session exists.
     assert '"ACK"' in await ws.read_message()
@@ -118,6 +122,17 @@ def test_sticky_page_and_websocket_reach_one_worker(sticky_server, send_cookie):
             connect(port, token, cookies, reconnect=True)
             session_id = get_session_id(token)
             assert len(output.sessions()[session_id]) == 1
+
+
+def test_sticky_show_pulled_session_without_cookie(sticky_server):
+    with sticky_server() as p:
+        output, port, _ = start(p)
+        with pull_session(url=f'http://127.0.0.1:{port}/app') as session:
+            browser = Mock()
+            show_session(session=session, controller=browser)
+            response = requests.get(browser.open.call_args.args[0], timeout=10)
+            assert response.status_code == 200
+            assert len(output.sessions()[session.id]) == 1
 
 
 def test_sticky_cookie_keeps_client_on_one_worker(sticky_server):
@@ -148,8 +163,8 @@ def test_sticky_clients_without_cookie_spread_over_workers(sticky_server):
 def test_sticky_waits_for_a_slow_request_head(sticky_server):
     with sticky_server() as p:
         _, port, _ = start(p)
-        slow = socket.create_connection(('localhost', port))
-        slow.sendall(b'GET /app HTTP/1.1\r\nHost: localhost\r\n')
+        slow = socket.create_connection(('127.0.0.1', port))
+        slow.sendall(b'GET /app HTTP/1.1\r\nHost: 127.0.0.1\r\n')
         get_page(port)
         time.sleep(0.3)
         slow.sendall(b'Cookie: panel_worker=1\r\n\r\n')
@@ -161,6 +176,32 @@ def test_sticky_waits_for_a_slow_request_head(sticky_server):
         response = response.split(b'\r\n\r\n')[0]
         assert response.startswith(b'HTTP/1.1 200')
         assert b'panel_worker=' not in response
+
+
+def test_sticky_shutdown_reaps_stopped_worker(sticky_server):
+    with sticky_server() as p:
+        _, _, pids = start(p)
+        os.kill(pids[0], signal.SIGSTOP)
+        try:
+            p.terminate()
+            assert p.wait(timeout=10) == 0
+            for pid in pids:
+                with pytest.raises(ProcessLookupError):
+                    os.kill(pid, 0)
+        finally:
+            if p.poll() is None:
+                os.kill(pids[0], signal.SIGCONT)
+
+
+def test_sticky_invalid_config_does_not_restart(sticky_server):
+    with sticky_server('--keep-alive', '-1') as p:
+        output = bytearray()
+        with p.stdout:
+            for line in p.stdout:
+                assert b'restarting' not in line
+                output.extend(line)
+        assert p.wait(timeout=10) != 0
+        assert b'keep_alive_milliseconds must be >= 0' in output
 
 
 def test_sticky_restarts_a_crashed_worker(sticky_server):
@@ -186,8 +227,8 @@ def test_sticky_cookie_is_scoped_to_prefix(sticky_server):
     with sticky_server('--prefix', 'sub') as p:
         output = Output(p.stdout)
         output.wait_for(PID_PATTERN, 2)
-        port = int(output.wait_for(re.compile(r'running at: http://localhost:(\d+)/sub/'))[0][0])
-        r = requests.get(f'http://localhost:{port}/sub/app', timeout=10)
+        port = int(output.wait_for(re.compile(r'running at: http://127[.]0[.]0[.]1:(\d+)/sub/'))[0][0])
+        r = requests.get(f'http://127.0.0.1:{port}/sub/app', timeout=10)
         assert r.status_code == 200
         assert 'Path=/sub;' in r.headers['Set-Cookie']
 

@@ -1354,7 +1354,7 @@ class Server(BokehServer):
         else:
             with worker.without_binding():
                 super().__init__(*args, **{**kwargs, 'num_procs': 1})
-            worker.attach(self, state._on_session_created_internal)
+            worker.attach(self)
         self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
         _match_subpath_routes_last(self._tornado)
         self._autoreload_stop_event = None
