@@ -8,6 +8,7 @@ import weakref
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import param
@@ -2978,8 +2979,9 @@ def test_threaded_hold_joined_with_collect_policy_keeps_all_changes(monkeypatch)
     assert _model_changes(events) == [('text', 'e')]
 
 
+@pytest.mark.parametrize('locked', [False, True])
 @pytest.mark.parametrize(('policy', 'expected'), [('combine', ['c']), ('collect', ['b', 'c'])])
-def test_threaded_hold_keeps_changes_held_after_other_context_releases_it(monkeypatch, policy, expected):
+def test_threaded_hold_keeps_changes_held_after_other_context_releases_it(monkeypatch, policy, expected, locked):
     """
     A locked callback on the event loop that held the Document before a
     worker entered hold() releases it while the worker is still inside.
@@ -3000,18 +3002,175 @@ def test_threaded_hold_keeps_changes_held_after_other_context_releases_it(monkey
     doc._session_context = lambda: MockSessionContext(doc)
     state._connected[doc] = True
     try:
-        # Stands in for a locked callback on the loop holding the Document
+        seen = []
+        doc.on_change(seen.append)
         doc.hold('collect')
         with hold(doc, policy=policy):
             doc.unhold()
+            if locked:
+                session._pending_writes = []
             model.text = 'b'
             model.text = 'c'
+            assert not _model_changes(seen)
+            assert not session._pending_writes
             assert doc.callbacks.hold_value
         session._pending_writes = []
         assert len(scheduled) == 1
         scheduled.pop()()
         assert doc.callbacks.hold_value is None
         assert [p.event.new for p in session._pending_writes] == expected
+        assert [new for _, new in _model_changes(seen)] == expected
     finally:
         state._connected.pop(doc, None)
         session.destroy()
+
+
+def test_comm_view_lookup_rechecks_cached_view(monkeypatch):
+    doc = Document()
+    doc.add_root(Div())
+    doc.models.flush_synced()
+    copies = []
+
+    class Views(dict):
+        def copy(self):
+            copies.append(True)
+            return super().copy()
+
+    views = Views(first=(None, None, doc, object()))
+    monkeypatch.setattr(_state, '_views', views)
+    assert _client_has_document(doc)
+    assert _client_has_document(doc)
+    assert len(copies) <= 1
+    views['first'] = (None, None, Document(), object())
+    assert not _client_has_document(doc)
+
+
+@pytest.mark.parametrize(('policy', 'expected'), [('combine', ['c']), ('collect', ['b', 'c'])])
+@pytest.mark.parametrize('worker_last', [True, False])
+def test_worker_joining_loop_hold_waits_for_last_exit(monkeypatch, policy, expected, worker_last):
+    loop_thread = threading.get_ident()
+    monkeypatch.setattr(
+        type(state), '_on_loop_thread', property(lambda self: threading.get_ident() == loop_thread)
+    )
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    events = []
+    doc.on_change(events.append)
+    written, released = threading.Event(), threading.Event()
+
+    def worker():
+        with hold(doc, policy=policy):
+            model.text = 'b'
+            written.set()
+            if worker_last:
+                assert released.wait(5)
+            model.text = 'c'
+            assert not _model_changes(events)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            with hold(doc):
+                future = pool.submit(worker)
+                assert written.wait(5)
+                if not worker_last:
+                    future.result(timeout=5)
+            if worker_last:
+                assert not _model_changes(events)
+        finally:
+            released.set()
+        future.result(timeout=5)
+    assert [new for _, new in _model_changes(events)] == expected
+
+
+def test_swap_held_events_waits_for_event_being_queued():
+    doc = Document()
+    late = TitleChangedEvent(doc, 'late')
+    appending, resume = threading.Event(), threading.Event()
+
+    class Held(list):
+        def append(self, event):
+            appending.set()
+            resume.wait(5)
+            super().append(event)
+
+    doc.hold('collect')
+    doc.callbacks._held_events = Held()
+    producer = threading.Thread(target=doc.callbacks.trigger_on_change, args=(late,))
+    producer.start()
+    assert appending.wait(5)
+
+    started = threading.Event()
+
+    def swap():
+        started.set()
+        return list(document_module._swap_held_events(doc))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(swap)
+        assert started.wait(5)
+        try:
+            with pytest.raises(TimeoutError):
+                future.result(timeout=0.1)
+        finally:
+            resume.set()
+            producer.join(5)
+        assert future.result(timeout=5) == [late]
+
+
+def test_threaded_hold_release_dispatches_outside_hold_lock(monkeypatch):
+    monkeypatch.setattr(type(state), '_on_loop_thread', property(lambda self: False))
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    events = []
+    doc.on_change(events.append)
+
+    def reenter():
+        with hold(doc):
+            pass
+
+    def on_change(event):
+        pool.submit(reenter).result(timeout=5)
+
+    doc.on_change(on_change)
+    with ThreadPoolExecutor(max_workers=1) as pool, hold(doc):
+        model.text = 'b'
+
+    assert _model_changes(events) == [('text', 'b')]
+
+
+def test_hold_on_served_document_from_thread_without_curdoc(monkeypatch):
+    scheduled = []
+    monkeypatch.setattr(
+        document_module, '_schedule_locked',
+        lambda doc, func, *args: scheduled.append(partial(func, *args))
+    )
+    loop = asyncio.new_event_loop()
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    session = ServerSession('fake', doc, None)
+    session._subscribed_connections.add(Mock())
+    session_context = MockSessionContext(doc)
+    session_context._server_context = SimpleNamespace(
+        application_context=SimpleNamespace(io_loop=loop)
+    )
+    doc._session_context = lambda: session_context
+    state._connected[doc] = True
+
+    def worker():
+        with hold(doc):
+            model.text = 'b'
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(worker).result(timeout=5)
+        assert len(scheduled) == 1
+        session._pending_writes = []
+        scheduled.pop()()
+        assert [p.event.new for p in session._pending_writes] == ['b']
+    finally:
+        state._connected.pop(doc, None)
+        session.destroy()
+        loop.close()
