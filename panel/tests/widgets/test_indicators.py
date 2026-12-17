@@ -368,32 +368,157 @@ def test_linear_gauge_nonzero_lower_bound_vertical(document, comm):
 
 def test_linear_gauge_nonzero_bounds_color_selection(document, comm):
     gauge = LinearGauge(
-        value=50,
+        value=30,
         bounds=(20, 100),
-        colors=[(0.5, 'green'), (1, 'red')],
+        colors=[(0.2, 'green'), (1, 'red')],
         show_boundaries=False,
     )
     model = gauge.get_root(document, comm)
     bar = model.select_one({'name': 'bar_source'}).data
-    assert bar['y0'] == [20, 50.0]
-    assert bar['y1'] == [50.0, 100]
+    assert bar['y0'] == [20, 30]
+    assert bar['y1'] == [30, 100]
     assert bar['color'] == ['green', gauge._unfilled_color]
 
-    gauge.value = 70
+    gauge.value = 50
     bar = model.select_one({'name': 'bar_source'}).data
-    assert bar['y0'] == [20, 70.0]
-    assert bar['y1'] == [70.0, 100]
+    assert bar['y0'] == [20, 50]
+    assert bar['y1'] == [50, 100]
     assert bar['color'] == ['red', gauge._unfilled_color]
 
     list_gauge = LinearGauge(
-        value=60,
-        bounds=(20, 100),
+        value=80,
+        bounds=(10, 110),
         colors=['green', 'gold', 'red'],
         show_boundaries=False,
     )
     list_model = list_gauge.get_root(document, comm)
     list_bar = list_model.select_one({'name': 'bar_source'}).data
-    assert list_bar['color'] == ['gold', list_gauge._unfilled_color]
+    assert list_bar['y0'] == [10, 80]
+    assert list_bar['y1'] == [80, 110]
+    assert list_bar['color'] == ['red', list_gauge._unfilled_color]
+
+    bands_gauge = LinearGauge(
+        value=80,
+        bounds=(10, 110),
+        colors=['green', 'gold', 'red'],
+        show_boundaries=True,
+    )
+    bands_model = bands_gauge.get_root(document, comm)
+    bands_bar = bands_model.select_one({'name': 'bar_source'}).data
+    assert bands_bar['color'] == ['green', 'gold', 'red', bands_gauge._unfilled_color]
+
+    list_gauge.value = 60
+    assert list_model.select_one({'name': 'bar_source'}).data['color'] == ['gold', list_gauge._unfilled_color]
+    list_gauge.value = 40
+    assert list_model.select_one({'name': 'bar_source'}).data['color'] == ['green', list_gauge._unfilled_color]
+
+
+def test_linear_gauge_float_bounds_exact_ticks_and_boundary_color(document, comm):
+    gauge = LinearGauge(
+        value=0.0,
+        bounds=(-0.2, 0.1),
+        colors=[(0.5, 'green'), (1, 'red')],
+        show_boundaries=True,
+    )
+    model = gauge.get_root(document, comm)
+    bar = model.select_one({'name': 'bar_source'}).data
+    assert model.yaxis.ticker.ticks[0] == -0.2
+    assert model.yaxis.ticker.ticks[-1] == 0.1
+    assert bar['y1'][-1] == 0.1
+
+    list_gauge = LinearGauge(
+        value=0.0,
+        bounds=(-0.2, 0.1),
+        colors=['green', 'gold', 'red'],
+        show_boundaries=True,
+    )
+    list_model = list_gauge.get_root(document, comm)
+    assert list_model.yaxis.ticker.ticks[-1] == 0.1
+
+    hidden = LinearGauge(
+        value=0.2,
+        bounds=(0.1, 0.3),
+        colors=[(0.5, 'green'), (1, 'red')],
+        show_boundaries=False,
+    )
+    hidden_bar = hidden.get_root(document, comm).select_one({'name': 'bar_source'}).data
+    shown = LinearGauge(
+        value=0.2,
+        bounds=(0.1, 0.3),
+        colors=[(0.5, 'green'), (1, 'red')],
+        show_boundaries=True,
+    )
+    shown_bar = shown.get_root(document, comm).select_one({'name': 'bar_source'}).data
+    assert hidden_bar == {'y0': [0.1, 0.2], 'y1': [0.2, 0.3], 'color': ['green', hidden._unfilled_color]}
+    assert shown_bar == {'y0': [0.1, 0.2], 'y1': [0.2, 0.3], 'color': ['green', shown._unfilled_color]}
+
+
+def test_linear_gauge_clear_colors_removes_stale_ticks(document, comm):
+    gauge = LinearGauge(
+        value=50,
+        bounds=(20, 100),
+        colors=[(0.5, 'green'), (1, 'red')],
+        show_boundaries=True,
+    )
+    model = gauge.get_root(document, comm)
+    assert model.yaxis.ticker.ticks == [20, 60.0, 100]
+
+    gauge.colors = None
+    assert model.yaxis.ticker.ticks == [20, 100]
+
+    gauge.value = 80
+    assert model.yaxis.ticker.ticks == [20, 100]
+    bar = model.select_one({'name': 'bar_source'}).data
+    assert bar['y0'] == [20, 80]
+    assert bar['y1'] == [80, 100]
+    assert bar['color'] == [gauge.default_color, gauge._unfilled_color]
+
+    no_colors = LinearGauge(
+        value=50,
+        bounds=(20, 100),
+        colors=None,
+        show_boundaries=True,
+    )
+    no_colors_model = no_colors.get_root(document, comm)
+    assert no_colors_model.yaxis.ticker.ticks == [20, 100]
+
+
+def test_linear_gauge_bounds_update_past_value_clamps_bar(document, comm):
+    gauge = LinearGauge(value=25, colors=['green', 'gold', 'red'], show_boundaries=False)
+    model = gauge.get_root(document, comm)
+
+    gauge.bounds = (-100, -20)
+    bar = model.select_one({'name': 'bar_source'}).data
+    assert bar['y0'] == [-100]
+    assert bar['y1'] == [-20]
+    assert bar['color'] == ['red']
+
+    gauge.value = -60
+    bar = model.select_one({'name': 'bar_source'}).data
+    assert bar['y0'] == [-100, -60]
+    assert bar['y1'] == [-60, -20]
+    assert bar['color'] == ['gold', gauge._unfilled_color]
+
+    gauge.bounds = (50, 100)
+    bar = model.select_one({'name': 'bar_source'}).data
+    assert bar['y0'] == [50]
+    assert bar['y1'] == [100]
+    assert bar['color'] == [gauge._unfilled_color]
+
+    bands = LinearGauge(value=25, colors=['green', 'gold', 'red'], show_boundaries=True)
+    bands_model = bands.get_root(document, comm)
+
+    bands.bounds = (-100, -20)
+    bands_bar = bands_model.select_one({'name': 'bar_source'}).data
+    assert bands_bar['y0'][0] == -100
+    assert bands_bar['y1'][-1] == -20
+    assert bands_bar['color'] == ['green', 'gold', 'red']
+
+    bands.bounds = (50, 100)
+    bands_bar = bands_model.select_one({'name': 'bar_source'}).data
+    assert bands_bar['y0'][0] == 50
+    assert bands_bar['y1'][-1] == 100
+    assert bands_bar['color'] == [bands._unfilled_color] * 3
 
 
 def test_linear_gauge_negative_bounds(document, comm):
