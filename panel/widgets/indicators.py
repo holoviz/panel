@@ -1066,10 +1066,10 @@ class LinearGauge(ValueIndicator):
         vmin, vmax = self.bounds
         value = self._value
         ncolors = len(self.colors) if self.colors else 1
-        interval = (vmax-vmin)
-        if math.isfinite(value):
-            fraction = value / interval
-            idx = round(fraction * (ncolors-1))
+        interval = vmax - vmin
+        if math.isfinite(value) and interval != 0:
+            fraction = (value - vmin) / interval
+            idx = max(0, min(ncolors - 1, round(fraction * (ncolors - 1))))
         else:
             fraction = 0
             idx = 0
@@ -1084,28 +1084,34 @@ class LinearGauge(ValueIndicator):
                 for i, c in enumerate(self.colors)
             ]
         else:
-            intervals = [
-                self.colors[idx] if isinstance(self.colors[0], tuple)
-                else (fraction, self.colors[idx])
-            ]
+            if isinstance(self.colors[0], tuple):
+                color = self.colors[-1][1]
+                for threshold, clr in self.colors:
+                    if fraction <= threshold:
+                        color = clr
+                        break
+                intervals = [(fraction, color)]
+            else:
+                intervals = [(fraction, self.colors[idx])]
             intervals.append((1, self._unfilled_color))
         return intervals
 
     def _get_data(self, properties):
         vmin, vmax = self.bounds
         value = self._value
-        interval = (vmax-vmin)
+        interval = vmax - vmin
         colors, values = [], [vmin]
-        above = False
-        prev = None
+        above = not math.isfinite(value)
+        prev = vmin
         for (v, color) in self._color_intervals:
-            val = v*interval
+            val = vmin + v * interval
             if val == prev:
                 continue
-            elif val > value:
+            elif above or val > value:
                 if not above:
-                    colors.append(color)
-                    values.append(value)
+                    if value > prev:
+                        colors.append(color)
+                        values.append(value)
                     above = True
                 color = self._unfilled_color
             colors.append(color)
@@ -1170,7 +1176,7 @@ class LinearGauge(ValueIndicator):
             )
             wedge_params = {'y': 0.5, 'x': 'y', 'angle': np.deg2rad(180)}
             text_params = {
-                'y': -0.4, 'x': 0, 'text_align': 'left',
+                'y': -0.4, 'x': self.bounds[0], 'text_align': 'left',
                 'text_baseline': 'top'
             }
         else:
@@ -1180,7 +1186,7 @@ class LinearGauge(ValueIndicator):
             )
             wedge_params = {'x': 0.5, 'y': 'y', 'angle': np.deg2rad(90)}
             text_params = {
-                'x': -0.4, 'y': 0, 'text_align': 'left',
+                'x': -0.4, 'y': self.bounds[0], 'text_align': 'left',
                 'text_baseline': 'bottom', 'angle': np.deg2rad(90)
             }
         model.scatter(
@@ -1204,9 +1210,9 @@ class LinearGauge(ValueIndicator):
 
     def _update_axes(self, model):
         vmin, vmax = self.bounds
-        interval = (vmax-vmin)
+        interval = vmax - vmin
         if self.show_boundaries:
-            ticks = [vmin] + [v*interval for (v, _) in self._color_intervals]
+            ticks = list(dict.fromkeys([vmin, *(vmin + v * interval for (v, _) in self._color_intervals)]))
         else:
             ticks = [vmin, vmax]
         ticker = FixedTicker(ticks=ticks)
@@ -1234,8 +1240,11 @@ class LinearGauge(ValueIndicator):
                 self._update_figure(model)
             elif event.name == 'bounds':
                 self._update_bounds(model)
+                self._update_axes(model)
                 self._update_renderers(model)
             elif event.name in self._data_params:
+                if event.name == 'colors' and self.show_boundaries:
+                    self._update_axes(model)
                 update_data = True
             elif event.name == 'needle_color':
                 needle_r = model.select(name='needle_renderer')
