@@ -404,6 +404,44 @@ class thread_local_flag:
             flags[(id(obj), self.name)] = value
 
 
+class _UpdateLock:
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    def __enter__(self) -> None:
+        self._lock.acquire()
+
+    def __exit__(self, *exc: t.Any) -> None:
+        self._lock.release()
+
+    # Copied components need independent locks, not the original lock's state.
+    def __reduce__(self):
+        return type(self), ()
+
+
+def cancel_task(task: asyncio.Task) -> None:
+    """
+    Cancels a task from any thread. Task.cancel is not thread-safe, so a
+    task whose event loop is running in another thread is cancelled on
+    that loop.
+    """
+    loop = task.get_loop()
+    if loop.is_running() and not on_loop(loop):
+        loop.call_soon_threadsafe(task.cancel)
+    else:
+        task.cancel()
+
+
+def on_loop(loop: asyncio.AbstractEventLoop) -> bool:
+    """
+    Whether the current thread is running the supplied event loop.
+    """
+    try:
+        return asyncio.get_running_loop() is loop
+    except RuntimeError:
+        return False
+
+
 def updating(fn):
     def wrapped(self, *args, **kwargs):
         updating = self._updating
