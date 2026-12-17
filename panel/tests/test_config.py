@@ -321,11 +321,22 @@ def test_extension_applies_signatures_to_entry_points(extension, monkeypatch):
 
 
 def test_extension_applies_signatures_to_classes_defined_between_calls(extension):
-    extension(apply_signatures=True)
+    # The sweep mutates constructors, so keep it local to this test.
+    panes = []
+    with patch('panel.config._descendents', return_value=panes):
+        extension(apply_signatures=True)
 
-    class LatePane(HTML):
-        def __init__(self, **params):
-            super().__init__(**params)
+        class LatePane(HTML):
+            def __init__(self, **params):
+                super().__init__(**params)
 
-    extension(apply_signatures=True)
-    assert 'width' in inspect.signature(LatePane.__init__).parameters
+        panes.append(LatePane)
+        extension(apply_signatures=True)
+        signature = inspect.signature(LatePane.__init__)
+        assert 'width' in signature.parameters
+        assert signature.parameters['params'] == inspect.Parameter(
+            'params', inspect.Parameter.VAR_KEYWORD, annotation='t.Any'
+        )
+
+        extension(apply_signatures=True)
+        assert inspect.signature(LatePane.__init__) is signature

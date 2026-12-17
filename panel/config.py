@@ -1125,6 +1125,8 @@ class panel_extension(_pyviz_extension):
             elif cls.__doc__.startswith('params'):
                 prefix = cls.__doc__.split('\n')[0]
                 cls.__doc__ = cls.__doc__.replace(prefix, '')
+            if getattr(cls.__init__, '__signature__', None) is not None:
+                continue
             sig = inspect.signature(cls.__init__)
             sig_params = list(sig.parameters.values())
             if not sig_params or sig_params[-1] != Parameter('params', Parameter.VAR_KEYWORD):
@@ -1146,8 +1148,7 @@ class panel_extension(_pyviz_extension):
                 for kws in reversed(keyword_groups) for name in kws
                 if name not in sig.parameters
             ]
-            kwarg_name = '_kwargs' if 'kwargs' in processed_kws else 'kwargs'
-            parameters.append(Parameter(kwarg_name, Parameter.VAR_KEYWORD))
+            parameters.append(sig_params[-1].replace(annotation='t.Any'))
             cls.__init__.__signature__ = Signature(
                 parameters, return_annotation=sig.return_annotation
             )
