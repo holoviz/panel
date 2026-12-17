@@ -48,17 +48,8 @@ def validate_config(config, parameter, value):
     """
     Validates parameter setting on a hidden config parameter.
     """
-    if config._validating:
-        return
-    config._validating = True
-    orig = getattr(config, parameter)
-    try:
-        setattr(config, parameter, value)
-    except Exception as e:
-        raise e
-    finally:
-        setattr(config, parameter, orig)
-        config._validating = False
+    # Even a temporary assignment would expose the value to other sessions.
+    config.param[parameter]._validate(value)
 
 
 class _base_config(param.Parameterized):
@@ -440,7 +431,6 @@ class _config(_base_config):
 
     def __init__(self, **params):
         super().__init__(**params)
-        self._validating = False
         for p in self._parameter_set:
             if p.startswith('_') and p[1:] not in _config._globals:
                 setattr(self, p+'_', None)
@@ -530,6 +520,13 @@ class _config(_base_config):
             for k, v in overrides:
                 setattr(self, k+'_', v)
 
+    def _session_overrides(self, doc: Document) -> dict[str, t.Any]:
+        session_config = type(self)._session_config
+        overrides = session_config.get(doc)
+        if overrides is None:
+            overrides = session_config.setdefault(doc, {})
+        return overrides
+
     def __setattr__(self, attr, value):
         from .io.state import state
 
@@ -538,7 +535,7 @@ class _config(_base_config):
             init = getattr(self._param__private, 'initialized', False)
         else:
             init = getattr(self, 'initialized', False)
-        if not init or (attr.startswith('_') and attr.endswith('_')) or attr == '_validating':
+        if not init or (attr.startswith('_') and attr.endswith('_')):
             return super().__setattr__(attr, value)
         value = getattr(self, f'_{attr}_hook', lambda x: x)(value)
         if (
@@ -554,9 +551,7 @@ class _config(_base_config):
                 validate_config(self, f'_{attr}', value)
             else:
                 raise AttributeError(f'{attr!r} is not a valid config parameter.')
-            if state.curdoc not in self._session_config:
-                self._session_config[state.curdoc] = {}
-            self._session_config[state.curdoc][attr] = value
+            self._session_overrides(state.curdoc)[attr] = value
             watchers = self.param.watchers.get(attr, {}).get('value', [])
             for w in watchers:
                 w.fn()
@@ -592,18 +587,18 @@ class _config(_base_config):
 
         from .io.state import state
 
-        session_config = super().__getattribute__('_session_config')
         curdoc = state.curdoc
-        if curdoc and curdoc not in session_config:
-            session_config[curdoc] = {}
+        overrides = super().__getattribute__('_session_overrides')(curdoc) if curdoc else None
         if (attr in ('raw_css', 'global_css', 'css_files', 'js_files', 'js_modules') and
-            curdoc and attr not in session_config[curdoc]):
-            new_obj = copy.copy(super().__getattribute__(attr))
-            setattr(self, attr, new_obj)
+            overrides is not None and attr not in overrides):
+            # Copied on first access so that mutating it in place only
+            # affects this session; setdefault keeps the first copy if
+            # two threads of the session get here at once.
+            overrides.setdefault(attr, copy.copy(super().__getattribute__(attr)))
         if attr == 'theme':
             return super().__getattribute__(attr)
-        elif curdoc and curdoc in session_config and attr in session_config[curdoc]:
-            return session_config[curdoc][attr]
+        elif overrides is not None and attr in overrides:
+            return overrides[attr]
         elif f'_{attr}' in _config._parameter_set and getattr(self, f'_{attr}_') is not None:
             return super().__getattribute__(f'_{attr}_')
         return super().__getattribute__(attr)

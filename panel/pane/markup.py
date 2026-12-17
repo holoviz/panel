@@ -774,6 +774,10 @@ class Markdown(HTMLBasePane):
         except Exception:
             pass
         parser.options['highlight'] = hilite
+        # The rule chains compile lazily on first use, so compile them
+        # before the cached parser is shared between threads
+        for ruler in (parser.core.ruler, parser.block.ruler, parser.inline.ruler, parser.inline.ruler2):
+            ruler.getRules('')
         return parser
 
     def __init__(self, object=None, **params):

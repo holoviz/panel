@@ -3,6 +3,7 @@ import datetime as dt
 import gc
 import random
 import string
+import threading
 import warnings
 import weakref
 
@@ -4484,3 +4485,47 @@ def test_tabulator_header_filter_false_string_on_bool_column():
     table = Tabulator(df, pagination='remote')
     table.filters = [{'field': 'b', 'type': '=', 'value': 'false'}]
     assert list(table._processed['b']) == [False]
+
+
+def _block_first_value_event(table):
+    entered, release = threading.Event(), threading.Event()
+
+    def block(event):
+        if not entered.is_set():
+            entered.set()
+            release.wait(5)
+
+    table.param.watch(block, 'value')
+    return entered, release
+
+
+def test_tabulator_concurrent_edits_from_other_thread_not_dropped(dataframe):
+    table = Tabulator(dataframe)
+    entered, release = _block_first_value_event(table)
+    edit_a = threading.Thread(target=table._process_events, args=({'data': {'int': [5, 7, 9]}},))
+    edit_a.start()
+    try:
+        assert entered.wait(5)
+        table._process_events({'data': {'str': ['C', 'B', 'A']}})
+    finally:
+        release.set()
+        edit_a.join(5)
+
+    assert list(table.value['int']) == [5, 7, 9]
+    assert list(table.value['str']) == ['C', 'B', 'A']
+
+
+def test_tabulator_filter_from_other_thread_synced_during_edit(dataframe, document, comm):
+    table = Tabulator(dataframe)
+    model = table.get_root(document, comm)
+    entered, release = _block_first_value_event(table)
+    edit = threading.Thread(target=table._process_events, args=({'data': {'int': [5, 7, 9]}},))
+    edit.start()
+    try:
+        assert entered.wait(5)
+        table.add_filter(lambda df: df[df['int'] > 6])
+    finally:
+        release.set()
+        edit.join(5)
+
+    assert list(model.source.data['int']) == [7, 9]

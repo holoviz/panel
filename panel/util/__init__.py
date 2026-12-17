@@ -15,6 +15,7 @@ import os
 import pathlib
 import re
 import sys
+import threading
 import typing as t
 import urllib.parse as urlparse
 import weakref
@@ -295,7 +296,9 @@ def lazy_load(module, model, notebook=False, root=None, ext=None):
     loaded_extensions = state._extensions
     loaded = loaded_extensions is None or ext_name in loaded_extensions
     if module in sys.modules and loaded:
-        model_cls = getattr(sys.modules[module], model)
+        # import_module waits for another thread still importing it,
+        # unlike sys.modules which holds it before its body has run
+        model_cls = getattr(import_module(module), model)
         if f'{model_cls.__module__}.{model}' not in Model.model_class_reverse_map:
             _default_resolver.add(model_cls)
         return model_cls
@@ -357,6 +360,48 @@ def lazy_load(module, model, notebook=False, root=None, ext=None):
             f'\n\npn.extension(\'{ext}\')\n'
         )
     return getattr(import_module(module), model)
+
+
+_thread_flags = threading.local()
+
+
+class thread_local_flag:
+    """
+    Instance attribute only visible to the thread that set it.
+
+    Used for re-entrancy guards that mean "the current call stack is
+    updating this component", so that a guard set while one thread
+    updates a component, e.g. one shared between sessions, does not
+    suppress updates made concurrently from another thread.
+    """
+
+    __slots__ = ('default', 'name')
+
+    def __init__(self, default: t.Any = False):
+        self.default = default
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.name = name
+
+    def __get__(self, obj: t.Any, objtype: type | None = None) -> t.Any:
+        if obj is None:
+            return self
+        flags = getattr(_thread_flags, 'flags', None)
+        if not flags:
+            return self.default
+        return flags.get((id(obj), self.name), self.default)
+
+    def __set__(self, obj: t.Any, value: t.Any) -> None:
+        try:
+            flags = _thread_flags.flags
+        except AttributeError:
+            flags = _thread_flags.flags = {}
+        # Keyed by id, which is safe since guards are reset before their
+        # object can be collected and unset guards hold no entry
+        if value == self.default:
+            flags.pop((id(obj), self.name), None)
+        else:
+            flags[(id(obj), self.name)] = value
 
 
 def updating(fn):
