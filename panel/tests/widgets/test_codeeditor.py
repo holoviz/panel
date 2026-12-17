@@ -206,7 +206,8 @@ def test_code_editor_invalid_completions(items):
 
 
 @pytest.mark.parametrize('action', ['run', 'format'])
-async def test_code_editor_shortcut_waits_for_inflight_edit(server_document, monkeypatch, action):
+@pytest.mark.parametrize('transport', ['server', 'comm'])
+async def test_code_editor_shortcut_waits_for_inflight_edit(server_document, comm, monkeypatch, action, transport):
     editor = CodeEditor(value='old', run_key='Ctrl-Enter', format_key='Shift-Alt-F')
     started = threading.Event()
     release = threading.Event()
@@ -226,18 +227,67 @@ async def test_code_editor_shortcut_waits_for_inflight_edit(server_document, mon
     monkeypatch.setattr(editor, '_process_events', pause)
     editor.param.watch(record, action)
     with config.set(nthreads=2):
-        editor._server_change(server_document, 'ref', None, 'code', 'old', 'new')
-        change, = state._change_callbacks[server_document].values()
-        await change()
+        if transport == 'server':
+            editor._server_change(server_document, 'ref', None, 'code', 'old', 'new')
+            change, = state._change_callbacks[server_document].values()
+            await change()
+        else:
+            editor._comm_change(server_document, 'ref', comm, None, 'code', 'old', 'new')
         try:
             assert started.wait(5)
-            await editor._event_coroutine(server_document, AceEvent(None, {'action': action}))
+            event = AceEvent(None, {'action': action})
+            if transport == 'server':
+                await editor._event_coroutine(server_document, event)
+            else:
+                editor._comm_event(server_document, event)
             # Let the free worker finish anything submitted ahead of this marker.
             state._thread_pool.submit(lambda: None).result(timeout=5)
         finally:
             release.set()
         assert finished.wait(5)
     assert seen == [('new', 'new')]
+
+
+def test_code_editor_recovers_after_failed_submit(document, comm):
+    editor = CodeEditor()
+    with config.set(nthreads=1):
+        with patch.object(state._thread_pool, 'submit', side_effect=RuntimeError('shutdown')):
+            with pytest.raises(RuntimeError, match='shutdown'):
+                editor._comm_change(document, 'ref', comm, None, 'code', '', 'first')
+        editor._comm_change(document, 'ref', comm, None, 'code', 'first', 'second')
+        state._thread_pool.submit(lambda: None).result(timeout=5)
+        assert editor.value == 'second'
+
+
+def test_code_editor_completions_bypass_blocked_shortcut(document, comm):
+    started = threading.Event()
+    release = threading.Event()
+    completed = threading.Event()
+    edited = threading.Event()
+
+    def run(event):
+        started.set()
+        assert release.wait(5)
+
+    def complete(prefix):
+        completed.set()
+        return []
+
+    editor = CodeEditor(run_key='Ctrl-Enter', completions=complete)
+    editor.param.watch(run, 'run')
+    editor.param.watch(lambda event: edited.set(), 'value')
+    with config.set(nthreads=2):
+        editor._comm_event(document, AceEvent(None, {'action': 'run'}))
+        try:
+            assert started.wait(5)
+            editor._comm_change(document, 'ref', comm, None, 'code', '', 'later')
+            editor._comm_event(document, AceEvent(None, {'action': 'complete', 'prefix': '', 'request': 1}))
+            assert completed.wait(5)
+            assert not edited.is_set()
+        finally:
+            release.set()
+        assert edited.wait(5)
+    assert editor.value == 'later'
 
 
 @pytest.mark.parametrize('action', ['run', 'format'])

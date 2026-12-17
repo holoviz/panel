@@ -855,7 +855,17 @@ class Syncable(Renderable):
         self._submit_callback(doc, callback, queues)
 
     def _submit_callback(self, doc: Document, callback: Callable[[], None], queues: dict[Document, deque] | None) -> None:
-        future = state._thread_pool.submit(callback)
+        pool = state._thread_pool
+        try:
+            if pool is None:
+                raise RuntimeError('The thread pool was shut down before the event could be submitted.')
+            future = pool.submit(callback)
+        except RuntimeError:
+            # No future will advance the queue after a rejected submission.
+            if queues is not None:
+                with _EVENTS_LOCK:
+                    del queues[doc]
+            raise
         future.add_done_callback(partial(state._handle_future_exception, doc=doc))
         if queues is not None:
             future.add_done_callback(partial(self._advance_events, doc, queues))
