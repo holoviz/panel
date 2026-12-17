@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import unittest.mock
 
 from functools import partial
@@ -17,7 +18,7 @@ from panel.depends import bind, depends
 from panel.io.loading import loading_css
 from panel.io.resources import stylesheet_url
 from panel.io.state import set_curdoc, state
-from panel.layout import Tabs, WidgetBox
+from panel.layout import Column, Tabs, WidgetBox
 from panel.pane import Markdown
 from panel.reactive import Reactive, ReactiveHTML, drop_default_properties
 from panel.viewable import Viewable
@@ -1318,3 +1319,160 @@ def test_refs_enabled_for_parameter_added_after_instantiation():
 
     source.value = '4'
     assert obj.other == '4'
+
+
+def test_param_change_updates_remaining_documents_after_empty_update():
+    class DocumentDependent(TextInput):
+
+        def _update_properties(self, *events, doc):
+            if doc is doc_a:
+                return {}
+            return super()._update_properties(*events, doc=doc)
+
+    doc_a, doc_b = Document(), Document()
+    widget = DocumentDependent(value='')
+    widget.get_root(doc_a)
+    model_b = widget.get_root(doc_b)
+
+    widget.value = 'new'
+
+    assert model_b.value == 'new'
+
+
+def test_update_skips_view_destroyed_after_lookup(document, monkeypatch):
+    widget = TextInput(value='')
+    model = widget.get_root(document)
+
+    class DestroyedOnLookup(dict):
+        def get(self, key, default=None):
+            return self.pop(key, default)
+
+        def __contains__(self, key):
+            return self.get(key) is not None
+
+    views = DestroyedOnLookup({model.id: state._views[model.id]})
+    monkeypatch.setattr(state, '_views', views)
+    widget.value = 'new'
+
+    assert not views
+    assert model.value == ''
+
+
+def test_reactive_html_classes_defined_concurrently_get_unique_model_names():
+    n_threads, n_classes = 8, 10
+    barrier = threading.Barrier(n_threads, timeout=5)
+    names = []
+
+    def define():
+        barrier.wait()
+        for _ in range(n_classes):
+            # An app script defining a component, run by several sessions
+            cls = type('Concurrent', (ReactiveHTML,), {'_template': '<div></div>'})
+            names.append(cls._data_model.__name__)
+
+    threads = [threading.Thread(target=define) for _ in range(n_threads)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    assert len(names) == n_threads * n_classes
+    assert len(set(names)) == len(names)
+
+
+def _render_blocked_after_reading_properties(obj, render):
+    """
+    Runs render on a thread and returns once obj has read its
+    properties, together with a function finishing the render.
+    """
+    entered, release = threading.Event(), threading.Event()
+    get_properties = obj._get_properties
+
+    def blocking_get_properties(doc):
+        properties = get_properties(doc)
+        if not entered.is_set():
+            entered.set()
+            release.wait(5)
+        return properties
+
+    obj._get_properties = blocking_get_properties
+    result = []
+    thread = threading.Thread(target=lambda: result.append(render()))
+    thread.start()
+    assert entered.wait(5)
+
+    def finish():
+        release.set()
+        thread.join(5)
+        del obj._get_properties
+        return result[0]
+
+    return finish
+
+
+def test_render_concurrent_with_param_change_is_not_stale(document, comm):
+    widget = TextInput(value='a')
+    finish = _render_blocked_after_reading_properties(
+        widget, lambda: widget.get_root(document, comm)
+    )
+    try:
+        widget.value = 'b'
+    finally:
+        model = finish()
+
+    assert model.value == 'b'
+
+
+def test_render_concurrent_with_objects_change_is_not_stale(document, comm):
+    col = Column('a')
+    finish = _render_blocked_after_reading_properties(
+        col, lambda: col.get_root(document, comm)
+    )
+    try:
+        col.append('b')
+    finally:
+        model = finish()
+
+    assert len(model.children) == 2
+    assert model.children[1].text == '&lt;p&gt;b&lt;/p&gt;\n'
+
+
+def test_render_releases_child_removed_before_registration(document, comm):
+    child = TextInput()
+    col = Column(child)
+    finish = _render_blocked_after_reading_properties(
+        col, lambda: col.get_root(document, comm)
+    )
+    try:
+        col.clear()
+    finally:
+        model = finish()
+
+    assert not model.children
+    assert model.ref['id'] not in child._models
+
+
+def test_render_concurrent_with_pane_object_change_is_not_stale(document, comm):
+    md = Markdown('a')
+    finish = _render_blocked_after_reading_properties(
+        md, lambda: md.get_root(document, comm)
+    )
+    try:
+        md.object = 'b'
+    finally:
+        model = finish()
+
+    assert model.text == '&lt;p&gt;b&lt;/p&gt;\n'
+
+
+def test_render_into_live_root_concurrent_with_param_change_is_not_stale(document, comm):
+    col = Column()
+    model = col.get_root(document, comm)
+    widget = TextInput(value='a')
+    finish = _render_blocked_after_reading_properties(widget, lambda: col.append(widget))
+    try:
+        widget.value = 'b'
+    finally:
+        finish()
+
+    assert model.children[0].value == 'b'
