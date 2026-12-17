@@ -74,6 +74,7 @@ class _Hold:
     count: int = 0
     owned: bool = False
     policy: HoldPolicyType = 'combine'
+    suspended: list[DocumentChangedEvent] | None = None
 
 _HOLDS: WeakKeyDictionary[Document, _Hold] = WeakKeyDictionary()
 _IN_THREADED_HOLD: contextvars.ContextVar[tuple[Document, ...]] = contextvars.ContextVar(
@@ -322,12 +323,9 @@ def _client_has_document(doc: Document) -> bool:
     return any(model not in unsent for model in live.values())
 
 def _dispatch_events(doc: Document, events: list[DocumentChangedEvent]) -> None:
-    """
-    Handles dispatch of events which could not be processed in
-    unlocked decorator.
-    """
+    # A new hold must not capture the tail of an already released batch.
     for event in events:
-        doc.callbacks.trigger_on_change(event)
+        _invoke_change_callbacks(doc, event)
 
 def _drain_unconnected_events(doc: Document) -> list[DocumentChangedEvent]:
     """
@@ -1246,7 +1244,7 @@ def _release_hold(doc: Document) -> None:
     with entry.lock:
         if doc.callbacks.hold_value is None:
             return
-        if entry.count and not entry.owned:
+        if entry.count and not entry.owned and entry.suspended is None:
             entry.owned = True
             return
         events = _swap_held_events(doc, unhold=True)
@@ -1369,7 +1367,7 @@ def _flush_events(curdoc: Document, session: ServerSession) -> None:
     entry = _document_hold(curdoc)
     with entry.lock:
         # A worker can join an unlocked callback's hold before it flushes.
-        if entry.count and not entry.owned:
+        if entry.count and not entry.owned and entry.suspended is None:
             entry.owned = True
             return
         events = _take_held_events(curdoc)
@@ -1579,6 +1577,10 @@ def _trigger_on_change(self: DocumentCallbackManager, event: DocumentChangedEven
     if self._hold or doc in _IN_THREADED_HOLD.get():
         entry = _document_hold(doc)
         with entry.lock:
+            # Worker holds belong to the outer batch during immediate_dispatch.
+            if entry.suspended is not None and doc in _IN_THREADED_HOLD.get():
+                entry.suspended.append(event)
+                return
             # A worker may have joined an external hold that has since ended.
             if not self._hold and entry.count and doc in _IN_THREADED_HOLD.get():
                 _hold_doc(doc, entry.policy)
@@ -1589,11 +1591,14 @@ def _trigger_on_change(self: DocumentCallbackManager, event: DocumentChangedEven
             if self._hold == 'combine':
                 _combine_document_events(event, self._held_events)
                 return
+    _invoke_change_callbacks(doc, event)
+
+def _invoke_change_callbacks(doc: Document, event: DocumentChangedEvent) -> None:
     if event.callback_invoker is not None:
         invoke_with_curdoc(doc, event.callback_invoker)
 
     def invoke_callbacks() -> None:
-        for cb in self.change_callbacks():
+        for cb in doc.callbacks.change_callbacks():
             cb(event)
     invoke_with_curdoc(doc, invoke_callbacks)
 
@@ -1684,20 +1689,25 @@ def immediate_dispatch(doc: Document | None = None):
         yield
         return
 
-    lock = _document_hold(doc).lock
-    with lock:
+    entry = _document_hold(doc)
+    with entry.lock:
         held = doc.callbacks._hold
         policy = _HOLD_POLICY.pop(doc, None)
         old_events = _swap_held_events(doc, unhold=True)
+        suspended = entry.suspended
+        if held and suspended is None:
+            entry.suspended = old_events
     try:
         with unlocked():
             yield
     finally:
-        with lock:
-            doc.callbacks._hold = held
+        with entry.lock:
+            entry.suspended = suspended
+            if held:
+                doc.callbacks._hold = held
             doc.callbacks._held_events[:0] = old_events
             if policy is not None:
-                _HOLD_POLICY[doc] = policy
+                _HOLD_POLICY[doc] = 'collect' if entry.policy == 'collect' else policy
 
 def _immediate_references(value: t.Any) -> list[Model]:
     # Layout children are flat lists of models, which bokeh's generic

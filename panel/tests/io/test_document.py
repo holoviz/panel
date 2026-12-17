@@ -6,7 +6,8 @@ import threading
 import time
 import weakref
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -20,14 +21,16 @@ from bokeh.document import Document
 from bokeh.document.events import (
     MessageSentEvent, ModelChangedEvent, TitleChangedEvent,
 )
-from bokeh.models import Column as BkColumn, Div, Range1d
+from bokeh.models import (
+    Column as BkColumn, Div, ImportedStyleSheet, Range1d,
+)
 from bokeh.plotting import figure
 from bokeh.protocol import Protocol
 from bokeh.server.session import ServerSession
 
 import panel as pn
 
-from panel.io import document as document_module
+from panel.io import document as document_module, resources
 from panel.io.application import _on_session_destroyed
 from panel.io.browser import BrowserInfo
 from panel.io.document import (
@@ -39,6 +42,7 @@ from panel.io.document import (
     dispatch_django, dispatch_tornado, extra_socket_handlers, hold, init_doc,
     schedule_write_events, unlocked, write_events,
 )
+from panel.io.model import apply_changes_without_dispatch
 from panel.io.state import _state, set_curdoc, state
 from panel.tests.util import serve_and_request, wait_until
 from panel.widgets import IntSlider
@@ -3116,6 +3120,217 @@ def test_swap_held_events_waits_for_event_being_queued():
             resume.set()
             producer.join(5)
         assert future.result(timeout=5) == [late]
+
+
+@contextmanager
+def _hold_client(monkeypatch, served=True):
+    loop_thread = threading.get_ident()
+    monkeypatch.setattr(
+        _state, '_on_loop_thread', property(lambda self: threading.get_ident() == loop_thread)
+    )
+    scheduled = []
+    monkeypatch.setattr(
+        document_module, '_schedule_locked',
+        lambda doc, fn, *args: scheduled.append(partial(fn, *args))
+    )
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    seen = []
+    doc.on_change(seen.append)
+    session = None
+    if served:
+        session = ServerSession('fake', doc, None)
+        session._subscribed_connections.add(Mock())
+        session._pending_writes = []
+        doc._session_context = lambda: SimpleNamespace(session=session)
+        state._connected[doc] = state._loaded[doc] = True
+    try:
+        with set_curdoc(doc):
+            yield doc, model, seen, session, scheduled
+    finally:
+        if session is not None:
+            state._connected.pop(doc, None)
+            state._loaded.pop(doc, None)
+            session.destroy()
+
+
+@pytest.mark.parametrize('served', [False, True])
+def test_released_batch_precedes_worker_joining_during_dispatch(monkeypatch, served):
+    """The second event of a released batch must not join the next hold."""
+    barrier = threading.Barrier(2, timeout=5)
+
+    def first():
+        with hold(doc, 'collect'):
+            model.text = 'a1'
+            model.text = 'a2'
+
+    def on_change(event):
+        if event.new == 'a1':
+            barrier.wait()
+            barrier.wait()
+
+    def second():
+        barrier.wait()
+        with hold(doc, 'collect'):
+            model.text = 'b1'
+            barrier.wait()
+            barrier.wait()
+
+    with _hold_client(monkeypatch, served) as (doc, model, seen, session, scheduled):
+        doc.on_change(on_change)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            worker = pool.submit(second)
+            pool.submit(first).result(timeout=5)
+            if served:
+                scheduled.pop()()
+            barrier.wait()
+            worker.result(timeout=5)
+        if served:
+            scheduled.pop()()
+            assert [p.event.new for p in session._pending_writes] == ['a1', 'a2', 'b1']
+        assert [new for _, new in _model_changes(seen)] == ['a1', 'a2', 'b1']
+        assert seen[-1].new == model.text
+
+
+@contextmanager
+def _worker_hold(doc, model):
+    written, release = threading.Event(), threading.Event()
+
+    def worker():
+        with hold(doc, 'collect'):
+            model.text = 'worker'
+            written.set()
+            assert release.wait(5)
+
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(worker)
+        try:
+            assert written.wait(5)
+            yield
+        finally:
+            release.set()
+            future.result(timeout=5)
+
+
+@pytest.mark.parametrize('phase', ['unlocked', 'release', 'scheduled', 'immediate'])
+def test_served_hold_waits_for_worker(monkeypatch, phase):
+    """Nothing reaches the session until the worker that joined the hold exits."""
+    direct = []
+    monkeypatch.setattr(document_module, 'write_events', lambda doc, conns, events: direct.extend(events))
+
+    def first():
+        with hold(doc, 'collect'):
+            model.text = 'first'
+
+    def join_after_drain(doc, session, events):
+        stack.enter_context(_worker_hold(doc, model))
+        return events, []
+
+    with _hold_client(monkeypatch) as (doc, model, seen, session, scheduled):
+        with ExitStack() as stack:
+            if phase == 'scheduled':
+                with ThreadPoolExecutor(1) as pool:
+                    pool.submit(first).result(timeout=5)
+                stack.enter_context(_worker_hold(doc, model))
+                scheduled.pop()()
+            elif phase == 'release':
+                monkeypatch.setattr(document_module, '_split_unknown_to_client', join_after_drain)
+                with unlocked():
+                    pass
+            else:
+                with document_module.immediate_dispatch(doc) if phase == 'immediate' else unlocked():
+                    model.text = 'first'
+                    stack.enter_context(_worker_hold(doc, model))
+            assert doc.callbacks.hold_value == 'collect'
+            assert not direct
+            assert not session._pending_writes
+            assert not seen
+        scheduled.pop()()
+        expected = ['worker'] if phase == 'release' else ['first', 'worker']
+        assert [p.event.new for p in session._pending_writes] == expected
+        assert [new for _, new in _model_changes(seen)] == expected
+        assert doc.callbacks.hold_value is None
+
+
+@pytest.mark.parametrize('external', [False, True])
+def test_immediate_dispatch_keeps_worker_in_outer_hold(monkeypatch, external):
+    direct = []
+    monkeypatch.setattr(document_module, 'write_events', lambda doc, conns, events: direct.extend(events))
+    with _hold_client(monkeypatch) as (doc, model, seen, session, scheduled):
+        if external:
+            doc.hold('collect')
+        with ExitStack() as stack:
+            with nullcontext() if external else hold(doc):
+                model.text = 'first'
+                with document_module.immediate_dispatch(doc):
+                    stack.enter_context(_worker_hold(doc, model))
+                    model.name = 'now'
+                assert _model_changes(direct) == [('name', 'now')]
+            assert not session._pending_writes
+            assert not seen
+        if external:
+            assert not scheduled
+            doc.unhold()
+        else:
+            scheduled.pop()()
+        assert [p.event.new for p in session._pending_writes] == ['first', 'worker']
+        assert _model_changes(seen) == [('text', 'first'), ('text', 'worker')]
+
+
+def test_unlocked_checks_and_sets_hold_under_lock(monkeypatch):
+    """A worker cannot establish its own hold between the check and doc.hold()."""
+    hold_doc = document_module._hold_doc
+
+    def try_lock():
+        lock = document_module._document_hold(doc).lock
+        if not lock.acquire(blocking=False):
+            return False
+        lock.release()
+        return True
+
+    def start_hold(doc, policy):
+        assert not pool.submit(try_lock).result(timeout=5)
+        hold_doc(doc, policy)
+
+    monkeypatch.setattr(document_module, '_hold_doc', start_hold)
+    with _hold_client(monkeypatch) as (doc, *_), ThreadPoolExecutor(1) as pool, unlocked():
+        assert doc.callbacks.hold_value == 'collect'
+
+
+@pytest.mark.parametrize('operation', ['css', 'model'])
+def test_temporary_hold_preserves_worker_change(monkeypatch, operation):
+    doc = Document()
+    model = Div(stylesheets=[ImportedStyleSheet(url='style.css')])
+    doc.add_root(model)
+    seen = []
+    doc.on_change(seen.append)
+    started = threading.Event()
+
+    def write():
+        started.set()
+        model.text = 'worker'
+
+    def patch(*args, **kwargs):
+        nonlocal future
+        model.name = 'silent'
+        future = pool.submit(write)
+        assert started.wait(5)
+        # Without synchronization the worker finishes inside the temporary hold.
+        wait([future], timeout=0.1)
+
+    with ThreadPoolExecutor(1) as pool:
+        future = None
+        if operation == 'css':
+            monkeypatch.setattr(resources, 'patch_stylesheet', patch)
+            resources.patch_model_css(model, 'static/')
+        else:
+            monkeypatch.setattr(Div, 'update', patch)
+            apply_changes_without_dispatch(doc, model, {'name': 'silent'})
+        future.result(timeout=5)
+    assert _model_changes(seen) == [('text', 'worker')]
+    assert doc.callbacks._held_events == []
+    assert doc.callbacks.hold_value is None
 
 
 def test_threaded_hold_release_dispatches_outside_hold_lock(monkeypatch):
