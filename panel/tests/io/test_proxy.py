@@ -9,7 +9,7 @@ from panel.auth import OAuthLoginHandler, _default_next_url, _validate_next_url
 from panel.config import config
 from panel.io.proxy import (
     external_path, external_url, forwarded_host, forwarded_prefix,
-    login_redirect_url, relative_url, root_path,
+    forwarded_uri, login_redirect_url, relative_url, root_path,
 )
 from panel.io.state import state
 from panel.util import edit_readonly
@@ -17,7 +17,7 @@ from panel.util import edit_readonly
 
 def make_handler(
     uri='/app', headers=None, use_xheaders=False, prefix='', request_root=None,
-    host='internal:5006', protocol='http'
+    host='internal:5006', protocol='http', use_forwarded_uri=False
 ):
     request = SimpleNamespace(
         uri=uri, path=uri.split('?')[0], host=host, protocol=protocol,
@@ -25,7 +25,9 @@ def make_handler(
     )
     if request_root is not None:
         request.root_path = request_root
-    application = SimpleNamespace(prefix=prefix, use_xheaders=use_xheaders)
+    application = SimpleNamespace(
+        prefix=prefix, use_xheaders=use_xheaders, settings={'use_forwarded_uri': use_forwarded_uri}
+    )
     return SimpleNamespace(request=request, application=application)
 
 
@@ -85,6 +87,28 @@ def test_forwarded_host(value, expected):
     assert forwarded_host({'X-Forwarded-Host': value}) == expected
 
 
+@pytest.mark.parametrize('value, expected', [
+    ('/proxy/app?x=1', '/proxy/app'),
+    ('/app', '/app'),
+    ('/app/', '/app/'),
+    ('/sales,2026', '/sales,2026'),
+    ('/sales?filter=%2F', '/sales'),
+    ('/sales/%2E%2e/app', None),
+    ('/sales%2fapp', None),
+    ('/sales%5Capp', None),
+    ('///app', None),
+    ('/', '/'),
+    ('/app//', None),
+    ('//evil.org/app', None),
+    ('https://evil.org/app', None),
+    ('/app/../login', None),
+    ('/app\\evil.org', None),
+    ('/app#fragment', None),
+])
+def test_forwarded_uri(value, expected):
+    assert forwarded_uri({'X-Forwarded-Uri': value}) == expected
+
+
 @pytest.mark.parametrize('path, target, expected', [
     ('/', '/login', './login'),
     ('/app', '/login', './login'),
@@ -111,6 +135,59 @@ def test_proxy_headers_are_trusted_with_xheaders():
     assert root_path(handler) == '/proxy'
     assert external_url(handler) == 'https://example.org/proxy'
     assert login_redirect_url(handler, '/login') == '/proxy/login?next=%2Fproxy%2Fapp'
+
+
+def test_remapped_app_path_in_oauth_redirect():
+    headers = {
+        'X-Forwarded-Prefix': '/proxy',
+        'X-Forwarded-Uri': '/proxy/app?ignored=1',
+    }
+    app = make_handler('/myapp?x=1', headers=headers, use_xheaders=True, use_forwarded_uri=True)
+    assert login_redirect_url(app, '/login') == '/proxy/login?next=%2Fproxy%2Fapp%3Fx%3D1'
+    headers['X-Forwarded-Uri'] = '/proxy/login'
+    login = make_handler('/login', headers=headers, use_xheaders=True, use_forwarded_uri=True)
+    assert _validate_next_url('/proxy/app?x=1', login) == '/proxy/app?x=1'
+
+
+@pytest.mark.parametrize('use_xheaders, use_forwarded_uri, expected', [
+    (False, True, './login'),
+    (True, False, './login'),
+    (True, True, '/login?next=%2Fapp'),
+])
+def test_remapped_app_requires_both_flags(use_xheaders, use_forwarded_uri, expected):
+    handler = make_handler(
+        '/myapp', headers={'X-Forwarded-Uri': '/app'}, use_xheaders=use_xheaders,
+        use_forwarded_uri=use_forwarded_uri,
+    )
+    assert login_redirect_url(handler, '/login') == expected
+
+
+@pytest.mark.parametrize('next_url', ['/login//evil.org', '/login?//x'])
+def test_login_does_not_remap_public_next(next_url):
+    handler = make_handler(
+        '/login', headers={'X-Forwarded-Uri': '/'}, use_xheaders=True, use_forwarded_uri=True,
+    )
+    assert _validate_next_url(next_url, handler) == next_url
+
+
+def test_forwarded_login_path_overlaps_prefix():
+    headers = {'X-Forwarded-Prefix': '/login/reports', 'X-Forwarded-Uri': '/login/reports/login'}
+    login = make_handler('/login', headers=headers, use_xheaders=True, use_forwarded_uri=True)
+    assert _validate_next_url('/login/reports/app', login) == '/login/reports/app'
+
+
+@pytest.mark.parametrize('original', ['/other', '/proxy2/report', '/proxy/%2e%2e/report'])
+def test_remapped_app_outside_root_falls_back_to_prefix(original):
+    headers = {**PROXY_HEADERS, 'X-Forwarded-Uri': original}
+    handler = make_handler('/app?x=1', headers=headers, use_xheaders=True, use_forwarded_uri=True)
+    assert login_redirect_url(handler, '/login') == '/proxy/login?next=%2Fproxy%2Fapp%3Fx%3D1'
+
+
+def test_remapped_app_respects_configured_root(set_root_path):
+    set_root_path('/configured/')
+    headers = {'X-Forwarded-Uri': '/other/report'}
+    handler = make_handler('/app', headers=headers, use_xheaders=True, use_forwarded_uri=True)
+    assert login_redirect_url(handler, '/login') == '/configured/login?next=%2Fconfigured%2Fapp'
 
 
 def test_invalid_proxy_headers_fall_back_to_request():
@@ -185,6 +262,13 @@ def test_validate_next_url_rejects_other_origins(next_url):
     handler = make_handler(headers=PROXY_HEADERS, use_xheaders=True)
     with pytest.raises(HTTPError):
         _validate_next_url(next_url, handler)
+
+
+def test_validate_next_url_checks_final_destination():
+    handler = make_handler(request_root='/invalid\\path')
+    with pytest.raises(HTTPError) as exc:
+        _validate_next_url('/app', handler)
+    assert exc.value.status_code == 400
 
 
 def test_validate_next_url_applies_root_path(set_root_path):

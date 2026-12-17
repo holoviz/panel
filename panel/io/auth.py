@@ -30,6 +30,7 @@ from tornado.web import (
 )
 
 from ..config import config
+from .proxy import forwarded_request_uri
 from .state import state
 
 if t.TYPE_CHECKING:
@@ -180,6 +181,8 @@ class PanelAuthPolicy(AuthPolicy):
     use_xheaders: bool
         Whether to trust the ``X-Forwarded-Host`` header of a proxy when
         building the OAuth redirect URI.
+    use_forwarded_uri: bool
+        Trust the proxy's original request path for login redirects with xheaders enabled.
     """
 
     @property
@@ -199,6 +202,7 @@ class PanelAuthPolicy(AuthPolicy):
         server_config: dict[str, t.Any] | None = None,
         prefix: str = '',
         use_xheaders: bool = False,
+        use_forwarded_uri: bool = False,
     ) -> None:
         self.provider = provider
         self.prefix = f'/{prefix.strip("/")}' if prefix.strip('/') else ''
@@ -206,6 +210,7 @@ class PanelAuthPolicy(AuthPolicy):
             [],
             cookie_secret=config.cookie_secret or '',
             login_url=provider.login_url,
+            use_forwarded_uri=use_forwarded_uri,
             xsrf_cookies=False,
         )
         self.application.auth_provider = provider  # type: ignore[attr-defined]
@@ -301,10 +306,12 @@ class PanelAuthPolicy(AuthPolicy):
         # Apply the server prefix and any proxy root path to the endpoint, as
         # Panel's Tornado handlers do by resolving it relative to the
         # document URL.
+        root = request.root_path.rstrip('/')
         if url.startswith('/'):
-            url = f'{request.root_path.rstrip("/")}{self.prefix}{url}'
+            url = f'{root}{self.prefix}{url}'
         if '?' not in url:
-            url = f'{url}?{urlencode({"next": request.uri})}'
+            original_uri = forwarded_request_uri(request, self.application, root)
+            url = f'{url}?{urlencode({"next": original_uri or request.uri})}'
         return urljoin(request.uri, url)
 
     async def _serve(
