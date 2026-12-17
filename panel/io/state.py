@@ -19,7 +19,7 @@ from collections.abc import (
     Awaitable, Callable, Coroutine, Hashable, Iterator, Iterator as TIterator,
 )
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from functools import partial, wraps
 from urllib.parse import urljoin
@@ -274,9 +274,13 @@ class _state(param.Parameterized):
     # Locks
     _cache_locks: t.ClassVar[dict[str | tuple[t.Any, ...], threading.Lock]] = {'main': threading.Lock()}
 
+    # The number of callers using each per-key lock in _cache_locks
+    _cache_lock_users: t.ClassVar[dict[tuple[t.Any, ...], int]] = {}
     # Guards the creation of the per-Document singletons
     _document_locks: t.ClassVar[WeakKeyDictionary[Document, threading.RLock]] = WeakKeyDictionary()
     _singleton_lock: t.ClassVar[threading.RLock] = threading.RLock()
+
+    _startup_locks: t.ClassVar[WeakKeyDictionary[Renderable, threading.RLock]] = WeakKeyDictionary()
 
     # Makes registering onload callbacks atomic with draining them
     _onload_lock: t.ClassVar[threading.RLock] = threading.RLock()
@@ -666,6 +670,14 @@ class _state(param.Parameterized):
                             del _updating[id(obj)]
         return link
 
+    def _startup_change_lock(self, doc: Document, component: Renderable) -> threading.RLock | nullcontext:
+        # Only onload needs to wait for a worker between dequeueing a patch and updating Param.
+        if self._loaded.get(doc) or (
+            component is not self._browsers.get(doc) and component is not self._locations.get(doc)
+        ):
+            return nullcontext()
+        return self._startup_locks.setdefault(component, threading.RLock())
+
     def _schedule_on_load(self, doc: Document, event) -> None:
         if self._thread_pool:
             future = self._thread_pool.submit(self._on_load, doc)
@@ -688,20 +700,33 @@ class _state(param.Parameterized):
                 self._loading_docs.remove(doc)
 
     def _load_document(self, doc: Document) -> None:
+        from ..config import config
+        from .document import _dispatch_unconnected_events
+
         self._connected[doc] = True
 
         # Events held before the session connected which the full
         # Document serialization cannot reproduce are dispatched now
         # that there is a connection to write them to.
-        from .document import _dispatch_unconnected_events
         _dispatch_unconnected_events(doc)
+
+        # DocumentReady can arrive before the startup patches finish debouncing.
+        for component in (self._browsers.get(doc), self._locations.get(doc)):
+            if component is None:
+                continue
+            try:
+                component._change_event(doc)
+            except Exception as e:
+                # _process_events already logged the error. Don't let a watcher stop onload.
+                with set_curdoc(doc):
+                    if handler := config.exception_handler:
+                        handler(e)
 
         with self._onload_lock:
             if doc not in self._onload:
                 self._loaded[doc] = True
                 return
 
-        from ..config import config
         from .profile import profile_ctx
         with set_curdoc(doc):
             if (doc and doc in self._launching) or not config.profiler:
@@ -867,11 +892,13 @@ class _state(param.Parameterized):
         """
         cache_key = (key, args, tuple(sorted(kwargs.items())))
         new_expiry = time.monotonic() + ttl if ttl else None
-        with self._cache_locks['main']:
-            if cache_key in self._cache_locks:
-                lock = self._cache_locks[cache_key]
-            else:
+        main = self._cache_locks['main']
+        with main:
+            lock = self._cache_locks.get(cache_key)
+            if lock is None:
                 self._cache_locks[cache_key] = lock = threading.Lock()
+            users = self._cache_lock_users
+            users[cache_key] = users.get(cache_key, 0) + 1
         try:
             with lock:
                 if cache_key in self.cache:
@@ -881,8 +908,13 @@ class _state(param.Parameterized):
                 if ret is _Undefined or (expiry is not None and expiry < time.monotonic()):
                     ret, _ = self.cache[cache_key] = (fn(*args, **kwargs), new_expiry)
         finally:
-            if not lock.locked() and cache_key in self._cache_locks:
-                del self._cache_locks[cache_key]
+            # Only the last user may drop the lock, otherwise a caller
+            # waiting on it and a new caller would hold different locks.
+            with main:
+                if users[cache_key] > 1:
+                    users[cache_key] -= 1
+                else:
+                    del users[cache_key], self._cache_locks[cache_key]
         return ret
 
     def add_periodic_callback(
@@ -929,32 +961,44 @@ class _state(param.Parameterized):
         Blocks expiration of the current session, if used as a context manager
         it will be unblocked afterwards.
         """
-        if self.curdoc is None or self.curdoc.session_context is None:
+        session = self._current_session()
+        if session is None:
             @contextmanager
             def noop():
                 yield
             return noop()
 
-        for session in self.curdoc.session_context.server_context.sessions:
-            session.block_expiration()
+        self._on_session_loop(session.block_expiration)
 
         @contextmanager
         def unblock():
             try:
                 yield
             finally:
-                for session in self.curdoc.session_context.server_context.sessions:
-                    session.unblock_expiration()
+                self._on_session_loop(session.unblock_expiration)
         return unblock()
 
     def unblock_expiration(self):
         """
         Unblock the expiration of the current session.
         """
-        if self.curdoc is None or self.curdoc.session_context is None:
-            return
-        for session in self.curdoc.session_context.server_context.sessions:
-            session.unblock_expiration()
+        session = self._current_session()
+        if session is not None:
+            self._on_session_loop(session.unblock_expiration)
+
+    def _current_session(self) -> ServerSession | None:
+        return getattr(getattr(self.curdoc, 'session_context', None), 'session', None)
+
+    def _on_session_loop(self, callback: Callable[[], None]) -> None:
+        # Bokeh only reads and updates the session's expiration counter
+        # on its event loop, without a lock
+        loop = self._document_loop(self.curdoc)
+        if loop is None or self._on_loop_thread:
+            callback()
+        elif isinstance(loop, asyncio.AbstractEventLoop):
+            loop.call_soon_threadsafe(callback)
+        else:
+            loop.add_callback(callback)
 
     def cancel_task(self, name: str, wait: bool=False):
         """
@@ -979,15 +1023,30 @@ class _state(param.Parameterized):
         """
         Clears caches generated by panel.io.cache function.
         """
-        for cache in self._memoize_cache.values():
-            cache.clear()
-            if hasattr(cache, 'directory'):
-                cache.cache.close()
-                try:
-                    shutil.rmtree(cache.directory)
-                except OSError:  # Windows wonkiness
-                    pass
-        self._memoize_cache.clear()
+        from .cache import _STORE_LOCKS, _STORES_LOCK, _drain_session_clears
+
+        _drain_session_clears()
+        disk_stores = []
+        memory_stores = []
+        with _STORES_LOCK:
+            for key, cache in self._memoize_cache.items():
+                stores = disk_stores if hasattr(cache, 'directory') else memory_stores
+                stores.append((cache, _STORE_LOCKS.get(key)))
+            self._memoize_cache.clear()
+            _STORE_LOCKS.clear()
+
+            # A replacement disk store would reopen the same directory.
+            for cache, lock in disk_stores:
+                with lock or nullcontext():
+                    cache.clear()
+                    cache.cache.close()
+                    try:
+                        shutil.rmtree(cache.directory)
+                    except OSError:  # Windows wonkiness
+                        pass
+        for cache, lock in memory_stores:
+            with lock or nullcontext():
+                cache.clear()
 
     def _execute_on_thread(self, doc, callback):
         with set_curdoc(doc):
@@ -1061,22 +1120,25 @@ class _state(param.Parameterized):
         """
         Stop all servers and clear them from the current state.
         """
-        for server_id in self._servers:
-            if server_id in self._threads:
-                self._threads[server_id].stop()
-                continue
-            server = self._servers[server_id][0]
-            if hasattr(server, 'should_exit'):
+        # A server can register while another one is stopping.
+        for server_id, entry in self._servers.copy().items():
+            server, _, _ = entry
+            thread = self._threads.get(server_id)
+            if thread is not None:
+                thread.stop()
+            elif hasattr(server, 'should_exit'):
                 # uvicorn.Server has no stop method, setting the exit flag is
                 # the only way to shut it down from the outside.
                 server.should_exit = True
-                continue
-            try:
-                server.stop()
-            except AssertionError:  # can't stop a server twice
-                pass
-        self._servers.clear()
-        self._threads.clear()
+            else:
+                try:
+                    server.stop()
+                except AssertionError:  # can't stop a server twice
+                    pass
+            if self._servers.get(server_id) is entry:
+                self._servers.pop(server_id, None)
+            if thread is not None and self._threads.get(server_id) is thread:
+                self._threads.pop(server_id, None)
 
     def log(self, msg: str, level: str = 'info') -> None:
         """
@@ -1390,8 +1452,10 @@ class _state(param.Parameterized):
         """
         Returns the OAuth access_token if enabled.
         """
-        if self.user in self._oauth_user_overrides and 'access_token' in self._oauth_user_overrides[self.user]:
-            return self._oauth_user_overrides[self.user]['access_token']
+        user = self.user
+        overrides = self._oauth_user_overrides.get(user) if user is not None else None
+        if overrides and 'access_token' in overrides:
+            return overrides['access_token']
         access_token = self._decode_cookie('access_token')
         if not access_token:
             return None
@@ -1663,8 +1727,10 @@ class _state(param.Parameterized):
         """
         Returns the OAuth refresh_token if enabled and available.
         """
-        if self.user in self._oauth_user_overrides and 'refresh_token' in self._oauth_user_overrides:
-            return self._oauth_user_overrides[self.user]['refresh_token']
+        user = self.user
+        overrides = self._oauth_user_overrides.get(user) if user is not None else None
+        if overrides and 'refresh_token' in overrides:
+            return overrides['refresh_token']
         refresh_token = self._decode_cookie('refresh_token')
         if not refresh_token:
             return None

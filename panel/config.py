@@ -932,17 +932,16 @@ class panel_extension(_pyviz_extension):
         from .reactive import ReactiveHTML, ReactiveHTMLMetaclass
 
         _in_ipython = hasattr(builtins, '__IPYTHON__')
-        reactive_exts = {
-            v._extension_name: v for v in _descendents(ReactiveHTML, concrete=True)
-        }
-        newly_loaded = [arg for arg in args if arg not in panel_extension._loaded_extensions]
-        if state.curdoc and state.curdoc not in state._extensions_:
-            state._extensions_[state.curdoc] = []
+        doc = state.curdoc
+        doc_extensions = state._extensions_.setdefault(doc, []) if doc else None
         if params.get('ready_notification') or params.get('disconnect_notification'):
             params['notifications'] = True
         if params.get('notifications', config.notifications) and 'notifications' not in args:
             args += ('notifications',)
-        for arg in args:
+        unknown = set(args).difference(self._imports, self._loaded_extensions)
+        if unknown:
+            unknown.difference_update(cls._extension_name for cls in _descendents(ReactiveHTML, concrete=True))
+        for arg in dict.fromkeys(args):
             if arg == 'notifications' and 'notifications' not in params:
                 params['notifications'] = True
             if arg == 'ipywidgets':
@@ -952,7 +951,7 @@ class panel_extension(_pyviz_extension):
                 if arg == 'ipywidgets' and _in_ipython and "PANEL_IPYWIDGET" not in os.environ:
                     continue
 
-                # Ensure all models are registered
+                # Bokeh can clear its resolver independently of Panel's loaded extensions.
                 module = self._imports[arg]
                 if module in sys.modules:
                     for model in sys.modules[module].__dict__.values():
@@ -962,18 +961,17 @@ class panel_extension(_pyviz_extension):
                                 _default_resolver.add(model)
                 else:
                     __import__(module)
-                self._loaded_extensions.append(arg)
-
-                if state.curdoc:
-                    state._extensions_[state.curdoc].append(arg)
-
-            elif arg in reactive_exts:
-                if state.curdoc:
-                    state._extensions.append(arg)
-                ReactiveHTMLMetaclass._loaded_extensions.add(arg)
-            else:
+            elif arg in unknown:
                 self.param.warning(f'{arg} extension not recognized and '
                                    'will be skipped.')
+                continue
+            else:
+                ReactiveHTMLMetaclass._loaded_extensions.add(arg)
+
+            if arg not in self._loaded_extensions:
+                self._loaded_extensions.append(arg)
+            if doc_extensions is not None and arg not in doc_extensions:
+                doc_extensions.append(arg)
 
         for k, v in params.items():
             if k in ('css_files', 'raw_css', 'global_css'):
@@ -986,9 +984,6 @@ class panel_extension(_pyviz_extension):
                 getattr(config, k).update(v)
             else:
                 setattr(config, k, v)
-
-        if config.apply_signatures:
-            self._apply_signatures()
 
         loaded = self._loaded
         panel_extension._loaded = True
@@ -1017,6 +1012,10 @@ class panel_extension(_pyviz_extension):
         if not loaded and config.load_entry_points:
             self._load_entry_points()
 
+        # Runs after the entry-point hooks so the classes they define get signatures too.
+        if config.apply_signatures:
+            self._apply_signatures()
+
         # Abort if IPython not found
         if not (_in_ipython or 'ip' in params):
             return
@@ -1027,8 +1026,6 @@ class panel_extension(_pyviz_extension):
 
         from .io.notebook import load_notebook
         self._detect_comms(params)
-
-        panel_extension._loaded_extensions += newly_loaded
 
         if hasattr(ip, 'kernel') and not loaded and not config._doc_build:
             # TODO: JLab extension and pyviz_comms should be changed
@@ -1128,6 +1125,8 @@ class panel_extension(_pyviz_extension):
             elif cls.__doc__.startswith('params'):
                 prefix = cls.__doc__.split('\n')[0]
                 cls.__doc__ = cls.__doc__.replace(prefix, '')
+            if getattr(cls.__init__, '__signature__', None) is not None:
+                continue
             sig = inspect.signature(cls.__init__)
             sig_params = list(sig.parameters.values())
             if not sig_params or sig_params[-1] != Parameter('params', Parameter.VAR_KEYWORD):
@@ -1149,8 +1148,7 @@ class panel_extension(_pyviz_extension):
                 for kws in reversed(keyword_groups) for name in kws
                 if name not in sig.parameters
             ]
-            kwarg_name = '_kwargs' if 'kwargs' in processed_kws else 'kwargs'
-            parameters.append(Parameter(kwarg_name, Parameter.VAR_KEYWORD))
+            parameters.append(sig_params[-1].replace(annotation='t.Any'))
             cls.__init__.__signature__ = Signature(
                 parameters, return_annotation=sig.return_annotation
             )
@@ -1179,9 +1177,10 @@ def _cleanup_panel(msg_id):
     """
     A cleanup action which is called when a plot is deleted in the notebook
     """
-    if msg_id not in state._views:
+    view = state._views.pop(msg_id, None)
+    if view is None:
         return
-    viewable, model, _, _ = state._views.pop(msg_id)
+    viewable, model, _, _ = view
     viewable._cleanup(model)
 
 

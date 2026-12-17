@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import pickle
 import threading
 import unittest.mock
+import weakref
 
 from functools import partial
 
@@ -15,6 +18,7 @@ from bokeh.io.doc import patch_curdoc
 from bokeh.models import Div, ImportedStyleSheet, InlineStyleSheet
 
 from panel.depends import bind, depends
+from panel.io.document import _cleanup_doc
 from panel.io.loading import loading_css
 from panel.io.resources import stylesheet_url
 from panel.io.state import set_curdoc, state
@@ -61,6 +65,30 @@ def test_link():
 
     assert obj.a == 1
     assert obj2.a == 1
+
+
+def test_link_change_from_other_thread_not_dropped():
+    source, target = IntInput(value=0), IntInput(value=0)
+    source.link(target, value='value')
+    entered, release = threading.Event(), threading.Event()
+
+    def block(event):
+        if event.new == 1:
+            entered.set()
+            release.wait(5)
+
+    target.param.watch(block, 'value')
+    thread = threading.Thread(target=source.param.update, kwargs={'value': 1})
+    thread.start()
+    try:
+        assert entered.wait(5)
+        # The link is still propagating the first change on the other thread
+        source.value = 2
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert target.value == 2
 
 
 def test_link_holoviews_stream():
@@ -550,7 +578,7 @@ def test_rapid_toggle_disabled(document, comm):
 
     assert model.disabled is False
     assert button.disabled is False
-    assert 'disabled' not in button._events
+    assert not button._events.get(document)
 
 def test_rapid_toggle_disabled_repeated(document, comm):
     button = Button(label="dummy")
@@ -562,21 +590,21 @@ def test_rapid_toggle_disabled_repeated(document, comm):
 
     assert model.disabled is False
     assert button.disabled is False
-    assert 'disabled' not in button._events
+    assert not button._events.get(document)
 
 def test_python_update_clears_stale_events(document, comm):
     text_input = TextInput(value='A')
     model = text_input.get_root(document, comm)
 
     # Simulate stale frontend event contaminating _events
-    text_input._events['value'] = 'stale'
+    text_input._events[document] = {'value': 'stale'}
 
     # Python sets a new value
     text_input.value = 'C'
 
     assert model.value == 'C'
     assert text_input.value == 'C'
-    assert 'value' not in text_input._events
+    assert 'value' not in text_input._events.get(document, {})
 
 def test_boomerang_value_is_skipped(document, comm):
     # When the Python update matches the recorded frontend value
@@ -585,7 +613,7 @@ def test_boomerang_value_is_skipped(document, comm):
     model = text_input.get_root(document, comm)
 
     # Prime _events as if the frontend just pushed 'frontend'
-    text_input._events['value'] = 'frontend'
+    text_input._events[document] = {'value': 'frontend'}
 
     # Python sets the same value — treated as a boomerang echo
     text_input.value = 'frontend'
@@ -593,7 +621,7 @@ def test_boomerang_value_is_skipped(document, comm):
     # Model stays at its original value since the echo is skipped
     assert model.value == 'A'
     assert text_input.value == 'frontend'
-    assert 'value' not in text_input._events
+    assert 'value' not in text_input._events.get(document, {})
 
 def test_reactive_html_child_config_data_model_name():
 
@@ -1319,6 +1347,207 @@ def test_refs_enabled_for_parameter_added_after_instantiation():
 
     source.value = '4'
     assert obj.other == '4'
+
+
+def _scheduling_server_docs(n):
+    """
+    Documents that look like server sessions and queue their timeout and
+    next tick callbacks so a test can run them in order.
+    """
+    scheduled, docs = [], []
+    for _ in range(n):
+        doc = Document()
+        session_context = unittest.mock.Mock(session=None)
+        doc._session_context = lambda session_context=session_context: session_context
+        doc.add_timeout_callback = lambda cb, timeout: scheduled.append(cb)
+        doc.add_next_tick_callback = scheduled.append
+        docs.append(doc)
+    return docs, scheduled
+
+async def _run_scheduled(scheduled):
+    while scheduled:
+        result = scheduled.pop(0)()
+        if asyncio.iscoroutine(result):
+            await result
+
+async def test_shared_component_changes_processed_per_document():
+    widget = TextInput(value='')
+    (doc_a, doc_b), scheduled = _scheduling_server_docs(2)
+    model_a, model_b = widget.get_root(doc_a), widget.get_root(doc_b)
+    seen = []
+    widget.param.watch(lambda event: seen.append((state.curdoc, event.new)), 'value')
+
+    # Both sessions send a change within the debounce period
+    model_a.value = 'a'
+    model_b.value = 'b'
+    await _run_scheduled(scheduled)
+
+    assert seen == [(doc_a, 'a'), (doc_b, 'b')]
+    assert widget.value == 'b'
+    assert model_a.value == 'b'
+    assert model_b.value == 'b'
+    assert not widget._events
+
+async def test_shared_component_edits_during_render_keep_onload_session(document):
+    widget = TextInput()
+    (doc_a, doc_b), scheduled = _scheduling_server_docs(2)
+    model_a, model_b = widget.get_root(doc_a), widget.get_root(doc_b)
+    loaded = []
+
+    def on_edit(event):
+        state.onload(lambda: loaded.append((state.curdoc, event.new)))
+
+    widget.param.watch(on_edit, 'value')
+    finish = _render_blocked_after_reading_properties(widget, lambda: widget.get_root(document))
+    try:
+        model_a.value = 'a'
+        model_b.value = 'b'
+        await _run_scheduled(scheduled)
+    finally:
+        rendered = finish()
+
+    state._on_load(doc_b)
+    state._on_load(doc_a)
+    assert loaded == [(doc_b, 'b'), (doc_a, 'a')]
+    assert rendered.value == 'b'
+
+
+async def test_shared_component_keeps_pending_edit_when_moved_between_layouts():
+    widget = TextInput(value='old')
+    source, target = Column(widget), Column()
+    (doc,), scheduled = _scheduling_server_docs(1)
+    doc.session_context.server_context = None
+    root = Column(source, target).get_root(doc)
+    doc.add_root(root)
+    seen = []
+    widget.param.watch(lambda event: seen.append(event.new), 'value')
+
+    root.children[0].children[0].value = 'typed'
+    with set_curdoc(doc):
+        source.remove(widget)
+        target.append(widget)
+    moved = root.children[1].children[0]
+    await _run_scheduled(scheduled)
+
+    assert widget.value == 'typed'
+    assert moved.value == 'typed'
+    assert seen == ['typed']
+
+def test_pending_edits_are_not_pickled():
+    widget = TextInput(value='old')
+    doc = Document()
+    widget._events[doc] = {'value': 'pending'}
+
+    restored = pickle.loads(pickle.dumps(widget))
+
+    assert restored.value == 'old'
+    assert not restored._events
+
+def test_shared_component_cleanup_keeps_events_for_another_root():
+    widget = TextInput()
+    doc = Document()
+    first = widget.get_root(doc)
+    doc.add_root(first)
+    doc.add_root(widget.get_root(doc))
+    widget._events[doc] = {'value': 'pending'}
+
+    widget._cleanup(first)
+
+    assert widget._events[doc] == {'value': 'pending'}
+
+def test_shared_component_cleanup_discards_only_closed_session_events():
+    widget = TextInput()
+    doc_a, doc_b = Document(), Document()
+    doc_a.add_root(widget.get_root(doc_a))
+    doc_b.add_root(widget.get_root(doc_b))
+    widget._events[doc_a] = {'value': 'a'}
+    widget._events[doc_b] = {'value': 'b'}
+
+    ref = weakref.ref(doc_a)
+    _cleanup_doc(doc_a, destroy=True)
+    del doc_a
+    gc.collect()
+
+    assert ref() is None
+    assert widget._events == {doc_b: {'value': 'b'}}
+
+def test_other_session_update_keeps_in_process_events():
+    widget = TextInput(value='')
+    (doc,), scheduled = _scheduling_server_docs(1)
+    widget.get_root(doc)
+    entered, release = threading.Event(), threading.Event()
+    in_process = []
+
+    def watcher(event):
+        entered.set()
+        release.wait(5)
+        in_process.append(dict(widget._in_process__events.get(doc, {})))
+
+    widget.param.watch(watcher, 'value')
+
+    def process():
+        with set_curdoc(doc):
+            widget._process_events({'value': 'b'})
+
+    thread = threading.Thread(target=process)
+    thread.start()
+    try:
+        assert entered.wait(5)
+        # Another session updates the shared widget while the frontend
+        # change is still being processed
+        widget.placeholder = 'other'
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert in_process == [{'value': 'b'}]
+    assert not widget._in_process__events
+
+async def test_in_process_events_not_visible_to_tasks_started_while_processing():
+    widget = TextInput(value='')
+    (doc,), scheduled = _scheduling_server_docs(1)
+    widget.get_root(doc)
+    tasks = []
+    widget.param.watch(lambda event: tasks.append(asyncio.ensure_future(asyncio.sleep(0))), 'value')
+
+    with set_curdoc(doc):
+        widget._process_events({'value': 'b'})
+
+    in_process = tasks[0].get_context().run(lambda: widget._in_process__events.get(doc))
+    await asyncio.gather(*tasks)
+    assert not in_process
+
+def test_server_change_concurrent_with_change_event_is_not_lost():
+    widget = TextInput(value='')
+    (doc,), scheduled = _scheduling_server_docs(1)
+    n = 100000
+    barrier = threading.Barrier(2, timeout=5)
+    sent = threading.Event()
+
+    def frontend():
+        barrier.wait()
+        for i in range(n):
+            widget._server_change(doc, 'ref', None, 'value', None, str(i))
+        sent.set()
+
+    def process():
+        barrier.wait()
+        while not sent.is_set() or scheduled:
+            if scheduled:
+                scheduled.pop(0)
+                widget._change_event(doc)
+
+    threads = [threading.Thread(target=frontend), threading.Thread(target=process)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+    finally:
+        state._change_callbacks.pop(doc, None)
+
+    assert widget.value == str(n-1)
+    assert not widget._events
 
 
 def test_param_change_updates_remaining_documents_after_empty_update():

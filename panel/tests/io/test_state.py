@@ -5,6 +5,7 @@ import uuid
 import weakref
 
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock
 
 import param
 import pytest
@@ -18,7 +19,57 @@ from panel.io.callbacks import PeriodicCallback
 from panel.io.document import MockSessionContext
 from panel.io.state import _state, set_curdoc, state
 from panel.pane import Markdown
+from panel.tests.util import serve_and_request, wait_until
 from panel.widgets import TextInput
+
+
+def test_as_cached_keeps_lock_for_concurrent_waiter(monkeypatch):
+    """A new caller must share the waiter's lock after the first caller exits."""
+    lock = threading.Lock()
+    waiting = threading.Event()
+    resume = threading.Event()
+    computing = threading.Event()
+    contended = threading.Event()
+    calls = []
+
+    class KeyLock:
+        locked = lock.locked
+
+        def __enter__(self):
+            if computing.is_set():
+                contended.set()
+            elif lock.locked():
+                waiting.set()
+                assert resume.wait(5)
+            lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    monkeypatch.setitem(state._cache_locks, ('key', (), ()), KeyLock())
+
+    def compute():
+        calls.append(1)
+        if computing.is_set():
+            contended.set()
+        computing.set()
+        assert contended.wait(5)
+        return 42
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def prime():
+            waiter = pool.submit(state.as_cached, 'key', compute)
+            assert waiting.wait(5)
+            return waiter
+
+        waiter = state.as_cached('key', prime)
+        state.cache.clear()
+        resume.set()
+        assert computing.wait(5)
+        assert state.as_cached('key', compute) == waiter.result() == 42
+
+    assert len(calls) == 1
+    assert len(state._cache_locks) == 1
 
 
 def test_as_cached_key_only():
@@ -339,6 +390,65 @@ def test_session_info_concurrent_session_destruction_is_not_lost():
     assert all(s['ended'] is not None for s in state.session_info['sessions'].values())
 
 
+@pytest.mark.xdist_group(name="server")
+def test_block_expiration_from_thread_blocks_current_session_only():
+    docs = []
+
+    def app():
+        docs.append(state.curdoc)
+        return Markdown('a')
+
+    serve_and_request(app, n=2)
+    wait_until(lambda: len(docs) == 2)
+    sessions = [doc.session_context.session for doc in docs]
+
+    def in_thread(fn):
+        def run():
+            with set_curdoc(docs[0]):
+                fn()
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join(5)
+
+    in_thread(state.block_expiration)
+    wait_until(lambda: sessions[0]._expiration_blocked_count == 1)
+    assert sessions[1]._expiration_blocked_count == 0
+
+    in_thread(state.unblock_expiration)
+    wait_until(lambda: sessions[0]._expiration_blocked_count == 0)
+
+
+def test_refresh_token_from_user_overrides(monkeypatch):
+    monkeypatch.setattr(_state, 'user', property(lambda self: 'alice'))
+    monkeypatch.setitem(state._oauth_user_overrides, 'alice', {'refresh_token': 'refresh'})
+
+    assert state.refresh_token == 'refresh'
+
+
+def test_kill_all_servers_while_server_registers(monkeypatch):
+    monkeypatch.setattr(_state, '_servers', {})
+    monkeypatch.setattr(_state, '_threads', {})
+    late_thread = Mock()
+
+    class Server:
+        def stop(self):
+            def register():
+                state._threads['late'] = late_thread
+                state._servers['late'] = (Server(), None, [])
+
+            thread = threading.Thread(target=register)
+            thread.start()
+            thread.join(5)
+
+    state._servers['first'] = (Server(), None, [])
+    state.kill_all_servers()
+
+    assert list(state._servers) == ['late']
+    assert list(state._threads) == ['late']
+    state.kill_all_servers()
+    late_thread.stop.assert_called_once_with()
+
+
 def _session_doc():
     doc = Document()
     doc._session_context = lambda: MockSessionContext(doc)
@@ -357,6 +467,97 @@ def test_function_app_schedules_onload_once(monkeypatch):
     doc.callbacks.trigger_event(DocumentReady())
 
     assert scheduled == [doc]
+
+
+def test_onload_sees_pending_browser_info():
+    doc = _session_doc()
+    calls = []
+    with set_curdoc(doc), config.set(browser_info=True):
+        browser = state.browser_info
+        model = browser.get_root(doc)
+        doc.add_root(model)
+        state.onload(lambda: calls.append((browser.language, browser.webgl)))
+
+        model.update(language='en', webgl=False)
+        state._on_load(doc)
+
+    assert calls == [('en', False)]
+
+
+def test_onload_sees_pending_location_hash():
+    doc = _session_doc()
+    hashes = []
+    with set_curdoc(doc):
+        model = state.location.get_root(doc)
+        doc.add_root(model)
+        state.onload(lambda: hashes.append(state.location.hash))
+
+        model.hash = '#section'
+        state._on_load(doc)
+
+    assert hashes == ['#section']
+
+
+@pytest.mark.parametrize('with_handler', [False, True])
+def test_onload_runs_after_startup_watcher_errors(with_handler):
+    doc = _session_doc()
+    errors = []
+    calls = []
+
+    def fail(event):
+        raise ValueError(event.name)
+
+    handler = errors.append if with_handler else None
+    with set_curdoc(doc), config.set(browser_info=True, exception_handler=handler):
+        browser = state.browser_info.get_root(doc)
+        location = state.location.get_root(doc)
+        doc.add_root(browser)
+        doc.add_root(location)
+        state.browser_info.param.watch(fail, 'language')
+        state.location.param.watch(fail, 'hash')
+        state.onload(lambda: calls.append((state.browser_info.language, state.location.hash)))
+
+        browser.language = 'en'
+        location.hash = '#section'
+        state._on_load(doc)
+        assert state.loaded
+
+    assert calls == [('en', '#section')]
+    assert sorted(map(str, errors)) == (['hash', 'language'] if with_handler else [])
+
+
+async def test_onload_waits_for_in_flight_browser_info(threads, monkeypatch):
+    """The debounce worker may have popped the changes but not updated Param yet."""
+    doc = _session_doc()
+    processing = threading.Event()
+    resume = threading.Event()
+    languages = []
+    with set_curdoc(doc), config.set(browser_info=True):
+        browser = state.browser_info
+        model = browser.get_root(doc)
+        doc.add_root(model)
+        process = browser._process_events
+
+        def pause(events):
+            processing.set()
+            assert resume.wait(5)
+            process(events)
+
+        monkeypatch.setattr(browser, '_process_events', pause)
+        state.onload(lambda: languages.append(browser.language))
+        model.language = 'en'
+        callback, = state._change_callbacks[doc].values()
+        await callback()
+        try:
+            assert processing.wait(5)
+            future = state._thread_pool.submit(state._on_load, doc)
+            wait_until(lambda: doc in state._connected)
+            assert not languages
+        finally:
+            resume.set()
+        future.result(timeout=5)
+
+    assert languages == ['en']
 
 
 def test_second_onload_does_not_mark_document_loaded_early():

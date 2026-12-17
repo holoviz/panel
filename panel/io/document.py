@@ -20,6 +20,9 @@ from functools import partial, wraps
 from weakref import WeakKeyDictionary
 
 from bokeh.application.application import SessionContext
+from bokeh.document.callbacks import (
+    DocumentCallbackManager, _combine_document_events, invoke_with_curdoc,
+)
 from bokeh.document.document import Document
 from bokeh.document.events import (
     ColumnDataChangedEvent, ColumnsPatchedEvent, ColumnsStreamedEvent,
@@ -62,12 +65,21 @@ logger = logging.getLogger(__name__)
 
 GC_DEBOUNCE = 5
 _MODEL_CHANGE_EVENTS = (ModelChangedEvent, ColumnDataChangedEvent, ColumnsStreamedEvent, ColumnsPatchedEvent)
-_HOLD_LOCK: WeakKeyDictionary[Document, threading.Lock] = WeakKeyDictionary()
-# The policy requested for a hold Panel established; the Document itself
-# always collects, see _hold_doc.
 _HOLD_POLICY: WeakKeyDictionary[Document, HoldPolicyType] = WeakKeyDictionary()
-# The thread that established the hold Panel put on a Document.
-_HOLD_THREAD: WeakKeyDictionary[Document, int] = WeakKeyDictionary()
+_COMM_VIEWS: WeakKeyDictionary[Document, str] = WeakKeyDictionary()
+
+@dataclasses.dataclass
+class _Hold:
+    lock: threading.RLock = dataclasses.field(default_factory=threading.RLock)
+    count: int = 0
+    owned: bool = False
+    policy: HoldPolicyType = 'combine'
+    suspended: list[DocumentChangedEvent] | None = None
+
+_HOLDS: WeakKeyDictionary[Document, _Hold] = WeakKeyDictionary()
+_IN_THREADED_HOLD: contextvars.ContextVar[tuple[Document, ...]] = contextvars.ContextVar(
+    '_IN_THREADED_HOLD', default=()
+)
 _WRITE_FUTURES: WeakKeyDictionary[Document, list[Future]] = WeakKeyDictionary()
 _WRITE_EVENTS: WeakKeyDictionary[Document, deque[EventBatch]] = WeakKeyDictionary()
 _WRITE_BLOCK: WeakKeyDictionary[Document, bool] = WeakKeyDictionary()
@@ -146,7 +158,6 @@ def _hold_doc(doc: Document, policy: HoldPolicyType = 'combine') -> None:
     combined when they are released, see ``_combine_events``.
     """
     _HOLD_POLICY[doc] = policy
-    _HOLD_THREAD[doc] = threading.get_ident()
     doc.hold('collect')
 
 def _combine_events(events: Iterable[DocumentChangedEvent]) -> list[DocumentChangedEvent]:
@@ -258,16 +269,40 @@ def _defined_by(events: list[DocumentChangedEvent], unsent: set[Model]) -> set[I
             stack.extend(_immediate_references(getattr(model, attr, None)))
     return defined
 
-def _take_held_events(doc: Document) -> list[DocumentChangedEvent]:
+def _document_hold(doc: Document) -> _Hold:
+    return _HOLDS.get(doc) or _HOLDS.setdefault(doc, _Hold())
+
+def _swap_held_events(doc: Document, unhold: bool = False) -> list[DocumentChangedEvent]:
+    callbacks = doc.callbacks
+    # A producer may already have the old list but not yet have appended to it.
+    with _document_hold(doc).lock:
+        if unhold:
+            callbacks._hold = None
+        held, callbacks._held_events = callbacks._held_events, []
+    return held
+
+def _take_held_events(doc: Document, unhold: bool = False) -> list[DocumentChangedEvent]:
     """
     Removes the events held on the Document and returns them, combined
     unless the hold was requested with the 'collect' policy.
     """
-    events = list(doc.callbacks._held_events or [])
-    doc.callbacks._held_events = []
-    if _HOLD_POLICY.pop(doc, 'combine') == 'combine':
+    policy = _HOLD_POLICY.pop(doc, 'combine')
+    events = list(_swap_held_events(doc, unhold))
+    if policy == 'combine':
         events = _combine_events(_drop_unsent_model_changes(doc, events))
     return events
+
+def _has_comm(doc: Document) -> bool:
+    # Cache only the view id so removing a view cannot keep its comm alive.
+    ref = _COMM_VIEWS.get(doc)
+    if ref is not None and (view := state._views.get(ref)) is not None:
+        if view[2] is doc and view[3] is not None:
+            return True
+    for ref, (_, _, view_doc, comm) in state._views.copy().items():
+        if view_doc is doc and comm is not None:
+            _COMM_VIEWS[doc] = ref
+            return True
+    return False
 
 def _client_has_document(doc: Document) -> bool:
     """
@@ -276,10 +311,7 @@ def _client_has_document(doc: Document) -> bool:
     """
     if state._connected.get(doc):
         return True
-    if doc.session_context is None and not any(
-        comm is not None and view_doc is doc
-        for _, _, view_doc, comm in state._views.values()
-    ):
+    if doc.session_context is None and not _has_comm(doc):
         # Serializing the document, e.g. to save it, also marks models
         # sent, so only an embedder that subscribed to its changes to sync
         # them over its own transport counts as a client.
@@ -291,14 +323,11 @@ def _client_has_document(doc: Document) -> bool:
     return any(model not in unsent for model in live.values())
 
 def _dispatch_events(doc: Document, events: list[DocumentChangedEvent]) -> None:
-    """
-    Handles dispatch of events which could not be processed in
-    unlocked decorator.
-    """
+    # A new hold must not capture the tail of an already released batch.
     for event in events:
-        doc.callbacks.trigger_on_change(event)
+        _invoke_change_callbacks(doc, event)
 
-def _drain_unconnected_events(doc: Document, lock: threading.Lock) -> list[DocumentChangedEvent]:
+def _drain_unconnected_events(doc: Document) -> list[DocumentChangedEvent]:
     """
     Drains events collected by a hold that exited before the session
     connected, sorting them into three groups, and returns the events
@@ -321,24 +350,19 @@ def _drain_unconnected_events(doc: Document, lock: threading.Lock) -> list[Docum
     all applied to the model before the event is emitted, so the
     serialization reproduces them.
 
-    The events are returned rather than dispatched here so the caller can
-    dispatch them after releasing ``lock``, since a change callback may
-    itself enter ``hold``.
+    The caller dispatches the returned events after releasing the hold lock.
     """
-    with lock:
-        events = list(doc.callbacks._held_events or [])
-        doc.callbacks._held_events = []
-        doc.callbacks._hold = None
+    events = _swap_held_events(doc, unhold=True)
 
-        dispatch: list[DocumentChangedEvent] = []
-        deferred: list[DocumentChangedEvent] = []
-        for event in events:
-            if isinstance(event, (SessionCallbackAdded, SessionCallbackRemoved)):
-                dispatch.append(event)
-            elif not isinstance(event, DocumentPatchedEvent) or isinstance(event, MessageSentEvent):
-                deferred.append(event)
-        if deferred:
-            _UNCONNECTED_EVENTS.setdefault(doc, []).extend(deferred)
+    dispatch: list[DocumentChangedEvent] = []
+    deferred: list[DocumentChangedEvent] = []
+    for event in events:
+        if isinstance(event, (SessionCallbackAdded, SessionCallbackRemoved)):
+            dispatch.append(event)
+        elif not isinstance(event, DocumentPatchedEvent) or isinstance(event, MessageSentEvent):
+            deferred.append(event)
+    if deferred:
+        _UNCONNECTED_EVENTS.setdefault(doc, []).extend(deferred)
     return dispatch
 
 def _dispatch_unconnected_events(doc: Document) -> None:
@@ -381,7 +405,9 @@ def _clear_document_state(doc: Document, *, keep_notifications: bool = False) ->
 
 def _cleanup_doc(doc, destroy=True):
     from ..viewable import Viewable
-    views = [(ref, view) for ref, view in state._views.items() if view[2] is doc]
+
+    # Copied since other threads add and remove views meanwhile
+    views = [(ref, view) for ref, view in state._views.copy().items() if view[2] is doc]
 
     # The callbacks look the Document up on the session context, so a
     # Document without a session (e.g. one created by the liveness
@@ -684,11 +710,12 @@ def _dispatch_deferred_events(doc: Document) -> None:
     if not events:
         return
     with set_curdoc(doc):
-        if doc.callbacks.hold_value:
-            doc.callbacks._held_events += events
-            return
-        _hold_doc(doc, 'collect')
-        doc.callbacks._held_events += events
+        with _document_hold(doc).lock:
+            if doc.callbacks.hold_value:
+                doc.callbacks._held_events.extend(events)
+                return
+            _hold_doc(doc, 'collect')
+            doc.callbacks._held_events.extend(events)
         _flush_events(doc, session)
 
 def _release_deferred_events(doc: Document) -> None:
@@ -926,7 +953,7 @@ def _destroy_document(self, session):
         _UNWRITTEN.pop(self, None)
     _UNCONNECTED_EVENTS.pop(self, None)
     _HOLD_POLICY.pop(self, None)
-    _HOLD_THREAD.pop(self, None)
+    _HOLDS.pop(self, None)
     with _SCHEDULED_UPDATES_LOCK:
         _SCHEDULED_UPDATES.pop(self, None)
     for future in _WRITE_FUTURES.pop(self, []):
@@ -960,10 +987,11 @@ def retrigger_events(doc: Document, events: list[DocumentChangedEvent]):
     """
     Applies events that could not be processed previously.
     """
-    if doc.callbacks.hold_value:
-        doc.callbacks._held_events = events + list(doc.callbacks._held_events)
-    else:
-        _dispatch_events(doc, events)
+    with _document_hold(doc).lock:
+        if doc.callbacks.hold_value:
+            doc.callbacks._held_events[:0] = events
+            return
+    _dispatch_events(doc, events)
 
 def write_events(
     doc: Document,
@@ -1094,13 +1122,20 @@ def init_doc(doc: Document | None) -> Document:
         )
 
     session_id = curdoc.session_context.id
-    sessions = state.session_info['sessions']
-    if session_id not in sessions:
-        return curdoc
-
-    sessions[session_id].update({
-        'started': dt.datetime.now().timestamp()
-    })
+    with state._session_info_lock:
+        info = state.session_info
+        session = info['sessions'].get(session_id)
+        if session is None:
+            return curdoc
+        # Copy on write like the other writers, which copy the entry
+        # under the lock and would otherwise drop this update.
+        state.session_info = {
+            **info,
+            'sessions': {
+                **info['sessions'],
+                session_id: {**session, 'started': dt.datetime.now().timestamp()}
+            }
+        }
     curdoc.on_event('document_ready', state._init_session)
     return curdoc
 
@@ -1188,20 +1223,13 @@ def dispatch_django(
         ])
     return futures
 
-def _release_held_events(doc: Document) -> None:
-    """
-    Releases a hold established by ``hold``, letting bokeh dispatch the
-    (combined) events it collected.
-    """
-    _restore_held_events(doc, _take_held_events(doc))
-    _release_hold(doc)
-
 def _restore_held_events(doc: Document, events: list[DocumentChangedEvent]) -> None:
     """
     Puts events taken from the hold back ahead of the changes that joined
     the hold since, so bokeh dispatches them in the order they were made.
     """
-    doc.callbacks._held_events[:0] = events
+    with _document_hold(doc).lock:
+        doc.callbacks._held_events[:0] = events
 
 def _release_hold(doc: Document) -> None:
     """
@@ -1212,8 +1240,15 @@ def _release_hold(doc: Document) -> None:
     event loop made while a worker thread held the Document, which join
     its hold at any point until it is released.
     """
-    _suppress_property_callbacks(doc.callbacks._held_events)
-    doc.unhold()
+    entry = _document_hold(doc)
+    with entry.lock:
+        if doc.callbacks.hold_value is None:
+            return
+        if entry.count and not entry.owned and entry.suspended is None:
+            entry.owned = True
+            return
+        events = _swap_held_events(doc, unhold=True)
+    retrigger_events(doc, _suppress_property_callbacks(list(events)))
 
 def _suppress_property_callbacks(
     events: list[DocumentChangedEvent]
@@ -1329,7 +1364,13 @@ def _flush_events(curdoc: Document, session: ServerSession) -> None:
             locked = True
             break
 
-    events = _take_held_events(curdoc)
+    entry = _document_hold(curdoc)
+    with entry.lock:
+        # A worker can join an unlocked callback's hold before it flushes.
+        if entry.count and not entry.owned and entry.suspended is None:
+            entry.owned = True
+            return
+        events = _take_held_events(curdoc)
     monkeypatch_events(events)
 
     # A context that does not hold the document lock, e.g. an unlocked
@@ -1448,12 +1489,15 @@ def unlocked(policy: HoldPolicyType = 'combine') -> Iterator:
           state._jupyter_kernel_context):
         yield
         return
-    elif curdoc.callbacks.hold_value:
+    with _document_hold(curdoc).lock:
+        held = curdoc.callbacks.hold_value
+        if not held:
+            _hold_doc(curdoc, policy)
+    if held:
         yield
         monkeypatch_events(curdoc.callbacks._held_events)
         return
 
-    _hold_doc(curdoc, policy)
     try:
         yield
     finally:
@@ -1472,6 +1516,100 @@ def dispatch_events(events, doc: Document | None = None):
     with immediate_dispatch(doc):
         doc.callbacks._held_events = events
 
+def _enter_hold(doc: Document, entry: _Hold, policy: HoldPolicyType) -> None:
+    with entry.lock:
+        # A pending release still belongs to the same batch, even at count zero.
+        if policy == 'collect' or not (entry.count or entry.owned):
+            entry.policy = policy
+        if not doc.callbacks.hold_value:
+            _hold_doc(doc, entry.policy)
+            entry.owned = True
+        elif policy == 'collect':
+            _HOLD_POLICY[doc] = 'collect'
+        entry.count += 1
+
+def _exit_hold(doc: Document, entry: _Hold, threaded: bool, comm: Comm | None) -> None:
+    """Only the last participant can release a hold that Panel established."""
+    with entry.lock:
+        entry.count -= 1
+        if entry.count or not entry.owned:
+            return
+        entry.owned = False
+        session = None if threaded else getattr(doc.session_context, 'session', None)
+        if session is not None and (not state.loaded or state._jupyter_kernel_context):
+            session = None
+        events = None
+        if comm is not None:
+            doc.callbacks._held_events = _take_held_events(doc, unhold=True)
+        elif session is None:
+            if not _client_has_document(doc):
+                events = _drain_unconnected_events(doc)
+            elif threaded and doc.session_context is not None:
+                entry.owned = True
+            else:
+                events = _suppress_property_callbacks(_take_held_events(doc, unhold=True))
+
+    # A change callback can itself enter hold, including from another thread.
+    if comm is not None:
+        from .notebook import push
+        push(doc, comm)
+    elif session is not None:
+        _flush_events(doc, session)
+    elif events is not None:
+        retrigger_events(doc, events)
+    else:
+        _schedule_locked(doc, _release_worker_hold, doc, entry)
+
+def _release_worker_hold(doc: Document, entry: _Hold) -> None:
+    with entry.lock:
+        # Another worker may have joined before the scheduled release ran.
+        if entry.count or not entry.owned:
+            return
+        entry.owned = False
+        events = _take_held_events(doc, unhold=True)
+    retrigger_events(doc, _suppress_property_callbacks(events))
+
+def _trigger_on_change(self: DocumentCallbackManager, event: DocumentChangedEvent) -> None:
+    """Queue before Bokeh invokes model or document callbacks, not at patch delivery."""
+    doc = self._document()
+    if doc is None:
+        return
+    if self._hold or doc in _IN_THREADED_HOLD.get():
+        entry = _document_hold(doc)
+        with entry.lock:
+            # Worker holds belong to the outer batch during immediate_dispatch.
+            if entry.suspended is not None and doc in _IN_THREADED_HOLD.get():
+                entry.suspended.append(event)
+                return
+            # A worker may have joined an external hold that has since ended.
+            if not self._hold and entry.count and doc in _IN_THREADED_HOLD.get():
+                _hold_doc(doc, entry.policy)
+                entry.owned = True
+            if self._hold == 'collect':
+                self._held_events.append(event)
+                return
+            if self._hold == 'combine':
+                _combine_document_events(event, self._held_events)
+                return
+    _invoke_change_callbacks(doc, event)
+
+def _invoke_change_callbacks(doc: Document, event: DocumentChangedEvent) -> None:
+    if event.callback_invoker is not None:
+        invoke_with_curdoc(doc, event.callback_invoker)
+
+    def invoke_callbacks() -> None:
+        for cb in doc.callbacks.change_callbacks():
+            cb(event)
+    invoke_with_curdoc(doc, invoke_callbacks)
+
+def _unhold(self: DocumentCallbackManager) -> None:
+    doc = self._document()
+    if doc is not None and self._hold:
+        _dispatch_events(doc, _swap_held_events(doc, unhold=True))
+
+DocumentCallbackManager.trigger_on_change = _trigger_on_change  # type: ignore[method-assign]
+DocumentCallbackManager.unhold = _unhold  # type: ignore[method-assign]
+
 @contextmanager
 def hold(
     doc: Document | None = None,
@@ -1483,7 +1621,9 @@ def hold(
     Context manager that holds events on a particular Document
     allowing them all to be collected and dispatched when the context
     manager exits. This allows multiple events on the same object to
-    be combined if the policy is set to 'combine'.
+    be combined if the policy is set to 'combine'. Overlapping holds
+    release their changes together when the last one exits. If any
+    participant requests 'collect', all changes are kept.
 
     Parameters
     ----------
@@ -1509,65 +1649,26 @@ def hold(
     if doc is None:
         yield
         return
-    if doc not in _HOLD_LOCK:
-        _HOLD_LOCK[doc] = threading.Lock()
-    hold_lock = _HOLD_LOCK[doc]
     with ExitStack() as stack:
         if freeze and hasattr(doc, 'models'):
             stack.enter_context(doc.models.freeze())
+        if policy is None:
+            doc.unhold()
+            yield
+            return
+        if doc.session_context is not None and doc is not state.curdoc:
+            stack.enter_context(set_curdoc(doc))
         threaded = not state._on_loop_thread
-        held = doc.callbacks.hold_value
-        holder = _HOLD_THREAD.get(doc) if held else None
-        we_held = False
+        entry = _document_hold(doc)
+        _enter_hold(doc, entry, policy)
+        if threaded:
+            token = _IN_THREADED_HOLD.set((*_IN_THREADED_HOLD.get(), doc))
         try:
-            if policy is None:
-                doc.unhold()
-                yield
-            elif threaded:
-                with hold_lock:
-                    held = doc.callbacks.hold_value
-                    if not held:
-                        _hold_doc(doc, policy)
-                        we_held = True
-                yield
-            else:
-                with unlocked(policy=policy):
-                    if not doc.callbacks.hold_value:
-                        _hold_doc(doc, policy)
-                    yield
+            yield
         finally:
-            if policy is None:
-                pass
-            elif threaded:
-                if not held or we_held:
-                    if not _client_has_document(doc):
-                        _dispatch_events(doc, _drain_unconnected_events(doc, hold_lock))
-                    elif doc.session_context is None:
-                        # Without a server loop a next tick callback never
-                        # runs, so the hold has to be released right away.
-                        with hold_lock:
-                            _release_held_events(doc)
-                    else:
-                        def _unhold(lock=hold_lock, doc=doc):
-                            with lock:
-                                _release_held_events(doc)
-                        _schedule_locked(doc, _unhold)
-            elif held:
-                # Another thread may have released its hold meanwhile;
-                # restoring it would collect events nothing releases.
-                if doc.callbacks.hold_value or holder == threading.get_ident():
-                    doc.callbacks._hold = held
-            elif comm is not None:
-                from .notebook import push
-
-                # Release the hold so events bokeh is still dispatching are not collected
-                doc.callbacks._hold = None
-                doc.callbacks._held_events = _take_held_events(doc)
-                push(doc, comm)
-            elif not _client_has_document(doc):
-                _dispatch_events(doc, _drain_unconnected_events(doc, hold_lock))
-            else:
-                _release_held_events(doc)
+            if threaded:
+                _IN_THREADED_HOLD.reset(token)
+            _exit_hold(doc, entry, threaded, comm)
 
 @contextmanager
 def immediate_dispatch(doc: Document | None = None):
@@ -1588,17 +1689,25 @@ def immediate_dispatch(doc: Document | None = None):
         yield
         return
 
-    old_events = doc.callbacks._held_events
-    held = doc.callbacks._hold
-    policy = _HOLD_POLICY.pop(doc, None)
-    doc.callbacks._held_events = []
-    doc.callbacks.unhold()
-    with unlocked():
-        yield
-    doc.callbacks._hold = held
-    doc.callbacks._held_events = old_events
-    if policy is not None:
-        _HOLD_POLICY[doc] = policy
+    entry = _document_hold(doc)
+    with entry.lock:
+        held = doc.callbacks._hold
+        policy = _HOLD_POLICY.pop(doc, None)
+        old_events = _swap_held_events(doc, unhold=True)
+        suspended = entry.suspended
+        if held and suspended is None:
+            entry.suspended = old_events
+    try:
+        with unlocked():
+            yield
+    finally:
+        with entry.lock:
+            entry.suspended = suspended
+            if held:
+                doc.callbacks._hold = held
+            doc.callbacks._held_events[:0] = old_events
+            if policy is not None:
+                _HOLD_POLICY[doc] = 'collect' if entry.policy == 'collect' else policy
 
 def _immediate_references(value: t.Any) -> list[Model]:
     # Layout children are flat lists of models, which bokeh's generic

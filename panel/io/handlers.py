@@ -12,7 +12,7 @@ import traceback
 import typing as t
 import urllib.parse as urlparse
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -53,6 +53,8 @@ _CELL_DISPLAY_RUN: ContextVar[list | None] = ContextVar('cell_display', default=
 _DISPLAY_LOCK = threading.Lock()
 _display_users = 0
 _original_display: Callable[..., t.Any]
+_FIGURE_LOCK = threading.Lock()
+_FIGURE_MANAGERS: ContextVar[_FigureManagers] = ContextVar('figure_managers')
 
 
 def _cell_display() -> list:
@@ -118,11 +120,75 @@ def set_env_vars(**env_vars):
         else:
             os.environ[var] = value
 
-def get_figure():
-    if 'matplotlib.pyplot' not in sys.modules:
+
+class _FigureManagers(OrderedDict):
+    active = True
+
+
+class _NotebookFigures:
+    def __init__(self):
+        self.users = 0
+        self.gcf = None
+
+    def __get__(self, obj, owner):
+        managers = _FIGURE_MANAGERS.get(None)
+        if managers is None or not managers.active:
+            return self.original
+        return managers
+
+    def find_spec(self, fullname, path, target=None):
+        # Observe the first pyplot import without loading Matplotlib for text notebooks.
+        if fullname == 'matplotlib.pyplot':
+            self.install()
         return None
-    import matplotlib.pyplot as plt
-    fig = plt.gcf()
+
+    def install(self):
+        from matplotlib._pylab_helpers import Gcf
+
+        # Implicit plots can modify another run's figure before we capture outputs.
+        with _FIGURE_LOCK:
+            if self.users and self.gcf is None:
+                self.gcf = Gcf
+                self.original = Gcf.figs
+                Gcf.figs = self
+
+
+_notebook_figures = _NotebookFigures()
+
+
+@contextmanager
+def _isolate_pyplot():
+    figures = _notebook_figures
+    with _FIGURE_LOCK:
+        if not figures.users and 'matplotlib.pyplot' not in sys.modules:
+            sys.meta_path.insert(0, figures)
+        figures.users += 1
+    managers = _FigureManagers()
+    token = _FIGURE_MANAGERS.set(managers)
+    try:
+        if 'matplotlib.pyplot' in sys.modules:
+            figures.install()
+        yield
+    finally:
+        # Scheduled callbacks retain a copy of the run's context.
+        managers.active = False
+        managers.clear()
+        _FIGURE_MANAGERS.reset(token)
+        with _FIGURE_LOCK:
+            figures.users -= 1
+            if not figures.users:
+                if figures in sys.meta_path:
+                    sys.meta_path.remove(figures)
+                if figures.gcf is not None:
+                    figures.gcf.figs = figures.original
+                    figures.gcf = None
+
+
+def get_figure():
+    managers = _FIGURE_MANAGERS.get(None)
+    if not managers:
+        return None
+    fig = next(reversed(managers.values())).canvas.figure
     if fig.get_axes():
         return fig
 
@@ -854,7 +920,7 @@ class NotebookHandler(PanelCodeHandler):
         display_token = _CELL_DISPLAY_RUN.set([])
         try:
             with _patch_ipython_display():
-                with set_env_vars(MPLBACKEND='agg'):
+                with set_env_vars(MPLBACKEND='agg'), _isolate_pyplot():
                     run_app(self, module, doc, post_run, allow_empty=True)
         finally:
             _CELL_DISPLAY_RUN.reset(display_token)

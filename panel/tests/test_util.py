@@ -1,3 +1,4 @@
+import asyncio
 import datetime as dt
 import sys
 import threading
@@ -12,6 +13,7 @@ import pytest
 
 from bokeh.models import Div
 
+from panel import util
 from panel.config import panel_extension
 from panel.depends import bind
 from panel.io.notebook import render_mimebundle
@@ -335,3 +337,60 @@ def test_edit_readonly_reference_keeps_syncing():
         obj.busy = source.param.source
     source.source = True
     assert obj.busy is True
+
+
+def test_edit_readonly_does_not_unlock_other_instances():
+    obj, other = _Locked(), _Locked()
+    with edit_readonly(obj):
+        # Another session's instance of the same class
+        with pytest.raises(TypeError):
+            other.frozen = 10
+        with pytest.raises(TypeError):
+            other.fixed = 20
+        obj.frozen = 10
+    assert other.param.frozen.constant
+    assert type(obj).param.frozen.constant
+    assert obj.param.frozen.constant
+
+
+def test_edit_readonly_overlapping_blocks_exit_out_of_order():
+    # Two threads editing a shared component, the first one exits first
+    obj = _Locked()
+    first, second = edit_readonly(obj), edit_readonly(obj)
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    obj.frozen = 10
+    obj.fixed = 20
+    second.__exit__(None, None, None)
+    assert (obj.frozen, obj.fixed) == (10, 20)
+    assert obj.param.frozen.constant
+    assert obj.param.fixed.readonly
+
+
+def test_cancel_task_from_other_thread_cancels_on_loop():
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever)
+    thread.start()
+    try:
+        task = asyncio.run_coroutine_threadsafe(_create_sleeping_task(), loop).result(5)
+        cancelling_threads = []
+        original_cancel = task.cancel
+
+        def cancel(*args, **kwargs):
+            cancelling_threads.append(threading.current_thread())
+            return original_cancel(*args, **kwargs)
+
+        task.cancel = cancel
+        util.cancel_task(task)
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0.01), loop).result(5)
+        assert cancelling_threads == [thread]
+        assert task.cancelled()
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+        loop.close()
+
+
+async def _create_sleeping_task():
+    return asyncio.get_running_loop().create_task(asyncio.sleep(10))

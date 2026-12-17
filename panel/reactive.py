@@ -18,7 +18,10 @@ import threading
 import typing as t
 import uuid
 
-from collections import Counter, defaultdict, namedtuple
+from collections import (
+    Counter, defaultdict, deque, namedtuple,
+)
+from contextvars import ContextVar
 from functools import lru_cache, partial
 from html import escape
 from pprint import pformat
@@ -53,7 +56,8 @@ from .models.reactive_html import (
     DOMEvent, ReactiveHTML as _BkReactiveHTML, ReactiveHTMLParser,
 )
 from .util import (
-    HTML_SANITIZER, classproperty, edit_readonly, full_groupby, updating,
+    HTML_SANITIZER, classproperty, edit_readonly, full_groupby,
+    thread_local_flag, updating,
 )
 from .util.checks import import_available
 from .util.dataframe import (
@@ -102,6 +106,20 @@ _IMMUTABLE_TYPES = (bool, int, float, str, tuple)
 
 # Properties per bokeh model class whose type can hold a model reference
 _REF_PROPERTIES: WeakKeyDictionary[type[Model], tuple[str, ...]] = WeakKeyDictionary()
+
+# Serializes queueing frontend changes in Syncable._events with handing
+# them over for processing, which can happen on another thread.
+_EVENTS_LOCK = threading.Lock()
+
+# Frontend changes being processed by the current call stack, keyed by
+# (id(component), Document). Kept in a ContextVar since several threads
+# can process changes of a shared component for the same Document.
+_IN_PROCESS_EVENTS: ContextVar[Mapping[tuple[int, Document], dict[str, t.Any]]] = ContextVar(
+    '_IN_PROCESS_EVENTS', default=MappingProxyType({})
+)
+
+_NO_EVENT = object()
+_NO_EVENTS: Mapping[str, t.Any] = MappingProxyType({})
 
 
 def _ref_properties(model_type: type[Model]) -> tuple[str, ...]:
@@ -212,6 +230,13 @@ def _on_event(model: Model, events: Sequence[str], callback: Callable[[Event], N
     model.subscribed_events.update(events)
 
 
+class _PendingEvents(WeakKeyDictionary['Document', dict[str, t.Any]]):
+
+    def __reduce__(self):
+        # Session callbacks and their pending edits do not survive pickling.
+        return type(self), ()
+
+
 class Syncable(Renderable):
     """
     Syncable is an extension of the Renderable object which can not
@@ -261,18 +286,22 @@ class Syncable(Renderable):
     # Property changes that should not trigger busy indicator
     _busy__ignore: t.ClassVar[list[str]] = []
 
+    # Useful when updating model properties which trigger potentially
+    # recursive events
+    _updating = thread_local_flag()
+
     __abstract = True
 
     def __init__(self, **params):
         self._themer = None
         super().__init__(**params)
 
-        # Useful when updating model properties which trigger potentially
-        # recursive events
-        self._updating = False
+        # A widget can lose its last model during a move within a live session.
+        self._events = _PendingEvents()
 
-        # A dictionary of current property change events
-        self._events = {}
+        # Model properties per root ref last changed from Python rather
+        # than from the frontend
+        self._python_changed: dict[str, set[str]] = {}
 
         # Any watchers associated with links between two objects
         self._links = []
@@ -280,9 +309,6 @@ class Syncable(Renderable):
 
         # A dictionary of bokeh property changes being processed
         self._changing = {}
-
-        # A dictionary of parameter changes being processed
-        self._in_process__events = {}
 
         # The _SYNC_CLOCK value and thread of the last change of each
         # parameter applied to the models
@@ -297,6 +323,18 @@ class Syncable(Renderable):
             self._internal_callbacks.append(
                 self.param.watch(self._update_manual, self._manual_params)
             )
+
+    @property
+    def _in_process__events(self) -> dict[Document, dict[str, t.Any]]:
+        """
+        The frontend changes per Document that the current call stack
+        is processing for this component.
+        """
+        frames = _IN_PROCESS_EVENTS.get()
+        if not frames:
+            return {}
+        oid = id(self)
+        return {doc: events for (fid, doc), events in frames.items() if fid == oid}
 
     #----------------------------------------------------------------
     # Model API
@@ -438,6 +476,12 @@ class Syncable(Renderable):
             return
         ref = root.ref['id']
 
+        # A newly built model hasn't seen the pending edits, so they aren't echoes.
+        if self._events:
+            with _EVENTS_LOCK:
+                if pending := self._events.get(doc):
+                    self._python_changed.setdefault(ref, set()).update(pending)
+
         # One callback per subpath is shared by all its properties
         callbacks: dict[str | None, Callable[..., None]] = {}
         for p in properties:
@@ -546,11 +590,14 @@ class Syncable(Renderable):
     ) -> None:
         if _is_destroyed(doc):
             return
-        self._in_process__events[doc] = curdoc_events
+        if not curdoc_events:
+            self._update_model(events, msg, root, model, doc, comm)
+            return
+        token = _IN_PROCESS_EVENTS.set({**_IN_PROCESS_EVENTS.get(), (id(self), doc): curdoc_events})
         try:
             self._update_model(events, msg, root, model, doc, comm)
         finally:
-            self._in_process__events.pop(doc, None)
+            _IN_PROCESS_EVENTS.reset(token)
 
     def _apply_update(
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
@@ -581,7 +628,8 @@ class Syncable(Renderable):
                 push(doc, comm)
             return True
         else:
-            curdoc_events = self._in_process__events.pop(doc, {})
+            frames = _IN_PROCESS_EVENTS.get()
+            curdoc_events = dict(frames.get((id(self), doc), {})) if frames else {}
             cb = partial(self._scheduled_update_model, events, msg, root, model, doc, comm, curdoc_events)
             with set_curdoc(doc):
                 state.execute(cb, schedule=True)
@@ -593,22 +641,32 @@ class Syncable(Renderable):
     ) -> None:
         ref = root.ref['id']
         self._changing[ref] = attrs = []
-        curdoc_events = self._in_process__events.get(doc, {})
+        frames = _IN_PROCESS_EVENTS.get()
+        curdoc_events = frames.get((id(self), doc), _NO_EVENTS) if frames else _NO_EVENTS
+        pending = self._events.get(doc) if self._events else None
+        python_changed = self._python_changed.get(ref)
         for attr, value in msg.copy().items():
-            if attr in curdoc_events and value is curdoc_events[attr]:
+            if (attr in curdoc_events and value is curdoc_events[attr] and
+                not (python_changed and attr in python_changed)):
                 # Do not apply change that originated directly from
                 # the frontend since this may cause boomerang if a
-                # new property value is already in-flight
+                # new property value is already in-flight. Unless the
+                # model was updated from Python since, e.g. by another
+                # session sharing this component.
                 del msg[attr]
                 continue
-            elif attr in self._events:
+            elif pending and attr in pending:
                 # Compare against the last frontend-originated value
                 # to distinguish a boomerang echo from a newer Python
                 # update. Matching values are dropped; differing
                 # values fall through so the Python update wins.
-                frontend_value = self._events.pop(attr)
+                with _EVENTS_LOCK:
+                    # The changes may have been handed over for
+                    # processing since they were looked up
+                    pending = self._events.get(doc)
+                    frontend_value = pending.pop(attr, _NO_EVENT) if pending else _NO_EVENT
                 try:
-                    is_boomerang = bool(value == frontend_value)
+                    is_boomerang = frontend_value is not _NO_EVENT and bool(value == frontend_value)
                 except Exception:
                     is_boomerang = value is frontend_value
                 if is_boomerang:
@@ -628,6 +686,8 @@ class Syncable(Renderable):
                 # document, so an unchanged value still echoes back as a change.
                 attrs.append(attr)
 
+        if attrs:
+            self._python_changed.setdefault(ref, set()).update(attrs)
         try:
             model.update(**msg)
         finally:
@@ -649,6 +709,7 @@ class Syncable(Renderable):
         if root is None:
             return
         ref = root.ref['id']
+        self._python_changed.pop(ref, None)
         if ref in self._models:
             model, _ = self._models.pop(ref, None)
             self._cleanup_model_callbacks(model, ref)
@@ -718,10 +779,13 @@ class Syncable(Renderable):
         if any(e for e in events if e not in self._busy__ignore):
             busy_event_id = f'events-{uuid.uuid4().hex}'
             state._add_busy_event(busy_event_id)
+        token = None
         try:
             params = {}
-            if events and state.curdoc:
-                self._in_process__events[state.curdoc] = events
+            doc = state.curdoc
+            if events and doc:
+                frame = dict(events)
+                token = _IN_PROCESS_EVENTS.set({**_IN_PROCESS_EVENTS.get(), (id(self), doc): frame})
             params = self._process_property_change(events)
             with edit_readonly(self):
                 self_params = {k: v for k, v in params.items() if '.' not in k}
@@ -747,8 +811,11 @@ class Syncable(Renderable):
             log.exception(f'Callback failed for object named {self.name!r} {msg_end}')
             raise e
         finally:
-            if state.curdoc and state.curdoc in self._in_process__events:
-                del self._in_process__events[state.curdoc]
+            if token is not None:
+                # Contexts copied in the meantime, e.g. by tasks started
+                # from watchers, must not treat these changes as in process
+                frame.clear()
+                _IN_PROCESS_EVENTS.reset(token)
             self._log('finished processing events %s', events)
             if busy_event_id is not None:
                 state._remove_busy_event(busy_event_id)
@@ -764,6 +831,55 @@ class Syncable(Renderable):
             self._log('finished processing bokeh event %s', event)
             state._remove_busy_event(busy_event_id)
 
+    def _event_queues(self, event: Event | None) -> dict[Document, deque] | None:
+        return None
+
+    def _submit_events(self, doc: Document, event: Event | None = None, comm: Comm | None = None) -> None:
+        if event is not None:
+            callback = partial(self._process_bokeh_event, doc, event)
+        elif comm is not None:
+            callback = partial(self._schedule_change, doc, comm)
+        else:
+            callback = partial(self._change_event, doc)
+
+        queues = self._event_queues(event)
+        if queues is not None:
+            with _EVENTS_LOCK:
+                if event is None:
+                    # Later edits must not be folded into an earlier queued change.
+                    callback = partial(callback, self._events.pop(doc, {}))
+                queue = queues.setdefault(doc, deque())
+                queue.append(callback)
+                if len(queue) > 1:
+                    return
+        self._submit_callback(doc, callback, queues)
+
+    def _submit_callback(self, doc: Document, callback: Callable[[], None], queues: dict[Document, deque] | None) -> None:
+        pool = state._thread_pool
+        try:
+            if pool is None:
+                raise RuntimeError('The thread pool was shut down before the event could be submitted.')
+            future = pool.submit(callback)
+        except RuntimeError:
+            # No future will advance the queue after a rejected submission.
+            if queues is not None:
+                with _EVENTS_LOCK:
+                    del queues[doc]
+            raise
+        future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+        if queues is not None:
+            future.add_done_callback(partial(self._advance_events, doc, queues))
+
+    def _advance_events(self, doc: Document, queues: dict[Document, deque], future) -> None:
+        with _EVENTS_LOCK:
+            queue = queues[doc]
+            queue.popleft()
+            if not queue:
+                del queues[doc]
+                return
+            callback = queue[0]
+        self._submit_callback(doc, callback, queues)
+
     async def _change_coroutine(self, doc: Document, event_id: str | None = None) -> None:
         if event_id is not None:
             # Determine if change event was already processed
@@ -775,8 +891,7 @@ class Syncable(Renderable):
                 del state._change_callbacks[doc]
 
         if state._thread_pool:
-            future = state._thread_pool.submit(self._change_event, doc)
-            future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+            self._submit_events(doc)
         else:
             with set_curdoc(doc):
                 try:
@@ -790,8 +905,7 @@ class Syncable(Renderable):
             await cb()
 
         if state._thread_pool:
-            future = state._thread_pool.submit(self._process_bokeh_event, doc, event)
-            future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+            self._submit_events(doc, event)
         else:
             # This coroutine runs on the event loop, so processing the event
             # here would block it until a sync callback returns, holding back
@@ -801,15 +915,17 @@ class Syncable(Renderable):
                 state._handle_exception_wrapper(partial(self._process_bokeh_event, doc, event), doc)
             )
 
-    def _change_event(self, doc: Document) -> None:
-        events = self._events
-        self._events = {}
-        with set_curdoc(doc):
-            self._process_events(events)
+    def _change_event(self, doc: Document, events: dict[str, t.Any] | None = None) -> None:
+        with state._startup_change_lock(doc, self), set_curdoc(doc):
+            if events is None:
+                with _EVENTS_LOCK:
+                    events = self._events.pop(doc, {})
+            if events:
+                self._process_events(events)
 
-    def _schedule_change(self, doc: Document, comm: Comm | None) -> None:
+    def _schedule_change(self, doc: Document, comm: Comm | None, events: dict[str, t.Any] | None = None) -> None:
         with hold(doc, comm=comm):
-            self._change_event(doc)
+            self._change_event(doc, events)
 
     def _comm_change(
         self, doc: Document, ref: str, comm: Comm | None, subpath: str | None,
@@ -820,11 +936,13 @@ class Syncable(Renderable):
         if attr in self._changing.get(ref, []):
             self._changing[ref].remove(attr)
             return
+        if python_changed := self._python_changed.get(ref):
+            python_changed.discard(attr)
 
-        self._events.update({attr: new})
+        with _EVENTS_LOCK:
+            self._events.setdefault(doc, {})[attr] = new
         if state._thread_pool:
-            future = state._thread_pool.submit(self._schedule_change, doc, comm)
-            future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+            self._submit_events(doc, comm=comm)
         else:
             try:
                 self._schedule_change(doc, comm)
@@ -833,8 +951,7 @@ class Syncable(Renderable):
 
     def _comm_event(self, doc: Document, event: Event) -> None:
         if state._thread_pool:
-            future = state._thread_pool.submit(self._process_bokeh_event, doc, event)
-            future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+            self._submit_events(doc, event)
         else:
             try:
                 self._process_bokeh_event(doc, event)
@@ -862,11 +979,16 @@ class Syncable(Renderable):
         if attr in self._changing.get(ref, []):
             self._changing[ref].remove(attr)
             return
+        if python_changed := self._python_changed.get(ref):
+            python_changed.discard(attr)
 
-        processing = bool(self._events)
-        self._events.update({attr: new})
-        if processing:
-            return
+        with _EVENTS_LOCK:
+            pending = self._events.get(doc)
+            if pending:
+                # A change event is already scheduled for this Document
+                pending[attr] = new
+                return
+            self._events[doc] = {attr: new}
 
         if doc.session_context:
             event_id = uuid.uuid4().hex
@@ -1063,11 +1185,14 @@ class Reactive(Syncable, Viewable):
                              'explicit callbacks. You must define '
                              'separate callbacks for each direction.')
 
+        # Keyed by thread so a change propagating on one thread does
+        # not suppress a concurrent change made on another thread
         _updating = []
         def link_cb(*events):
             for event in events:
-                if event.name in _updating: continue
-                _updating.append(event.name)
+                key = (threading.get_ident(), event.name)
+                if key in _updating: continue
+                _updating.append(key)
                 try:
                     if callbacks:
                         callbacks[event.name](target, event)
@@ -1081,7 +1206,7 @@ class Reactive(Syncable, Viewable):
                         else:
                             setattr(target, links[event.name], event.new)
                 finally:
-                    _updating.pop(_updating.index(event.name))
+                    _updating.remove(key)
         params = list(callbacks) if callbacks else list(links)
         cb = self.param.watch(link_cb, params)
 
@@ -1091,12 +1216,13 @@ class Reactive(Syncable, Viewable):
             reverse_links = {v: k for k, v in links.items()}
             def reverse_link(*events):
                 for event in events:
-                    if event.name in _reverse_updating: continue
-                    _reverse_updating.append(event.name)
+                    key = (threading.get_ident(), event.name)
+                    if key in _reverse_updating: continue
+                    _reverse_updating.append(key)
                     try:
                         setattr(self, reverse_links[event.name], event.new)
                     finally:
-                        _reverse_updating.remove(event.name)
+                        _reverse_updating.remove(key)
             bidirectional_watcher = target.param.watch(reverse_link, list(reverse_links))
 
         link_args = tuple(cb)
