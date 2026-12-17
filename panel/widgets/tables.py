@@ -263,21 +263,24 @@ class BaseTable(ReactiveData, Widget):
             self._renamed_cols.clear()
             return
         fields = self._get_fields()
-        hidden_indexes = [] if self.show_index else self._get_index_names()
+        reserved = {'_index', *map(str, self._get_index_names())}
         self._renamed_cols = {str(col): col for col in fields if not isinstance(col, tuple)}
         for col in fields:
             if not isinstance(col, tuple):
                 continue
             name = '_'.join(map(str, col))
             if self.value.columns.nlevels == 1:
-                # Flat tuple labels can collide with other fields or the hidden index.
-                while name in self._renamed_cols or name in hidden_indexes:
+                while name in self._renamed_cols or name in reserved:
                     name += '_'
             self._tuple_fields[col] = name
             self._renamed_cols[name] = col
 
     def _field_name(self, col):
-        return self._tuple_fields[col] if isinstance(col, tuple) else str(col)
+        if not isinstance(col, tuple):
+            return str(col)
+        if col in self._tuple_fields:
+            return self._tuple_fields[col]
+        return '_'.join(map(str, col))
 
     def _reset_selection(self, event):
         if 'selectable' in self.param and not self.selectable:
@@ -555,9 +558,10 @@ class BaseTable(ReactiveData, Widget):
 
     def _update_columns(self, event: param.parameterized.Event, model: Model):
         fields = [self._field_name(col) for col in self._get_fields()]
-        if event.name == 'value' and [c.field for c in model.columns] == fields:
-            # Skip column update if the data has changed but the columns
-            # have not
+        if (event.name == 'value' and event.old is not None and event.old is not param.Undefined and
+            event.new is not None and
+            [c.field for c in model.columns] == fields and
+            column_names(event.old) == column_names(event.new)):
             return
         model.columns = self._get_columns()
 
@@ -2495,18 +2499,29 @@ class Tabulator(BaseTable):
         if remote:
             nrows = self.page_size or self.initial_page_size
             start = (self.page - 1) * nrows
-            index = self._processed.iloc[start:start+nrows].index.values
+            row_index = self._processed.iloc[start:start+nrows].index
         else:
-            index = self._processed.index.values
+            row_index = self._processed.index
+        index = row_index.values
         if len(index) != len(array):
             # Data sent for the table before its value was replaced cannot
             # be mapped onto the current rows.
             return
 
+        flat_tuple = isinstance(column, tuple) and self.value.columns.nlevels == 1
         with _stringdtype_error(self.value, column, array):
-            self.value.loc[index, column] = array
+            if flat_tuple:
+                # .loc interprets a flat tuple as multiple column labels.
+                rows = self.value.index.get_indexer_for(row_index)
+                if (rows < 0).any():
+                    raise KeyError(row_index[rows < 0])
+                self.value.iloc[rows, self.value.columns.get_loc(column)] = array
+            else:
+                self.value.loc[index, column] = array
         with _silence_chained_assignment():
-            if remote:
+            if remote and flat_tuple:
+                self._processed.iloc[start:start+nrows, self._processed.columns.get_loc(column)] = array
+            elif remote:
                 self._processed.loc[index, column] = array
             else:
                 self._processed[column] = array
