@@ -1,9 +1,13 @@
+import asyncio
+import sys
 import threading
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from html import unescape
 from io import StringIO
+from subprocess import check_call
+from textwrap import dedent
 
 import pytest
 
@@ -12,11 +16,13 @@ from bokeh.document import Document
 from panel.config import config
 from panel.io.handlers import (
     FunctionHandler, NotebookHandler, ScriptHandler, _create_copy_button,
-    _patch_ipython_display, capture_code_cell, extract_code, parse_notebook,
+    _isolate_pyplot, _patch_ipython_display, capture_code_cell, extract_code,
+    parse_notebook,
 )
 from panel.io.state import state
 from panel.layout import Column
 from panel.pane import Alert, Markdown
+from panel.tests.util import mpl_available
 from panel.theme.base import Design
 from panel.viewable import ServableMixin
 from panel.widgets import ButtonIcon
@@ -243,8 +249,97 @@ def test_overlapping_notebooks_restore_ipython_display(monkeypatch):
     assert calls == ['outside a notebook']
 
 
+def _notebook_handler(tmp_path, name, source):
+    path = tmp_path / f'{name}.ipynb'
+    cell = nbformat.v4.new_code_cell(source)
+    nbformat.write(nbformat.v4.new_notebook(cells=[cell]), path)
+    return NotebookHandler(filename=str(path))
+
+
 @nbformat_available
-def test_notebook_handler_concurrent_runs_render_their_own_outputs(tmp_path, monkeypatch):
+@mpl_available
+def test_text_notebook_does_not_import_matplotlib(tmp_path):
+    """The first pyplot import stays lazy even when notebook runs overlap."""
+    pytest.importorskip('nbconvert')
+    handler = _notebook_handler(tmp_path, 'text', "'text'")
+    check_call([sys.executable, '-c', dedent("""\
+        import sys
+        from bokeh.document import Document
+        from panel.io.handlers import NotebookHandler, _isolate_pyplot, _NotebookFigures, get_figure
+
+        handler = NotebookHandler(filename=sys.argv[1])
+        handler.modify_document(Document())
+        assert not handler.failed, handler.error
+        assert 'matplotlib' not in sys.modules
+        assert not any(isinstance(f, _NotebookFigures) for f in sys.meta_path)
+
+        with _isolate_pyplot():
+            with _isolate_pyplot():
+                import matplotlib
+                matplotlib.use('Agg')
+                import matplotlib.pyplot as plt
+                plt.title('first')
+                assert get_figure() is plt.gcf()
+            assert not plt.get_fignums()
+        assert not plt.get_fignums()
+        assert not any(isinstance(f, _NotebookFigures) for f in sys.meta_path)
+    """), handler._runner.path])
+
+
+@mpl_available
+async def test_pyplot_callback_after_run_uses_original_registry():
+    import matplotlib.pyplot as plt
+
+    loop = asyncio.get_running_loop()
+    result = loop.create_future()
+    outside = plt.figure()
+    try:
+        with _isolate_pyplot():
+            plt.figure()
+            loop.call_soon(lambda: result.set_result(plt.gcf()))
+        with _isolate_pyplot():
+            assert await result is outside
+    finally:
+        plt.close(outside)
+
+
+@nbformat_available
+@mpl_available
+def test_notebook_handler_restores_pyplot_after_error(tmp_path):
+    pytest.importorskip('nbconvert')
+    from matplotlib._pylab_helpers import Gcf
+
+    original = Gcf.figs
+    source = "import matplotlib.pyplot as plt\nplt.figure()\nraise ValueError('cell failed')"
+    handler = _notebook_handler(tmp_path, 'error', source)
+    handler.modify_document(Document())
+    assert handler.failed and 'cell failed' in handler.error
+    assert vars(Gcf)['figs'] is original
+
+
+@nbformat_available
+@mpl_available
+def test_notebook_handler_does_not_capture_previous_figure(tmp_path):
+    """A text-only notebook must not display a previous notebook's plot."""
+    pytest.importorskip('nbconvert')
+    import matplotlib.pyplot as plt
+    first, second = Document(), Document()
+    plot = "import matplotlib.pyplot as plt\nplt.figure()\nplt.title('first')\n'first'"
+    _notebook_handler(tmp_path, 'first', plot).modify_document(first)
+    column, = state._session_outputs[first].values()
+    figure = column[1].object
+    try:
+        assert figure.axes[0].get_title() == 'first'
+        _notebook_handler(tmp_path, 'second', "'second'").modify_document(second)
+        column, = state._session_outputs[second].values()
+        assert [pane.object for pane in column] == ['second']
+    finally:
+        plt.close(figure)
+
+
+@nbformat_available
+@pytest.mark.parametrize('plot', [False, pytest.param(True, marks=mpl_available)])
+def test_notebook_handler_concurrent_runs_render_their_own_outputs(tmp_path, monkeypatch, request, plot):
     """
     Two notebook sessions built concurrently must each render only their
     own cell outputs, even when one builds while the other renders.
@@ -252,15 +347,22 @@ def test_notebook_handler_concurrent_runs_render_their_own_outputs(tmp_path, mon
     pytest.importorskip('nbconvert')
     ip_display = pytest.importorskip('IPython.display')
     original = ip_display.display
+    if plot:
+        import matplotlib.pyplot as plt
+
+        from matplotlib._pylab_helpers import Gcf
+
+        original_figures = Gcf.figs
+        outside = plt.figure()
+        request.addfinalizer(lambda: plt.close(outside))
     handlers = {}
     for name in ('first', 'second'):
-        path = tmp_path / f'{name}.ipynb'
         source = f"display('{name}-display')\n'{name}-output'"
+        if plot:
+            source = f"import matplotlib.pyplot as plt\nplt.title('{name}')\n" + source
         if name == 'second':
             source = 'from IPython.display import display\n' + source
-        cell = nbformat.v4.new_code_cell(source)
-        nbformat.write(nbformat.v4.new_notebook(cells=[cell]), path)
-        handlers[name] = NotebookHandler(filename=str(path))
+        handlers[name] = _notebook_handler(tmp_path, name, source)
 
     rendering, second_done = threading.Event(), threading.Event()
     render_template = NotebookHandler._render_template
@@ -279,14 +381,22 @@ def test_notebook_handler_concurrent_runs_render_their_own_outputs(tmp_path, mon
         first = pool.submit(handlers['first'].modify_document, docs['first'])
         try:
             assert rendering.wait(5)
+            if plot:
+                assert plt.gcf() is outside
             handlers['second'].modify_document(docs['second'])
         finally:
             second_done.set()
             first.result(timeout=5)
 
     assert ip_display.display is original
+    if plot:
+        assert vars(Gcf)['figs'] is original_figures
+        assert plt.gcf() is outside
+        assert not outside.axes
     for name, doc in docs.items():
-        rendered = [str(obj.object) for column in state._session_outputs[doc].values() for obj in column]
+        rendered = [obj.object for column in state._session_outputs[doc].values() for obj in column]
+        if plot:
+            assert rendered.pop().axes[0].get_title() == name
         assert rendered == [f'{name}-output', f'{name}-display']
 
 

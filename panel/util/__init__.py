@@ -206,12 +206,13 @@ def datetime_as_utctimestamp(value):
     return value.replace(tzinfo=dt.timezone.utc).timestamp() * 1000
 
 
-def parse_query(query: str) -> dict[str, t.Any]:
+def parse_query(query: str, *, keep_blank_values: bool = False) -> dict[str, t.Any]:
     """
     Parses a url query string, e.g. ?a=1&b=2.1&c=string, converting
-    numeric strings to int or float types.
+    numeric strings to int or float types. Set keep_blank_values to
+    retain empty values such as ?term= as empty strings.
     """
-    query_dict = dict(urlparse.parse_qsl(query[1:]))
+    query_dict = dict(urlparse.parse_qsl(query[1:], keep_blank_values=keep_blank_values))
     parsed_query: dict[str, t.Any] = {}
     for k, v in query_dict.items():
         if re.fullmatch(r'-?[0-9]+', v):
