@@ -14,9 +14,10 @@ from bokeh.document import Document
 
 from panel.config import config
 from panel.io.server import (
-    _sanitize_route_context, authorize_request, compile_route_template,
-    index_page_items, index_redirect, is_concrete_route, render_auth_error,
-    resolve_session, token_payload_for_request, validate_static_dirs,
+    _resolve_session, _sanitize_route_context, authorize_request,
+    compile_route_template, index_page_items, index_redirect,
+    is_concrete_route, render_auth_error, resolve_session,
+    token_payload_for_request, validate_static_dirs,
 )
 from panel.io.state import set_curdoc, state
 
@@ -448,6 +449,31 @@ async def test_resolve_session_reuse_retries_after_failed_creation(sessions):
 
     assert isinstance(results[0], RuntimeError)
     assert results[1] is created[0]
+
+
+@pytest.mark.asyncio
+async def test_resolve_session_reuses_app_key_across_initial_themes(sessions):
+    created, create = sessions
+    config.reuse_sessions = True
+    both_started = asyncio.Event()
+
+    async def create_app():
+        session = await create()
+        if len(created) == 2:
+            both_started.set()
+        await both_started.wait()
+        with set_curdoc(session.document):
+            config.session_key_func = lambda request: request.arguments['city']
+        return session
+
+    default, dark = await asyncio.gather(*(
+        _resolve_session(_Request(arguments={'city': 'Paris', 'theme': [theme]}), create_app)
+        for theme in (b'default', b'dark')
+    ))
+    assert default[0] is dark[0] is state._sessions['Paris']
+    assert default[1] != dark[1]
+    assert default[0].expiration_blocked
+    assert [s for s in created if s.expiration_blocked] == [default[0]]
 
 
 @pytest.mark.asyncio

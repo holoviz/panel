@@ -1065,9 +1065,12 @@ async def _resolve_session(
         with set_curdoc(session.document):
             app_key_func = config.session_key_func or key_func
             session_key = key if app_key_func is key_func else app_key_func(request)
-            session.block_expiration()
             state._session_key_funcs[app_path] = app_key_func
-            state._sessions[session_key] = session
+            # Distinct initial keys can map to the same app-defined key.
+            cached = state._sessions.setdefault(session_key, session)
+            if cached is not session:
+                return cached, True
+            session.block_expiration()
     finally:
         del _PENDING_SESSIONS[(loop, key)]
         future.set_result(None)
