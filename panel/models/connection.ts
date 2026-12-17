@@ -4,23 +4,60 @@ import {ClientConnection} from "@bokehjs/client/connection"
 // document's lifetime after beforeunload, even for an attachment response.
 let resume_at: number | null = null
 window.addEventListener("beforeunload", () => {
-  // Firefox closes sockets before the response arrives. Give a real navigation
-  // time to fire pagehide without delaying later disconnects and retries.
-  resume_at = performance.now() + 1000
+  // Firefox closes sockets before the response arrives. Give pagehide time to fire.
+  resume_at = performance.now() + 5000
 })
 window.addEventListener("pagehide", () => { resume_at = null })
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) {
+    resume_at = performance.now()
+  }
+})
 
 /* eslint-disable dot-notation -- BokehJS marks its close and retry hooks as non-public. */
+// Defer to BokehJS when its own close handler already scheduled recovery.
+const pending = new WeakSet<ClientConnection>()
+const schedule_reconnect = ClientConnection.prototype["_schedule_reconnect"]
+ClientConnection.prototype["_schedule_reconnect"] = function(delay) {
+  pending.delete(this)
+  schedule_reconnect.call(this, delay)
+}
+
 const on_close = ClientConnection.prototype["_on_close"]
 ClientConnection.prototype["_on_close"] = function(event, reject) {
+  pending.add(this)
   on_close.call(this, event, reject)
-  if (resume_at == null || this.closed_permanently || this.session == null) {
+  if (!pending.delete(this) || resume_at == null || this.session == null) {
     return
   }
 
-  setTimeout(() => {
-    if (resume_at != null && !this.closed_permanently && this.socket == null) {
+  const silent = performance.now() < resume_at && this.session.document.config.reconnect_session
+  const recover = () => {
+    if (resume_at == null || this.closed_permanently || this.socket != null) {
+      return
+    }
+    const remaining = resume_at - performance.now()
+    if (remaining > 0) {
+      setTimeout(recover, remaining)
+    } else if (silent) {
+      reconnect_silently(this)
+    } else {
       this["_schedule_reconnect"](this["_reconnect_delay"]())
     }
-  }, Math.max(0, resume_at - performance.now()))
+  }
+  recover()
+}
+
+function reconnect_silently(connection: ClientConnection): void {
+  // _try_reconnect emits ClientReconnected even if the destination is still loading.
+  const attempt = connection.connect()
+  const {socket} = connection
+  void attempt.catch(() => {
+    if (socket != null) {
+      // A failed handshake or document pull must go through normal close handling.
+      socket.close()
+    } else {
+      connection["_schedule_reconnect"](connection["_reconnect_delay"]())
+    }
+  })
 }
