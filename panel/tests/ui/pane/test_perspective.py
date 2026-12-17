@@ -10,6 +10,7 @@ from panel.layout import Column, Row
 from panel.models.perspective import PERSPECTIVE_VERSION
 from panel.pane import Perspective
 from panel.tests.util import serve_component, wait_until
+from panel.widgets import Button
 
 pytestmark = pytest.mark.ui
 
@@ -278,12 +279,12 @@ def test_perspective_patch(page, perspective_data):
 
 def test_perspective_update_object_keeps_config(page, perspective_data):
     perspective = Perspective(perspective_data, group_by=['B'])
-
-    serve_component(page, perspective)
+    replace = Button(label='Replace data')
+    replace.on_click(lambda event: perspective.param.update(object=perspective_data.iloc[:3]))
+    serve_component(page, Column(replace, perspective))
 
     wait_for_viewer(page)
-
-    perspective.object = perspective_data.iloc[:3]
+    page.get_by_role('button', name='Replace data').click()
 
     wait_until(lambda: _num_rows(page) == 3, page, timeout=20000)
     wait_until(lambda: _save(page)['group_by'] == ['B'], page, timeout=20000)

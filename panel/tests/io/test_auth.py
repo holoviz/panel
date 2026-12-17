@@ -3,9 +3,11 @@ Tests for authentication on ASGI transports, i.e. Panel's Tornado auth
 handlers run headlessly by panel.io.auth.PanelAuthPolicy.
 """
 import datetime as dt
+import gc
 import json
 import time
 import typing as t
+import weakref
 
 from urllib.parse import parse_qs, urlparse
 
@@ -27,7 +29,7 @@ from panel.io.application import build_applications
 from panel.io.asgi import PanelASGI, build_asgi_app
 from panel.io.state import state
 from panel.pane import Markdown
-from panel.tests.util import serve_and_wait
+from panel.tests.util import serve_and_wait, wait_until
 from panel.util import base64url_encode
 
 COOKIE_SECRET = 'cookie-secret'
@@ -432,6 +434,43 @@ def test_guest_session_reconnects(basic_auth_client):
         token = _token(client)
         assert _ws_acks(client, token)
         assert _ws_acks(client, token)
+
+
+def test_reset_releases_auth_provider():
+    provider = BasicAuthProvider()
+    ref = weakref.ref(provider)
+    del provider
+    state.reset()
+    gc.collect()
+    assert ref() is None
+
+
+def test_reset_clears_auth_sessions(server_implementation):
+    internal = state._on_session_created_internal.copy()
+    for _ in range(2):
+        port = serve_and_wait({'/app': Markdown('Test')}, basic_auth=PASSWORD, cookie_secret=COOKIE_SECRET)
+        hooks = [cb for cb in state._on_session_created if isinstance(getattr(cb, '__self__', None), BasicAuthProvider)]
+        assert len(hooks) == 1
+        with requests.Session() as client:
+            client.post(
+                f'http://localhost:{port}/login', data={'username': 'alice', 'password': PASSWORD},
+                allow_redirects=False, timeout=10
+            )
+            _token(client, f'http://localhost:{port}/app')
+            assert state._active_users['alice']
+        state.reset()
+        assert state._active_users == {}
+        assert state._on_session_created_internal == internal
+
+
+def test_expired_session_removes_active_user(basic_auth_client):
+    with basic_auth_client(check_unused_sessions_milliseconds=100, unused_session_lifetime_milliseconds=500) as client:
+        _login_as(client, 'alice')
+        token = _token(client)
+        with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+            assert 'ACK' in ws.receive_text()
+            assert state._active_users['alice']
+        wait_until(lambda: not state._active_users)
 
 
 def test_reconnecting_websocket_counts_session_once(basic_auth_client):

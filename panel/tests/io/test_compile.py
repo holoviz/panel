@@ -2,11 +2,11 @@ import pathlib
 
 import pytest
 
-from panel.custom import ReactiveESM
+from panel.custom import ReactiveESM, _shared_importmap
 from panel.io import compile as compile_module
 from panel.io.compile import (
-    esbuild, find_module_bundles, generate_project, packages_from_code,
-    packages_from_importmap, replace_imports,
+    compile_components, esbuild, find_module_bundles, generate_project,
+    packages_from_code, packages_from_importmap, replace_imports,
 )
 
 
@@ -139,11 +139,18 @@ def external_esm():
     # Defined in a fixture, the module level components are compiled
     # by the find_module_bundles tests.
     class ExternalESM(ReactiveESM):
-        _esm = 'import * as React from "react"\nexport function render() { return React.version }'
+        _esm = """
+        import * as React from "react"
+        import {jsx} from "react/jsx-runtime"
+        export function render() { return jsx("span", {children: React.version}) }
+        """
         _esm_externals = ['react', 'icons/']
         _importmap = {'imports': {
             'react': 'https://cdn.example.org/shims/react-shim.js',
+            'react/': 'https://cdn.example.org/react/',
+            'react/jsx-runtime': 'https://esm.sh/react/jsx-runtime?deps=foo&external=react',
             'icons/': 'https://cdn.example.org/icons/',
+            'icons/edit': 'https://cdn.example.org/edit.js',
         }}
     return ExternalESM
 
@@ -153,6 +160,23 @@ def test_generate_project_leaves_externals_to_the_import_map(tmp_path, external_
 
     assert 'from "react"' in (tmp_path / 'ExternalESM.js').read_text(encoding='utf-8')
     assert '"dependencies": {}' in (tmp_path / 'package.json').read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize('outfile', [True, False])
+def test_minified_shared_bundle_importmap(tmp_path, external_esm, outfile):
+    class First(ReactiveESM):
+        _esm = 'export function render() {}'
+
+    bundle = tmp_path / 'shared.bundle.js'
+    (tmp_path / 'node_modules').mkdir()
+    result = compile_components(
+        [First, external_esm], build_dir=tmp_path, outfile=bundle if outfile else None,
+        skip_npm=True, minify=True, verbose=False,
+    )
+    if not outfile:
+        bundle.write_text(result, encoding='utf-8')
+    assert _shared_importmap(bundle, bundle.stat().st_mtime_ns) == external_esm._importmap
+    assert 'react/jsx-runtime' in bundle.read_text(encoding='utf-8').split('\n', 1)[1]
 
 
 def test_esbuild_marks_externals(monkeypatch, external_esm):

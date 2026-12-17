@@ -569,10 +569,13 @@ def test_notebook_esm_bundle_uses_jupyter_extension_endpoint(
 
     class BundledComponent(JSComponent):
         _bundle = bundle
+        _esm_externals = ['external']
+        _importmap = {'imports': {'external': '/external.js'}}
 
     with config.set(inline=False):
         model = BundledComponent().get_root(document, comm)
 
+    assert model.importmap == BundledComponent._importmap
     url = '/panel-preview/static/extensions/panel-test-ext/test.bundle'
     assert model.bundle == 'url'
     assert model.esm == f'{url}.js'

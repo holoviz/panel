@@ -89,9 +89,8 @@ from .admin_auth import (
 from .application import build_applications
 from .auth import configure_auth
 from .document import (  # noqa
-    _cleanup_doc, _hold_for_threaded_holders, _owning_document_lock,
-    _run_owning_document_lock, _send_pending_patches_tracked, init_doc,
-    unlocked, with_lock,
+    _cleanup_doc, _owning_document_lock, _run_owning_document_lock,
+    _send_pending_patches_tracked, init_doc, unlocked, with_lock,
 )
 from .liveness import LivenessHandler
 from .loading import _loading_css_classes
@@ -1045,33 +1044,36 @@ async def _resolve_session(
     subpath = subpath_param(app_route)
     if subpath and getattr(request, 'route_params', {}).get(subpath):
         return await create_session(), False
-    key_func = state._session_key_funcs.get(app_path) or config.session_key_func or _default_session_key
-    key = key_func(request)
+    loop = asyncio.get_running_loop()
     while True:
+        # The app may set its own session_key_func when the first session
+        # is created, so the key is recomputed after waiting on one.
+        key_func = state._session_key_funcs.get(app_path) or config.session_key_func or _default_session_key
+        key = key_func(request)
         session = state._sessions.get(key)
         if session is not None:
             return session, True
         # Requests arriving while the session is created await it, rather
         # than each creating one that all but the last then leak.
-        loop = asyncio.get_running_loop()
         pending = _PENDING_SESSIONS.get((loop, key))
         if pending is None:
             break
-        session = await asyncio.shield(pending)
-        if session is not None:
-            return session, True
+        await asyncio.shield(pending)
     future = _PENDING_SESSIONS[(loop, key)] = loop.create_future()
-    session = None
     try:
-        created = await create_session()
-        with set_curdoc(created.document):
-            created.block_expiration()
-            state._session_key_funcs[app_path] = key_func
-            state._sessions[key] = session = created
+        session = await create_session()
+        with set_curdoc(session.document):
+            app_key_func = config.session_key_func or key_func
+            session_key = key if app_key_func is key_func else app_key_func(request)
+            state._session_key_funcs[app_path] = app_key_func
+            # Distinct initial keys can map to the same app-defined key.
+            cached = state._sessions.setdefault(session_key, session)
+            if cached is not session:
+                return cached, True
+            session.block_expiration()
     finally:
         del _PENDING_SESSIONS[(loop, key)]
-        # Waiters create their own session if this one failed
-        future.set_result(session)
+        future.set_result(None)
     return session, False
 
 
@@ -1232,21 +1234,6 @@ def _skip_patch_connection(document_patched):
     return wrapper
 
 
-def _hold_while_threads_hold(document_patched):
-    """
-    Bokeh raises for a change made outside the Document lock while the
-    Document is not held. Worker threads inside ``hold`` may have joined
-    a hold another context has since released, so their changes are
-    held for the last of them to release instead.
-    """
-    @wraps(document_patched)
-    def wrapper(self, event):
-        if self._pending_writes is None and _hold_for_threaded_holders(self.document, event):
-            return
-        return document_patched(self, event)
-    wrapper._panel_holds_for_threads = True  # type: ignore[attr-defined]
-    return wrapper
-
 # Record which context holds the document lock so state._unblocked can
 # tell the holder apart from other threads while the lock is taken.
 if not getattr(ServerSession.with_document_locked.__wrapped__, '_panel_tracks_lock', False):  # type: ignore[attr-defined]
@@ -1297,10 +1284,6 @@ if not getattr(ServerSession._send_pending_patches, '_panel_tracks_unwritten', F
 
 if not getattr(ServerSession._document_patched, '_panel_skips_patch_connection', False):
     ServerSession._document_patched = _skip_patch_connection(  # type: ignore[method-assign]
-        ServerSession._document_patched
-    )
-if not getattr(ServerSession._document_patched, '_panel_holds_for_threads', False):
-    ServerSession._document_patched = _hold_while_threads_hold(  # type: ignore[method-assign]
         ServerSession._document_patched
     )
 
@@ -1354,7 +1337,7 @@ class Server(BokehServer):
         else:
             with worker.without_binding():
                 super().__init__(*args, **{**kwargs, 'num_procs': 1})
-            worker.attach(self, state._on_session_created_internal)
+            worker.attach(self)
         self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
         _match_subpath_routes_last(self._tornado)
         self._autoreload_stop_event = None
