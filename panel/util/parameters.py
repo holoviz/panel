@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import threading
 import typing as t
 import weakref
 
@@ -73,6 +74,40 @@ def get_method_owner(meth):
         return meth.__self__
 
 
+# Objects inside edit_readonly with the parameters it unlocked on them
+_EDITING: dict[int, list] = {}
+_EDITING_LOCK = threading.Lock()
+
+
+def _unlock(parameterized: param.Parameterized) -> list[tuple]:
+    # Only touch the locked parameters: this runs on every value sync and
+    # toggling every parameter of a widget dominated its cost.
+    owned = getattr(parameterized._param__private, 'params', {})
+    locked = []
+    for name, p in parameterized.param.objects("existing").items():
+        if not (p.readonly or p.constant):
+            continue
+        # Unlock a per-instance copy, never the class Parameter shared by
+        # every instance in every session
+        had_copy = name in owned
+        p = parameterized.param[name]
+        locked.append((name, p, p.readonly, p.constant, had_copy))
+        p.readonly = False
+        p.constant = False
+    return locked
+
+
+def _relock(parameterized: param.Parameterized, locked: list[tuple]) -> None:
+    # Copies created here that got bound to a reference stay writable so
+    # the reference can keep updating them (panel-material-ui<0.17 links
+    # Page.busy this way).
+    refs = getattr(parameterized._param__private, 'refs', {})
+    for name, p, readonly, constant, had_copy in locked:
+        if had_copy or name not in refs:
+            p.readonly = readonly
+            p.constant = constant
+
+
 # This functionality should be contributed to param
 # See https://github.com/holoviz/param/issues/379
 @contextmanager
@@ -81,33 +116,22 @@ def edit_readonly(parameterized: param.Parameterized) -> Iterator:
     Temporarily set parameters on Parameterized object to readonly=False
     to allow editing them.
     """
-    # Only touch the locked parameters: this runs on every value sync and
-    # toggling every parameter of a widget dominated its cost.
-    locked = [
-        (name, p, p.readonly, p.constant)
-        for name, p in parameterized.param.objects("existing").items()
-        if p.readonly or p.constant
-    ]
-    for _, p, _, _ in locked:
-        p.readonly = False
-        p.constant = False
+    # Nested and concurrent blocks on the same object share one unlock,
+    # which is undone when the last of them exits.
+    key = id(parameterized)
+    with _EDITING_LOCK:
+        entry = _EDITING.get(key)
+        if entry is None:
+            entry = _EDITING[key] = [0, _unlock(parameterized)]
+        entry[0] += 1
     try:
         yield
     finally:
-        # Setting a value while unlocked can create a per-instance copy of a
-        # class-level parameter, which has to be locked again as well. Copies
-        # bound to a reference stay writable so the reference can keep
-        # updating them (panel-material-ui<0.17 links Page.busy this way).
-        current = parameterized.param.objects("existing")
-        refs = getattr(parameterized._param__private, 'refs', {})
-        for name, p, readonly, constant in locked:
-            targets = [p]
-            copy = current.get(name, p)
-            if copy is not p and name not in refs:
-                targets.append(copy)
-            for q in targets:
-                q.readonly = readonly
-                q.constant = constant
+        with _EDITING_LOCK:
+            entry[0] -= 1
+            if not entry[0]:
+                del _EDITING[key]
+                _relock(parameterized, entry[1])
 
 
 def extract_dependencies(function):

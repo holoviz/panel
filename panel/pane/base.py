@@ -4,6 +4,7 @@ object transforming it into a Bokeh model that can be rendered.
 """
 from __future__ import annotations
 
+import threading
 import typing as t
 import weakref
 
@@ -30,11 +31,13 @@ from ..models import (
     ReactiveESM as _ReactiveESM, ReactiveHTML as _BkReactiveHTML,
 )
 from ..reactive import Reactive, drop_default_properties
-from ..util import _descendents, _UpdateLock, param_reprs
+from ..util import (
+    _descendents, _UpdateLock, param_reprs, thread_local_flag,
+)
 from ..util.checks import is_dataframe, is_series
 from ..util.parameters import get_params_to_inherit
 from ..viewable import (
-    Layoutable, ServableMixin, Viewable, Viewer,
+    _SYNC_CLOCK, Layoutable, ServableMixin, Viewable, Viewer, _resync_rendered,
 )
 
 if t.TYPE_CHECKING:
@@ -156,10 +159,12 @@ class PaneBase(Layoutable):
     # Whether updates to object are checked with applies like the constructor does
     _validate_on_update: t.ClassVar[bool] = False
 
+    # Whether the object is being updated in place by a ReplacementPane
+    _object_changing = thread_local_flag()
+
     __abstract = True
 
     def __init__(self, object=None, **params):
-        self._object_changing = False
         super().__init__(object=object, **params)
         if not hasattr(self, '_internal_callbacks'):
             self._internal_callbacks = []
@@ -474,7 +479,11 @@ class Pane(PaneBase, Reactive):
     def _update_object(
         self, ref: str, doc: Document, root: Model, parent: Model, comm: Comm | None
     ) -> None:
-        old_model = self._models[ref][0]
+        entry = self._models.get(ref)
+        if entry is None:
+            # The session was destroyed before the scheduled update ran
+            return
+        old_model = entry[0]
         if self._updates:
             self._update(ref, old_model)
             return
@@ -529,20 +538,47 @@ class Pane(PaneBase, Reactive):
         else:
             view._preprocess(root, self)
 
+    def _update_document(self, doc: Document, callback: Callable[[], None]) -> None:
+        """
+        Applies a change to a Document the pane is rendered in. Another
+        session's Document may only be changed while its lock is held,
+        so unless the calling context holds it the change is scheduled.
+        """
+        if not doc.session_context or state._unblocked(doc):
+            callback()
+        else:
+            with set_curdoc(doc):
+                state.execute(callback, schedule=True)
+
     def _update_pane(self, *events) -> None:
-        for ref, (_, parent) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
-                continue
-            viewable, root, doc, comm = state._views[ref]
-            if comm or state._unblocked(doc) or not doc.session_context:
-                with unlocked():
-                    self._update_object(ref, doc, root, parent, comm)
-                if comm and 'embedded' not in root.tags:
-                    push(doc, comm)
-            else:
-                cb = partial(self._update_object, ref, doc, root, parent, comm)
-                with set_curdoc(doc):
-                    state.execute(cb, schedule=True)
+        self._stamp_sync(events)
+        for ref in self._models.copy():
+            self._apply_object_update(ref)
+
+    def _apply_object_update(self, ref: str) -> None:
+        view = state._views.get(ref)
+        rendered = self._models.get(ref)
+        if view is None or rendered is None or ref in state._fake_roots:
+            return
+        _, parent = rendered
+        _, root, doc, comm = view
+        if comm or state._unblocked(doc) or not doc.session_context:
+            with unlocked():
+                self._update_object(ref, doc, root, parent, comm)
+            if comm and 'embedded' not in root.tags:
+                push(doc, comm)
+        else:
+            cb = partial(self._update_object, ref, doc, root, parent, comm)
+            with set_curdoc(doc):
+                state.execute(cb, schedule=True)
+
+    def _resync(self, ref: str, since: int) -> None:
+        versions = self._sync_versions
+        ident = threading.get_ident()
+        stamps = [versions.get(p) for p in self._rerender_params] if versions else []
+        if any(stamp and stamp[0] > since and stamp[1] != ident for stamp in stamps):
+            self._apply_object_update(ref)
+        super()._resync(ref, since)
 
     def _update(self, ref: str, model: Model) -> None:
         """
@@ -611,6 +647,7 @@ class Pane(PaneBase, Reactive):
         Returns the bokeh model corresponding to this panel object
         """
         doc = create_doc_if_none_exists(doc)
+        since = next(_SYNC_CLOCK)
         if self._design and comm:
             wrapper = self._design._wrapper(self)
             if wrapper is self:
@@ -622,6 +659,7 @@ class Pane(PaneBase, Reactive):
             root_view, root = self._get_root_model(doc, comm, preprocess)
         ref = root.ref['id']
         state._views[ref] = (root_view, root, doc, comm)
+        _resync_rendered(root_view, ref, since)
         return root
 
 
