@@ -25,6 +25,7 @@ from ..io import state, unlocked
 from ..layout import (
     Column, HSpacer, ListLike, Row, WidgetBox,
 )
+from ..util import thread_local_flag
 from ..util.parameters import watch_weakly
 from ..viewable import Layoutable, Viewable, _added_subtrees
 from ..widgets import (
@@ -193,17 +194,21 @@ class HoloViews(Pane):
         'width', 'height', 'max_width', 'max_height'
     )
 
+    # Whether layout properties are being synced from the plot rather
+    # than set by the user
+    _syncing_props = thread_local_flag()
+
     def __init__(self, object=None, **params):
         HoloViews._instantiated = True
         self._initialized = False
         self._height_responsive = None
         self._width_responsive = None
-        self._restore_plot = None
+        # Plots to reuse when rerendering a view, keyed by its root ref
+        self._restore_plot: dict[str, t.Any] = {}
         super().__init__(object, **params)
         self.widget_box = self.widget_layout()
         self._widget_container = []
         self._plots = {}
-        self._syncing_props = False
         self._overrides = [
             p for p, v in params.items()
             if p in Layoutable.param and v != self.param[p].default
@@ -219,7 +224,7 @@ class HoloViews(Pane):
 
     def _sync_viewable_param(self, *events):
         params = {e.name: e.new for e in events}
-        for _, pane in self._plots.values():
+        for _, pane in self._plots.copy().values():
             pane.param.update(params)
 
     def _param_change(self, *events: param.parameterized.Event) -> None:
@@ -289,9 +294,9 @@ class HoloViews(Pane):
     def _update_theme(self, *events):
         if self.theme is None:
             return
-        for (model, _) in self._models.values():
-            if model.document:
-                model.document.theme = self.theme
+        for (model, _) in self._models.copy().values():
+            if (doc := model.document):
+                self._update_document(doc, partial(setattr, doc, 'theme', self.theme))
 
     @param.depends('object', watch=True)
     def _update_responsive(self):
@@ -410,7 +415,7 @@ class HoloViews(Pane):
                 pane.object = plot.state
 
     def _widget_callback(self, event):
-        for _, (plot, pane) in self._plots.items():
+        for plot, pane in self._plots.copy().values():
             self._update_plot(plot, pane)
 
     def _track_overrides(self, *events):
@@ -468,12 +473,11 @@ class HoloViews(Pane):
             self._syncing_props = False
 
     def _process_param_change(self, params):
-        if self._plots:
+        if plots := list(self._plots.values()):
             # Handles a design applying custom parameters on the plot
             # which have to be mapped to properties by the underlying
             # plot pane, e.g. Bokeh, Matplotlib or Plotly
-            _, pane = next(iter(self._plots.values()))
-            return pane._process_param_change(params)
+            return plots[0][1]._process_param_change(params)
         return super()._process_param_change(params)
 
     #----------------------------------------------------------------
@@ -493,12 +497,10 @@ class HoloViews(Pane):
             self._models[ref] = (model, parent)
             return model
 
-        if self._restore_plot is not None:
-            plot = self._restore_plot
-            self._restore_plot = None
-        elif isinstance(self.object, Plot):
+        plot = self._restore_plot.pop(ref, None)
+        if plot is None and isinstance(self.object, Plot):
             plot = self.object
-        else:
+        elif plot is None:
             plot = self._render(doc, comm, root)
 
         plot.pane = self
@@ -515,7 +517,7 @@ class HoloViews(Pane):
             self._update_responsive()
             self._width_responsive = True
             self._update_layout()
-            self._restore_plot = plot
+            self._restore_plot[ref] = plot
             raise RerenderError(layout=self.layout)
         elif self._height_responsive is None:
             self._update_responsive()
@@ -602,6 +604,7 @@ class HoloViews(Pane):
         connected to existing plots.
         """
         if root:
+            self._restore_plot.pop(root.ref['id'], None)
             old_plot, old_pane = self._plots.pop(root.ref['id'], (None, None))
             if old_plot:
                 old_plot.cleanup()

@@ -277,7 +277,7 @@ class Param(Pane):
         if object and 'name' not in params:
             params['name'] = param_name(object.name)
         super().__init__(object, **params)
-        self._updating = []
+        self._updating_params = []
 
         # Construct Layout
         kwargs = {p: v for p, v in self.param.values().items()
@@ -565,13 +565,13 @@ class Param(Pane):
         is_instance = isinstance(self_or_cls, param.Parameterized)
         if is_instance:
             watchers = self_or_cls._internal_callbacks
-            updating = self_or_cls._updating
+            updating = self_or_cls._updating_params
         else:
             watchers, updating = [], []
             widgets = {p_name: widget}
 
         def link_widget(change, only_reset=False):
-            p_key = p_name if config.nthreads is None else (threading.get_ident(), p_name)
+            p_key = (threading.get_ident(), p_name)
             if p_key in updating:
                 return
             new = change.new
@@ -637,7 +637,7 @@ class Param(Pane):
                 widget = self_or_cls._widgets[p_name]
             else:
                 widget = widgets[p_name]
-            p_key = p_name if config.nthreads is None else (threading.get_ident(), p_name)
+            p_key = (threading.get_ident(), p_name)
             if change.what == 'constant':
                 updates['disabled'] = change.new
                 if self_or_cls.hide_constant:

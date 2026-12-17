@@ -13,8 +13,12 @@ import param
 import pytest
 
 from bokeh.document import Document
+from bokeh.events import DocumentReady
 
+from panel.config import config
+from panel.io.application import build_applications
 from panel.io.callbacks import PeriodicCallback
+from panel.io.document import MockSessionContext
 from panel.io.state import (
     _SharedThreadPoolExecutor, _state, set_curdoc, state,
 )
@@ -22,6 +26,55 @@ from panel.io.threads import StoppableThread
 from panel.pane import Markdown
 from panel.tests.util import async_wait_until, serve_and_request, wait_until
 from panel.widgets import BooleanStatus, TextInput
+
+
+def test_as_cached_keeps_lock_for_concurrent_waiter(monkeypatch):
+    """A new caller must share the waiter's lock after the first caller exits."""
+    lock = threading.Lock()
+    waiting = threading.Event()
+    resume = threading.Event()
+    computing = threading.Event()
+    contended = threading.Event()
+    calls = []
+
+    class KeyLock:
+        locked = lock.locked
+
+        def __enter__(self):
+            if computing.is_set():
+                contended.set()
+            elif lock.locked():
+                waiting.set()
+                assert resume.wait(5)
+            lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    monkeypatch.setitem(state._cache_locks, ('key', (), ()), KeyLock())
+
+    def compute():
+        calls.append(1)
+        if computing.is_set():
+            contended.set()
+        computing.set()
+        assert contended.wait(5)
+        return 42
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def prime():
+            waiter = pool.submit(state.as_cached, 'key', compute)
+            assert waiting.wait(5)
+            return waiter
+
+        waiter = state.as_cached('key', prime)
+        state.cache.clear()
+        resume.set()
+        assert computing.wait(5)
+        assert state.as_cached('key', compute) == waiter.result() == 42
+
+    assert len(calls) == 1
+    assert len(state._cache_locks) == 1
 
 
 def test_as_cached_key_only():
@@ -599,3 +652,95 @@ def test_add_periodic_callback_from_concurrent_threads(monkeypatch):
         added = [future.result() for future in futures]
 
     assert state._periodic[doc] == added or state._periodic[doc] == added[::-1]
+
+
+def _session_doc():
+    doc = Document()
+    doc._session_context = lambda: MockSessionContext(doc)
+    return doc
+
+
+def test_function_app_schedules_onload_once(monkeypatch):
+    scheduled = []
+
+    def schedule(self, doc, event):
+        scheduled.append(doc)
+
+    monkeypatch.setattr(_state, '_schedule_on_load', schedule)
+    app = build_applications(lambda: Markdown('a'))['/']
+    doc = app.create_document()
+    doc.callbacks.trigger_event(DocumentReady())
+
+    assert scheduled == [doc]
+
+
+def test_second_onload_does_not_mark_document_loaded_early():
+    doc = _session_doc()
+    with set_curdoc(doc), ThreadPoolExecutor(1) as pool:
+        def callback():
+            pool.submit(state._on_load, doc).result(timeout=5)
+            assert not state.loaded
+
+        state.onload(callback)
+        state._on_load(doc)
+        assert state.loaded
+
+
+def test_onload_registered_while_finishing_load_runs(monkeypatch):
+    doc = _session_doc()
+    calls = []
+
+    class Loaded(weakref.WeakKeyDictionary):
+        def __setitem__(self, key, value):
+            registering = threading.Event()
+
+            def register():
+                with set_curdoc(doc):
+                    registering.set()
+                    state.onload(lambda: calls.append('late'))
+
+            thread = threading.Thread(target=register)
+            thread.start()
+            assert registering.wait(5)
+            thread.join(0.05)
+            super().__setitem__(key, value)
+            self.thread = thread
+
+    loaded = Loaded()
+    monkeypatch.setattr(_state, '_loaded', loaded)
+    with set_curdoc(doc):
+        state.onload(lambda: calls.append('early'))
+    state._on_load(doc)
+    loaded.thread.join(5)
+
+    assert calls == ['early', 'late']
+
+
+def test_notifications_created_once_for_concurrent_first_access(monkeypatch):
+    doc = _session_doc()
+    barrier = threading.Barrier(2)
+
+    class Notifications:
+        def __init__(self, js_events=None):
+            try:
+                # Both first accesses construct before either stores
+                barrier.wait(0.5)
+            except threading.BrokenBarrierError:
+                pass
+
+    monkeypatch.setattr(_state, '_notification_area_type', lambda self: Notifications)
+    monkeypatch.setattr(config, 'notifications', True)
+    seen = []
+
+    def access():
+        with set_curdoc(doc):
+            seen.append(state.notifications)
+
+    threads = [threading.Thread(target=access) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+
+    assert len(seen) == 2 and seen[0] is seen[1]
+    assert state._notifications[doc] is seen[0]
