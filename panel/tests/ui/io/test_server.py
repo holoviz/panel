@@ -10,7 +10,7 @@ from panel import config, state
 from panel.layout import Column
 from panel.pane import Markdown
 from panel.template import BootstrapTemplate
-from panel.tests.util import serve_component
+from panel.tests.util import serve_component, wait_until
 from panel.widgets import Button, IntSlider
 
 pytestmark = pytest.mark.ui
@@ -152,3 +152,22 @@ def test_server_function_app_error_renders_as_text(page):
     expect(alert).to_contain_text(f'KeyError: {payload!r}')
     expect(page.locator('.alert-danger img')).to_have_count(0)
     assert page.title() != 'XSS'
+
+
+@pytest.mark.parametrize('path', ['/asset/abc/', '/components', '/components/'])
+def test_server_subpath_app_renders_and_connects(page, path):
+    clicks = []
+
+    def app():
+        button = Button(label='Click')
+        button.on_click(lambda e: clicks.append(e))
+        return Column(Markdown(f'Page {state.route_params.get("subpath")}'), button)
+
+    error_responses = []
+    page.on('response', lambda r: error_responses.append(r.url) if r.status >= 400 else None)
+    serve_component(page, {'/': app}, suffix=path, subpaths=True)
+
+    expect(page.locator('.markdown')).to_have_text(f'Page {path.lstrip("/")}')
+    page.locator('.bk-btn').click()
+    wait_until(lambda: len(clicks) == 1, page)
+    assert error_responses == []

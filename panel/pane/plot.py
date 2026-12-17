@@ -21,6 +21,7 @@ from bokeh.util.callback_manager import _nargs
 
 from ..io import remove_root, state
 from ..io.notebook import push
+from ..util import thread_local_flag
 from ..viewable import Layoutable
 from .base import Pane
 from .image import (
@@ -110,9 +111,12 @@ class Bokeh(Pane):
         p for p in Layoutable.param if p != 'design'
     )
 
+    # Whether layout properties are being synced from the Bokeh model
+    # rather than set by the user
+    _syncing_props = thread_local_flag()
+
     def __init__(self, object=None, **params):
         super().__init__(object, **params)
-        self._syncing_props = False
         self._callback_wrappers: dict[str, list[_BokehNotebookCallback]] = {}
         self._overrides = [
             p for p, v in params.items()
@@ -219,9 +223,9 @@ class Bokeh(Pane):
     def _update_theme(self):
         if not self.theme:
             return
-        for (model, _) in self._models.values():
-            if model.document:
-                model.document.theme = self.theme
+        for (model, _) in self._models.copy().values():
+            if (doc := model.document):
+                self._update_document(doc, partial(setattr, doc, 'theme', self.theme))
 
 _width_regex = re.compile(rb'width="[\d\.]+pt"')
 _height_regex = re.compile(rb'height="[\d\.]+pt"')
@@ -266,7 +270,8 @@ class Matplotlib(Image, IPyWidget):
         Whether to optimize output for high-dpi displays. PNG output
         is rendered at twice the dpi and displayed at the size given
         by dpi, so it is sharp on displays with a device pixel ratio
-        of up to 2.""")
+        of up to 2. An interactive plot is always drawn at the
+        browser's device pixel ratio.""")
 
     interactive = param.Boolean(default=False, constant=True, doc="""
         Whether to render interactive matplotlib plot with ipympl.""")
@@ -381,7 +386,15 @@ class Matplotlib(Image, IPyWidget):
         return model
 
     def _initialize_canvas(self, canvas):
-        canvas._device_pixel_ratio = 2 if self.high_dpi else 1
+        # ipympl's frontend sizes the canvas by the browser's device pixel
+        # ratio, so the figure must be drawn at that ratio times the dpi.
+        # The frontend's own ratio message does not reach the server, so
+        # take the ratio from the browser info. Matplotlib scales the
+        # figure dpi from _original_dpi.
+        canvas.figure._original_dpi = self.dpi
+        browser = state.browser_info
+        ratio = browser.device_pixel_ratio if browser else None
+        canvas._handle_set_device_pixel_ratio(ratio or 1)
         canvas._handle_message(None, {'type': 'initialized'}, None)
 
     def _update(self, ref: str, model: Model) -> None:
@@ -391,7 +404,8 @@ class Matplotlib(Image, IPyWidget):
             return
         manager = self._managers[ref]
         if self.object is not manager.canvas.figure:
-            self.object.set_dpi(self.dpi)
+            self.object._original_dpi = self.dpi
+            self.object.set_dpi(self.dpi * manager.canvas.device_pixel_ratio)
             self.object.patch.set_alpha(0)
             manager.canvas.figure = self.object
             self.object.set_canvas(manager.canvas)

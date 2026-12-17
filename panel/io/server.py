@@ -1074,17 +1074,18 @@ def index_page_items(
     app_paths = [display_route(route) for route in app_paths]
     if index is None:
         return sorted(app_paths)
+    uri_path = urlparse(uri).path
     items = []
-    for slug in app_paths:
-        default_title = slug[1:]
+    for raw_slug in app_paths:
+        default_title = raw_slug[1:]
         slug = (
-            slug
-            if uri.endswith("/") or not prefix
-            else f"{prefix}{slug}"
+            raw_slug
+            if uri_path.endswith("/") or not prefix
+            else f"{prefix}{raw_slug}"
         )
-        # Try to get custom application page card title from config
-        # using as default value the application name
-        title = config.index_titles.get(slug, default_title)
+        title = config.index_titles.get(
+            raw_slug, config.index_titles.get(slug, default_title)
+        )
         items.append((slug, title))
     return sorted(items, key=lambda app: app[1])
 
@@ -1290,12 +1291,79 @@ class Server(BokehServer):
         # Tornado application setting; gzips the pages, scripts and
         # stylesheets served to clients accepting it.
         kwargs.setdefault('compress_response', True)
-        super().__init__(*args, **kwargs)
+        worker = self._start_sticky_workers(args, kwargs)
+        self._sticky_worker = worker
+        if worker is None:
+            super().__init__(*args, **kwargs)
+        else:
+            with worker.without_binding():
+                super().__init__(*args, **{**kwargs, 'num_procs': 1})
+            worker.attach(self, state._on_session_created_internal)
         self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
         _match_subpath_routes_last(self._tornado)
         self._autoreload_stop_event = None
         if state._admin_context:
             state._admin_context._loop = self._loop
+
+    @staticmethod
+    def _start_sticky_workers(args, kwargs):
+        """
+        With ``num_procs > 1`` in sticky mode forks the workers behind a
+        dispatcher. Returns the ``StickyWorker`` in each worker; the
+        parent process stays in the dispatcher until it exits.
+        """
+        from collections.abc import Mapping
+
+        from bokeh.server.server import _ServerOpts
+        from bokeh.server.util import bind_sockets
+        from tornado.process import cpu_count
+
+        from .sticky import (
+            StickyDispatcher, StickyWorker, start_workers, sticky_supported,
+        )
+
+        mode = kwargs.pop('num_procs_mode', None) or 'sticky'
+        if mode not in ('sticky', 'shared'):
+            raise ValueError(f"num_procs_mode must be 'sticky' or 'shared', got {mode!r}")
+        num_procs = kwargs.get('num_procs', 1)
+        if num_procs is None or num_procs <= 0:
+            num_procs = cpu_count()
+        if num_procs == 1 or mode == 'shared':
+            return None
+        io_loop = kwargs.get('io_loop', args[1] if len(args) > 1 else None)
+        http_server_kwargs = kwargs.get(
+            'http_server_kwargs', args[2] if len(args) > 2 else None
+        )
+        opts = _ServerOpts(dict(kwargs))
+        reason = sticky_supported(
+            {'ssl_certfile': opts.ssl_certfile, 'unix_socket': opts.unix_socket},
+            io_loop, http_server_kwargs
+        )
+        if reason is not None:
+            logger.warning(
+                "Sticky --num-procs routing is disabled because %s; workers "
+                "share the listening socket instead.", reason
+            )
+            return None
+        applications = args[0] if args else kwargs.get('applications')
+        if isinstance(applications, Mapping):
+            apps = list(applications.values())
+        else:
+            apps = [applications]
+        if not all(getattr(app, 'safe_to_fork', True) for app in apps):
+            raise RuntimeError(
+                'User application code has run before attempting to start '
+                'multiple processes. This is considered an unsafe operation.'
+            )
+        sockets, port = bind_sockets(opts.address, opts.port)
+        logger.info(
+            "Starting %d workers behind a sticky dispatcher (process id: %d)",
+            num_procs, os.getpid()
+        )
+        dispatcher = StickyDispatcher(sockets, num_procs)
+        index = start_workers(dispatcher)
+        assert dispatcher.control is not None
+        return StickyWorker(index, dispatcher.control, port)
 
     def start(self) -> None:
         super().start()
@@ -1333,6 +1401,8 @@ class Server(BokehServer):
                 self._loop.asyncio_loop.run_until_complete(self._stop_autoreload())
             except RuntimeError:
                 pass # Ignore if the event loop is still running
+        if self._sticky_worker is not None:
+            self._sticky_worker.detach()
         super().stop(wait=wait)
         if state._admin_context:
             state._admin_context.run_unload_hook()
@@ -1340,6 +1410,8 @@ class Server(BokehServer):
     async def stop_async(self) -> None:
         if self._autoreload_stop_event:
             await self._stop_autoreload()
+        if self._sticky_worker is not None:
+            self._sticky_worker.detach()
         await super().stop_async()
         if state._admin_context:
             state._admin_context.run_unload_hook()
@@ -2094,6 +2166,13 @@ class ComponentResourceHandler(PrecompressedStaticMixin, StaticFileHandler):
         return absolute_path
 
 
+# Only the <module>/<class>/<attribute>/<path> URLs the handler resolves, so
+# that an app served on its subpaths still gets /components and its endpoints
+COMPONENT_RESOURCE_PATH = r'[^/]+/[^/]+/(?:{})/.+'.format(
+    '|'.join(map(re.escape, ComponentResourceHandler._resource_attrs))
+)
+
+
 def serve(
     panels: TViewableFuncOrPath | dict[str, TViewableFuncOrPath],
     port: int = 0,
@@ -2281,7 +2360,7 @@ def get_static_routes(static_dirs):
             (rf"{slug}/(.*)", AuthenticatedStaticFileHandler, {"path": path, "default_filename": "index.html"})
         )
     patterns.append((
-        f'/{COMPONENT_PATH}(.*)', ComponentResourceHandler, {}
+        f'/{COMPONENT_PATH}({COMPONENT_RESOURCE_PATH})', ComponentResourceHandler, {}
     ))
     return patterns
 

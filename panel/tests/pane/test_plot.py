@@ -1,3 +1,6 @@
+import threading
+
+from importlib.util import find_spec
 from unittest.mock import Mock
 
 import pytest
@@ -11,6 +14,7 @@ from bokeh.themes import Theme
 import panel as pn
 
 from panel.config import config
+from panel.io.browser import BrowserInfo
 from panel.io.state import set_curdoc, state
 from panel.pane import (
     PNG, Bokeh, Matplotlib, PaneBase,
@@ -251,6 +255,30 @@ def test_bokeh_pane_servable_with_global_template(document):
     assert pane.design is Fast
 
 
+def test_bokeh_pane_override_from_other_thread_while_syncing_properties(document, comm):
+    pane = Bokeh(figure())
+    pane.get_root(document, comm)
+    entered, release = threading.Event(), threading.Event()
+
+    def block(event):
+        if event.new == 123:
+            entered.set()
+            release.wait(5)
+
+    pane.param.watch(block, 'height')
+    thread = threading.Thread(target=pane.param.update, kwargs={'object': figure(height=123)})
+    thread.start()
+    try:
+        assert entered.wait(5)
+        pane.width = 321
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert 'width' in pane._overrides
+    assert pane.object.width == 321
+
+
 @mpl_available
 def test_get_matplotlib_pane_type():
     assert PaneBase.get_pane_type(mpl_figure()) is Matplotlib
@@ -287,6 +315,30 @@ def test_matplotlib_pane(document, comm):
     # Cleanup
     pane._cleanup(model)
     assert pane._models == {}
+
+
+@mpl_available
+# Importing ipympl switches the pyplot backend, so only look it up here.
+@pytest.mark.skipif(find_spec('ipympl') is None, reason="requires ipympl")
+@pytest.mark.filterwarnings(  # raised inside ipympl's Toolbar
+    r"ignore:Passing unrecognized arguments to super\(Toolbar\):DeprecationWarning"
+)
+@pytest.mark.parametrize('ratio', [None, 1, 1.5, 2])
+def test_matplotlib_pane_interactive_canvas_size(document, comm, monkeypatch, ratio):
+    pytest.importorskip('ipywidgets_bokeh')
+    browser = BrowserInfo(device_pixel_ratio=ratio)
+    monkeypatch.setattr(type(state), 'browser_info', property(lambda self: browser))
+    fig = mpl_figure()
+    pane = pn.pane.Matplotlib(fig, interactive=True, dpi=100)
+    model = pane.get_root(document, comm=comm)
+    canvas = pane._managers[model.ref['id']].canvas
+    pane._initialize_canvas(canvas)
+
+    # The canvas has the size the dpi gives the figure, and the figure is
+    # drawn at the browser's device pixel ratio times that dpi.
+    w, h = fig.get_size_inches()
+    assert canvas.get_width_height() == (int(w * 100), int(h * 100))
+    assert fig.dpi == 100 * (ratio or 1)
 
 
 @mpl_available
@@ -343,3 +395,23 @@ def test_matplotlib_pane_high_dpi_explicit_width(document, comm):
     pane = pn.pane.Matplotlib(mpl_figure(), dpi=144, width=300)
     model = pane.get_root(document, comm=comm)
     assert model.width == 300
+
+
+def test_bokeh_pane_theme_update_from_other_session_scheduled_on_its_document():
+    from bokeh.document import Document
+    from bokeh.themes import built_in_themes
+
+    from panel.io.document import MockSessionContext, _apply_scheduled_updates
+
+    doc, other = Document(), Document()
+    doc._session_context = lambda: MockSessionContext(doc)
+    pane = pn.pane.Bokeh(figure())
+    doc.add_root(pane.get_root(doc))
+
+    # A callback of another session must not write this session's Document
+    with set_curdoc(other):
+        pane.theme = 'dark_minimal'
+
+    assert doc.theme is not built_in_themes['dark_minimal']
+    _apply_scheduled_updates(doc)
+    assert doc.theme is built_in_themes['dark_minimal']

@@ -814,6 +814,18 @@ class TestChatInterfaceQueue:
         assert not chat_interface._buttons["send"].disabled
         assert chat_interface._buttons["undo"].disabled
 
+    async def test_material_input_stays_enabled(self, panel_ui, gate):
+        if "send_while_loading" not in panel_ui.ChatAreaInput.param:
+            pytest.skip("This version of panel-material-ui does not support queuing messages")
+        chat = panel_ui.ChatInterface(callback=gate.wait, when_busy="queue")
+        chat.send("A")
+        await async_wait_until(lambda: chat.disabled)
+        assert not chat.active_widget.disabled
+        gate.set()
+        await async_wait_until(lambda: not chat.disabled)
+        chat.disabled = True
+        assert chat.active_widget.disabled
+
     async def test_send_and_stop_visible_while_busy(self, chat_interface, gate):
         chat_interface.send("A")
         await async_wait_until(lambda: chat_interface._buttons["stop"].visible)

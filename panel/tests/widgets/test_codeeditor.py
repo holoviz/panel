@@ -3,6 +3,7 @@ from unittest.mock import patch
 import pytest
 
 from panel import config
+from panel.models.ace import AceEvent
 from panel.widgets import CodeEditor
 
 
@@ -158,3 +159,62 @@ def test_code_editor_code_theme_unknown():
     pytest.importorskip('pygments')
     with pytest.raises(ValueError, match="Unknown code theme 'not-a-style'"):
         CodeEditor(code_theme='not-a-style')
+
+
+def test_code_editor_cursor(document, comm):
+    editor = CodeEditor(value='a\nbc', cursor=(0, 1))
+    model = editor.get_root(document, comm=comm)
+    assert model.cursor == (0, 1)
+    model.cursor = (1, 2)
+    assert editor.cursor == (1, 2)
+    editor.goto(1)
+    assert editor.cursor == model.cursor == (1, 0)
+
+
+@pytest.mark.parametrize('position', [(-1, 0), (0, -1), (False, 1), (0, 0.5), (1,), 'ab'])
+def test_code_editor_invalid_position(position):
+    editor = CodeEditor()
+    with pytest.raises(ValueError):
+        editor.cursor = position
+    assert editor.cursor == (0, 0)
+    with pytest.raises(ValueError):
+        editor.replace('a', start=position, end=(0, 1))
+
+
+@pytest.mark.parametrize(('start', 'end'), [((0, 1), None), (None, (0, 1)), ((1, 0), (0, 1))])
+def test_code_editor_invalid_range(start, end):
+    with pytest.raises(ValueError):
+        CodeEditor().replace('a', start=start, end=end)
+
+
+def test_code_editor_completions(document, comm):
+    editor = CodeEditor(completions=['foo', {'value': 'bar', 'meta': 'column'}])
+    model = editor.get_root(document, comm=comm)
+    assert model.completions == [{'value': 'foo'}, {'value': 'bar', 'meta': 'column'}]
+    editor.completions = lambda prefix: [prefix + 'bar']
+    assert model.completions == 'python'
+    editor.completions = None
+    assert model.completions is None
+
+
+@pytest.mark.parametrize('items', [[1], [{}], [{'value': 'abc', 'meta': 1}]])
+def test_code_editor_invalid_completions(items):
+    with pytest.raises(ValueError):
+        CodeEditor(completions=items)
+
+
+@pytest.mark.parametrize('action', ['run', 'format'])
+def test_code_editor_readonly_shortcut(action):
+    """A client event cannot trigger a configured shortcut on a read-only editor."""
+    editor = CodeEditor(readonly=True, run_key='Ctrl-Enter', format_key='Shift-Alt-F')
+    events = []
+    editor.param.watch(events.append, action)
+    editor._process_event(AceEvent(None, {'action': action}))
+    assert not events
+
+
+def test_code_editor_invalid_completion_result():
+    """Callable results must satisfy the same constraints as static suggestions."""
+    editor = CodeEditor(completions=lambda prefix: [1])
+    with pytest.raises(ValueError, match='Completions must be strings or dicts'):
+        editor._process_event(AceEvent(None, {'action': 'complete', 'prefix': 'a', 'request': '1'}))

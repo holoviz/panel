@@ -4,12 +4,14 @@ in flexible ways to build complex dashboards.
 """
 from __future__ import annotations
 
+import threading
 import typing as t
 
 from collections import defaultdict, namedtuple
 from collections.abc import (
     Generator, Iterable, Iterator, Mapping,
 )
+from contextlib import contextmanager
 
 import param
 
@@ -23,7 +25,7 @@ from ..io.document import freeze_doc, hold
 from ..io.resources import CDN_DIST
 from ..models.layout import Column as PnColumn, ScrollToEvent
 from ..reactive import Reactive
-from ..util import param_name, param_reprs
+from ..util import _UpdateLock, param_name, param_reprs
 from ..viewable import Children, Viewable
 
 if t.TYPE_CHECKING:
@@ -43,12 +45,39 @@ _SCROLL_MAPPING = {
     'y': 'scroll-vertical',
 }
 
+_batch = threading.local()
+
 _row = namedtuple("row", ["children"]) # type: ignore
 _col = namedtuple("col", ["children"]) # type: ignore
+
+
+def _mutation_lock(obj: t.Any) -> _UpdateLock:
+    """
+    Per-layout lock serializing the read-copy-write of objects in the
+    list-like mutators, so concurrent appends from several sessions or
+    threads do not lose items. Reentrant since watchers may mutate the
+    layout again.
+    """
+    lock = obj.__dict__.get('_mutation_lock')
+    if lock is None:
+        lock = obj.__dict__.setdefault('_mutation_lock', _UpdateLock())
+    return lock
+
 
 _SIZING_PROPS = ('sizing_mode', 'width', 'min_width', 'height', 'min_height')
 
 _SIZING_DEFAULTS: dict[type, tuple[t.Any, ...]] = {}
+
+
+@contextmanager
+def _batch_update() -> Iterator[bool]:
+    """Only the outermost synchronous update on this thread runs preprocessing hooks."""
+    depth = getattr(_batch, 'depth', 0)
+    _batch.depth = depth + 1
+    try:
+        yield depth == 0
+    finally:
+        _batch.depth = depth
 
 
 def _sizing_props(child: t.Any) -> tuple[t.Any, ...]:
@@ -286,9 +315,6 @@ class Panel(Reactive, SizingModeMixin):
     Abstract baseclass for a layout of Viewables.
     """
 
-    # Used internally to optimize updates
-    _batch_update: t.ClassVar[bool] = False
-
     # Bokeh model used to render this Panel
     _bokeh_model: t.ClassVar[type[Model]]
 
@@ -360,20 +386,13 @@ class Panel(Reactive, SizingModeMixin):
         else:
             old_children = None
 
-        with hold(doc):
-            update = Panel._batch_update
-            Panel._batch_update = True
-            try:
-                with freeze_doc(doc, model, msg, force=update_children):
-                    super()._update_model(events, msg, root, model, doc, comm)
-                    if update:
-                        return
-                    from ..io import state
-                    ref = root.ref['id']
-                    if ref in state._views and preprocess:
-                        state._views[ref][0]._preprocess(root, self, old_children)
-            finally:
-                Panel._batch_update = update
+        with hold(doc), _batch_update() as outermost:
+            with freeze_doc(doc, model, msg, force=update_children):
+                super()._update_model(events, msg, root, model, doc, comm)
+                from ..io import state
+                ref = root.ref['id']
+                if outermost and preprocess and ref in state._views:
+                    state._views[ref][0]._preprocess(root, self, old_children)
 
     #----------------------------------------------------------------
     # Model API
@@ -519,9 +538,10 @@ class ListLike(param.Parameterized):
     def __setitem__(self, index: slice, panes: Iterable[t.Any]) -> None: ...
 
     def __setitem__(self, index, panes) -> None:
-        new_objects = list(self)
-        new_objects[index] = panes
-        self.objects = new_objects
+        with _mutation_lock(self):
+            new_objects = list(self)
+            new_objects[index] = panes
+            self.objects = new_objects
 
     def clone(self, *objects: t.Any, **params: t.Any) -> Self:
         """
@@ -558,9 +578,10 @@ class ListLike(param.Parameterized):
         ----------
         obj (object): Panel component to add to the layout.
         """
-        new_objects = list(self)
-        new_objects.append(obj)
-        self.objects = new_objects
+        with _mutation_lock(self):
+            new_objects = list(self)
+            new_objects.append(obj)
+            self.objects = new_objects
 
     def clear(self) -> list[Viewable]:
         """
@@ -570,9 +591,10 @@ class ListLike(param.Parameterized):
         -------
         objects (list[Viewable]): List of cleared objects.
         """
-        objects = self.objects
-        self.objects = []
-        return objects
+        with _mutation_lock(self):
+            objects = self.objects
+            self.objects = []
+            return objects
 
     def extend(self, objects: Iterable[t.Any]) -> None:
         """
@@ -582,9 +604,10 @@ class ListLike(param.Parameterized):
         ----------
         objects (list): List of panel components to add to the layout.
         """
-        new_objects = list(self)
-        new_objects.extend(objects)
-        self.objects = new_objects
+        with _mutation_lock(self):
+            new_objects = list(self)
+            new_objects.extend(objects)
+            self.objects = new_objects
 
     def index(self, obj: Viewable) -> int:
         """
@@ -609,9 +632,10 @@ class ListLike(param.Parameterized):
         index (int): Index at which to insert the object.
         object (object): Panel components to insert in the layout.
         """
-        new_objects = list(self)
-        new_objects.insert(index, obj)
-        self.objects = new_objects
+        with _mutation_lock(self):
+            new_objects = list(self)
+            new_objects.insert(index, obj)
+            self.objects = new_objects
 
     def pop(self, index: int = -1) -> Viewable:
         """
@@ -621,10 +645,11 @@ class ListLike(param.Parameterized):
         ----------
         index (int): The index of the item to pop from the layout.
         """
-        new_objects = list(self)
-        obj = new_objects.pop(index)
-        self.objects = new_objects
-        return obj
+        with _mutation_lock(self):
+            new_objects = list(self)
+            obj = new_objects.pop(index)
+            self.objects = new_objects
+            return obj
 
     def remove(self, obj: Viewable) -> None:
         """
@@ -634,17 +659,19 @@ class ListLike(param.Parameterized):
         ----------
         obj (object): The object to remove from the layout.
         """
-        new_objects = list(self)
-        new_objects.remove(obj)
-        self.objects = new_objects
+        with _mutation_lock(self):
+            new_objects = list(self)
+            new_objects.remove(obj)
+            self.objects = new_objects
 
     def reverse(self) -> None:
         """
         Reverses the objects in the layout.
         """
-        new_objects = list(self)
-        new_objects.reverse()
-        self.objects = new_objects
+        with _mutation_lock(self):
+            new_objects = list(self)
+            new_objects.reverse()
+            self.objects = new_objects
 
 
 class NamedListLike(param.Parameterized):
@@ -785,12 +812,13 @@ class NamedListLike(param.Parameterized):
     def __setitem__(self, index: slice, panes: Iterable[t.Any]) -> None: ...
 
     def __setitem__(self, index, panes):
-        new_objects = list(self)
-        if isinstance(index, slice):
-            new_objects[index], self._names[index] = self._to_objects_and_names(panes)
-        else:
-            new_objects[index], self._names[index] = self._to_object_and_name(panes)
-        self.objects = new_objects
+        with _mutation_lock(self):
+            new_objects = list(self)
+            if isinstance(index, slice):
+                new_objects[index], self._names[index] = self._to_objects_and_names(panes)
+            else:
+                new_objects[index], self._names[index] = self._to_object_and_name(panes)
+            self.objects = new_objects
 
     def clone(self, *objects: t.Any, **params: t.Any) -> Self:
         """
@@ -828,18 +856,20 @@ class NamedListLike(param.Parameterized):
         ----------
         obj (object): Panel component to add as a tab.
         """
-        new_object, new_name = self._to_object_and_name(pane)
-        new_objects = list(self)
-        new_objects.append(new_object)
-        self._names.append(new_name)
-        self.objects = new_objects
+        with _mutation_lock(self):
+            new_object, new_name = self._to_object_and_name(pane)
+            new_objects = list(self)
+            new_objects.append(new_object)
+            self._names.append(new_name)
+            self.objects = new_objects
 
     def clear(self) -> None:
         """
         Clears the tabs.
         """
-        self._names = []
-        self.objects = []
+        with _mutation_lock(self):
+            self._names = []
+            self.objects = []
 
     def extend(self, panes: Iterable[t.Any]) -> None:
         """
@@ -849,11 +879,12 @@ class NamedListLike(param.Parameterized):
         ----------
         objects (list): List of panel components to add as tabs.
         """
-        new_objects, new_names = self._to_objects_and_names(panes)
-        objects = list(self)
-        objects.extend(new_objects)
-        self._names.extend(new_names)
-        self.objects = objects
+        with _mutation_lock(self):
+            new_objects, new_names = self._to_objects_and_names(panes)
+            objects = list(self)
+            objects.extend(new_objects)
+            self._names.extend(new_names)
+            self.objects = objects
 
     def insert(self, index: int, pane: t.Any) -> None:
         """
@@ -864,11 +895,12 @@ class NamedListLike(param.Parameterized):
         index (int): Index at which to insert the object.
         object (object): Panel components to insert as tabs.
         """
-        new_object, new_name = self._to_object_and_name(pane)
-        new_objects = list(self.objects)
-        new_objects.insert(index, new_object)
-        self._names.insert(index, new_name)
-        self.objects = new_objects
+        with _mutation_lock(self):
+            new_object, new_name = self._to_object_and_name(pane)
+            new_objects = list(self.objects)
+            new_objects.insert(index, new_object)
+            self._names.insert(index, new_name)
+            self.objects = new_objects
 
     def pop(self, index: int = -1) -> Viewable:
         """
@@ -878,11 +910,12 @@ class NamedListLike(param.Parameterized):
         ----------
         index (int): The index of the item to pop from the tabs.
         """
-        new_objects = list(self)
-        obj = new_objects.pop(index)
-        self._names.pop(index)
-        self.objects = new_objects
-        return obj
+        with _mutation_lock(self):
+            new_objects = list(self)
+            obj = new_objects.pop(index)
+            self._names.pop(index)
+            self.objects = new_objects
+            return obj
 
     def remove(self, pane: Viewable) -> None:
         """
@@ -892,23 +925,25 @@ class NamedListLike(param.Parameterized):
         ----------
         obj (object): The object to remove from the tabs.
         """
-        new_objects = list(self)
-        if pane in new_objects:
-            index = new_objects.index(pane)
-            new_objects.remove(pane)
-            self._names.pop(index)
-            self.objects = new_objects
-        else:
-            raise ValueError(f'{pane!r} is not in list')
+        with _mutation_lock(self):
+            new_objects = list(self)
+            if pane in new_objects:
+                index = new_objects.index(pane)
+                new_objects.remove(pane)
+                self._names.pop(index)
+                self.objects = new_objects
+            else:
+                raise ValueError(f'{pane!r} is not in list')
 
     def reverse(self) -> None:
         """
         Reverses the tabs.
         """
-        new_objects = list(self)
-        new_objects.reverse()
-        self._names.reverse()
-        self.objects = new_objects
+        with _mutation_lock(self):
+            new_objects = list(self)
+            new_objects.reverse()
+            self._names.reverse()
+            self.objects = new_objects
 
 
 class ListPanel(ListLike, Panel):

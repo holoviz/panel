@@ -199,7 +199,7 @@ def test_asgi_component_resource_unlisted(asgi_client):
 def test_asgi_component_resource_not_found(asgi_client):
     with asgi_client() as client:
         assert client.get(f'/{COMPONENT_PATH}not.a.module/Nope/_css/x.css').status_code == 404
-        assert client.get(f'/{COMPONENT_PATH}malformed').status_code == 400
+        assert client.get(f'/{COMPONENT_PATH}malformed').status_code == 404
 
 
 def test_asgi_component_resource_does_not_import_module(asgi_client, tmp_path, monkeypatch):
