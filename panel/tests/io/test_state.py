@@ -21,6 +21,55 @@ from panel.pane import Markdown
 from panel.widgets import TextInput
 
 
+def test_as_cached_keeps_lock_for_concurrent_waiter(monkeypatch):
+    """A new caller must share the waiter's lock after the first caller exits."""
+    lock = threading.Lock()
+    waiting = threading.Event()
+    resume = threading.Event()
+    computing = threading.Event()
+    contended = threading.Event()
+    calls = []
+
+    class KeyLock:
+        locked = lock.locked
+
+        def __enter__(self):
+            if computing.is_set():
+                contended.set()
+            elif lock.locked():
+                waiting.set()
+                assert resume.wait(5)
+            lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    monkeypatch.setitem(state._cache_locks, ('key', (), ()), KeyLock())
+
+    def compute():
+        calls.append(1)
+        if computing.is_set():
+            contended.set()
+        computing.set()
+        assert contended.wait(5)
+        return 42
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def prime():
+            waiter = pool.submit(state.as_cached, 'key', compute)
+            assert waiting.wait(5)
+            return waiter
+
+        waiter = state.as_cached('key', prime)
+        state.cache.clear()
+        resume.set()
+        assert computing.wait(5)
+        assert state.as_cached('key', compute) == waiter.result() == 42
+
+    assert len(calls) == 1
+    assert len(state._cache_locks) == 1
+
+
 def test_as_cached_key_only():
     def test_fn(i=[0]):
         i[0] += 1
