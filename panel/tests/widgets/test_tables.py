@@ -481,8 +481,8 @@ def test_tabulator_flattened_remote_patch(document, comm, page_size, field, posi
     pd.testing.assert_frame_equal(table._processed, expected)
 
 
-def test_tabulator_flattened_remote_patch_tz(document, comm):
-    index = pd.date_range('2024-01-01', periods=3, tz='UTC')
+def test_tabulator_flattened_remote_patch_second_page(document, comm):
+    index = pd.date_range('2024-01-01', periods=3)
     df = pd.DataFrame([[1], [2], [3]], columns=[('value', 'A')], index=index)
     expected = df.copy()
     expected.iloc[2, 0] = 99

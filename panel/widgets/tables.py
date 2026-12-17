@@ -2502,13 +2502,13 @@ class Tabulator(BaseTable):
             row_index = self._processed.iloc[start:start+nrows].index
         else:
             row_index = self._processed.index
-        index = row_index.values
-        if len(index) != len(array):
+        if len(row_index) != len(array):
             # Data sent for the table before its value was replaced cannot
             # be mapped onto the current rows.
             return
 
         flat_tuple = isinstance(column, tuple) and self.value.columns.nlevels == 1
+        index = row_index if flat_tuple and not self._pending_edits else row_index.values
         with _stringdtype_error(self.value, column, array):
             if flat_tuple:
                 # .loc interprets a flat tuple as multiple column labels.
