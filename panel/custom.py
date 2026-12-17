@@ -236,8 +236,7 @@ class ReactiveESMMetaclass(ReactiveMetaBase):
         ParameterizedMetaclass.__init__(mcs, name, bases, dict(dict_))
 
         # Create model with unique name
-        ReactiveMetaBase._name_counter[name] += 1
-        model_name = f'{name}{ReactiveMetaBase._name_counter[name]}'
+        model_name = ReactiveMetaBase._unique_model_name(name)
         ignored = [
             p for p in Reactive.param
             if not issubclass(type(mcs.param[p].owner), ReactiveESMMetaclass)

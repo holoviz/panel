@@ -296,7 +296,9 @@ def lazy_load(module, model, notebook=False, root=None, ext=None):
     loaded_extensions = state._extensions
     loaded = loaded_extensions is None or ext_name in loaded_extensions
     if module in sys.modules and loaded:
-        model_cls = getattr(sys.modules[module], model)
+        # import_module waits for another thread still importing it,
+        # unlike sys.modules which holds it before its body has run
+        model_cls = getattr(import_module(module), model)
         if f'{model_cls.__module__}.{model}' not in Model.model_class_reverse_map:
             _default_resolver.add(model_cls)
         return model_cls

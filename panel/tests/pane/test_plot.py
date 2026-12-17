@@ -395,3 +395,23 @@ def test_matplotlib_pane_high_dpi_explicit_width(document, comm):
     pane = pn.pane.Matplotlib(mpl_figure(), dpi=144, width=300)
     model = pane.get_root(document, comm=comm)
     assert model.width == 300
+
+
+def test_bokeh_pane_theme_update_from_other_session_scheduled_on_its_document():
+    from bokeh.document import Document
+    from bokeh.themes import built_in_themes
+
+    from panel.io.document import MockSessionContext, _apply_scheduled_updates
+
+    doc, other = Document(), Document()
+    doc._session_context = lambda: MockSessionContext(doc)
+    pane = pn.pane.Bokeh(figure())
+    doc.add_root(pane.get_root(doc))
+
+    # A callback of another session must not write this session's Document
+    with set_curdoc(other):
+        pane.theme = 'dark_minimal'
+
+    assert doc.theme is not built_in_themes['dark_minimal']
+    _apply_scheduled_updates(doc)
+    assert doc.theme is built_in_themes['dark_minimal']

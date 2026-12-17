@@ -357,3 +357,16 @@ def test_pane_param_change_from_other_thread_during_recursive_update(document, c
         thread.join(5)
 
     assert model.width == 300
+
+
+def test_scheduled_pane_update_after_session_destroyed(document, comm):
+    pane = Markdown('A')
+    row = Row(pane)
+    root = row.get_root(document, comm)
+    ref = root.ref['id']
+    parent = pane._models[ref][1]
+    pane._cleanup(root)
+
+    pane._update_object(ref, document, root, parent, comm)
+
+    assert ref not in pane._models

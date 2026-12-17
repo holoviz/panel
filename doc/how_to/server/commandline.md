@@ -146,6 +146,11 @@ options:
   --autoreload          Whether to autoreload source when script changes.
   --num-threads NUM_THREADS
                         Whether to start a thread pool which events are dispatched to.
+  --num-procs-mode {sticky,shared}
+                        How connections reach the --num-procs workers. 'sticky' (default) keeps
+                        the listening socket in a dispatcher process that hands each connection to
+                        a worker chosen by a worker cookie or the Bokeh session. 'shared' lets all
+                        workers accept from the shared socket.
   --setup SETUP         Path to a setup script to run before server starts.
   --liveness            Whether to add a liveness endpoint.
   --liveness-endpoint LIVENESS_ENDPOINT
