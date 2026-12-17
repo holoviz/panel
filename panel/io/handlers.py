@@ -54,7 +54,7 @@ _DISPLAY_LOCK = threading.Lock()
 _display_users = 0
 _original_display: Callable[..., t.Any]
 _FIGURE_LOCK = threading.Lock()
-_FIGURE_MANAGERS: ContextVar[OrderedDict] = ContextVar('figure_managers')
+_FIGURE_MANAGERS: ContextVar[_FigureManagers] = ContextVar('figure_managers')
 
 
 def _cell_display() -> list:
@@ -121,30 +121,67 @@ def set_env_vars(**env_vars):
             os.environ[var] = value
 
 
+class _FigureManagers(OrderedDict):
+    active = True
+
+
+class _NotebookFigures:
+    def __init__(self):
+        self.users = 0
+        self.gcf = None
+
+    def __get__(self, obj, owner):
+        managers = _FIGURE_MANAGERS.get(None)
+        if managers is None or not managers.active:
+            return self.original
+        return managers
+
+    def find_spec(self, fullname, path, target=None):
+        # Observe the first pyplot import without loading Matplotlib for text notebooks.
+        if fullname == 'matplotlib.pyplot':
+            self.install()
+        return None
+
+    def install(self):
+        from matplotlib._pylab_helpers import Gcf
+
+        # Implicit plots can modify another run's figure before we capture outputs.
+        with _FIGURE_LOCK:
+            if self.users and self.gcf is None:
+                self.gcf = Gcf
+                self.original = Gcf.figs
+                Gcf.figs = self
+
+
+_notebook_figures = _NotebookFigures()
+
+
 @contextmanager
 def _isolate_pyplot():
-    try:
-        from matplotlib._pylab_helpers import Gcf
-    except ImportError:  # cleanup: ignore[silent-except] Matplotlib is optional.
-        yield
-        return
-
-    # Implicit plots like plt.plot() reuse the active figure, so filtering
-    # outputs after the cell runs would still let it modify another plot.
+    figures = _notebook_figures
     with _FIGURE_LOCK:
-        figures = vars(Gcf)['figs']
-        if not isinstance(figures, _NotebookFigures):
-            Gcf.figs = figures = _NotebookFigures(figures)
+        if not figures.users and 'matplotlib.pyplot' not in sys.modules:
+            sys.meta_path.insert(0, figures)
         figures.users += 1
-    token = _FIGURE_MANAGERS.set(OrderedDict())
+    managers = _FigureManagers()
+    token = _FIGURE_MANAGERS.set(managers)
     try:
+        if 'matplotlib.pyplot' in sys.modules:
+            figures.install()
         yield
     finally:
+        # Scheduled callbacks retain a copy of the run's context.
+        managers.active = False
+        managers.clear()
         _FIGURE_MANAGERS.reset(token)
         with _FIGURE_LOCK:
             figures.users -= 1
             if not figures.users:
-                Gcf.figs = figures.original
+                if figures in sys.meta_path:
+                    sys.meta_path.remove(figures)
+                if figures.gcf is not None:
+                    figures.gcf.figs = figures.original
+                    figures.gcf = None
 
 
 def get_figure():
@@ -547,16 +584,6 @@ def parse_notebook(
             code.append(f'_pn__state._cell_outputs[{cell_id!r}].append("""{md}""")')
     code_string = '\n'.join(code)
     return nb, code_string, cell_layouts
-
-
-class _NotebookFigures:
-    def __init__(self, original):
-        self.original = original
-        self.users = 0
-
-    def __get__(self, obj, owner):
-        return _FIGURE_MANAGERS.get(self.original)
-
 
 #---------------------------------------------------------------------
 # Handler classes

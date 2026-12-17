@@ -1,9 +1,13 @@
+import asyncio
+import sys
 import threading
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from html import unescape
 from io import StringIO
+from subprocess import check_call
+from textwrap import dedent
 
 import pytest
 
@@ -12,7 +16,8 @@ from bokeh.document import Document
 from panel.config import config
 from panel.io.handlers import (
     FunctionHandler, NotebookHandler, ScriptHandler, _create_copy_button,
-    _patch_ipython_display, capture_code_cell, extract_code, parse_notebook,
+    _isolate_pyplot, _patch_ipython_display, capture_code_cell, extract_code,
+    parse_notebook,
 )
 from panel.io.state import state
 from panel.layout import Column
@@ -253,6 +258,67 @@ def _notebook_handler(tmp_path, name, source):
 
 @nbformat_available
 @mpl_available
+def test_text_notebook_does_not_import_matplotlib(tmp_path):
+    """The first pyplot import stays lazy even when notebook runs overlap."""
+    pytest.importorskip('nbconvert')
+    handler = _notebook_handler(tmp_path, 'text', "'text'")
+    check_call([sys.executable, '-c', dedent("""\
+        import sys
+        from bokeh.document import Document
+        from panel.io.handlers import NotebookHandler, _isolate_pyplot, _NotebookFigures, get_figure
+
+        handler = NotebookHandler(filename=sys.argv[1])
+        handler.modify_document(Document())
+        assert not handler.failed, handler.error
+        assert 'matplotlib' not in sys.modules
+        assert not any(isinstance(f, _NotebookFigures) for f in sys.meta_path)
+
+        with _isolate_pyplot():
+            with _isolate_pyplot():
+                import matplotlib
+                matplotlib.use('Agg')
+                import matplotlib.pyplot as plt
+                plt.title('first')
+                assert get_figure() is plt.gcf()
+            assert not plt.get_fignums()
+        assert not plt.get_fignums()
+        assert not any(isinstance(f, _NotebookFigures) for f in sys.meta_path)
+    """), handler._runner.path])
+
+
+@mpl_available
+async def test_pyplot_callback_after_run_uses_original_registry():
+    import matplotlib.pyplot as plt
+
+    loop = asyncio.get_running_loop()
+    result = loop.create_future()
+    outside = plt.figure()
+    try:
+        with _isolate_pyplot():
+            plt.figure()
+            loop.call_soon(lambda: result.set_result(plt.gcf()))
+        with _isolate_pyplot():
+            assert await result is outside
+    finally:
+        plt.close(outside)
+
+
+@nbformat_available
+@mpl_available
+def test_notebook_handler_restores_pyplot_after_error(tmp_path):
+    pytest.importorskip('nbconvert')
+    from matplotlib._pylab_helpers import Gcf
+
+    original = Gcf.figs
+    source = "import matplotlib.pyplot as plt\nplt.figure()\nraise ValueError('cell failed')"
+    handler = _notebook_handler(tmp_path, 'error', source)
+    handler.modify_document(Document())
+    assert handler.failed and 'cell failed' in handler.error
+    assert vars(Gcf)['figs'] is original
+
+
+@nbformat_available
+@mpl_available
 def test_notebook_handler_does_not_capture_previous_figure(tmp_path):
     """A text-only notebook must not display a previous notebook's plot."""
     pytest.importorskip('nbconvert')
@@ -283,6 +349,10 @@ def test_notebook_handler_concurrent_runs_render_their_own_outputs(tmp_path, mon
     original = ip_display.display
     if plot:
         import matplotlib.pyplot as plt
+
+        from matplotlib._pylab_helpers import Gcf
+
+        original_figures = Gcf.figs
         outside = plt.figure()
         request.addfinalizer(lambda: plt.close(outside))
     handlers = {}
@@ -320,6 +390,7 @@ def test_notebook_handler_concurrent_runs_render_their_own_outputs(tmp_path, mon
 
     assert ip_display.display is original
     if plot:
+        assert vars(Gcf)['figs'] is original_figures
         assert plt.gcf() is outside
         assert not outside.axes
     for name, doc in docs.items():
