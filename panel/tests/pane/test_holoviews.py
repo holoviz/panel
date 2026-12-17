@@ -923,12 +923,12 @@ def test_holoviews_linked_datetime_axes_replace_object_after_zoom(document, comm
     p1, _ = model.select({'type': figure})
     p1.x_range.update(start=1609459200000.0, end=1614556800000.0)
 
-    layout[1].object = curve(2024)
+    layout[1].object = curve(2019)
 
     p1, p2 = model.select({'type': figure})
     assert p1.x_range is p2.x_range
-    assert p1.x_range.start == 1609459200000.0
-    assert p1.x_range.end == 1709251200000.0
+    assert p1.x_range.start == 1546300800000.0
+    assert p1.x_range.end == 1614556800000.0
 
 
 @pytest.mark.usefixtures("hv_bokeh")
