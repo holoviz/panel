@@ -280,6 +280,8 @@ class _state(param.Parameterized):
     _document_locks: t.ClassVar[WeakKeyDictionary[Document, threading.RLock]] = WeakKeyDictionary()
     _singleton_lock: t.ClassVar[threading.RLock] = threading.RLock()
 
+    _startup_locks: t.ClassVar[WeakKeyDictionary[Renderable, threading.RLock]] = WeakKeyDictionary()
+
     # Makes registering onload callbacks atomic with draining them
     _onload_lock: t.ClassVar[threading.RLock] = threading.RLock()
     _loading_docs: t.ClassVar[set[Document]] = set()
@@ -668,6 +670,14 @@ class _state(param.Parameterized):
                             del _updating[id(obj)]
         return link
 
+    def _startup_change_lock(self, doc: Document, component: Renderable) -> threading.RLock | nullcontext:
+        # Only onload needs to wait for a worker between dequeueing a patch and updating Param.
+        if self._loaded.get(doc) or (
+            component is not self._browsers.get(doc) and component is not self._locations.get(doc)
+        ):
+            return nullcontext()
+        return self._startup_locks.setdefault(component, threading.RLock())
+
     def _schedule_on_load(self, doc: Document, event) -> None:
         if self._thread_pool:
             future = self._thread_pool.submit(self._on_load, doc)
@@ -690,20 +700,33 @@ class _state(param.Parameterized):
                 self._loading_docs.remove(doc)
 
     def _load_document(self, doc: Document) -> None:
+        from ..config import config
+        from .document import _dispatch_unconnected_events
+
         self._connected[doc] = True
 
         # Events held before the session connected which the full
         # Document serialization cannot reproduce are dispatched now
         # that there is a connection to write them to.
-        from .document import _dispatch_unconnected_events
         _dispatch_unconnected_events(doc)
+
+        # DocumentReady can arrive before the startup patches finish debouncing.
+        for component in (self._browsers.get(doc), self._locations.get(doc)):
+            if component is None:
+                continue
+            try:
+                component._change_event(doc)
+            except Exception as e:
+                # _process_events already logged the error. Don't let a watcher stop onload.
+                with set_curdoc(doc):
+                    if handler := config.exception_handler:
+                        handler(e)
 
         with self._onload_lock:
             if doc not in self._onload:
                 self._loaded[doc] = True
                 return
 
-        from ..config import config
         from .profile import profile_ctx
         with set_curdoc(doc):
             if (doc and doc in self._launching) or not config.profiler:

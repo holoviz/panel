@@ -469,6 +469,97 @@ def test_function_app_schedules_onload_once(monkeypatch):
     assert scheduled == [doc]
 
 
+def test_onload_sees_pending_browser_info():
+    doc = _session_doc()
+    calls = []
+    with set_curdoc(doc), config.set(browser_info=True):
+        browser = state.browser_info
+        model = browser.get_root(doc)
+        doc.add_root(model)
+        state.onload(lambda: calls.append((browser.language, browser.webgl)))
+
+        model.update(language='en', webgl=False)
+        state._on_load(doc)
+
+    assert calls == [('en', False)]
+
+
+def test_onload_sees_pending_location_hash():
+    doc = _session_doc()
+    hashes = []
+    with set_curdoc(doc):
+        model = state.location.get_root(doc)
+        doc.add_root(model)
+        state.onload(lambda: hashes.append(state.location.hash))
+
+        model.hash = '#section'
+        state._on_load(doc)
+
+    assert hashes == ['#section']
+
+
+@pytest.mark.parametrize('with_handler', [False, True])
+def test_onload_runs_after_startup_watcher_errors(with_handler):
+    doc = _session_doc()
+    errors = []
+    calls = []
+
+    def fail(event):
+        raise ValueError(event.name)
+
+    handler = errors.append if with_handler else None
+    with set_curdoc(doc), config.set(browser_info=True, exception_handler=handler):
+        browser = state.browser_info.get_root(doc)
+        location = state.location.get_root(doc)
+        doc.add_root(browser)
+        doc.add_root(location)
+        state.browser_info.param.watch(fail, 'language')
+        state.location.param.watch(fail, 'hash')
+        state.onload(lambda: calls.append((state.browser_info.language, state.location.hash)))
+
+        browser.language = 'en'
+        location.hash = '#section'
+        state._on_load(doc)
+        assert state.loaded
+
+    assert calls == [('en', '#section')]
+    assert sorted(map(str, errors)) == (['hash', 'language'] if with_handler else [])
+
+
+async def test_onload_waits_for_in_flight_browser_info(threads, monkeypatch):
+    """The debounce worker may have popped the changes but not updated Param yet."""
+    doc = _session_doc()
+    processing = threading.Event()
+    resume = threading.Event()
+    languages = []
+    with set_curdoc(doc), config.set(browser_info=True):
+        browser = state.browser_info
+        model = browser.get_root(doc)
+        doc.add_root(model)
+        process = browser._process_events
+
+        def pause(events):
+            processing.set()
+            assert resume.wait(5)
+            process(events)
+
+        monkeypatch.setattr(browser, '_process_events', pause)
+        state.onload(lambda: languages.append(browser.language))
+        model.language = 'en'
+        callback, = state._change_callbacks[doc].values()
+        await callback()
+        try:
+            assert processing.wait(5)
+            future = state._thread_pool.submit(state._on_load, doc)
+            wait_until(lambda: doc in state._connected)
+            assert not languages
+        finally:
+            resume.set()
+        future.result(timeout=5)
+
+    assert languages == ['en']
+
+
 def test_second_onload_does_not_mark_document_loaded_early():
     doc = _session_doc()
     with set_curdoc(doc), ThreadPoolExecutor(1) as pool:
