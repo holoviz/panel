@@ -20,6 +20,8 @@ import {cell_formatter} from "./cell_formatters"
 import {comm_settings} from "./comm_manager"
 import {transform_cds_rows_to_records, transform_cds_to_records} from "./data"
 import {HTMLBox, HTMLBoxView} from "./layout"
+import {MODAL_TOGGLE_EVENT} from "./modal"
+import type {ModalToggle} from "./modal"
 import {schedule_when, transformJsPlaceholders} from "./util"
 
 import tabulator_css from "styles/models/tabulator.css"
@@ -478,16 +480,31 @@ function ensure_body_popup_style(): void {
   document.head.appendChild(style)
 }
 
-// The Modal's dialog element that contains `el`, looking through shadow roots
-function find_modal_dialog(el: Element): Element | null {
+// The dialog elements of the Modals that contain `el`, innermost first,
+// looking through shadow roots
+function find_modal_dialogs(el: Element): HTMLElement[] {
+  const dialogs: HTMLElement[] = []
   let node: Node | null = el
   while (node != null) {
-    if (node instanceof Element && node.id === "pnx_dialog") {
-      return node
+    if (node instanceof HTMLElement && node.id === "pnx_dialog") {
+      dialogs.push(node)
     }
     node = node.parentNode ?? (node instanceof ShadowRoot ? node.host : null)
   }
-  return null
+  return dialogs
+}
+
+// The elements below `root` that Tab can reach, looking into shadow roots
+function find_tabbable(root: Element | ShadowRoot): HTMLElement[] {
+  const found: HTMLElement[] = []
+  for (const el of root.children) {
+    if (el instanceof HTMLElement && el.tabIndex >= 0 && !el.matches(":disabled") &&
+        el.getClientRects().length > 0 && getComputedStyle(el).visibility === "visible") {
+      found.push(el)
+    }
+    found.push(...find_tabbable(el.shadowRoot ?? el))
+  }
+  return found
 }
 
 export class DataTabulatorView extends HTMLBoxView {
@@ -530,9 +547,11 @@ export class DataTabulatorView extends HTMLBoxView {
   _last_after_resize_el_width: number | null = null
   _last_after_resize_el_height: number | null = null
   _fonts_loaded: (() => void) | null = null
+  _modal_popups: Set<any> = new Set()
 
   override connect_signals(): void {
     super.connect_signals()
+    document.addEventListener(MODAL_TOGGLE_EVENT, this._on_modal_toggle)
     const {
       configuration, layout, columns, groupby, visible, download,
       children, expanded, cell_styles, hidden_columns, page_size,
@@ -645,6 +664,7 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   override disconnect_signals(): void {
+    document.removeEventListener(MODAL_TOGGLE_EVENT, this._on_modal_toggle)
     this.model.document?.remove_on_change(this._on_document_change)
     super.disconnect_signals()
   }
@@ -1163,9 +1183,30 @@ export class DataTabulatorView extends HTMLBoxView {
    */
   tag_modal_popups(): void {
     const tag = (popup: any): any => {
-      if (popup?.element instanceof HTMLElement && find_modal_dialog(this.el) != null) {
+      const dialog = find_modal_dialogs(this.el).at(0)
+      if (popup?.element instanceof HTMLElement && dialog != null) {
         popup.element.classList.add(DIALOG_POPUP_CLASS)
         popup.element.setAttribute("data-a11y-dialog-ignore-focus-trap", "")
+        let origin: unknown = null
+        const show = popup.show
+        popup.show = (...args: any[]) => {
+          origin = args[0]
+          for (const other of this._modal_popups) {
+            if (!other.isVisible()) {
+              this._modal_popups.delete(other)
+            }
+          }
+          // The header filters reuse their popup, so track it whenever it shows
+          this._modal_popups.add(popup)
+          return show.apply(popup, args)
+        }
+        if (popup.element.classList.contains("tabulator-edit-list")) {
+          popup.element.addEventListener("keydown", (event: KeyboardEvent) => {
+            if (event.key === "Tab" && origin instanceof HTMLElement) {
+              this.leave_list(event, popup, origin, dialog)
+            }
+          }, {capture: true})
+        }
         // Submenus are created by the parent popup, not by a module
         const child = popup.child
         popup.child = (...args: any[]) => tag(child.apply(popup, args))
@@ -1178,6 +1219,39 @@ export class DataTabulatorView extends HTMLBoxView {
         module.popup = (...args: any[]) => tag(create.apply(module, args))
       }
     }
+  }
+
+  // Raised popups would otherwise stay on top when their Modal hides or
+  // another Modal opens
+  private _on_modal_toggle = (event: Event): void => {
+    const {dialog, open} = (event as CustomEvent<ModalToggle>).detail
+    const dialogs = find_modal_dialogs(this.el)
+    if (open ? dialogs.at(0) !== dialog : dialogs.includes(dialog)) {
+      for (const popup of this._modal_popups) {
+        popup.hide()
+      }
+      this._modal_popups.clear()
+    }
+  }
+
+  /**
+   * On Tab Tabulator toggles the focused option, which drops it from a
+   * multiselect, and the browser moves on from the list at the end of the
+   * body, i.e. out of the Modal. Commit the selection and continue from the
+   * edited cell instead.
+   */
+  leave_list(event: KeyboardEvent, popup: any, cell: HTMLElement, dialog: HTMLElement): void {
+    event.preventDefault()
+    event.stopPropagation()
+    const input = cell.querySelector("input")
+    const tabbable = find_tabbable(dialog).filter((el) => el === input || !cell.contains(el))
+    const index = input == null ? -1 : tabbable.indexOf(input)
+    const next = index < 0 ? null : tabbable.at((index + (event.shiftKey ? -1 : 1)) % tabbable.length)
+    // This commits the selection and removes the input of a cell editor
+    popup.hide()
+    // The focus trap sends focus that enters from the body to the dialog
+    dialog.focus()
+    next?.focus()
   }
 
   getConfiguration(): any {
