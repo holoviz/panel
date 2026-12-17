@@ -2074,6 +2074,28 @@ def test_threaded_server_stop_does_not_leave_unstarted_tasks(monkeypatch):
     assert [u.object for u in unraisable] == []
 
 
+@pytest.mark.parametrize('server_implementation', ['fastapi'], indirect=True)
+def test_threaded_server_finishes_transport_close_on_last_loop_turn(server_implementation, monkeypatch):
+    """A transport closed as serve() finishes still needs its connection_lost callback."""
+    serve_and_wait(Markdown('# Title'), server_id='last-turn')
+    thread = state._threads['last-turn']
+    server = state._servers['last-turn'][0]
+    shutdown = server.shutdown
+    loop = thread.asyncio_loop
+    sock, peer = socket.socketpair()
+    with sock, peer:
+        connection = loop.create_connection(asyncio.Protocol, sock=sock)
+        transport, _ = asyncio.run_coroutine_threadsafe(connection, loop).result(5)
+
+        async def close_on_shutdown(*args, **kwargs):
+            await shutdown(*args, **kwargs)
+            loop.call_soon(transport.close)
+
+        monkeypatch.setattr(server, 'shutdown', close_on_shutdown)
+        thread.stop()
+        assert sock.fileno() == -1
+
+
 def test_threaded_server_stop_closes_tornado_loop():
     serve_and_wait(Markdown('# Title'))
     server_id = next(iter(state._threads))

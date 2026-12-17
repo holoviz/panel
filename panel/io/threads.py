@@ -88,6 +88,8 @@ class StoppableThread(threading.Thread):
             if self._owns_loop and self.asyncio_loop and not self.asyncio_loop.is_closed():
                 try:
                     self._cancel_pending_tasks()
+                    # loop.close() discards connection_lost callbacks queued during shutdown.
+                    self.asyncio_loop.run_until_complete(asyncio.sleep(0))
                 except Exception:
                     logger.debug('Could not drain pending tasks', exc_info=True)
                 try:
