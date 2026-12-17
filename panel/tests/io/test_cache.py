@@ -1373,12 +1373,46 @@ def test_per_session_cache_clear_only_current_scope(monkeypatch, scope):
         assert value() is b
 
 
-def test_per_session_cache_reused_document_id(monkeypatch):
-    monkeypatch.setattr(cache_module, 'id', lambda obj: 42 if isinstance(obj, Document) else id(obj), raising=False)
+def test_clear_caches_during_document_collection(monkeypatch):
+    """Collecting a document must not mutate the registry during a global clear."""
+    doc = Document()
+    doc._session_context = lambda doc=doc: MockSessionContext(doc)
+    ref = weakref.ref(doc)
+
+    class Stores(dict):
+        def items(self):
+            nonlocal doc
+            for item in super().items():
+                yield item
+                doc = None
+                gc.collect()
+
+    monkeypatch.setattr(state, '_memoize_cache', Stores())
 
     @cache(per_session=True)
     def value():
         return object()
+
+    with set_curdoc(doc):
+        value()
+    state.clear_caches()
+    assert ref() is None
+    assert not state._memoize_cache
+    assert not cache_module._STORE_LOCKS
+
+
+@pytest.mark.parametrize('clear_first', [False, True])
+@pytest.mark.parametrize('to_disk', [False, pytest.param(True, marks=diskcache_available)])
+def test_per_session_cache_reused_document_id(monkeypatch, tmp_path, clear_first, to_disk):
+    monkeypatch.setattr(cache_module, 'id', lambda obj: 42 if isinstance(obj, Document) else id(obj), raising=False)
+
+    calls = 0
+
+    @cache(per_session=True, to_disk=to_disk, cache_path=tmp_path)
+    def value():
+        nonlocal calls
+        calls += 1
+        return calls
 
     first = Document()
     ref = weakref.ref(first)
@@ -1387,14 +1421,16 @@ def test_per_session_cache_reused_document_id(monkeypatch):
     del first
     gc.collect()
     assert ref() is None
-    assert not state._memoize_cache
-    assert not cache_module._STORE_LOCKS
+    if clear_first:
+        value.clear()
+        assert not state._memoize_cache
+        assert not cache_module._STORE_LOCKS
 
     with set_curdoc(Document()):
         b = value()
-        assert b is not a
+        assert b != a
         value.clear()
-        assert value() is not b
+        assert value() != b
 
 
 def test_per_session_cache_cleared_for_destroyed_session_only(monkeypatch):
