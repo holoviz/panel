@@ -17,6 +17,7 @@ from panel.io.handlers import (
 from panel.io.state import state
 from panel.layout import Column
 from panel.pane import Alert, Markdown
+from panel.tests.util import mpl_available
 from panel.theme.base import Design
 from panel.viewable import ServableMixin
 from panel.widgets import ButtonIcon
@@ -243,8 +244,36 @@ def test_overlapping_notebooks_restore_ipython_display(monkeypatch):
     assert calls == ['outside a notebook']
 
 
+def _notebook_handler(tmp_path, name, source):
+    path = tmp_path / f'{name}.ipynb'
+    cell = nbformat.v4.new_code_cell(source)
+    nbformat.write(nbformat.v4.new_notebook(cells=[cell]), path)
+    return NotebookHandler(filename=str(path))
+
+
 @nbformat_available
-def test_notebook_handler_concurrent_runs_render_their_own_outputs(tmp_path, monkeypatch):
+@mpl_available
+def test_notebook_handler_does_not_capture_previous_figure(tmp_path):
+    """A text-only notebook must not display a previous notebook's plot."""
+    pytest.importorskip('nbconvert')
+    import matplotlib.pyplot as plt
+    first, second = Document(), Document()
+    plot = "import matplotlib.pyplot as plt\nplt.figure()\nplt.title('first')\n'first'"
+    _notebook_handler(tmp_path, 'first', plot).modify_document(first)
+    column, = state._session_outputs[first].values()
+    figure = column[1].object
+    try:
+        assert figure.axes[0].get_title() == 'first'
+        _notebook_handler(tmp_path, 'second', "'second'").modify_document(second)
+        column, = state._session_outputs[second].values()
+        assert [pane.object for pane in column] == ['second']
+    finally:
+        plt.close(figure)
+
+
+@nbformat_available
+@pytest.mark.parametrize('plot', [False, pytest.param(True, marks=mpl_available)])
+def test_notebook_handler_concurrent_runs_render_their_own_outputs(tmp_path, monkeypatch, request, plot):
     """
     Two notebook sessions built concurrently must each render only their
     own cell outputs, even when one builds while the other renders.
@@ -252,15 +281,18 @@ def test_notebook_handler_concurrent_runs_render_their_own_outputs(tmp_path, mon
     pytest.importorskip('nbconvert')
     ip_display = pytest.importorskip('IPython.display')
     original = ip_display.display
+    if plot:
+        import matplotlib.pyplot as plt
+        outside = plt.figure()
+        request.addfinalizer(lambda: plt.close(outside))
     handlers = {}
     for name in ('first', 'second'):
-        path = tmp_path / f'{name}.ipynb'
         source = f"display('{name}-display')\n'{name}-output'"
+        if plot:
+            source = f"import matplotlib.pyplot as plt\nplt.title('{name}')\n" + source
         if name == 'second':
             source = 'from IPython.display import display\n' + source
-        cell = nbformat.v4.new_code_cell(source)
-        nbformat.write(nbformat.v4.new_notebook(cells=[cell]), path)
-        handlers[name] = NotebookHandler(filename=str(path))
+        handlers[name] = _notebook_handler(tmp_path, name, source)
 
     rendering, second_done = threading.Event(), threading.Event()
     render_template = NotebookHandler._render_template
@@ -279,14 +311,21 @@ def test_notebook_handler_concurrent_runs_render_their_own_outputs(tmp_path, mon
         first = pool.submit(handlers['first'].modify_document, docs['first'])
         try:
             assert rendering.wait(5)
+            if plot:
+                assert plt.gcf() is outside
             handlers['second'].modify_document(docs['second'])
         finally:
             second_done.set()
             first.result(timeout=5)
 
     assert ip_display.display is original
+    if plot:
+        assert plt.gcf() is outside
+        assert not outside.axes
     for name, doc in docs.items():
-        rendered = [str(obj.object) for column in state._session_outputs[doc].values() for obj in column]
+        rendered = [obj.object for column in state._session_outputs[doc].values() for obj in column]
+        if plot:
+            assert rendered.pop().axes[0].get_title() == name
         assert rendered == [f'{name}-output', f'{name}-display']
 
 

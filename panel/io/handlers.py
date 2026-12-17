@@ -12,7 +12,7 @@ import traceback
 import typing as t
 import urllib.parse as urlparse
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -53,6 +53,8 @@ _CELL_DISPLAY_RUN: ContextVar[list | None] = ContextVar('cell_display', default=
 _DISPLAY_LOCK = threading.Lock()
 _display_users = 0
 _original_display: Callable[..., t.Any]
+_FIGURE_LOCK = threading.Lock()
+_FIGURE_MANAGERS: ContextVar[OrderedDict] = ContextVar('figure_managers')
 
 
 def _cell_display() -> list:
@@ -118,11 +120,38 @@ def set_env_vars(**env_vars):
         else:
             os.environ[var] = value
 
+
+@contextmanager
+def _isolate_pyplot():
+    try:
+        from matplotlib._pylab_helpers import Gcf
+    except ImportError:  # cleanup: ignore[silent-except] Matplotlib is optional.
+        yield
+        return
+
+    # Implicit plots like plt.plot() reuse the active figure, so filtering
+    # outputs after the cell runs would still let it modify another plot.
+    with _FIGURE_LOCK:
+        figures = vars(Gcf)['figs']
+        if not isinstance(figures, _NotebookFigures):
+            Gcf.figs = figures = _NotebookFigures(figures)
+        figures.users += 1
+    token = _FIGURE_MANAGERS.set(OrderedDict())
+    try:
+        yield
+    finally:
+        _FIGURE_MANAGERS.reset(token)
+        with _FIGURE_LOCK:
+            figures.users -= 1
+            if not figures.users:
+                Gcf.figs = figures.original
+
+
 def get_figure():
-    if 'matplotlib.pyplot' not in sys.modules:
+    managers = _FIGURE_MANAGERS.get(None)
+    if not managers:
         return None
-    import matplotlib.pyplot as plt
-    fig = plt.gcf()
+    fig = next(reversed(managers.values())).canvas.figure
     if fig.get_axes():
         return fig
 
@@ -519,6 +548,16 @@ def parse_notebook(
     code_string = '\n'.join(code)
     return nb, code_string, cell_layouts
 
+
+class _NotebookFigures:
+    def __init__(self, original):
+        self.original = original
+        self.users = 0
+
+    def __get__(self, obj, owner):
+        return _FIGURE_MANAGERS.get(self.original)
+
+
 #---------------------------------------------------------------------
 # Handler classes
 #---------------------------------------------------------------------
@@ -854,7 +893,7 @@ class NotebookHandler(PanelCodeHandler):
         display_token = _CELL_DISPLAY_RUN.set([])
         try:
             with _patch_ipython_display():
-                with set_env_vars(MPLBACKEND='agg'):
+                with set_env_vars(MPLBACKEND='agg'), _isolate_pyplot():
                     run_app(self, module, doc, post_run, allow_empty=True)
         finally:
             _CELL_DISPLAY_RUN.reset(display_token)
