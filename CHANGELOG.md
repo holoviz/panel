@@ -11,7 +11,7 @@ Panel 1.12.0 lets you bookmark a page within an app and use the browser's Back a
 
 If you're upgrading, `Perspective` grids are now editable by default. `Tabulator` headers follow the alignment of the cells below them and boolean columns show ticks for true values. `pn.state.block_expiration()` now keeps only the current session alive. Panel requires `param>=2.5.0,<3.0` and supports panel-material-ui 0.18.
 
-Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @chiruu12, @JoeyTan21 and @TheoMathurin, and a warm welcome to our first-time contributors @abdullahbukhari006, @dineshjingar2001, @Evaloric-ZA, @FrustratedBoy420, @goul4rt, @khushalx, @MahnoorAhmed999, @MohamedO6, @riturajthakur1, @varun1006 and @Vishaltripathi1603.
+Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @chiruu12, @JoeyTan21 and @TheoMathurin, and a warm welcome to our first-time contributors @abdullahbukhari006, @dineshjingar2001, @Evaloric-ZA, @FrustratedBoy420, @goul4rt, @khushalx, @MahnoorAhmed999, @manavredhu, @MohamedO6, @riturajthakur1, @varun1006 and @Vishaltripathi1603.
 
 ### 🚀 Features
 
@@ -55,7 +55,7 @@ Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @
 
 ### 🔒 Security
 
-* In apps that synced a file-backed pane's `object` with the URL, the query string could determine which path or URL the pane loaded. Panel now blocks URL sync for these parameters ([#9292](https://github.com/holoviz/panel/pull/9292))
+* In apps that synced a `FileDownload` widget or a file-backed pane with the URL, users could change the query string to choose which server file Panel sent to the browser or which URL a pane loaded. This was possible even when the app called `location.sync(widget)` without a parameter list. Panel now blocks URL sync for the widget's `file` and the pane's `object` ([#9292](https://github.com/holoviz/panel/pull/9292))
 
 ### 🐛 Bug Fixes
 
@@ -87,6 +87,7 @@ Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @
 * Apply data and configuration changes made while `Perspective` loads and free the new table if the view is removed during a reload ([#9277](https://github.com/holoviz/panel/pull/9277), [#9271](https://github.com/holoviz/panel/pull/9271))
 * Keep `Perspective.stream()` from adding an `index` column to the pandas DataFrame in `object`. Start the index at zero for an empty DataFrame and honour `rollover` and `reset_index` when streaming a dictionary ([#9218](https://github.com/holoviz/panel/pull/9218))
 * Validate a `DatetimeRangePicker` selection against the new bounds when both change together, and respect explicit input heights in the Material and Fast designs ([#9215](https://github.com/holoviz/panel/pull/9215), [#9280](https://github.com/holoviz/panel/pull/9280))
+* Accept `pn.ui.Row` and `pn.ui.Column` as the `layout` of a `NestedSelect` ([#9336](https://github.com/holoviz/panel/pull/9336))
 * Make the `Tqdm` progress bar respect its initial value and maximum and follow the session's design and theme ([#9331](https://github.com/holoviz/panel/pull/9331), [#9253](https://github.com/holoviz/panel/pull/9253))
 * Let `Debugger` filter log records when used directly in a template without a parent layout ([#9318](https://github.com/holoviz/panel/pull/9318))
 
