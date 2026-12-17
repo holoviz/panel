@@ -219,9 +219,9 @@ class Bokeh(Pane):
     def _update_theme(self):
         if not self.theme:
             return
-        for (model, _) in self._models.values():
-            if model.document:
-                model.document.theme = self.theme
+        for (model, _) in self._models.copy().values():
+            if (doc := model.document):
+                self._update_document(doc, partial(setattr, doc, 'theme', self.theme))
 
 _width_regex = re.compile(rb'width="[\d\.]+pt"')
 _height_regex = re.compile(rb'height="[\d\.]+pt"')
