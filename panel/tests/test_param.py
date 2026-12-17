@@ -2759,3 +2759,67 @@ def test_param_function_current_pane():
 
     with pytest.raises(AttributeError):
         pane.current_pane = None
+
+
+async def test_stale_coroutine_started_late_does_not_cancel_newer_result():
+    pane = ParamFunction(bind(str, IntInput()))
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def current():
+        started.set()
+        await release.wait()
+        return 'current'
+
+    task = asyncio.create_task(pane._eval_async(current(), pane._run))
+    await asyncio.wait_for(started.wait(), 5)
+    try:
+        await pane._eval_async(asyncio.sleep(0, result='stale'), pane._run - 1)
+    finally:
+        release.set()
+        await task
+    assert pane._pane.object == 'current'
+
+
+def test_param_function_slow_stale_evaluation_does_not_overwrite_newer():
+    widget = IntInput(value=0)
+    entered, release = threading.Event(), threading.Event()
+
+    def render(value):
+        if value == 1:
+            entered.set()
+            release.wait(5)
+        return f'value: {value}'
+
+    pane = ParamFunction(bind(render, widget))
+    # A slow evaluation started by one thread is overtaken by a fast one
+    thread = threading.Thread(target=widget.param.update, kwargs={'value': 1})
+    thread.start()
+    try:
+        assert entered.wait(5)
+        widget.value = 2
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert pane._pane.object == 'value: 2'
+
+
+def test_param_function_concurrent_update_does_not_modify_user_pane():
+    """A text update must not reuse a user pane while it replaces an internal pane."""
+    pane = ParamFunction(bind(int, IntInput()))
+    user_pane = Markdown('user')
+    update = threading.Thread(target=pane._update_inner, args=('text',))
+
+    def update_during_replacement(event):
+        if event.new[0] is user_pane:
+            update.start()
+            # Give an unprotected update time to mutate the user pane in place.
+            update.join(0.5)
+
+    pane._inner_layout.param.watch(update_during_replacement, 'objects')
+    pane._update_inner(user_pane)
+    update.join(5)
+
+    assert user_pane.object == 'user'
+    assert pane._inner_layout.objects == [pane.current_pane]
+    assert pane.current_pane.object == 'text'

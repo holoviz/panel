@@ -3,6 +3,7 @@ Tests for the transport neutral helpers in ``panel.io.server`` which the
 Tornado handlers and ``panel.io.asgi`` share, so that both transports
 behave identically.
 """
+import asyncio
 import re
 
 from http.cookies import SimpleCookie
@@ -410,3 +411,40 @@ def test_validate_static_dirs_reserved_slug(tmp_path):
 def test_validate_static_dirs_missing_path(tmp_path):
     with pytest.raises(ValueError, match='non-existent path'):
         validate_static_dirs({'assets': str(tmp_path / 'nope')})
+
+
+@pytest.mark.asyncio
+async def test_resolve_session_reuse_creates_one_session_for_concurrent_requests(sessions):
+    created, create = sessions
+    config.reuse_sessions = True
+    request = _Request(arguments={})
+
+    async def slow_create():
+        await asyncio.sleep(0.05)
+        return await create()
+
+    first, second = await asyncio.gather(
+        resolve_session(request, slow_create), resolve_session(request, slow_create)
+    )
+
+    assert len(created) == 1
+    assert first is second is created[0]
+
+
+@pytest.mark.asyncio
+async def test_resolve_session_reuse_retries_after_failed_creation(sessions):
+    created, create = sessions
+    config.reuse_sessions = True
+    request = _Request(arguments={})
+
+    async def failing_create():
+        await asyncio.sleep(0.05)
+        raise RuntimeError('failed')
+
+    results = await asyncio.gather(
+        resolve_session(request, failing_create), resolve_session(request, create),
+        return_exceptions=True
+    )
+
+    assert isinstance(results[0], RuntimeError)
+    assert results[1] is created[0]

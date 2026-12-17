@@ -1,5 +1,6 @@
 
 import asyncio
+import copy
 import threading
 import typing as t
 
@@ -1153,3 +1154,34 @@ def test_layout_update_preprocesses_during_concurrent_update(monkeypatch):
 
     assert root_b in preprocessed
     assert root_a in preprocessed
+
+
+def test_mutated_layout_can_be_copied():
+    layout = Column()
+    layout.append('first')
+    copied = copy.deepcopy(layout)
+    copied.append('second')
+    assert len(layout) == 1
+    assert len(copied) == 2
+
+
+@pytest.mark.parametrize('layout', [Column, Tabs])
+def test_layout_concurrent_appends_keep_all_objects(layout):
+    n_threads, n_appends = 8, 100
+    obj = layout()
+    barrier = threading.Barrier(n_threads, timeout=5)
+
+    def append(i):
+        barrier.wait()
+        for j in range(n_appends):
+            obj.append(Markdown(f'{i}-{j}', name=f'{i}-{j}'))
+
+    threads = [threading.Thread(target=append, args=(i,)) for i in range(n_threads)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    assert len(obj) == n_threads * n_appends
+    if layout is Tabs:
+        assert obj._names == [o.name for o in obj]

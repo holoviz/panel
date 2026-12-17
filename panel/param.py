@@ -48,8 +48,8 @@ from .pane import DataFrame as DataFramePane
 from .pane.base import Pane, ReplacementPane
 from .reactive import Reactive, ReactiveData
 from .util import (
-    abbreviated_repr, flatten, full_groupby, fullpath, is_parameterized,
-    param_name, recursive_parameterized, to_async_gen,
+    abbreviated_repr, cancel_task, flatten, full_groupby, fullpath,
+    is_parameterized, param_name, recursive_parameterized, to_async_gen,
 )
 from .util.checks import is_dataframe, is_mpl_axes, is_series
 from .util.parameters import watch_ref_weakly, watch_weakly
@@ -952,36 +952,46 @@ class ParamRef(ReplacementPane):
         return resolve_value(ref)
 
     async def _eval_async(self, awaitable, run):
-        if self._async_task:
-            self._async_task.cancel()
-        self._async_task = task = asyncio.current_task()
+        with self._update_lock:
+            if self._run != run:
+                if inspect.iscoroutine(awaitable):
+                    awaitable.close()
+                return
+            if self._async_task:
+                cancel_task(self._async_task)
+            self._async_task = task = asyncio.current_task()
         curdoc = state.curdoc
         has_context = bool(curdoc.session_context) if curdoc else False
         if has_context:
-            curdoc.on_session_destroyed(lambda context: task.cancel())
+            curdoc.on_session_destroyed(lambda context: cancel_task(task))
         try:
             if isinstance(awaitable, types.AsyncGeneratorType):
                 append_mode = self.generator_mode == 'append'
                 if append_mode:
-                    self._inner_layout[:] = []
+                    with self._update_lock:
+                        if self._run == run:
+                            self._inner_layout[:] = []
                 async for new_obj in awaitable:
-                    if self._run != run:
-                        break
-                    if append_mode:
-                        self._inner_layout.append(new_obj)
-                        self._pane = self._inner_layout[-1]
-                    else:
-                        try:
-                            self._update_inner(new_obj)
-                        except Skip:
-                            continue
-                    self._inner_layout.loading = False
+                    with self._update_lock:
+                        if self._run != run:
+                            break
+                        if append_mode:
+                            self._inner_layout.append(new_obj)
+                            self._pane = self._inner_layout[-1]
+                        else:
+                            try:
+                                self._update_inner(new_obj)
+                            except Skip:
+                                continue
+                        self._inner_layout.loading = False
             else:
                 try:
                     new = await awaitable
                     if new is Skip or new is Undefined:
                         raise Skip
-                    self._update_inner(new)
+                    with self._update_lock:
+                        if self._run == run:
+                            self._update_inner(new)
                 except Skip:
                     self.param.log(
                         param.DEBUG, 'Skip event was raised, skipping update.'
@@ -990,10 +1000,11 @@ class ParamRef(ReplacementPane):
             if not curdoc or (has_context and curdoc.session_context):
                 raise e
         finally:
-            if self._async_task is task:
-                self._async_task = None
-            if self._run == run:
-                self._inner_layout.loading = False
+            with self._update_lock:
+                if self._async_task is task:
+                    self._async_task = None
+                if self._run == run:
+                    self._inner_layout.loading = False
 
     def _replace_pane(self, *args, force=False):
         deferred = self.defer_load and not state.loaded
@@ -1002,7 +1013,9 @@ class ParamRef(ReplacementPane):
         self._evaled |= force or not (self.lazy or deferred)
         if not self._evaled:
             return
-        self._run += 1
+        with self._update_lock:
+            self._run += 1
+            run = self._run
         scheduled = False
         try:
             if self.object is None:
@@ -1021,15 +1034,17 @@ class ParamRef(ReplacementPane):
             if isinstance(new_object, Generator):
                 new_object = to_async_gen(new_object)
             if inspect.isawaitable(new_object) or isinstance(new_object, types.AsyncGeneratorType):
-                param.parameterized.async_executor(partial(self._eval_async, new_object, self._run))
+                param.parameterized.async_executor(partial(self._eval_async, new_object, run))
                 scheduled = True
                 return
-            else:
-                self._update_inner(new_object)
+            with self._update_lock:
+                if self._run == run:
+                    self._update_inner(new_object)
         finally:
             # _eval_async clears the loading state once the awaitable completes
-            if not scheduled:
-                self._inner_layout.loading = False
+            with self._update_lock:
+                if not scheduled and self._run == run:
+                    self._inner_layout.loading = False
 
     def _update_pane(self, *events):
         callbacks = []

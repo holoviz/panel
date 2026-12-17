@@ -31,7 +31,9 @@ from ..models import (
     ReactiveESM as _ReactiveESM, ReactiveHTML as _BkReactiveHTML,
 )
 from ..reactive import Reactive, drop_default_properties
-from ..util import _descendents, param_reprs, thread_local_flag
+from ..util import (
+    _descendents, _UpdateLock, param_reprs, thread_local_flag,
+)
 from ..util.checks import is_dataframe, is_series
 from ..util.parameters import get_params_to_inherit
 from ..viewable import (
@@ -772,6 +774,9 @@ class ReplacementPane(Pane):
     def __init__(self, object: t.Any=None, **params):
         self._kwargs =  {p: params.pop(p) for p in list(params)
                          if p not in self.param}
+        # Keep _pane and _internal consistent when deciding whether to reuse a pane.
+        # Take this lock before the inner layout's mutation lock, never the reverse.
+        self._update_lock = _UpdateLock()
         super().__init__(object, **params)
         self._internal = True
         # The placeholder pane is created on demand (see _init_placeholder)
@@ -790,9 +795,10 @@ class ReplacementPane(Pane):
         return self._pane
 
     def _init_placeholder(self) -> None:
-        if self._pane is None:
-            self._pane = panel(None)
-            self._inner_layout[:] = [self._pane]
+        with self._update_lock:
+            if self._pane is None:
+                self._pane = panel(None)
+                self._inner_layout[:] = [self._pane]
 
     def _get_model(
         self, doc: Document, root: Model | None = None,
@@ -965,22 +971,23 @@ class ReplacementPane(Pane):
         # configured design, so only an explicit opt-out is forwarded.
         if self.design is None and getattr(self, '_assigned_design', None) is None:
             del kwargs['design']
-        with hold():
-            if self._pane is None and self.get_pane_type(new_object) is self.get_pane_type(None):
-                # Mirrors the in-place update the placeholder would have
-                # received, which does not apply the kwargs to the pane.
-                new_pane = panel(new_object)
-                internal = self._is_internal(new_pane, new_object)
-            else:
-                new_pane, internal = self._update_from_object(
-                    new_object, self._pane, self._internal, **kwargs
-                )
-        if new_pane is None:
-            return
+        with self._update_lock:
+            with hold():
+                if self._pane is None and self.get_pane_type(new_object) is self.get_pane_type(None):
+                    # Mirrors the in-place update the placeholder would have
+                    # received, which does not apply the kwargs to the pane.
+                    new_pane = panel(new_object)
+                    internal = self._is_internal(new_pane, new_object)
+                else:
+                    new_pane, internal = self._update_from_object(
+                        new_object, self._pane, self._internal, **kwargs
+                    )
+            if new_pane is None:
+                return
 
-        self._pane = new_pane
-        self._inner_layout[:] = [self._pane]
-        self._internal = internal
+            self._pane = new_pane
+            self._inner_layout[:] = [new_pane]
+            self._internal = internal
 
     def _cleanup(self, root: Model | None = None) -> None:
         self._inner_layout._cleanup(root)

@@ -112,9 +112,10 @@ def send(comm: Comm, msg: Message):
         comm.send(buffers=[payload])
 
 def push_on_root(ref: str):
-    if ref not in state._views:
+    view = state._views.get(ref)
+    if view is None:
         return
-    (self, root, doc, comm) = state._views[ref]
+    (self, root, doc, comm) = view
     if comm and 'embedded' not in root.tags:
         push(doc, comm)
 

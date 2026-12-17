@@ -1,3 +1,4 @@
+import asyncio
 import datetime as dt
 import sys
 import threading
@@ -12,6 +13,7 @@ import pytest
 
 from bokeh.models import Div
 
+from panel import util
 from panel.config import panel_extension
 from panel.depends import bind
 from panel.io.notebook import render_mimebundle
@@ -364,3 +366,31 @@ def test_edit_readonly_overlapping_blocks_exit_out_of_order():
     assert (obj.frozen, obj.fixed) == (10, 20)
     assert obj.param.frozen.constant
     assert obj.param.fixed.readonly
+
+
+def test_cancel_task_from_other_thread_cancels_on_loop():
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever)
+    thread.start()
+    try:
+        task = asyncio.run_coroutine_threadsafe(_create_sleeping_task(), loop).result(5)
+        cancelling_threads = []
+        original_cancel = task.cancel
+
+        def cancel(*args, **kwargs):
+            cancelling_threads.append(threading.current_thread())
+            return original_cancel(*args, **kwargs)
+
+        task.cancel = cancel
+        util.cancel_task(task)
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0.01), loop).result(5)
+        assert cancelling_threads == [thread]
+        assert task.cancelled()
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+        loop.close()
+
+
+async def _create_sleeping_task():
+    return asyncio.get_running_loop().create_task(asyncio.sleep(10))
