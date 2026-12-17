@@ -221,6 +221,77 @@ const timestampSorter = function(a: any, b: any, _aRow: any, _bRow: any, _column
   return emptyAlign
 }
 
+function datetime_filter_range(value: any): [number, number] | null {
+  // Dates are matched by UTC calendar day, the same convention the date and
+  // datetime editors use (IANAZone("UTC")).
+  if (value == null) {
+    return null
+  }
+  const text = String(value).trim()
+  if (!text) {
+    return null
+  }
+  const start = Date.parse(`${text.slice(0, 10)}T00:00:00Z`)
+  if (Number.isNaN(start)) {
+    return null
+  }
+  return [start, start + 86400000]
+}
+
+function datetimeFilter(filterVal: any, rowVal: any, _rowData: any, _filterParams: any): boolean {
+  const range = datetime_filter_range(filterVal)
+  if (range == null) {
+    return true
+  }
+  if (rowVal == null) {
+    return false
+  }
+  const value = Number(rowVal)
+  if (Number.isNaN(value)) {
+    return false
+  }
+  return value >= range[0] && value < range[1]
+}
+
+let datetime_filter_registered = false
+
+function register_datetime_filter(): void {
+  if (datetime_filter_registered) {
+    return
+  }
+  if (typeof Tabulator.extendModule === "function") {
+    Tabulator.extendModule("filter", "filters", {datetime: datetimeFilter})
+  }
+  datetime_filter_registered = true
+}
+
+const datetimeHeaderFilter = function(cell: any, onRendered: any, success: any, _cancel: any) {
+  const input = document.createElement("input")
+  input.setAttribute("type", "date")
+  input.style.padding = "4px"
+  input.style.width = "100%"
+  input.style.boxSizing = "border-box"
+
+  // Tabulator recreates the filter element when columns change, so restore
+  // the value of an active filter.
+  const value = cell.getValue()
+  if (value != null && value !== "") {
+    input.value = String(value).slice(0, 10)
+  }
+
+  onRendered(() => {
+    input.focus()
+    input.style.height = "100%"
+  })
+
+  // An empty value clears the filter.
+  input.addEventListener("change", () => {
+    success(input.value)
+  })
+
+  return input
+}
+
 const dateEditor = function(cell: any, onRendered: any, success: any, cancel: any) {
   //cell - the cell component for the editable cell
   //onRendered - function to call when the editor has been rendered
@@ -851,6 +922,7 @@ export class DataTabulatorView extends HTMLBoxView {
     container.appendChild(el)
     this.shadow_el.appendChild(container)
 
+    register_datetime_filter()
     const configuration = this.getConfiguration()
     this.tabulator = new Tabulator(el, configuration)
     this.watch_stylesheets()
@@ -1419,6 +1491,8 @@ export class DataTabulatorView extends HTMLBoxView {
         if (isBoolean(tab_column.headerFilter) && isString(tab_column.editor)) {
           tab_column.headerFilter = tab_column.editor
           tab_column.headerFilterParams = tab_column.editorParams
+        } else if (tab_column.headerFilter === "datetime") {
+          tab_column.headerFilter = datetimeHeaderFilter
         }
       }
       for (const sort of this.model.sorters) {

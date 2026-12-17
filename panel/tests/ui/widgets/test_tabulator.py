@@ -2848,7 +2848,7 @@ def test_tabulator_filter_bound_function(page, df_mixed):
     'cols',
     [
         ['int', 'float', 'str', 'bool'],
-        pytest.param(['date', 'datetime'], marks=pytest.mark.xfail(reason='See https://github.com/holoviz/panel/issues/3655')),
+        ['date', 'datetime'],
     ],
 )
 def test_tabulator_header_filters_default(page, df_mixed, cols):
@@ -2865,6 +2865,34 @@ def test_tabulator_header_filters_default(page, df_mixed, cols):
 
     assert widget.filters == []
     assert widget.current_view.equals(df_mixed)
+
+
+def test_tabulator_header_filter_datetime(page, df_mixed):
+    df = df_mixed[['datetime']]
+    widget = Tabulator(df, header_filters=True)
+
+    serve_component(page, widget)
+
+    expect(page.locator('.tabulator-row')).to_have_count(len(df))
+
+    header = page.locator('.tabulator-header-filter input[type="date"]')
+    expect(header).to_have_count(1)
+    header.fill('2020-01-01')
+    header.dispatch_event('change')
+
+    wait_until(
+        lambda: widget.filters == [
+            {'field': 'datetime', 'type': 'datetime', 'value': '2020-01-01'}
+        ],
+        page,
+    )
+    expect(page.locator('.tabulator-row')).to_have_count(1)
+
+    header.fill('')
+    header.dispatch_event('change')
+
+    wait_until(lambda: widget.filters == [], page)
+    expect(page.locator('.tabulator-row')).to_have_count(len(df))
 
 
 @pytest.mark.parametrize(
