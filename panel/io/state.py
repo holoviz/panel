@@ -287,7 +287,10 @@ class _state(param.Parameterized):
     _session_key_funcs: t.ClassVar[dict[str, Callable[[t.Any], t.Any]]] = {}
 
     # Layout editor
-    _cell_outputs: t.ClassVar[defaultdict[Hashable, list[t.Any]]] = defaultdict(list)
+    _cell_outputs_default: t.ClassVar[defaultdict[Hashable, list[t.Any]]] = defaultdict(list)
+    # Set by NotebookHandler for the notebook being run, so concurrent runs
+    # each collect and render their own outputs.
+    _cell_outputs_run: t.ClassVar[ContextVar[defaultdict[Hashable, list[t.Any]] | None]] = ContextVar('cell_outputs', default=None)
     _cell_layouts: t.ClassVar[defaultdict[Hashable, dict[str, dict]]] = defaultdict(dict)
     _session_outputs: t.ClassVar[WeakKeyDictionary[Document, dict[str, t.Any]]] = WeakKeyDictionary()
 
@@ -1360,6 +1363,11 @@ class _state(param.Parameterized):
                              "of Boolean type.")
         if indicator not in self._indicators:
             self._indicators.append(indicator)
+
+    @property
+    def _cell_outputs(self) -> defaultdict[Hashable, list[t.Any]]:
+        outputs = self._cell_outputs_run.get()
+        return self._cell_outputs_default if outputs is None else outputs
 
     #----------------------------------------------------------------
     # Public Properties
