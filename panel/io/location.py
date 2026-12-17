@@ -339,6 +339,13 @@ class Location(Syncable):
         self.param.watch(self._record_loaded_pathname, ['pathname'])
         self.param.watch(self._update_path_synced, ['pathname'])
 
+    def _update_properties(self, *events: param.parameterized.Event, doc: Document) -> dict[str, t.Any]:
+        # A queued echo of the page's initial URL can run after onload has changed it.
+        if not state._connected.get(doc):
+            reported = self._in_process__events.get(doc, {})
+            events = tuple(e for e in events if e.name not in reported or e.new is not reported[e.name])
+        return super()._update_properties(*events, doc=doc)
+
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         msg = super()._process_param_change(params)
         if any(p in msg for p in ('pathname', 'search', 'hash')):

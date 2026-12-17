@@ -81,6 +81,26 @@ def test_location_query_params_omits_blank_values(location):
     assert location.query_params == {'integer': 1}
 
 
+async def test_location_initial_query_does_not_overwrite_onload(server_document, location):
+    server_document.session_context.server_context = None
+    server_document.session_context.session._subscribed_connections = set()
+    server_document.session_context.session._pending_writes = []
+    obj = SyncParameterized(integer=1)
+    location.sync(obj, ['integer'])
+    model = location.get_root(server_document)
+    state.onload(lambda: obj.param.update(integer=2))
+
+    model.search = ''
+    timeout, = server_document.session_callbacks
+    await timeout.callback()
+    state._on_load(server_document)
+    assert model.search == '?integer=2'
+    for callback in server_document.session_callbacks:
+        callback.callback()
+
+    assert model.search == location.search == '?integer=2'
+
+
 def test_location_sync_query_init(location):
     p = SyncParameterized(integer=1, string='abc')
     location.sync(p)
