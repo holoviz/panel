@@ -1208,8 +1208,9 @@ def cache(
         a hash for an object of that type. If provided this will
         override the default hashing function provided by Panel.
     max_items: int or None
-        The maximum items to keep in the cache. Default is None, which does
-        not limit number of items stored in the cache.
+        The maximum items to keep in the cache. Must be non-negative.
+        Set to 0 to disable caching. Default is None, which does not limit
+        the number of items stored in the cache.
     policy: str
         A caching policy when max_items is set, must be one of:
           - FIFO: First in - First out
@@ -1235,6 +1236,8 @@ def cache(
         is cheaper but can return the result cached for a different
         input. Set to False to hash all the data.
     """
+    if max_items is not None and (not isinstance(max_items, int) or max_items < 0):
+        raise ValueError('max_items must be a non-negative integer or None.')
     if policy.lower() not in ('fifo', 'lru', 'lfu'):
         raise ValueError(
             f"Cache policy must be one of 'FIFO', 'LRU' or 'LFU', not {policy}."
@@ -1402,6 +1405,8 @@ def cache(
     if iscoroutinefunction(func):
         @functools.wraps(func)
         async def wrapped_func(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            if max_items == 0:
+                return await t.cast("Awaitable[t.Any]", func(*args, **kwargs))
             func_hash, func_cache, store_lock, hash_value, time, entry = lookup(args, kwargs)
             if entry is not None:
                 if track_usage:
@@ -1413,6 +1418,8 @@ def cache(
     else:
         @functools.wraps(func)
         def wrapped_func(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            if max_items == 0:
+                return func(*args, **kwargs)
             func_hash, func_cache, store_lock, hash_value, time, entry = lookup(args, kwargs)
             if entry is not None:
                 if track_usage:
