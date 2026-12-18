@@ -94,7 +94,7 @@ def test_partial_head_reaches_owner_unconsumed(server, request_head):
 
 
 @pytest.mark.parametrize('version', ['1.0', '1.1'])
-async def test_http_connection_cannot_cross_session_owners(server, version):
+async def test_http_connection_cannot_cross_session_owners(server, version, monkeypatch):
     server.start()
     client = AsyncHTTPClient()
     url = f'http://127.0.0.1:{server.port}/prefix/app'
@@ -103,6 +103,12 @@ async def test_http_connection_cannot_cross_session_owners(server, version):
     owners = server._loop_group.owners
     first, second = owners
     assert owners[first] is not owners[second]
+    handlers = []
+    for sid in (first, second):
+        app = owners[sid].app
+        handler = Mock(wraps=app.find_handler)
+        monkeypatch.setattr(app, 'find_handler', handler)
+        handlers.append(handler)
 
     async def request(*ids):
         reader, writer = await asyncio.open_connection('127.0.0.1', server.port)
@@ -123,6 +129,9 @@ async def test_http_connection_cannot_cross_session_owners(server, version):
 
     await request(first, second)
     await request(second)
+    for handler, sid in zip(handlers, (first, second)):
+        handler.assert_called_once()
+        assert handler.call_args.args[0].query == f'bokeh-session-id={sid}'
     assert len(server.get_sessions()) == 2
 
 
@@ -158,7 +167,7 @@ def test_finished_worker_does_not_receive_connections(server):
 
 def test_pending_limit_evicts_oldest_connection(server, monkeypatch):
     acceptor = server._loop_group.acceptor
-    monkeypatch.setattr(loops, 'MAX_PENDING', 1)
+    monkeypatch.setattr(acceptor, 'max_pending', 1)
     first, second = socket.socketpair()
     with first, second:
         listener = Mock()
@@ -168,7 +177,7 @@ def test_pending_limit_evicts_oldest_connection(server, monkeypatch):
         assert list(acceptor.pending) == [second]
 
 
-def test_partial_head_retries_back_off(server, monkeypatch):
+def test_only_partial_heads_back_off(server, monkeypatch):
     acceptor = server._loop_group.acceptor
     peek = Mock(wraps=acceptor.peek)
     monkeypatch.setattr(acceptor, 'peek', peek)
@@ -177,9 +186,14 @@ def test_partial_head_retries_back_off(server, monkeypatch):
         listener = Mock()
         listener.accept.side_effect = [(reader, ()), BlockingIOError]
         acceptor.accept(listener)
-        writer.sendall(b'GET /')
         now = time.monotonic()
-        delay = acceptor._check_pending(now)
+        acceptor._check_pending(now)
+        acceptor._check_pending(now + 1)
+        peek.assert_not_called()
+        writer.sendall(b'GET /')
+        delay = acceptor._poll(1)
+        peek.assert_called_once()
+        now = peek.call_args.args[2]
         acceptor._check_pending(now + delay / 2)
         assert peek.call_count == 1
         assert acceptor._check_pending(now + delay) > delay

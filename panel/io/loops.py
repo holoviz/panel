@@ -10,6 +10,7 @@ import asyncio
 import logging
 import selectors
 import socket
+import sys
 import threading
 import time
 
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
     from bokeh.server.contexts import ApplicationContext
     from bokeh.server.session import ServerSession
 
+    from .callbacks import PeriodicCallback
     from .server import Server
 
 log = logging.getLogger(__name__)
@@ -101,6 +103,20 @@ def _attach_context(context: ApplicationContext, worker: LoopWorker) -> None:
         # BOKEH UPSTREAM: run process lifecycle hooks only once, on loop zero.
         context.run_load_hook = lambda: None  # type: ignore[method-assign]
         context.run_unload_hook = lambda: None  # type: ignore[method-assign]
+
+
+class _SingleRequestHTTPServer(HTTPServer):
+    def start_request(self, server_conn, request_conn):
+        # Closing the stream alone still lets Tornado dispatch buffered requests.
+        async def read_once(delegate):
+            del request_conn.read_response  # Restore Tornado's method and break the closure cycle.
+            await request_conn.read_response(delegate)
+            if request_conn.stream is not None:  # WebSocket upgrades detach the stream.
+                request_conn.close()
+            return False
+
+        request_conn.read_response = read_once
+        return super().start_request(server_conn, request_conn)
 
 
 class _CloseConnection(OutputTransform):
@@ -188,45 +204,70 @@ class Acceptor:
         self.sockets = sockets
         self.thread = threading.Thread(target=self.run, name='panel-acceptor', daemon=True)
         self.stopped = threading.Event()
+        self.selector = selectors.DefaultSelector()
+        # Windows select() can watch at most 512 sockets, including the listeners.
+        self.max_pending = 512 - len(sockets) if sys.platform == 'win32' else MAX_PENDING
         self.pending: dict[socket.socket, tuple[Any, _Pending]] = {}
 
     def stop(self) -> None:
         self.stopped.set()
         if self.thread.ident is not None:
             self.thread.join()
+        self.selector.close()
         for listener in self.sockets:
             listener.close()
 
     def run(self) -> None:
-        with selectors.DefaultSelector() as selector:
+        try:
             for listener in self.sockets:
-                selector.register(listener, selectors.EVENT_READ)
-            try:
-                timeout = 0.1
-                while not self.stopped.is_set():
-                    for key, _ in selector.select(timeout):
-                        self.accept(key.fileobj)  # type: ignore[arg-type]
-                    timeout = self._check_pending(time.monotonic())
-            finally:
-                for conn in self.pending:
-                    conn.close()
-                self.pending.clear()
+                self.selector.register(listener, selectors.EVENT_READ)
+            timeout = 0.1
+            while not self.stopped.is_set():
+                timeout = self._poll(timeout)
+        finally:
+            for conn in self.pending:
+                conn.close()
+            self.pending.clear()
+
+    def _poll(self, timeout: float) -> float:
+        events = self.selector.select(timeout)
+        now = time.monotonic()
+        for key, _ in events:
+            if key.data is None:
+                self.accept(key.fileobj)  # type: ignore[arg-type]
+            elif key.data.sock in self.pending:
+                self.selector.unregister(key.fileobj)
+                key.data.retry_at = now
+        return self._check_pending(now)
+
+    def _drop(self, conn: socket.socket) -> None:
+        _, pending = self.pending.pop(conn)
+        if not pending.retry_at:
+            self.selector.unregister(conn)
+        conn.close()
 
     def _check_pending(self, now: float) -> float:
         timeout = 0.1
         for conn, (address, pending) in list(self.pending.items()):
             if now >= pending.deadline:
-                conn.close()
-                del self.pending[conn]
+                self._drop(conn)
+                continue
+            timeout = min(timeout, pending.deadline - now)
+            if not pending.retry_at:
                 continue
             if now >= pending.retry_at:
-                if self.peek(conn, address, now):
+                routed = self.peek(conn, address, now)
+                if routed is None:
+                    pending.retry_at = 0
+                    self.selector.register(conn, selectors.EVENT_READ, pending)
+                    continue
+                if routed:
                     del self.pending[conn]
                     continue
                 # MSG_PEEK leaves partial heads readable, so back off between retries.
                 pending.retry_at = now + pending.delay
                 pending.delay = min(pending.delay * 2, _MAX_RETRY)
-            timeout = min(timeout, pending.retry_at - now, pending.deadline - now)
+            timeout = min(timeout, pending.retry_at - now)
         return timeout
 
     def accept(self, listener: socket.socket) -> None:
@@ -239,17 +280,17 @@ class Acceptor:
                 log.exception('Could not accept connection')
                 break
             conn.setblocking(False)
-            if len(self.pending) >= MAX_PENDING:
-                oldest = next(iter(self.pending))
-                del self.pending[oldest]
-                oldest.close()
-            self.pending[conn] = (address, _Pending(conn, time.monotonic() + HEAD_TIMEOUT))
+            if len(self.pending) >= self.max_pending:
+                self._drop(next(iter(self.pending)))
+            pending = _Pending(conn, time.monotonic() + HEAD_TIMEOUT)
+            self.pending[conn] = (address, pending)
+            self.selector.register(conn, selectors.EVENT_READ, pending)
 
-    def peek(self, conn: socket.socket, address: Any, now: float) -> bool:
+    def peek(self, conn: socket.socket, address: Any, now: float) -> bool | None:
         try:
             data = conn.recv(MAX_HEAD_BYTES, socket.MSG_PEEK)
-        except BlockingIOError:
-            return False
+        except BlockingIOError:  # cleanup: ignore[silent-except] Re-arm the selector after a spurious wakeup.
+            return None
         except OSError:
             conn.close()
             return True
@@ -293,7 +334,7 @@ class LoopGroup:
         self._lock = threading.Lock()
         self._next = 0
         self.admin_paths: set[bytes] = set()
-        self._busy_cleanup = None
+        self._busy_cleanup: PeriodicCallback | None = None
         with ExitStack() as cleanup:
             sockets, server._port = bind_sockets(opts.address, opts.port)
             for listener in sockets:
@@ -312,7 +353,7 @@ class LoopGroup:
                 )
                 app.use_xheaders = opts.use_xheaders  # type: ignore[attr-defined]
                 _match_subpath_routes_last(app)
-                http = HTTPServer(app, **http_kwargs)
+                http = _SingleRequestHTTPServer(app, **http_kwargs)
                 self.workers.append(LoopWorker(self, index, app, http))
             primary = self.workers[0]
             primary.io_loop = io_loop or IOLoop.current()
@@ -394,9 +435,9 @@ class LoopGroup:
             return
         # Otherwise the first busy event can bind process cleanup to a worker.
         with state._busy_lock:
-            if state._busy_cleanup_scheduled is None:
-                state._schedule_busy_cleanup()
-                self._busy_cleanup = state._busy_cleanup_scheduled
+            self._busy_cleanup = state._prepare_busy_cleanup()
+        if self._busy_cleanup is not None:
+            self._busy_cleanup.start()
         self.acceptor.thread.start()
 
     def _begin_shutdown(self, wait: bool = True) -> None:
@@ -408,9 +449,10 @@ class LoopGroup:
 
     def _stop_busy_cleanup(self) -> None:
         with state._busy_lock:
-            if self._busy_cleanup is not None and state._busy_cleanup_scheduled is self._busy_cleanup:
-                self._busy_cleanup.stop()
-                type(state)._busy_cleanup_scheduled = None
+            if self._busy_cleanup is None or state._busy_cleanup_scheduled is not self._busy_cleanup:
+                return
+            type(state)._busy_cleanup_scheduled = None
+        self._busy_cleanup.stop()
 
     def stop(self, wait: bool = True) -> None:
         self._begin_shutdown(wait)
