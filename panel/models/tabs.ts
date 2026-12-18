@@ -2,7 +2,7 @@ import type * as p from "@bokehjs/core/properties"
 import * as tabs from "@bokehjs/styles/tabs.css"
 
 import {RangesUpdate} from "@bokehjs/core/bokeh_events"
-import {HasProps} from "@bokehjs/core/has_props"
+import {is_equal} from "@bokehjs/core/util/eq"
 import type {DocumentChangedEvent} from "@bokehjs/document/events"
 import {ModelChangedEvent} from "@bokehjs/document/events"
 import type {Model} from "@bokehjs/model"
@@ -32,17 +32,6 @@ function plots(model: Model): Plot[] {
   return [...model.references()].filter((ref): ref is Plot => ref instanceof Plot)
 }
 
-function has_models(value: unknown): boolean {
-  if (value instanceof HasProps) {
-    return true
-  } else if (Array.isArray(value)) {
-    return value.some(has_models)
-  } else if (value instanceof Map) {
-    return [...value.values()].some(has_models)
-  }
-  return false
-}
-
 function range_values(plot: Plot): number[] {
   const {x_range, y_range} = plot
   return [x_range.start, x_range.end, y_range.start, y_range.end]
@@ -57,12 +46,11 @@ export class TabsView extends BkTabsView {
   // in another tab changes the ranges they share.
   private _hidden_ranges: Map<Plot, number[]> = new Map()
 
-  // Collecting the plots walks every model below a tab, so it is only
-  // redone when a change in the document adds or removes models
+  // A property can lose its last reference even when its new value contains no models.
   private _tab_plots: Map<Model, Plot[]> | null = null
 
   private _on_document_change = (event: DocumentChangedEvent): void => {
-    if (this._tab_plots != null && event instanceof ModelChangedEvent && has_models(event.value)) {
+    if (this._tab_plots != null && event instanceof ModelChangedEvent && event.model.property(event.attr).may_have_refs) {
       this._tab_plots = null
       // A plot added to a hidden tab needs its ranges recorded before
       // they can change
@@ -126,7 +114,12 @@ export class TabsView extends BkTabsView {
         const current = range_values(plot)
         if (tab.child !== active) {
           hidden_ranges.set(plot, previous ?? current)
-        } else if (previous != null && previous.some((value, i) => value !== current[i])) {
+        } else if (previous == null || is_equal(previous, current)) {
+          continue
+        } else if (!current.every(Number.isFinite)) {
+          // Layout may still need to resolve the unlinked axis.
+          hidden_ranges.set(plot, previous)
+        } else {
           const [x0, x1, y0, y1] = current
           plot.trigger_event(new RangesUpdate(x0, x1, y0, y1))
         }
