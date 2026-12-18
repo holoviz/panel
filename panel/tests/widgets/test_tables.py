@@ -25,7 +25,7 @@ from packaging.version import Version
 
 from panel.depends import bind
 from panel.io.state import set_curdoc
-from panel.models.tabulator import CellClickEvent, TableEditEvent
+from panel.models.tabulator import CellClickEvent, SelectionEvent, TableEditEvent
 from panel.tests.util import (
     async_wait_until, mpl_available, serve_and_request, wait_until,
 )
@@ -376,6 +376,28 @@ def test_tabulator_selection_resets():
     for i in reversed(range(len(df))):
         table.value = df.iloc[:i]
         assert table.selection == list(range(i))
+
+
+def test_tabulator_selectable_limit_keeps_selection(document, comm):
+    df = makeMixedDataFrame()
+    table = Tabulator(
+        df, pagination="remote", page_size=4, selectable=3,
+    )
+    model = table.get_root(document, comm)
+
+    def select(indices, selected=True, flush=False):
+        table._process_event(SelectionEvent(model, indices, selected, flush))
+
+    select([0], flush=True)
+    assert table.selection == [0]
+    select([1])
+    assert table.selection == [0, 1]
+    select([2])
+    assert table.selection == [0, 1, 2]
+    select([3])
+    assert table.selection == [1, 2, 3]
+    select([1], selected=False)
+    assert table.selection == [2, 3]
 
 
 def test_tabulator_selected_dataframe():
