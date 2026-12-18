@@ -2,6 +2,7 @@ import datetime as dt
 import decimal
 import enum
 import fractions
+import functools
 import gc
 import io
 import ipaddress
@@ -1465,3 +1466,264 @@ def test_per_session_cache_cleared_for_destroyed_session_only(monkeypatch):
     for callback in docs[1].session_destroyed_callbacks:
         callback(MockSessionContext(docs[1]))
     assert len(state._memoize_cache) == len(cache_module._STORE_LOCKS) == 1
+
+
+@pytest.mark.parametrize('clear_caches', [False, True], ids=['no_clear', 'clear_caches'])
+@pytest.mark.parametrize('with_session', [False, True], ids=['plain_doc', 'session_doc'])
+def test_custom_hash_funcs_released_with_discarded_document(clear_caches, with_session):
+    """Discarded per-session decorators with custom hashers must not pin documents."""
+    def run():
+        doc = Document()
+        if with_session:
+            doc._session_context = lambda doc=doc: MockSessionContext(doc)
+        hasher = lambda i: str(i + len(doc.roots)).encode()
+        with set_curdoc(doc):
+            @cache(per_session=True, hash_funcs={int: hasher})
+            def identity(i):
+                return i
+
+            assert identity(1) == 1
+        if with_session:
+            for callback in list(doc.session_destroyed_callbacks):
+                callback(MockSessionContext(doc))
+        return weakref.ref(doc), weakref.ref(identity), weakref.ref(hasher)
+
+    refs = [run() for _ in range(10)]
+    if clear_caches:
+        state.clear_caches()
+    gc.collect()
+    assert sum(doc_ref() is not None for doc_ref, _, _ in refs) == 0
+    assert sum(fn_ref() is not None for _, fn_ref, _ in refs) == 0
+    assert sum(h_ref() is not None for _, _, h_ref in refs) == 0
+
+
+def test_compute_hash_custom_hasher_not_retained():
+    """Direct compute_hash calls with custom hashers must not retain closures."""
+    def run():
+        doc = Document()
+        hasher = lambda i: str(i + len(doc.roots)).encode()
+        assert compute_hash(function_with_args, {int: hasher}, (1,), {})
+        return weakref.ref(doc), weakref.ref(hasher)
+
+    doc_ref, hasher_ref = run()
+    gc.collect()
+    assert doc_ref() is None
+    assert hasher_ref() is None
+
+
+def test_custom_hash_funcs_reuse_and_invalidation(monkeypatch):
+    """Per-wrapper custom tables must reuse on repeated hits and invalidate on registry or mapping changes."""
+    class Tagged:
+        def __init__(self, tag):
+            self.tag = tag
+
+    builds = 0
+    orig_init = cache_module._HashTables.__init__
+
+    def count_init(self, *args, **kwargs):
+        nonlocal builds
+        builds += 1
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(cache_module._HashTables, '__init__', count_init)
+
+    first_hasher = lambda i: b'same'
+    first_ref = weakref.ref(first_hasher)
+    custom = {int: first_hasher}
+    calls = []
+
+    @cache(hash_funcs=custom)
+    def combine(i, tagged):
+        calls.append((i, tagged.tag))
+        return (i, tagged.tag)
+
+    # Decoration builds the custom table once and repeated calls reuse it.
+    assert builds == 1
+    t1 = Tagged('a')
+    assert combine(1, t1) == (1, 'a')
+    assert combine(2, t1) == (1, 'a')
+    assert combine(3, t1) == (1, 'a')
+    assert calls == [(1, 'a')]
+    assert builds == 1
+
+    # Registry mutation invalidates the wrapper's cached custom table.
+    cache_module._hash_funcs[Tagged] = lambda obj: obj.tag.encode()
+    try:
+        builds_after_registry = builds
+        assert combine(4, Tagged('a')) == (4, 'a')
+        assert combine(5, Tagged('a')) == (4, 'a')
+        assert calls == [(1, 'a'), (4, 'a')]
+        assert builds == builds_after_registry + 1
+    finally:
+        del cache_module._hash_funcs[Tagged]
+
+    builds_after_delete = builds
+    t3 = Tagged('a')
+    assert combine(6, t3) == (6, 'a')
+    assert combine(7, t3) == (6, 'a')
+    assert builds == builds_after_delete + 1
+
+    # Replacing a custom entry invalidates and releases the old hasher.
+    second_hasher = lambda i: str(i).encode()
+    second_ref = weakref.ref(second_hasher)
+    custom[int] = second_hasher
+    del first_hasher
+    builds_before_swap = builds
+    assert combine(8, t3) == (8, 'a')
+    assert combine(9, t3) == (9, 'a')
+    assert builds == builds_before_swap + 1
+    gc.collect()
+    assert first_ref() is None
+
+    # Clearing the mapping reverts to default hashers and releases the cached table.
+    custom.clear()
+    del second_hasher
+    assert combine(10, t3) == (10, 'a')
+    gc.collect()
+    assert second_ref() is None
+
+
+def test_custom_hash_funcs_unhashable_callable(monkeypatch):
+    """Unhashable custom hashers must work, reuse cached tables, and collect with the wrapper."""
+    class UnhashableHasher:
+        __hash__ = None  # type: ignore[assignment]
+
+        def __init__(self, doc):
+            self.doc = doc
+
+        def __call__(self, value):
+            return f'custom:{len(self.doc.roots)}'.encode()
+
+    builds = 0
+    orig_init = cache_module._HashTables.__init__
+
+    def count_init(self, *args, **kwargs):
+        nonlocal builds
+        builds += 1
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(cache_module._HashTables, '__init__', count_init)
+
+    def make_and_run():
+        doc = Document()
+        hasher = UnhashableHasher(doc)
+        partial_hasher = functools.partial(lambda prefix, s: prefix[0] + s.encode(), [b'p:'])
+        calls = []
+
+        @cache(hash_funcs={int: hasher, str: partial_hasher})
+        def f(i, s):
+            calls.append((i, s))
+            return (i, s)
+
+        assert f(1, 'a') == (1, 'a')
+        assert f(2, 'a') == (1, 'a')
+        assert f(3, 'b') == (3, 'b')
+        assert calls == [(1, 'a'), (3, 'b')]
+        assert builds == 1
+        return weakref.ref(doc), weakref.ref(f), weakref.ref(hasher)
+
+    doc_ref, fn_ref, hasher_ref = make_and_run()
+    gc.collect()
+    assert doc_ref() is None
+    assert fn_ref() is None
+    assert hasher_ref() is None
+
+
+def test_custom_hash_funcs_nested_and_concurrent_isolation():
+    """Nested and concurrent custom-hasher calls must stay isolated across wrappers and registry updates."""
+    class Inner:
+        pass
+
+    class Transient:
+        pass
+
+    @cache(hash_funcs={str: lambda s: b'inner'})
+    def inner_cached(s):
+        return s
+
+    @cache
+    def default_cached(s):
+        return s
+
+    seen = []
+
+    def outer_inner_hasher(obj):
+        # Inner calls must not inherit outer's int/str hashers.
+        seen.append((inner_cached('x'), inner_cached('y'), default_cached('x'), default_cached('y')))
+        # After inner calls return, outer's custom hashers remain active.
+        assert hashes_equal('a', 'b')
+        return b'obj'
+
+    @cache(hash_funcs={str: lambda s: b'outer', Inner: outer_inner_hasher})
+    def outer_cached(obj, s):
+        return s
+
+    assert outer_cached(Inner(), 'first') == 'first'
+    assert outer_cached(Inner(), 'second') == 'first'
+    assert seen == [('x', 'x', 'x', 'y'), ('x', 'x', 'x', 'y')]
+
+    @cache(hash_funcs={int: lambda i: b'collapsed'})
+    def collapsed(i):
+        return i
+
+    @cache(hash_funcs={int: lambda i: str(i).encode()})
+    def distinct(i):
+        return i
+
+    @cache
+    def plain(i):
+        return i
+
+    # Prime the collapsed cache before concurrent threads contend on it.
+    assert collapsed(0) == 0
+
+    barrier = threading.Barrier(5)
+    errors = []
+
+    def run_collapsed():
+        barrier.wait(5)
+        for i in range(1, 200):
+            try:
+                assert collapsed(i) == 0
+            except Exception as e:
+                errors.append(e)
+
+    def run_distinct():
+        barrier.wait(5)
+        for i in range(200):
+            try:
+                assert distinct(i) == i
+            except Exception as e:
+                errors.append(e)
+
+    def run_plain():
+        barrier.wait(5)
+        for i in range(200):
+            try:
+                assert plain(i) == i
+            except Exception as e:
+                errors.append(e)
+
+    def mutate_registry():
+        barrier.wait(5)
+        for i in range(50):
+            try:
+                cache_module._hash_funcs[Transient] = lambda obj, n=i: str(n).encode()
+                cache_module._hash_funcs.pop(Transient, None)
+            except Exception as e:
+                errors.append(e)
+
+    threads = [
+        threading.Thread(target=run_collapsed),
+        threading.Thread(target=run_distinct),
+        threading.Thread(target=run_plain),
+        threading.Thread(target=run_distinct),
+        threading.Thread(target=mutate_registry),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    cache_module._hash_funcs.pop(Transient, None)
+
+    assert errors == []

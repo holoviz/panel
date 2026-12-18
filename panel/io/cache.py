@@ -82,12 +82,6 @@ _DEFAULT_SCALAR_HASHERS: dict[type, Callable[[t.Any], bytes]] = {}
 
 _HASH_FUNC_CACHE_MAX_ITEMS = 1024
 
-# Tables for the custom hash_funcs of cached functions, keyed by the
-# registry version and the custom entries
-_CUSTOM_TABLES: dict[tuple, _HashTables] = {}
-
-_CUSTOM_TABLES_MAX_ITEMS = 64
-
 # Bounds the number of cache buckets a decorated function remembers,
 # which grows with the sessions seen when caching per session
 _MAX_BUCKETS = 256
@@ -488,10 +482,11 @@ class _HashTables:
     hash computed concurrently always sees one consistent set.
     """
 
-    __slots__ = ('func_cache', 'funcs', 'repr_fast_path', 'scalar_hashers', 'scan_entries')
+    __slots__ = ('func_cache', 'funcs', 'repr_fast_path', 'scalar_hashers', 'scan_entries', 'version')
 
-    def __init__(self, funcs: dict[_HashFuncKey, _HashFuncValue]):
+    def __init__(self, funcs: dict[_HashFuncKey, _HashFuncValue], version: int = 0):
         self.funcs = funcs
+        self.version = version
         # Memo of _find_hash_func results for types whose lookup does
         # not depend on the instance
         self.func_cache: dict[type, Callable[[t.Any], bytes] | None] = {}
@@ -521,27 +516,46 @@ _REGISTRY_VERSION = 0
 
 def _rebuild_hash_tables():
     global _DEFAULT_TABLES, _REGISTRY_VERSION
-    _DEFAULT_TABLES = _HashTables(dict(_hash_funcs))
     _REGISTRY_VERSION += 1
+    _DEFAULT_TABLES = _HashTables(dict(_hash_funcs), version=_REGISTRY_VERSION)
 
 def _custom_tables(hash_funcs) -> _HashTables:
+    default_tables = _DEFAULT_TABLES
+    return _HashTables({**default_tables.funcs, **hash_funcs}, version=default_tables.version)
+
+class _CustomTables:
     """
-    Returns the tables for the registry overlaid with custom hash
-    functions, memoized since a cached function passes the same ones
-    on every call.
+    Caches custom _HashTables on the decorated wrapper so custom hash
+    functions and anything they close over are freed with the wrapper.
     """
-    try:
-        key = (_REGISTRY_VERSION, tuple(hash_funcs.items()))
-        tables = _CUSTOM_TABLES.get(key)
-    except TypeError:
-        key, tables = None, None
-    if tables is None:
-        tables = _HashTables({**_DEFAULT_TABLES.funcs, **hash_funcs})
-        if key is not None:
-            if len(_CUSTOM_TABLES) >= _CUSTOM_TABLES_MAX_ITEMS:
-                _CUSTOM_TABLES.clear()
-            _CUSTOM_TABLES[key] = tables
-    return tables
+
+    __slots__ = ('_cache',)
+
+    def __init__(self) -> None:
+        self._cache: tuple[int, tuple[tuple[t.Any, t.Any], ...], _HashTables] | None = None
+
+    def get(self, hash_funcs) -> _HashTables | None:
+        if not hash_funcs:
+            self._cache = None
+            return None
+        default_tables = _DEFAULT_TABLES
+        version = default_tables.version
+        items = tuple(hash_funcs.items())
+        if not items:
+            self._cache = None
+            return None
+        cached = self._cache
+        if cached is not None and cached[0] == version:
+            cached_items = cached[1]
+            if len(items) == len(cached_items):
+                for (k1, v1), (k2, v2) in zip(items, cached_items):
+                    if k1 is not k2 or v1 is not v2:
+                        break
+                else:
+                    return cached[2]
+        tables = _HashTables({**default_tables.funcs, **dict(items)}, version=version)
+        self._cache = (version, items, tables)
+        return tables
 
 _rebuild_hash_tables()
 
@@ -771,7 +785,13 @@ def _cleanup_ttl(cache, ttl, time):
 @contextmanager
 def _hash_context(hash_funcs, approximate=True):
     token = _APPROXIMATE.set(approximate)
-    tables_token = _HASH_TABLES.set(_custom_tables(hash_funcs) if hash_funcs else None)
+    if isinstance(hash_funcs, _HashTables):
+        tables = hash_funcs
+    elif hash_funcs:
+        tables = _custom_tables(hash_funcs)
+    else:
+        tables = None
+    tables_token = _HASH_TABLES.set(tables)
     try:
         yield
     finally:
@@ -785,6 +805,35 @@ def _hash_arguments(args, kwargs):
     if kwargs:
         hasher.update(_generate_hash(kwargs))
     return hasher.hexdigest()
+
+def _compute_hash(func, hash_funcs, args, kwargs, approximate=True, tables=None):
+    # Memoizing is only sound if the key describes the arguments
+    # unambiguously and the hash functions applied to them are the
+    # default ones, since custom hash functions may compute a different
+    # hash for the very same arguments.
+    key = _INDETERMINATE
+    if not hash_funcs and tables is None:
+        args_key = _key(args)
+        if args_key is not _INDETERMINATE:
+            kwargs_key = _key(kwargs)
+            if kwargs_key is not _INDETERMINATE:
+                key = (func, args_key, kwargs_key, approximate)
+                try:
+                    hash_value = _HASH_MAP.get(key)
+                except TypeError:
+                    # The callable itself is not hashable
+                    key = _INDETERMINATE
+                else:
+                    if hash_value is not None:
+                        return hash_value
+    if tables is not None or hash_funcs or _APPROXIMATE.get() != approximate or _HASH_TABLES.get() is not None:
+        with _hash_context(tables if tables is not None else hash_funcs, approximate):
+            hash_value = _hash_arguments(args, kwargs)
+    else:
+        hash_value = _hash_arguments(args, kwargs)
+    if key is not _INDETERMINATE:
+        _memoize_hash(key, hash_value)
+    return hash_value
 
 #---------------------------------------------------------------------
 # Public API
@@ -808,33 +857,7 @@ def compute_hash(func, hash_funcs, args, kwargs, approximate=True):
         Whether DataFrames, Series and arrays above 100k rows (or
         elements) may be hashed from a sample of their contents.
     """
-    # Memoizing is only sound if the key describes the arguments
-    # unambiguously and the hash functions applied to them are the
-    # default ones, since custom hash functions may compute a different
-    # hash for the very same arguments.
-    key = _INDETERMINATE
-    if not hash_funcs:
-        args_key = _key(args)
-        if args_key is not _INDETERMINATE:
-            kwargs_key = _key(kwargs)
-            if kwargs_key is not _INDETERMINATE:
-                key = (func, args_key, kwargs_key, approximate)
-                try:
-                    hash_value = _HASH_MAP.get(key)
-                except TypeError:
-                    # The callable itself is not hashable
-                    key = _INDETERMINATE
-                else:
-                    if hash_value is not None:
-                        return hash_value
-    if hash_funcs or _APPROXIMATE.get() != approximate or _HASH_TABLES.get() is not None:
-        with _hash_context(hash_funcs, approximate):
-            hash_value = _hash_arguments(args, kwargs)
-    else:
-        hash_value = _hash_arguments(args, kwargs)
-    if key is not _INDETERMINATE:
-        _memoize_hash(key, hash_value)
-    return hash_value
+    return _compute_hash(func, hash_funcs, args, kwargs, approximate)
 
 @t.overload
 def cache(
@@ -944,7 +967,6 @@ def cache(
     if cache_path is None:
         cache_path = config.cache_path
 
-    hash_funcs = hash_funcs or {}
     if func is None:
         def decorator(func: Callable[_P, _R]) -> _CachedFunc[Callable[_P, _R]]:
             return cache(
@@ -959,11 +981,13 @@ def cache(
                 approximate=approximate,
             )
         return decorator
+    custom_tables = _CustomTables() if hash_funcs is not None else None
+    hash_funcs = {} if hash_funcs is None else hash_funcs
     func_hashes = [None] # noqa
 
     # Computed once so that mutating or rebinding a captured value does
     # not move the function to a different cache.
-    with _hash_context(hash_funcs, approximate):
+    with _hash_context(custom_tables.get(hash_funcs) if custom_tables is not None else None, approximate):
         closure_key = _closure_key(func)
 
     # If the function is defined inside a bokeh/panel application it is
@@ -1010,7 +1034,8 @@ def cache(
             dinfo = getattr(wrapped_func, '_dinfo', {})
             hash_args = tuple(getattr(args[0], d) for d in dinfo.get('dependencies', ())) + args[1:]
             hash_kwargs = dict(dinfo.get('kw', {}), **kwargs)
-        hash_value = compute_hash(func, hash_funcs, hash_args, hash_kwargs, approximate)
+        tables = custom_tables.get(hash_funcs) if custom_tables is not None else None
+        hash_value = _compute_hash(func, hash_funcs, hash_args, hash_kwargs, approximate, tables)
 
         time = _TIME_FN()
 
