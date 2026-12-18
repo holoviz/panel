@@ -4,7 +4,12 @@ import socket
 import sys
 import time
 
+from email.message import Message
+from http.cookiejar import CookieJar
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock, patch
+from urllib.request import Request
 
 import pytest
 
@@ -18,12 +23,14 @@ import panel.io.sticky as sticky
 
 from panel.io.application import Application as PanelApplication
 from panel.io.server import Server
+from panel.io.state import state
 from panel.io.sticky import (
     MAX_HEAD_BYTES, StickyDispatcher, StickyWorker, choose_worker,
-    parse_request_head, session_id_from_protocols, sticky_supported,
-    worker_cookie, worker_index,
+    cookie_transform, parse_request_head, session_id_from_protocols,
+    sticky_supported, worker_cookie, worker_index,
 )
 from panel.tests.util import unix_only
+from panel.util import edit_readonly
 
 
 def test_parse_request_head_incomplete():
@@ -140,9 +147,211 @@ def test_choose_worker_websocket_session_on_dead_worker():
     assert choose_worker(head, [True, False], [3, 0], {session_id: 1}) == 0
 
 
+def _parse_cookie_path(header: str) -> str:
+    msg = Message()
+    msg['Set-Cookie'] = header
+    jar = CookieJar()
+    response: Any = SimpleNamespace(info=lambda: msg)
+    jar.extract_cookies(response, Request('http://localhost/'))
+    cookies = list(jar)
+    assert len(cookies) == 1
+    return cookies[0].path
+
+
 def test_worker_cookie():
     assert worker_cookie(1, '/prefix') == 'panel_worker=1; Path=/prefix; HttpOnly; SameSite=Lax'
     assert worker_cookie(0, '') == 'panel_worker=0; Path=/; HttpOnly; SameSite=Lax'
+    assert (
+        worker_cookie(1, '/proxy/app', secure=True)
+        == 'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax; Secure'
+    )
+    encoded_non_ascii = worker_cookie(1, '/東京/app')
+    assert encoded_non_ascii == 'panel_worker=1; Path=/%E6%9D%B1%E4%BA%AC/app; HttpOnly; SameSite=Lax'
+    assert _parse_cookie_path(encoded_non_ascii) == '/%E6%9D%B1%E4%BA%AC/app'
+    assert worker_cookie(1, '/%E6%9D%B1%E4%BA%AC/app') == encoded_non_ascii
+    assert worker_cookie(1, '/über/app') == 'panel_worker=1; Path=/%C3%BCber/app; HttpOnly; SameSite=Lax'
+    assert worker_cookie(1, '/my app/app') == 'panel_worker=1; Path=/my%20app/app; HttpOnly; SameSite=Lax'
+    encoded_semicolon = worker_cookie(1, '/proxy%3Bv=1/app')
+    assert encoded_semicolon == 'panel_worker=1; Path=/proxy%3Bv=1/app; HttpOnly; SameSite=Lax'
+    assert _parse_cookie_path(encoded_semicolon) == '/proxy%3Bv=1/app'
+    assert worker_cookie(1, '/team{1}') == 'panel_worker=1; Path=/team%7B1%7D; HttpOnly; SameSite=Lax'
+    assert worker_cookie(1, '/team%7B1%7D') == 'panel_worker=1; Path=/team%7B1%7D; HttpOnly; SameSite=Lax'
+    assert worker_cookie(1, '/team^1') == 'panel_worker=1; Path=/team%5E1; HttpOnly; SameSite=Lax'
+    assert worker_cookie(1, '/team%5E1') == 'panel_worker=1; Path=/team%5E1; HttpOnly; SameSite=Lax'
+    assert (
+        worker_cookie(1, '/a"b<c>d`e?f#g\\h')
+        == 'panel_worker=1; Path=/a%22b%3Cc%3Ed%60e%3Ff%23g%5Ch; HttpOnly; SameSite=Lax'
+    )
+    assert worker_cookie(1, '/team[1]|v=1') == 'panel_worker=1; Path=/team[1]%7Cv=1; HttpOnly; SameSite=Lax'
+    for bad in ('/proxy;v=1/app', '/bad\r\npath', '/bad\tpath', '/bad\x7fpath'):
+        with pytest.raises(ValueError, match='Unrepresentable cookie path'):
+            worker_cookie(1, bad)
+
+
+@pytest.mark.parametrize(
+    ('prefix', 'configured_root', 'req_root', 'use_xheaders', 'req_headers', 'protocol', 'expected', 'expected_path'),
+    [
+        ('', '', None, False, {}, 'http', 'panel_worker=1; Path=/; HttpOnly; SameSite=Lax', '/'),
+        ('/app', '', None, False, {}, 'http', 'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax', '/app'),
+        ('/app', '/proxy/', None, False, {}, 'http', 'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax', '/proxy/app'),
+        ('', '/proxy/', None, False, {}, 'http', 'panel_worker=1; Path=/proxy; HttpOnly; SameSite=Lax', '/proxy'),
+        (
+            '/app', '/proxy/', None, True,
+            {'X-Forwarded-Prefix': '/other'}, 'http',
+            'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax', '/proxy/app',
+        ),
+        (
+            '/app', '/proxy/', '/asgi', True,
+            {'X-Forwarded-Prefix': '/other'}, 'http',
+            'panel_worker=1; Path=/asgi/app; HttpOnly; SameSite=Lax', '/asgi/app',
+        ),
+        (
+            '/app', '', None, True,
+            {'X-Forwarded-Prefix': '/proxy'}, 'http',
+            'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax', '/proxy/app',
+        ),
+        (
+            '/app', '', None, True,
+            {'X-Script-Name': '/proxy'}, 'http',
+            'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax', '/proxy/app',
+        ),
+        (
+            '', '', None, True,
+            {'X-Forwarded-Prefix': '/proxy', 'X-Forwarded-Proto': 'https'}, 'http',
+            'panel_worker=1; Path=/proxy; HttpOnly; SameSite=Lax; Secure', '/proxy',
+        ),
+        (
+            '/app', '', None, True,
+            {'X-Forwarded-Prefix': '//evil.com'}, 'http',
+            'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax', '/app',
+        ),
+        (
+            '/app', '', None, False,
+            {'X-Forwarded-Prefix': '/proxy', 'X-Forwarded-Proto': 'https'}, 'http',
+            'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax', '/app',
+        ),
+        (
+            '/app', '', None, False, {}, 'https',
+            'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax; Secure', '/app',
+        ),
+        (
+            '/app', '/東京/', None, False, {}, 'http',
+            'panel_worker=1; Path=/%E6%9D%B1%E4%BA%AC/app; HttpOnly; SameSite=Lax', '/%E6%9D%B1%E4%BA%AC/app',
+        ),
+        (
+            '/app', '/%E6%9D%B1%E4%BA%AC/', None, False, {}, 'http',
+            'panel_worker=1; Path=/%E6%9D%B1%E4%BA%AC/app; HttpOnly; SameSite=Lax', '/%E6%9D%B1%E4%BA%AC/app',
+        ),
+        (
+            '/app', '/team{1}/', None, False, {}, 'http',
+            'panel_worker=1; Path=/team%7B1%7D/app; HttpOnly; SameSite=Lax', '/team%7B1%7D/app',
+        ),
+        (
+            '/app', '/team%7B1%7D/', None, False, {}, 'http',
+            'panel_worker=1; Path=/team%7B1%7D/app; HttpOnly; SameSite=Lax', '/team%7B1%7D/app',
+        ),
+        (
+            '/app', '/team^1/', None, False, {}, 'http',
+            'panel_worker=1; Path=/team%5E1/app; HttpOnly; SameSite=Lax', '/team%5E1/app',
+        ),
+        (
+            '/app', '/team%5E1/', None, False, {}, 'http',
+            'panel_worker=1; Path=/team%5E1/app; HttpOnly; SameSite=Lax', '/team%5E1/app',
+        ),
+        (
+            '/app', '', None, True,
+            {'X-Forwarded-Prefix': '/proxy%3Bv=1'}, 'http',
+            'panel_worker=1; Path=/proxy%3Bv=1/app; HttpOnly; SameSite=Lax', '/proxy%3Bv=1/app',
+        ),
+        (
+            '/app', '', None, True,
+            {'X-Forwarded-Prefix': '/proxy;v=1'}, 'http',
+            None, None,
+        ),
+        (
+            '/app', '/proxy;v=1/', None, False, {}, 'http',
+            None, None,
+        ),
+        (
+            '/app', '/bad\r\npath/', None, False, {}, 'http',
+            None, None,
+        ),
+    ],
+    ids=[
+        'default',
+        'prefix-only',
+        'explicit-root-with-prefix',
+        'explicit-root-only',
+        'explicit-root-wins-over-forwarded',
+        'request-root-wins-over-base-url',
+        'forwarded-prefix-with-prefix',
+        'script-name-with-prefix',
+        'forwarded-prefix-and-https',
+        'invalid-forwarded-prefix-ignored',
+        'untrusted-headers-ignored',
+        'direct-https',
+        'non-ascii-root-path',
+        'pre-encoded-non-ascii-root-path',
+        'raw-braces-root-path',
+        'pre-encoded-braces-root-path',
+        'raw-caret-root-path',
+        'pre-encoded-caret-root-path',
+        'encoded-semicolon-preserved',
+        'semicolon-forwarded-prefix-skipped',
+        'semicolon-root-path-skipped',
+        'ctl-root-path-skipped',
+    ],
+)
+def test_cookie_transform_public_path_and_secure(
+    prefix, configured_root, req_root, use_xheaders, req_headers, protocol, expected, expected_path
+):
+    """Worker cookie resolves public path (explicit root > trusted forwarded prefix > prefix) and Secure."""
+    original_base_url = state._base_url
+    try:
+        with edit_readonly(state):
+            state.base_url = configured_root
+        app = SimpleNamespace(prefix=prefix, use_xheaders=use_xheaders)
+        transform_cls = cookie_transform(1, prefix, application=app)
+        request = HTTPServerRequest(
+            start_line=RequestStartLine('GET', '/app', 'HTTP/1.1'),
+            headers=HTTPHeaders({'Host': 'localhost', **req_headers}),
+        )
+        request.protocol = protocol
+        if req_root is not None:
+            request.root_path = req_root
+        headers = HTTPHeaders()
+        transform_cls(request).transform_first_chunk(200, headers, b'', True)
+        assert headers.get('Set-Cookie') == expected
+        if expected_path is not None:
+            assert _parse_cookie_path(headers['Set-Cookie']) == expected_path
+    finally:
+        with edit_readonly(state):
+            state.base_url = original_base_url
+
+
+def test_cookie_transform_default_application():
+    """cookie_transform works without an explicit application object."""
+    transform_cls = cookie_transform(1, '/app')
+    request = HTTPServerRequest(
+        start_line=RequestStartLine('GET', '/app', 'HTTP/1.1'),
+        headers=HTTPHeaders({'Host': 'localhost'}),
+    )
+    headers = HTTPHeaders()
+    transform_cls(request).transform_first_chunk(200, headers, b'', True)
+    assert headers.get('Set-Cookie') == 'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax'
+
+
+def test_cookie_transform_skips_when_matching_cookie_present():
+    """Worker cookie is not re-emitted when the request already carries the worker's index."""
+    app = SimpleNamespace(prefix='/app', use_xheaders=True)
+    transform_cls = cookie_transform(1, '/app', application=app)
+    request = HTTPServerRequest(
+        start_line=RequestStartLine('GET', '/app', 'HTTP/1.1'),
+        headers=HTTPHeaders({'Host': 'localhost', 'Cookie': 'panel_worker=1', 'X-Forwarded-Prefix': '/proxy'}),
+    )
+    headers = HTTPHeaders()
+    transform_cls(request).transform_first_chunk(200, headers, b'', True)
+    assert 'Set-Cookie' not in headers
 
 
 @pytest.fixture
