@@ -16,6 +16,7 @@ import weakref
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from unittest.mock import patch
 from urllib.parse import urljoin
 
 import param
@@ -273,8 +274,6 @@ def test_server_doc_page_is_not_cached():
     assert r.headers.get('Cache-Control') == 'no-store'
 
 def test_warn_if_ws_token_too_large():
-    from unittest.mock import patch
-
     from panel.io import server as _server
 
     _server._ws_token_size_warned.clear()
@@ -1166,10 +1165,11 @@ def test_server_session_is_not_bound_without_auth():
 
 
 def test_server_guest_session_reconnects():
-    port = _serve_with_auth(oauth_optional=True)
-    guest = requests.Session()
-    token = _page_token(port, 'app', guest)
-    assert asyncio.run(_ws_open(port, 'app', token, guest)) == 'ACK'
+    with config.set():
+        port = _serve_with_auth(oauth_optional=True)
+        guest = requests.Session()
+        token = _page_token(port, 'app', guest)
+        assert asyncio.run(_ws_open(port, 'app', token, guest)) == 'ACK'
 
 
 FORGED_CONTEXT = {
@@ -1547,28 +1547,33 @@ def test_server_schedule_at_callable(server_implementation):
 
 
 def test_server_schedule_from_thread_while_loop_idle(server_implementation):
-    state.cache['at'] = []
-    def periodic_cb():
-        state.cache['at'].append(dt.datetime.now())
-
-    scheduled = []
+    docs = []
+    fired = {}
 
     def app():
-        doc = state.curdoc
-
-        def schedule():
-            time.sleep(0.5)
-            with set_curdoc(doc):
-                scheduled.append(dt.datetime.now() + dt.timedelta(seconds=0.3))
-                state.schedule_task('periodic', periodic_cb, at=scheduled[0])
-
-        threading.Thread(target=schedule, daemon=True).start()
+        docs.append(state.curdoc)
         return '# state.schedule test'
 
     serve_and_request(app)
 
-    wait_until(lambda: len(state.cache['at']) == 1)
-    assert abs(state.cache['at'][0] - scheduled[0]) < dt.timedelta(seconds=0.2)
+    def record(name):
+        fired[name] = time.monotonic()
+
+    with set_curdoc(docs[0]):
+        loop = state._ioloop
+        if isinstance(loop, IOLoop):
+            loop = loop.asyncio_loop
+        delay = 0.3
+        deadline = loop.time() + delay
+        at = dt.datetime.now() + dt.timedelta(seconds=delay)
+        # The reference timer must not supply a wakeup that Panel missed.
+        with patch.object(loop, 'call_soon_threadsafe', wraps=loop.call_soon_threadsafe) as wakeup:
+            state.schedule_task('periodic', partial(record, 'panel'), at=at)
+            wakeup.assert_called()
+        loop.call_soon_threadsafe(loop.call_at, deadline, record, 'reference')
+
+    wait_until(lambda: len(fired) == 2)
+    assert abs(fired['panel'] - fired['reference']) < 0.2
 
 
 @pytest.mark.xdist_group(name="server")
