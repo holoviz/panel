@@ -510,6 +510,7 @@ def test_serve_page_config(server, tmp_path):
     ['--plugins', 'some.module'],
     ['--rest-provider', 'param'],
     ['--enable-xsrf-cookies'],
+    ['--websocket-nodelay'],
     ['--num-procs', '2'],
 ])
 def test_serve_asgi_rejects_tornado_only_args(args, tmp_path):
@@ -610,3 +611,19 @@ def test_serve_subpaths_warns_for_unknown_application(monkeypatch):
     subcommand.customize_applications(args, {'/hub': object()})
     assert len(warnings) == 1
     assert "'missing'" in warnings[0] and "'hub'" in warnings[0]
+
+
+@pytest.mark.parametrize('cli,expected', [
+    ([], False),
+    (['--websocket-nodelay'], True),
+])
+def test_serve_customize_kwargs_websocket_nodelay(cli, expected):
+    import argparse
+
+    from panel.command.serve import Serve
+
+    parser = argparse.ArgumentParser()
+    subcommand = Serve(parser=parser)
+    args = parser.parse_args(cli)
+    kwargs = subcommand.customize_kwargs(args, {})
+    assert kwargs['websocket_nodelay'] is expected

@@ -470,6 +470,14 @@ class Serve(_BkServe):
             action  = 'store_true',
             help    = "Whether to add a global loading spinner to the application(s).",
         )),
+        ('--websocket-nodelay', Argument(
+            action  = 'store_true',
+            help    = (
+                "Enable TCP_NODELAY on server websocket connections to avoid "
+                "Nagle/delayed-ACK stalls on small messages, at the cost of "
+                "more TCP segments under sustained bulk transfers."
+            ),
+        )),
         ('--server', Argument(
             action  = 'store',
             type    = str,
@@ -487,6 +495,7 @@ class Serve(_BkServe):
     # therefore cannot be served by the ASGI implementations.
     _tornado_only_args: t.ClassVar[dict[str, str]] = {
         'enable_xsrf_cookies': '--enable-xsrf-cookies',
+        'websocket_nodelay': '--websocket-nodelay',
     }
 
     # The server arguments the ASGI implementations understand, i.e. those
@@ -590,6 +599,7 @@ class Serve(_BkServe):
         kwargs = self._configure_panel(args, server_kwargs)
         self._tornado_routes(args, kwargs)
         kwargs['num_procs_mode'] = getattr(args, 'num_procs_mode', None)
+        kwargs['websocket_nodelay'] = bool(getattr(args, 'websocket_nodelay', False))
         return kwargs
 
     def _configure_panel(self, args, server_kwargs):

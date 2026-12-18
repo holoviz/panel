@@ -427,13 +427,19 @@ def test_session_authorize_callback_applies_to_websocket(port):
     assert asyncio.run(_ws_open(port, 'user', token)) == 'ACK'
 
 
-def test_server_websocket_enables_tcp_nodelay(port):
-    """Ensure the server websocket enables TCP_NODELAY when opened."""
+@pytest.mark.parametrize('websocket_nodelay,expected', [
+    (None, False),
+    (False, False),
+    (True, True),
+])
+def test_server_websocket_tcp_nodelay(port, websocket_nodelay, expected):
+    """Ensure TCP_NODELAY stays off by default and is enabled when opted in."""
     from tornado.httpclient import HTTPRequest
     from tornado.websocket import websocket_connect
 
     server_id = f'test-ws-nodelay-{port}'
-    serve_and_wait({'app': Markdown('# App')}, port=port, server_id=server_id)
+    kwargs = {} if websocket_nodelay is None else {'websocket_nodelay': websocket_nodelay}
+    serve_and_wait({'app': Markdown('# App')}, port=port, server_id=server_id, **kwargs)
     server = state._servers[server_id][0]
     token = _page_token(port, 'app')
 
@@ -443,7 +449,7 @@ def test_server_websocket_enables_tcp_nodelay(port):
             subprotocols=['bokeh', token],
         )
         try:
-            header = await ws.read_message()
+            header = await asyncio.wait_for(ws.read_message(), 10)
             assert header is not None and json.loads(header)['msgtype'] == 'ACK'
             clients = list(server._tornado._clients)
             assert len(clients) == 1
@@ -452,7 +458,7 @@ def test_server_websocket_enables_tcp_nodelay(port):
         finally:
             ws.close()
 
-    assert asyncio.run(_check()) != 0
+    assert bool(asyncio.run(_check())) is expected
 
 
 def test_server_static_dirs_index():
