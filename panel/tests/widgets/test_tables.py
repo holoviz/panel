@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import datetime as dt
 import gc
 import random
@@ -14,6 +15,7 @@ import pandas as pd
 import param
 import pytest
 
+from bokeh.document import Document
 from bokeh.models import LinearColorMapper
 from bokeh.models.widgets.tables import (
     AvgAggregator, BooleanFormatter, CellEditor, DataCube, DateFormatter,
@@ -2905,6 +2907,151 @@ def test_table_remove_filter_preserves_constant_identity():
     assert list(table.current_view.C) == second
     table.remove_filter(second)
     assert len(table.current_view) == 5
+
+
+@pytest.mark.parametrize('order', ['source_first', 'table_first'])
+def test_table_deepcopy_rebinds_filter_watchers(order):
+    """Deep-copied table filters subscribe to the copied widget and stay removable."""
+    df = makeMixedDataFrame()
+    source = TextInput(value='foo1')
+    baseline_watchers = len(source.param.watchers['value']['value'])
+    table = Tabulator(df)
+    table.add_filter(source, 'C')
+
+    if order == 'source_first':
+        copied_source, copied_table = copy.deepcopy((source, table))
+    else:
+        copied_table, copied_source = copy.deepcopy((table, source))
+
+    assert len(copied_source.param.watchers['value']['value']) == baseline_watchers + 1
+    orig_model = table.get_root(Document())
+    copied_model = copied_table.get_root(Document())
+
+    copied_source.value = 'foo2'
+    assert list(copied_table.current_view.C) == ['foo2']
+    assert list(copied_model.source.data['C']) == ['foo2']
+    assert list(table.current_view.C) == ['foo1']
+    assert list(orig_model.source.data['C']) == ['foo1']
+
+    source.value = 'foo3'
+    assert list(table.current_view.C) == ['foo3']
+    assert list(orig_model.source.data['C']) == ['foo3']
+    assert list(copied_table.current_view.C) == ['foo2']
+    assert list(copied_model.source.data['C']) == ['foo2']
+
+    copied_table.remove_filter(copied_source)
+    assert len(copied_table.current_view) == 5
+    assert len(copied_model.source.data['C']) == 5
+    assert len(copied_source.param.watchers['value']['value']) == baseline_watchers
+
+    source.value = 'foo4'
+    assert list(table.current_view.C) == ['foo4']
+
+
+def test_table_deepcopy_releases_discarded_copy():
+    """Discarding a deep-copied table collects it and unregisters its watcher."""
+    source = TextInput(value='foo1')
+    baseline_watchers = len(source.param.watchers['value']['value'])
+    table = Tabulator(makeMixedDataFrame())
+    table.add_filter(source, 'C')
+
+    copied_source, copied_table = copy.deepcopy((source, table))
+    assert len(copied_source.param.watchers['value']['value']) == baseline_watchers + 1
+    copied_ref = weakref.ref(copied_table)
+    del copied_table
+    gc.collect()
+
+    assert copied_ref() is None
+    assert len(copied_source.param.watchers['value']['value']) == baseline_watchers
+
+    source.value = 'foo2'
+    assert list(table.current_view.C) == ['foo2']
+
+
+def test_table_deepcopy_class_parameter_and_bound_filter():
+    """Deep-copied class parameter and bound filters keep independent removal."""
+    class Filter(param.Parameterized):
+        value = param.String(default='foo1')
+
+    df = makeMixedDataFrame()
+    table = Tabulator(df)
+    table.add_filter(Filter.param.value, 'C')
+    copied_table = copy.deepcopy(table)
+
+    Filter.value = 'foo2'
+    assert list(table.current_view.C) == ['foo2']
+    assert list(copied_table.current_view.C) == ['foo2']
+
+    copied_table.remove_filter(Filter.param.value)
+    Filter.value = 'foo3'
+    assert list(table.current_view.C) == ['foo3']
+    assert len(copied_table.current_view) == 5
+
+    widget = TextInput(value='foo1')
+    filt = bind(lambda data, value: data[data.C == value], value=widget)
+    bound_table = Tabulator(df)
+    bound_table.add_filter(filt)
+    copied_widget, copied_bound = copy.deepcopy((widget, bound_table))
+
+    copied_widget.value = 'foo5'
+    assert list(bound_table.current_view.C) == ['foo1']
+
+    widget.value = 'foo2'
+    assert list(bound_table.current_view.C) == ['foo2']
+    assert list(copied_bound.current_view.C) == ['foo2']
+
+    copied_bound.remove_filter(filt)
+    widget.value = 'foo3'
+    assert list(bound_table.current_view.C) == ['foo3']
+    assert len(copied_bound.current_view) == 5
+
+
+@pytest.mark.parametrize('remove_from', ['copy', 'original'])
+def test_table_shallow_copy_independent_filter_removal(remove_from):
+    """Shallow-copied tables share filter inputs but own separate watchers."""
+    df = makeMixedDataFrame()
+    widget = TextInput(value='foo1')
+    ta = Tabulator(df)
+    ta.add_filter(widget, 'C')
+    tb = copy.copy(ta)
+
+    model_a = ta.get_root(Document())
+    model_b = tb.get_root(Document())
+
+    widget.value = 'foo2'
+    assert list(ta.current_view.C) == ['foo2']
+    assert list(tb.current_view.C) == ['foo2']
+    assert list(model_a.source.data['C']) == ['foo2']
+    assert list(model_b.source.data['C']) == ['foo2']
+
+    target, survivor = (tb, ta) if remove_from == 'copy' else (ta, tb)
+    target_model, survivor_model = (model_b, model_a) if remove_from == 'copy' else (model_a, model_b)
+
+    target.remove_filter(widget)
+    widget.value = 'foo3'
+    assert len(target.current_view) == 5
+    assert len(target_model.source.data['C']) == 5
+    assert list(survivor.current_view.C) == ['foo3']
+    assert list(survivor_model.source.data['C']) == ['foo3']
+
+
+def test_table_shallow_copy_releases_discarded_copy():
+    """Discarding a shallow-copied table cleans up only its own filter watcher."""
+    widget = TextInput(value='foo1')
+    baseline_watchers = len(widget.param.watchers['value']['value'])
+    ta = Tabulator(makeMixedDataFrame())
+    ta.add_filter(widget, 'C')
+    tb = copy.copy(ta)
+    assert len(widget.param.watchers['value']['value']) == baseline_watchers + 2
+
+    tb_ref = weakref.ref(tb)
+    del tb
+    gc.collect()
+
+    assert tb_ref() is None
+    assert len(widget.param.watchers['value']['value']) == baseline_watchers + 1
+    widget.value = 'foo2'
+    assert list(ta.current_view.C) == ['foo2']
 
 
 @pytest.mark.parametrize('col', ['A', 'B', 'C', 'D'])
