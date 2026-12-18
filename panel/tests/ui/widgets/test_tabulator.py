@@ -4917,6 +4917,36 @@ class Test_RemotePagination_Selection(Test_RemotePagination):
         self.check_selected(page, [0, 1, 2, 10, 11, 12], 3)
 
 
+@pytest.mark.internet
+def test_remote_pagination_preserves_selection_below_limit(page):
+    table = Tabulator(
+        pd.DataFrame({'region': ['North', 'East', 'West', 'South', 'Central', 'Coastal']}),
+        disabled=True, pagination='remote', page_size=4, selectable=3,
+    )
+    serve_component(page, table)
+
+    rows = page.locator('.tabulator-row')
+    expect(rows).to_have_count(4)
+    rows.nth(0).click()
+    wait_until(lambda: table.selection == [0], page)
+
+    modifier = get_ctrl_modifier()
+    rows.nth(1).click(modifiers=[modifier])
+    wait_until(lambda: table.selection == [0, 1], page)
+    expect(page.locator('.tabulator-selected')).to_have_count(2)
+
+    rows.nth(2).click(modifiers=[modifier])
+    wait_until(lambda: table.selection == [0, 1, 2], page)
+
+    page.locator('.tabulator-page[data-page="next"]').click()
+    expect(rows).to_have_count(2)
+    rows.nth(0).click(modifiers=[modifier])
+    wait_until(lambda: table.selection == [1, 2, 4], page)
+
+    rows.nth(0).click(modifiers=[modifier])
+    wait_until(lambda: table.selection == [1, 2], page)
+
+
 class Test_RemotePagination_NumberSelection(Test_RemotePagination):
     selectable = 2
 
