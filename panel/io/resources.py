@@ -809,7 +809,7 @@ def _extension_bundles(resources: BkResources) -> list:
 
 
 
-def _resource_key(url: str) -> str:
+def _resource_key(url: str | URL) -> str:
     """
     Normalizes a resource url for duplicate detection: the scheme, a leading
     ./ and the ?v= cache buster do not make it a different file.

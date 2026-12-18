@@ -51,7 +51,7 @@ logger = logging.getLogger('panel.io.application')
 
 
 def _eval_panel(
-    panel: TViewableFuncOrPath, server_id: str | None, title: str,
+    panel: TViewableFuncOrPath | None, server_id: str | None, title: str,
     location: bool | Location, admin: bool, doc: Document
 ):
     from ..pane import panel as as_panel

@@ -1049,7 +1049,7 @@ class _RadioGroupBase(SingleSelectBase):
         'label': None, 'options': 'labels', 'value': 'active'
     }
 
-    _source_transforms = {'value': "source.labels[value]"}
+    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {'value': "source.labels[value]"}
 
     _target_transforms = {'value': "target.labels.indexOf(value)"}
 
@@ -1121,7 +1121,7 @@ class RadioButtonGroup(_RadioGroupBase, _ButtonBase, TooltipMixin):
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {**_RadioGroupBase._rename, **TooltipMixin._rename}
 
-    _source_transforms = {
+    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {
         'value': "source.labels[value]", 'button_style': None, 'color': None,
         'variant': None, 'description': None,
     }
@@ -1166,7 +1166,7 @@ class _CheckGroupBase(SingleSelectBase):
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {'label': None, 'options': 'labels', 'value': 'active'}
 
-    _source_transforms = {'value': "value.map((index) => source.labels[index])"}
+    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {'value': "value.map((index) => source.labels[index])"}
 
     _target_transforms = {'value': "value.map((label) => target.labels.indexOf(label))"}
 
@@ -1224,7 +1224,7 @@ class CheckButtonGroup(_CheckGroupBase, _ButtonBase, TooltipMixin):
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {**_CheckGroupBase._rename, **TooltipMixin._rename}
 
-    _source_transforms = {
+    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {
         'value': "value.map((index) => source.labels[index])", 'button_style': None,
         'color': None, 'variant': None,
         'description': None
