@@ -3187,6 +3187,55 @@ def test_table_shallow_copy_bound_value_does_not_reevaluate():
     assert list(tb.value['calls']) == list(model_b.source.data['calls'])
 
 
+def test_table_shallow_copy_show_index():
+    table = Tabulator(pd.DataFrame({'a': [1]}), show_index=False)
+    copied = copy.copy(table)
+    original = table.get_root(Document())
+    model = copied.get_root(Document())
+    assert model.hidden_columns == original.hidden_columns == ['index']
+
+    copied.show_index = True
+    assert model.hidden_columns == []
+    assert original.hidden_columns == ['index']
+
+
+def test_table_shallow_copy_shared_ref_source():
+    """Both targets update once per table, even when they share an input."""
+    calls = []
+
+    def load(v):
+        calls.append(v)
+        return pd.DataFrame({'a': [v]})
+
+    slider = IntSlider(value=1)
+    table = Tabulator(bind(load, slider), titles={'a': bind(str, slider)})
+    copied = copy.copy(table)
+    slider.value = 2
+    assert calls == [1, 2, 2]
+    for t in (table, copied):
+        assert t.value.a.tolist() == [2]
+        assert t.titles == {'a': '2'}
+
+    copied.titles = {'a': 'static'}
+    slider.value = 3
+    assert calls == [1, 2, 2, 3, 3]
+    assert copied.titles == {'a': 'static'}
+    assert table.titles == {'a': '3'}
+
+
+def test_table_shallow_copy_reactive_refs():
+    slider = IntSlider(value=1)
+    table = Tabulator(refs=bind(lambda v: {'value': pd.DataFrame({'a': [v]})}, slider))
+    copied = copy.copy(table)
+    original = table.get_root(Document())
+    model = copied.get_root(Document())
+
+    slider.value = 2
+    for t, m in [(table, original), (copied, model)]:
+        assert t.value.a.tolist() == [2]
+        assert list(m.source.data['a']) == [2]
+
+
 def test_table_shallow_copy_rebinds_selection_callable():
     """Shallow-copied Tabulator validates selection against its own filtered rows."""
     df = pd.DataFrame({'a': [10, 20, 30]})
@@ -3207,21 +3256,24 @@ def test_table_shallow_copy_rebinds_selection_callable():
         ta.selection = [2]
 
 
-def test_table_shallow_copy_releases_discarded_copy():
+@pytest.mark.parametrize('detach', [False, True])
+def test_table_shallow_copy_releases_discarded_copy(detach):
     """Discarding shallow-copied tables cleans up filter and bound-value watchers."""
     class Source(param.Parameterized):
         frame = param.DataFrame()
 
     source = Source(frame=makeMixedDataFrame())
     widget = TextInput(value='foo1')
+    ta = Tabulator(source.param.frame, titles={'C': widget.param.value})
     baseline_widget_watchers = len(widget.param.watchers['value']['value'])
-    ta = Tabulator(source.param.frame)
     ta.add_filter(widget, 'C')
     baseline_source_watchers = len(source.param.watchers['frame']['value'])
 
     refs = []
     for _ in range(5):
         tb = copy.copy(ta)
+        if detach:
+            tb.titles = {'C': 'static'}
         refs.append(weakref.ref(tb))
     del tb
     gc.collect()

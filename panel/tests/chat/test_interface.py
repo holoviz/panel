@@ -3,6 +3,7 @@ import time
 
 from io import BytesIO
 
+import param
 import pytest
 import requests
 
@@ -1048,6 +1049,49 @@ class TestChatInterfaceQueue:
             release.set()
             await async_wait_until(lambda: static_chat._callback_state == CallbackState.IDLE and not static_chat.disabled)
         assert static_inp.disabled_enter is True
+
+    @pytest.mark.parametrize("mode", ["manual", "bound", "async"])
+    async def test_disabled_enter_external_write_during_block_reply(self, mode):
+        """An external True during a block must survive even though Enter is already disabled."""
+        started = asyncio.Event()
+        release = asyncio.Event()
+        check = Checkbox()
+        calls = []
+
+        async def callback(contents, user, instance):
+            started.set()
+            await release.wait()
+
+        def disable(flag):
+            calls.append(flag)
+            return flag
+
+        async def async_disable(flag):
+            return disable(flag)
+
+        inp = ChatAreaInput()
+        if mode != "manual":
+            fn = async_disable if mode == "async" else disable
+            inp.disabled_enter = param.bind(fn, check.param.value)
+            await async_wait_until(lambda: calls == [False])
+        chat = ChatInterface(callback=callback, widgets=[inp])
+        try:
+            chat.send("one")
+            await asyncio.wait_for(started.wait(), 5)
+            assert inp.disabled_enter
+            if mode == "manual":
+                inp.disabled_enter = True
+            else:
+                check.value = True
+                await async_wait_until(lambda: calls == [False, True])
+        finally:
+            release.set()
+            await async_wait_until(lambda: chat._callback_state == CallbackState.IDLE and not chat.disabled)
+        assert inp.disabled_enter
+        if mode != "manual":
+            assert calls == [False, True]
+            check.value = False
+            await async_wait_until(lambda: not inp.disabled_enter)
 
     async def test_adaptive_keeps_send_for_button_only_input_tabs(self):
         """Interrupt mode keeps Send alongside Stop for button-only inputs like TextAreaInput."""

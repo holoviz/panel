@@ -323,3 +323,24 @@ def test_chat_interface_adaptive_button_only_tab_keeps_send(page):
     expect(stop_button).to_be_hidden()
     assert started == ["First", "Second"]
     assert cancelled == ["First"]
+
+
+def test_chat_interface_queued_validation_allows_corrected_draft(page):
+    """Queued validation must release Enter when it is the only way to send."""
+    inp = ChatAreaInput()
+    chat = ChatInterface(widgets=[inp], show_send=False)
+    status = Markdown("Ready")
+
+    def validate(event):
+        chat.disabled = len(event.new) > 5
+        status.object = "Too long" if chat.disabled else "Ready"
+
+    inp.param.watch(validate, "value_input", queued=True)
+    serve_component(page, Column(status, chat))
+    draft = page.locator("textarea.bk-input")
+    draft.fill("Too many characters")
+    expect(page.get_by_text("Too long")).to_be_visible()
+    draft.fill("Short")
+    expect(page.get_by_text("Ready")).to_be_visible()
+    draft.press("Enter")
+    expect(page.locator(".message")).to_have_text("Short")

@@ -15,9 +15,7 @@ from io import BytesIO
 
 import param
 
-from param.parameterized import (
-    Skip, _is_async_fn, _syncing, resolve_value,
-)
+from param.parameterized import _syncing
 
 from ..io.resources import CDN_DIST
 from ..layout import Column, Row, Tabs
@@ -192,10 +190,9 @@ class ChatInterface(ChatFeed):
         elif not isinstance(widgets, list):
             params["widgets"] = [widgets]
         active = params.pop("active", None)
-        self._user_disabled_enter: dict[int, bool] = {}
-        self._blocked_enter_widgets: set[int] = set()
-        self._disabled_enter_watchers: list[tuple[WidgetBase, param.parameterized.Watcher]] = []
-        self._syncing_disabled_enter: set[int] = set()
+        self._blocked_enter: dict[WidgetBase, bool] = {}
+        self._disabled_enter_watchers: dict[WidgetBase, param.parameterized.Watcher] = {}
+
         super().__init__(*objects, **params)
         self._default_input_widget = default_widget
 
@@ -339,12 +336,9 @@ class ChatInterface(ChatFeed):
         The input widgets.
         """
         self._init_button_data()
-        for prev_widget, watcher in self._disabled_enter_watchers:
-            prev_widget.param.unwatch(watcher)
-        self._disabled_enter_watchers = []
-        prev_widgets = list(self._widgets.values())
-        prev_user = self._user_disabled_enter
-        prev_blocked = self._blocked_enter_widgets
+        for watcher in self._disabled_enter_watchers.values():
+            watcher.remove()
+        self._disabled_enter_watchers.clear()
         widgets = self.widgets
         if isinstance(self.widgets, WidgetBase):
             widgets = [self.widgets]
@@ -360,23 +354,12 @@ class ChatInterface(ChatFeed):
                 self._widgets[key] = widget
                 new_widgets.append(widget)
 
-        current_ids = {id(w) for w in self._widgets.values()}
-        for prev_widget in prev_widgets:
-            if id(prev_widget) in prev_blocked and id(prev_widget) not in current_ids:
-                self._restore_widget_disabled_enter(prev_widget)
-
-        self._user_disabled_enter = {}
-        self._blocked_enter_widgets = set()
+        for widget in list(self._blocked_enter):
+            if widget not in self._widgets.values():
+                self._restore_widget_disabled_enter(widget)
         for widget in self._widgets.values():
             if isinstance(widget, self._input_type) and "disabled_enter" in widget.param:
-                wid = id(widget)
-                self._user_disabled_enter[wid] = prev_user.get(wid, bool(widget.disabled_enter))
-                if wid in prev_blocked:
-                    self._blocked_enter_widgets.add(wid)
-                watcher = widget.param.watch(
-                    partial(self._on_widget_disabled_enter, widget), "disabled_enter"
-                )
-                self._disabled_enter_watchers.append((widget, watcher))
+                self._watch_disabled_enter(widget)
 
         sizing_mode = self.sizing_mode
         if sizing_mode is not None:
@@ -750,38 +733,34 @@ class ChatInterface(ChatFeed):
             type(widget) in (TextInput, self._input_type)
         )
 
+    def _watch_disabled_enter(self, widget: WidgetBase) -> None:
+        self._disabled_enter_watchers[widget] = widget.param.watch(
+            self._on_widget_disabled_enter, "disabled_enter", onlychanged=False,
+        )
+
     def _set_widget_disabled_enter(self, widget: WidgetBase, value: bool) -> None:
-        wid = id(widget)
-        self._syncing_disabled_enter.add(wid)
+        # A queued watcher may run after the internal write has returned.
+        watcher = self._disabled_enter_watchers.pop(widget, None)
+        if watcher is not None:
+            watcher.remove()
         try:
             with _syncing(widget, ["disabled_enter"]):
                 widget.disabled_enter = value  # type: ignore[attr-defined]
         finally:
-            self._syncing_disabled_enter.discard(wid)
+            if watcher is not None:
+                self._watch_disabled_enter(widget)
 
     def _restore_widget_disabled_enter(self, widget: WidgetBase) -> None:
-        wid = id(widget)
-        self._blocked_enter_widgets.discard(wid)
-        refs = widget._param__private.refs
-        if "disabled_enter" in refs and not _is_async_fn(refs["disabled_enter"]):
-            try:
-                user_val = bool(resolve_value(refs["disabled_enter"]))
-            except Skip:
-                user_val = self._user_disabled_enter.get(wid, False)
-            self._user_disabled_enter[wid] = user_val
-        else:
-            user_val = self._user_disabled_enter.get(wid, False)
-        if bool(getattr(widget, "disabled_enter", False)) != user_val:
+        user_val = self._blocked_enter.pop(widget)
+        if widget.disabled_enter != user_val:  # type: ignore[attr-defined]
             self._set_widget_disabled_enter(widget, user_val)
 
-    def _on_widget_disabled_enter(self, widget: WidgetBase, event: param.parameterized.Event) -> None:
-        wid = id(widget)
-        if wid in self._syncing_disabled_enter:
-            return
-        self._user_disabled_enter[wid] = bool(event.new)
-        if self.disabled and self.when_busy == "block" and not event.new:
-            self._blocked_enter_widgets.add(wid)
-            self._set_widget_disabled_enter(widget, True)
+    def _on_widget_disabled_enter(self, event: param.parameterized.Event) -> None:
+        widget = event.obj
+        if widget in self._blocked_enter:
+            self._blocked_enter[widget] = event.new
+            if not event.new:
+                self._set_widget_disabled_enter(widget, True)
         elif self.when_busy == "interrupt":
             self._sync_send_stop_visibility()
 
@@ -820,14 +799,11 @@ class ChatInterface(ChatFeed):
         for widget in self._widgets.values():
             if not (isinstance(widget, self._input_type) and "disabled_enter" in widget.param):
                 continue
-            wid = id(widget)
             if busy_block:
-                if wid not in self._blocked_enter_widgets:
-                    self._user_disabled_enter[wid] = bool(widget.disabled_enter)  # type: ignore[attr-defined]
-                    self._blocked_enter_widgets.add(wid)
+                self._blocked_enter.setdefault(widget, widget.disabled_enter)  # type: ignore[attr-defined]
                 if not widget.disabled_enter:  # type: ignore[attr-defined]
                     self._set_widget_disabled_enter(widget, True)
-            elif wid in self._blocked_enter_widgets:
+            elif widget in self._blocked_enter:
                 self._restore_widget_disabled_enter(widget)
         send_data = self._button_data.get("send")
         if send_data is not None:
