@@ -1075,7 +1075,7 @@ class Reactive(Syncable, Viewable):
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         design = self._design
-        params, _ = design.params(self, doc) if design else ({}, None)
+        params: dict[str, t.Any] = design.params(self, doc)[0] if design else {}
         for k, v in self._init_params().items():
             if k in ('stylesheets', 'tags') and k in params:
                 params[k] = v = params[k] + v
