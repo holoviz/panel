@@ -5947,3 +5947,152 @@ def test_tabulator_scrolled_x_class(page):
 
     holder.evaluate('el => { el.scrollLeft = 0 }')
     expect(table).not_to_have_class(re.compile('pnx-scrolled-x'))
+
+
+@pytest.mark.parametrize('pagination', [None, 'local', 'remote'])
+def test_tabulator_header_filters_dynamic_update_visible_rows(page, pagination):
+    df = pd.DataFrame({'A': [1, 2, 3, 4], 'B': ['ab', 'ba', 'cx', 'dy']})
+    widget = Tabulator(df, pagination=pagination, page_size=2, header_filters=False, show_index=False)
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    expect(page.locator('.tabulator-header-filter')).to_have_count(0)
+
+    widget.header_filters = {'B': {'type': 'input', 'func': 'like'}}
+    expect(page.locator('.tabulator-header-filter')).to_have_count(1)
+
+    b_filter = page.locator('.tabulator-col[tabulator-field="B"] .tabulator-header-filter input')
+    apply_header_filter(page, widget, b_filter, 'a')
+    wait_until(lambda: tabulator_column_values(page, 'B') == ['ab', 'ba'], page)
+
+    widget.header_filters = {
+        'A': {'type': 'input', 'func': 'like'},
+        'B': {'type': 'input', 'func': 'like'},
+    }
+    expect(page.locator('.tabulator-header-filter')).to_have_count(2)
+    expect(b_filter).to_have_value('a')
+    assert widget.filters == [{'field': 'B', 'type': 'like', 'value': 'a'}]
+    wait_until(lambda: tabulator_column_values(page, 'B') == ['ab', 'ba'], page)
+
+    widget.header_filters = {
+        'A': {'type': 'input', 'func': 'like'},
+        'B': {'type': 'input', 'func': 'starts'},
+    }
+    wait_until(lambda: widget.filters == [], page)
+    if pagination is None:
+        wait_until(lambda: tabulator_column_values(page, 'B') == ['ab', 'ba', 'cx', 'dy'], page)
+    else:
+        wait_until(lambda: tabulator_column_values(page, 'B') == ['ab', 'ba'], page)
+        page.locator('.tabulator-page[data-page="next"]').click()
+        wait_until(lambda: tabulator_column_values(page, 'B') == ['cx', 'dy'], page)
+        page.locator('.tabulator-page[data-page="prev"]').click()
+        wait_until(lambda: tabulator_column_values(page, 'B') == ['ab', 'ba'], page)
+
+    b_filter = page.locator('.tabulator-col[tabulator-field="B"] .tabulator-header-filter input')
+    apply_header_filter(page, widget, b_filter, 'b')
+    wait_until(lambda: tabulator_column_values(page, 'B') == ['ba'], page)
+
+    widget.header_filters = False
+    expect(page.locator('.tabulator-header-filter')).to_have_count(0)
+    wait_until(lambda: widget.filters == [], page)
+    expected = ['ab', 'ba', 'cx', 'dy'] if pagination is None else ['ab', 'ba']
+    wait_until(lambda: tabulator_column_values(page, 'B') == expected, page)
+
+
+def test_tabulator_header_filters_preserves_edit_focus_and_widths(page):
+    df = pd.DataFrame({'A': ['alpha', 'beta', 'gamma'], 'B': ['x1', 'y2', 'z3']})
+    widget = Tabulator(df, layout='fit_data_fill', width=600, header_filters=False)
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    header = page.locator('.tabulator-col[tabulator-field="A"]')
+    expect(header).to_be_visible()
+    box = header.bounding_box()
+    edge = box['x'] + box['width'] + 1
+    y = box['y'] + box['height'] / 2
+    page.mouse.move(edge, y)
+    page.mouse.down()
+    page.mouse.move(edge + 120, y, steps=5)
+    page.mouse.up()
+    resized = _header_width(page, 'A')
+    assert resized > 100
+
+    cell = page.locator('[tabulator-field="A"][role=gridcell]').first
+    cell.click()
+    editor = cell.locator('input, textarea')
+    expect(editor).to_have_count(1)
+    editor.fill('edited_mid_toggle')
+    page.evaluate("""() => {
+      const deepActive = (root) => {
+        let el = root.activeElement
+        while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+          el = el.shadowRoot.activeElement
+        }
+        return el
+      }
+      window.__active_editor = deepActive(document)
+    }""")
+
+    widget.header_filters = True
+    expect(page.locator('.tabulator-header-filter')).to_have_count(3)
+
+    preserved = page.evaluate("""() => {
+      const deepActive = (root) => {
+        let el = root.activeElement
+        while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+          el = el.shadowRoot.activeElement
+        }
+        return el
+      }
+      const act = deepActive(document)
+      return {
+        sameNode: act === window.__active_editor,
+        value: act ? act.value : null,
+      }
+    }""")
+    assert preserved['sameNode'] is True
+    assert preserved['value'] == 'edited_mid_toggle'
+    assert _header_width(page, 'A') == resized
+
+    page.keyboard.press('Enter')
+    wait_until(lambda: widget.value.at[0, 'A'] == 'edited_mid_toggle', page)
+
+    widget.header_filters = False
+    expect(page.locator('.tabulator-header-filter')).to_have_count(0)
+    page.wait_for_timeout(200)
+    assert _header_width(page, 'A') == resized
+
+
+def test_tabulator_header_filters_remote_pagination_keeps_sort_priority(page):
+    df = pd.DataFrame({'A': [1, 1, 2, 2], 'B': [10, 40, 20, 30]})
+    sorters = [{'field': 'A', 'dir': 'asc'}, {'field': 'B', 'dir': 'desc'}]
+    widget = Tabulator(
+        df,
+        pagination='remote',
+        page_size=2,
+        header_filters=False,
+        show_index=False,
+        sorters=sorters,
+    )
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    wait_until(lambda: tabulator_column_values(page, 'B') == ['40', '10'], page)
+    assert widget.sorters == sorters
+
+    widget.header_filters = True
+    expect(page.locator('.tabulator-header-filter')).to_have_count(2)
+    wait_until(lambda: tabulator_column_values(page, 'B') == ['40', '10'], page)
+    assert widget.sorters == sorters
+
+    page.locator('.tabulator-page[data-page="next"]').click()
+    wait_until(lambda: tabulator_column_values(page, 'B') == ['30', '20'], page)
+    assert widget.sorters == sorters
+
+    widget.header_filters = False
+    expect(page.locator('.tabulator-header-filter')).to_have_count(0)
+    wait_until(lambda: tabulator_column_values(page, 'B') == ['30', '20'], page)
+    assert widget.sorters == sorters
