@@ -4563,7 +4563,8 @@ def test_tabulator_multiindex_editable(document, comm):
 
 
 @pytest.mark.parametrize('show_index', [True, False])
-def test_tabulator_multiindex_remote_pagination_filtered_edit(show_index):
+@pytest.mark.parametrize('order', ['event_first', 'patch_first'])
+def test_tabulator_multiindex_remote_pagination_filtered_edit(document, comm, show_index, order):
     df = pd.DataFrame(
         {'A': ['A', 'A', 'B', 'B'], 'B': [10, 20, 30, 40]},
         index=pd.MultiIndex.from_tuples(
@@ -4575,15 +4576,26 @@ def test_tabulator_multiindex_remote_pagination_filtered_edit(show_index):
     table = Tabulator(
         df, pagination='remote', page_size=2, header_filters=True, show_index=show_index
     )
+    model = table.get_root(document, comm)
     edits = []
     table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
     table.filters = [{'field': 'A', 'type': '=', 'value': 'B'}]
-    data = {k: list(v) for k, v in table._get_data()[1].items()}
-    table._process_event(TableEditEvent(None, column='A', row=0, value='Q', old='B'))
+    data = {k: list(v) for k, v in model.source.data.items()}
     data['A'][0] = 'Q'
-    table._process_data(data)
+    event = TableEditEvent(model, column='A', row=0, value='Q', old='B')
+    if order == 'event_first':
+        table._process_event(event)
+        assert edits == []
+        table._process_events({'data': data})
+    else:
+        table._process_events({'data': data})
+        assert edits == []
+        table._process_event(event)
 
     assert table.value.iloc[2]['A'] == 'Q'
+    assert edits == [('A', 2, 'B', 'Q')]
+    assert table._pending_edits == {}
+    table._process_events({'data': data})
     assert edits == [('A', 2, 'B', 'Q')]
 
 
@@ -4633,3 +4645,65 @@ def test_tabulator_multiindex_index_level_filter_edit_callback(pagination):
 
     assert table.value.iloc[1]['A'] == 99
     assert edits == [('A', 1, 2, 99)]
+
+
+@pytest.mark.parametrize('order', ['event_first', 'patch_first'])
+def test_tabulator_multiindex_keywords_match_all_remove_second_keyword(document, comm, order):
+    df = pd.DataFrame(
+        {'A': ['red blue', 'green yellow', 'red blue']},
+        index=pd.MultiIndex.from_tuples([('a', 0), ('a', 1), ('b', 0)], names=['L1', 'L2']),
+    )
+
+    table = Tabulator(
+        df,
+        pagination='remote',
+        page_size=2,
+        header_filters={'A': {'type': 'input', 'func': 'keywords', 'matchAll': True}},
+    )
+    model = table.get_root(document, comm)
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'A', 'type': 'keywords', 'value': 'red blue'}]
+    data = {k: list(v) for k, v in model.source.data.items()}
+    data['A'][0] = 'red'
+    event = TableEditEvent(model, column='A', row=0, value='red', old='red blue')
+    if order == 'event_first':
+        table._process_event(event)
+        table._process_events({'data': data})
+    else:
+        table._process_events({'data': data})
+        table._process_event(event)
+
+    assert table.value.iloc[0]['A'] == 'red'
+    assert edits == [('A', 0, 'red blue', 'red')]
+    assert ('a', 0) in table.current_view.index
+
+
+def test_tabulator_hierarchical_editable_updates_on_value_change(document, comm):
+    multi_df = pd.DataFrame(
+        {'A': [1, 2]},
+        index=pd.MultiIndex.from_tuples([('A', 'a'), ('A', 'b')], names=['L1', 'L2']),
+    )
+    flat_df = pd.DataFrame({'A': [1, 2]})
+
+    table = Tabulator(None, hierarchical=True, show_index=False)
+    model = table.get_root(document, comm)
+    assert model.editable is True
+
+    table.value = multi_df
+    assert model.editable is False
+
+    table.value = flat_df
+    assert model.editable is True
+
+    table.disabled = True
+    assert model.editable is False
+    table.value = multi_df
+    assert model.editable is False
+    table.value = flat_df
+    assert model.editable is False
+
+    table.disabled = False
+    assert model.editable is True
+    table.value = multi_df
+    assert model.editable is False
