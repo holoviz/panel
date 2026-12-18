@@ -1330,6 +1330,7 @@ class Server(BokehServer):
         # Tornado application setting; gzips the pages, scripts and
         # stylesheets served to clients accepting it.
         kwargs.setdefault('compress_response', True)
+        kwargs['websocket_nodelay'] = bool(kwargs.get('websocket_nodelay', False))
         worker = self._start_sticky_workers(args, kwargs)
         self._sticky_worker = worker
         if worker is None:
@@ -1799,7 +1800,10 @@ class WSHandler(BkWSHandler):
 
     def open(self, *args, **kwargs):
         _set_request_route_context(self, *args, suffix='/ws', **kwargs)
-        return super().open()
+        result = super().open()
+        if self.settings.get('websocket_nodelay', False):
+            self.set_nodelay(True)
+        return result
 
     async def _async_open(self, token: str) -> None:
         payload, session_id, expires_in = _validate_token_for_resign(
@@ -2286,6 +2290,10 @@ def serve(
       every path below their route, e.g. ``/app/projects/alpha`` as well
       as ``/app``, so that an app can reflect the page it shows in the
       path with ``pn.state.location.sync_path``.
+    websocket_nodelay: boolean (default=False)
+      Whether to enable ``TCP_NODELAY`` on server websocket connections.
+      Reduces small-message latency by avoiding Nagle/delayed-ACK stalls
+      at the cost of sending more TCP segments during bulk transfers.
     kwargs: dict
       Additional keyword arguments to pass to Server instance, e.g.
       `prefix` to serve everything under a URL prefix or
@@ -2448,6 +2456,7 @@ def get_server(
     warm: bool = False,
     compress: bool = True,
     subpaths: bool | list[str] = False,
+    websocket_nodelay: bool = False,
     **kwargs
 ) -> Server:
     """
@@ -2556,6 +2565,10 @@ def get_server(
       Whether the apps, or the apps with the given slugs, also handle
       every path below their route, e.g. to sync it with
       ``pn.state.location.sync_path``.
+    websocket_nodelay: bool (optional, default=False)
+      Whether to enable ``TCP_NODELAY`` on server websocket connections.
+      Reduces small-message latency by avoiding Nagle/delayed-ACK stalls
+      at the cost of sending more TCP segments during bulk transfers.
     kwargs: dict
       Additional keyword arguments to pass to Server instance.
 
@@ -2691,6 +2704,7 @@ def get_server(
     opts['cookie_path'] = config.cookie_path
     opts['cookie_secret'] = config.cookie_secret
     opts['compress_response'] = compress
+    opts['websocket_nodelay'] = websocket_nodelay
 
     server = Server(apps, port=port, **opts)
     if verbose:
