@@ -1112,6 +1112,23 @@ def test_slider_value_throttled_follows_programmatic_value(widget, initial, new)
     assert slider.value_throttled == new
 
 
+@pytest.mark.parametrize('widget, start, end, value', [
+    (FloatSlider, 0.0, 1.0, 0.5),
+    (IntSlider, 0, 10, 5),
+])
+def test_slider_value_softbounds_follow_start_end(widget, start, end, value):
+    # URL synchronization relies on softbounds to validate values against the
+    # slider range. See https://github.com/holoviz/panel/issues/2735.
+    slider = widget(start=start, end=end, value=value)
+    assert slider.param.value.softbounds == (start, end)
+    assert slider.param.value_throttled.softbounds == (start, end)
+
+    slider.start = start - 1
+    slider.end = end + 1
+    assert slider.param.value.softbounds == (start - 1, end + 1)
+    assert slider.param.value_throttled.softbounds == (start - 1, end + 1)
+
+
 def test_slider_value_throttled_notifies_watchers():
     # A callback bound to value_throttled never fired on a programmatic set.
     seen = []

@@ -125,6 +125,16 @@ class ContinuousSlider(_SliderBase):
         if 'value' not in params:
             params['value'] = params.get('start', self.start)
         super().__init__(**params)
+        self._update_value_softbounds()
+
+    def _update_value_softbounds(self):
+        self.param.value.softbounds = (self.start, self.end)
+        if 'value_throttled' in self.param:
+            self.param.value_throttled.softbounds = (self.start, self.end)
+
+    @param.depends('start', 'end', watch=True)
+    def _update_bounds(self):
+        self._update_value_softbounds()
 
     def _get_embed_state(self, root, values=None, max_opts=3):
         ref = root.ref['id']

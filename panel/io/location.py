@@ -128,7 +128,28 @@ def _apply_url_params(obj: param.Parameterized, values: dict[str, t.Any]) -> Non
         if not _writable(parameter):
             raise ValueError(f"Cannot sync constant parameter {name!r} with the URL.")
         parameter._validate(value)
+        _validate_softbounds(parameter, value)
     obj.param.update(**values)
+
+
+def _validate_softbounds(parameter: param.Parameter, value: t.Any) -> None:
+    # Soft bounds only restrict URL input when there are no hard bounds;
+    # hard bounds are validated by the parameter itself.
+    softbounds = getattr(parameter, 'softbounds', None)
+    if softbounds is None or value is None or getattr(parameter, 'bounds', None) is not None:
+        return
+    low, high = softbounds
+    try:
+        out_of_bounds = (
+            (low is not None and value < low) or
+            (high is not None and value > high)
+        )
+    except TypeError:
+        return
+    if out_of_bounds:
+        raise ValueError(
+            f"Parameter {parameter.name!r} value {value!r} is outside its soft bounds {softbounds}."
+        )
 
 
 class _QuerySync(t.NamedTuple):
