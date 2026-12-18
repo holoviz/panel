@@ -268,7 +268,12 @@ class FileDownload(IconMixin):
             if not fileobj.exists():
                 raise FileNotFoundError(f'File "{fileobj}" not found.')
             with open(fileobj, 'rb') as f:
-                if state._is_pyodide and 'pyodide_kernel' not in sys.modules and not self.embed:
+                if (
+                    type(self) is FileDownload
+                    and state._is_pyodide
+                    and 'pyodide_kernel' not in sys.modules
+                    and not self.embed
+                ):
                     data = f.read()
                 else:
                     data = b64encode(f.read()).decode("utf-8")

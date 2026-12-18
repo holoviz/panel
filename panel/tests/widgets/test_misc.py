@@ -159,6 +159,20 @@ def test_file_path_download():
     assert file_download._transfers == 1
 
 
+@pytest.mark.parametrize('auto', [True, False])
+def test_ui_file_download_pyodide_keeps_data_uri(tmp_path, monkeypatch, auto, panel_ui):
+    payload = b'\x00\xff\x80'
+    path = tmp_path / 'example.zip'
+    path.write_bytes(payload)
+    download = panel_ui.FileDownload(file=path, auto=auto)
+    monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
+
+    download._clicks += 1
+    assert download.data == 'data:application/zip;base64,AP+A'
+    assert download._file_bytes is None
+    assert download._transfers == 1
+
+
 def test_file_download_pyodide_empty_file(tmp_path, monkeypatch):
     path = tmp_path / 'empty.zip'
     path.write_bytes(b'')
