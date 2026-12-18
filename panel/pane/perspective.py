@@ -548,6 +548,11 @@ class Perspective(ModelPane, ReactiveData):
         self._register_events('perspective-click', model=model, doc=doc, comm=comm)
         return model
 
+    def _update_cds(self, *events) -> None:
+        # The pane updates the source together with the schema. A second
+        # replacement can leave duplicate rows in Perspective.
+        self._processed, self._data = self._get_data()
+
     def _update_pane(self, *events) -> None:
         if not self._sent_by_stream(events):
             super()._update_pane(*events)

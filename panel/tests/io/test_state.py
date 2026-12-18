@@ -1,3 +1,6 @@
+import asyncio
+import datetime as dt
+import os
 import sys
 import threading
 import time
@@ -5,6 +8,8 @@ import uuid
 import weakref
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
+from unittest.mock import Mock
 
 import param
 import pytest
@@ -16,10 +21,13 @@ from panel.config import config
 from panel.io.application import build_applications
 from panel.io.callbacks import PeriodicCallback
 from panel.io.document import MockSessionContext
-from panel.io.state import _state, set_curdoc, state
+from panel.io.state import (
+    _SharedThreadPoolExecutor, _state, set_curdoc, state,
+)
+from panel.io.threads import StoppableThread
 from panel.pane import Markdown
-from panel.tests.util import serve_and_request, wait_until
-from panel.widgets import TextInput
+from panel.tests.util import async_wait_until, serve_and_request, wait_until
+from panel.widgets import BooleanStatus, TextInput
 
 
 def test_as_cached_keeps_lock_for_concurrent_waiter(monkeypatch):
@@ -202,6 +210,59 @@ def test_busy_events_from_concurrent_threads_are_not_lost():
     assert state.busy is False
 
 
+def test_busy_watchers_do_not_block_other_threads_busy_events():
+    """
+    A watcher on state.busy must not run under a process-wide lock, or a
+    thread it waits on deadlocks as soon as it reports a busy event itself.
+    """
+    joined = []
+
+    def other_session():
+        state._add_busy_event('other')
+        state._remove_busy_event('other')
+
+    def watcher(event):
+        if event.new:
+            thread = threading.Thread(target=other_session)
+            thread.start()
+            thread.join(1)
+            joined.append(not thread.is_alive())
+
+    watcher_ref = state.param.watch(watcher, 'busy')
+    try:
+        state._add_busy_event('this')
+        state._remove_busy_event('this')
+    finally:
+        state.param.unwatch(watcher_ref)
+
+    assert joined == [True]
+    assert state._busy_counter == {}
+    assert state.busy is False
+
+
+def test_busy_indicator_updated_in_its_own_document():
+    """A busy event from another thread updates each indicator as the session it is rendered in."""
+    indicator = BooleanStatus()
+    doc = Document()
+    doc.add_root(indicator.get_root(doc))
+    seen = []
+    indicator.param.watch(lambda event: seen.append((event.new, state.curdoc)), 'value')
+    state.sync_busy(indicator)
+
+    def other_thread():
+        state._add_busy_event('busy')
+        state._remove_busy_event('busy')
+
+    try:
+        thread = threading.Thread(target=other_thread)
+        thread.start()
+        thread.join(5)
+    finally:
+        state._indicators.remove(indicator)
+
+    assert seen == [(True, doc), (False, doc)]
+
+
 def test_busy_cleanup_not_scheduled_without_running_loop():
     state._add_busy_event('no-loop')
     state._remove_busy_event('no-loop')
@@ -209,9 +270,20 @@ def test_busy_cleanup_not_scheduled_without_running_loop():
     assert _state._busy_cleanup_scheduled is None
 
 
-async def test_busy_cleanup_scheduled_with_running_loop():
-    state._add_busy_event('loop')
-    state._remove_busy_event('loop')
+@pytest.mark.timeout(10, method='thread')
+@pytest.mark.parametrize('task_factory', [None, asyncio.eager_task_factory])
+async def test_busy_cleanup_scheduled_with_running_loop(task_factory):
+    """Textual starts tasks eagerly, so cleanup can run before the first busy event returns."""
+    loop = asyncio.get_running_loop()
+    previous = loop.get_task_factory()
+    loop.set_task_factory(task_factory)
+    try:
+        state._add_busy_event('loop')
+        assert state.busy
+        state._remove_busy_event('loop')
+        assert not state.busy
+    finally:
+        loop.set_task_factory(previous)
 
     cleanup = _state._busy_cleanup_scheduled
     assert cleanup is not None
@@ -389,6 +461,245 @@ def test_session_info_concurrent_session_destruction_is_not_lost():
     assert all(s['ended'] is not None for s in state.session_info['sessions'].values())
 
 
+def test_thread_pool_workers_do_not_inherit_spawning_curdoc():
+    # Workers are spawned by these submissions while a session is current
+    pool = _SharedThreadPoolExecutor(max_workers=2)
+    barrier = threading.Barrier(3)
+    try:
+        with set_curdoc(Document()):
+            spawned = [pool.submit(barrier.wait, 5) for _ in range(2)]
+            barrier.wait(5)
+        for future in spawned:
+            future.result()
+
+        done_callback, called = [], threading.Event()
+
+        def on_done(future):
+            done_callback.append(state.curdoc)
+            called.set()
+
+        futures = [pool.submit(lambda: state.curdoc) for _ in range(4)]
+        futures[-1].add_done_callback(on_done)
+        assert [f.result() for f in futures] == [None] * 4
+        # Done callbacks run on the worker after result() waiters are woken
+        assert called.wait(5)
+        assert done_callback == [None]
+    finally:
+        pool.shutdown(_shared=False)
+
+
+def test_thread_pool_tasks_do_not_share_context():
+    var = ContextVar('var', default=None)
+    pool = _SharedThreadPoolExecutor(max_workers=1)
+    try:
+        pool.submit(var.set, 'leaked').result()
+        assert pool.submit(var.get).result() is None
+    finally:
+        pool.shutdown(_shared=False)
+
+
+async def test_thread_pool_to_thread_keeps_callers_context(threads):
+    state._install_thread_pool()
+    doc = Document()
+    with set_curdoc(doc):
+        result = await asyncio.to_thread(lambda: state.curdoc)
+    assert result is doc
+
+
+def test_stoppable_thread_does_not_inherit_curdoc():
+    seen = []
+    thread = StoppableThread(io_loop=None, target=lambda: seen.append(state.curdoc))
+    with set_curdoc(Document()):
+        thread.start()
+    thread.join(5)
+    assert seen == [None]
+
+
+@pytest.mark.parametrize('threaded', [False, True])
+async def test_schedule_task_does_not_run_in_scheduling_session(threaded, threads):
+    seen = []
+
+    def task():
+        seen.append(state.curdoc)
+
+    with set_curdoc(Document()):
+        state.schedule_task('scheduled_from_session', task, period='1s', threaded=threaded)
+    try:
+        await async_wait_until(lambda: len(seen) > 0)
+    finally:
+        state.cancel_task('scheduled_from_session')
+    assert seen[0] is None
+
+
+async def test_global_periodic_callback_does_not_run_in_starting_session():
+    seen = []
+    cb = PeriodicCallback(
+        callback=lambda: seen.append(state.curdoc), period=10, session_scoped=False
+    )
+    with set_curdoc(Document()):
+        cb.start()
+    try:
+        await async_wait_until(lambda: len(seen) > 0)
+    finally:
+        cb.stop()
+    assert seen[0] is None
+
+
+def test_schedule_task_from_concurrent_threads_schedules_once(monkeypatch):
+    started = threading.Event()
+    resume = threading.Event()
+    scheduled = []
+    monkeypatch.setattr(state, '_call_later', lambda *args, **kwargs: scheduled.append(args))
+
+    def task():
+        pass
+
+    def at(now):
+        started.set()
+        assert resume.wait(5)
+        return now
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(state.schedule_task, 'concurrent', task, at=at)
+        try:
+            assert started.wait(5)
+            state.schedule_task('concurrent', task, period='1s')
+            assert not scheduled
+        finally:
+            resume.set()
+        first.result()
+
+    assert len(scheduled) == 1
+
+
+async def test_cancelled_timer_does_not_run_replacement(monkeypatch):
+    """A queued timer belongs to the original task even if its name is reused."""
+    timers = []
+    monkeypatch.setattr(state, '_call_later', lambda delay, cb, **kwargs: timers.append(cb))
+    callback = Mock()
+    state.schedule_task('reused', callback, period='1h')
+    state.cancel_task('reused')
+    state.schedule_task('reused', callback, period='1h')
+
+    await timers[0]()
+    callback.assert_not_called()
+    await timers[1]()
+    callback.assert_called_once_with()
+
+
+async def test_schedule_at_can_wait_for_worker_cancelling_another_task():
+    """Computing the next execution time must not block other threads scheduling tasks."""
+    called = asyncio.Event()
+    joined = []
+
+    def times():
+        yield dt.datetime.now()
+        thread = threading.Thread(target=state.cancel_task, args=('other',))
+        thread.start()
+        thread.join(1)
+        joined.append(not thread.is_alive())
+
+    state.schedule_task('other', lambda: None, period='1h')
+    state.schedule_task('waiting', called.set, at=times())
+    await asyncio.wait_for(called.wait(), timeout=5)
+    assert joined == [True]
+
+
+async def test_cancel_task_wait_during_setup_releases_name():
+    key = f'{os.getpid()}_cancel_during_setup'
+    called = asyncio.Event()
+
+    def at(now):
+        state.cancel_task('cancel_during_setup', wait=True)
+        return now
+
+    task = called.set
+    state.schedule_task('cancel_during_setup', task, at=at)
+    assert key not in state._scheduled
+
+    state.schedule_task('cancel_during_setup', task, period='1s')
+    state.cancel_task('cancel_during_setup', wait=True)
+    await asyncio.wait_for(called.wait(), timeout=5)
+    assert key not in state._scheduled
+
+
+def test_schedule_task_from_thread_without_loop_or_server_releases_name():
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(state.schedule_task, 'no_loop', lambda: None, period='1s')
+        with pytest.raises(RuntimeError, match='no Panel server is running'):
+            future.result()
+    assert f'{os.getpid()}_no_loop' not in state._scheduled
+
+
+@pytest.mark.xdist_group(name="server")
+def test_schedule_task_from_thread_without_loop_runs_on_server():
+    serve_and_request(Markdown('a'))
+    calls = []
+
+    def task():
+        calls.append(1)
+
+    thread = threading.Thread(
+        target=state.schedule_task, args=('from_thread', task), kwargs={'period': '1s'}
+    )
+    thread.start()
+    thread.join(5)
+    try:
+        wait_until(lambda: len(calls) > 0)
+    finally:
+        state.cancel_task('from_thread')
+
+
+def test_periodic_callback_count_from_overlapping_threaded_runs():
+    calls = []
+    cb = PeriodicCallback(callback=lambda: calls.append(1), period=10, count=200)
+    with param.discard_events(cb):
+        cb.running = True
+    n_threads = 8
+    barrier = threading.Barrier(n_threads)
+
+    def run():
+        barrier.wait(5)
+        for _ in range(100):
+            cb._exec_callback()
+
+    threads = [threading.Thread(target=run) for _ in range(n_threads)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    assert len(calls) == 200
+
+
+def test_add_periodic_callback_from_concurrent_threads(monkeypatch):
+    doc = Document()
+    barrier = threading.Barrier(2)
+
+    class Periodic(weakref.WeakKeyDictionary):
+        def __contains__(self, key):
+            contains = super().__contains__(key)
+            barrier.wait(5)
+            return contains
+
+        def setdefault(self, key, default):
+            callbacks = super().setdefault(key, default)
+            barrier.wait(5)
+            return callbacks
+
+    monkeypatch.setattr(_state, '_periodic', Periodic())
+
+    def add():
+        with set_curdoc(doc):
+            return state.add_periodic_callback(lambda: None, start=False)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(add) for _ in range(2)]
+        added = [future.result() for future in futures]
+
+    assert state._periodic[doc] == added or state._periodic[doc] == added[::-1]
+
+
 @pytest.mark.xdist_group(name="server")
 def test_block_expiration_from_thread_blocks_current_session_only():
     docs = []
@@ -426,18 +737,26 @@ def test_refresh_token_from_user_overrides(monkeypatch):
 
 def test_kill_all_servers_while_server_registers(monkeypatch):
     monkeypatch.setattr(_state, '_servers', {})
+    monkeypatch.setattr(_state, '_threads', {})
+    late_thread = Mock()
 
     class Server:
         def stop(self):
-            # A threaded server registers itself meanwhile
-            thread = threading.Thread(
-                target=state._servers.update, args=({'late': (Server(), None, []),},)
-            )
+            def register():
+                state._threads['late'] = late_thread
+                state._servers['late'] = (Server(), None, [])
+
+            thread = threading.Thread(target=register)
             thread.start()
             thread.join(5)
 
     state._servers['first'] = (Server(), None, [])
     state.kill_all_servers()
+
+    assert list(state._servers) == ['late']
+    assert list(state._threads) == ['late']
+    state.kill_all_servers()
+    late_thread.stop.assert_called_once_with()
 
 
 def _session_doc():
@@ -458,6 +777,97 @@ def test_function_app_schedules_onload_once(monkeypatch):
     doc.callbacks.trigger_event(DocumentReady())
 
     assert scheduled == [doc]
+
+
+def test_onload_sees_pending_browser_info():
+    doc = _session_doc()
+    calls = []
+    with set_curdoc(doc), config.set(browser_info=True):
+        browser = state.browser_info
+        model = browser.get_root(doc)
+        doc.add_root(model)
+        state.onload(lambda: calls.append((browser.language, browser.webgl)))
+
+        model.update(language='en', webgl=False)
+        state._on_load(doc)
+
+    assert calls == [('en', False)]
+
+
+def test_onload_sees_pending_location_hash():
+    doc = _session_doc()
+    hashes = []
+    with set_curdoc(doc):
+        model = state.location.get_root(doc)
+        doc.add_root(model)
+        state.onload(lambda: hashes.append(state.location.hash))
+
+        model.hash = '#section'
+        state._on_load(doc)
+
+    assert hashes == ['#section']
+
+
+@pytest.mark.parametrize('with_handler', [False, True])
+def test_onload_runs_after_startup_watcher_errors(with_handler):
+    doc = _session_doc()
+    errors = []
+    calls = []
+
+    def fail(event):
+        raise ValueError(event.name)
+
+    handler = errors.append if with_handler else None
+    with set_curdoc(doc), config.set(browser_info=True, exception_handler=handler):
+        browser = state.browser_info.get_root(doc)
+        location = state.location.get_root(doc)
+        doc.add_root(browser)
+        doc.add_root(location)
+        state.browser_info.param.watch(fail, 'language')
+        state.location.param.watch(fail, 'hash')
+        state.onload(lambda: calls.append((state.browser_info.language, state.location.hash)))
+
+        browser.language = 'en'
+        location.hash = '#section'
+        state._on_load(doc)
+        assert state.loaded
+
+    assert calls == [('en', '#section')]
+    assert sorted(map(str, errors)) == (['hash', 'language'] if with_handler else [])
+
+
+async def test_onload_waits_for_in_flight_browser_info(threads, monkeypatch):
+    """The debounce worker may have popped the changes but not updated Param yet."""
+    doc = _session_doc()
+    processing = threading.Event()
+    resume = threading.Event()
+    languages = []
+    with set_curdoc(doc), config.set(browser_info=True):
+        browser = state.browser_info
+        model = browser.get_root(doc)
+        doc.add_root(model)
+        process = browser._process_events
+
+        def pause(events):
+            processing.set()
+            assert resume.wait(5)
+            process(events)
+
+        monkeypatch.setattr(browser, '_process_events', pause)
+        state.onload(lambda: languages.append(browser.language))
+        model.language = 'en'
+        callback, = state._change_callbacks[doc].values()
+        await callback()
+        try:
+            assert processing.wait(5)
+            future = state._thread_pool.submit(state._on_load, doc)
+            wait_until(lambda: doc in state._connected)
+            assert not languages
+        finally:
+            resume.set()
+        future.result(timeout=5)
+
+    assert languages == ['en']
 
 
 def test_second_onload_does_not_mark_document_loaded_early():

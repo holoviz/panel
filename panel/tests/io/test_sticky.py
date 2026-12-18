@@ -4,23 +4,33 @@ import socket
 import sys
 import time
 
-from unittest.mock import patch
+from email.message import Message
+from http.cookiejar import CookieJar
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import Mock, patch
+from urllib.request import Request
 
 import pytest
 
+from bokeh.application import Application
+from bokeh.core.types import ID
 from bokeh.util.token import generate_jwt_token, generate_session_id
+from tornado.httputil import HTTPHeaders, HTTPServerRequest, RequestStartLine
 from tornado.ioloop import IOLoop
 
 import panel.io.sticky as sticky
 
+from panel.io.application import Application as PanelApplication
 from panel.io.server import Server
 from panel.io.state import state
 from panel.io.sticky import (
     MAX_HEAD_BYTES, StickyDispatcher, StickyWorker, choose_worker,
-    parse_request_head, session_id_from_protocols, sticky_supported,
-    worker_cookie, worker_index,
+    cookie_transform, parse_request_head, session_id_from_protocols,
+    sticky_supported, worker_cookie, worker_index,
 )
 from panel.tests.util import unix_only
+from panel.util import edit_readonly
 
 
 def test_parse_request_head_incomplete():
@@ -116,6 +126,16 @@ def test_choose_worker_websocket_session_before_cookie():
     assert choose_worker(head, [True] * 2, [0, 0], {session_id: 1}) == 1
 
 
+@pytest.mark.parametrize(('query', 'header'), [
+    ('?bokeh-session-id=a%2Bb', ''),
+    (f'?bokeh-token={generate_jwt_token(ID("a+b"))}', ''),
+    ('', 'Bokeh-Session-Id: a+b\r\n'),
+], ids=['session-id', 'token', 'header'])
+def test_choose_worker_http_session_before_cookie(query, header):
+    head = parse_request_head(f'GET /app{query} HTTP/1.1\r\n{header}Cookie: panel_worker=0\r\n\r\n'.encode())
+    assert choose_worker(head, [True, True], [0, 1], {'a+b': 1}) == 1
+
+
 def test_choose_worker_websocket_unknown_session_uses_cookie():
     head = ws_head(generate_session_id(), cookie=1)
     assert choose_worker(head, [True] * 2, [0, 5], {}) == 1
@@ -127,9 +147,211 @@ def test_choose_worker_websocket_session_on_dead_worker():
     assert choose_worker(head, [True, False], [3, 0], {session_id: 1}) == 0
 
 
+def _parse_cookie_path(header: str) -> str:
+    msg = Message()
+    msg['Set-Cookie'] = header
+    jar = CookieJar()
+    response: Any = SimpleNamespace(info=lambda: msg)
+    jar.extract_cookies(response, Request('http://localhost/'))
+    cookies = list(jar)
+    assert len(cookies) == 1
+    return cookies[0].path
+
+
 def test_worker_cookie():
     assert worker_cookie(1, '/prefix') == 'panel_worker=1; Path=/prefix; HttpOnly; SameSite=Lax'
     assert worker_cookie(0, '') == 'panel_worker=0; Path=/; HttpOnly; SameSite=Lax'
+    assert (
+        worker_cookie(1, '/proxy/app', secure=True)
+        == 'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax; Secure'
+    )
+    encoded_non_ascii = worker_cookie(1, '/東京/app')
+    assert encoded_non_ascii == 'panel_worker=1; Path=/%E6%9D%B1%E4%BA%AC/app; HttpOnly; SameSite=Lax'
+    assert _parse_cookie_path(encoded_non_ascii) == '/%E6%9D%B1%E4%BA%AC/app'
+    assert worker_cookie(1, '/%E6%9D%B1%E4%BA%AC/app') == encoded_non_ascii
+    assert worker_cookie(1, '/über/app') == 'panel_worker=1; Path=/%C3%BCber/app; HttpOnly; SameSite=Lax'
+    assert worker_cookie(1, '/my app/app') == 'panel_worker=1; Path=/my%20app/app; HttpOnly; SameSite=Lax'
+    encoded_semicolon = worker_cookie(1, '/proxy%3Bv=1/app')
+    assert encoded_semicolon == 'panel_worker=1; Path=/proxy%3Bv=1/app; HttpOnly; SameSite=Lax'
+    assert _parse_cookie_path(encoded_semicolon) == '/proxy%3Bv=1/app'
+    assert worker_cookie(1, '/team{1}') == 'panel_worker=1; Path=/team%7B1%7D; HttpOnly; SameSite=Lax'
+    assert worker_cookie(1, '/team%7B1%7D') == 'panel_worker=1; Path=/team%7B1%7D; HttpOnly; SameSite=Lax'
+    assert worker_cookie(1, '/team^1') == 'panel_worker=1; Path=/team%5E1; HttpOnly; SameSite=Lax'
+    assert worker_cookie(1, '/team%5E1') == 'panel_worker=1; Path=/team%5E1; HttpOnly; SameSite=Lax'
+    assert (
+        worker_cookie(1, '/a"b<c>d`e?f#g\\h')
+        == 'panel_worker=1; Path=/a%22b%3Cc%3Ed%60e%3Ff%23g%5Ch; HttpOnly; SameSite=Lax'
+    )
+    assert worker_cookie(1, '/team[1]|v=1') == 'panel_worker=1; Path=/team[1]%7Cv=1; HttpOnly; SameSite=Lax'
+    for bad in ('/proxy;v=1/app', '/bad\r\npath', '/bad\tpath', '/bad\x7fpath'):
+        with pytest.raises(ValueError, match='Unrepresentable cookie path'):
+            worker_cookie(1, bad)
+
+
+@pytest.mark.parametrize(
+    ('prefix', 'configured_root', 'req_root', 'use_xheaders', 'req_headers', 'protocol', 'expected', 'expected_path'),
+    [
+        ('', '', None, False, {}, 'http', 'panel_worker=1; Path=/; HttpOnly; SameSite=Lax', '/'),
+        ('/app', '', None, False, {}, 'http', 'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax', '/app'),
+        ('/app', '/proxy/', None, False, {}, 'http', 'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax', '/proxy/app'),
+        ('', '/proxy/', None, False, {}, 'http', 'panel_worker=1; Path=/proxy; HttpOnly; SameSite=Lax', '/proxy'),
+        (
+            '/app', '/proxy/', None, True,
+            {'X-Forwarded-Prefix': '/other'}, 'http',
+            'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax', '/proxy/app',
+        ),
+        (
+            '/app', '/proxy/', '/asgi', True,
+            {'X-Forwarded-Prefix': '/other'}, 'http',
+            'panel_worker=1; Path=/asgi/app; HttpOnly; SameSite=Lax', '/asgi/app',
+        ),
+        (
+            '/app', '', None, True,
+            {'X-Forwarded-Prefix': '/proxy'}, 'http',
+            'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax', '/proxy/app',
+        ),
+        (
+            '/app', '', None, True,
+            {'X-Script-Name': '/proxy'}, 'http',
+            'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax', '/proxy/app',
+        ),
+        (
+            '', '', None, True,
+            {'X-Forwarded-Prefix': '/proxy', 'X-Forwarded-Proto': 'https'}, 'http',
+            'panel_worker=1; Path=/proxy; HttpOnly; SameSite=Lax; Secure', '/proxy',
+        ),
+        (
+            '/app', '', None, True,
+            {'X-Forwarded-Prefix': '//evil.com'}, 'http',
+            'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax', '/app',
+        ),
+        (
+            '/app', '', None, False,
+            {'X-Forwarded-Prefix': '/proxy', 'X-Forwarded-Proto': 'https'}, 'http',
+            'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax', '/app',
+        ),
+        (
+            '/app', '', None, False, {}, 'https',
+            'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax; Secure', '/app',
+        ),
+        (
+            '/app', '/東京/', None, False, {}, 'http',
+            'panel_worker=1; Path=/%E6%9D%B1%E4%BA%AC/app; HttpOnly; SameSite=Lax', '/%E6%9D%B1%E4%BA%AC/app',
+        ),
+        (
+            '/app', '/%E6%9D%B1%E4%BA%AC/', None, False, {}, 'http',
+            'panel_worker=1; Path=/%E6%9D%B1%E4%BA%AC/app; HttpOnly; SameSite=Lax', '/%E6%9D%B1%E4%BA%AC/app',
+        ),
+        (
+            '/app', '/team{1}/', None, False, {}, 'http',
+            'panel_worker=1; Path=/team%7B1%7D/app; HttpOnly; SameSite=Lax', '/team%7B1%7D/app',
+        ),
+        (
+            '/app', '/team%7B1%7D/', None, False, {}, 'http',
+            'panel_worker=1; Path=/team%7B1%7D/app; HttpOnly; SameSite=Lax', '/team%7B1%7D/app',
+        ),
+        (
+            '/app', '/team^1/', None, False, {}, 'http',
+            'panel_worker=1; Path=/team%5E1/app; HttpOnly; SameSite=Lax', '/team%5E1/app',
+        ),
+        (
+            '/app', '/team%5E1/', None, False, {}, 'http',
+            'panel_worker=1; Path=/team%5E1/app; HttpOnly; SameSite=Lax', '/team%5E1/app',
+        ),
+        (
+            '/app', '', None, True,
+            {'X-Forwarded-Prefix': '/proxy%3Bv=1'}, 'http',
+            'panel_worker=1; Path=/proxy%3Bv=1/app; HttpOnly; SameSite=Lax', '/proxy%3Bv=1/app',
+        ),
+        (
+            '/app', '', None, True,
+            {'X-Forwarded-Prefix': '/proxy;v=1'}, 'http',
+            None, None,
+        ),
+        (
+            '/app', '/proxy;v=1/', None, False, {}, 'http',
+            None, None,
+        ),
+        (
+            '/app', '/bad\r\npath/', None, False, {}, 'http',
+            None, None,
+        ),
+    ],
+    ids=[
+        'default',
+        'prefix-only',
+        'explicit-root-with-prefix',
+        'explicit-root-only',
+        'explicit-root-wins-over-forwarded',
+        'request-root-wins-over-base-url',
+        'forwarded-prefix-with-prefix',
+        'script-name-with-prefix',
+        'forwarded-prefix-and-https',
+        'invalid-forwarded-prefix-ignored',
+        'untrusted-headers-ignored',
+        'direct-https',
+        'non-ascii-root-path',
+        'pre-encoded-non-ascii-root-path',
+        'raw-braces-root-path',
+        'pre-encoded-braces-root-path',
+        'raw-caret-root-path',
+        'pre-encoded-caret-root-path',
+        'encoded-semicolon-preserved',
+        'semicolon-forwarded-prefix-skipped',
+        'semicolon-root-path-skipped',
+        'ctl-root-path-skipped',
+    ],
+)
+def test_cookie_transform_public_path_and_secure(
+    prefix, configured_root, req_root, use_xheaders, req_headers, protocol, expected, expected_path
+):
+    """Worker cookie resolves public path (explicit root > trusted forwarded prefix > prefix) and Secure."""
+    original_base_url = state._base_url
+    try:
+        with edit_readonly(state):
+            state.base_url = configured_root
+        app = SimpleNamespace(prefix=prefix, use_xheaders=use_xheaders)
+        transform_cls = cookie_transform(1, prefix, application=app)
+        request = HTTPServerRequest(
+            start_line=RequestStartLine('GET', '/app', 'HTTP/1.1'),
+            headers=HTTPHeaders({'Host': 'localhost', **req_headers}),
+        )
+        request.protocol = protocol
+        if req_root is not None:
+            request.root_path = req_root
+        headers = HTTPHeaders()
+        transform_cls(request).transform_first_chunk(200, headers, b'', True)
+        assert headers.get('Set-Cookie') == expected
+        if expected_path is not None:
+            assert _parse_cookie_path(headers['Set-Cookie']) == expected_path
+    finally:
+        with edit_readonly(state):
+            state.base_url = original_base_url
+
+
+def test_cookie_transform_default_application():
+    """cookie_transform works without an explicit application object."""
+    transform_cls = cookie_transform(1, '/app')
+    request = HTTPServerRequest(
+        start_line=RequestStartLine('GET', '/app', 'HTTP/1.1'),
+        headers=HTTPHeaders({'Host': 'localhost'}),
+    )
+    headers = HTTPHeaders()
+    transform_cls(request).transform_first_chunk(200, headers, b'', True)
+    assert headers.get('Set-Cookie') == 'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax'
+
+
+def test_cookie_transform_skips_when_matching_cookie_present():
+    """Worker cookie is not re-emitted when the request already carries the worker's index."""
+    app = SimpleNamespace(prefix='/app', use_xheaders=True)
+    transform_cls = cookie_transform(1, '/app', application=app)
+    request = HTTPServerRequest(
+        start_line=RequestStartLine('GET', '/app', 'HTTP/1.1'),
+        headers=HTTPHeaders({'Host': 'localhost', 'Cookie': 'panel_worker=1', 'X-Forwarded-Prefix': '/proxy'}),
+    )
+    headers = HTTPHeaders()
+    transform_cls(request).transform_first_chunk(200, headers, b'', True)
+    assert 'Set-Cookie' not in headers
 
 
 @pytest.fixture
@@ -216,7 +438,7 @@ def test_dispatcher_keeps_handoffs_until_ack_or_worker_loss(dispatcher, monkeypa
         for conn in (first, second, third):
             dispatcher._dispatch(conn, head)
         assert first.fileno() != -1
-        assert list(dispatcher._handoffs[1]) == [third]
+        assert [h.sock for h in dispatcher._handoffs[1]] == [third]
         assert not dispatcher._selector.select(0)
 
         with receive(workers[1]):
@@ -250,33 +472,69 @@ def test_dispatcher_waits_for_complete_head(dispatcher):
 
 
 @unix_only
-def test_dispatcher_hands_over_slow_head_after_timeout(dispatcher):
-    dispatcher, port, workers = dispatcher
-    client = socket.create_connection(('127.0.0.1', port))
-    client.sendall(b'GET / HTT')
-    pump(dispatcher, 0.8)
-    assert not dispatcher._pending
-    workers[0].setblocking(False)
-    workers[1].setblocking(False)
-    received = []
-    for worker in workers:
-        try:
-            received.append(receive(worker))
-        except BlockingIOError:
-            pass
-    assert len(received) == 1
-    client.close()
-    received[0].close()
+@pytest.mark.parametrize('limit', ['pending', 'deadline'])
+@pytest.mark.parametrize('complete', [True, False])
+def test_dispatcher_never_bypasses_affinity(dispatcher, monkeypatch, limit, complete):
+    dispatcher, _, _ = dispatcher
+    monkeypatch.setattr(sticky, 'MAX_PENDING', 1)
+    dispatcher.sessions['live'] = 1
+    idle, idle_conn = socket.socketpair()
+    client, conn = socket.socketpair()
+    listener = Mock()
+    with idle, idle_conn, client, conn:
+        if limit == 'pending':
+            listener.accept.side_effect = [(idle_conn, None), BlockingIOError()]
+            dispatcher._accept(listener)
+        listener.accept.side_effect = [(conn, None), BlockingIOError()]
+        if limit == 'deadline':
+            dispatcher._accept(listener)
+        client.sendall(b'GET /ws HTTP/1.1\r\nUpgrade: websocket\r\n')
+        if complete:
+            token = generate_jwt_token('live')
+            client.sendall(f'Sec-WebSocket-Protocol: bokeh, {token}\r\n\r\n'.encode())
+        if limit == 'deadline':
+            dispatcher._pending[conn.fileno()].deadline = 0
+            dispatcher._check_pending()
+        else:
+            dispatcher._accept(listener)
+        assert not dispatcher._inflight[0]
+        assert len(dispatcher._inflight[1]) == int(complete)
+        if limit == 'pending' and not complete:
+            assert idle_conn.fileno() == -1
+            assert list(dispatcher._pending) == [conn.fileno()]
+            token = generate_jwt_token('live')
+            client.sendall(f'Sec-WebSocket-Protocol: bokeh, {token}\r\n\r\n'.encode())
+            dispatcher._peek(dispatcher._pending[conn.fileno()])
+            assert len(dispatcher._inflight[1]) == 1
+        elif not complete:
+            assert conn.fileno() == -1
 
 
 @unix_only
-def test_dispatcher_hands_over_oversized_head(dispatcher):
+@pytest.mark.parametrize('operation', ['parse_request_head', 'choose_worker'])
+def test_dispatcher_isolates_routing_errors(dispatcher, operation, caplog):
+    dispatcher, _, _ = dispatcher
+    client, conn = socket.socketpair()
+    listener = Mock()
+    listener.accept.side_effect = [(conn, None), BlockingIOError()]
+    with client, conn, patch.object(sticky, operation, side_effect=ValueError('bad hint')):
+        client.sendall(b'GET / HTTP/1.1\r\n\r\n')
+        dispatcher._accept(listener)
+        assert 'bad hint' in caplog.text
+        assert not dispatcher._pending
+        assert not any(dispatcher._inflight)
+        assert conn.fileno() == -1
+
+
+@unix_only
+def test_dispatcher_rejects_oversized_head(dispatcher):
     dispatcher, port, workers = dispatcher
     client = socket.create_connection(('127.0.0.1', port))
     client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, MAX_HEAD_BYTES * 4)
     client.sendall(b'GET / HTTP/1.1\r\nX: ' + b'a' * MAX_HEAD_BYTES)
     pump(dispatcher, 0.3)
     assert not dispatcher._pending
+    assert not any(dispatcher._inflight)
     client.close()
 
 
@@ -299,6 +557,20 @@ def test_dispatcher_reads_worker_reports(dispatcher):
     pump(dispatcher, 0.05)
     assert dispatcher.loads == [0, 7]
     assert dict(dispatcher.sessions) == {'abc': 1, 'def': 1}
+
+
+@unix_only
+def test_dispatcher_forgets_only_sessions_still_owned_by_worker(dispatcher):
+    dispatcher, _, workers = dispatcher
+    workers[0].sendall(b'Sfirst\nSsecond\nSthird\n')
+    dispatcher._read_control(0)
+    workers[1].sendall(b'Sfirst\n')
+    dispatcher._read_control(1)
+    workers[0].sendall(b'Dfirst\nDsecond\n')
+    dispatcher._read_control(0)
+    assert dispatcher.sessions == {'first': 1, 'third': 0}
+    dispatcher._lost(0)
+    assert dispatcher.sessions == {'first': 1}
 
 
 @unix_only
@@ -356,13 +628,121 @@ def test_dispatcher_retries_full_control_socket(dispatcher, error):
         with patch.object(socket, 'send_fds', side_effect=OSError(error, 'full')):
             dispatcher._dispatch(conn, None)
         assert dispatcher.alive[0]
-        assert list(dispatcher._handoffs[0]) == [conn]
+        assert [h.sock for h in dispatcher._handoffs[0]] == [conn]
         assert dispatcher._selector.get_key(control).events & selectors.EVENT_WRITE
 
         dispatcher._handle_events(dispatcher._selector.select(0.1))
         assert not dispatcher._handoffs[0]
         assert dispatcher._selector.get_key(control).events == selectors.EVENT_READ
         receive(workers[0]).close()
+
+
+@unix_only
+@pytest.mark.parametrize('stall_kind', ['load', 'ack'])
+def test_stalled_worker_skipped_until_progress(dispatcher, monkeypatch, stall_kind):
+    dispatcher, _, workers = dispatcher
+    workers[0].sendall(b'L0\nSlive\n')
+    dispatcher._read_control(0)
+    clock = Mock()
+    clock.monotonic.return_value = time.monotonic()
+    monkeypatch.setattr(sticky, 'time', clock)
+    monkeypatch.setattr(sticky, 'MAX_INFLIGHT_HANDOFFS', 1)
+    client, first = socket.socketpair()
+    with client, first, socket.socket() as queued, socket.socket() as fresh, socket.socket() as pinned:
+        dispatcher._dispatch(first, ws_head('live'))
+        with receive(workers[0]) as received:
+            clock.monotonic.return_value += sticky.WORKER_TIMEOUT * 0.75
+            dispatcher._dispatch(queued, ws_head('live'))
+            clock.monotonic.return_value += sticky.WORKER_TIMEOUT * 0.75
+            workers[1].sendall(b'L9\n')
+            workers[0].sendall(b'A\n' if stall_kind == 'load' else b'L0\n')
+            dispatcher._handle_events(dispatcher._selector.select(1))
+            client.sendall(b'x')
+            assert received.recv(1) == b'x'
+            assert queued.fileno() != -1
+            dispatcher._dispatch(fresh, None)
+            assert dispatcher._inflight[1][0].sock is fresh
+            dispatcher._dispatch(pinned, ws_head('live', cookie=1))
+            assert dispatcher._handoffs[0][-1].sock is pinned
+            clock.monotonic.return_value += 120
+            workers[1].sendall(b'L9\n')
+            dispatcher._handle_events(dispatcher._selector.select(1))
+            workers[0].sendall(b'A\nL0\n' if stall_kind == 'ack' else b'L0\n')
+            dispatcher._read_control(0)
+        for conn in (queued, pinned):
+            dispatcher._flush_handoffs(0)
+            assert dispatcher._inflight[0][0].sock is conn
+            receive(workers[0]).close()
+            workers[0].sendall(b'A\n')
+            dispatcher._read_control(0)
+        with socket.socket() as retry:
+            dispatcher._dispatch(retry, None)
+            assert dispatcher._inflight[0][0].sock is retry
+
+
+@unix_only
+@pytest.mark.parametrize('reported', [True, False])
+def test_dispatcher_routes_during_slow_startup(dispatcher, monkeypatch, reported):
+    dispatcher, _, workers = dispatcher
+    if reported:
+        workers[0].sendall(b'L0\n')
+        dispatcher._read_control(0)
+    clock = Mock()
+    clock.monotonic.return_value = time.monotonic() + 120
+    monkeypatch.setattr(sticky, 'time', clock)
+    workers[1].sendall(b'L9\n')
+    dispatcher._read_control(1)
+    head = parse_request_head(b'GET / HTTP/1.1\r\nCookie: panel_worker=0\r\n\r\n')
+    with socket.socket() as conn:
+        dispatcher._dispatch(conn, head)
+        expected = 1 if reported else 0
+        assert dispatcher._inflight[expected][0].sock is conn
+
+
+@unix_only
+def test_dispatcher_waits_if_all_workers_are_busy(dispatcher, monkeypatch):
+    dispatcher, _, workers = dispatcher
+    for index, worker in enumerate(workers):
+        worker.sendall(b'L0\n')
+        dispatcher._read_control(index)
+    clock = Mock()
+    clock.monotonic.return_value = time.monotonic() + 120
+    monkeypatch.setattr(sticky, 'time', clock)
+    with socket.socket() as conn:
+        dispatcher._dispatch(conn, None)
+        assert dispatcher._inflight[0][0].sock is conn
+
+
+@unix_only
+def test_dispatcher_restarts_after_unread_report_and_failed_restart(dispatcher):
+    dispatcher, _, workers = dispatcher
+    dispatcher.pids[0] = 100
+    dispatcher.max_restarts = 2
+    workers[0].sendall(b'L0\n')
+    with (
+        patch.object(sticky.os, 'waitpid', side_effect=[(100, 256), (101, 256), (102, 256)]),
+        patch.object(sticky.os, 'fork', side_effect=[101, 102]),
+        pytest.raises(RuntimeError, match='Too many worker restarts'),
+    ):
+        dispatcher._reap()
+
+
+@unix_only
+def test_dispatcher_reassigns_unsent_handoff_despite_load_reports(dispatcher, monkeypatch):
+    dispatcher, _, workers = dispatcher
+    stall(dispatcher.controls[0])
+    with socket.socket() as conn:
+        dispatcher._dispatch(conn, None)
+        assert dispatcher._handoffs[0]
+        clock = Mock()
+        clock.monotonic.return_value = time.monotonic() + 120
+        monkeypatch.setattr(sticky, 'time', clock)
+        workers[0].sendall(b'L0\n')
+        workers[1].sendall(b'L9\n')
+        dispatcher._handle_events(dispatcher._selector.select(1))
+        assert not dispatcher._handoffs[0]
+        assert dispatcher._inflight[1][0].sock is conn
+        assert dispatcher._selector.get_key(dispatcher.controls[0]).events == selectors.EVENT_READ
 
 
 @unix_only
@@ -604,7 +984,8 @@ def test_worker_acknowledges_handoffs_even_with_full_outbox(worker, monkeypatch)
     with socket.socket() as conn:
         socket.send_fds(parent, [b'\0'], [conn.fileno()])
         worker._on_control(worker.control.fileno(), IOLoop.READ)
-    worker.handled[0].close()
+    with worker.handled[0] as received:
+        assert not received.get_inheritable()
     drain(parent)
     worker._on_control(worker.control.fileno(), IOLoop.WRITE)
     assert drain(parent) == b'Sabc\nA\n'
@@ -626,19 +1007,47 @@ def test_worker_bounds_handoffs_per_turn(worker, monkeypatch):
 
 
 @unix_only
+@pytest.mark.parametrize('app_type', [Application, PanelApplication])
+async def test_worker_keeps_live_session_during_churn(dispatcher, monkeypatch, app_type):
+    monkeypatch.setattr(sticky, 'MAX_SESSIONS', 2)
+    dispatcher, _, workers = dispatcher
+    worker = StickyWorker(1, workers[1], 0)
+    with patch.object(Server, '_start_sticky_workers', return_value=worker):
+        server = Server({'/': app_type()}, port=0)
+    context = server._tornado.applications['/']
+    request = HTTPServerRequest(
+        start_line=RequestStartLine('GET', '/', 'HTTP/1.1'), headers=HTTPHeaders({'Host': 'localhost'})
+    )
+    try:
+        await context.create_session_if_needed('live', request)
+        dispatcher._read_control(1)
+        assert dispatcher.sessions == {'live': 1}
+        for session_id in ('one', 'two', 'three'):
+            session = await context.create_session_if_needed(session_id, request)
+            await context._discard_session(session, lambda session: True)
+            dispatcher._read_control(1)
+        assert dispatcher.sessions == {'live': 1}
+        assert choose_worker(ws_head('live'), dispatcher.alive, [0, 1], dispatcher.sessions) == 1
+    finally:
+        await server.stop_async()
+
+
+@unix_only
 @pytest.mark.parametrize('stop', ['stop', 'stop_async'])
 def test_server_stop_detaches_sticky_worker(dispatcher, stop, asyncio_loop):
     dispatcher, _, workers = dispatcher
     server = Server({'/': lambda doc: None}, port=0)
     worker = StickyWorker(0, workers[0], None)
-    worker.attach(server, state._on_session_created_internal)
+    app = server._tornado.applications['/'].application
+    original = app.handlers
+    worker.attach(server)
     server._sticky_worker = worker
-    assert worker._on_session_created in state._on_session_created_internal
+    assert app.handlers != original
     if stop == 'stop':
         server.stop()
     else:
         asyncio_loop.run_until_complete(server.stop_async())
-    assert worker._on_session_created not in state._on_session_created_internal
+    assert app.handlers == original
     assert not worker._reporter.is_running()
     assert worker.control.fileno() == -1
     worker.detach()

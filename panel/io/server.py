@@ -89,9 +89,8 @@ from .admin_auth import (
 from .application import build_applications
 from .auth import configure_auth
 from .document import (  # noqa
-    _cleanup_doc, _hold_for_threaded_holders, _owning_document_lock,
-    _run_owning_document_lock, _send_pending_patches_tracked, init_doc,
-    unlocked, with_lock,
+    _cleanup_doc, _owning_document_lock, _run_owning_document_lock,
+    _send_pending_patches_tracked, init_doc, unlocked, with_lock,
 )
 from .liveness import LivenessHandler
 from .loading import _loading_css_classes
@@ -1045,33 +1044,36 @@ async def _resolve_session(
     subpath = subpath_param(app_route)
     if subpath and getattr(request, 'route_params', {}).get(subpath):
         return await create_session(), False
-    key_func = state._session_key_funcs.get(app_path) or config.session_key_func or _default_session_key
-    key = key_func(request)
+    loop = asyncio.get_running_loop()
     while True:
+        # The app may set its own session_key_func when the first session
+        # is created, so the key is recomputed after waiting on one.
+        key_func = state._session_key_funcs.get(app_path) or config.session_key_func or _default_session_key
+        key = key_func(request)
         session = state._sessions.get(key)
         if session is not None:
             return session, True
         # Requests arriving while the session is created await it, rather
         # than each creating one that all but the last then leak.
-        loop = asyncio.get_running_loop()
         pending = _PENDING_SESSIONS.get((loop, key))
         if pending is None:
             break
-        session = await asyncio.shield(pending)
-        if session is not None:
-            return session, True
+        await asyncio.shield(pending)
     future = _PENDING_SESSIONS[(loop, key)] = loop.create_future()
-    session = None
     try:
-        created = await create_session()
-        with set_curdoc(created.document):
-            created.block_expiration()
-            state._session_key_funcs[app_path] = key_func
-            state._sessions[key] = session = created
+        session = await create_session()
+        with set_curdoc(session.document):
+            app_key_func = config.session_key_func or key_func
+            session_key = key if app_key_func is key_func else app_key_func(request)
+            state._session_key_funcs[app_path] = app_key_func
+            # Distinct initial keys can map to the same app-defined key.
+            cached = state._sessions.setdefault(session_key, session)
+            if cached is not session:
+                return cached, True
+            session.block_expiration()
     finally:
         del _PENDING_SESSIONS[(loop, key)]
-        # Waiters create their own session if this one failed
-        future.set_result(session)
+        future.set_result(None)
     return session, False
 
 
@@ -1232,21 +1234,6 @@ def _skip_patch_connection(document_patched):
     return wrapper
 
 
-def _hold_while_threads_hold(document_patched):
-    """
-    Bokeh raises for a change made outside the Document lock while the
-    Document is not held. Worker threads inside ``hold`` may have joined
-    a hold another context has since released, so their changes are
-    held for the last of them to release instead.
-    """
-    @wraps(document_patched)
-    def wrapper(self, event):
-        if self._pending_writes is None and _hold_for_threaded_holders(self.document, event):
-            return
-        return document_patched(self, event)
-    wrapper._panel_holds_for_threads = True  # type: ignore[attr-defined]
-    return wrapper
-
 # Record which context holds the document lock so state._unblocked can
 # tell the holder apart from other threads while the lock is taken.
 if not getattr(ServerSession.with_document_locked.__wrapped__, '_panel_tracks_lock', False):  # type: ignore[attr-defined]
@@ -1299,10 +1286,6 @@ if not getattr(ServerSession._document_patched, '_panel_skips_patch_connection',
     ServerSession._document_patched = _skip_patch_connection(  # type: ignore[method-assign]
         ServerSession._document_patched
     )
-if not getattr(ServerSession._document_patched, '_panel_holds_for_threads', False):
-    ServerSession._document_patched = _hold_while_threads_hold(  # type: ignore[method-assign]
-        ServerSession._document_patched
-    )
 
 
 def app_route_order(route: str) -> tuple[int, int, bool]:
@@ -1343,23 +1326,46 @@ def _match_subpath_routes_last(app: tornado.web.Application) -> None:
 # Patch Server to attach task factory to asyncio loop and handle Admin server context
 class Server(BokehServer):
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, num_loops=1, **kwargs):
         # Tornado application setting; gzips the pages, scripts and
         # stylesheets served to clients accepting it.
         kwargs.setdefault('compress_response', True)
-        worker = self._start_sticky_workers(args, kwargs)
-        self._sticky_worker = worker
-        if worker is None:
-            super().__init__(*args, **kwargs)
+        kwargs['websocket_nodelay'] = bool(kwargs.get('websocket_nodelay', False))
+        self._loop_group = self._sticky_worker = None
+        if num_loops != 1:
+            from .loops import LoopGroup
+            kwargs.pop('num_procs_mode', None)
+            self._loop_group = LoopGroup(self, num_loops, *args, **kwargs)
         else:
-            with worker.without_binding():
-                super().__init__(*args, **{**kwargs, 'num_procs': 1})
-            worker.attach(self, state._on_session_created_internal)
-        self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
-        _match_subpath_routes_last(self._tornado)
+            worker = self._sticky_worker = self._start_sticky_workers(args, kwargs)
+            if worker is None:
+                super().__init__(*args, **kwargs)
+            else:
+                with worker.without_binding():
+                    super().__init__(*args, **{**kwargs, 'num_procs': 1})
+                worker.attach(self)
+            self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
+            _match_subpath_routes_last(self._tornado)
         self._autoreload_stop_event = None
         if state._admin_context:
             state._admin_context._loop = self._loop
+
+    def get_session(self, app_path, session_id):
+        if self._loop_group is not None:
+            worker = self._loop_group.owners.get(session_id)
+            if worker is not None:
+                return worker.app.get_session(app_path, session_id)
+        return super().get_session(app_path, session_id)
+
+    def get_sessions(self, app_path=None):
+        if self._loop_group is not None:
+            return self._loop_group.get_sessions(app_path)
+        return super().get_sessions(app_path)
+
+    def unlisten(self):
+        if self._loop_group is not None:
+            self._loop_group.acceptor.stop()
+        super().unlisten()
 
     @staticmethod
     def _start_sticky_workers(args, kwargs):
@@ -1426,7 +1432,10 @@ class Server(BokehServer):
         # Route Bokeh's asyncio.to_thread offloading (locked callbacks and
         # eligible Document initialization) through Panel's bounded thread
         # pool so --num-threads bounds it.
-        state._install_thread_pool(self._loop.asyncio_loop)
+        if self._loop_group is None:
+            state._install_thread_pool(self._loop.asyncio_loop)
+        else:
+            self._loop_group.start()
         if state._admin_context:
             self._loop.add_callback(state._admin_context.run_load_hook)
         if state._setup_module and state._setup_file_callback:
@@ -1450,6 +1459,8 @@ class Server(BokehServer):
             logger.exception('Autoreload watcher failed')
 
     def stop(self, wait: bool = True) -> None:
+        if self._loop_group is not None:
+            self._loop_group.stop(wait)
         if self._autoreload_stop_event:
             # For the stop event to be processed we have to restart
             # the IOLoop briefly, ensuring an orderly cleanup
@@ -1464,6 +1475,8 @@ class Server(BokehServer):
             state._admin_context.run_unload_hook()
 
     async def stop_async(self) -> None:
+        if self._loop_group is not None:
+            await self._loop_group.stop_async()
         if self._autoreload_stop_event:
             await self._stop_autoreload()
         if self._sticky_worker is not None:
@@ -1816,7 +1829,10 @@ class WSHandler(BkWSHandler):
 
     def open(self, *args, **kwargs):
         _set_request_route_context(self, *args, suffix='/ws', **kwargs)
-        return super().open()
+        result = super().open()
+        if self.settings.get('websocket_nodelay', False):
+            self.set_nodelay(True)
+        return result
 
     async def _async_open(self, token: str) -> None:
         payload, session_id, expires_in = _validate_token_for_resign(
@@ -2048,9 +2064,17 @@ class ExtensionStaticHandler(PrecompressedStaticMixin, MultiRootStaticHandler):
 
 for _i, _pattern in enumerate(toplevel_patterns):
     if _pattern[1] is MultiRootStaticHandler:
-        toplevel_patterns[_i] = (_pattern[0], ExtensionStaticHandler, *_pattern[2:])
+        toplevel_patterns[_i] = (
+            (_pattern[0], ExtensionStaticHandler, _pattern[2])
+            if len(_pattern) == 3 else
+            (_pattern[0], ExtensionStaticHandler)
+        )
     elif _pattern[1] is StaticHandler:
-        toplevel_patterns[_i] = (_pattern[0], PanelStaticHandler, *_pattern[2:])
+        toplevel_patterns[_i] = (
+            (_pattern[0], PanelStaticHandler, _pattern[2])
+            if len(_pattern) == 3 else
+            (_pattern[0], PanelStaticHandler)
+        )
 del _i, _pattern
 
 
@@ -2295,6 +2319,10 @@ def serve(
       every path below their route, e.g. ``/app/projects/alpha`` as well
       as ``/app``, so that an app can reflect the page it shows in the
       path with ``pn.state.location.sync_path``.
+    websocket_nodelay: boolean (default=False)
+      Whether to enable ``TCP_NODELAY`` on server websocket connections.
+      Reduces small-message latency by avoiding Nagle/delayed-ACK stalls
+      at the cost of sending more TCP segments during bulk transfers.
     kwargs: dict
       Additional keyword arguments to pass to Server instance, e.g.
       `prefix` to serve everything under a URL prefix or
@@ -2457,6 +2485,7 @@ def get_server(
     warm: bool = False,
     compress: bool = True,
     subpaths: bool | list[str] = False,
+    websocket_nodelay: bool = False,
     **kwargs
 ) -> Server:
     """
@@ -2565,6 +2594,10 @@ def get_server(
       Whether the apps, or the apps with the given slugs, also handle
       every path below their route, e.g. to sync it with
       ``pn.state.location.sync_path``.
+    websocket_nodelay: bool (optional, default=False)
+      Whether to enable ``TCP_NODELAY`` on server websocket connections.
+      Reduces small-message latency by avoiding Nagle/delayed-ACK stalls
+      at the cost of sending more TCP segments during bulk transfers.
     kwargs: dict
       Additional keyword arguments to pass to Server instance.
 
@@ -2700,6 +2733,7 @@ def get_server(
     opts['cookie_path'] = config.cookie_path
     opts['cookie_secret'] = config.cookie_secret
     opts['compress_response'] = compress
+    opts['websocket_nodelay'] = websocket_nodelay
 
     server = Server(apps, port=port, **opts)
     if verbose:
@@ -2709,6 +2743,9 @@ def get_server(
 
     state._servers[server_id] = (server, panel, [])
     state._server_config[server._tornado] = server_config
+    if server._loop_group is not None:
+        for worker in server._loop_group.workers[1:]:
+            state._server_config[worker.app] = server_config
 
     # Bokeh forks the workers inside Server.__init__; only one should open a tab
     if show and task_id() in (None, 0):

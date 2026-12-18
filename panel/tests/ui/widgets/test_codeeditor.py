@@ -11,6 +11,7 @@ from playwright.sync_api import expect
 from panel.config import config
 from panel.custom import Child, JSComponent, ReactComponent
 from panel.io.document import hold
+from panel.io.state import state
 from panel.layout import Column
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import Button, CodeEditor, TextInput
@@ -602,6 +603,45 @@ def test_code_editor_focus_cursor_and_goto(page):
     wait_until(lambda: editor.value.endswith('tYhird'), page)
     editor.goto(2, 100)
     wait_until(lambda: editor.cursor == (2, 6), page)
+
+
+def test_code_editor_threaded_shortcut_commits_before_run(page, monkeypatch, threads):
+    editor = CodeEditor(on_keyup=False, run_key='Ctrl-Enter|Command-Enter')
+    seen = []
+    editor.param.watch(lambda e: seen.append(editor.value), 'run')
+    release = threading.Event()
+    dispatched = threading.Event()
+    process = editor._process_events
+    dispatch = editor._event_coroutine
+
+    def pause(events):
+        if 'code' in events:
+            assert release.wait(10)
+        process(events)
+
+    async def dispatch_shortcut(doc, event):
+        await dispatch(doc, event)
+        dispatched.set()
+
+    # Keep the edit pending until the shortcut flushes it.
+    monkeypatch.setattr(editor, '_debounce', 10000)
+    monkeypatch.setattr(editor, '_process_events', pause)
+    monkeypatch.setattr(editor, '_event_coroutine', dispatch_shortcut)
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.type('x')
+    page.keyboard.press('ControlOrMeta+Enter')
+    try:
+        wait_until(dispatched.is_set, page)
+        # All workers except the one committing the edit must reach the barrier.
+        barrier = threading.Barrier(threads, timeout=5)
+        for _ in range(threads - 1):
+            state._thread_pool.submit(barrier.wait)
+        barrier.wait()
+    finally:
+        release.set()
+    wait_until(lambda: editor.value == 'x' and len(seen) == 1, page)
+    assert seen == ['x']
 
 
 def test_code_editor_shortcuts(page):
