@@ -577,6 +577,133 @@ def test_linear_gauge_none_value_with_nonzero_bounds(document, comm):
     assert bar['color'] == [gauge._unfilled_color, gauge._unfilled_color]
 
 
+@pytest.mark.parametrize('horizontal', [False, True])
+@pytest.mark.parametrize(
+    ('bounds', 'colors', 'at_threshold', 'just_above'),
+    [
+        ((1, 101), [(0.29, 'green'), (1, 'red')], 30, 30.001),
+        ((0, 100), [(0.29, 'green'), (1, 'red')], 29, 29.001),
+        ((0, 100), [(0.14, 'green'), (1, 'red')], 14, 14.001),
+        ((-0.1, 5.9), [(0.2, 'green'), (1, 'red')], 1.1, 1.101),
+        ((-0.1, 5.9), [(0.29, 'green'), (1, 'red')], 1.64, 1.641),
+        ((1e12, 1e12 + 1), [(0.5, 'green'), (1, 'red')], 1e12 + 0.5, 1e12 + 0.51),
+    ],
+)
+def test_linear_gauge_threshold_rounding(
+    document, comm, horizontal, bounds, colors, at_threshold, just_above
+):
+    hidden = LinearGauge(
+        value=at_threshold,
+        bounds=bounds,
+        colors=colors,
+        show_boundaries=False,
+        horizontal=horizontal,
+    )
+    hidden_model = hidden.get_root(document, comm)
+    hidden_bar = hidden_model.select_one({'name': 'bar_source'}).data
+    assert hidden_bar['color'] == ['green', hidden._unfilled_color]
+
+    shown = LinearGauge(
+        value=at_threshold,
+        bounds=bounds,
+        colors=colors,
+        show_boundaries=True,
+        horizontal=horizontal,
+    )
+    shown_model = shown.get_root(document, comm)
+    shown_bar = shown_model.select_one({'name': 'bar_source'}).data
+    assert shown_bar['color'] == ['green', shown._unfilled_color]
+
+    hidden.value = just_above
+    assert hidden_model.select_one({'name': 'bar_source'}).data['color'] == [
+        'red', hidden._unfilled_color
+    ]
+
+    shown.value = just_above
+    assert shown_model.select_one({'name': 'bar_source'}).data['color'] == [
+        'green', 'red', shown._unfilled_color
+    ]
+
+
+@pytest.mark.parametrize('horizontal', [False, True])
+def test_linear_gauge_partial_color_thresholds_extend_to_vmax(document, comm, horizontal):
+    gauge = LinearGauge(
+        value=90,
+        bounds=(20, 100),
+        colors=[(0.25, 'green'), (0.75, 'red')],
+        show_boundaries=True,
+        horizontal=horizontal,
+    )
+    model = gauge.get_root(document, comm)
+    bar = model.select_one({'name': 'bar_source'}).data
+    axis = model.xaxis[0] if horizontal else model.yaxis[0]
+    assert bar['y0'] == [20, 40.0, 90]
+    assert bar['y1'] == [40.0, 90, 100]
+    assert bar['color'] == ['green', 'red', gauge._unfilled_color]
+    assert axis.ticker.ticks == [20, 40.0, 100]
+
+    hidden = LinearGauge(
+        value=90,
+        bounds=(20, 100),
+        colors=[(0.25, 'green'), (0.75, 'red')],
+        show_boundaries=False,
+        horizontal=horizontal,
+    )
+    hidden_bar = hidden.get_root(document, comm).select_one({'name': 'bar_source'}).data
+    assert hidden_bar['y0'] == [20, 90]
+    assert hidden_bar['y1'] == [90, 100]
+    assert hidden_bar['color'] == ['red', hidden._unfilled_color]
+
+    neg_gauge = LinearGauge(
+        value=70,
+        bounds=(-20, 80),
+        colors=[(0.5, 'green'), (0.8, 'gold')],
+        show_boundaries=True,
+        horizontal=horizontal,
+    )
+    neg_model = neg_gauge.get_root(document, comm)
+    neg_bar = neg_model.select_one({'name': 'bar_source'}).data
+    neg_axis = neg_model.xaxis[0] if horizontal else neg_model.yaxis[0]
+    assert neg_bar['y0'] == [-20, 30.0, 70]
+    assert neg_bar['y1'] == [30.0, 70, 80]
+    assert neg_bar['color'] == ['green', 'gold', neg_gauge._unfilled_color]
+    assert neg_axis.ticker.ticks == [-20, 30.0, 80]
+
+
+def test_linear_gauge_orientation_change_updates_ticks_and_label(document, comm):
+    gauge = LinearGauge(
+        value=50,
+        bounds=(20, 100),
+        colors=[(0.5, 'green'), (1, 'red')],
+        show_boundaries=True,
+        horizontal=False,
+    )
+    model = gauge.get_root(document, comm)
+    assert model.yaxis[0].visible
+    assert not model.xaxis[0].visible
+    assert model.yaxis[0].ticker.ticks == [20, 60.0, 100]
+    text_renderers = [r for r in model.renderers if hasattr(r.glyph, 'text')]
+    assert text_renderers[0].glyph.y == 20
+
+    gauge.horizontal = True
+    assert model.xaxis[0].visible
+    assert not model.yaxis[0].visible
+    assert model.x_range.start == 20
+    assert model.x_range.end == 100
+    assert model.xaxis[0].ticker.ticks == [20, 60.0, 100]
+    text_renderers = [r for r in model.renderers if hasattr(r.glyph, 'text')]
+    assert text_renderers[0].glyph.x == 20
+
+    gauge.horizontal = False
+    assert model.yaxis[0].visible
+    assert not model.xaxis[0].visible
+    assert model.y_range.start == 20
+    assert model.y_range.end == 100
+    assert model.yaxis[0].ticker.ticks == [20, 60.0, 100]
+    text_renderers = [r for r in model.renderers if hasattr(r.glyph, 'text')]
+    assert text_renderers[0].glyph.y == 20
+
+
 def test_gauge_background_is_transparent():
     assert Gauge(value=25)._process_param_change({})['data']['backgroundColor'] == 'transparent'
 

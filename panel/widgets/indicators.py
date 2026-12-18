@@ -1075,18 +1075,23 @@ class LinearGauge(ValueIndicator):
             return vmax
         return vmin + fraction * (vmax - vmin)
 
+    def _le(self, a: float, b: float) -> bool:
+        vmin, vmax = self.bounds
+        return a <= b or math.isclose(a, b, rel_tol=1e-15, abs_tol=1e-12 * abs(vmax - vmin))
+
     @property
     def _color_thresholds(self) -> list[tuple[float, str]]:
         if not self.colors:
             return []
+        _, vmax = self.bounds
         ncolors = len(self.colors)
-        return [
-            (
-                self._scale_fraction(c[0] if isinstance(c, tuple) else (i + 1) / ncolors),
-                c[1] if isinstance(c, tuple) else c,
-            )
-            for i, c in enumerate(self.colors)
-        ]
+        thresholds = []
+        for i, c in enumerate(self.colors):
+            fraction, color = c if isinstance(c, tuple) else ((i + 1) / ncolors, c)
+            thresholds.append((self._scale_fraction(fraction), color))
+        if thresholds[-1][0] < vmax:
+            thresholds[-1] = (vmax, thresholds[-1][1])
+        return thresholds
 
     @property
     def _color_intervals(self) -> list[tuple[float, str]]:
@@ -1098,7 +1103,7 @@ class LinearGauge(ValueIndicator):
         if self.show_boundaries:
             return thresholds
         color = next(
-            (clr for threshold, clr in thresholds if clamped <= threshold),
+            (clr for threshold, clr in thresholds if self._le(clamped, threshold)),
             thresholds[-1][1],
         )
         return [(clamped, color), (vmax, self._unfilled_color)]
@@ -1112,12 +1117,12 @@ class LinearGauge(ValueIndicator):
         above = not math.isfinite(value)
         prev = vmin
         for val, color in self._color_intervals:
-            if val == prev:
+            if self._le(val, prev):
                 continue
             if above:
                 color = unfilled
-            elif val > clamped:
-                if clamped > prev:
+            elif not self._le(val, clamped):
+                if not self._le(clamped, prev):
                     colors.append(color)
                     values.append(clamped)
                 above = True
