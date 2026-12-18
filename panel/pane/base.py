@@ -168,6 +168,7 @@ class PaneBase(Layoutable):
 
     def __init__(self, object=None, **params):
         super().__init__(object=object, **params)
+        _isolate_watchers(self)
         if not hasattr(self, '_internal_callbacks'):
             self._internal_callbacks = []
         self._check_object_type(self.object, **(params if self._applies_kw else {}))
@@ -780,7 +781,6 @@ class ReplacementPane(Pane):
         # Take this lock before the inner layout's mutation lock, never the reverse.
         self._update_lock = _UpdateLock()
         super().__init__(object, **params)
-        _isolate_watchers(self)
         self._run = 0
         self._internal = True
         # The placeholder pane is created on demand (see _init_placeholder)
@@ -850,6 +850,13 @@ class ReplacementPane(Pane):
             updates[event.name] = value
         self._pane.param.update(updates)
 
+    @staticmethod
+    def _defer_watchers(stack: ExitStack, child: t.Any) -> None:
+        # On Param 2.5 a second thread can start a batch before this one flushes.
+        if isinstance(getattr(child._param__private, 'parameters_state', None), dict):
+            _isolate_watchers(child)
+        stack.enter_context(batch_call_watchers(child))
+
     @classmethod
     def _recursive_update(cls, old: Reactive, new: Reactive, stack: ExitStack | None = None):
         """
@@ -868,7 +875,7 @@ class ReplacementPane(Pane):
         if stack is not None:
             if isinstance(old, PaneBase):
                 stack.callback(setattr, old, '_object_changing', old._object_changing)
-            stack.enter_context(batch_call_watchers(old))
+            cls._defer_watchers(stack, old)
         ignored: tuple[str, ...] = ('name',)
         if isinstance(old, ListLike) and isinstance(new, ListLike):
             if len(old) == len(new):
@@ -951,7 +958,7 @@ class ReplacementPane(Pane):
     def _update_inplace(cls, object: t.Any, old_object: t.Any, stack: ExitStack | None = None):
         if isinstance(object, ListLike) and isinstance(old_object, ListLike):
             if stack is not None:
-                stack.enter_context(batch_call_watchers(old_object))
+                cls._defer_watchers(stack, old_object)
             old_panel = old_object
             old_items = old_panel.objects
             new_items = object.objects
@@ -967,7 +974,7 @@ class ReplacementPane(Pane):
             cls._recursive_update(t.cast('Reactive', old_object), object, stack)
         elif old_object.object is not object:
             if stack is not None:
-                stack.enter_context(batch_call_watchers(old_object))
+                cls._defer_watchers(stack, old_object)
             # See https://github.com/holoviz/param/pull/901
             old_object.object = object
 

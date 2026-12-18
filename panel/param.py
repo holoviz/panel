@@ -1049,7 +1049,7 @@ class ParamRef(ReplacementPane):
             if not scheduled:
                 self._clear_loading(run)
 
-    def _update_pane(self, *events):
+    def _unlink_object_params(self):
         callbacks = []
         for watcher in self._internal_callbacks:
             obj = watcher.cls if watcher.inst is None else watcher.inst
@@ -1058,6 +1058,9 @@ class ParamRef(ReplacementPane):
                 continue
             watcher.remove()
         self._internal_callbacks = callbacks
+
+    def _update_pane(self, *events):
+        self._unlink_object_params()
         self._link_object_params()
         self._replace_pane()
 
@@ -1078,6 +1081,8 @@ class ParamRef(ReplacementPane):
     def _link_rx(self, deps, callback):
         if not any(isinstance(dep, rx) for dep in deps):
             return False
+        # A nested method can switch from ordinary dependencies to an rx expression.
+        self._unlink_object_params()
         self._internal_callbacks.extend(watch_ref_weakly(self.object, callback))
         if self.loading_indicator:
             # Browser-side loading links need the actual widgets, not the expression.
