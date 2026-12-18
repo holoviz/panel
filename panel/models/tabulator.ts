@@ -1034,6 +1034,24 @@ export class DataTabulatorView extends HTMLBoxView {
     this.tabulator.modules.page._parseRemoteData = (): boolean => {
       return false
     }
+    // Guard header filter callbacks so a pending debounce timer from a replaced
+    // or removed header filter input cannot overwrite newer filter state.
+    const filterModule = this.tabulator.modules.filter
+    const origGenerateHeaderFilterElement = filterModule.generateHeaderFilterElement.bind(filterModule)
+    filterModule.generateHeaderFilterElement = (col: any, ...args: any[]) => {
+      const colFilter = col.modules?.filter
+      if (colFilter != null && colFilter._guarded !== true) {
+        const origSuccess = colFilter.success
+        colFilter._guarded = true
+        colFilter.success = (val: any) => {
+          if (col.modules?.filter !== colFilter) {
+            return true
+          }
+          return origSuccess(val)
+        }
+      }
+      return origGenerateHeaderFilterElement(col, ...args)
+    }
   }
 
   init_callbacks(): void {
@@ -1065,7 +1083,9 @@ export class DataTabulatorView extends HTMLBoxView {
     this.tabulator.on("columnResized", (column: any) => this._resized_columns.set(column.getField(), column.getWidth()))
     this.tabulator.on("dataFiltering", (filters: any) => {
       this.record_scroll()
-      this.model.filters = filters
+      if (!this._updating_data) {
+        this.model.filters = filters
+      }
     })
     this.tabulator.on("dataFiltered", (_: any, rows: any[]) => {
       if (this._building) {

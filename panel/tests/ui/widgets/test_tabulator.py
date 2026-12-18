@@ -5979,14 +5979,21 @@ def test_tabulator_header_filters_dynamic_update_visible_rows(page, pagination):
         'A': {'type': 'input', 'func': 'like'},
         'B': {'type': 'input', 'func': 'starts'},
     }
+    b_filter = page.locator('.tabulator-col[tabulator-field="B"] .tabulator-header-filter input')
+    expect(b_filter).to_have_value('')
     wait_until(lambda: widget.filters == [], page)
+    wait_for_data_synced(page, widget)
     if pagination is None:
         wait_until(lambda: tabulator_column_values(page, 'B') == ['ab', 'ba', 'cx', 'dy'], page)
     else:
         wait_until(lambda: tabulator_column_values(page, 'B') == ['ab', 'ba'], page)
-        page.locator('.tabulator-page[data-page="next"]').click()
+        next_btn = page.locator('.tabulator-page[data-page="next"]')
+        expect(next_btn).to_be_enabled()
+        next_btn.click()
         wait_until(lambda: tabulator_column_values(page, 'B') == ['cx', 'dy'], page)
-        page.locator('.tabulator-page[data-page="prev"]').click()
+        prev_btn = page.locator('.tabulator-page[data-page="prev"]')
+        expect(prev_btn).to_be_enabled()
+        prev_btn.click()
         wait_until(lambda: tabulator_column_values(page, 'B') == ['ab', 'ba'], page)
 
     b_filter = page.locator('.tabulator-col[tabulator-field="B"] .tabulator-header-filter input')

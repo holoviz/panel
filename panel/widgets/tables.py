@@ -1819,7 +1819,7 @@ class Tabulator(BaseTable):
         self.param.watch(self._update_children, self._content_params)
         self.param.watch(self._clear_selection_remote_pagination, 'value')
         self.param.watch(lambda e: self.param.trigger("hidden_columns"), 'show_index')
-        self.param._watch(self._prune_header_filters, ['header_filters', 'filters'], precedence=-1)
+        self.param.watch(self._prune_header_filters, ['header_filters', 'filters'], precedence=1)
         if click_handler:
             self.on_click(click_handler)
         if edit_handler:
