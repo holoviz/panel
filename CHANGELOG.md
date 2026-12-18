@@ -54,6 +54,7 @@ Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @
 * Detach removed models without walking the entire Bokeh document and apply design styles only to newly added children ([#9224](https://github.com/holoviz/panel/pull/9224), [#9225](https://github.com/holoviz/panel/pull/9225))
 * Share columns with Bokeh instead of keeping extra copies when streaming and patching `Perspective` data ([#9218](https://github.com/holoviz/panel/pull/9218))
 * Avoid recording duplicate extensions on repeated calls to `pn.extension()` ([#9319](https://github.com/holoviz/panel/pull/9319))
+* On the Tornado server, opt in to `TCP_NODELAY` with `pn.serve(app, websocket_nodelay=True)` or `panel serve app.py --websocket-nodelay`. This can reduce latency for small WebSocket messages at the cost of sending more TCP segments during bulk transfers ([#9384](https://github.com/holoviz/panel/pull/9384))
 
 ### 🔒 Security
 
