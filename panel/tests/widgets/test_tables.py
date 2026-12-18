@@ -25,7 +25,9 @@ from packaging.version import Version
 
 from panel.depends import bind
 from panel.io.state import set_curdoc
-from panel.models.tabulator import CellClickEvent, SelectionEvent, TableEditEvent
+from panel.models.tabulator import (
+    CellClickEvent, SelectionEvent, TableEditEvent,
+)
 from panel.tests.util import (
     async_wait_until, mpl_available, serve_and_request, wait_until,
 )
