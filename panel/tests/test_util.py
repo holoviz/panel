@@ -1,10 +1,13 @@
+import asyncio
 import datetime as dt
+import subprocess
 import sys
 import threading
 
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
+from textwrap import dedent
 from types import SimpleNamespace
 
 import param
@@ -12,6 +15,7 @@ import pytest
 
 from bokeh.models import Div
 
+from panel import util
 from panel.config import panel_extension
 from panel.depends import bind
 from panel.io.notebook import render_mimebundle
@@ -305,6 +309,73 @@ def test_edit_readonly_restores_locked_parameters_on_error():
     assert obj.param.fixed.readonly
 
 
+def test_edit_readonly_metadata_watcher_can_update_another_slider():
+    script = dedent('''
+        from concurrent.futures import ThreadPoolExecutor
+
+        from panel.widgets import IntSlider
+
+        a, b = IntSlider(), IntSlider()
+
+        def update(event):
+            pool.submit(setattr, b, 'value', b.value + 1).result()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            a.param.watch(update, 'value_throttled', what='constant')
+            a.value = 7
+        assert (a.value, a.value_throttled, b.value, b.value_throttled) == (7, 7, 2, 2)
+    ''')
+    subprocess.run([sys.executable, '-c', script], check=True, timeout=20)
+
+
+@pytest.mark.parametrize('on_entry', [True, False])
+def test_edit_readonly_restores_after_watcher_error(on_entry):
+    obj = _Locked()
+    entered = False
+    states = []
+
+    def fail(event):
+        states.append((event.new, obj.param.fixed.readonly, obj.param.fixed.constant))
+        if not event.new and on_entry and event.name == 'fixed':
+            raise RuntimeError('unlock')
+        if event.new and event.name == 'frozen':
+            raise RuntimeError('restore')
+
+    watcher = obj.param.watch(fail, ['frozen', 'fixed'], what='constant')
+    with pytest.raises(RuntimeError, match='unlock' if on_entry else 'restore'):
+        with edit_readonly(obj):
+            entered = True
+    assert entered is not on_entry
+    assert obj.param.frozen.constant
+    assert obj.param.fixed.readonly and obj.param.fixed.constant
+    assert states == [(False, False, False)] * 2 + [(True, True, True)] * 2
+
+    obj.param.unwatch(watcher)
+    with edit_readonly(obj):
+        obj.fixed = 10
+    assert obj.fixed == 10
+    assert obj.param.fixed.readonly and obj.param.fixed.constant
+
+
+@pytest.mark.parametrize('on_entry', [True, False])
+def test_edit_readonly_restores_after_flag_setter_error(monkeypatch, on_entry):
+    obj = _Locked()
+    fixed = obj.param.fixed
+    readonly = param.Integer.readonly
+
+    def set_readonly(p, value):
+        readonly.__set__(p, value)
+        if p is fixed and value is not on_entry:
+            raise RuntimeError('setter')
+
+    monkeypatch.setattr(param.Integer, 'readonly', property(readonly.__get__, set_readonly))
+    with pytest.raises(RuntimeError, match='setter'):
+        with edit_readonly(obj):
+            assert not on_entry
+    assert obj.param.frozen.constant
+    assert fixed.readonly and fixed.constant
+
+
 def test_edit_readonly_does_not_write_unlocked_parameters(monkeypatch):
     obj = _Locked()
     plain = obj.param.plain
@@ -352,15 +423,50 @@ def test_edit_readonly_does_not_unlock_other_instances():
 
 
 def test_edit_readonly_overlapping_blocks_exit_out_of_order():
-    # Two threads editing a shared component, the first one exits first
     obj = _Locked()
-    first, second = edit_readonly(obj), edit_readonly(obj)
-    first.__enter__()
-    second.__enter__()
-    first.__exit__(None, None, None)
-    obj.frozen = 10
-    obj.fixed = 20
-    second.__exit__(None, None, None)
+    started, release = threading.Event(), threading.Event()
+
+    def edit():
+        with edit_readonly(obj):
+            started.set()
+            assert release.wait(5)
+            obj.frozen = 10
+            obj.fixed = 20
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with edit_readonly(obj), edit_readonly(obj):
+            future = pool.submit(edit)
+            assert started.wait(5)
+        release.set()
+        future.result()
     assert (obj.frozen, obj.fixed) == (10, 20)
     assert obj.param.frozen.constant
     assert obj.param.fixed.readonly
+
+
+def test_cancel_task_from_other_thread_cancels_on_loop():
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever)
+    thread.start()
+    try:
+        task = asyncio.run_coroutine_threadsafe(_create_sleeping_task(), loop).result(5)
+        cancelling_threads = []
+        original_cancel = task.cancel
+
+        def cancel(*args, **kwargs):
+            cancelling_threads.append(threading.current_thread())
+            return original_cancel(*args, **kwargs)
+
+        task.cancel = cancel
+        util.cancel_task(task)
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0.01), loop).result(5)
+        assert cancelling_threads == [thread]
+        assert task.cancelled()
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+        loop.close()
+
+
+async def _create_sleeping_task():
+    return asyncio.get_running_loop().create_task(asyncio.sleep(10))

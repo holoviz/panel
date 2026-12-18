@@ -45,16 +45,16 @@ from .proxy import forwarded_prefix, forwarded_proto
 from .reload import record_modules
 from .resources import COMPONENT_PATH, DIST_DIR, Resources
 from .server import (
-    COMPONENT_RESOURCE_PATH, INDEX_HTML, _app_route_path,
+    COMPONENT_RESOURCE_PATH, INDEX_HTML, _app_route_path, _resolve_session,
     _sanitize_route_context, app_route_order, authorize_app_request,
     authorize_request, autoload_cors_headers, autoload_js_script,
     bind_request_user, client_token, compile_route_template,
     credential_allowlist, credentials_allowed, display_route, index_redirect,
     public_session_info, register_issued_token, render_auth_error,
-    render_index_page, resolve_component_resource, resolve_session,
-    sanitize_token_argument, server_html_page_for_session,
-    session_user_allowed, strip_request_credentials, subpath_param,
-    token_payload_for_request, validate_static_dirs,
+    render_index_page, resolve_component_resource, sanitize_token_argument,
+    server_html_page_for_session, session_user_allowed,
+    strip_request_credentials, subpath_param, token_payload_for_request,
+    validate_static_dirs,
 )
 from .session import generate_session
 from .state import set_curdoc, state
@@ -187,6 +187,9 @@ class PanelASGI(BokehASGI):
         Whether to trust the ``X-Forwarded-Prefix`` and ``X-Forwarded-Host``
         headers of a reverse proxy to determine the external URL of the
         server. Only enable this behind a proxy which sets them.
+    use_forwarded_uri: bool
+        With use_xheaders, trust X-Forwarded-Uri for login redirects when
+        a proxy renames the app.
     """
 
     def __init__(
@@ -207,11 +210,13 @@ class PanelASGI(BokehASGI):
         auth_policy: AuthPolicy | None = None,
         server_config: dict[str, t.Any] | None = None,
         use_xheaders: bool = False,
+        use_forwarded_uri: bool = False,
         **kwargs
     ) -> None:
         if auth_policy is None and auth_provider is not None:
             auth_policy = PanelAuthPolicy(
-                auth_provider, server_config, prefix=prefix, use_xheaders=use_xheaders
+                auth_provider, server_config, prefix=prefix, use_xheaders=use_xheaders,
+                use_forwarded_uri=use_forwarded_uri,
             )
         self._use_xheaders = use_xheaders
         super().__init__(applications, prefix=prefix, auth_policy=auth_policy, **kwargs)
@@ -798,10 +803,8 @@ class PanelASGI(BokehASGI):
                 )
                 return
 
-        key_func = state._session_key_funcs.get(request.path, lambda r: r.path)
-        old_request = key_func(request) in state._sessions
         try:
-            session = await resolve_session(
+            session, reused = await _resolve_session(
                 request, partial(self._create_session, context, request),
                 app_route=context.url
             )
@@ -811,7 +814,7 @@ class PanelASGI(BokehASGI):
             )
             return
 
-        if old_request and state._sessions.get(key_func(request)) is session:
+        if reused:
             session_id = generate_session_id(
                 secret_key=core.secret_key, signed=core.sign_sessions
             )

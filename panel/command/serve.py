@@ -15,7 +15,7 @@ import sys
 import typing as t
 
 from dataclasses import replace
-from glob import glob
+from glob import glob, has_magic
 from types import ModuleType
 
 from bokeh.application import Application
@@ -125,6 +125,74 @@ def _bound_port(server) -> int | None:
             if isinstance(address, tuple) and len(address) >= 2:
                 return address[1]
     return None
+
+
+def _is_directory_app(path: str) -> bool:
+    return os.path.isdir(path) and any(
+        os.path.isfile(os.path.join(path, entry))
+        for entry in ('main.py', 'main.ipynb')
+    )
+
+
+def _is_app_target(path: str) -> bool:
+    return os.path.isfile(path) or _is_directory_app(path)
+
+
+def _has_path_sep(path: str) -> bool:
+    return os.sep in path or (os.altsep is not None and os.altsep in path)
+
+
+def _app_route_name(path: str, extensions: tuple[str, ...] | list[str]) -> str:
+    expanded = os.path.abspath(os.path.expanduser(path))
+    name = os.path.basename(expanded)
+    if os.path.isdir(expanded):
+        return name
+    stem, ext = os.path.splitext(name)
+    return stem if ext in extensions else name
+
+
+def _split_subpath_args(
+    subpaths: list[str],
+    existing_files: list[str],
+    extensions: tuple[str, ...] | list[str],
+    use_glob: bool = False,
+) -> tuple[list[str], list[str]]:
+    known_routes = {_app_route_name(path, extensions) for path in existing_files}
+    unambiguous: set[int] = set()
+    for i, name in enumerate(subpaths):
+        selector = name.strip('/')
+        if selector in known_routes:
+            continue
+        if use_glob and has_magic(name):
+            matches = [match for match in glob(name) if _is_app_target(match)]
+            if matches:
+                unambiguous.add(i)
+                known_routes.update(_app_route_name(match, extensions) for match in matches)
+            continue
+        expanded = os.path.expanduser(name)
+        is_file = os.path.isfile(expanded)
+        is_explicit_dir = (
+            (_has_path_sep(selector) or selector in (os.curdir, os.pardir))
+            and _is_directory_app(expanded)
+        )
+        if is_file or is_explicit_dir:
+            unambiguous.add(i)
+            known_routes.add(_app_route_name(name, extensions))
+
+    recovered: list[str] = []
+    remaining: list[str] = []
+    for i, name in enumerate(subpaths):
+        selector = name.strip('/')
+        expanded = os.path.expanduser(name)
+        if i in unambiguous or (
+            _is_directory_app(expanded) and selector not in known_routes
+        ):
+            recovered.append(name)
+            if i not in unambiguous:
+                known_routes.add(_app_route_name(name, extensions))
+        else:
+            remaining.append(name)
+    return recovered, remaining
 
 
 class _DisplayRouteFilter(logging.Filter):
@@ -303,6 +371,13 @@ class Serve(_BkServe):
                 "or if they can access all applications as a guest."
             )
         )),
+        ('--use-forwarded-uri', Argument(
+            action='store_true',
+            help=(
+                "With --use-xheaders, trust X-Forwarded-Uri for login redirects "
+                "when a reverse proxy renames the app."
+            ),
+        )),
         ('--root-path', Argument(
             action  = 'store',
             type    = str,
@@ -410,6 +485,16 @@ class Serve(_BkServe):
             help    = "Whether to start a thread pool which events are dispatched to.",
             default = None
         )),
+        ('--num-loops', Argument(
+            action  = 'store',
+            type    = int,
+            default = 1,
+            help    = (
+                "Experimental: serve sessions on N Tornado event loops in one process "
+                "(default: 1). Each session stays on one loop. Combine with --num-threads "
+                "for blocking callbacks. Terminate TLS at a reverse proxy."
+            ),
+        )),
         ('--num-procs-mode', Argument(
             action  = 'store',
             type    = str,
@@ -463,6 +548,14 @@ class Serve(_BkServe):
             action  = 'store_true',
             help    = "Whether to add a global loading spinner to the application(s).",
         )),
+        ('--websocket-nodelay', Argument(
+            action  = 'store_true',
+            help    = (
+                "Enable TCP_NODELAY on server websocket connections to avoid "
+                "Nagle/delayed-ACK stalls on small messages, at the cost of "
+                "more TCP segments under sustained bulk transfers."
+            ),
+        )),
         ('--server', Argument(
             action  = 'store',
             type    = str,
@@ -480,6 +573,7 @@ class Serve(_BkServe):
     # therefore cannot be served by the ASGI implementations.
     _tornado_only_args: t.ClassVar[dict[str, str]] = {
         'enable_xsrf_cookies': '--enable-xsrf-cookies',
+        'websocket_nodelay': '--websocket-nodelay',
     }
 
     # The server arguments the ASGI implementations understand, i.e. those
@@ -491,7 +585,7 @@ class Serve(_BkServe):
         'mem_log_frequency_milliseconds', 'prefix', 'secret_key',
         'session_token_expiration', 'sign_sessions',
         'stats_log_frequency_milliseconds',
-        'unused_session_lifetime_milliseconds',
+        'unused_session_lifetime_milliseconds', 'use_forwarded_uri',
     )
 
     _rest_deprecation: t.ClassVar[str] = (
@@ -583,6 +677,8 @@ class Serve(_BkServe):
         kwargs = self._configure_panel(args, server_kwargs)
         self._tornado_routes(args, kwargs)
         kwargs['num_procs_mode'] = getattr(args, 'num_procs_mode', None)
+        kwargs['num_loops'] = args.num_loops
+        kwargs['websocket_nodelay'] = bool(getattr(args, 'websocket_nodelay', False))
         return kwargs
 
     def _configure_panel(self, args, server_kwargs):
@@ -647,6 +743,7 @@ class Serve(_BkServe):
         config.global_loading_spinner = args.global_loading_spinner
         config.reuse_sessions = args.reuse_sessions
 
+        kwargs['use_forwarded_uri'] = args.use_forwarded_uri
         if args.root_path:
             root_path = args.root_path
             if not root_path.endswith('/'):
@@ -1270,6 +1367,13 @@ class Serve(_BkServe):
         _uvicorn_server(uv_config, on_started).run()
 
     def invoke(self, args: argparse.Namespace):
+        if args.num_loops != 1:
+            from ..io.loops import validate_options
+            validate_options(
+                args.num_loops, server=args.server, num_procs=args.num_procs,
+                ssl_certfile=args.ssl_certfile, unix_socket=args.unix_socket,
+                reuse_sessions=args.reuse_sessions, autoreload=args.autoreload or args.dev,
+            )
         # Autoreload must be enabled before the application(s) are executed
         # to avoid erroring out
         config.autoreload = args.autoreload or bool(args.dev)
@@ -1284,10 +1388,16 @@ class Serve(_BkServe):
         args.dev = None
         subpaths = getattr(args, 'subpaths', None)
         if subpaths:
-            # nargs='*' makes --subpaths take the files that follow it
-            files = [name for name in subpaths if os.path.isfile(name)]
+            # nargs='*' makes --subpaths take the apps that follow it
+            use_glob = getattr(args, 'glob', False)
+            existing_files = [
+                match for f in args.files
+                for match in (glob(f) if use_glob else [f])
+            ]
+            files, args.subpaths = _split_subpath_args(
+                subpaths, existing_files, self._extensions, use_glob=use_glob
+            )
             args.files = [*args.files, *files]
-            args.subpaths = [name for name in subpaths if name not in files]
         if getattr(args, 'server', 'tornado') == 'tornado':
             route_filter = _DisplayRouteFilter(self._display_routes)
             bk_serve_log.addFilter(route_filter)

@@ -5,9 +5,11 @@ on a running bokeh server.
 import asyncio
 import inspect
 import logging
+import threading
 import time
 import uuid
 
+from contextvars import Context
 from functools import partial
 
 import param
@@ -64,6 +66,9 @@ class PeriodicCallback(param.Parameterized):
         self._cb = None
         self._updating = False
         self._doc = None
+        # Serialises start, stop and counting runs, since threaded runs
+        # of one callback may overlap
+        self._lock = threading.RLock()
 
     @param.depends('running', watch=True)
     def _start(self):
@@ -110,7 +115,8 @@ class PeriodicCallback(param.Parameterized):
         counter = log_doc = None
         try:
             with set_curdoc(self._doc):
-                counter, log_doc = self._begin_callback()
+                with self._lock:
+                    counter, log_doc = self._begin_callback()
                 cb = self.callback() if counter is not None else None
         finally:
             if post:
@@ -188,6 +194,10 @@ class PeriodicCallback(param.Parameterized):
         """
         Starts running the periodic callback.
         """
+        with self._lock:
+            self._start_callback()
+
+    def _start_callback(self):
         if self._cb is not None:
             raise RuntimeError('Periodic callback has already started.')
         if not self.running:
@@ -213,14 +223,21 @@ class PeriodicCallback(param.Parameterized):
             except RuntimeError:
                 loop = None
             if loop and loop.is_running():
-                self._cb = asyncio.create_task(
-                    self._async_repeat(self._periodic_callback)
+                # A callback that is not session scoped must not keep the
+                # context, and therefore the curdoc, of whoever started it.
+                self._cb = loop.create_task(
+                    self._async_repeat(self._periodic_callback),
+                    context=None if self.session_scoped else Context()
                 )
 
     def stop(self):
         """
         Stops running the periodic callback.
         """
+        with self._lock:
+            self._stop_callback()
+
+    def _stop_callback(self):
         if self.running:
             try:
                 self._updating = True
@@ -240,8 +257,6 @@ class PeriodicCallback(param.Parameterized):
         self._cb = None
         doc = self._doc or curdoc_locked()
         if doc and self.session_scoped:
-            doc.callbacks.session_destroyed_callbacks = {
-                cb for cb in doc.callbacks.session_destroyed_callbacks
-                if cb is not self._cleanup
-            }
+            # Replacing the set could lose callbacks registered concurrently.
+            doc.session_destroyed_callbacks.discard(self._cleanup)
             self._doc = None

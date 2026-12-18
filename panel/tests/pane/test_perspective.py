@@ -228,6 +228,21 @@ def test_perspective_pandas_patch_does_not_write_streamed_columns(document, comm
     assert list(psp.object['a']) == [1, 20, 3]
 
 
+def test_perspective_object_replaces_data_once(document):
+    from bokeh.document.events import ColumnDataChangedEvent
+
+    psp = Perspective({'a': [1, 2]})
+    model = psp.get_root(document)
+    document.add_root(model)
+    events = []
+    document.on_change(events.append)
+
+    psp.object = {'a': [3]}
+
+    assert model.source.data == {'a': [3]}
+    assert len([e for e in events if isinstance(e, ColumnDataChangedEvent)]) == 1
+
+
 def test_perspective_pandas_queued_updates(server_document):
     from bokeh.document import Document
     from bokeh.document.events import ColumnsPatchedEvent, ColumnsStreamedEvent

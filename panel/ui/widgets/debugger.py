@@ -4,6 +4,7 @@ A Material Card holding a terminal that prints the logs of Panel callbacks.
 from __future__ import annotations
 
 import logging
+import typing as t
 
 from io import StringIO
 
@@ -16,6 +17,9 @@ from panel_material_ui.widgets import Chip, FileDownload, IconButton
 from ...layout import HSpacer
 from ...widgets.debugger import CheckFilter, TermFormatter
 from ...widgets.terminal import Terminal
+
+if t.TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 class _SessionFilter(CheckFilter):
@@ -72,7 +76,8 @@ class Debugger(Card):
     title = param.String(default='Debugger', doc="""
         The title displayed in the header of the Debugger.""")
 
-    _rename = {
+    # panel-material-ui leaves _rename unannotated, narrowing it to dict[str, str].
+    _rename: t.ClassVar[Mapping[str, str | None]] = {  # type: ignore[assignment]
         '_number_of_errors': None, '_number_of_warnings': None,
         '_number_of_infos': None, 'formatter_args': None, 'level': None,
         'logger_names': None, 'only_last': None,

@@ -1273,6 +1273,19 @@ def test_reactive_html_templated_variable_not_in_declared_node():
     assert 'could not be expanded because the <select> node' in str(excinfo)
     assert '{%- for option in children %}' in str(excinfo)
 
+
+def test_reactive_value_update_skips_design_lookup(document, comm, monkeypatch):
+    slider = IntSlider(start=0, end=10)
+    model = slider.get_root(document, comm)
+    design = unittest.mock.PropertyMock(return_value=slider._design)
+    monkeypatch.setattr(IntSlider, '_design', design)
+
+    slider.value = 1
+
+    assert model.value == 1
+    design.assert_not_called()
+
+
 def test_reactive_design_stylesheets_update(document, comm):
     widget = TextInput(stylesheets=[':host { --design-background-color: red }'])
 
@@ -1878,3 +1891,21 @@ def test_render_into_live_root_concurrent_with_param_change_is_not_stale(documen
         finish()
 
     assert model.children[0].value == 'b'
+
+
+def test_reactive_html_linkable_params_excludes_only_exact_loading():
+
+    class TestLinkable(ReactiveHTML):
+
+        a = param.Integer(default=1)
+        load = param.String(default='')
+        children = param.List(default=[])
+
+        _template = '<div id="div">${children}</div>'
+
+    obj = TestLinkable()
+    linkable = obj._linkable_params
+    assert 'a' in linkable
+    assert 'load' in linkable
+    assert 'children' not in linkable
+    assert 'loading' not in linkable

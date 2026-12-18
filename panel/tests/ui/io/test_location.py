@@ -35,18 +35,13 @@ def test_set_url_params_update_document(page):
         w3 = RangeSlider(label='RangeSlider', start=0, end=10)
         widgets = pn.Row(w1, w2, w3)
 
-        if pn.state.location:
-            pn.state.location.sync(w1, {'value': 'slider_value'})
-            time.sleep(0.1)
-            pn.state.location.sync(w2, {'value': 'text_value'})
-            time.sleep(0.1)
-            pn.state.location.sync(w3, {'value': 'range_value'})
+        pn.state.location.sync(w1, {'value': 'slider_value'})
+        pn.state.location.sync(w2, {'value': 'text_value'})
+        pn.state.location.sync(w3, {'value': 'range_value'})
 
         def cb():
             w1.value = 2
-            time.sleep(0.1)
             w2.value = 'Simple Text'
-            time.sleep(0.1)
             w3.value = (1, 2)
 
         pn.state.onload(cb)
@@ -232,6 +227,33 @@ def test_reload_set_at_build_time_navigates_on_pathname_change(page):
     assert page.evaluate("() => window.__marker === undefined")
 
 
+@pytest.mark.parametrize('replace', [False, True])
+@pytest.mark.parametrize(('reload', 'start', 'target', 'end'), [
+    (False, '/', {'query': {'p': 1}}, '/?p=1'),
+    (True, '/', {'query': {'p': 1}}, '/?p=1'),
+    (True, '/', {'hash': 'frag'}, '/#frag'),
+    (True, '/#frag', {'hash': ''}, '/#'),
+    (True, '/', {'query': {'p': 1}, 'hash': 'frag'}, '/?p=1#frag'),
+])
+def test_navigate_history(page, replace, reload, start, target, end):
+    def app():
+        location = pn.state.location
+        location.reload = reload
+        button = pn.widgets.Button(label='Navigate')
+        button.on_click(lambda e: location.navigate(**target, replace=replace))
+        return button
+
+    serve_component(page, app, suffix=start)
+    button = page.get_by_role('button', name='Navigate')
+    before = page.evaluate('history.length')
+    page.evaluate('window.__marker = true')
+    button.click()
+    page.wait_for_url(f'**{end}')
+    expect(button).to_be_visible()
+    assert page.evaluate('history.length') == before + (0 if replace else 1)
+    assert page.evaluate('window.__marker === undefined') == (reload and 'query' in target)
+
+
 def test_default_location_pathname_change_does_not_reload(page):
     def app():
         button = pn.widgets.Button(label='Navigate')
@@ -289,6 +311,34 @@ def test_back_and_forward_update_synced_widget(page):
     assert page.evaluate('() => window.__marker') is True
 
 
+@pytest.mark.filterwarnings("ignore:remove second argument of ws_handler:DeprecationWarning")
+def test_sync_blank_query_back_forward_and_reload(page, server_implementation):
+    def app():
+        widget = TextInput(value='default')
+        pn.state.location.sync(widget, {'value': 'term'})
+        return widget
+
+    serve_component(page, app)
+    field = page.get_by_role('textbox')
+    expect(field).to_have_value('default')
+    field.fill('')
+    field.press('Enter')
+    verify_document_location({'search': '?term='}, page)
+    field.fill('panel')
+    field.press('Enter')
+    verify_document_location({'search': '?term=panel'}, page)
+
+    page.go_back()
+    expect(field).to_have_value('')
+    page.go_forward()
+    expect(field).to_have_value('panel')
+    page.go_back()
+    expect(field).to_have_value('')
+    page.reload()
+    expect(field).to_have_value('')
+    assert page.url.endswith('?term=')
+
+
 def test_sync_replace_keeps_history_length(page):
     widget = TextInput(label='Text')
 
@@ -311,6 +361,43 @@ class _Route(param.Parameterized):
     view: param.Selector[str] = param.Selector(default='overview', objects=['overview', 'tasks', 'board'])
 
     item = param.Integer(default=None, allow_None=True)
+
+
+@pytest.mark.parametrize(('query', 'project'), [
+    ('?item=&view=&project=beta', 'beta'),
+    ('?project=beta&view=missing', 'alpha'),
+])
+def test_sync_query_on_load(page, query, project):
+    def app():
+        state = _Route()
+        pn.state.location.sync(state, ['project', 'view', 'item'])
+        return TextInput.from_param(state.param.project)
+
+    serve_component(page, app, suffix=f'/{query}')
+    expect(page.get_by_role('textbox')).to_have_value(project)
+
+
+def test_sync_replace_only_for_registered_parameters(page):
+    def app():
+        state = _Route()
+        pn.state.location.sync(state, ['view'], replace=True)
+        pn.state.location.sync(state, ['project'])
+        return pn.Column(pn.widgets.Select.from_param(state.param.view), TextInput.from_param(state.param.project))
+
+    serve_component(page, app, suffix='/?view=overview&project=alpha')
+    expect(page.locator('select')).to_have_value('overview')
+    loaded = page.evaluate('history.length')
+    page.locator('select').select_option(label='tasks')
+    verify_document_location({'search': '?view=tasks&project=alpha'}, page)
+    assert page.evaluate('history.length') == loaded
+    field = page.get_by_role('textbox')
+    field.fill('beta')
+    field.press('Enter')
+    verify_document_location({'search': '?view=tasks&project=beta'}, page)
+    assert page.evaluate('history.length') == loaded + 1
+    page.go_back()
+    expect(field).to_have_value('alpha')
+    expect(page.locator('select')).to_have_value('tasks')
 
 
 def _route_app(states):
@@ -444,6 +531,7 @@ def test_sync_path_on_error_shows_a_fallback_while_on_the_path(page):
 
     serve_component(page, {'/app/{subpath:path}': app}, suffix='/app/beta/nope')
     expect(page.locator('.markdown')).to_have_text('missing /beta/nope')
+    assert (states[0].project, states[0].view) == ('alpha', 'overview')
     locations[0].navigate('/beta/board')
     expect(page.locator('.markdown')).to_have_text('beta board')
     wait_until(lambda: page.evaluate('() => location.pathname') == '/app/beta/board', page)

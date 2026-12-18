@@ -210,6 +210,7 @@ class CodeEditor(Widget):
             self.param.watch(self._update_disabled, ['disabled', 'readonly'])
         )
         self.jslink(self, readonly='disabled', bidirectional=True)
+        self._edit_queues = {}
 
     @param.depends("value", watch=True)
     def _update_value_input(self):
@@ -230,6 +231,12 @@ class CodeEditor(Widget):
     def _send_command(self, command: str, **kwargs: t.Any) -> None:
         from ..models.ace import AceCommand
         self._send_event(AceCommand, data=dict(command=command, **kwargs))
+
+    def _event_queues(self, event):
+        # Completions use their own request IDs and must not hold up typing.
+        if event is not None and event.data['action'] == 'complete':
+            return None
+        return self._edit_queues
 
     def _process_event(self, event) -> None:
         data = event.data

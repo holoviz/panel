@@ -206,12 +206,13 @@ def datetime_as_utctimestamp(value):
     return value.replace(tzinfo=dt.timezone.utc).timestamp() * 1000
 
 
-def parse_query(query: str) -> dict[str, t.Any]:
+def parse_query(query: str, *, keep_blank_values: bool = False) -> dict[str, t.Any]:
     """
     Parses a url query string, e.g. ?a=1&b=2.1&c=string, converting
-    numeric strings to int or float types.
+    numeric strings to int or float types. Set keep_blank_values to
+    retain empty values such as ?term= as empty strings.
     """
-    query_dict = dict(urlparse.parse_qsl(query[1:]))
+    query_dict = dict(urlparse.parse_qsl(query[1:], keep_blank_values=keep_blank_values))
     parsed_query: dict[str, t.Any] = {}
     for k, v in query_dict.items():
         if re.fullmatch(r'-?[0-9]+', v):
@@ -402,6 +403,44 @@ class thread_local_flag:
             flags.pop((id(obj), self.name), None)
         else:
             flags[(id(obj), self.name)] = value
+
+
+class _UpdateLock:
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    def __enter__(self) -> None:
+        self._lock.acquire()
+
+    def __exit__(self, *exc: t.Any) -> None:
+        self._lock.release()
+
+    # Copied components need independent locks, not the original lock's state.
+    def __reduce__(self):
+        return type(self), ()
+
+
+def cancel_task(task: asyncio.Task) -> None:
+    """
+    Cancels a task from any thread. Task.cancel is not thread-safe, so a
+    task whose event loop is running in another thread is cancelled on
+    that loop.
+    """
+    loop = task.get_loop()
+    if loop.is_running() and not on_loop(loop):
+        loop.call_soon_threadsafe(task.cancel)
+    else:
+        task.cancel()
+
+
+def on_loop(loop: asyncio.AbstractEventLoop) -> bool:
+    """
+    Whether the current thread is running the supplied event loop.
+    """
+    try:
+        return asyncio.get_running_loop() is loop
+    except RuntimeError:
+        return False
 
 
 def updating(fn):
