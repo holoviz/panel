@@ -262,6 +262,23 @@ async def test_failed_creation_releases_owner(server, monkeypatch):
     assert not server._loop_group.owners
 
 
+def test_starting_worker_honors_stop_without_waiting(server, monkeypatch):
+    group = server._loop_group
+    worker = group.workers[1]
+    stop = group.acceptor.stop
+
+    def stop_during_startup():
+        stop()
+        worker.thread.start()
+        worker.finished.result(timeout=5)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(group.acceptor, 'stop', stop_during_startup)
+        patch.setattr(worker.app, 'stop', Mock(wraps=worker.app.stop))
+        group.stop(wait=False)
+        worker.app.stop.assert_called_once_with(wait=False)
+
+
 @pytest.mark.parametrize('wait', [True, False])
 def test_stop_releases_listeners_and_workers(asyncio_loop, wait):
     server = Server(Application(), port=0, address='127.0.0.1', num_loops=2)

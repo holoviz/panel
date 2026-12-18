@@ -173,8 +173,8 @@ def test_server_dynamic_layout_with_bokeh_model_mutation(page):
     assert not errors
 
 
-@pytest.mark.parametrize('threads', [None, 4])
-def test_server_session_owned_loops(context, threads):
+@pytest.mark.parametrize('threaded', [False, True])
+def test_server_session_owned_loops(context, threaded, request):
     builds = {}
 
     def app():
@@ -191,7 +191,9 @@ def test_server_session_owned_loops(context, threads):
         button.on_click(clicked)
         return button
 
-    config.nthreads = threads
+    if threaded:
+        request.getfixturevalue('threads')
+    assert (state._thread_pool is not None) is threaded
     port = serve_and_wait(app, num_loops=4)
     pages = [context.new_page() for _ in range(16)]
     for page in pages:

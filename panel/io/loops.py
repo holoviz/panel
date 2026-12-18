@@ -441,9 +441,12 @@ class LoopGroup:
         self.acceptor.thread.start()
 
     def _begin_shutdown(self, wait: bool = True) -> None:
-        self.acceptor.stop()
-        for worker in self.workers[1:]:
+        workers = self.workers[1:]
+        # A starting worker can see the acceptor stop before it waits for shutdown.
+        for worker in workers:
             worker.wait = wait
+        self.acceptor.stop()
+        for worker in workers:
             if worker.ready.done() and not worker.ready.exception() and not worker.finished.done():
                 worker.io_loop.add_callback(worker.shutdown.set)
 
