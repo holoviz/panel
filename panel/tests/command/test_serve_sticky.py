@@ -243,6 +243,101 @@ def test_sticky_cookie_is_scoped_to_prefix(sticky_server):
         r = requests.get(f'http://127.0.0.1:{port}/sub/app', timeout=10)
         assert r.status_code == 200
         assert 'Path=/sub;' in r.headers['Set-Cookie']
+        assert 'Secure' not in r.headers['Set-Cookie']
+
+
+def test_sticky_cookie_respects_root_path(sticky_server):
+    """Worker cookie path combines explicit --root-path with --prefix and wins over forwarded headers."""
+    with sticky_server('--prefix', '/app', '--root-path', '/proxy', '--use-xheaders') as p:
+        output = Output(p.stdout)
+        output.wait_for(PID_PATTERN, 2)
+        port = int(output.wait_for(re.compile(r'running at: http://127[.]0[.]0[.]1:(\d+)/app/'))[0][0])
+        r = requests.get(
+            f'http://127.0.0.1:{port}/app/app',
+            headers={'X-Forwarded-Prefix': '/other'},
+            timeout=10,
+        )
+        assert r.status_code == 200
+        assert 'Path=/proxy/app;' in r.headers['Set-Cookie']
+        assert 'Secure' not in r.headers['Set-Cookie']
+
+
+def test_sticky_cookie_respects_forwarded_headers_with_xheaders(sticky_server):
+    """Worker cookie uses X-Forwarded-Prefix and sets Secure for X-Forwarded-Proto=https when --use-xheaders is enabled."""
+    with sticky_server('--prefix', '/app', '--use-xheaders') as p:
+        output = Output(p.stdout)
+        output.wait_for(PID_PATTERN, 2)
+        port = int(output.wait_for(re.compile(r'running at: http://127[.]0[.]0[.]1:(\d+)/app/'))[0][0])
+        r = requests.get(
+            f'http://127.0.0.1:{port}/app/app',
+            headers={'X-Forwarded-Prefix': '/proxy', 'X-Forwarded-Proto': 'https'},
+            timeout=10,
+        )
+        assert r.status_code == 200
+        assert 'Path=/proxy/app;' in r.headers['Set-Cookie']
+        assert 'Secure' in r.headers['Set-Cookie']
+
+
+def test_sticky_cookie_ignores_forwarded_headers_without_xheaders(sticky_server):
+    """Worker cookie ignores spoofed X-Forwarded-* headers when --use-xheaders is not enabled."""
+    with sticky_server('--prefix', '/app') as p:
+        output = Output(p.stdout)
+        output.wait_for(PID_PATTERN, 2)
+        port = int(output.wait_for(re.compile(r'running at: http://127[.]0[.]0[.]1:(\d+)/app/'))[0][0])
+        r = requests.get(
+            f'http://127.0.0.1:{port}/app/app',
+            headers={'X-Forwarded-Prefix': '/proxy', 'X-Forwarded-Proto': 'https'},
+            timeout=10,
+        )
+        assert r.status_code == 200
+        assert 'Path=/app;' in r.headers['Set-Cookie']
+        assert 'Secure' not in r.headers['Set-Cookie']
+
+
+@pytest.mark.parametrize(
+    ('root_path', 'expected_path'),
+    [
+        ('/東京', '/%E6%9D%B1%E4%BA%AC/app'),
+        ('/team{1}', '/team%7B1%7D/app'),
+        ('/team%7B1%7D', '/team%7B1%7D/app'),
+        ('/team^1', '/team%5E1/app'),
+    ],
+    ids=['non-ascii', 'raw-braces', 'encoded-braces', 'raw-caret'],
+)
+def test_sticky_cookie_encodes_root_path(sticky_server, root_path, expected_path):
+    """Worker cookie percent-encodes browser-escaped root-path characters while keeping existing escapes."""
+    with sticky_server('--prefix', '/app', '--root-path', root_path) as p:
+        output = Output(p.stdout)
+        output.wait_for(PID_PATTERN, 2)
+        port = int(output.wait_for(re.compile(r'running at: http://127[.]0[.]0[.]1:(\d+)/app/'))[0][0])
+        r = requests.get(f'http://127.0.0.1:{port}/app/app', timeout=10)
+        assert r.status_code == 200
+        assert f'Path={expected_path};' in r.headers['Set-Cookie']
+        assert next(iter(r.cookies)).path == expected_path
+
+
+def test_sticky_cookie_semicolon_forwarded_prefix(sticky_server):
+    """Unrepresentable ';' in X-Forwarded-Prefix skips Set-Cookie, while encoded '%3B' is preserved."""
+    with sticky_server('--prefix', '/app', '--use-xheaders') as p:
+        output = Output(p.stdout)
+        output.wait_for(PID_PATTERN, 2)
+        port = int(output.wait_for(re.compile(r'running at: http://127[.]0[.]0[.]1:(\d+)/app/'))[0][0])
+        r_raw = requests.get(
+            f'http://127.0.0.1:{port}/app/app',
+            headers={'X-Forwarded-Prefix': '/proxy;v=1'},
+            timeout=10,
+        )
+        assert r_raw.status_code == 200
+        assert 'Set-Cookie' not in r_raw.headers
+
+        r_encoded = requests.get(
+            f'http://127.0.0.1:{port}/app/app',
+            headers={'X-Forwarded-Prefix': '/proxy%3Bv=1'},
+            timeout=10,
+        )
+        assert r_encoded.status_code == 200
+        assert 'Path=/proxy%3Bv=1/app;' in r_encoded.headers['Set-Cookie']
+        assert next(iter(r_encoded.cookies)).path == '/proxy%3Bv=1/app'
 
 
 TLS_SCRIPT = """
