@@ -638,6 +638,42 @@ def test_serve_subpaths_does_not_swallow_files(server, tmp_path, monkeypatch):
     # Unrelated directory with the same name as a route stays a selector
     assert invoke([str(app), '--subpaths', 'plain_dir']) == ([str(app)], ['plain_dir'])
 
+    # Serving '.' with a same-named child directory keeps the route selector
+    project = tmp_path / 'project'
+    project.mkdir()
+    (project / 'main.py').write_text('import panel as pn\npn.panel("outer").servable()\n')
+    child = project / 'project'
+    child.mkdir()
+    (child / 'main.py').write_text('import panel as pn\npn.panel("child").servable()\n')
+    other = project / 'other.py'
+    other.write_text('import panel as pn\npn.panel("other").servable()\n')
+    monkeypatch.chdir(project)
+    assert invoke(['.', 'other.py', '--subpaths', 'project']) == (
+        ['.', 'other.py'],
+        ['project'],
+    )
+    assert invoke(['--subpaths', 'project', '.', 'other.py']) == (
+        ['.', 'other.py'],
+        ['project'],
+    )
+
+    # --glob patterns after --subpaths are recovered while preserving route selectors
+    monkeypatch.chdir(tmp_path)
+    assert invoke(['--glob', '--subpaths', 'dir*']) == (['dir*'], [])
+    assert invoke(['--glob', 'dir*', '--subpaths']) == (['dir*'], [])
+    assert invoke(['--glob', '--subpaths', 'dirapp', 'dir*', str(app)]) == (
+        ['dir*', str(app)],
+        ['dirapp'],
+    )
+    assert invoke(['--glob', 'dir*', str(app), '--subpaths', 'dirapp']) == (
+        ['dir*', str(app)],
+        ['dirapp'],
+    )
+    assert invoke(['--glob', str(app), '--subpaths', 'plain*']) == (
+        [str(app)],
+        ['plain*'],
+    )
+
 
 def test_serve_subpaths_serves_directory_app_after_flag(server, tmp_path):
     """panel serve --subpaths <dirapp> serves both /dirapp and /dirapp/nested."""
@@ -670,6 +706,75 @@ def test_serve_subpaths_trailing_slash_selector_limits_to_matching_app(server, t
         assert requests.get(f'{base}/dirapp/nested', timeout=10).status_code == 200
         assert requests.get(f'{base}/other', timeout=10).status_code == 200
         assert requests.get(f'{base}/other/nested', timeout=10).status_code == 404
+
+
+def test_serve_subpaths_dot_selector_preserves_outer_app(server, tmp_path):
+    """panel serve . other.py --subpaths project keeps outer '.' app and limits subpaths to /project."""
+    project = tmp_path / 'project'
+    project.mkdir()
+    (project / 'main.py').write_text(
+        "import panel as pn; pn.pane.Markdown('outer').servable(title='Outer Project')\n"
+    )
+    child = project / 'project'
+    child.mkdir()
+    (child / 'main.py').write_text(
+        "import panel as pn; pn.pane.Markdown('child').servable(title='Child Project')\n"
+    )
+    (project / 'other.py').write_text(
+        "import panel as pn; pn.pane.Markdown('other').servable(title='Other App')\n"
+    )
+
+    args = [
+        '.', 'other.py', '--address', '127.0.0.1', '--port', '0',
+        '--server', server, '--subpaths', 'project',
+    ]
+    with run_panel_serve(args, cwd=project) as p:
+        base = wait_for_regex(p.stdout, re.compile(r'Bokeh app running at: (http://127\.0\.0\.1:\d+)/'))[0]
+        root_resp = requests.get(f'{base}/project', timeout=10)
+        assert root_resp.status_code == 200
+        assert '<title>Outer Project</title>' in root_resp.text
+        assert '<title>Child Project</title>' not in root_resp.text
+
+        nested_resp = requests.get(f'{base}/project/nested', timeout=10)
+        assert nested_resp.status_code == 200
+        assert '<title>Outer Project</title>' in nested_resp.text
+
+        other_resp = requests.get(f'{base}/other', timeout=10)
+        assert other_resp.status_code == 200
+        assert '<title>Other App</title>' in other_resp.text
+        assert requests.get(f'{base}/other/nested', timeout=10).status_code == 404
+
+
+@pytest.mark.parametrize(
+    ('cli_args', 'has_other'),
+    [
+        (['--glob', '--subpaths', 'proj*'], False),
+        (['--glob', 'proj*', '--subpaths'], False),
+        (['--glob', '--subpaths', 'project', 'proj*', 'other.py'], True),
+    ],
+    ids=['subpaths_before_glob', 'subpaths_after_glob', 'selector_and_glob'],
+)
+def test_serve_subpaths_glob_directory_app(server, tmp_path, cli_args, has_other):
+    """panel serve --glob with --subpaths serves matched directory apps in either argument order."""
+    project = tmp_path / 'project'
+    project.mkdir()
+    (project / 'main.py').write_text(
+        "import panel as pn; pn.pane.Markdown('from proj').servable(title='Proj App')\n"
+    )
+    (tmp_path / 'other.py').write_text(
+        "import panel as pn; pn.pane.Markdown('from other').servable(title='Other App')\n"
+    )
+
+    args = ['--address', '127.0.0.1', '--port', '0', '--server', server, *cli_args]
+    with run_panel_serve(args, cwd=tmp_path) as p:
+        base = wait_for_regex(p.stdout, re.compile(r'Bokeh app running at: (http://127\.0\.0\.1:\d+)/'))[0]
+        proj_resp = requests.get(f'{base}/project', timeout=10)
+        assert proj_resp.status_code == 200
+        assert '<title>Proj App</title>' in proj_resp.text
+        assert requests.get(f'{base}/project/nested', timeout=10).status_code == 200
+        if has_other:
+            assert requests.get(f'{base}/other', timeout=10).status_code == 200
+            assert requests.get(f'{base}/other/nested', timeout=10).status_code == 404
 
 
 def test_serve_subpaths_warns_for_unknown_application(monkeypatch):

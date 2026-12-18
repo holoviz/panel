@@ -15,7 +15,7 @@ import sys
 import typing as t
 
 from dataclasses import replace
-from glob import glob
+from glob import glob, has_magic
 from types import ModuleType
 
 from bokeh.application import Application
@@ -134,12 +134,16 @@ def _is_directory_app(path: str) -> bool:
     )
 
 
+def _is_app_target(path: str) -> bool:
+    return os.path.isfile(path) or _is_directory_app(path)
+
+
 def _has_path_sep(path: str) -> bool:
     return os.sep in path or (os.altsep is not None and os.altsep in path)
 
 
 def _app_route_name(path: str, extensions: tuple[str, ...] | list[str]) -> str:
-    expanded = os.path.normpath(os.path.expanduser(path))
+    expanded = os.path.abspath(os.path.expanduser(path))
     name = os.path.basename(expanded)
     if os.path.isdir(expanded):
         return name
@@ -151,6 +155,7 @@ def _split_subpath_args(
     subpaths: list[str],
     existing_files: list[str],
     extensions: tuple[str, ...] | list[str],
+    use_glob: bool = False,
 ) -> tuple[list[str], list[str]]:
     known_routes = {_app_route_name(path, extensions) for path in existing_files}
     unambiguous: set[int] = set()
@@ -158,9 +163,18 @@ def _split_subpath_args(
         selector = name.strip('/')
         if selector in known_routes:
             continue
+        if use_glob and has_magic(name):
+            matches = [match for match in glob(name) if _is_app_target(match)]
+            if matches:
+                unambiguous.add(i)
+                known_routes.update(_app_route_name(match, extensions) for match in matches)
+            continue
         expanded = os.path.expanduser(name)
         is_file = os.path.isfile(expanded)
-        is_explicit_dir = _has_path_sep(selector) and _is_directory_app(expanded)
+        is_explicit_dir = (
+            (_has_path_sep(selector) or selector in (os.curdir, os.pardir))
+            and _is_directory_app(expanded)
+        )
         if is_file or is_explicit_dir:
             unambiguous.add(i)
             known_routes.add(_app_route_name(name, extensions))
@@ -174,7 +188,8 @@ def _split_subpath_args(
             _is_directory_app(expanded) and selector not in known_routes
         ):
             recovered.append(name)
-            known_routes.add(_app_route_name(name, extensions))
+            if i not in unambiguous:
+                known_routes.add(_app_route_name(name, extensions))
         else:
             remaining.append(name)
     return recovered, remaining
@@ -1346,12 +1361,13 @@ class Serve(_BkServe):
         subpaths = getattr(args, 'subpaths', None)
         if subpaths:
             # nargs='*' makes --subpaths take the apps that follow it
+            use_glob = getattr(args, 'glob', False)
             existing_files = [
                 match for f in args.files
-                for match in (glob(f) if getattr(args, 'glob', False) else [f])
+                for match in (glob(f) if use_glob else [f])
             ]
             files, args.subpaths = _split_subpath_args(
-                subpaths, existing_files, self._extensions
+                subpaths, existing_files, self._extensions, use_glob=use_glob
             )
             args.files = [*args.files, *files]
         if getattr(args, 'server', 'tornado') == 'tornado':
