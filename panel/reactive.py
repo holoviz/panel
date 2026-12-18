@@ -1136,9 +1136,9 @@ class Reactive(Syncable, Viewable):
 
     def _update_properties(self, *events: param.parameterized.Event, doc: Document) -> dict[str, t.Any]:
         changes = {event.name: event.new for event in events}
-        if self._design and not changes.keys().isdisjoint(self._stylesheet_params):
+        if not changes.keys().isdisjoint(self._stylesheet_params) and (design := self._design):
             changes.setdefault('stylesheets', self.stylesheets)
-            params, _ = self._design.params(self, doc)
+            params, _ = design.params(self, doc)
             if 'stylesheets' in params:
                 changes['stylesheets'] = params['stylesheets'] + changes['stylesheets']
         return self._process_param_change(changes)

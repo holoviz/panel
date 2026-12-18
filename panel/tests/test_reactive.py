@@ -1100,6 +1100,19 @@ def test_reactive_html_templated_variable_not_in_declared_node():
     assert 'could not be expanded because the <select> node' in str(excinfo)
     assert '{%- for option in children %}' in str(excinfo)
 
+
+def test_reactive_value_update_skips_design_lookup(document, comm, monkeypatch):
+    slider = IntSlider(start=0, end=10)
+    model = slider.get_root(document, comm)
+    design = unittest.mock.PropertyMock(return_value=slider._design)
+    monkeypatch.setattr(IntSlider, '_design', design)
+
+    slider.value = 1
+
+    assert model.value == 1
+    design.assert_not_called()
+
+
 def test_reactive_design_stylesheets_update(document, comm):
     widget = TextInput(stylesheets=[':host { --design-background-color: red }'])
 
