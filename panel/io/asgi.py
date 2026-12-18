@@ -11,6 +11,7 @@ core behind :mod:`panel.io.fastapi`, :mod:`panel.io.django` and
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -22,7 +23,8 @@ import typing as t
 
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from functools import partial
+from functools import lru_cache, partial
+from hashlib import file_digest
 from urllib.parse import parse_qs, urljoin, urlparse
 
 from bokeh.embed.bundle import extension_dirs
@@ -99,6 +101,7 @@ if t.TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_BOKEH_STATIC_REQUEST = 'request' in inspect.signature(BokehASGI._serve_static).parameters
 _WS_SCHEMES = {'http': 'ws', 'https': 'wss'}
 
 __all__ = ("PanelASGI", "build_asgi_app", "dispatch_asgi")
@@ -115,7 +118,15 @@ _APP_SUFFIXES: tuple[str, ...] = (
 )
 
 
-def _static_file_info(root: str | pathlib.Path | None, relative: str) -> os.stat_result | None:
+@lru_cache(maxsize=256)
+def _content_etag(path: pathlib.Path, mtime_ns: int, size: int) -> str:
+    with path.open('rb') as stream:
+        return f'"{file_digest(stream, "sha512").hexdigest()}"'
+
+
+def _static_file_info(
+    root: str | pathlib.Path | None, relative: str, content_hash: bool,
+) -> tuple[os.stat_result, str | None] | None:
     # A conditional request must pass the same path checks as Bokeh's file response.
     if root is None or not relative:
         return None
@@ -124,22 +135,39 @@ def _static_file_info(root: str | pathlib.Path | None, relative: str) -> os.stat
     if not path.is_relative_to(root_path):
         return None
     info = path.stat()
-    return info if stat.S_ISREG(info.st_mode) else None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    etag = _content_etag(path, info.st_mtime_ns, info.st_size) if content_hash else None
+    return info, etag
+
+
+def _versioned_headers() -> Headers:
+    max_age = StaticFileHandler.CACHE_MAX_AGE
+    return [
+        (b'cache-control', f'max-age={max_age}'.encode()),
+        (b'expires', format_timestamp(time.time() + max_age).encode()),
+    ]
+
+
+def _send_with_cache(send: Send, headers: Headers) -> Send:
+    async def send_with_cache(event: Event) -> None:
+        if event['type'] == 'http.response.start' and event['status'] in (200, 304):
+            existing = {name.lower() for name, _ in event['headers']}
+            event['headers'].extend((name, value) for name, value in headers if name not in existing)
+        await send(event)
+
+    return send_with_cache
 
 
 def _static_headers(
-    request: ServerRequest, info: os.stat_result, versioned: bool = False,
+    request: ServerRequest, info: os.stat_result, etag: str | None = None, versioned: bool = False,
 ) -> tuple[Headers, bool]:
-    # Match AuthenticatedStaticFileHandler so replacing a file invalidates its ETag.
-    etag = f'"{info.st_mtime_ns:x}-{info.st_size:x}"'
+    if etag is None:
+        etag = f'"{info.st_mtime_ns:x}-{info.st_size:x}"'
     modified = int(info.st_mtime)
     headers = [(b'etag', etag.encode()), (b'last-modified', format_timestamp(modified).encode())]
     if versioned or 'v' in request.arguments:
-        max_age = StaticFileHandler.CACHE_MAX_AGE
-        headers.extend([
-            (b'cache-control', f'max-age={max_age}'.encode()),
-            (b'expires', format_timestamp(time.time() + max_age).encode()),
-        ])
+        headers.extend(_versioned_headers())
 
     if tags := request.headers.get('If-None-Match'):
         matched = tags.strip() == '*' or any(tag.strip().removeprefix('W/') == etag for tag in tags.split(','))
@@ -627,28 +655,32 @@ class PanelASGI(BokehASGI):
 
     async def _static_file(
         self, request: ServerRequest, send: Send, root: str | pathlib.Path | None,
-        relative: str, *, versioned: bool = False,
+        relative: str, *, versioned: bool = False, component: bool = False,
     ) -> None:
         if not await self._check_method(request, send):
             return
+        if _BOKEH_STATIC_REQUEST and not component:
+            if versioned and 'v' not in request.arguments:
+                send = _send_with_cache(send, _versioned_headers())
+            await self._serve_static(send, root, relative, request=request)  # type: ignore[call-arg]
+            return
+
+        # Bokeh also sends a content ETag when serving a component without a request.
+        content_hash = component or root == settings.bokehjs_path()
         try:
-            info = await asyncio.to_thread(_static_file_info, root, relative)
+            result = await asyncio.to_thread(_static_file_info, root, relative, content_hash)
         except OSError:
-            info = None
-        if info is None:
+            result = None
+        if result is None:
             await self._not_found(request, send)
             return
-        headers, cached = _static_headers(request, info, versioned)
+        headers, cached = _static_headers(request, *result, versioned=versioned)
         if cached:
             await self._respond(request, send, 304, b'', '', extra_headers=headers)
             return
-
-        async def send_with_cache(event: Event) -> None:
-            if event['type'] == 'http.response.start' and event['status'] == 200:
-                event['headers'].extend(headers)
-            await send(event)
-
-        await self._serve_static(send_with_cache, root, relative, head=request.method.upper() == 'HEAD')
+        await self._serve_static(
+            _send_with_cache(send, headers), root, relative, head=request.method.upper() == 'HEAD',
+        )
 
     async def _favicon(self, request: ServerRequest, send: Send) -> None:
         if not await self._check_method(request, send):
@@ -721,7 +753,7 @@ class PanelASGI(BokehASGI):
             await self._respond(request, send, e.status_code, reason.encode(), 'text/plain', head=head)
             return
         path = pathlib.Path(resolved)
-        await self._static_file(request, send, path.parent, path.name)
+        await self._static_file(request, send, path.parent, path.name, component=True)
 
     async def _static_dir(
         self, root: str, request: ServerRequest, receive: Receive, send: Send,

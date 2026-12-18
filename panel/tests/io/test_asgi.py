@@ -2,6 +2,7 @@
 Tests for the framework neutral ASGI application backing the FastAPI and
 Django integrations as well as ``panel serve --server asgi``.
 """
+import hashlib
 import json
 import pathlib
 import sys
@@ -15,7 +16,7 @@ pytest.importorskip("httpx")
 
 import anyio
 
-from bokeh.server.asgi import _ASGIWebSocketTransport
+from bokeh.server.asgi import BokehASGI, _ASGIWebSocketTransport
 from starlette.testclient import TestClient
 from tornado.web import StaticFileHandler
 
@@ -219,6 +220,61 @@ def test_asgi_static_cache(asgi_client, tmp_path, url):
                 assert cached.content == b''
                 assert cached.headers['etag'] == etag
                 assert 'content-length' not in cached.headers
+
+
+def test_asgi_bokehjs_etag(asgi_client):
+    with asgi_client() as client:
+        response = client.get('/static/js/bokeh.min.js')
+    assert response.headers['etag'] == f'"{hashlib.sha512(response.content).hexdigest()}"'
+
+
+@pytest.mark.parametrize('url', [
+    '/static/js/bokeh.min.js',
+    '/static/extensions/panel/css/markdown.css',
+    '/app/static/style.css',
+    '/assets/custom.css',
+])
+def test_asgi_defers_static_cache_to_bokeh(asgi_client, monkeypatch, url):
+    async def serve_static(self, send, root, relative, request=None, *, head=None):
+        assert request is not None
+        headers = [(b'etag', b'"bokeh"'), (b'cache-control', b'max-age=123')]
+        cached = request.headers.get('If-None-Match') == '"bokeh"'
+        await self._response(
+            send, 304 if cached else 200, b'', 'text/plain', extra_headers=headers,
+        )
+
+    monkeypatch.setattr(BokehASGI, '_serve_static', serve_static)
+    monkeypatch.setattr('panel.io.asgi._BOKEH_STATIC_REQUEST', True, raising=False)
+    with asgi_client(static_dirs={'assets': str(ASSETS)}) as client:
+        response = client.get(f'{url}?v=42')
+        assert response.status_code == 200
+        assert response.headers.get_list('etag') == ['"bokeh"']
+        assert response.headers.get_list('cache-control') == ['max-age=123']
+        assert 'last-modified' not in response.headers
+        cached = client.head(url, headers={'If-None-Match': response.headers['etag']})
+        assert cached.status_code == 304
+        assert cached.headers['etag'] == '"bokeh"'
+
+
+def test_asgi_component_preserves_inner_cache_headers(asgi_client, monkeypatch):
+    etag = f'"{hashlib.sha512((ASSETS / "custom.css").read_bytes()).hexdigest()}"'
+
+    async def serve_static(self, send, root, relative, *, head):
+        await self._response(send, 200, b'', 'text/css', extra_headers=[
+            (b'ETag', etag.encode()), (b'cache-control', b'private'),
+        ])
+
+    monkeypatch.setattr(BokehASGI, '_serve_static', serve_static)
+    monkeypatch.setattr('panel.io.asgi._BOKEH_STATIC_REQUEST', True, raising=False)
+    url = f'/{COMPONENT_PATH}panel.tests.io.test_asgi/CustomComponent/_css/assets/custom.css?v=42'
+    with asgi_client() as client:
+        response = client.get(url)
+        assert response.headers.get_list('etag') == [etag]
+        assert response.headers.get_list('cache-control') == ['private']
+        assert 'last-modified' in response.headers
+        cached = client.get(url, headers={'If-None-Match': etag})
+        assert cached.status_code == 304
+        assert cached.headers['etag'] == etag
 
 
 def test_asgi_versioned_extension_path(asgi_client):
