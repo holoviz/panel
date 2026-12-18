@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import codecs
 import re
 import struct
 import typing as t
@@ -34,11 +35,24 @@ _SVG_PROLOG_RE = re.compile(
 )
 
 
+def _svg_encoding(data: bytes) -> str:
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return 'utf-32'
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return 'utf-16'
+    if data.startswith(b'<\x00?\x00'):
+        return 'utf-16-le'
+    if data.startswith(b'\x00<\x00?'):
+        return 'utf-16-be'
+    declaration = re.match(rb'''<\?xml\s[^?>]*?\bencoding\s*=\s*["']([a-zA-Z][\w.-]*)["']''', data)
+    return declaration[1].decode('ascii') if declaration else 'utf-8'
+
+
 def _is_svg(data: str | bytes) -> bool:
     if isinstance(data, bytes):
         try:
-            data = data.decode('utf-8')
-        except UnicodeDecodeError:
+            data = data.decode(_svg_encoding(data))
+        except (LookupError, UnicodeError):
             return False
     if not isinstance(data, str):
         return False
