@@ -102,6 +102,7 @@ if t.TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _BOKEH_STATIC_REQUEST = 'request' in inspect.signature(BokehASGI._serve_static).parameters
+_BOKEH_JS_RE = re.compile(r'js/bokeh(?:-api|-gl|-mathjax|-tables|-widgets)?(?:\.min)?\.js')
 _WS_SCHEMES = {'http': 'ws', 'https': 'wss'}
 
 __all__ = ("PanelASGI", "build_asgi_app", "dispatch_asgi")
@@ -152,21 +153,25 @@ def _versioned_headers() -> Headers:
 def _send_with_cache(send: Send, headers: Headers) -> Send:
     async def send_with_cache(event: Event) -> None:
         if event['type'] == 'http.response.start' and event['status'] in (200, 304):
-            existing = {name.lower() for name, _ in event['headers']}
-            event['headers'].extend((name, value) for name, value in headers if name not in existing)
+            merged = list(event.get('headers', ()))
+            existing = {name.lower() for name, _ in merged}
+            if b'cache-control' in existing:
+                existing.add(b'expires')
+            merged.extend((name, value) for name, value in headers if name.lower() not in existing)
+            event = {**event, 'headers': merged}
         await send(event)
 
     return send_with_cache
 
 
 def _static_headers(
-    request: ServerRequest, info: os.stat_result, etag: str | None = None, versioned: bool = False,
+    request: ServerRequest, info: os.stat_result, etag: str | None = None,
 ) -> tuple[Headers, bool]:
     if etag is None:
         etag = f'"{info.st_mtime_ns:x}-{info.st_size:x}"'
     modified = int(info.st_mtime)
     headers = [(b'etag', etag.encode()), (b'last-modified', format_timestamp(modified).encode())]
-    if versioned or 'v' in request.arguments:
+    if 'v' in request.arguments:
         headers.extend(_versioned_headers())
 
     if tags := request.headers.get('If-None-Match'):
@@ -554,7 +559,7 @@ class PanelASGI(BokehASGI):
             await self._favicon(request, send)
             return
         if route.startswith('/static/'):
-            await self._global_static(route, request, send)
+            await self._static_route(route, request, send)
             return
 
         resolved = self._resolve_route(route)
@@ -574,9 +579,7 @@ class PanelASGI(BokehASGI):
             elif suffix == '/autoload.js':
                 await self._autoload(context, request, send)
             elif suffix.startswith('/static/'):
-                await self._static_file(
-                    request, send, context.application.static_path, suffix.removeprefix('/static/')
-                )
+                await self._static_route(suffix, request, send, context)
             elif suffix == '/ws':
                 # Match Tornado's response to a plain GET on the websocket URL.
                 await self._respond(
@@ -638,30 +641,40 @@ class PanelASGI(BokehASGI):
     # Panel routes
     #-----------------------------------------------------------------
 
-    async def _global_static(self, route: str, request: ServerRequest, send: Send) -> None:
-        context = self._core.applications.get('/')
-        root = context.application.static_path if context is not None else None
+    async def _static_route(
+        self, route: str, request: ServerRequest, send: Send, context: ApplicationContext | None = None,
+    ) -> None:
         relative = route.removeprefix('/static/')
-        if root is not None:
-            await self._static_file(request, send, root, relative)
-        elif relative.startswith('extensions/'):
+        extension = relative.startswith('extensions/')
+        if extension and 'v' not in request.arguments and _VERSIONED_PATH_RE.search(relative):
+            send = _send_with_cache(send, _versioned_headers())
+        if _BOKEH_STATIC_REQUEST:
+            if context is None:
+                await self._global_static(route, request, send)
+            else:
+                await self._application_static(context, route, request, send)
+            return
+
+        if not await self._check_method(request, send):
+            return
+        is_bokeh_static = getattr(self, '_is_bokeh_static', _BOKEH_JS_RE.fullmatch)
+        if extension:
             name, _, artifact = relative.removeprefix('extensions/').partition('/')
-            await self._static_file(
-                request, send, extension_dirs.get(name), artifact,
-                versioned=bool(_VERSIONED_PATH_RE.search(artifact)),
-            )
-        else:
+            await self._static_file(request, send, extension_dirs.get(name), artifact)
+        elif is_bokeh_static(relative):
             await self._static_file(request, send, settings.bokehjs_path(), relative)
+        elif context is not None:
+            await self._static_file(request, send, context.application.static_path, relative)
+        else:
+            root_context = self._core.applications.get('/')
+            root = root_context.application.static_path if root_context is not None else None
+            await self._static_file(request, send, root or settings.bokehjs_path(), relative)
 
     async def _static_file(
         self, request: ServerRequest, send: Send, root: str | pathlib.Path | None,
-        relative: str, *, versioned: bool = False, component: bool = False,
+        relative: str, *, component: bool = False,
     ) -> None:
-        if not await self._check_method(request, send):
-            return
         if _BOKEH_STATIC_REQUEST and not component:
-            if versioned and 'v' not in request.arguments:
-                send = _send_with_cache(send, _versioned_headers())
             await self._serve_static(send, root, relative, request=request)  # type: ignore[call-arg]
             return
 
@@ -674,7 +687,7 @@ class PanelASGI(BokehASGI):
         if result is None:
             await self._not_found(request, send)
             return
-        headers, cached = _static_headers(request, *result, versioned=versioned)
+        headers, cached = _static_headers(request, *result)
         if cached:
             await self._respond(request, send, 304, b'', '', extra_headers=headers)
             return
