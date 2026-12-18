@@ -8,6 +8,7 @@ import threading
 import typing as t
 import weakref
 
+from contextlib import ExitStack, contextmanager
 from functools import partial
 
 import numpy as np
@@ -16,6 +17,7 @@ import param
 from bokeh.models.layouts import (
     GridBox as _BkGridBox, TabPanel as _BkTabPanel, Tabs as _BkTabs,
 )
+from param.parameterized import batch_call_watchers
 
 from .._param import Margin
 from ..io.cache import _generate_hash
@@ -24,7 +26,7 @@ from ..io.notebook import push
 from ..io.resources import imported_stylesheet, stylesheet_scope
 from ..io.state import set_curdoc, state
 from ..layout.base import (
-    Column, ListLike, NamedListLike, Row,
+    Column, ListLike, NamedListLike, Row, _isolate_watchers,
 )
 from ..links import Link
 from ..models import (
@@ -41,7 +43,7 @@ from ..viewable import (
 )
 
 if t.TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
     from bokeh.document import Document
     from bokeh.model import Model
@@ -166,6 +168,7 @@ class PaneBase(Layoutable):
 
     def __init__(self, object=None, **params):
         super().__init__(object=object, **params)
+        _isolate_watchers(self)
         if not hasattr(self, '_internal_callbacks'):
             self._internal_callbacks = []
         self._check_object_type(self.object, **(params if self._applies_kw else {}))
@@ -778,6 +781,7 @@ class ReplacementPane(Pane):
         # Take this lock before the inner layout's mutation lock, never the reverse.
         self._update_lock = _UpdateLock()
         super().__init__(object, **params)
+        self._run = 0
         self._internal = True
         # The placeholder pane is created on demand (see _init_placeholder)
         # since most panes replace it with the real content immediately.
@@ -794,11 +798,22 @@ class ReplacementPane(Pane):
         """
         return self._pane
 
+    @contextmanager
+    def _publish(self) -> Iterator[ExitStack]:
+        # A watcher may synchronously update another pane which updates this one.
+        with ExitStack() as stack, self._update_lock:
+            stack.enter_context(batch_call_watchers(self._inner_layout))
+            stack.enter_context(batch_call_watchers(self))
+            yield stack
+
     def _init_placeholder(self) -> None:
-        with self._update_lock:
+        if self._pane is not None:
+            return
+        placeholder = panel(None)
+        with self._publish():
             if self._pane is None:
-                self._pane = panel(None)
-                self._inner_layout[:] = [self._pane]
+                self._pane = placeholder
+                self._inner_layout[:] = [placeholder]
 
     def _get_model(
         self, doc: Document, root: Model | None = None,
@@ -835,8 +850,15 @@ class ReplacementPane(Pane):
             updates[event.name] = value
         self._pane.param.update(updates)
 
+    @staticmethod
+    def _defer_watchers(stack: ExitStack, child: t.Any) -> None:
+        # On Param 2.5 a second thread can start a batch before this one flushes.
+        if isinstance(getattr(child._param__private, 'parameters_state', None), dict):
+            _isolate_watchers(child)
+        stack.enter_context(batch_call_watchers(child))
+
     @classmethod
-    def _recursive_update(cls, old: Reactive, new: Reactive):
+    def _recursive_update(cls, old: Reactive, new: Reactive, stack: ExitStack | None = None):
         """
         Recursively descends through Panel layouts and diffs their
         contents updating only changed parameters ensuring we don't
@@ -850,6 +872,10 @@ class ReplacementPane(Pane):
           The new Reactive component that the old one is being updated
           or replaced with.
         """
+        if stack is not None:
+            if isinstance(old, PaneBase):
+                stack.callback(setattr, old, '_object_changing', old._object_changing)
+            cls._defer_watchers(stack, old)
         ignored: tuple[str, ...] = ('name',)
         if isinstance(old, ListLike) and isinstance(new, ListLike):
             if len(old) == len(new):
@@ -860,7 +886,7 @@ class ReplacementPane(Pane):
                     if isinstance(new, NamedListLike):
                         old._names[i] = new._names[i]
                     if isinstance(sub_old, Reactive) and isinstance(sub_new, Reactive):
-                        cls._recursive_update(sub_old, sub_new)
+                        cls._recursive_update(sub_old, sub_new, stack)
                 ignored += ('objects',)
         new_params = {}
         for p in new.param:
@@ -890,7 +916,8 @@ class ReplacementPane(Pane):
                 with param.edit_constant(old):
                     old.param.update(**new_params)
             finally:
-                old._object_changing = False
+                if stack is None:
+                    old._object_changing = False
         else:
             with param.edit_constant(old):
                 old.param.update(**new_params)
@@ -900,8 +927,12 @@ class ReplacementPane(Pane):
         return pane is not obj and not hasattr(obj, '__panel__')
 
     @classmethod
-    def _update_from_object(cls, object: t.Any, old_object: t.Any, was_internal: bool, inplace: bool=False, **kwargs):
+    def _prepare_update(cls, object: t.Any, old_object: t.Any, was_internal: bool, inplace: bool=False, **kwargs):
         pane_type = cls.get_pane_type(object)
+        if old_object is None and pane_type is cls.get_pane_type(None):
+            # The placeholder would have been updated without forwarding kwargs.
+            pane = panel(object)
+            return pane, cls._is_internal(pane, object)
         try:
             links = Link.registry.get(object)
         except TypeError:
@@ -917,35 +948,44 @@ class ReplacementPane(Pane):
                 not hasattr(wfn.fn, '_watcher_name')
             ]
 
-        pane, internal = None, was_internal
-        # If the object has no external referrers we can update
-        # it inplace instead of replacing it
         if type(old_object) is pane_type and ((not links and not custom_watchers and was_internal) or inplace):
-            if isinstance(object, ListLike) and isinstance(old_object, ListLike):
-                old_panel = old_object
-                old_items = old_panel.objects
-                new_items = object.objects
-                if len(old_items) == len(new_items):
-                    for i, (old, new) in enumerate(zip(old_items, new_items, strict=True)):
-                        if type(old) is not type(new):
-                            t.cast('t.Any', old_panel)[i] = new
-                            continue
-                        cls._recursive_update(old, new)
-                elif isinstance(object, Reactive):
-                    cls._recursive_update(t.cast('Reactive', old_object), object)
+            return None, was_internal
+        pane_params = {k: v for k, v in kwargs.items() if k in pane_type.param}
+        pane = panel(object, **pane_params)
+        return pane, cls._is_internal(pane, object)
+
+    @classmethod
+    def _update_inplace(cls, object: t.Any, old_object: t.Any, stack: ExitStack | None = None):
+        if isinstance(object, ListLike) and isinstance(old_object, ListLike):
+            if stack is not None:
+                cls._defer_watchers(stack, old_object)
+            old_panel = old_object
+            old_items = old_panel.objects
+            new_items = object.objects
+            if len(old_items) == len(new_items):
+                for i, (old, new) in enumerate(zip(old_items, new_items, strict=True)):
+                    if type(old) is not type(new):
+                        t.cast('t.Any', old_panel)[i] = new
+                        continue
+                    cls._recursive_update(old, new, stack)
             elif isinstance(object, Reactive):
-                cls._recursive_update(t.cast('Reactive', old_object), object)
-            elif old_object.object is not object:
-                # See https://github.com/holoviz/param/pull/901
-                old_object.object = object
-        else:
-            # Replace pane entirely
-            pane_params = {k: v for k, v in kwargs.items() if k in pane_type.param}
-            pane = panel(object, **pane_params)
-            internal = cls._is_internal(pane, object)
+                cls._recursive_update(t.cast('Reactive', old_object), object, stack)
+        elif isinstance(object, Reactive):
+            cls._recursive_update(t.cast('Reactive', old_object), object, stack)
+        elif old_object.object is not object:
+            if stack is not None:
+                cls._defer_watchers(stack, old_object)
+            # See https://github.com/holoviz/param/pull/901
+            old_object.object = object
+
+    @classmethod
+    def _update_from_object(cls, object: t.Any, old_object: t.Any, was_internal: bool, inplace: bool=False, **kwargs):
+        pane, internal = cls._prepare_update(object, old_object, was_internal, inplace, **kwargs)
+        if pane is None:
+            cls._update_inplace(object, old_object)
         return pane, internal
 
-    def _update_inner(self, new_object: t.Any) -> None:
+    def _update_inner(self, new_object: t.Any, run: int | None = None) -> None:
         kwargs = dict({p: getattr(self, p) for p in self.param}, **self._kwargs)
         del kwargs['object']
         # Forwarding an unset design would opt the inner pane out of the
@@ -953,22 +993,26 @@ class ReplacementPane(Pane):
         if self.design is None and getattr(self, '_assigned_design', None) is None:
             del kwargs['design']
         with self._update_lock:
-            with hold():
-                if self._pane is None and self.get_pane_type(new_object) is self.get_pane_type(None):
-                    # Mirrors the in-place update the placeholder would have
-                    # received, which does not apply the kwargs to the pane.
-                    new_pane = panel(new_object)
-                    internal = self._is_internal(new_pane, new_object)
-                else:
-                    new_pane, internal = self._update_from_object(
-                        new_object, self._pane, self._internal, **kwargs
-                    )
-            if new_pane is None:
+            if run is None:
+                self._run += 1
+                run = self._run
+            elif run != self._run:
                 return
-
-            self._pane = new_pane
-            self._inner_layout[:] = [new_pane]
-            self._internal = internal
+            # An append generator clears the layout before its first yield.
+            old_pane = self._pane if self._inner_layout else None
+            was_internal = self._internal
+        with hold():
+            # Pane selection and construction can themselves start another update.
+            new_pane, internal = self._prepare_update(new_object, old_pane, was_internal, **kwargs)
+            with self._publish() as stack:
+                if run != self._run:
+                    return
+                if new_pane is None:
+                    self._update_inplace(new_object, old_pane, stack)
+                else:
+                    self._pane = new_pane
+                    self._internal = internal
+                    self._inner_layout[:] = [new_pane]
 
     def _cleanup(self, root: Model | None = None) -> None:
         self._inner_layout._cleanup(root)
