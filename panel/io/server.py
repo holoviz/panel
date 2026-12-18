@@ -2035,9 +2035,17 @@ class ExtensionStaticHandler(PrecompressedStaticMixin, MultiRootStaticHandler):
 
 for _i, _pattern in enumerate(toplevel_patterns):
     if _pattern[1] is MultiRootStaticHandler:
-        toplevel_patterns[_i] = (_pattern[0], ExtensionStaticHandler, *_pattern[2:])
+        toplevel_patterns[_i] = (
+            (_pattern[0], ExtensionStaticHandler, _pattern[2])
+            if len(_pattern) == 3 else
+            (_pattern[0], ExtensionStaticHandler)
+        )
     elif _pattern[1] is StaticHandler:
-        toplevel_patterns[_i] = (_pattern[0], PanelStaticHandler, *_pattern[2:])
+        toplevel_patterns[_i] = (
+            (_pattern[0], PanelStaticHandler, _pattern[2])
+            if len(_pattern) == 3 else
+            (_pattern[0], PanelStaticHandler)
+        )
 del _i, _pattern
 
 
