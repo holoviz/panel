@@ -3,6 +3,7 @@ Implements memoization for functions with arbitrary arguments
 """
 from __future__ import annotations
 
+import builtins
 import contextvars
 import dataclasses
 import datetime as dt
@@ -21,9 +22,11 @@ import struct
 import sys
 import threading
 import time
+import types
 import typing as t
 import unittest.mock
 import uuid
+import weakref
 
 from collections import deque
 from collections.abc import Callable
@@ -430,6 +433,129 @@ _hash_funcs: _HashFuncs = _HashFuncs({
     **{name: b'0' for name in _FFI_TYPE_NAMES},
 })
 
+_BUILTIN_TYPES = frozenset(
+    v for v in vars(builtins).values() if isinstance(v, type)
+)
+
+_SAFE_DESCRIPTOR_TYPES = (
+    types.MethodDescriptorType,
+    types.WrapperDescriptorType,
+    types.ClassMethodDescriptorType,
+)
+
+class _WeakRef:
+    """Marks a weak reference held inside a cached custom _HashTables."""
+
+    __slots__ = ('ref',)
+
+    def __init__(self, ref: weakref.ref[t.Any]) -> None:
+        self.ref = ref
+
+class _WeakTypeTuple:
+    """Stores a tuple of types using weak references for non-builtin types."""
+
+    __slots__ = ('items',)
+
+    def __init__(self, items: tuple[t.Any, ...]) -> None:
+        self.items = items
+
+def _resolve_type_tuple(item: t.Any) -> t.Any:
+    if isinstance(item, _WeakTypeTuple):
+        return tuple(_resolve_type_tuple(el) for el in item.items)
+    if isinstance(item, _WeakRef):
+        return item.ref()
+    return item
+
+def _is_immortal_custom_obj(obj: t.Any) -> bool:
+    if obj is None:
+        return True
+    obj_type = type(obj)
+    if obj_type is str or obj_type is bytes:
+        return True
+    if isinstance(obj, type):
+        try:
+            return obj in _BUILTIN_TYPES
+        except TypeError:
+            return False
+    if obj_type in _SAFE_DESCRIPTOR_TYPES:
+        objclass = getattr(obj, '__objclass__', None)
+        return isinstance(objclass, type) and objclass in _BUILTIN_TYPES
+    return False
+
+def _wrap_value(value: t.Any) -> tuple[bool, t.Any]:
+    if _is_immortal_custom_obj(value):
+        return True, value
+    try:
+        return True, _WeakRef(weakref.ref(value))
+    except TypeError:
+        return False, None
+
+def _wrap_key(key: t.Any) -> tuple[bool, t.Any]:
+    key_type = type(key)
+    if key_type is str:
+        return True, key
+    if isinstance(key, str):
+        return False, None
+    if isinstance(key, type):
+        try:
+            if key in _BUILTIN_TYPES:
+                return True, key
+        except TypeError:
+            return False, None
+        try:
+            ref = weakref.ref(key)
+            hash(ref)
+            return True, _WeakRef(ref)
+        except TypeError:
+            return False, None
+    if key_type is tuple:
+        wrapped_items = []
+        has_weak = False
+        for item in key:
+            if not (isinstance(item, type) or type(item) is tuple):
+                return False, None
+            ok, wrapped = _wrap_key(item)
+            if not ok:
+                return False, None
+            if isinstance(wrapped, (_WeakRef, _WeakTypeTuple)):
+                has_weak = True
+            wrapped_items.append(wrapped)
+        if not has_weak:
+            return True, key
+        return True, _WeakTypeTuple(tuple(wrapped_items))
+    if isinstance(key, tuple):
+        return False, None
+    if _is_immortal_custom_obj(key):
+        return True, key
+    try:
+        return True, _WeakRef(weakref.ref(key))
+    except TypeError:
+        return False, None
+
+def _wrap_custom_items(
+    items: tuple[tuple[t.Any, t.Any], ...],
+) -> tuple[tuple[t.Any, t.Any], ...] | None:
+    stored = []
+    for key, val in items:
+        ok_k, wrapped_k = _wrap_key(key)
+        if not ok_k:
+            return None
+        ok_v, wrapped_v = _wrap_value(val)
+        if not ok_v:
+            return None
+        stored.append((wrapped_k, wrapped_v))
+    return tuple(stored)
+
+def _match_stored(actual: t.Any, stored: t.Any) -> bool:
+    if isinstance(stored, _WeakRef):
+        target = stored.ref()
+        return target is not None and target is actual
+    if isinstance(stored, _WeakTypeTuple):
+        if type(actual) is not tuple or len(actual) != len(stored.items):
+            return False
+        return all(_match_stored(a, s) for a, s in zip(actual, stored.items))
+    return actual is stored
+
 def _lookup_hash_func(obj, tables):
     """
     Resolves the hash function registered for an object, and whether
@@ -437,6 +563,13 @@ def _lookup_hash_func(obj, tables):
     per type.
     """
     obj_type = type(obj)
+    if tables.weak_type_funcs:
+        try:
+            hash_func = tables.weak_type_funcs.get(weakref.ref(obj_type))
+        except TypeError:
+            hash_func = None
+        if hash_func is not None:
+            return hash_func, True
     hash_funcs = tables.funcs
     # Exact type matches come first so that a subclass does not pick up
     # the hash function of its base, e.g. bool being hashed as an int,
@@ -453,24 +586,32 @@ def _lookup_hash_func(obj, tables):
         if is_predicate:
             # Predicates may depend on the instance, not just its type
             by_type = False
+            if isinstance(otype, _WeakRef):
+                otype = otype.ref()
             if otype(obj):
                 return hash_func, False
-        elif isinstance(obj, otype):
-            return hash_func, by_type
+        else:
+            if isinstance(otype, _WeakRef):
+                otype = otype.ref()
+            elif isinstance(otype, _WeakTypeTuple):
+                otype = _resolve_type_tuple(otype)
+            if isinstance(obj, otype):
+                return hash_func, by_type
     return None, by_type
 
 def _find_hash_func(obj, tables):
     obj_type = type(obj)
     func_cache = tables.func_cache
+    cache_key = weakref.ref(obj_type) if tables.weak_keys else obj_type
     try:
-        return func_cache[obj_type]
+        return func_cache[cache_key]
     except KeyError:
         pass
     hash_func, by_type = _lookup_hash_func(obj, tables)
     if by_type:
         if len(func_cache) >= _HASH_FUNC_CACHE_MAX_ITEMS:
             func_cache.clear()
-        func_cache[obj_type] = hash_func
+        func_cache[cache_key] = hash_func
     return hash_func
 
 _NATIVE_SAMPLES = (b'', '', 0.0, 0, False, bytearray(), None)
@@ -482,23 +623,39 @@ class _HashTables:
     hash computed concurrently always sees one consistent set.
     """
 
-    __slots__ = ('func_cache', 'funcs', 'repr_fast_path', 'scalar_hashers', 'scan_entries', 'version')
+    __slots__ = (
+        'func_cache', 'funcs', 'repr_fast_path', 'scalar_hashers',
+        'scan_entries', 'version', 'weak_keys', 'weak_type_funcs',
+    )
 
-    def __init__(self, funcs: dict[_HashFuncKey, _HashFuncValue], version: int = 0):
+    def __init__(
+        self,
+        funcs: dict[t.Any, t.Any],
+        version: int = 0,
+        *,
+        weak_type_funcs: dict[weakref.ref[type], t.Any] | None = None,
+        scan_entries: list[tuple[bool, t.Any, t.Any]] | None = None,
+        weak_keys: bool = False,
+    ):
         self.funcs = funcs
         self.version = version
+        self.weak_keys = weak_keys
+        self.weak_type_funcs = weak_type_funcs
         # Memo of _find_hash_func results for types whose lookup does
         # not depend on the instance
-        self.func_cache: dict[type, Callable[[t.Any], bytes] | None] = {}
+        self.func_cache: dict[t.Any, t.Any] = {}
         # The entries not keyed by name, in order, each marked as a
         # predicate or a type to match with isinstance
-        self.scan_entries = [
-            (not isinstance(key, (type, tuple)), key, hash_func)
-            for key, hash_func in funcs.items() if not isinstance(key, str)
-        ]
+        if scan_entries is not None:
+            self.scan_entries = scan_entries
+        else:
+            self.scan_entries = [
+                (not isinstance(key, (type, tuple)), key, hash_func)
+                for key, hash_func in funcs.items() if not isinstance(key, str)
+            ]
         # Hash functions for the native scalar types, so that a scalar
         # is hashed with one dict lookup
-        self.scalar_hashers: dict[type, Callable[[t.Any], bytes]] = {}
+        self.scalar_hashers: dict[type, t.Any] = {}
         for sample in _NATIVE_SAMPLES:
             hash_func, _ = _lookup_hash_func(sample, self)
             if hash_func is not None:
@@ -523,10 +680,57 @@ def _custom_tables(hash_funcs) -> _HashTables:
     default_tables = _DEFAULT_TABLES
     return _HashTables({**default_tables.funcs, **hash_funcs}, version=default_tables.version)
 
+def _build_weak_custom_tables(
+    default_tables: _HashTables,
+    items: tuple[tuple[t.Any, t.Any], ...],
+    stored_items: tuple[tuple[t.Any, t.Any], ...],
+    version: int,
+) -> _HashTables:
+    custom_by_key: dict[t.Any, tuple[t.Any, t.Any]] = {}
+    for (key, _), stored in zip(items, stored_items):
+        custom_by_key[key] = stored
+
+    funcs: dict[t.Any, t.Any] = {}
+    weak_type_funcs: dict[weakref.ref[type], t.Any] = {}
+    scan_entries: list[tuple[bool, t.Any, t.Any]] = []
+
+    def emit(raw_key: t.Any, stored_key: t.Any, stored_val: t.Any) -> None:
+        if isinstance(raw_key, str):
+            funcs[stored_key] = stored_val
+        elif isinstance(raw_key, type):
+            if isinstance(stored_key, _WeakRef):
+                weak_type_funcs[stored_key.ref] = stored_val
+            else:
+                funcs[stored_key] = stored_val
+            scan_entries.append((False, stored_key, stored_val))
+        elif isinstance(raw_key, tuple):
+            scan_entries.append((False, stored_key, stored_val))
+        else:
+            scan_entries.append((True, stored_key, stored_val))
+
+    for key, default_val in default_tables.funcs.items():
+        if key in custom_by_key:
+            stored_key, stored_val = custom_by_key[key]
+            emit(key, stored_key, stored_val)
+        else:
+            emit(key, key, default_val)
+    for key, (stored_key, stored_val) in custom_by_key.items():
+        if key not in default_tables.funcs:
+            emit(key, stored_key, stored_val)
+
+    return _HashTables(
+        funcs,
+        version=version,
+        weak_type_funcs=weak_type_funcs or None,
+        scan_entries=scan_entries,
+        weak_keys=True,
+    )
+
 class _CustomTables:
     """
-    Caches custom _HashTables on the decorated wrapper so custom hash
-    functions and anything they close over are freed with the wrapper.
+    Caches custom _HashTables on the decorated wrapper without owning
+    removable custom keys or callables, so removed entries collect
+    before the next call and tables are freed with the wrapper.
     """
 
     __slots__ = ('_cache',)
@@ -534,34 +738,40 @@ class _CustomTables:
     def __init__(self) -> None:
         self._cache: tuple[int, tuple[tuple[t.Any, t.Any], ...], _HashTables] | None = None
 
-    def get(self, hash_funcs) -> _HashTables | None:
+    def get(self, hash_funcs) -> tuple[_HashTables | None, tuple[tuple[t.Any, t.Any], ...] | None]:
         if not hash_funcs:
             self._cache = None
-            return None
+            return None, None
         default_tables = _DEFAULT_TABLES
         version = default_tables.version
         items = tuple(hash_funcs.items())
         if not items:
             self._cache = None
-            return None
+            return None, None
         cached = self._cache
         if cached is not None and cached[0] == version:
             cached_items = cached[1]
             if len(items) == len(cached_items):
                 for (k1, v1), (k2, v2) in zip(items, cached_items):
-                    if k1 is not k2 or v1 is not v2:
+                    if not (_match_stored(k1, k2) and _match_stored(v1, v2)):
                         break
                 else:
-                    return cached[2]
-        tables = _HashTables({**default_tables.funcs, **dict(items)}, version=version)
-        self._cache = (version, items, tables)
-        return tables
+                    return cached[2], items
+        stored_items = _wrap_custom_items(items)
+        if stored_items is None:
+            self._cache = None
+            return _HashTables({**default_tables.funcs, **dict(items)}, version=version), items
+        tables = _build_weak_custom_tables(default_tables, items, stored_items, version)
+        self._cache = (version, stored_items, tables)
+        return tables, items
 
 _rebuild_hash_tables()
 
 _DEFAULT_SCALAR_HASHERS.update(_DEFAULT_TABLES.scalar_hashers)
 
 def _call_hash_func(hash_func, obj):
+    if isinstance(hash_func, _WeakRef):
+        hash_func = hash_func.ref()
     try:
         return hash_func(obj)
     except BaseException as e:
@@ -783,7 +993,7 @@ def _cleanup_ttl(cache, ttl, time):
         cache.pop(key, None)
 
 @contextmanager
-def _hash_context(hash_funcs, approximate=True):
+def _hash_context(hash_funcs, approximate=True, _keepalive=None):
     token = _APPROXIMATE.set(approximate)
     if isinstance(hash_funcs, _HashTables):
         tables = hash_funcs
@@ -806,7 +1016,7 @@ def _hash_arguments(args, kwargs):
         hasher.update(_generate_hash(kwargs))
     return hasher.hexdigest()
 
-def _compute_hash(func, hash_funcs, args, kwargs, approximate=True, tables=None):
+def _compute_hash(func, hash_funcs, args, kwargs, approximate=True, tables=None, keepalive=None):
     # Memoizing is only sound if the key describes the arguments
     # unambiguously and the hash functions applied to them are the
     # default ones, since custom hash functions may compute a different
@@ -827,7 +1037,7 @@ def _compute_hash(func, hash_funcs, args, kwargs, approximate=True, tables=None)
                     if hash_value is not None:
                         return hash_value
     if tables is not None or hash_funcs or _APPROXIMATE.get() != approximate or _HASH_TABLES.get() is not None:
-        with _hash_context(tables if tables is not None else hash_funcs, approximate):
+        with _hash_context(tables if tables is not None else hash_funcs, approximate, keepalive):
             hash_value = _hash_arguments(args, kwargs)
     else:
         hash_value = _hash_arguments(args, kwargs)
@@ -987,8 +1197,10 @@ def cache(
 
     # Computed once so that mutating or rebinding a captured value does
     # not move the function to a different cache.
-    with _hash_context(custom_tables.get(hash_funcs) if custom_tables is not None else None, approximate):
+    tables, keepalive = custom_tables.get(hash_funcs) if custom_tables is not None else (None, None)
+    with _hash_context(tables, approximate, keepalive):
         closure_key = _closure_key(func)
+    del tables, keepalive
 
     # If the function is defined inside a bokeh/panel application it is
     # recreated for each session, therefore we cache by file, class and
@@ -1034,8 +1246,8 @@ def cache(
             dinfo = getattr(wrapped_func, '_dinfo', {})
             hash_args = tuple(getattr(args[0], d) for d in dinfo.get('dependencies', ())) + args[1:]
             hash_kwargs = dict(dinfo.get('kw', {}), **kwargs)
-        tables = custom_tables.get(hash_funcs) if custom_tables is not None else None
-        hash_value = _compute_hash(func, hash_funcs, hash_args, hash_kwargs, approximate, tables)
+        tables, keepalive = custom_tables.get(hash_funcs) if custom_tables is not None else (None, None)
+        hash_value = _compute_hash(func, hash_funcs, hash_args, hash_kwargs, approximate, tables, keepalive)
 
         time = _TIME_FN()
 
