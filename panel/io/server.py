@@ -1799,7 +1799,9 @@ class WSHandler(BkWSHandler):
 
     def open(self, *args, **kwargs):
         _set_request_route_context(self, *args, suffix='/ws', **kwargs)
-        return super().open()
+        result = super().open()
+        self.set_nodelay(True)
+        return result
 
     async def _async_open(self, token: str) -> None:
         payload, session_id, expires_in = _validate_token_for_resign(
