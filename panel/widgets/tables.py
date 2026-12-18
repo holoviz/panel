@@ -2835,7 +2835,8 @@ class Tabulator(BaseTable):
             ilocs = [] if indices.flush else self.selection.copy()
             inds = indices.indices
         ilocs = self._map_indexes(inds, ilocs, add=selected)
-        if isinstance(self.selectable, int) and not isinstance(self.selectable, bool):
+        if (isinstance(self.selectable, int) and not isinstance(self.selectable, bool)
+                and len(ilocs) > self.selectable):
             ilocs = ilocs[len(ilocs) - self.selectable:]
         self.selection = ilocs  # type: ignore
 
