@@ -12,13 +12,14 @@ import traceback
 import typing as t
 import urllib.parse as urlparse
 
-from collections import OrderedDict, defaultdict
-from contextlib import contextmanager
+from collections import OrderedDict, defaultdict, deque
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from functools import wraps
+from functools import partial, wraps
 
 import bokeh.command.util
 
+from bokeh.application.handlers import code_runner
 from bokeh.application.handlers.code import CodeHandler
 from bokeh.application.handlers.code_runner import (
     CodeRunner, _hold_process_globals, _patch_process_state,
@@ -55,6 +56,10 @@ _display_users = 0
 _original_display: Callable[..., t.Any]
 _FIGURE_LOCK = threading.Lock()
 _FIGURE_MANAGERS: ContextVar[_FigureManagers] = ContextVar('figure_managers')
+_IO_LOCK = threading.Lock()
+_IO_LOGGERS: ContextVar[dict[str, Callable[..., None]] | None] = ContextVar('io_loggers', default=None)
+_io_users = 0
+_original_io: dict[str, t.Any] = {}
 
 
 def _cell_display() -> list:
@@ -96,18 +101,49 @@ def _patch_ipython_display():
 
 
 @contextmanager
+def _script_state(path: PathLike, argv: Sequence[str]) -> Iterator[None]:
+    lock = code_runner._PROCESS_GLOBALS_LOCK
+    if (
+        isinstance(lock, _ScriptLock) and not config.autoreload and not config.profiler
+        and _CELL_DISPLAY_RUN.get() is None
+    ):
+        with lock.run(path, argv):
+            yield
+    else:
+        with _hold_process_globals(), _patch_process_state(path, argv):
+            yield
+
+
+def _dispatch_io(name, original, /, *args, **kwargs):
+    loggers = _IO_LOGGERS.get()
+    return (original if loggers is None else loggers[name])(*args, **kwargs)
+
+
+@contextmanager
 def _monkeypatch_io(loggers: dict[str, Callable[..., None]] | None) -> Iterator[None]:
+    global _io_users
     if loggers is None:
         yield
         return
     import bokeh.io as io
-    old: dict[str, t.Any] = {}
-    for f in CodeHandler._io_functions:
-        old[f] = getattr(io, f)
-        setattr(io, f, loggers[f])
-    yield
-    for f in old:
-        setattr(io, f, old[f])
+    with _IO_LOCK:
+        if not _io_users:
+            for name in CodeHandler._io_functions:
+                original = _original_io[name] = getattr(io, name)
+                setattr(io, name, partial(_dispatch_io, name, original))
+        _io_users += 1
+    token = _IO_LOGGERS.set(loggers)
+    try:
+        yield
+    finally:
+        _IO_LOGGERS.reset(token)
+        with _IO_LOCK:
+            _io_users -= 1
+            if not _io_users:
+                for name, original in _original_io.items():
+                    setattr(io, name, original)
+                _original_io.clear()
+
 
 @contextmanager
 def set_env_vars(**env_vars):
@@ -461,7 +497,8 @@ def run_app(handler, module, doc: Document, post_run=None, allow_empty: bool = F
                     resolve_role('traceback')(
                         traceback=error_message, margin=5, sizing_mode='stretch_width'
                     ).servable()
-            elif runner is None or runner.error:
+            # A transient runner.error can belong to another session of this script.
+            elif runner is None or module is None:
                 if runner is None:
                     error, detail = 'Missing runner', 'Application handler did not provide a way to run the application.'
                     error_kwargs = {'title': error, 'message': detail}
@@ -472,7 +509,7 @@ def run_app(handler, module, doc: Document, post_run=None, allow_empty: bool = F
                     **error_kwargs, margin=5, sizing_mode='stretch_width'
                 ).servable()
             else:
-                handler._runner.run(module, post_check)
+                runner.run(module, post_check)
                 if post_run:
                     post_run()
             if not doc.roots and not allow_empty and config.autoreload and doc not in state._templates:
@@ -608,6 +645,83 @@ class FunctionHandler(BokehFunctionHandler):
         finally:
             self._safe_to_fork = False
 
+
+class _ScriptLock:
+    """Share Bokeh's process patch between free-threaded sessions of one script."""
+
+    def __init__(self, lock: threading.RLock | None = None):
+        self._condition = threading.Condition(lock)
+        self._waiting: deque[object] = deque()
+        self._users: set[int] = set()
+        self._exclusive = 0
+        self._key: tuple[str, tuple[str, ...]] | None = None
+        self._patch = ExitStack()
+
+    def _wait(self, key: tuple[str, tuple[str, ...]] | None) -> None:
+        # A queued app closes the group to later arrivals, even of the current app.
+        ticket = object()
+        self._waiting.append(ticket)
+        try:
+            self._condition.wait_for(lambda: self._waiting[0] is ticket and (
+                not self._users or (not self._exclusive and key == self._key)
+            ))
+        finally:
+            self._waiting.remove(ticket)
+            self._condition.notify_all()
+
+    def __enter__(self) -> None:
+        thread = threading.get_ident()
+        with self._condition:
+            if thread not in self._users:
+                self._wait(None)
+                self._users.add(thread)
+            elif len(self._users) > 1:
+                # Two simultaneous upgrades would wait for each other forever.
+                raise RuntimeError('Cannot switch script state while other sessions share it')
+            self._exclusive += 1
+
+    def __exit__(self, *exc: t.Any) -> None:
+        with self._condition:
+            self._exclusive -= 1
+            if not self._exclusive:
+                if self._key is None:
+                    self._users.remove(threading.get_ident())
+                self._condition.notify_all()
+
+    @contextmanager
+    def run(self, path: PathLike, argv: Sequence[str]) -> Iterator[None]:
+        key = (os.fspath(path), tuple(argv))
+        thread = threading.get_ident()
+        with ExitStack() as run:
+            with self._condition:
+                if thread not in self._users:
+                    self._wait(key)
+                    if not self._users:
+                        self._patch.enter_context(_patch_process_state(path, argv))
+                        self._key = key
+                    self._users.add(thread)
+                    run.callback(self._leave, thread)
+                elif len(self._users) == 1 or key != self._key:
+                    # Only the sole user can temporarily replace the outer patch.
+                    run.enter_context(self)
+                    run.enter_context(_patch_process_state(path, argv))
+            yield
+
+    def _leave(self, thread: int) -> None:
+        with self._condition:
+            self._users.remove(thread)
+            if not self._users:
+                self._key = None
+                self._condition.notify_all()
+                self._patch.close()
+
+
+# Bokeh 3.10 enters this lock as a context manager. Its own runners need
+# exclusive access, even if the first Panel thread has already returned.
+if hasattr(sys, '_is_gil_enabled') and not sys._is_gil_enabled():
+    code_runner._PROCESS_GLOBALS_LOCK = _ScriptLock(code_runner._PROCESS_GLOBALS_LOCK)  # type: ignore[assignment]
+
+
 class PanelCodeRunner(CodeRunner):
 
     def run(self, module: ModuleType, post_check: Callable[[], None] | None = None) -> None:
@@ -620,7 +734,7 @@ class PanelCodeRunner(CodeRunner):
         # XXX: self._code shouldn't be None at this point but types don't reflect this
         assert self._code is not None
 
-        with _hold_process_globals(), _patch_process_state(self._path, self._argv):
+        with _script_state(self._path, self._argv):
             try:
                 exec(self._code, module.__dict__)
                 if post_check:

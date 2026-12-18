@@ -11,10 +11,12 @@ import copy
 import inspect
 import os
 import sys
+import threading
 import typing as t
 import warnings
 
 from contextlib import contextmanager
+from importlib import import_module
 from weakref import WeakKeyDictionary
 
 import param
@@ -868,6 +870,7 @@ class panel_extension(_pyviz_extension):
     """
 
     _loaded: bool = False
+    _registration_lock: t.ClassVar[threading.RLock] = threading.RLock()
 
     _imports: t.ClassVar[dict[str, str]] = {
         'ace': 'panel.models.ace',
@@ -953,14 +956,14 @@ class panel_extension(_pyviz_extension):
 
                 # Bokeh can clear its resolver independently of Panel's loaded extensions.
                 module = self._imports[arg]
-                if module in sys.modules:
-                    for model in sys.modules[module].__dict__.values():
+                # Another session may still be importing a module visible in sys.modules.
+                imported = import_module(module)
+                with self._registration_lock:
+                    for model in vars(imported).values():
                         if isinstance(model, type) and issubclass(model, Model):
                             qual = getattr(model, '__qualified_model__', None)
                             if qual and qual not in _default_resolver.known_models:
                                 _default_resolver.add(model)
-                else:
-                    __import__(module)
             elif arg in unknown:
                 self.param.warning(f'{arg} extension not recognized and '
                                    'will be skipped.')
@@ -968,10 +971,11 @@ class panel_extension(_pyviz_extension):
             else:
                 ReactiveHTMLMetaclass._loaded_extensions.add(arg)
 
-            if arg not in self._loaded_extensions:
-                self._loaded_extensions.append(arg)
-            if doc_extensions is not None and arg not in doc_extensions:
-                doc_extensions.append(arg)
+            with self._registration_lock:
+                if arg not in self._loaded_extensions:
+                    self._loaded_extensions.append(arg)
+                if doc_extensions is not None and arg not in doc_extensions:
+                    doc_extensions.append(arg)
 
         for k, v in params.items():
             if k in ('css_files', 'raw_css', 'global_css'):
@@ -985,8 +989,9 @@ class panel_extension(_pyviz_extension):
             else:
                 setattr(config, k, v)
 
-        loaded = self._loaded
-        panel_extension._loaded = True
+        with self._registration_lock:
+            loaded = self._loaded
+            panel_extension._loaded = True
 
         # Short circuit pyvista extension load if VTK is already initialized
         if loaded and args == ('vtk',) and 'vtk' in self._loaded_extensions:

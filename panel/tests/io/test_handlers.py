@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sys
 import threading
 
@@ -9,15 +10,17 @@ from io import StringIO
 from subprocess import check_call
 from textwrap import dedent
 
+import bokeh.io as io
 import pytest
 
+from bokeh.application.handlers import code_runner
 from bokeh.document import Document
 
 from panel.config import config
 from panel.io.handlers import (
-    FunctionHandler, NotebookHandler, ScriptHandler, _create_copy_button,
-    _isolate_pyplot, _patch_ipython_display, capture_code_cell, extract_code,
-    parse_notebook,
+    FunctionHandler, NotebookHandler, PanelCodeRunner, ScriptHandler,
+    _create_copy_button, _isolate_pyplot, _patch_ipython_display, _ScriptLock,
+    capture_code_cell, extract_code, parse_notebook,
 )
 from panel.io.state import state
 from panel.layout import Column
@@ -106,6 +109,156 @@ code_expr_multi_line_with_comment = """
   1 + 1 # Comment
 )
 """
+
+@pytest.fixture
+def script_lock(monkeypatch):
+    # Exercise the free-threaded path even on CI builds with the GIL.
+    if hasattr(sys, '_is_gil_enabled') and not sys._is_gil_enabled():
+        return code_runner._PROCESS_GLOBALS_LOCK
+    lock = _ScriptLock()
+    monkeypatch.setattr(code_runner, '_PROCESS_GLOBALS_LOCK', lock)
+    return lock
+
+
+def test_script_sessions_share_process_state(tmp_path, script_lock):
+    """The first session can finish while another still needs the script's globals."""
+    path = tmp_path / 'app.py'
+    path.write_text(dedent('''
+        import sys
+        import panel as pn
+        from bokeh.io import curdoc
+
+        doc = curdoc()
+        pn.extension('tabulator', sizing_mode=doc.mode)
+        assert 'tabulator' in pn.state._extensions
+        doc.started.set()
+        assert doc.finish.wait(10)
+        doc.result = (pn.state.curdoc, pn.config.sizing_mode, sys.argv, sys.path[:2])
+    '''))
+    handler = ScriptHandler(filename=path, argv=['--flag'])
+    docs = [Document(), Document()]
+    for doc, mode in zip(docs, ['stretch_width', 'fixed']):
+        doc.mode = mode
+        doc.started = threading.Event()
+        doc.finish = threading.Event()
+    old_path, old_argv, old_show = sys.path.copy(), sys.argv.copy(), io.show
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            first = pool.submit(handler.modify_document, docs[0])
+            assert docs[0].started.wait(5)
+            second = pool.submit(handler.modify_document, docs[1])
+            assert docs[1].started.wait(5)
+            docs[0].finish.set()
+            first.result(timeout=5)
+            assert io.show is not old_show
+        finally:
+            for doc in docs:
+                doc.finish.set()
+        second.result(timeout=5)
+    for doc in docs:
+        assert doc.result == (doc, doc.mode, ['app.py', '--flag'], [str(tmp_path), old_path[0]])
+    assert sys.path == old_path
+    assert sys.argv == old_argv
+    assert io.show is old_show
+
+
+@pytest.mark.parametrize(('runner_type', 'filename', 'args'), [
+    (PanelCodeRunner, 'other.py', []),
+    (PanelCodeRunner, 'app.py', ['different']),
+    (code_runner.CodeRunner, 'app.py', []),
+])
+def test_queued_script_runs_before_later_sessions(tmp_path, script_lock, monkeypatch, runner_type, filename, args):
+    """Neither a different app nor a plain Bokeh runner can be starved by new sessions."""
+    path = tmp_path / 'app.py'
+    first = PanelCodeRunner('pass', path, [])
+    other = runner_type('pass', tmp_path / filename, args)
+    later = PanelCodeRunner('pass', path, [])
+    order = []
+    waiting = threading.Event()
+    wait = script_lock._condition.wait
+
+    def signal_wait(*args, **kwargs):
+        waiting.set()
+        return wait(*args, **kwargs)
+
+    monkeypatch.setattr(script_lock._condition, 'wait', signal_wait)
+
+    def check(label):
+        order.append((label, sys.argv.copy()))
+
+    def queue_sessions():
+        pool.submit(other.run, other.new_module(), lambda: check('other'))
+        assert waiting.wait(5)
+        waiting.clear()
+        pool.submit(later.run, later.new_module(), lambda: check('later'))
+        assert waiting.wait(5)
+        check('first')
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first.run(first.new_module(), queue_sessions)
+    assert not first.failed, first.error
+    assert order == [('first', ['app.py']), ('other', [filename, *args]), ('later', ['app.py'])]
+
+
+def test_nested_script_during_shared_run(tmp_path, script_lock):
+    """A reentrant call can share the patch but cannot replace it under another session."""
+    path = tmp_path / 'app.py'
+    outer = PanelCodeRunner('pass', path, [])
+    peer = PanelCodeRunner('pass', path, [])
+    inner = PanelCodeRunner('pass', path, [])
+    different = PanelCodeRunner('pass', tmp_path / 'other.py', [])
+    started, finish = threading.Event(), threading.Event()
+
+    def hold():
+        started.set()
+        assert finish.wait(10)
+
+    def nested():
+        pool.submit(peer.run, peer.new_module(), hold)
+        try:
+            assert started.wait(5)
+            inner.run(inner.new_module())
+            with pytest.raises(RuntimeError, match='Cannot switch script state'):
+                different.run(different.new_module())
+        finally:
+            finish.set()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        outer.run(outer.new_module(), nested)
+    assert not outer.failed, outer.error
+    assert inner.ran and not peer.failed
+
+
+def test_script_runner_restores_state_on_error(tmp_path, script_lock):
+    old_path, old_argv, old_cwd = sys.path.copy(), sys.argv.copy(), os.getcwd()
+    runner = PanelCodeRunner('import sys; sys.path.clear(); sys.argv.clear()', tmp_path / 'app.py', [])
+
+    def fail():
+        os.chdir(tmp_path)
+        raise ValueError('post_check failed')
+
+    runner.run(runner.new_module(), fail)
+    assert runner.ran and runner.failed
+    assert 'post_check failed' in runner.error
+    assert sys.path == old_path
+    assert sys.argv == old_argv
+    assert os.getcwd() == old_cwd
+
+
+@pytest.mark.parametrize('runner_type', [PanelCodeRunner, code_runner.CodeRunner])
+def test_nested_script_runner(tmp_path, runner_type, script_lock):
+    outer = PanelCodeRunner('pass', tmp_path / 'outer.py', [])
+    inner = runner_type('import sys; args = sys.argv', tmp_path / 'inner.py', ['value'])
+    module = inner.new_module()
+
+    def nested():
+        inner.run(module)
+        assert sys.argv == ['outer.py']
+
+    outer.run(outer.new_module(), nested)
+    assert not outer.failed and not inner.failed
+    assert module.args == ['inner.py', 'value']
+
 
 def test_extract_panel_block():
     f = StringIO(md1)
