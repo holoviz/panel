@@ -993,6 +993,14 @@ def sanitize_token_argument(app: t.Any, context: t.Any, request: t.Any) -> None:
     request.arguments['bokeh-token'] = [client_token(app, context, request, token).encode('utf-8')]
 
 
+# Sessions being created for reuse, by event loop and session key
+_PENDING_SESSIONS: dict[tuple[asyncio.AbstractEventLoop, t.Any], asyncio.Future] = {}
+
+
+def _default_session_key(request: t.Any) -> tuple[str, str]:
+    return (request.path, request.arguments.get('theme', [b'default'])[0].decode('utf-8', 'replace'))
+
+
 async def resolve_session(
     request: t.Any,
     create_session: Callable[[], Awaitable[ServerSession]],
@@ -1013,30 +1021,60 @@ async def resolve_session(
     app_route: str
         The route of the application serving the request.
     """
+    session, _ = await _resolve_session(request, create_session, path, app_route)
+    return session
+
+
+async def _resolve_session(
+    request: t.Any,
+    create_session: Callable[[], Awaitable[ServerSession]],
+    path: str | None = None, app_route: str | None = None
+) -> tuple[ServerSession, bool]:
+    """
+    Resolves the session like resolve_session and also returns whether
+    it is a session reused from another request.
+    """
     from ..config import config
+    if not config.reuse_sessions:
+        return await create_session(), False
     app_path: str = request.path if path is None else path
     # A reused session keeps the page it rendered first, and an app
     # handling its subpaths renders a different page on each of them,
     # which would each be cached for good, so only its root is reused.
     subpath = subpath_param(app_route)
-    reuse = config.reuse_sessions and not (
-        subpath and getattr(request, 'route_params', {}).get(subpath)
-    )
-    if not reuse:
-        return await create_session()
-    session = None
-    if app_path in state._session_key_funcs:
-        key = state._session_key_funcs[app_path](request)
+    if subpath and getattr(request, 'route_params', {}).get(subpath):
+        return await create_session(), False
+    loop = asyncio.get_running_loop()
+    while True:
+        # The app may set its own session_key_func when the first session
+        # is created, so the key is recomputed after waiting on one.
+        key_func = state._session_key_funcs.get(app_path) or config.session_key_func or _default_session_key
+        key = key_func(request)
         session = state._sessions.get(key)
-    if session is None:
+        if session is not None:
+            return session, True
+        # Requests arriving while the session is created await it, rather
+        # than each creating one that all but the last then leak.
+        pending = _PENDING_SESSIONS.get((loop, key))
+        if pending is None:
+            break
+        await asyncio.shield(pending)
+    future = _PENDING_SESSIONS[(loop, key)] = loop.create_future()
+    try:
         session = await create_session()
         with set_curdoc(session.document):
-            key_func = config.session_key_func or (lambda r: (r.path, r.arguments.get('theme', [b'default'])[0].decode('utf-8', 'replace')))
-            state._session_key_funcs[app_path] = key_func
-            key = key_func(request)
-            state._sessions[key] = session
+            app_key_func = config.session_key_func or key_func
+            session_key = key if app_key_func is key_func else app_key_func(request)
+            state._session_key_funcs[app_path] = app_key_func
+            # Distinct initial keys can map to the same app-defined key.
+            cached = state._sessions.setdefault(session_key, session)
+            if cached is not session:
+                return cached, True
             session.block_expiration()
-    return session
+    finally:
+        del _PENDING_SESSIONS[(loop, key)]
+        future.set_result(None)
+    return session, False
 
 
 _REGEX_TOKENS = ('(', ')', '[', ']', '{', '}', '?', '+', '*', '|', '\\', '^', '$')
@@ -1195,6 +1233,7 @@ def _skip_patch_connection(document_patched):
     wrapper._panel_skips_patch_connection = True  # type: ignore[attr-defined]
     return wrapper
 
+
 # Record which context holds the document lock so state._unblocked can
 # tell the holder apart from other threads while the lock is taken.
 if not getattr(ServerSession.with_document_locked.__wrapped__, '_panel_tracks_lock', False):  # type: ignore[attr-defined]
@@ -1291,12 +1330,79 @@ class Server(BokehServer):
         # Tornado application setting; gzips the pages, scripts and
         # stylesheets served to clients accepting it.
         kwargs.setdefault('compress_response', True)
-        super().__init__(*args, **kwargs)
+        worker = self._start_sticky_workers(args, kwargs)
+        self._sticky_worker = worker
+        if worker is None:
+            super().__init__(*args, **kwargs)
+        else:
+            with worker.without_binding():
+                super().__init__(*args, **{**kwargs, 'num_procs': 1})
+            worker.attach(self)
         self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
         _match_subpath_routes_last(self._tornado)
         self._autoreload_stop_event = None
         if state._admin_context:
             state._admin_context._loop = self._loop
+
+    @staticmethod
+    def _start_sticky_workers(args, kwargs):
+        """
+        With ``num_procs > 1`` in sticky mode forks the workers behind a
+        dispatcher. Returns the ``StickyWorker`` in each worker; the
+        parent process stays in the dispatcher until it exits.
+        """
+        from collections.abc import Mapping
+
+        from bokeh.server.server import _ServerOpts
+        from bokeh.server.util import bind_sockets
+        from tornado.process import cpu_count
+
+        from .sticky import (
+            StickyDispatcher, StickyWorker, start_workers, sticky_supported,
+        )
+
+        mode = kwargs.pop('num_procs_mode', None) or 'sticky'
+        if mode not in ('sticky', 'shared'):
+            raise ValueError(f"num_procs_mode must be 'sticky' or 'shared', got {mode!r}")
+        num_procs = kwargs.get('num_procs', 1)
+        if num_procs is None or num_procs <= 0:
+            num_procs = cpu_count()
+        if num_procs == 1 or mode == 'shared':
+            return None
+        io_loop = kwargs.get('io_loop', args[1] if len(args) > 1 else None)
+        http_server_kwargs = kwargs.get(
+            'http_server_kwargs', args[2] if len(args) > 2 else None
+        )
+        opts = _ServerOpts(dict(kwargs))
+        reason = sticky_supported(
+            {'ssl_certfile': opts.ssl_certfile, 'unix_socket': opts.unix_socket},
+            io_loop, http_server_kwargs
+        )
+        if reason is not None:
+            logger.warning(
+                "Sticky --num-procs routing is disabled because %s; workers "
+                "share the listening socket instead.", reason
+            )
+            return None
+        applications = args[0] if args else kwargs.get('applications')
+        if isinstance(applications, Mapping):
+            apps = list(applications.values())
+        else:
+            apps = [applications]
+        if not all(getattr(app, 'safe_to_fork', True) for app in apps):
+            raise RuntimeError(
+                'User application code has run before attempting to start '
+                'multiple processes. This is considered an unsafe operation.'
+            )
+        sockets, port = bind_sockets(opts.address, opts.port)
+        logger.info(
+            "Starting %d workers behind a sticky dispatcher (process id: %d)",
+            num_procs, os.getpid()
+        )
+        dispatcher = StickyDispatcher(sockets, num_procs)
+        index = start_workers(dispatcher)
+        assert dispatcher.control is not None
+        return StickyWorker(index, dispatcher.control, port)
 
     def start(self) -> None:
         super().start()
@@ -1334,6 +1440,8 @@ class Server(BokehServer):
                 self._loop.asyncio_loop.run_until_complete(self._stop_autoreload())
             except RuntimeError:
                 pass # Ignore if the event loop is still running
+        if self._sticky_worker is not None:
+            self._sticky_worker.detach()
         super().stop(wait=wait)
         if state._admin_context:
             state._admin_context.run_unload_hook()
@@ -1341,6 +1449,8 @@ class Server(BokehServer):
     async def stop_async(self) -> None:
         if self._autoreload_stop_event:
             await self._stop_autoreload()
+        if self._sticky_worker is not None:
+            self._sticky_worker.detach()
         await super().stop_async()
         if state._admin_context:
             state._admin_context.run_unload_hook()
@@ -1463,10 +1573,11 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
     @authenticated  # type: ignore
     async def get_session(self) -> ServerSession:
         _bind_handler_user(self)
-        return await resolve_session(
+        session, self._reused_session = await _resolve_session(
             self.request, partial(_get_owned_session, self, super().get_session),  # type: ignore
             app_route=self.application_context.url
         )
+        return session
 
     def _generate_token_payload(self) -> TokenPayload:
         payload = token_payload_for_request(self.application, self.request)
@@ -1528,10 +1639,9 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
                 return
 
         app = self.application
-        key_func = state._session_key_funcs.get(self.request.path, lambda r: r.path)
-        old_request = key_func(self.request) in state._sessions
+        self._reused_session = False
         session = await self.get_session()
-        if old_request and state._sessions.get(key_func(self.request)) is session:
+        if self._reused_session:
             session_id = generate_session_id(
                 secret_key=self.application.secret_key,
                 signed=self.application.sign_sessions
@@ -2095,6 +2205,13 @@ class ComponentResourceHandler(PrecompressedStaticMixin, StaticFileHandler):
         return absolute_path
 
 
+# Only the <module>/<class>/<attribute>/<path> URLs the handler resolves, so
+# that an app served on its subpaths still gets /components and its endpoints
+COMPONENT_RESOURCE_PATH = r'[^/]+/[^/]+/(?:{})/.+'.format(
+    '|'.join(map(re.escape, ComponentResourceHandler._resource_attrs))
+)
+
+
 def serve(
     panels: TViewableFuncOrPath | dict[str, TViewableFuncOrPath],
     port: int = 0,
@@ -2282,7 +2399,7 @@ def get_static_routes(static_dirs):
             (rf"{slug}/(.*)", AuthenticatedStaticFileHandler, {"path": path, "default_filename": "index.html"})
         )
     patterns.append((
-        f'/{COMPONENT_PATH}(.*)', ComponentResourceHandler, {}
+        f'/{COMPONENT_PATH}({COMPONENT_RESOURCE_PATH})', ComponentResourceHandler, {}
     ))
     return patterns
 

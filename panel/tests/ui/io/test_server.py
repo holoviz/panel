@@ -1,3 +1,6 @@
+import errno
+import socket
+
 from urllib.parse import quote
 
 import pytest
@@ -10,7 +13,8 @@ from panel import config, state
 from panel.layout import Column
 from panel.pane import Markdown
 from panel.template import BootstrapTemplate
-from panel.tests.util import serve_component
+from panel.tests.conftest import PROACTOR_SHUTDOWN_BUG
+from panel.tests.util import serve_and_wait, serve_component, wait_until
 from panel.widgets import Button, IntSlider
 
 pytestmark = pytest.mark.ui
@@ -97,6 +101,35 @@ def test_fastapi_server(page, server_implementation):
     expect(page.locator(".noUi-target")).to_be_visible()
 
 
+@pytest.mark.skipif(not PROACTOR_SHUTDOWN_BUG, reason='Only affected Windows Proactor loops')
+@pytest.mark.parametrize('server_implementation', ['fastapi'], indirect=True)
+@pytest.mark.parametrize('error', [errno.ECONNRESET, errno.ENOTCONN])
+def test_proactor_server_shutdown_closes_disconnected_socket(server_implementation, monkeypatch, error):
+    """A failed shutdown must not leave the socket attached to the server (CPython #163645)."""
+    port = serve_and_wait(Markdown('# Title'), server_id='proactor')
+    server = state._servers['proactor'][0]
+    connections = server.server_state.connections
+    wait_until(lambda: not connections)
+    with socket.create_connection(('127.0.0.1', port)):
+        wait_until(lambda: len(connections) == 1)
+        transport = next(iter(connections)).transport
+        sock = transport._sock
+        shutdown = socket.socket.shutdown
+        attempts = []
+
+        def disconnect(self, how):
+            if self is sock:
+                attempts.append(how)
+                raise OSError(error, 'peer disconnected')
+            return shutdown(self, how)
+
+        monkeypatch.setattr(socket.socket, 'shutdown', disconnect)
+        state._threads['proactor'].stop()
+        assert attempts == [socket.SHUT_RDWR]
+        assert sock.fileno() == -1
+        assert transport._server is None
+
+
 def test_server_dynamic_layout_with_bokeh_model_mutation(page):
     """
     Regression test for models being referenced before they are defined.
@@ -152,3 +185,22 @@ def test_server_function_app_error_renders_as_text(page):
     expect(alert).to_contain_text(f'KeyError: {payload!r}')
     expect(page.locator('.alert-danger img')).to_have_count(0)
     assert page.title() != 'XSS'
+
+
+@pytest.mark.parametrize('path', ['/asset/abc/', '/components', '/components/'])
+def test_server_subpath_app_renders_and_connects(page, path):
+    clicks = []
+
+    def app():
+        button = Button(label='Click')
+        button.on_click(lambda e: clicks.append(e))
+        return Column(Markdown(f'Page {state.route_params.get("subpath")}'), button)
+
+    error_responses = []
+    page.on('response', lambda r: error_responses.append(r.url) if r.status >= 400 else None)
+    serve_component(page, {'/': app}, suffix=path, subpaths=True)
+
+    expect(page.locator('.markdown')).to_have_text(f'Page {path.lstrip("/")}')
+    page.locator('.bk-btn').click()
+    wait_until(lambda: len(clicks) == 1, page)
+    assert error_responses == []

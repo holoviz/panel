@@ -62,6 +62,45 @@ def test_location_sync_unsync_preserves_other_params(location):
     location.unsync(p)
     assert location.search == "?zip=02134"
 
+def test_location_sync_blank_query_value(location):
+    obj = SyncParameterized(string='', integer=1)
+    location.sync(obj, {'string': 'term'})
+    location.sync(obj, ['integer'])
+    assert location.search == '?term=&integer=1'
+    obj.string = 'panel'
+    location._process_events({'search': '?integer=1', 'navigation': 1})
+    assert obj.string == 'panel'
+    location._process_events({'search': '?term=&integer=1', 'navigation': 2})
+    assert obj.string == ''
+    location.unsync(obj, ['integer'])
+    assert location.search == '?term='
+
+
+def test_location_query_params_omits_blank_values(location):
+    location.search = '?term=&integer=1'
+    assert location.query_params == {'integer': 1}
+
+
+async def test_location_initial_query_does_not_overwrite_onload(server_document, location):
+    server_document.session_context.server_context = None
+    server_document.session_context.session._subscribed_connections = set()
+    server_document.session_context.session._pending_writes = []
+    obj = SyncParameterized(integer=1)
+    location.sync(obj, ['integer'])
+    model = location.get_root(server_document)
+    state.onload(lambda: obj.param.update(integer=2))
+
+    model.search = ''
+    timeout, = server_document.session_callbacks
+    await timeout.callback()
+    state._on_load(server_document)
+    assert model.search == '?integer=2'
+    for callback in server_document.session_callbacks:
+        callback.callback()
+
+    assert model.search == location.search == '?integer=2'
+
+
 def test_location_sync_query_init(location):
     p = SyncParameterized(integer=1, string='abc')
     location.sync(p)
@@ -479,6 +518,18 @@ class RouteParameterized(param.Parameterized):
     path = param.String(default='')
 
 
+@pytest.mark.parametrize('allow_blank', [False, True])
+def test_location_sync_ignores_invalid_blanks(location, allow_blank):
+    obj = RouteParameterized()
+    if allow_blank:
+        obj.param.view.objects = ['overview', '']
+    errors = []
+    location.search = '?item=&view=&project=beta'
+    location.sync(obj, ['item', 'view', 'project'], on_error=errors.append)
+    assert (obj.item, obj.view, obj.project) == (None, '' if allow_blank else 'overview', 'beta')
+    assert errors == []
+
+
 def test_location_sync_path_applies_and_renders_path(location):
     location.pathname = '/app/beta/tasks/3'
     obj = RouteParameterized()
@@ -554,6 +605,53 @@ def test_location_sync_replace_flag(location):
     other.integer = 2
     assert model.replace is False
     assert parse_query(model.search) == {'string': 'a', 'integer': 2}
+
+
+@pytest.mark.parametrize('unsync', [False, True])
+def test_location_sync_replace_per_registration(location, unsync):
+    obj = SyncParameterized(string='light', integer=1)
+    location.sync(obj, {'string': 'theme'}, replace=True)
+    location.sync(obj, ['integer'])
+    model = location.get_root(Document())
+    obj.string = 'dark'
+    assert model.replace is True
+    if unsync:
+        location.unsync(obj, ['string'])
+    obj.integer = 2
+    assert model.replace is False
+    assert location.query_params == ({'integer': 2} if unsync else {'theme': 'dark', 'integer': 2})
+
+
+@pytest.mark.parametrize('unsync', [False, True])
+@pytest.mark.parametrize('on_class', [False, True])
+def test_location_sync_preserves_watcher_order(location, unsync, on_class):
+    class Settings(param.Parameterized):
+        integer = param.Integer(default=1)
+        string = param.String(default='abc')
+
+    obj = Settings if on_class else Settings()
+    location.sync(obj, ['integer', 'string'] if unsync else ['integer'])
+    searches = []
+    obj.param.watch(lambda e: searches.append(location.search), 'integer')
+    if unsync:
+        location.unsync(obj, ['string'])
+    else:
+        location.sync(obj, ['string'])
+    obj.integer = 2
+    assert searches == ['?integer=2' if unsync else '?integer=2&string=abc']
+
+
+@pytest.mark.parametrize('replace_first', [False, True])
+def test_location_sync_mixed_batch_adds_one_history_entry(location, replace_first):
+    obj = SyncParameterized(string='light', integer=1)
+    location.sync(obj, ['string'], replace=replace_first)
+    location.sync(obj, ['integer'], replace=not replace_first)
+    model = location.get_root(Document())
+    searches = []
+    location.param.watch(lambda e: searches.append(e.new), 'search')
+    obj.param.update(integer=2, string='dark')
+    assert searches == ['?string=dark&integer=2']
+    assert model.replace is False
 
 
 def test_location_sync_writes_back_values_corrected_while_applying_url(location):
@@ -715,6 +813,32 @@ def test_location_sync_path_invalid_value_calls_on_error_and_sets_status(served_
         location.sync_path(RouteParameterized(), '/{view}', on_error=errors.append)
     assert state._response_status[doc] == 404
     assert errors == [{'view': 'missing'}]
+
+
+@pytest.mark.parametrize('handle_error', [False, True])
+@pytest.mark.parametrize('source', ['path', 'query'])
+def test_location_sync_rejects_all_values_together(source, handle_error):
+    location = Location(pathname='/')
+    obj = RouteParameterized()
+    errors, changes = [], []
+    obj.param.watch(changes.append, 'project')
+    on_error = errors.append if handle_error else None
+    if source == 'path':
+        location.sync_path(obj, '/{project}/{view}', on_error=on_error)
+        location.navigate('/beta/missing')
+    else:
+        location.sync(obj, ['project', 'view'], on_error=on_error)
+        location.navigate(query='?project=beta&view=missing')
+    assert (obj.project, obj.view) == ('alpha', 'overview')
+    assert changes == []
+    assert errors == ([{'project': 'beta', 'view': 'missing'}] if handle_error else [])
+
+    if source == 'path':
+        location.navigate('/gamma/tasks')
+    else:
+        location.navigate(query='?project=gamma&view=tasks')
+    assert (obj.project, obj.view) == ('gamma', 'tasks')
+    assert [(e.old, e.new) for e in changes] == [('alpha', 'gamma')]
 
 
 def test_location_root_without_server_is_the_pathname():

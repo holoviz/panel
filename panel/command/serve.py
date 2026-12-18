@@ -303,6 +303,13 @@ class Serve(_BkServe):
                 "or if they can access all applications as a guest."
             )
         )),
+        ('--use-forwarded-uri', Argument(
+            action='store_true',
+            help=(
+                "With --use-xheaders, trust X-Forwarded-Uri for login redirects "
+                "when a reverse proxy renames the app."
+            ),
+        )),
         ('--root-path', Argument(
             action  = 'store',
             type    = str,
@@ -410,6 +417,21 @@ class Serve(_BkServe):
             help    = "Whether to start a thread pool which events are dispatched to.",
             default = None
         )),
+        ('--num-procs-mode', Argument(
+            action  = 'store',
+            type    = str,
+            choices = ('sticky', 'shared'),
+            default = 'sticky',
+            help    = (
+                "How connections reach the --num-procs workers. 'sticky' "
+                "(default) keeps the listening socket in a dispatcher process "
+                "that hands each connection to a worker chosen by a worker "
+                "cookie or the Bokeh session, so a page, its websocket and "
+                "reconnects stay on one worker. 'shared' lets all workers "
+                "accept from the shared socket, as before. TLS (--ssl-certfile) "
+                "and --unix-socket always use 'shared'."
+            )
+        )),
         ('--setup', Argument(
             action  = 'store',
             type    = str,
@@ -476,7 +498,7 @@ class Serve(_BkServe):
         'mem_log_frequency_milliseconds', 'prefix', 'secret_key',
         'session_token_expiration', 'sign_sessions',
         'stats_log_frequency_milliseconds',
-        'unused_session_lifetime_milliseconds',
+        'unused_session_lifetime_milliseconds', 'use_forwarded_uri',
     )
 
     _rest_deprecation: t.ClassVar[str] = (
@@ -567,6 +589,7 @@ class Serve(_BkServe):
         '''
         kwargs = self._configure_panel(args, server_kwargs)
         self._tornado_routes(args, kwargs)
+        kwargs['num_procs_mode'] = getattr(args, 'num_procs_mode', None)
         return kwargs
 
     def _configure_panel(self, args, server_kwargs):
@@ -631,6 +654,7 @@ class Serve(_BkServe):
         config.global_loading_spinner = args.global_loading_spinner
         config.reuse_sessions = args.reuse_sessions
 
+        kwargs['use_forwarded_uri'] = args.use_forwarded_uri
         if args.root_path:
             root_path = args.root_path
             if not root_path.endswith('/'):

@@ -1261,6 +1261,67 @@ class TestChatFeedCallback:
         await asyncio.sleep(1)
         assert chat_feed.objects[-1].object == "A"
 
+    async def test_interrupt_restores_disabled_when_callback_cleanup_raises(self, chat_feed):
+        started = asyncio.Event()
+
+        async def callback(msg, user, instance):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError as exc:
+                raise RuntimeError("cleanup failed") from exc
+
+        chat_feed.when_busy = "interrupt"
+        chat_feed.callback = callback
+        chat_feed.send("Message", respond=False)
+        first = asyncio.create_task(chat_feed._prepare_response())
+        await asyncio.wait_for(started.wait(), 5)
+        assert chat_feed.disabled
+        with pytest.raises(RuntimeError, match="cleanup failed"):
+            await chat_feed._prepare_response()
+        with pytest.raises(RuntimeError, match="cleanup failed"):
+            await first
+        assert not chat_feed.disabled
+
+    async def test_callback_stop_restores_disabled_state(self, chat_feed):
+        started = asyncio.Event()
+
+        async def callback(msg, user, instance):
+            started.set()
+            await asyncio.sleep(5)
+
+        chat_feed.callback = callback
+        chat_feed.disabled = True
+        chat_feed.send("Message", respond=True)
+        await asyncio.wait_for(started.wait(), 5)
+        assert chat_feed.stop()
+        await async_wait_until(lambda: chat_feed._callback_task.done())
+        await asyncio.sleep(0.1)
+        assert chat_feed.disabled
+
+    async def test_callback_stop_keeps_disabled_while_other_response_runs(self, chat_feed):
+        started, finish_first = [], asyncio.Event()
+
+        async def callback(msg, user, instance):
+            started.append(msg)
+            if len(started) == 1:
+                await finish_first.wait()
+            else:
+                await asyncio.sleep(5)
+
+        chat_feed.callback = callback
+        chat_feed.send("First", respond=True)
+        await async_wait_until(lambda: len(started) == 1)
+        chat_feed.send("Second", respond=True)
+        await async_wait_until(lambda: len(started) == 2)
+        assert chat_feed.stop()
+        await async_wait_until(lambda: chat_feed._callback_task.done())
+        await asyncio.sleep(0.1)
+        # The first response is still running
+        assert chat_feed.disabled
+        finish_first.set()
+        await async_wait_until(lambda: not chat_feed.disabled)
+
     async def test_callback_short_time(self, chat_feed):
         def callback(contents, user, instance):
             time.sleep(1)
