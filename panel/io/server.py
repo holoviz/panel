@@ -1330,16 +1330,12 @@ class Server(BokehServer):
         # Tornado application setting; gzips the pages, scripts and
         # stylesheets served to clients accepting it.
         kwargs.setdefault('compress_response', True)
+        kwargs['websocket_nodelay'] = bool(kwargs.get('websocket_nodelay', False))
         self._loop_group = self._sticky_worker = None
         if num_loops != 1:
             from .loops import LoopGroup
             kwargs.pop('num_procs_mode', None)
             self._loop_group = LoopGroup(self, num_loops, *args, **kwargs)
-        kwargs['websocket_nodelay'] = bool(kwargs.get('websocket_nodelay', False))
-        worker = self._start_sticky_workers(args, kwargs)
-        self._sticky_worker = worker
-        if worker is None:
-            super().__init__(*args, **kwargs)
         else:
             worker = self._sticky_worker = self._start_sticky_workers(args, kwargs)
             if worker is None:

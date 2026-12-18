@@ -1,9 +1,11 @@
 import argparse
 import asyncio
 import socket
+import threading
 import time
 import weakref
 
+from contextlib import ExitStack
 from unittest.mock import Mock
 
 import pytest
@@ -279,6 +281,32 @@ def test_starting_worker_honors_stop_without_waiting(server, monkeypatch):
         worker.app.stop.assert_called_once_with(wait=False)
 
 
+async def test_unlisten_during_acceptor_start(server, monkeypatch):
+    group = server._loop_group
+    acceptor = group.acceptor
+    starting = threading.Event()
+    start = acceptor.thread.start
+
+    def unlisten():
+        starting.set()
+        server.unlisten()
+
+    thread = threading.Thread(target=unlisten)
+
+    def start_thread():
+        thread.start()
+        assert starting.wait(5)
+        assert not acceptor.stopped.wait(0.2)
+        start()
+
+    monkeypatch.setattr(acceptor.thread, 'start', start_thread)
+    group._start_acceptor()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert not acceptor.thread.is_alive()
+    assert all(s.fileno() == -1 for s in acceptor.sockets)
+
+
 @pytest.mark.parametrize('wait', [True, False])
 def test_stop_releases_listeners_and_workers(asyncio_loop, wait):
     server = Server(Application(), port=0, address='127.0.0.1', num_loops=2)
@@ -293,7 +321,38 @@ def test_stop_releases_listeners_and_workers(asyncio_loop, wait):
     assert not group.workers[1].thread.is_alive()
 
 
-async def test_sessions_stay_on_their_loop():
+async def test_stop_with_live_websockets(caplog):
+    server = Server(Application(), port=0, address='127.0.0.1', num_loops=2)
+    server.start()
+    url = f'http://127.0.0.1:{server.port}/'
+    with ExitStack() as cleanup:
+        clients = []
+        try:
+            for _ in range(2):
+                await AsyncHTTPClient().fetch(url)
+            sessions = server.get_sessions()
+            assert len(sessions) == 2
+            for session in sessions:
+                ws = await websocket_connect(
+                    url.replace('http:', 'ws:') + 'ws', subprotocols=['bokeh', generate_jwt_token(session.id)]
+                )
+                cleanup.callback(ws.close)
+                clients.append(ws)
+                assert 'ACK' in await ws.read_message()
+        finally:
+            await server.stop_async()
+        worker = server._loop_group.workers[1]
+        assert not asyncio.all_tasks(worker.io_loop.asyncio_loop)
+        for ws in clients:
+            # The rest of the ACK may still be buffered.
+            async with asyncio.timeout(5):
+                while await ws.read_message() is not None:
+                    pass
+            assert ws.close_code == 1001
+    assert 'Uncaught exception GET /ws' not in caplog.text
+
+
+async def test_sessions_stay_on_their_loop(port):
     created = {}
     destroyed = {}
     hooks = []
@@ -312,7 +371,7 @@ async def test_sessions_stay_on_their_loop():
             destroyed[context.id] = IOLoop.current()
 
     app = Application(Lifecycle())
-    server = Server(app, port=0, address='127.0.0.1', num_loops=3)
+    server = Server(app, port=port, address='127.0.0.1', num_loops=3, websocket_nodelay=True)
     server.start()
     url = f'http://127.0.0.1:{server.port}/'
     client = AsyncHTTPClient()
@@ -321,7 +380,10 @@ async def test_sessions_stay_on_their_loop():
         assert len(created) == len(server.get_sessions()) == 9
         assert len({loops[0] for loops in created.values()}) == 3
         assert all(response.headers['Connection'] == 'close' for response in responses)
-        for session_id in list(created):
+        assert all(w.app.settings['websocket_nodelay'] is True for w in server._loop_group.workers)
+        for session in server.get_sessions():
+            session_id = session.id
+            assert server.get_session('/', session_id) is session
             await client.fetch(url, headers={'Bokeh-Session-Id': session_id})
             request = HTTPRequest(url.replace('http:', 'ws:') + 'ws')
             for _ in range(2):

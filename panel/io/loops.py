@@ -38,6 +38,7 @@ from .sticky import (
     _MAX_RETRY, ACCEPT_BATCH, HEAD_TIMEOUT, MAX_HEAD_BYTES, MAX_PENDING,
     _Pending, parse_request_head,
 )
+from .threads import _SHUTDOWN_TIMEOUT
 
 if TYPE_CHECKING:
     from bokeh.server.contexts import ApplicationContext
@@ -135,6 +136,16 @@ class _CloseConnection(OutputTransform):
         return status_code, headers, chunk
 
 
+class _LoopApplication(BokehTornado):
+    def client_lost(self, connection):
+        if self._stopping:
+            # Bokeh detaches the session before Tornado calls WSHandler.on_close.
+            handler = connection._socket
+            handler.connection = None
+            handler.close(1001)
+        super().client_lost(connection)
+
+
 class LoopWorker:
     io_loop: IOLoop
 
@@ -191,11 +202,19 @@ class LoopWorker:
         if not self.group.acceptor.stopped.is_set():
             await self.shutdown.wait()
         self.http.stop()
-        if self.wait:
-            await self.app.stop_async()
-        else:
-            self.app.stop(wait=False)
-        await self.http.close_all_connections()
+        try:
+            if self.wait:
+                await self.app.stop_async()
+            else:
+                self.app.stop(wait=False)
+            await self.http.close_all_connections()
+        finally:
+            # HTTPServer doesn't track upgraded WebSockets. Only this worker owns the loop.
+            tasks = asyncio.all_tasks() - {asyncio.current_task()}
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.wait(tasks, timeout=_SHUTDOWN_TIMEOUT)
 
 
 class Acceptor:
@@ -204,18 +223,20 @@ class Acceptor:
         self.sockets = sockets
         self.thread = threading.Thread(target=self.run, name='panel-acceptor', daemon=True)
         self.stopped = threading.Event()
+        self.start_lock = threading.Lock()
         self.selector = selectors.DefaultSelector()
         # Windows select() can watch at most 512 sockets, including the listeners.
         self.max_pending = 512 - len(sockets) if sys.platform == 'win32' else MAX_PENDING
         self.pending: dict[socket.socket, tuple[Any, _Pending]] = {}
 
     def stop(self) -> None:
-        self.stopped.set()
-        if self.thread.ident is not None:
-            self.thread.join()
-        self.selector.close()
-        for listener in self.sockets:
-            listener.close()
+        with self.start_lock:
+            self.stopped.set()
+            if self.thread.ident is not None:
+                self.thread.join()
+            self.selector.close()
+            for listener in self.sockets:
+                listener.close()
 
     def run(self) -> None:
         try:
@@ -346,7 +367,7 @@ class LoopGroup:
             origins = create_hosts_allowlist(opts.allow_websocket_origin, server.port)
             patterns = kwargs.pop('extra_patterns', None)
             for index in range(num_loops):
-                app = BokehTornado(
+                app = _LoopApplication(
                     applications, extra_websocket_origins=origins, absolute_url=server._absolute_url,
                     prefix=opts.prefix, index=opts.index, extra_patterns=list(patterns or ()),
                     websocket_max_message_size_bytes=opts.websocket_max_message_size, **kwargs,
@@ -431,14 +452,15 @@ class LoopGroup:
             raise
 
     def _start_acceptor(self) -> None:
-        if self.acceptor.stopped.is_set():
-            return
-        # Otherwise the first busy event can bind process cleanup to a worker.
-        with state._busy_lock:
-            self._busy_cleanup = state._prepare_busy_cleanup()
-        if self._busy_cleanup is not None:
-            self._busy_cleanup.start()
-        self.acceptor.thread.start()
+        with self.acceptor.start_lock:
+            if self.acceptor.stopped.is_set():
+                return
+            # Otherwise the first busy event can bind process cleanup to a worker.
+            with state._busy_lock:
+                self._busy_cleanup = state._prepare_busy_cleanup()
+            if self._busy_cleanup is not None:
+                self._busy_cleanup.start()
+            self.acceptor.thread.start()
 
     def _begin_shutdown(self, wait: bool = True) -> None:
         workers = self.workers[1:]
