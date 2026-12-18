@@ -1705,3 +1705,21 @@ def test_render_into_live_root_concurrent_with_param_change_is_not_stale(documen
         finish()
 
     assert model.children[0].value == 'b'
+
+
+def test_reactive_html_linkable_params_excludes_only_exact_loading():
+
+    class TestLinkable(ReactiveHTML):
+
+        a = param.Integer(default=1)
+        load = param.String(default='')
+        children = param.List(default=[])
+
+        _template = '<div id="div">${children}</div>'
+
+    obj = TestLinkable()
+    linkable = obj._linkable_params
+    assert 'a' in linkable
+    assert 'load' in linkable
+    assert 'children' not in linkable
+    assert 'loading' not in linkable
