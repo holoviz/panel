@@ -147,6 +147,10 @@ options:
   --autoreload          Whether to autoreload source when script changes.
   --num-threads NUM_THREADS
                         Whether to start a thread pool which events are dispatched to.
+  --num-loops NUM_LOOPS
+                        Experimental: serve sessions on N Tornado event loops in one process
+                        (default: 1). Each session stays on one loop. Combine with --num-threads
+                        for blocking callbacks. Terminate TLS at a reverse proxy.
   --num-procs-mode {sticky,shared}
                         How connections reach the --num-procs workers. 'sticky' (default) keeps
                         the listening socket in a dispatcher process that hands each connection to

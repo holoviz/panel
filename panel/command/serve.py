@@ -485,6 +485,16 @@ class Serve(_BkServe):
             help    = "Whether to start a thread pool which events are dispatched to.",
             default = None
         )),
+        ('--num-loops', Argument(
+            action  = 'store',
+            type    = int,
+            default = 1,
+            help    = (
+                "Experimental: serve sessions on N Tornado event loops in one process "
+                "(default: 1). Each session stays on one loop. Combine with --num-threads "
+                "for blocking callbacks. Terminate TLS at a reverse proxy."
+            ),
+        )),
         ('--num-procs-mode', Argument(
             action  = 'store',
             type    = str,
@@ -667,6 +677,7 @@ class Serve(_BkServe):
         kwargs = self._configure_panel(args, server_kwargs)
         self._tornado_routes(args, kwargs)
         kwargs['num_procs_mode'] = getattr(args, 'num_procs_mode', None)
+        kwargs['num_loops'] = args.num_loops
         kwargs['websocket_nodelay'] = bool(getattr(args, 'websocket_nodelay', False))
         return kwargs
 
@@ -1356,6 +1367,13 @@ class Serve(_BkServe):
         _uvicorn_server(uv_config, on_started).run()
 
     def invoke(self, args: argparse.Namespace):
+        if args.num_loops != 1:
+            from ..io.loops import validate_options
+            validate_options(
+                args.num_loops, server=args.server, num_procs=args.num_procs,
+                ssl_certfile=args.ssl_certfile, unix_socket=args.unix_socket,
+                reuse_sessions=args.reuse_sessions, autoreload=args.autoreload or args.dev,
+            )
         # Autoreload must be enabled before the application(s) are executed
         # to avoid erroring out
         config.autoreload = args.autoreload or bool(args.dev)

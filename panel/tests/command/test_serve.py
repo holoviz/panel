@@ -87,6 +87,30 @@ def test_serve_admin(server, py_file):
         assert "Admin" in r.content.decode('utf-8')
 
 @linux_only
+def test_serve_num_loops(tmp_path):
+    app = tmp_path / 'app.py'
+    app.write_text('''
+import threading
+import panel as pn
+
+pn.Row('Example').servable(title=threading.current_thread().name)
+''')
+    with run_panel_serve([
+        '--address', 'localhost', '--port', '0', '--num-loops', '2', '--num-threads', '4',
+        '--admin', '--admin-endpoint', 'manage', '--prefix', 'prefix', app,
+    ]) as p:
+        port = wait_for_port(p.stdout)
+        url = f'http://localhost:{port}/prefix'
+        pages = [requests.get(f'{url}/app', timeout=10) for _ in range(2)]
+        assert all(page.headers['Connection'] == 'close' for page in pages)
+        assert any('panel-loop-1' in page.text for page in pages)
+        assert any('MainThread' in page.text for page in pages)
+        admin = requests.get(f'{url}/manage', timeout=10)
+        assert admin.status_code == 200
+        assert 'Admin' in admin.text
+
+
+@linux_only
 def test_serve_admin_custom_endpoint(server, py_file):
     app = "import panel as pn; pn.Row('# Example').servable(title='A')"
     write_file(app, py_file.file)
