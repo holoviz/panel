@@ -3153,23 +3153,88 @@ def test_table_shallow_copy_independent_filter_removal(remove_from):
     assert list(survivor_model.source.data['C']) == ['foo3']
 
 
-def test_table_shallow_copy_releases_discarded_copy():
-    """Discarding a shallow-copied table cleans up only its own filter watcher."""
-    widget = TextInput(value='foo1')
-    baseline_watchers = len(widget.param.watchers['value']['value'])
-    ta = Tabulator(makeMixedDataFrame())
-    ta.add_filter(widget, 'C')
-    tb = copy.copy(ta)
-    assert len(widget.param.watchers['value']['value']) == baseline_watchers + 2
+def test_table_shallow_copy_bound_value_does_not_reevaluate():
+    """Shallow-copying a table with a bound value subscribes without reevaluating."""
+    calls = 0
 
-    tb_ref = weakref.ref(tb)
+    def load(v):
+        nonlocal calls
+        calls += 1
+        return pd.DataFrame({'calls': [calls], 'v': [v]})
+
+    slider = IntSlider(start=1, end=5, value=1)
+    ta = Tabulator(bind(load, slider))
+    assert calls == 1
+
+    tb = copy.copy(ta)
+    assert calls == 1
+
+    model_a = ta.get_root(Document())
+    model_b = tb.get_root(Document())
+    assert list(tb.value['calls']) == [1]
+    assert list(tb.current_view['calls']) == [1]
+    assert list(model_b.source.data['calls']) == [1]
+    assert list(model_a.source.data['calls']) == [1]
+
+    slider.value = 2
+    assert list(ta.value['v']) == [2]
+    assert list(ta.current_view['v']) == [2]
+    assert list(model_a.source.data['v']) == [2]
+    assert list(tb.value['v']) == [2]
+    assert list(tb.current_view['v']) == [2]
+    assert list(model_b.source.data['v']) == [2]
+    assert list(tb.value['calls']) == list(tb.current_view['calls'])
+    assert list(tb.value['calls']) == list(model_b.source.data['calls'])
+
+
+def test_table_shallow_copy_rebinds_selection_callable():
+    """Shallow-copied Tabulator validates selection against its own filtered rows."""
+    df = pd.DataFrame({'a': [10, 20, 30]})
+    slider = IntSlider(start=10, end=30, value=10)
+    ta = Tabulator(df, selectable_rows=lambda d: list(d.index))
+    ta.add_filter(slider, 'a')
+
+    tb = copy.copy(ta)
+    assert tb.param.selection.callable.__self__ is tb
+
+    tb.remove_filter(slider)
+    model_b = tb.get_root(Document())
+    assert model_b.selectable_rows == [0, 1, 2]
+
+    tb.selection = [2]
+    assert tb.selection == [2]
+    with pytest.raises(ValueError):
+        ta.selection = [2]
+
+
+def test_table_shallow_copy_releases_discarded_copy():
+    """Discarding shallow-copied tables cleans up filter and bound-value watchers."""
+    class Source(param.Parameterized):
+        frame = param.DataFrame()
+
+    source = Source(frame=makeMixedDataFrame())
+    widget = TextInput(value='foo1')
+    baseline_widget_watchers = len(widget.param.watchers['value']['value'])
+    ta = Tabulator(source.param.frame)
+    ta.add_filter(widget, 'C')
+    baseline_source_watchers = len(source.param.watchers['frame']['value'])
+
+    refs = []
+    for _ in range(5):
+        tb = copy.copy(ta)
+        refs.append(weakref.ref(tb))
     del tb
     gc.collect()
 
-    assert tb_ref() is None
-    assert len(widget.param.watchers['value']['value']) == baseline_watchers + 1
+    assert all(ref() is None for ref in refs)
+    assert len(widget.param.watchers['value']['value']) == baseline_widget_watchers + 1
+    assert len(source.param.watchers['frame']['value']) == baseline_source_watchers
+
     widget.value = 'foo2'
     assert list(ta.current_view.C) == ['foo2']
+    source.frame = makeMixedDataFrame().assign(C=['foo2', 'bar', 'baz', 'qux', 'quux'])
+    assert list(ta.current_view.C) == ['foo2']
+    assert len(ta.current_view) == 1
 
 
 @pytest.mark.parametrize('col', ['A', 'B', 'C', 'D'])

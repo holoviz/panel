@@ -29,7 +29,10 @@ from bokeh.models.widgets.tables import (
 )
 from bokeh.util.serialization import convert_datetime_array
 from packaging.version import Version
-from param.parameterized import _instantiate_param_obj, transform_reference
+from param.parameterized import (
+    _instantiate_param_obj, extract_dependencies, resolve_ref,
+    transform_reference,
+)
 from pyviz_comms import JupyterComm
 
 from ..io.model import JSCode
@@ -216,6 +219,40 @@ class _WeakFilterCallback:
         return copied
 
 
+class _WeakRefCallback:
+
+    __slots__ = ('_obj_ref', '_watchers')
+
+    def __init__(self, obj: param.Parameterized | None = None):
+        self._watchers: list[param.parameterized.Watcher] = []
+        self._obj_ref: weakref.ref[param.Parameterized] | None = None
+        if obj is not None:
+            self._bind(obj)
+
+    def _bind(self, obj: param.Parameterized) -> None:
+        watchers = self._watchers
+
+        def remove(_):
+            for watcher in watchers:
+                watcher.remove()
+            watchers.clear()
+
+        self._obj_ref = weakref.ref(obj, remove)
+
+    def __call__(self, *events):
+        if self._obj_ref is not None and (obj := self._obj_ref()) is not None:
+            return obj.param._sync_refs(*events)
+
+    def __deepcopy__(self, memo):
+        # Detached until the copied table binds it to itself.
+        copied = _WeakRefCallback()
+        memo[id(self)] = copied
+        return copied
+
+
+_RESOLVE_REF_HAS_FLAT = 'flat' in inspect.signature(resolve_ref).parameters
+
+
 def _rebind_filter_dep(val: t.Any, memo: dict[int, t.Any]) -> t.Any:
     if isinstance(val, param.Parameter):
         if isinstance(val.owner, type) and val.name in val.owner.param:
@@ -233,9 +270,12 @@ def _rebind_filter_dep(val: t.Any, memo: dict[int, t.Any]) -> t.Any:
 
 
 def _rebind_bound_filter(func: Callable, memo: dict[int, t.Any]) -> Callable:
+    # Param 2.5 wraps sync/coroutine bound functions with @depends/@wraps, so
+    # combine_arguments lives on the unwrapped function while metadata stays on func.
+    inner = inspect.unwrap(func)
     closure = (
-        dict(zip(func.__code__.co_freevars, (cell.cell_contents for cell in func.__closure__)))
-        if func.__closure__ else {}
+        dict(zip(inner.__code__.co_freevars, (cell.cell_contents for cell in inner.__closure__)))
+        if getattr(inner, '__closure__', None) else {}
     )
     combine = closure.get('combine_arguments')
     if combine is None or not combine.__closure__:
@@ -349,10 +389,13 @@ class BaseTable(ReactiveData, Widget):
         if hasattr(priv, 'refs'):
             copied.refs = {}
         if hasattr(priv, 'params'):
-            copied.params = {
-                k: _instantiate_param_obj(p, target)
-                for k, p in priv.params.items()
-            }
+            copied.params = {}
+            for k, p in priv.params.items():
+                inst_p = _instantiate_param_obj(p, target)
+                cb = getattr(inst_p, 'callable', None)
+                if cb is not None and get_method_owner(cb) is self:
+                    inst_p.callable = getattr(target, cb.__name__)
+                copied.params[k] = inst_p
         if hasattr(priv, 'async_refs'):
             copied.async_refs = {}
         if hasattr(priv, 'async_ref_pending'):
@@ -400,6 +443,40 @@ class BaseTable(ReactiveData, Widget):
                     copied.watchers[p][attr] = rebound
         return copied
 
+    def _rewatch_refs(self, orig_refs: dict[str, t.Any]) -> None:
+        priv = self._param__private
+        priv.refs = orig_refs.copy()
+        ref_watchers: list[tuple[tuple[str, ...], t.Any]] = []
+        for name, ref in orig_refs.items():
+            pobj = self.param[name]
+            deps = (
+                resolve_ref(ref, pobj.nested_refs, flat=False)
+                if _RESOLVE_REF_HAS_FLAT else resolve_ref(ref, pobj.nested_refs)
+            )
+            groups: defaultdict[t.Any, dict[str, None]] = defaultdict(dict)
+            nodes: dict[int, t.Any] = {}
+            for dep in deps:
+                if isinstance(dep, param.Parameter):
+                    if dep.name is not None:
+                        groups[dep.owner][dep.name] = None
+                elif hasattr(dep, '_subscribe'):
+                    nodes[id(dep)] = dep
+                else:
+                    for subdep in extract_dependencies(dep):
+                        if subdep.name is not None:
+                            groups[subdep.owner][subdep.name] = None
+            for node in nodes.values():
+                cb = _WeakRefCallback(self)
+                watcher = node._subscribe(cb, precedence=-1)
+                cb._watchers.append(watcher)
+                ref_watchers.append(((name,), watcher))
+            for owner, names in groups.items():
+                cb = _WeakRefCallback(self)
+                watcher = owner.param._watch(cb, list(names), precedence=-1)
+                cb._watchers.append(watcher)
+                ref_watchers.append(((name,), watcher))
+        priv.ref_watchers = ref_watchers
+
     def __copy__(self):
         cls = type(self)
         copied = cls.__new__(cls)
@@ -425,8 +502,7 @@ class BaseTable(ReactiveData, Widget):
             state['_param__private'] = self._copy_param_private(priv, copied)
         copied.__setstate__(state)
         if orig_refs:
-            with param.edit_constant(copied), param.discard_events(copied):
-                copied.param.update(orig_refs)
+            copied._rewatch_refs(orig_refs)
         copied._rewatch_filters()
         return copied
 
@@ -484,6 +560,12 @@ class BaseTable(ReactiveData, Widget):
                 else:
                     copied._watch_filter(copied_filt, [dep])
         copied._filters = rebound_filters
+        priv = getattr(copied, '_param__private', None)
+        if priv is not None and getattr(priv, 'ref_watchers', None):
+            for _, watcher in priv.ref_watchers:
+                if isinstance(watcher.fn, _WeakRefCallback):
+                    watcher.fn._watchers.append(watcher)
+                    watcher.fn._bind(copied)
         return copied
 
     @param.depends('value', 'show_index', watch=True, on_init=True)
