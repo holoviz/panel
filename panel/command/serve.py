@@ -127,6 +127,57 @@ def _bound_port(server) -> int | None:
     return None
 
 
+def _is_directory_app(path: str) -> bool:
+    return os.path.isdir(path) and any(
+        os.path.isfile(os.path.join(path, entry))
+        for entry in ('main.py', 'main.ipynb')
+    )
+
+
+def _has_path_sep(path: str) -> bool:
+    return os.sep in path or (os.altsep is not None and os.altsep in path)
+
+
+def _app_route_name(path: str, extensions: tuple[str, ...] | list[str]) -> str:
+    expanded = os.path.normpath(os.path.expanduser(path))
+    name = os.path.basename(expanded)
+    if os.path.isdir(expanded):
+        return name
+    stem, ext = os.path.splitext(name)
+    return stem if ext in extensions else name
+
+
+def _split_subpath_args(
+    subpaths: list[str],
+    existing_files: list[str],
+    extensions: tuple[str, ...] | list[str],
+) -> tuple[list[str], list[str]]:
+    known_routes = {_app_route_name(path, extensions) for path in existing_files}
+    unambiguous: set[str] = set()
+    for name in subpaths:
+        expanded = os.path.expanduser(name)
+        is_file = os.path.isfile(expanded) and (
+            _has_path_sep(name) or name not in known_routes
+        )
+        is_explicit_dir = _has_path_sep(name) and _is_directory_app(expanded)
+        if is_file or is_explicit_dir:
+            unambiguous.add(name)
+            known_routes.add(_app_route_name(name, extensions))
+
+    recovered: list[str] = []
+    remaining: list[str] = []
+    for name in subpaths:
+        expanded = os.path.expanduser(name)
+        if name in unambiguous or (
+            _is_directory_app(expanded) and name not in known_routes
+        ):
+            recovered.append(name)
+            known_routes.add(_app_route_name(name, extensions))
+        else:
+            remaining.append(name)
+    return recovered, remaining
+
+
 class _DisplayRouteFilter(logging.Filter):
     """
     Rewrites the URLs Bokeh logs for the applications it serves from the
@@ -1292,10 +1343,15 @@ class Serve(_BkServe):
         args.dev = None
         subpaths = getattr(args, 'subpaths', None)
         if subpaths:
-            # nargs='*' makes --subpaths take the files that follow it
-            files = [name for name in subpaths if os.path.isfile(name)]
+            # nargs='*' makes --subpaths take the apps that follow it
+            existing_files = [
+                match for f in args.files
+                for match in (glob(f) if getattr(args, 'glob', False) else [f])
+            ]
+            files, args.subpaths = _split_subpath_args(
+                subpaths, existing_files, self._extensions
+            )
             args.files = [*args.files, *files]
-            args.subpaths = [name for name in subpaths if name not in files]
         if getattr(args, 'server', 'tornado') == 'tornado':
             route_filter = _DisplayRouteFilter(self._display_routes)
             bk_serve_log.addFilter(route_filter)

@@ -573,26 +573,71 @@ def test_serve_subpaths_logs_display_route(server, tmp_path):
 
 @pytest.mark.parametrize('server', ['tornado', 'fastapi'])
 def test_serve_subpaths_does_not_swallow_files(server, tmp_path, monkeypatch):
+    """--subpaths recovers file and valid directory apps without reclassifying unrelated dirs or named selectors."""
     import argparse
 
     from panel.command.serve import Serve
 
     app = tmp_path / 'app.py'
     app.write_text('import panel as pn\npn.panel("x").servable()\n')
-    parser = argparse.ArgumentParser()
-    subcommand = Serve(parser=parser)
-    args = parser.parse_args(['--server', server, '--subpaths', str(app), 'other'])
-    assert args.subpaths == [str(app), 'other']
+    dir_py = tmp_path / 'dirapp'
+    dir_py.mkdir()
+    (dir_py / 'main.py').write_text('import panel as pn\npn.panel("dir").servable()\n')
+    dir_nb = tmp_path / 'nbapp'
+    dir_nb.mkdir()
+    (dir_nb / 'main.ipynb').write_text('{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}\n')
+    plain_dir = tmp_path / 'plain_dir'
+    plain_dir.mkdir()
+    (plain_dir / 'readme.txt').write_text('not an app\n')
+
     seen = {}
     monkeypatch.setattr(
         'bokeh.command.subcommands.serve.Serve.invoke', lambda self, args: seen.update(vars(args))
     )
     monkeypatch.setattr(Serve, '_invoke_asgi', lambda self, args: seen.update(vars(args)))
 
-    subcommand.invoke(args)
+    def invoke(cli_args):
+        seen.clear()
+        parser = argparse.ArgumentParser()
+        subcommand = Serve(parser=parser)
+        args = parser.parse_args(['--server', server, *cli_args])
+        subcommand.invoke(args)
+        return seen['files'], seen['subpaths']
 
-    assert seen['files'] == [str(app)]
-    assert seen['subpaths'] == ['other']
+    assert invoke(['--subpaths', str(app), str(dir_py), str(dir_nb), str(plain_dir), 'other']) == (
+        [str(app), str(dir_py), str(dir_nb)],
+        [str(plain_dir), 'other'],
+    )
+
+    monkeypatch.chdir(tmp_path)
+    # Bare directory app after --subpaths is recovered when not already served
+    assert invoke(['--subpaths', 'dirapp']) == (['dirapp'], [])
+    # Named route selector keeps selecting the served directory app instead of being reclassified
+    assert invoke(['dirapp', str(app), '--subpaths', 'dirapp']) == (
+        ['dirapp', str(app)],
+        ['dirapp'],
+    )
+    # Named route selector matching an app listed later after --subpaths stays a selector
+    assert invoke(['--subpaths', 'dirapp', str(dir_py), str(app)]) == (
+        [str(dir_py), str(app)],
+        ['dirapp'],
+    )
+    # Unrelated directory with the same name as a route stays a selector
+    assert invoke([str(app), '--subpaths', 'plain_dir']) == ([str(app)], ['plain_dir'])
+
+
+def test_serve_subpaths_serves_directory_app_after_flag(server, tmp_path):
+    """panel serve --subpaths <dirapp> serves both /dirapp and /dirapp/nested."""
+    dirapp = tmp_path / 'dirapp'
+    dirapp.mkdir()
+    (dirapp / 'main.py').write_text("import panel as pn; pn.pane.Markdown('from dir').servable()\n")
+
+    args = ['--address', '127.0.0.1', '--port', '0', '--server', server, '--subpaths', str(dirapp)]
+    with run_panel_serve(args, cwd=tmp_path) as p:
+        url = wait_for_regex(p.stdout, re.compile(r'Bokeh app running at: (\S+)'))[0]
+        assert re.fullmatch(r'http://127\.0\.0\.1:\d+/dirapp', url)
+        assert requests.get(url, timeout=10).status_code == 200
+        assert requests.get(f'{url}/nested', timeout=10).status_code == 200
 
 
 def test_serve_subpaths_warns_for_unknown_application(monkeypatch):

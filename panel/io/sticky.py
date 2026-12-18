@@ -27,10 +27,15 @@ from collections import OrderedDict, deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, quote, unquote
 
 from bokeh.application.handlers.lifecycle import LifecycleHandler
+
+from .proxy import (
+    forwarded_proto, normalize_root_path, server_path, uses_xheaders,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -197,11 +202,18 @@ def choose_worker(
     return min(candidates, key=lambda i: loads[i])
 
 
-def worker_cookie(index: int, path: str, cookie_name: str = COOKIE_NAME) -> str:
-    return f'{cookie_name}={index}; Path={path or "/"}; HttpOnly; SameSite=Lax'
+def worker_cookie(
+    index: int, path: str, cookie_name: str = COOKIE_NAME, secure: bool = False
+) -> str:
+    cookie = f'{cookie_name}={index}; Path={path or "/"}; HttpOnly; SameSite=Lax'
+    if secure:
+        cookie += '; Secure'
+    return cookie
 
 
-def cookie_transform(index: int, path: str, cookie_name: str = COOKIE_NAME) -> type:
+def cookie_transform(
+    index: int, path: str = '', cookie_name: str = COOKIE_NAME, application: Any = None
+) -> type:
     """
     Returns a tornado output transform that sets the worker cookie on
     responses from requests that did not carry it already.
@@ -209,7 +221,7 @@ def cookie_transform(index: int, path: str, cookie_name: str = COOKIE_NAME) -> t
     from tornado.web import OutputTransform
 
     value = str(index)
-    header = worker_cookie(index, path, cookie_name)
+    default_prefix = normalize_root_path(path)
 
     class WorkerCookieTransform(OutputTransform):
 
@@ -221,7 +233,17 @@ def cookie_transform(index: int, path: str, cookie_name: str = COOKIE_NAME) -> t
         ) -> tuple[int, HTTPHeaders, bytes]:
             cookie = self._request.cookies.get(cookie_name)
             if cookie is None or cookie.value != value:
-                headers.add('Set-Cookie', header)
+                app = application
+                if app is None or not hasattr(app, 'prefix'):
+                    app = SimpleNamespace(
+                        prefix=default_prefix,
+                        use_xheaders=bool(getattr(application, 'use_xheaders', False)),
+                    )
+                handler: Any = SimpleNamespace(application=app, request=self._request)
+                public_path = server_path(handler)
+                proto = forwarded_proto(self._request.headers) if uses_xheaders(handler) else None
+                secure = (proto or self._request.protocol) == 'https'
+                headers.add('Set-Cookie', worker_cookie(index, public_path, cookie_name, secure=secure))
             return status_code, headers, chunk
 
     return WorkerCookieTransform
@@ -738,7 +760,9 @@ class StickyWorker:
 
         self._server = server
         tornado_app = server._tornado
-        tornado_app.transforms.append(cookie_transform(self.index, server.prefix or '/'))
+        tornado_app.transforms.append(
+            cookie_transform(self.index, server.prefix, application=tornado_app)
+        )
         self.control.setblocking(False)
         server.io_loop.add_handler(self.control.fileno(), self._on_control, IOLoop.READ)
         for context in tornado_app.applications.values():

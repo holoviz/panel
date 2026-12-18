@@ -4,6 +4,7 @@ import socket
 import sys
 import time
 
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -18,12 +19,14 @@ import panel.io.sticky as sticky
 
 from panel.io.application import Application as PanelApplication
 from panel.io.server import Server
+from panel.io.state import state
 from panel.io.sticky import (
     MAX_HEAD_BYTES, StickyDispatcher, StickyWorker, choose_worker,
-    parse_request_head, session_id_from_protocols, sticky_supported,
-    worker_cookie, worker_index,
+    cookie_transform, parse_request_head, session_id_from_protocols,
+    sticky_supported, worker_cookie, worker_index,
 )
 from panel.tests.util import unix_only
+from panel.util import edit_readonly
 
 
 def test_parse_request_head_incomplete():
@@ -143,6 +146,110 @@ def test_choose_worker_websocket_session_on_dead_worker():
 def test_worker_cookie():
     assert worker_cookie(1, '/prefix') == 'panel_worker=1; Path=/prefix; HttpOnly; SameSite=Lax'
     assert worker_cookie(0, '') == 'panel_worker=0; Path=/; HttpOnly; SameSite=Lax'
+    assert (
+        worker_cookie(1, '/proxy/app', secure=True)
+        == 'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax; Secure'
+    )
+
+
+@pytest.mark.parametrize(
+    ('prefix', 'base_url', 'req_root', 'use_xheaders', 'req_headers', 'protocol', 'expected'),
+    [
+        ('', '', None, False, {}, 'http', 'panel_worker=1; Path=/; HttpOnly; SameSite=Lax'),
+        ('/app', '', None, False, {}, 'http', 'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax'),
+        ('/app', '/proxy/', None, False, {}, 'http', 'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax'),
+        ('', '/proxy/', None, False, {}, 'http', 'panel_worker=1; Path=/proxy; HttpOnly; SameSite=Lax'),
+        (
+            '/app', '/proxy/', None, True,
+            {'X-Forwarded-Prefix': '/other'}, 'http',
+            'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax',
+        ),
+        (
+            '/app', '/proxy/', '/asgi', True,
+            {'X-Forwarded-Prefix': '/other'}, 'http',
+            'panel_worker=1; Path=/asgi/app; HttpOnly; SameSite=Lax',
+        ),
+        (
+            '/app', '', None, True,
+            {'X-Forwarded-Prefix': '/proxy'}, 'http',
+            'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax',
+        ),
+        (
+            '/app', '', None, True,
+            {'X-Script-Name': '/proxy'}, 'http',
+            'panel_worker=1; Path=/proxy/app; HttpOnly; SameSite=Lax',
+        ),
+        (
+            '', '', None, True,
+            {'X-Forwarded-Prefix': '/proxy', 'X-Forwarded-Proto': 'https'}, 'http',
+            'panel_worker=1; Path=/proxy; HttpOnly; SameSite=Lax; Secure',
+        ),
+        (
+            '/app', '', None, True,
+            {'X-Forwarded-Prefix': '//evil.com'}, 'http',
+            'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax',
+        ),
+        (
+            '/app', '', None, False,
+            {'X-Forwarded-Prefix': '/proxy', 'X-Forwarded-Proto': 'https'}, 'http',
+            'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax',
+        ),
+        (
+            '/app', '', None, False, {}, 'https',
+            'panel_worker=1; Path=/app; HttpOnly; SameSite=Lax; Secure',
+        ),
+    ],
+    ids=[
+        'default',
+        'prefix-only',
+        'explicit-root-with-prefix',
+        'explicit-root-only',
+        'explicit-root-wins-over-forwarded',
+        'request-root-wins-over-base-url',
+        'forwarded-prefix-with-prefix',
+        'script-name-with-prefix',
+        'forwarded-prefix-and-https',
+        'invalid-forwarded-prefix-ignored',
+        'untrusted-headers-ignored',
+        'direct-https',
+    ],
+)
+def test_cookie_transform_public_path_and_secure(
+    prefix, base_url, req_root, use_xheaders, req_headers, protocol, expected
+):
+    """Worker cookie resolves public path (explicit root > trusted forwarded prefix > prefix) and Secure."""
+    original_base_url = state._base_url
+    try:
+        with edit_readonly(state):
+            state.base_url = base_url
+        app = SimpleNamespace(prefix=prefix, use_xheaders=use_xheaders)
+        transform_cls = cookie_transform(1, prefix, application=app)
+        request = HTTPServerRequest(
+            start_line=RequestStartLine('GET', '/app', 'HTTP/1.1'),
+            headers=HTTPHeaders({'Host': 'localhost', **req_headers}),
+        )
+        request.protocol = protocol
+        if req_root is not None:
+            request.root_path = req_root
+        headers = HTTPHeaders()
+        transform_cls(request).transform_first_chunk(200, headers, b'', True)
+        assert headers.get('Set-Cookie') == expected
+    finally:
+        with edit_readonly(state):
+            state.base_url = original_base_url
+
+
+def test_cookie_transform_skips_when_matching_cookie_present():
+    """Worker cookie is not re-emitted when the request already carries the worker's index."""
+    app = SimpleNamespace(prefix='/app', use_xheaders=True)
+    transform_cls = cookie_transform(1, '/app', application=app)
+    request = HTTPServerRequest(
+        start_line=RequestStartLine('GET', '/app', 'HTTP/1.1'),
+        headers=HTTPHeaders({'Host': 'localhost', 'Cookie': 'panel_worker=1', 'X-Forwarded-Prefix': '/proxy'}),
+    )
+    headers = HTTPHeaders()
+    transform_cls(request).transform_first_chunk(200, headers, b'', True)
+    assert 'Set-Cookie' not in headers
 
 
 @pytest.fixture
