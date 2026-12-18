@@ -3,6 +3,7 @@ import time
 
 from html import unescape
 
+import param
 import pytest
 
 from panel.chat.feed import CallbackState, ChatFeed
@@ -1909,6 +1910,102 @@ class TestChatFeedWhenBusy:
         interrupt_select.value = "queue"
         assert interrupt_feed.when_busy == "queue"
         assert interrupt_feed.adaptive is False
+
+    def test_alias_sync_preserves_bound_refs(self):
+        """Internal alias writes preserve reactive references in both directions."""
+        check = Checkbox(value=True)
+        feed = ChatFeed(adaptive=check.param.value)
+        assert feed.adaptive is True
+        assert feed.when_busy == "interrupt"
+
+        feed.when_busy = "queue"
+        assert feed.when_busy == "queue"
+        assert feed.adaptive is False
+
+        check.value = False
+        assert feed.when_busy == "queue"
+        assert feed.adaptive is False
+
+        check.value = True
+        assert feed.adaptive is True
+        assert feed.when_busy == "interrupt"
+
+        check.value = False
+        assert feed.adaptive is False
+        assert feed.when_busy == "block"
+
+        select = Select(options=["block", "interrupt", "queue"], value="interrupt")
+        busy_feed = ChatFeed(when_busy=select.param.value)
+        assert busy_feed.when_busy == "interrupt"
+        assert busy_feed.adaptive is True
+
+        busy_feed.adaptive = False
+        assert busy_feed.when_busy == "block"
+        assert busy_feed.adaptive is False
+
+        select.value = "queue"
+        assert busy_feed.when_busy == "queue"
+        assert busy_feed.adaptive is False
+
+        select.value = "interrupt"
+        assert busy_feed.when_busy == "interrupt"
+        assert busy_feed.adaptive is True
+
+    async def test_subclass_default_adaptive_cancels_in_flight(self):
+        """ChatFeed subclasses defaulting adaptive=True resolve to interrupt and honor explicit when_busy."""
+        class AdaptiveChatFeed(ChatFeed):
+            adaptive = param.Boolean(default=True)
+
+        class InterruptChatFeed(ChatFeed):
+            when_busy = param.Selector(default="interrupt", objects=["block", "interrupt", "queue"])
+
+        interrupt_feed = InterruptChatFeed()
+        assert interrupt_feed.when_busy == "interrupt"
+        assert interrupt_feed.adaptive is True
+
+        blocked = AdaptiveChatFeed(when_busy="block")
+        assert blocked.when_busy == "block"
+        assert blocked.adaptive is False
+
+        queued = AdaptiveChatFeed(when_busy="queue")
+        assert queued.when_busy == "queue"
+        assert queued.adaptive is False
+
+        first = asyncio.Event()
+        second = asyncio.Event()
+        cancelled_event = asyncio.Event()
+        release = asyncio.Event()
+        cancelled = []
+        pending_tasks = []
+
+        async def reply(contents, user, instance):
+            pending_tasks.append(asyncio.current_task())
+            if contents == "one":
+                first.set()
+            elif contents == "two":
+                second.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.append(contents)
+                cancelled_event.set()
+                raise
+
+        feed = AdaptiveChatFeed(callback=reply)
+        assert feed.adaptive is True
+        assert feed.when_busy == "interrupt"
+        try:
+            feed.send("one")
+            await asyncio.wait_for(first.wait(), 5)
+            feed.send("two")
+            await asyncio.wait_for(cancelled_event.wait(), 5)
+            await asyncio.wait_for(second.wait(), 5)
+            assert cancelled == ["one"]
+        finally:
+            release.set()
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+            await async_wait_until(lambda: feed._callback_state == CallbackState.IDLE)
 
     async def test_adaptive_false_ref_does_not_interrupt(self):
         """A False reactive adaptive flag must not cancel in-flight callbacks until enabled."""

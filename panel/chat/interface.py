@@ -15,6 +15,8 @@ from io import BytesIO
 
 import param
 
+from param.parameterized import _syncing
+
 from ..io.resources import CDN_DIST
 from ..layout import Column, Row, Tabs
 from ..layout.base import ListLike, NamedListLike
@@ -375,8 +377,6 @@ class ChatInterface(ChatFeed):
                 sizing_mode="stretch_width",
                 css_classes=["chat-interface-input-widget"]
             )
-            if isinstance(widget, self._input_type) and self.when_busy == "block":
-                self.link(widget, disabled="disabled_enter")
 
             self._buttons = {}
             for button_data in self._button_data.values():
@@ -398,7 +398,7 @@ class ChatInterface(ChatFeed):
                     align="center",
                     visible=visible
                 )
-                if action != "stop" and not (action == "send" and self.when_busy != "block"):
+                if action not in ("stop", "send"):
                     self._link_disabled_loading(button)
                 if button_data.callback:
                     callback = partial(button_data.callback, self)
@@ -436,6 +436,7 @@ class ChatInterface(ChatFeed):
 
         self._input_container.objects = [input_layout]
         self._input_layout = input_layout
+        self._update_busy_controls()
 
     def _wrap_callbacks(
         self,
@@ -716,16 +717,44 @@ class ChatInterface(ChatFeed):
             messages, role_names, default_role, custom_serializer, **serialize_kwargs
         )
 
+    def _sync_send_stop_visibility(self):
+        send_data = self._button_data.get("send")
+        stop_data = self._button_data.get("stop")
+        if send_data is None or stop_data is None:
+            return
+        busy_states = (CallbackState.RUNNING, CallbackState.GENERATING)
+        is_busy = (
+            self._callback_state in busy_states
+            or (self._callback_future is not None and not self._callback_future.done())
+        )
+        if not self.show_stop or not is_busy:
+            send_visible = self.show_send
+            stop_visible = False
+        else:
+            send_visible = self.show_send and self.when_busy == "queue"
+            stop_visible = True
+        for button in send_data.buttons:
+            with _syncing(button, ["visible"]):
+                button.visible = send_visible
+        for button in stop_data.buttons:
+            button.visible = stop_visible
+
+    @param.depends("disabled", "loading", "when_busy", "show_stop", watch=True)
+    def _update_busy_controls(self):
+        block = self.when_busy == "block"
+        for widget in self._widgets.values():
+            if isinstance(widget, self._input_type) and "disabled_enter" in widget.param:
+                widget.disabled_enter = self.disabled and block
+        send_data = self._button_data.get("send")
+        if send_data is not None:
+            for button in send_data.buttons:
+                button.disabled = self.disabled and block
+                button.loading = self.loading and block
+        self._sync_send_stop_visibility()
+
     @param.depends("_callback_state", watch=True)
     async def _update_input_disabled(self):
-        busy_states = (CallbackState.RUNNING, CallbackState.GENERATING)
-        has_callback_future = self._callback_future and self._callback_future.done()
-        if not self.show_stop or (self._callback_state not in busy_states and has_callback_future):
-            self._buttons["send"].visible = True
-            self._buttons["stop"].visible = False
-        else:
-            self._buttons["send"].visible = self.when_busy == "queue"
-            self._buttons["stop"].visible = True
+        self._sync_send_stop_visibility()
 
     async def _cleanup_response(self):
         """

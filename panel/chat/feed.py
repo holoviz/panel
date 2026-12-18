@@ -21,6 +21,8 @@ from uuid import uuid4
 
 import param
 
+from param.parameterized import _syncing
+
 from .._param import Margin
 from ..io.resources import CDN_DIST
 from ..layout import (
@@ -365,6 +367,10 @@ class ChatFeed(ListPanel):
             self._sync_adaptive()
         elif has_adaptive:
             self._sync_when_busy()
+        elif self.when_busy != "block":
+            self._sync_adaptive()
+        elif self.adaptive:
+            self._sync_when_busy()
 
         if self.help_text:
             self.objects = [
@@ -441,11 +447,12 @@ class ChatFeed(ListPanel):
             return
         self._syncing_busy_mode = True
         try:
-            if self.adaptive:
-                if self.when_busy != "interrupt":
-                    self.when_busy = "interrupt"
-            elif self.when_busy == "interrupt":
-                self.when_busy = "block"
+            with _syncing(self, ["when_busy"]):
+                if self.adaptive:
+                    if self.when_busy != "interrupt":
+                        self.when_busy = "interrupt"
+                elif self.when_busy == "interrupt":
+                    self.when_busy = "block"
         finally:
             self._syncing_busy_mode = False
 
@@ -457,7 +464,8 @@ class ChatFeed(ListPanel):
         try:
             adaptive = self.when_busy == "interrupt"
             if self.adaptive != adaptive:
-                self.adaptive = adaptive
+                with _syncing(self, ["adaptive"]):
+                    self.adaptive = adaptive
         finally:
             self._syncing_busy_mode = False
 

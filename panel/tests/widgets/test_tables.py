@@ -31,7 +31,9 @@ from panel.models.tabulator import CellClickEvent, TableEditEvent
 from panel.tests.util import (
     async_wait_until, mpl_available, serve_and_request, wait_until,
 )
-from panel.widgets import Button, Select, TextInput
+from panel.widgets import (
+    Button, IntSlider, Select, TextInput,
+)
 from panel.widgets.tables import DataFrame, Tabulator, _values_equal
 
 pd_old = pytest.mark.skipif(Version(pd.__version__) < Version('1.3'),
@@ -2968,8 +2970,8 @@ def test_table_deepcopy_releases_discarded_copy():
     assert list(table.current_view.C) == ['foo2']
 
 
-def test_table_deepcopy_class_parameter_and_bound_filter():
-    """Deep-copied class parameter and bound filters keep independent removal."""
+def test_table_deepcopy_class_parameter_filter():
+    """Deep-copied class parameter filter keeps independent removal."""
     class Filter(param.Parameterized):
         value = param.String(default='foo1')
 
@@ -2987,23 +2989,139 @@ def test_table_deepcopy_class_parameter_and_bound_filter():
     assert list(table.current_view.C) == ['foo3']
     assert len(copied_table.current_view) == 5
 
+
+@pytest.mark.parametrize('order', ['widget_first', 'table_first'])
+def test_table_deepcopy_rebinds_bound_filter(order):
+    """Deep-copied pn.bind filter rebinds its inputs and watcher to the copied widget."""
+    df = makeMixedDataFrame()
     widget = TextInput(value='foo1')
+    baseline_watchers = len(widget.param.watchers['value']['value'])
     filt = bind(lambda data, value: data[data.C == value], value=widget)
     bound_table = Tabulator(df)
     bound_table.add_filter(filt)
-    copied_widget, copied_bound = copy.deepcopy((widget, bound_table))
+
+    if order == 'widget_first':
+        copied_widget, copied_bound = copy.deepcopy((widget, bound_table))
+    else:
+        copied_bound, copied_widget = copy.deepcopy((bound_table, widget))
+
+    assert len(copied_widget.param.watchers['value']['value']) == baseline_watchers + 1
 
     copied_widget.value = 'foo5'
     assert list(bound_table.current_view.C) == ['foo1']
+    assert list(copied_bound.current_view.C) == ['foo5']
 
     widget.value = 'foo2'
     assert list(bound_table.current_view.C) == ['foo2']
-    assert list(copied_bound.current_view.C) == ['foo2']
+    assert list(copied_bound.current_view.C) == ['foo5']
 
     copied_bound.remove_filter(filt)
+    assert len(copied_bound.current_view) == 5
+    assert len(copied_widget.param.watchers['value']['value']) == baseline_watchers
+
+    copied_widget.value = 'foo4'
     widget.value = 'foo3'
     assert list(bound_table.current_view.C) == ['foo3']
     assert len(copied_bound.current_view) == 5
+
+
+@pytest.mark.parametrize('as_param', [False, True])
+def test_table_deepcopy_parameterized_owner_self_filter(as_param):
+    """Deep-copying a Parameterized owner filtering self.table by self.param.n rebinds cleanly."""
+    if as_param:
+        class Owner(param.Parameterized):
+            n = param.Integer(default=1)
+            table = param.Parameter()
+
+            def __init__(self, **params):
+                super().__init__(**params)
+                self.table = Tabulator(pd.DataFrame({'n': [1, 2, 3]}))
+                self.table.add_filter(self.param.n, 'n')
+    else:
+        class Owner(param.Parameterized):
+            n = param.Integer(default=1)
+
+            def __init__(self, **params):
+                super().__init__(**params)
+                self.table = Tabulator(pd.DataFrame({'n': [1, 2, 3]}))
+                self.table.add_filter(self.param.n, 'n')
+
+    owner = Owner()
+    copied = copy.deepcopy(owner)
+    assert len(copied.param.watchers['n']['value']) == 1
+
+    copied.n = 2
+    assert list(copied.table.current_view['n']) == [2]
+    assert list(owner.table.current_view['n']) == [1]
+
+    owner.n = 3
+    assert list(owner.table.current_view['n']) == [3]
+    assert list(copied.table.current_view['n']) == [2]
+
+    copied.table.remove_filter(copied.param.n)
+    assert list(copied.table.current_view['n']) == [1, 2, 3]
+    assert len(copied.param.watchers['n']['value']) == 0
+
+    copied.n = 1
+    assert list(copied.table.current_view['n']) == [1, 2, 3]
+    assert list(owner.table.current_view['n']) == [3]
+
+
+def test_table_shallow_copy_value_reference():
+    """Shallow-copied tables register independent subscriptions for value references."""
+    class Source(param.Parameterized):
+        frame = param.DataFrame()
+
+    source = Source(frame=pd.DataFrame({'a': [1, 2]}))
+    ta = Tabulator(source.param.frame)
+    tb = copy.copy(ta)
+    model_a = ta.get_root(Document())
+    model_b = tb.get_root(Document())
+
+    source.frame = pd.DataFrame({'a': [3, 4]})
+    assert list(ta.value['a']) == [3, 4]
+    assert list(tb.value['a']) == [3, 4]
+    assert list(tb.current_view['a']) == [3, 4]
+    assert list(model_a.source.data['a']) == [3, 4]
+    assert list(model_b.source.data['a']) == [3, 4]
+
+    tb.value = pd.DataFrame({'a': [5, 6]})
+    source.frame = pd.DataFrame({'a': [7, 8]})
+    assert list(ta.value['a']) == [7, 8]
+    assert list(ta.current_view['a']) == [7, 8]
+    assert list(model_a.source.data['a']) == [7, 8]
+    assert list(tb.value['a']) == [5, 6]
+    assert list(tb.current_view['a']) == [5, 6]
+    assert list(model_b.source.data['a']) == [5, 6]
+
+
+def test_table_shallow_copy_remote_pagination_page_bounds():
+    """Shallow-copied tables own independent instance parameters such as page.bounds."""
+    df = pd.DataFrame({'a': [1, 2, 3, 4]})
+    slider = IntSlider(start=1, end=4, value=1)
+    ta = Tabulator(df, pagination='remote', page_size=1)
+    ta.add_filter(slider, 'a')
+    tb = copy.copy(ta)
+
+    model_a = ta.get_root(Document())
+    model_b = tb.get_root(Document())
+
+    assert ta.param.page is not tb.param.page
+    assert tb.param.page.owner is tb
+
+    tb.remove_filter(slider)
+    slider.value = 2
+
+    assert ta.param.page.bounds == (1, 1)
+    assert tb.param.page.bounds == (1, 4)
+    assert model_a.max_page == 1
+    assert model_b.max_page == 4
+
+    tb.page = 2
+    assert tb.page == 2
+    assert list(model_b.source.data['a']) == [2]
+    assert list(ta.current_view['a']) == [2]
+    assert list(model_a.source.data['a']) == [2]
 
 
 @pytest.mark.parametrize('remove_from', ['copy', 'original'])

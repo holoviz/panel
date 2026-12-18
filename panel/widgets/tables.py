@@ -29,7 +29,7 @@ from bokeh.models.widgets.tables import (
 )
 from bokeh.util.serialization import convert_datetime_array
 from packaging.version import Version
-from param.parameterized import transform_reference
+from param.parameterized import _instantiate_param_obj, transform_reference
 from pyviz_comms import JupyterComm
 
 from ..io.model import JSCode
@@ -190,11 +190,13 @@ class _WeakFilterCallback:
     __slots__ = ('_method_ref', '_watchers')
 
     def __init__(self, method: Callable | None = None):
-        watchers: list[param.parameterized.Watcher] = []
-        self._watchers = watchers
-        if method is None:
-            self._method_ref = None
-            return
+        self._watchers: list[param.parameterized.Watcher] = []
+        self._method_ref: weakref.WeakMethod | None = None
+        if method is not None:
+            self._bind(method)
+
+    def _bind(self, method: Callable) -> None:
+        watchers = self._watchers
 
         def remove(_):
             for watcher in watchers:
@@ -208,10 +210,62 @@ class _WeakFilterCallback:
             return callback(*events)
 
     def __deepcopy__(self, memo):
-        # Detached until the copied table re-registers against its own dependencies.
+        # Detached until the copied table binds it to its own callback.
         copied = _WeakFilterCallback()
         memo[id(self)] = copied
         return copied
+
+
+def _rebind_filter_dep(val: t.Any, memo: dict[int, t.Any]) -> t.Any:
+    if isinstance(val, param.Parameter):
+        if isinstance(val.owner, type) and val.name in val.owner.param:
+            return val.owner.param[val.name]
+        if val.owner is not None:
+            return copy.deepcopy(val, memo)
+        return val
+    if callable(val) and hasattr(val, '__bound_function__') and hasattr(val, '_dinfo'):
+        return _rebind_bound_filter(val, memo)
+    if isinstance(val, MethodType) and (
+        id(val.__self__) in memo or isinstance(val.__self__, param.Parameterized)
+    ):
+        return copy.deepcopy(val, memo)
+    return memo.get(id(val), val)
+
+
+def _rebind_bound_filter(func: Callable, memo: dict[int, t.Any]) -> Callable:
+    closure = (
+        dict(zip(func.__code__.co_freevars, (cell.cell_contents for cell in func.__closure__)))
+        if func.__closure__ else {}
+    )
+    combine = closure.get('combine_arguments')
+    if combine is None or not combine.__closure__:
+        return func
+    combine_closure = dict(
+        zip(combine.__code__.co_freevars, (cell.cell_contents for cell in combine.__closure__))
+    )
+    orig_args = combine_closure.get('args', ())
+    orig_kwargs = combine_closure.get('kwargs', {})
+    orig_fn = func.__bound_function__
+
+    new_fn = _rebind_filter_dep(orig_fn, memo)
+    new_args = tuple(_rebind_filter_dep(arg, memo) for arg in orig_args)
+    new_kwargs = {k: _rebind_filter_dep(v, memo) for k, v in orig_kwargs.items()}
+
+    if (
+        new_fn is orig_fn
+        and all(a is b for a, b in zip(new_args, orig_args))
+        and all(new_kwargs[k] is orig_kwargs[k] for k in orig_kwargs)
+    ):
+        return func
+
+    bind_kwargs: dict[str, t.Any] = {
+        'watch': func._dinfo.get('watch', False),
+    }
+    if 'process_failures' in closure:
+        bind_kwargs['process_failures'] = closure['process_failures']
+    rebound = param.bind(new_fn, *new_args, **bind_kwargs, **new_kwargs)
+    rebound._copied_from = getattr(func, '_copied_from', None) or weakref.ref(func)
+    return rebound
 
 
 class BaseTable(ReactiveData, Widget):
@@ -290,11 +344,25 @@ class BaseTable(ReactiveData, Widget):
 
     def _copy_param_private(self, priv, target):
         copied = copy.copy(priv)
-        for attr in ('values', 'params', 'refs', 'async_refs'):
-            if hasattr(priv, attr):
-                setattr(copied, attr, getattr(priv, attr).copy())
+        if hasattr(priv, 'values'):
+            copied.values = priv.values.copy()
+        if hasattr(priv, 'refs'):
+            copied.refs = {}
+        if hasattr(priv, 'params'):
+            copied.params = {
+                k: _instantiate_param_obj(p, target)
+                for k, p in priv.params.items()
+            }
+        if hasattr(priv, 'async_refs'):
+            copied.async_refs = {}
+        if hasattr(priv, 'async_ref_pending'):
+            copied.async_ref_pending = {}
         if hasattr(priv, 'ref_watchers'):
-            copied.ref_watchers = list(priv.ref_watchers)
+            copied.ref_watchers = []
+        if hasattr(priv, 'pending_refs'):
+            copied.pending_refs = None
+        if hasattr(priv, 'ref_generations'):
+            copied.ref_generations = defaultdict(int)
         if hasattr(priv, 'dynamic_watchers'):
             copied.dynamic_watchers = defaultdict(
                 list, {k: list(v) for k, v in priv.dynamic_watchers.items()}
@@ -352,9 +420,13 @@ class BaseTable(ReactiveData, Widget):
         if '_internal_callbacks' in state:
             state['_internal_callbacks'] = []
         priv = state.get('_param__private')
+        orig_refs = priv.refs.copy() if priv is not None and hasattr(priv, 'refs') else {}
         if priv is not None:
             state['_param__private'] = self._copy_param_private(priv, copied)
         copied.__setstate__(state)
+        if orig_refs:
+            with param.edit_constant(copied), param.discard_events(copied):
+                copied.param.update(orig_refs)
         copied._rewatch_filters()
         return copied
 
@@ -364,34 +436,54 @@ class BaseTable(ReactiveData, Widget):
         memo[id(self)] = copied
 
         state = self.__getstate__()
+        orig_filters = list(self._filters)
         orig_filter_watchers = state.pop('_filter_watchers', {})
         state = copy.deepcopy(state, memo)
         state['_filter_watchers'] = {}
         copied.__setstate__(state)
 
-        copied._filters = [
-            (
-                col,
-                filt.owner.param[filt.name]
-                if isinstance(filt, param.Parameter)
-                and filt.owner is not None
-                and filt.name in filt.owner.param
-                else filt,
-            )
-            for col, filt in copied._filters
-        ]
+        watcher_queues = {
+            fid: list(watchers) for fid, watchers in orig_filter_watchers.items()
+        }
+        rebound_filters = []
+        for (_, orig_filt), (col, copied_filt) in zip(orig_filters, copied._filters):
+            if (
+                isinstance(copied_filt, param.Parameter)
+                and isinstance(copied_filt.owner, type)
+                and copied_filt.name in copied_filt.owner.param
+            ):
+                copied_filt = copied_filt.owner.param[copied_filt.name]
+            elif (
+                callable(copied_filt)
+                and hasattr(copied_filt, '__bound_function__')
+                and hasattr(copied_filt, '_dinfo')
+            ):
+                copied_filt = _rebind_bound_filter(copied_filt, memo)
+            rebound_filters.append((col, copied_filt))
 
-        for watchers in orig_filter_watchers.values():
-            for watcher in watchers:
-                if watcher.inst is not None and id(watcher.inst) in memo:
-                    copied_owner = memo[id(watcher.inst)]
-                    if copied_owner is not watcher.inst:
-                        copied_fn = memo.get(id(watcher.fn), watcher.fn)
-                        copied_owner.param.unwatch(
-                            watcher._replace(inst=copied_owner, fn=copied_fn)
-                        )
-
-        copied._rewatch_filters()
+            queue = watcher_queues.get(id(orig_filt), [])
+            for dep in copied._filter_deps(copied_filt):
+                orig_watcher = queue.pop(0) if queue else None
+                if (
+                    orig_watcher is not None
+                    and orig_watcher.inst is not None
+                    and memo.get(id(orig_watcher.inst)) is dep.owner
+                    and dep.owner is not orig_watcher.inst
+                    and isinstance(orig_watcher.fn, _WeakFilterCallback)
+                ):
+                    # Reuse the copied callback handle without touching owners
+                    # whose __setstate__ may not have finished yet.
+                    copied_cb = memo.get(id(orig_watcher.fn))
+                    if copied_cb is None:
+                        copied_cb = _WeakFilterCallback()
+                        memo[id(orig_watcher.fn)] = copied_cb
+                    copied_watcher = orig_watcher._replace(inst=dep.owner, fn=copied_cb)
+                    copied_cb._watchers.append(copied_watcher)
+                    copied_cb._bind(copied._update_cds)
+                    copied._filter_watchers.setdefault(id(copied_filt), []).append(copied_watcher)
+                else:
+                    copied._watch_filter(copied_filt, [dep])
+        copied._filters = rebound_filters
         return copied
 
     @param.depends('value', 'show_index', watch=True, on_init=True)
@@ -1046,6 +1138,13 @@ class BaseTable(ReactiveData, Widget):
         self._filters.append((column, filter))
         self._update_cds()
 
+    @staticmethod
+    def _matches_filter(filt: t.Any, target: t.Any) -> bool:
+        if filt is target:
+            return True
+        orig_ref = getattr(filt, '_copied_from', None)
+        return orig_ref is not None and orig_ref() is target
+
     def remove_filter(self, filter):
         """
         Removes a filter which was previously added.
@@ -1055,13 +1154,20 @@ class BaseTable(ReactiveData, Widget):
             or np.isscalar(filter)
         ):
             filter = transform_reference(filter)
-        self._filters = [(column, filt) for (column, filt) in self._filters
-                         if filt is not filter]
-        for watcher in self._filter_watchers.pop(id(filter), []):
-            owner = watcher.cls if watcher.inst is None else watcher.inst
-            owner.param.unwatch(watcher)
-            if isinstance(watcher.fn, _WeakFilterCallback):
-                watcher.fn._watchers.clear()
+        removed_ids = {id(filter)}
+        remaining = []
+        for column, filt in self._filters:
+            if self._matches_filter(filt, filter):
+                removed_ids.add(id(filt))
+            else:
+                remaining.append((column, filt))
+        self._filters = remaining
+        for fid in removed_ids:
+            for watcher in self._filter_watchers.pop(fid, []):
+                owner = watcher.cls if watcher.inst is None else watcher.inst
+                owner.param.unwatch(watcher)
+                if isinstance(watcher.fn, _WeakFilterCallback):
+                    watcher.fn._watchers.clear()
         self._update_cds()
 
     def _process_column(self, values: TDataColumn, col: str, df: pd.DataFrame | None = None):

@@ -15,7 +15,9 @@ from panel.pane import (
 )
 from panel.tests.util import async_wait_until, wait_until
 from panel.widgets.button import Button
-from panel.widgets.input import FileInput, TextAreaInput, TextInput
+from panel.widgets.input import (
+    Checkbox, FileInput, TextAreaInput, TextInput,
+)
 from panel.widgets.select import RadioButtonGroup
 
 ChatInterface.callback_exception = "raise"  # type: ignore
@@ -871,6 +873,117 @@ class TestChatInterfaceQueue:
         chat_interface.disabled = True
         assert chat_interface.active_widget.disabled_enter
         assert chat_interface._buttons["send"].disabled
+
+    async def test_bound_adaptive_transition_updates_controls_without_replacing_input(self):
+        """Enabling a bound adaptive flag updates live input/button state without replacing the widget."""
+        first = asyncio.Event()
+        second = asyncio.Event()
+        cancelled_event = asyncio.Event()
+        release = asyncio.Event()
+        cancelled = []
+        pending_tasks = []
+
+        async def callback(contents, user, instance):
+            pending_tasks.append(asyncio.current_task())
+            if contents == "one":
+                first.set()
+            elif contents == "two":
+                second.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.append(contents)
+                cancelled_event.set()
+                raise
+            return f"Re: {contents}"
+
+        check = Checkbox(value=False)
+        chat = ChatInterface(callback=callback, adaptive=check.param.value)
+        orig_widget = chat.active_widget
+
+        check.value = True
+        assert chat.when_busy == "interrupt"
+        assert chat.active_widget is orig_widget
+
+        try:
+            chat.send("one")
+            await asyncio.wait_for(first.wait(), 5)
+            await async_wait_until(lambda: chat.disabled)
+
+            assert chat.active_widget is orig_widget
+            assert not chat.active_widget.disabled_enter
+            assert not chat._buttons["send"].disabled
+            assert chat._buttons["undo"].disabled
+
+            chat.active_widget.value = "two"
+            await asyncio.wait_for(cancelled_event.wait(), 5)
+            await asyncio.wait_for(second.wait(), 5)
+            assert cancelled == ["one"]
+
+            check.value = False
+            assert chat.when_busy == "block"
+            assert chat.active_widget is orig_widget
+            assert chat.active_widget.disabled_enter
+            assert chat._buttons["send"].disabled
+
+            check.value = True
+            assert chat.when_busy == "interrupt"
+            assert chat.active_widget is orig_widget
+            assert not chat.active_widget.disabled_enter
+            assert not chat._buttons["send"].disabled
+        finally:
+            release.set()
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+            await async_wait_until(lambda: chat._callback_state == CallbackState.IDLE)
+
+    async def test_block_to_queue_transition_updates_controls_without_replacing_input(self):
+        """Switching between block and queue updates live Send/Enter controls without replacing the widget."""
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def callback(contents, user, instance):
+            started.set()
+            await release.wait()
+            return f"Re: {contents}"
+
+        chat = ChatInterface(callback=callback, when_busy="block")
+        orig_widget = chat.active_widget
+
+        chat.when_busy = "queue"
+        assert chat.active_widget is orig_widget
+
+        try:
+            chat.send("A")
+            await asyncio.wait_for(started.wait(), 5)
+            await async_wait_until(lambda: chat.disabled)
+            await async_wait_until(lambda: chat._buttons["stop"].visible)
+
+            assert chat.active_widget is orig_widget
+            assert not chat.active_widget.disabled_enter
+            assert not chat._buttons["send"].disabled
+            assert chat._buttons["send"].visible
+            assert chat._buttons["undo"].disabled
+
+            chat.active_widget.value = "B"
+            assert [e.text for e in chat.queued] == ["B"]
+
+            chat.when_busy = "block"
+            assert chat.active_widget is orig_widget
+            assert chat.active_widget.disabled_enter
+            assert chat._buttons["send"].disabled
+            assert not chat._buttons["send"].visible
+            assert chat._buttons["stop"].visible
+
+            chat.when_busy = "queue"
+            assert chat.active_widget is orig_widget
+            assert not chat.active_widget.disabled_enter
+            assert not chat._buttons["send"].disabled
+            assert chat._buttons["send"].visible
+            assert chat._buttons["stop"].visible
+        finally:
+            release.set()
+            await async_wait_until(lambda: chat._callback_state == CallbackState.IDLE and not chat.queued)
 
 
 class TestChatInterfaceTextInputRendering:
