@@ -88,6 +88,7 @@ jobs:
               - 'examples/**'
               - 'pixi.toml'
               - 'pyproject.toml'
+              - 'scripts/tests/test_workflow_token_scope.py'
               - '.github/workflows/test.yaml'
             doc:
               - 'doc/getting_started/**'
@@ -160,16 +161,24 @@ jobs:
           environments: ${{ matrix.environment }}
           opengl: true
       - name: Test unit
+        env:
+          GITHUB_TOKEN: ""
         run: |
           pixi run -e "${ENV}" test-unit $COV
       - name: Test subprocess
+        env:
+          GITHUB_TOKEN: ""
         if: contains(matrix.os, 'ubuntu') && matrix.environment != 'test-315'
         run: |
           pixi run -e "${ENV}" test-subprocess $COV
       - name: Test docs
+        env:
+          GITHUB_TOKEN: ""
         run: |
           pixi run -e "${ENV}" test-docs $COV
       - name: Test Examples
+        env:
+          GITHUB_TOKEN: ""
         run: |
           pixi run -e "${ENV}" test-example
       - uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
@@ -236,6 +245,8 @@ jobs:
           key: ui-remote-requests-${{ runner.os }}-${{ steps.week.outputs.week }}
           restore-keys: ui-remote-requests-${{ runner.os }}-
       - name: Test UI
+        env:
+          GITHUB_TOKEN: ""
         run: |
           FAIL="--screenshot only-on-failure --full-page-screenshot --output ui_screenshots --tracing retain-on-failure"
           pixi run -e "${ENV}" test-ui --jupyter $COV $FAIL
@@ -272,8 +283,14 @@ jobs:
         with:
           environments: ${{ matrix.environment }}
       - name: Test Unit
+        env:
+          GITHUB_TOKEN: ""
         run: |
           pixi run -e "${ENV}" test-unit
+      - name: Test workflow token isolation
+        env:
+          GITHUB_TOKEN: ""
+        run: pixi run -e "${ENV}" python -m pytest scripts/tests/test_workflow_token_scope.py -q --strict-config
 
   type_test_suite:
     name: type:${{ matrix.environment }}:${{ matrix.os }}
@@ -294,6 +311,8 @@ jobs:
           environments: ${{ matrix.environment }}
           install: false
       - name: Test Type
+        env:
+          GITHUB_TOKEN: ""
         run: |
           pixi run -e "${ENV}" test-type
 
