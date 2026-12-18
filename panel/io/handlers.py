@@ -456,10 +456,14 @@ def run_app(handler, module, doc: Document, post_run=None, allow_empty: bool = F
                 try:
                     handler._func(doc)
                 except Exception as e:
-                    error_message = ''.join(traceback.format_exception(None, e, e.__traceback__))
-                    print(error_message)  # noqa
+                    log.exception('Error loading the application')
+                    if config.autoreload:
+                        error_message = ''.join(traceback.format_exception(None, e, e.__traceback__))
+                        error_kwargs = {'traceback': error_message}
+                    else:
+                        error_kwargs = {'message': 'An error occurred while loading the application.'}
                     resolve_role('traceback')(
-                        traceback=error_message, margin=5, sizing_mode='stretch_width'
+                        **error_kwargs, margin=5, sizing_mode='stretch_width'
                     ).servable()
             elif runner is None or runner.error:
                 if runner is None:

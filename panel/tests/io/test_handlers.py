@@ -435,15 +435,34 @@ def test_function_handler_error_renders_escaped_text(served):
     def app(doc):
         raise KeyError(XSS_PAYLOAD)
 
-    FunctionHandler(app).modify_document(Document())
+    with config.set(autoreload=True):
+        FunctionHandler(app).modify_document(Document())
 
-    assert len(served) == 1
+    assert served
     alert = served[0]
     assert isinstance(alert, Alert)
     assert alert.escape
     assert alert.object.startswith('Traceback (most recent call last):')
     assert alert.object.endswith(f"KeyError: {XSS_PAYLOAD!r}\n")
     assert XSS_PAYLOAD not in unescape(alert._transform_object(alert.object)['object'])
+
+
+def test_function_handler_error_hides_traceback_in_production(served, caplog):
+    detail = 'Private startup details'
+
+    def app(doc):
+        raise RuntimeError(detail)
+
+    FunctionHandler(app).modify_document(Document())
+
+    assert len(served) == 1
+    alert = served[0]
+    assert isinstance(alert, Alert)
+    assert alert.escape
+    assert alert.object == 'An error occurred while loading the application.'
+    assert detail not in alert.object
+    assert 'Traceback (most recent call last):' in caplog.text
+    assert f'RuntimeError: {detail}' in caplog.text
 
 
 def test_autoreload_error_renders_escaped_text(served, tmp_path):
@@ -536,12 +555,29 @@ def test_function_handler_error_uses_design_role(served, role_design):
     def app(doc):
         raise KeyError('missing')
 
-    FunctionHandler(app).modify_document(Document())
+    with config.set(autoreload=True):
+        FunctionHandler(app).modify_document(Document())
 
     assert isinstance(served[0], Markdown)
     (args, kwargs), = role_design
     assert args == ()
     assert kwargs['traceback'].startswith('Traceback (most recent call last):')
+
+
+def test_function_handler_error_production_uses_design_role(served, role_design):
+    def app(doc):
+        raise KeyError('private details')
+
+    FunctionHandler(app).modify_document(Document())
+
+    assert isinstance(served[0], Markdown)
+    (args, kwargs), = role_design
+    assert args == ()
+    assert kwargs == {
+        'message': 'An error occurred while loading the application.',
+        'margin': 5,
+        'sizing_mode': 'stretch_width',
+    }
 
 
 def test_script_syntax_error_uses_design_role(served, tmp_path, role_design):
