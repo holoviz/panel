@@ -1,3 +1,4 @@
+import asyncio
 import datetime as dt
 import decimal
 import enum
@@ -1767,19 +1768,23 @@ def test_live_wrapper_custom_hash_funcs_edge_cases():
     def keep_list(items):
         return items
 
-    def run_mid_hash_delete():
+    seen = []
+
+    def install_mid_hash_deleter():
         doc = Document()
 
         def self_deleting_hasher(value):
+            seen.append(value)
             mutating_rules.pop(int, None)
             gc.collect()
             return f'{value}:{len(doc.roots)}'.encode()
 
         mutating_rules[int] = self_deleting_hasher
-        assert keep_list([1, 2, 3]) == [1, 2, 3]
         return weakref.ref(doc), weakref.ref(self_deleting_hasher)
 
-    doc_ref, hasher_ref = run_mid_hash_delete()
+    doc_ref, hasher_ref = install_mid_hash_deleter()
+    assert keep_list([1, 2, 3]) == [1, 2, 3]
+    assert seen == [1, 2, 3]
     gc.collect()
     assert doc_ref() is None
     assert hasher_ref() is None
@@ -1978,3 +1983,147 @@ def test_custom_hash_funcs_nested_and_concurrent_isolation():
 
     assert all(not thread.is_alive() for thread in threads)
     assert errors == []
+
+
+@pytest.mark.parametrize('hasher_kind', ['unhashable_dataclass', 'closure'])
+def test_live_wrapper_releases_removed_registry_entry_before_next_call(hasher_kind):
+    """Deleting a registry entry must release it from live wrappers' derived tables before another call."""
+    @dataclass
+    class IntHasher:
+        tag: str
+
+        def __call__(self, value):
+            return f'{self.tag}:{value}'.encode()
+
+    int_hasher = IntHasher('custom') if hasher_kind == 'unhashable_dataclass' else (lambda value: f'c:{value}'.encode())
+
+    @cache(hash_funcs={int: int_hasher})
+    def identity(value):
+        return value
+
+    def register_call_and_delete(fn):
+        doc = Document()
+
+        class Local:
+            owner = doc
+
+        reg_hasher = lambda obj: b'x'
+        cache_module._hash_funcs[Local] = reg_hasher
+        try:
+            assert fn(1) == 1
+        finally:
+            del cache_module._hash_funcs[Local]
+        return weakref.ref(doc), weakref.ref(Local), weakref.ref(reg_hasher)
+
+    doc_ref, local_ref, reg_hasher_ref = register_call_and_delete(identity)
+    state.clear_caches()
+    gc.collect()
+    assert doc_ref() is None
+    assert local_ref() is None
+    assert reg_hasher_ref() is None
+    assert identity(2) == 2
+
+    # Discarding the wrapper evicts its derived table from _DEFAULT_TABLES._derived.
+    derived_before = len(cache_module._DEFAULT_TABLES._derived)
+    fn_ref = weakref.ref(identity)
+    del identity
+    gc.collect()
+    assert fn_ref() is None
+    assert len(cache_module._DEFAULT_TABLES._derived) == derived_before - 1
+
+
+def test_inherited_asyncio_task_falls_back_to_default_hashers_after_exit():
+    """Tasks inheriting contextvars during hashing must not keep or use exited custom hash tables."""
+    from panel.widgets import IntInput
+
+    async def run():
+        async def check_after_gc():
+            return (
+                is_equal(1, 2),
+                is_equal(1, 1),
+                is_equal(object(), object()),
+                compute_hash(lambda x: x, None, (object(),), {}),
+                cache_module._current_approximate(),
+            )
+
+        def schedule_and_discard():
+            doc = Document()
+
+            class Local:
+                owner = doc
+
+            tasks = []
+
+            def int_hasher(value):
+                tasks.append(asyncio.create_task(check_after_gc()))
+                return f'same:{len(doc.roots)}'.encode()
+
+            predicate = lambda obj: isinstance(obj, Local) and len(doc.roots) >= 0
+            local_hasher = lambda obj: b'local'
+
+            @cache(
+                approximate=False,
+                hash_funcs={
+                    int: int_hasher,
+                    Local: local_hasher,
+                    (Local,): local_hasher,
+                    predicate: local_hasher,
+                },
+            )
+            def f(value):
+                return value
+
+            assert f(1) == 1
+            return (
+                tasks[0],
+                weakref.ref(doc),
+                weakref.ref(f),
+                weakref.ref(Local),
+                weakref.ref(predicate),
+                weakref.ref(int_hasher),
+            )
+
+        task, doc_ref, fn_ref, local_ref, pred_ref, hasher_ref = schedule_and_discard()
+        state.clear_caches()
+        gc.collect()
+        assert doc_ref() is None
+        assert fn_ref() is None
+        assert local_ref() is None
+        assert pred_ref() is None
+        assert hasher_ref() is None
+
+        eq_diff, eq_same, eq_objs, obj_hash, approx = await task
+        assert eq_diff is False
+        assert eq_same is True
+        assert eq_objs is False
+        assert isinstance(obj_hash, str)
+        assert approx is True
+
+        # Even while the wrapper stays alive, a scheduled task must not inherit its custom int hasher
+        # and suppress linked widget updates when a watcher clamps a parameter value.
+        class Clamped(param.Parameterized):
+            value = param.Integer(default=5)
+
+            @param.depends('value', watch=True)
+            def _clamp(self):
+                if self.value > 10:
+                    self.value = 10
+
+        model = Clamped()
+        widget = IntInput.from_param(model.param.value)
+        widget_tasks = []
+
+        async def set_over_limit():
+            widget.value = 12
+            return model.value, widget.value
+
+        @cache(hash_funcs={int: lambda value: (widget_tasks.append(asyncio.create_task(set_over_limit())), b'same')[1]})
+        def trigger(value):
+            return value
+
+        assert trigger(1) == 1
+        model_val, widget_val = await widget_tasks[0]
+        assert model_val == 10
+        assert widget_val == 10
+
+    asyncio.run(run())

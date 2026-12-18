@@ -111,12 +111,39 @@ _DATAFRAME_SAMPLE_SIZE = 100_000
 # sample of their contents, set by the approximate argument of cache.
 _APPROXIMATE = contextvars.ContextVar('panel_approximate_hash', default=True)
 
+class _HashTablesScope:
+    """
+    Scopes custom _HashTables and approximate hashing to an active
+    _hash_context block so copied contexts fall back to defaults on exit.
+    """
+
+    __slots__ = ('tables', 'approximate', 'active')
+
+    def __init__(self, tables: _HashTables | None, approximate: bool) -> None:
+        self.tables = tables
+        self.approximate = approximate
+        self.active = True
+
 # The tables of the custom hash functions in effect, None for the
 # registry, so that the hash_funcs of a cached function only apply
 # to its own calls rather than to every thread hashing meanwhile.
-_HASH_TABLES: contextvars.ContextVar[_HashTables | None] = contextvars.ContextVar(
+_HASH_TABLES: contextvars.ContextVar[_HashTablesScope | None] = contextvars.ContextVar(
     'panel_hash_tables', default=None
 )
+
+def _current_hash_tables() -> _HashTables:
+    scope = _HASH_TABLES.get()
+    if scope is not None:
+        tables = scope.tables
+        if tables is not None:
+            return tables
+    return _DEFAULT_TABLES
+
+def _current_approximate() -> bool:
+    scope = _HASH_TABLES.get()
+    if scope is not None:
+        return scope.approximate if scope.active else True
+    return _APPROXIMATE.get()
 
 if sys.platform == 'win32':
     _TIME_FN = time.perf_counter
@@ -161,7 +188,7 @@ def _is_native(obj: t.Any) -> bool:
 
 def _container_hash(obj: t.Any) -> bytes:
     obj_type = type(obj)
-    tables = _HASH_TABLES.get() or _DEFAULT_TABLES
+    tables = _current_hash_tables()
     if tables.repr_fast_path:
         if obj_type is dict:
             flat = (
@@ -213,7 +240,7 @@ def _pandas_hash(obj: t.Any) -> bytes:
     if not isinstance(obj, (pd.Series, pd.DataFrame)):
         obj = pd.Series(obj)
 
-    if _APPROXIMATE.get() and len(obj) >= _DATAFRAME_ROWS_LARGE:
+    if _current_approximate() and len(obj) >= _DATAFRAME_ROWS_LARGE:
         # NOTE: Sampling makes the hash approximate, i.e. a difference
         # confined to the rows that were not sampled is not visible.
         # Sampling is positional and seeded so it is stable for a given
@@ -274,7 +301,7 @@ def _polars_hash(obj):
 
     # LazyFrame does not support len and sample
     # NOTE: Sampling makes the hash approximate, see _pandas_hash
-    if _APPROXIMATE.get():
+    if _current_approximate():
         if hash_type != b"LazyFrame" and len(obj) >= _DATAFRAME_ROWS_LARGE:
             obj = obj.sample(n=_DATAFRAME_SAMPLE_SIZE, seed=0)
         elif hash_type == b"LazyFrame":
@@ -296,7 +323,7 @@ def _numpy_hash(obj):
     h = hashlib.new("md5")
     h.update(_generate_hash(obj.shape))
     h.update(str(obj.dtype).encode())
-    if _APPROXIMATE.get() and obj.size >= _ARRAY_SIZE_LARGE:
+    if _current_approximate() and obj.size >= _ARRAY_SIZE_LARGE:
         # NOTE: Sampling makes the hash approximate, i.e. a difference
         # confined to the elements that were not sampled is not visible.
         import numpy as np
@@ -461,7 +488,12 @@ class _WeakTypeTuple:
 
 def _resolve_type_tuple(item: t.Any) -> t.Any:
     if isinstance(item, _WeakTypeTuple):
-        return tuple(_resolve_type_tuple(el) for el in item.items)
+        resolved = []
+        for el in item.items:
+            target = _resolve_type_tuple(el)
+            if target is not None and target != ():
+                resolved.append(target)
+        return tuple(resolved)
     if isinstance(item, _WeakRef):
         return item.ref()
     return item
@@ -588,13 +620,19 @@ def _lookup_hash_func(obj, tables):
             by_type = False
             if isinstance(otype, _WeakRef):
                 otype = otype.ref()
+                if otype is None:
+                    continue
             if otype(obj):
                 return hash_func, False
         else:
             if isinstance(otype, _WeakRef):
                 otype = otype.ref()
+                if otype is None:
+                    continue
             elif isinstance(otype, _WeakTypeTuple):
                 otype = _resolve_type_tuple(otype)
+                if not otype:
+                    continue
             if isinstance(obj, otype):
                 return hash_func, by_type
     return None, by_type
@@ -624,23 +662,41 @@ class _HashTables:
     """
 
     __slots__ = (
-        'func_cache', 'funcs', 'repr_fast_path', 'scalar_hashers',
-        'scan_entries', 'version', 'weak_keys', 'weak_type_funcs',
+        '__weakref__', '_derived', '_derived_evict', 'func_cache', 'funcs',
+        'repr_fast_path', 'scalar_hashers', 'scan_entries',
+        'weak_keys', 'weak_type_funcs',
     )
 
     def __init__(
         self,
         funcs: dict[t.Any, t.Any],
-        version: int = 0,
         *,
         weak_type_funcs: dict[weakref.ref[type], t.Any] | None = None,
         scan_entries: list[tuple[bool, t.Any, t.Any]] | None = None,
         weak_keys: bool = False,
+        track_derived: bool = False,
     ):
         self.funcs = funcs
-        self.version = version
         self.weak_keys = weak_keys
         self.weak_type_funcs = weak_type_funcs
+        self._derived: dict[
+            weakref.ref[_CustomTables],
+            tuple[tuple[tuple[t.Any, t.Any], ...], _HashTables],
+        ] | None
+        self._derived_evict: Callable[[weakref.ref[_CustomTables]], None] | None
+        if track_derived:
+            self._derived = {}
+            self_ref = weakref.ref(self)
+
+            def _evict(ref: weakref.ref[_CustomTables], _self_ref=self_ref) -> None:
+                tables = _self_ref()
+                if tables is not None and tables._derived is not None:
+                    tables._derived.pop(ref, None)
+
+            self._derived_evict = _evict
+        else:
+            self._derived = None
+            self._derived_evict = None
         # Memo of _find_hash_func results for types whose lookup does
         # not depend on the instance
         self.func_cache: dict[t.Any, t.Any] = {}
@@ -673,18 +729,16 @@ _REGISTRY_VERSION = 0
 
 def _rebuild_hash_tables():
     global _DEFAULT_TABLES, _REGISTRY_VERSION
+    _DEFAULT_TABLES = _HashTables(dict(_hash_funcs), track_derived=True)
     _REGISTRY_VERSION += 1
-    _DEFAULT_TABLES = _HashTables(dict(_hash_funcs), version=_REGISTRY_VERSION)
 
 def _custom_tables(hash_funcs) -> _HashTables:
-    default_tables = _DEFAULT_TABLES
-    return _HashTables({**default_tables.funcs, **hash_funcs}, version=default_tables.version)
+    return _HashTables({**_DEFAULT_TABLES.funcs, **hash_funcs})
 
 def _build_weak_custom_tables(
     default_tables: _HashTables,
     items: tuple[tuple[t.Any, t.Any], ...],
     stored_items: tuple[tuple[t.Any, t.Any], ...],
-    version: int,
 ) -> _HashTables:
     custom_by_key: dict[t.Any, tuple[t.Any, t.Any]] = {}
     for (key, _), stored in zip(items, stored_items):
@@ -720,7 +774,6 @@ def _build_weak_custom_tables(
 
     return _HashTables(
         funcs,
-        version=version,
         weak_type_funcs=weak_type_funcs or None,
         scan_entries=scan_entries,
         weak_keys=True,
@@ -728,41 +781,46 @@ def _build_weak_custom_tables(
 
 class _CustomTables:
     """
-    Caches custom _HashTables on the decorated wrapper without owning
-    removable custom keys or callables, so removed entries collect
+    Memoizes custom _HashTables per wrapper on the active _DEFAULT_TABLES
+    using weak references for both the wrapper and removable custom keys
+    or callables, so removed registry entries and custom entries collect
     before the next call and tables are freed with the wrapper.
     """
 
-    __slots__ = ('_cache',)
+    __slots__ = ('__weakref__', '_lookup_ref')
 
     def __init__(self) -> None:
-        self._cache: tuple[int, tuple[tuple[t.Any, t.Any], ...], _HashTables] | None = None
+        self._lookup_ref: weakref.ref[_CustomTables] = weakref.ref(self)
 
     def get(self, hash_funcs) -> tuple[_HashTables | None, tuple[tuple[t.Any, t.Any], ...] | None]:
-        if not hash_funcs:
-            self._cache = None
-            return None, None
         default_tables = _DEFAULT_TABLES
-        version = default_tables.version
+        derived = default_tables._derived
+        if not hash_funcs:
+            if derived is not None:
+                derived.pop(self._lookup_ref, None)
+            return None, None
         items = tuple(hash_funcs.items())
         if not items:
-            self._cache = None
+            if derived is not None:
+                derived.pop(self._lookup_ref, None)
             return None, None
-        cached = self._cache
-        if cached is not None and cached[0] == version:
-            cached_items = cached[1]
+        cached = derived.get(self._lookup_ref) if derived is not None else None
+        if cached is not None:
+            cached_items, cached_tables = cached
             if len(items) == len(cached_items):
                 for (k1, v1), (k2, v2) in zip(items, cached_items):
                     if not (_match_stored(k1, k2) and _match_stored(v1, v2)):
                         break
                 else:
-                    return cached[2], items
+                    return cached_tables, items
         stored_items = _wrap_custom_items(items)
         if stored_items is None:
-            self._cache = None
-            return _HashTables({**default_tables.funcs, **dict(items)}, version=version), items
-        tables = _build_weak_custom_tables(default_tables, items, stored_items, version)
-        self._cache = (version, stored_items, tables)
+            if derived is not None:
+                derived.pop(self._lookup_ref, None)
+            return _HashTables({**default_tables.funcs, **dict(items)}), items
+        tables = _build_weak_custom_tables(default_tables, items, stored_items)
+        if derived is not None:
+            derived[weakref.ref(self, default_tables._derived_evict)] = (stored_items, tables)
         return tables, items
 
 _rebuild_hash_tables()
@@ -781,7 +839,7 @@ def _call_hash_func(hash_func, obj):
         ) from e
 
 def _generate_hash_inner(obj):
-    hash_func = _find_hash_func(obj, _HASH_TABLES.get() or _DEFAULT_TABLES)
+    hash_func = _find_hash_func(obj, _current_hash_tables())
     if hash_func is not None:
         return _call_hash_func(hash_func, obj)
     if hasattr(obj, '__reduce__') and inspect.isclass(obj):
@@ -810,7 +868,7 @@ def _generate_hash_tracked(obj, hash_stack):
 
 def _generate_hash(obj):
     # Scalars cannot take part in a cycle, so they skip the cycle stack
-    hash_func = (_HASH_TABLES.get() or _DEFAULT_TABLES).scalar_hashers.get(type(obj))
+    hash_func = _current_hash_tables().scalar_hashers.get(type(obj))
     if hash_func is not None:
         return _call_hash_func(hash_func, obj)
     return _generate_hash_tracked(obj, state._current_stack)
@@ -1001,10 +1059,13 @@ def _hash_context(hash_funcs, approximate=True, _keepalive=None):
         tables = _custom_tables(hash_funcs)
     else:
         tables = None
-    tables_token = _HASH_TABLES.set(tables)
+    scope = _HashTablesScope(tables, approximate)
+    tables_token = _HASH_TABLES.set(scope)
     try:
         yield
     finally:
+        scope.tables = None
+        scope.active = False
         _HASH_TABLES.reset(tables_token)
         _APPROXIMATE.reset(token)
 
@@ -1036,7 +1097,13 @@ def _compute_hash(func, hash_funcs, args, kwargs, approximate=True, tables=None,
                 else:
                     if hash_value is not None:
                         return hash_value
-    if tables is not None or hash_funcs or _APPROXIMATE.get() != approximate or _HASH_TABLES.get() is not None:
+    scope = _HASH_TABLES.get()
+    if (
+        tables is not None
+        or hash_funcs
+        or _current_approximate() != approximate
+        or (scope is not None and scope.tables is not None)
+    ):
         with _hash_context(tables if tables is not None else hash_funcs, approximate, keepalive):
             hash_value = _hash_arguments(args, kwargs)
     else:
