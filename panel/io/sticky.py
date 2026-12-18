@@ -63,6 +63,12 @@ SHUTDOWN_TIMEOUT = 3.0
 
 _WORKER_INDEX = re.compile(r'(?:0|[1-9][0-9]{0,3})')
 
+# Cookie paths must match the browser's encoded request path, including
+# Chromium's %7C for a pipe. Keep existing percent escapes intact.
+_COOKIE_PATH_SAFE = ''.join(
+    chr(c) for c in range(0x21, 0x7F) if chr(c) not in '"#<>?\\^`{|}'
+)
+
 # A full Unix socket can report EMSGSIZE or ENOBUFS on BSDs, even for one fd.
 _SEND_RETRY = (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR, errno.EMSGSIZE, errno.ENOBUFS)
 
@@ -200,13 +206,6 @@ def choose_worker(
     if not candidates:
         return None
     return min(candidates, key=lambda i: loads[i])
-
-
-# RFC 6265 Path forbids CTLs and ';'; encode characters browsers escape in URL
-# paths (WHATWG path percent-encode set plus '\') while keeping '%' escapes.
-_COOKIE_PATH_SAFE = ''.join(
-    chr(c) for c in range(0x21, 0x7F) if chr(c) not in '"#<>?\\^`{}'
-)
 
 
 def _cookie_path(path: str) -> str | None:

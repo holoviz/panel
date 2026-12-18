@@ -182,7 +182,7 @@ def test_worker_cookie():
         worker_cookie(1, '/a"b<c>d`e?f#g\\h')
         == 'panel_worker=1; Path=/a%22b%3Cc%3Ed%60e%3Ff%23g%5Ch; HttpOnly; SameSite=Lax'
     )
-    assert worker_cookie(1, '/team[1]|v=1') == 'panel_worker=1; Path=/team[1]|v=1; HttpOnly; SameSite=Lax'
+    assert worker_cookie(1, '/team[1]|v=1') == 'panel_worker=1; Path=/team[1]%7Cv=1; HttpOnly; SameSite=Lax'
     for bad in ('/proxy;v=1/app', '/bad\r\npath', '/bad\tpath', '/bad\x7fpath'):
         with pytest.raises(ValueError, match='Unrepresentable cookie path'):
             worker_cookie(1, bad)

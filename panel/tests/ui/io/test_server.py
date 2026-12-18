@@ -328,8 +328,10 @@ def _prefix_stripping_proxy(prefix: str):
         ('/team{1}', '/team%7B1%7D'),
         ('/team%7B1%7D', '/team%7B1%7D'),
         ('/team^1', '/team%5E1'),
+        ('/team|1', '/team%7C1'),
+        ('/team%7C1', '/team%7C1'),
     ],
-    ids=['raw-braces', 'encoded-braces', 'raw-caret'],
+    ids=['raw-braces', 'encoded-braces', 'raw-caret', 'raw-pipe', 'encoded-pipe'],
 )
 def test_sticky_cookie_browser_reload_with_encoded_root_path(page, tmp_path, root_path, encoded_prefix):
     """Browser sends the sticky worker cookie on reload when --root-path contains browser-escaped chars."""
