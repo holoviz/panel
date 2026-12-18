@@ -174,6 +174,15 @@ def test_worker_cookie():
     encoded_semicolon = worker_cookie(1, '/proxy%3Bv=1/app')
     assert encoded_semicolon == 'panel_worker=1; Path=/proxy%3Bv=1/app; HttpOnly; SameSite=Lax'
     assert _parse_cookie_path(encoded_semicolon) == '/proxy%3Bv=1/app'
+    assert worker_cookie(1, '/team{1}') == 'panel_worker=1; Path=/team%7B1%7D; HttpOnly; SameSite=Lax'
+    assert worker_cookie(1, '/team%7B1%7D') == 'panel_worker=1; Path=/team%7B1%7D; HttpOnly; SameSite=Lax'
+    assert worker_cookie(1, '/team^1') == 'panel_worker=1; Path=/team%5E1; HttpOnly; SameSite=Lax'
+    assert worker_cookie(1, '/team%5E1') == 'panel_worker=1; Path=/team%5E1; HttpOnly; SameSite=Lax'
+    assert (
+        worker_cookie(1, '/a"b<c>d`e?f#g\\h')
+        == 'panel_worker=1; Path=/a%22b%3Cc%3Ed%60e%3Ff%23g%5Ch; HttpOnly; SameSite=Lax'
+    )
+    assert worker_cookie(1, '/team[1]|v=1') == 'panel_worker=1; Path=/team[1]|v=1; HttpOnly; SameSite=Lax'
     for bad in ('/proxy;v=1/app', '/bad\r\npath', '/bad\tpath', '/bad\x7fpath'):
         with pytest.raises(ValueError, match='Unrepresentable cookie path'):
             worker_cookie(1, bad)
@@ -234,6 +243,22 @@ def test_worker_cookie():
             'panel_worker=1; Path=/%E6%9D%B1%E4%BA%AC/app; HttpOnly; SameSite=Lax', '/%E6%9D%B1%E4%BA%AC/app',
         ),
         (
+            '/app', '/team{1}/', None, False, {}, 'http',
+            'panel_worker=1; Path=/team%7B1%7D/app; HttpOnly; SameSite=Lax', '/team%7B1%7D/app',
+        ),
+        (
+            '/app', '/team%7B1%7D/', None, False, {}, 'http',
+            'panel_worker=1; Path=/team%7B1%7D/app; HttpOnly; SameSite=Lax', '/team%7B1%7D/app',
+        ),
+        (
+            '/app', '/team^1/', None, False, {}, 'http',
+            'panel_worker=1; Path=/team%5E1/app; HttpOnly; SameSite=Lax', '/team%5E1/app',
+        ),
+        (
+            '/app', '/team%5E1/', None, False, {}, 'http',
+            'panel_worker=1; Path=/team%5E1/app; HttpOnly; SameSite=Lax', '/team%5E1/app',
+        ),
+        (
             '/app', '', None, True,
             {'X-Forwarded-Prefix': '/proxy%3Bv=1'}, 'http',
             'panel_worker=1; Path=/proxy%3Bv=1/app; HttpOnly; SameSite=Lax', '/proxy%3Bv=1/app',
@@ -267,6 +292,10 @@ def test_worker_cookie():
         'direct-https',
         'non-ascii-root-path',
         'pre-encoded-non-ascii-root-path',
+        'raw-braces-root-path',
+        'pre-encoded-braces-root-path',
+        'raw-caret-root-path',
+        'pre-encoded-caret-root-path',
         'encoded-semicolon-preserved',
         'semicolon-forwarded-prefix-skipped',
         'semicolon-root-path-skipped',

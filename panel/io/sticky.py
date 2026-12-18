@@ -202,8 +202,11 @@ def choose_worker(
     return min(candidates, key=lambda i: loads[i])
 
 
-# RFC 6265 Path forbids CTLs and ';'; browsers percent-encode spaces and non-ASCII.
-_COOKIE_PATH_SAFE = ''.join(chr(c) for c in range(0x21, 0x7F))
+# RFC 6265 Path forbids CTLs and ';'; encode characters browsers escape in URL
+# paths (WHATWG path percent-encode set plus '\') while keeping '%' escapes.
+_COOKIE_PATH_SAFE = ''.join(
+    chr(c) for c in range(0x21, 0x7F) if chr(c) not in '"#<>?\\^`{}'
+)
 
 
 def _cookie_path(path: str) -> str | None:

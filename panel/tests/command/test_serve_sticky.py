@@ -294,16 +294,26 @@ def test_sticky_cookie_ignores_forwarded_headers_without_xheaders(sticky_server)
         assert 'Secure' not in r.headers['Set-Cookie']
 
 
-def test_sticky_cookie_encodes_non_ascii_root_path(sticky_server):
-    """Worker cookie percent-encodes non-ASCII --root-path values instead of raising HTTPInputError."""
-    with sticky_server('--prefix', '/app', '--root-path', '/東京') as p:
+@pytest.mark.parametrize(
+    ('root_path', 'expected_path'),
+    [
+        ('/東京', '/%E6%9D%B1%E4%BA%AC/app'),
+        ('/team{1}', '/team%7B1%7D/app'),
+        ('/team%7B1%7D', '/team%7B1%7D/app'),
+        ('/team^1', '/team%5E1/app'),
+    ],
+    ids=['non-ascii', 'raw-braces', 'encoded-braces', 'raw-caret'],
+)
+def test_sticky_cookie_encodes_root_path(sticky_server, root_path, expected_path):
+    """Worker cookie percent-encodes browser-escaped root-path characters while keeping existing escapes."""
+    with sticky_server('--prefix', '/app', '--root-path', root_path) as p:
         output = Output(p.stdout)
         output.wait_for(PID_PATTERN, 2)
         port = int(output.wait_for(re.compile(r'running at: http://127[.]0[.]0[.]1:(\d+)/app/'))[0][0])
         r = requests.get(f'http://127.0.0.1:{port}/app/app', timeout=10)
         assert r.status_code == 200
-        assert 'Path=/%E6%9D%B1%E4%BA%AC/app;' in r.headers['Set-Cookie']
-        assert next(iter(r.cookies)).path == '/%E6%9D%B1%E4%BA%AC/app'
+        assert f'Path={expected_path};' in r.headers['Set-Cookie']
+        assert next(iter(r.cookies)).path == expected_path
 
 
 def test_sticky_cookie_semicolon_forwarded_prefix(sticky_server):
