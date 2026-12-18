@@ -7,6 +7,7 @@ import pathlib
 import sys
 
 from contextlib import contextmanager
+from email.utils import parsedate_to_datetime
 
 import pytest
 
@@ -16,14 +17,18 @@ import anyio
 
 from bokeh.server.asgi import _ASGIWebSocketTransport
 from starlette.testclient import TestClient
+from tornado.web import StaticFileHandler
 
 from panel.config import config
-from panel.io.application import build_applications
+from panel.io.application import (
+    build_applications, build_single_handler_application,
+)
 from panel.io.asgi import PanelASGI, build_asgi_app, warm_applications
 from panel.io.document import extra_socket_handlers, unlocked
 from panel.io.resources import COMPONENT_PATH, DIST_DIR
 from panel.io.state import set_curdoc, state
 from panel.layout import Column
+from panel.models.tabulator import TABULATOR_VERSION
 from panel.pane import Markdown
 from panel.tests.util import wait_until
 from panel.widgets import IntSlider
@@ -176,6 +181,75 @@ def test_asgi_global_static(asgi_client):
     assert r.headers['content-type'].startswith('application/javascript')
 
 
+@pytest.mark.parametrize('url', [
+    '/static/js/bokeh.min.js',
+    '/static/extensions/panel/css/markdown.css',
+    f'/{COMPONENT_PATH}panel.tests.io.test_asgi/CustomComponent/_css/assets/custom.css',
+    '/favicon.ico',
+    '/assets/custom.css',
+    '/app/static/style.css',
+    '/static/style.css',
+])
+def test_asgi_static_cache(asgi_client, tmp_path, url):
+    (tmp_path / 'main.py').write_text('')
+    (tmp_path / 'static').mkdir()
+    (tmp_path / 'static' / 'style.css').write_text('body {}')
+    app = build_single_handler_application(str(tmp_path))
+    route = '/' if url == '/static/style.css' else '/app'
+    with asgi_client({route: app}, static_dirs={'assets': str(ASSETS)}) as client:
+        response = client.get(url)
+        assert response.status_code == 200
+        etag = response.headers['etag']
+        modified = response.headers['last-modified']
+        assert 'cache-control' not in response.headers
+        assert 'expires' not in response.headers
+
+        versioned = client.head(f'{url}?v=42')
+        assert versioned.status_code == 200
+        assert versioned.headers['etag'] == etag
+        assert versioned.headers['last-modified'] == modified
+        assert versioned.headers['content-length'] == str(len(response.content))
+        assert versioned.headers['cache-control'] == f'max-age={StaticFileHandler.CACHE_MAX_AGE}'
+        assert parsedate_to_datetime(versioned.headers['expires']) > parsedate_to_datetime(modified)
+
+        for method in ('GET', 'HEAD'):
+            for headers in ({'If-None-Match': etag}, {'If-Modified-Since': modified}):
+                cached = client.request(method, url, headers=headers)
+                assert cached.status_code == 304
+                assert cached.content == b''
+                assert cached.headers['etag'] == etag
+                assert 'content-length' not in cached.headers
+
+
+def test_asgi_versioned_extension_path(asgi_client):
+    url = (
+        '/static/extensions/panel/bundled/datatabulator/'
+        f'tabulator-tables@{TABULATOR_VERSION}/dist/css/tabulator_fast.min.css'
+    )
+    with asgi_client() as client:
+        response = client.get(url)
+        assert response.headers['cache-control'] == f'max-age={StaticFileHandler.CACHE_MAX_AGE}'
+        cached = client.get(url, headers={'If-None-Match': f'"old", W/{response.headers["etag"]}'})
+        assert cached.status_code == 304
+        assert cached.headers['cache-control'] == response.headers['cache-control']
+
+
+def test_asgi_static_etag_takes_precedence(asgi_client, tmp_path):
+    path = tmp_path / 'file.txt'
+    path.write_text('first')
+    with asgi_client(static_dirs={'assets': str(tmp_path)}) as client:
+        response = client.get('/assets/file.txt')
+        path.write_text('second')
+        updated = client.get('/assets/file.txt', headers={
+            'If-None-Match': response.headers['etag'],
+            'If-Modified-Since': 'Fri, 31 Dec 9999 23:59:59 GMT',
+        })
+        assert updated.text == 'second'
+        assert updated.headers['etag'] != response.headers['etag']
+        assert client.get('/assets/file.txt', headers={'If-None-Match': '*'}).status_code == 304
+        assert client.get('/assets/file.txt', headers={'If-Modified-Since': 'bad'}).status_code == 200
+
+
 def test_asgi_component_resource(asgi_client):
     with asgi_client() as client:
         r = client.get(
@@ -253,7 +327,9 @@ def test_asgi_static_dirs(asgi_client, tmp_path):
     with asgi_client(static_dirs={'assets': str(tmp_path)}) as client:
         assert client.get('/assets/file.txt').text == 'static content'
         assert client.get('/assets').text == '<html>index</html>'
-        assert client.get('/assets/missing.txt').status_code == 404
+        missing = client.get('/assets/missing.txt?v=42', headers={'If-None-Match': '*'})
+        assert missing.status_code == 404
+        assert 'cache-control' not in missing.headers
 
 
 def test_asgi_prefix(asgi_client):
