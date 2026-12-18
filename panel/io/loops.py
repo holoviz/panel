@@ -22,9 +22,9 @@ from bokeh.document.document import _no_op_callback
 from bokeh.document.events import SessionCallbackRemoved
 from bokeh.resources import server_url
 from bokeh.server.callbacks import NextTickCallback, TimeoutCallback
-from bokeh.server.server import BaseServer, _ServerOpts, bind_sockets
+from bokeh.server.server import BaseServer, _ServerOpts
 from bokeh.server.tornado import BokehTornado
-from bokeh.server.util import create_hosts_allowlist
+from bokeh.server.util import bind_sockets, create_hosts_allowlist
 from tornado.httpserver import HTTPServer
 from tornado.ioloop import IOLoop
 from tornado.web import OutputTransform
@@ -34,8 +34,8 @@ from .admin_auth import is_admin_application
 from .server import _match_subpath_routes_last
 from .state import state
 from .sticky import (
-    ACCEPT_BATCH, HEAD_TIMEOUT, MAX_HEAD_BYTES, MAX_PENDING,
-    parse_request_head,
+    _MAX_RETRY, ACCEPT_BATCH, HEAD_TIMEOUT, MAX_HEAD_BYTES, MAX_PENDING,
+    _Pending, parse_request_head,
 )
 
 if TYPE_CHECKING:
@@ -104,9 +104,17 @@ def _attach_context(context: ApplicationContext, worker: LoopWorker) -> None:
 
 
 class _CloseConnection(OutputTransform):
-    # Routing is per connection. Tornado's no_keep_alive also closes upgrades.
+    def __init__(self, request):
+        self.request = request
+
     def transform_first_chunk(self, status_code, headers, chunk, finishing):
         if status_code != 101:
+            # Tornado's no_keep_alive also closes upgrades. The response header alone doesn't close the socket.
+            if hasattr(self.request.connection, '_disconnect_on_finish'):
+                self.request.connection._disconnect_on_finish = True
+            if self.request.version == 'HTTP/1.0':
+                # Tornado echoes HTTP/1.0 keep-alive when it writes the headers.
+                self.request.headers['Connection'] = 'close'
             headers['Connection'] = 'close'
         return status_code, headers, chunk
 
@@ -180,7 +188,7 @@ class Acceptor:
         self.sockets = sockets
         self.thread = threading.Thread(target=self.run, name='panel-acceptor', daemon=True)
         self.stopped = threading.Event()
-        self.pending: dict[socket.socket, tuple[Any, float]] = {}
+        self.pending: dict[socket.socket, tuple[Any, _Pending]] = {}
 
     def stop(self) -> None:
         self.stopped.set()
@@ -194,20 +202,32 @@ class Acceptor:
             for listener in self.sockets:
                 selector.register(listener, selectors.EVENT_READ)
             try:
+                timeout = 0.1
                 while not self.stopped.is_set():
-                    for key, _ in selector.select(0.005 if self.pending else 0.1):
+                    for key, _ in selector.select(timeout):
                         self.accept(key.fileobj)  # type: ignore[arg-type]
-                    now = time.monotonic()
-                    for conn, (address, deadline) in list(self.pending.items()):
-                        if now >= deadline:
-                            conn.close()
-                        elif not self.peek(conn, address, now):
-                            continue
-                        del self.pending[conn]
+                    timeout = self._check_pending(time.monotonic())
             finally:
                 for conn in self.pending:
                     conn.close()
                 self.pending.clear()
+
+    def _check_pending(self, now: float) -> float:
+        timeout = 0.1
+        for conn, (address, pending) in list(self.pending.items()):
+            if now >= pending.deadline:
+                conn.close()
+                del self.pending[conn]
+                continue
+            if now >= pending.retry_at:
+                if self.peek(conn, address, now):
+                    del self.pending[conn]
+                    continue
+                # MSG_PEEK leaves partial heads readable, so back off between retries.
+                pending.retry_at = now + pending.delay
+                pending.delay = min(pending.delay * 2, _MAX_RETRY)
+            timeout = min(timeout, pending.retry_at - now, pending.deadline - now)
+        return timeout
 
     def accept(self, listener: socket.socket) -> None:
         for _ in range(ACCEPT_BATCH):
@@ -219,10 +239,11 @@ class Acceptor:
                 log.exception('Could not accept connection')
                 break
             conn.setblocking(False)
-            if len(self.pending) < MAX_PENDING:
-                self.pending[conn] = (address, time.monotonic() + HEAD_TIMEOUT)
-            else:
-                conn.close()
+            if len(self.pending) >= MAX_PENDING:
+                oldest = next(iter(self.pending))
+                del self.pending[oldest]
+                oldest.close()
+            self.pending[conn] = (address, _Pending(conn, time.monotonic() + HEAD_TIMEOUT))
 
     def peek(self, conn: socket.socket, address: Any, now: float) -> bool:
         try:
@@ -232,17 +253,24 @@ class Acceptor:
         except OSError:
             conn.close()
             return True
-        head = parse_request_head(data)
-        if head is None:
-            if data and len(data) < MAX_HEAD_BYTES:
-                return False
+        try:
+            head = parse_request_head(data)
+            if head is None:
+                if data and len(data) < MAX_HEAD_BYTES:
+                    return False
+                conn.close()
+                return True
+            request = data.partition(b'\r\n')[0].split()
+            path = request[1].partition(b'?')[0] if len(request) >= 2 else b''
+            worker = self.group.route(path, head.session_id, now)
+            if worker.finished.done():
+                conn.close()
+                return True
+            # BOKEH UPSTREAM: Tornado must wrap the socket on the destination loop.
+            worker.io_loop.add_callback(worker.http._handle_connection, conn, address)
+        except Exception:  # cleanup: ignore[blind-except] One bad connection must not stop the acceptor.
+            log.exception('Could not route connection from %r', address)
             conn.close()
-            return True
-        request = data.partition(b'\r\n')[0].split()
-        path = request[1].partition(b'?')[0] if len(request) >= 2 else b''
-        worker = self.group.route(path, head.session_id, now)
-        # BOKEH UPSTREAM: Tornado must wrap the socket on the destination loop.
-        worker.io_loop.add_callback(worker.http._handle_connection, conn, address)
         return True
 
 
@@ -336,11 +364,14 @@ class LoopGroup:
         if any(path == admin or path.startswith(admin + b'/') for admin in self.admin_paths):
             return self.workers[0]
         with self._lock:
-            n = len(self.workers)
+            if session_id is not None and session_id in self.owners:
+                return self.owners[session_id]
+            available = [worker for worker in self.workers if not worker.finished.done()]
             if session_id:
                 # Concurrent first requests for an explicit id must also agree.
-                return self.owners.get(session_id) or self.workers[hash(session_id) % n]
-            worker = min(self.workers, key=lambda w: (w.load(now), (w.index - self._next) % n))
+                return available[hash(session_id) % len(available)]
+            n = len(self.workers)
+            worker = min(available, key=lambda w: (w.load(now), (w.index - self._next) % n))
             self._next = (worker.index + 1) % n
             if b'/static/' not in path and not path.endswith(_ASSETS):
                 worker.recent.append(now)

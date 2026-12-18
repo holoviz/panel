@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import socket
+import time
 import weakref
 
 from unittest.mock import Mock
@@ -15,6 +16,7 @@ from tornado.ioloop import IOLoop
 from tornado.websocket import websocket_connect
 
 from panel.command.serve import Serve
+from panel.io import loops
 from panel.io.admin_auth import mark_admin_application
 from panel.io.server import Server
 
@@ -89,6 +91,102 @@ def test_partial_head_reaches_owner_unconsumed(server, request_head):
         assert group.acceptor.peek(reader, (), 2)
         owner.io_loop.add_callback.assert_called_once_with(owner.http._handle_connection, reader, ())
         assert reader.recv(len(head)) == head
+
+
+@pytest.mark.parametrize('version', ['1.0', '1.1'])
+async def test_http_connection_cannot_cross_session_owners(server, version):
+    server.start()
+    client = AsyncHTTPClient()
+    url = f'http://127.0.0.1:{server.port}/prefix/app'
+    await client.fetch(url)
+    await client.fetch(url)
+    owners = server._loop_group.owners
+    first, second = owners
+    assert owners[first] is not owners[second]
+
+    async def request(*ids):
+        reader, writer = await asyncio.open_connection('127.0.0.1', server.port)
+        try:
+            writer.write(b''.join(
+                f'GET /prefix/app?bokeh-session-id={sid} HTTP/{version}\r\n'
+                f'Host: 127.0.0.1:{server.port}\r\nConnection: keep-alive\r\n\r\n'.encode()
+                for sid in ids
+            ))
+            await writer.drain()
+            response = await asyncio.wait_for(reader.read(), 5)
+            assert response.startswith(b'HTTP/1.1 200')
+            assert response.count(b'HTTP/1.1 ') == 1
+            assert b'Connection: close\r\n' in response
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    await request(first, second)
+    await request(second)
+    assert len(server.get_sessions()) == 2
+
+
+def test_routing_error_closes_only_failed_connection(server, monkeypatch):
+    group = server._loop_group
+    route = Mock(side_effect=[RuntimeError('routing failed'), group.workers[0]])
+    monkeypatch.setattr(group, 'route', route)
+    loop = group.workers[0].io_loop = Mock()
+    for failed in (True, False):
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            writer.sendall(b'GET / HTTP/1.1\r\n\r\n')
+            assert group.acceptor.peek(reader, (), 1)
+            assert (reader.fileno() == -1) is failed
+    loop.add_callback.assert_called_once()
+
+
+def test_finished_worker_does_not_receive_connections(server):
+    group = server._loop_group
+    primary, worker = group.workers
+    worker.io_loop = Mock()
+    group.claim('known', worker, '/app')
+    worker.finished.set_result(None)
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        writer.sendall(b'GET /?bokeh-session-id=known HTTP/1.1\r\n\r\n')
+        assert group.acceptor.peek(reader, (), 1)
+        assert reader.fileno() == -1
+        worker.io_loop.add_callback.assert_not_called()
+    for _ in range(4):
+        assert group.route(b'/prefix/app', None, 1) is primary
+
+
+def test_pending_limit_evicts_oldest_connection(server, monkeypatch):
+    acceptor = server._loop_group.acceptor
+    monkeypatch.setattr(loops, 'MAX_PENDING', 1)
+    first, second = socket.socketpair()
+    with first, second:
+        listener = Mock()
+        listener.accept.side_effect = [(first, ()), (second, ()), BlockingIOError]
+        acceptor.accept(listener)
+        assert first.fileno() == -1
+        assert list(acceptor.pending) == [second]
+
+
+def test_partial_head_retries_back_off(server, monkeypatch):
+    acceptor = server._loop_group.acceptor
+    peek = Mock(wraps=acceptor.peek)
+    monkeypatch.setattr(acceptor, 'peek', peek)
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        listener = Mock()
+        listener.accept.side_effect = [(reader, ()), BlockingIOError]
+        acceptor.accept(listener)
+        writer.sendall(b'GET /')
+        now = time.monotonic()
+        delay = acceptor._check_pending(now)
+        acceptor._check_pending(now + delay / 2)
+        assert peek.call_count == 1
+        assert acceptor._check_pending(now + delay) > delay
+        assert peek.call_count == 2
+        acceptor._check_pending(now + loops.HEAD_TIMEOUT)
+        assert reader.fileno() == -1
+        assert not acceptor.pending
 
 
 async def test_discard_checks_session_liveness(server):
