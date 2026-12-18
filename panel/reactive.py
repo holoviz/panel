@@ -2428,7 +2428,7 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
     def _linkable_params(self) -> list[str]:
         return [
             p for p in super()._linkable_params if p not in self._parser.children.values() and
-            p not in ('loading')]
+            p != 'loading']
 
     @property
     def _child_names(self):
