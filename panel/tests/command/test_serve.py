@@ -610,17 +610,30 @@ def test_serve_subpaths_does_not_swallow_files(server, tmp_path, monkeypatch):
     )
 
     monkeypatch.chdir(tmp_path)
-    # Bare directory app after --subpaths is recovered when not already served
+    # Bare or trailing-slash directory app after --subpaths is recovered when not already served
     assert invoke(['--subpaths', 'dirapp']) == (['dirapp'], [])
-    # Named route selector keeps selecting the served directory app instead of being reclassified
+    assert invoke(['--subpaths', 'dirapp/']) == (['dirapp/'], [])
+    # Named route selector (with or without slashes) keeps selecting the served directory app
     assert invoke(['dirapp', str(app), '--subpaths', 'dirapp']) == (
         ['dirapp', str(app)],
         ['dirapp'],
+    )
+    assert invoke(['dirapp', str(app), '--subpaths', 'dirapp/']) == (
+        ['dirapp', str(app)],
+        ['dirapp/'],
+    )
+    assert invoke(['dirapp', str(app), '--subpaths', '/dirapp/']) == (
+        ['dirapp', str(app)],
+        ['/dirapp/'],
     )
     # Named route selector matching an app listed later after --subpaths stays a selector
     assert invoke(['--subpaths', 'dirapp', str(dir_py), str(app)]) == (
         [str(dir_py), str(app)],
         ['dirapp'],
+    )
+    assert invoke(['--subpaths', 'dirapp/', str(dir_py), str(app)]) == (
+        [str(dir_py), str(app)],
+        ['dirapp/'],
     )
     # Unrelated directory with the same name as a route stays a selector
     assert invoke([str(app), '--subpaths', 'plain_dir']) == ([str(app)], ['plain_dir'])
@@ -638,6 +651,25 @@ def test_serve_subpaths_serves_directory_app_after_flag(server, tmp_path):
         assert re.fullmatch(r'http://127\.0\.0\.1:\d+/dirapp', url)
         assert requests.get(url, timeout=10).status_code == 200
         assert requests.get(f'{url}/nested', timeout=10).status_code == 200
+
+
+def test_serve_subpaths_trailing_slash_selector_limits_to_matching_app(server, tmp_path):
+    """panel serve dirapp other.py --subpaths dirapp/ enables subpaths only on /dirapp."""
+    dirapp = tmp_path / 'dirapp'
+    dirapp.mkdir()
+    (dirapp / 'main.py').write_text("import panel as pn; pn.pane.Markdown('from dir').servable()\n")
+    (tmp_path / 'other.py').write_text("import panel as pn; pn.pane.Markdown('from other').servable()\n")
+
+    args = [
+        'dirapp', 'other.py', '--address', '127.0.0.1', '--port', '0',
+        '--server', server, '--subpaths', 'dirapp/',
+    ]
+    with run_panel_serve(args, cwd=tmp_path) as p:
+        base = wait_for_regex(p.stdout, re.compile(r'Bokeh app running at: (http://127\.0\.0\.1:\d+)/'))[0]
+        assert requests.get(f'{base}/dirapp', timeout=10).status_code == 200
+        assert requests.get(f'{base}/dirapp/nested', timeout=10).status_code == 200
+        assert requests.get(f'{base}/other', timeout=10).status_code == 200
+        assert requests.get(f'{base}/other/nested', timeout=10).status_code == 404
 
 
 def test_serve_subpaths_warns_for_unknown_application(monkeypatch):

@@ -202,10 +202,25 @@ def choose_worker(
     return min(candidates, key=lambda i: loads[i])
 
 
+# RFC 6265 Path forbids CTLs and ';'; browsers percent-encode spaces and non-ASCII.
+_COOKIE_PATH_SAFE = ''.join(chr(c) for c in range(0x21, 0x7F))
+
+
+def _cookie_path(path: str) -> str | None:
+    if not path:
+        return '/'
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch == ';' for ch in path):
+        return None
+    return quote(path, safe=_COOKIE_PATH_SAFE)
+
+
 def worker_cookie(
     index: int, path: str, cookie_name: str = COOKIE_NAME, secure: bool = False
 ) -> str:
-    cookie = f'{cookie_name}={index}; Path={path or "/"}; HttpOnly; SameSite=Lax'
+    cookie_path = _cookie_path(path)
+    if cookie_path is None:
+        raise ValueError(f'Unrepresentable cookie path: {path!r}')
+    cookie = f'{cookie_name}={index}; Path={cookie_path}; HttpOnly; SameSite=Lax'
     if secure:
         cookie += '; Secure'
     return cookie
@@ -241,9 +256,13 @@ def cookie_transform(
                     )
                 handler: Any = SimpleNamespace(application=app, request=self._request)
                 public_path = server_path(handler)
-                proto = forwarded_proto(self._request.headers) if uses_xheaders(handler) else None
-                secure = (proto or self._request.protocol) == 'https'
-                headers.add('Set-Cookie', worker_cookie(index, public_path, cookie_name, secure=secure))
+                cookie_path = _cookie_path(public_path)
+                if cookie_path is None:
+                    log.warning("Skipping worker cookie for unrepresentable path: %r", public_path)
+                else:
+                    proto = forwarded_proto(self._request.headers) if uses_xheaders(handler) else None
+                    secure = (proto or self._request.protocol) == 'https'
+                    headers.add('Set-Cookie', worker_cookie(index, cookie_path, cookie_name, secure=secure))
             return status_code, headers, chunk
 
     return WorkerCookieTransform

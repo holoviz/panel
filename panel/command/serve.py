@@ -153,23 +153,25 @@ def _split_subpath_args(
     extensions: tuple[str, ...] | list[str],
 ) -> tuple[list[str], list[str]]:
     known_routes = {_app_route_name(path, extensions) for path in existing_files}
-    unambiguous: set[str] = set()
-    for name in subpaths:
+    unambiguous: set[int] = set()
+    for i, name in enumerate(subpaths):
+        selector = name.strip('/')
+        if selector in known_routes:
+            continue
         expanded = os.path.expanduser(name)
-        is_file = os.path.isfile(expanded) and (
-            _has_path_sep(name) or name not in known_routes
-        )
-        is_explicit_dir = _has_path_sep(name) and _is_directory_app(expanded)
+        is_file = os.path.isfile(expanded)
+        is_explicit_dir = _has_path_sep(selector) and _is_directory_app(expanded)
         if is_file or is_explicit_dir:
-            unambiguous.add(name)
+            unambiguous.add(i)
             known_routes.add(_app_route_name(name, extensions))
 
     recovered: list[str] = []
     remaining: list[str] = []
-    for name in subpaths:
+    for i, name in enumerate(subpaths):
+        selector = name.strip('/')
         expanded = os.path.expanduser(name)
-        if name in unambiguous or (
-            _is_directory_app(expanded) and name not in known_routes
+        if i in unambiguous or (
+            _is_directory_app(expanded) and selector not in known_routes
         ):
             recovered.append(name)
             known_routes.add(_app_route_name(name, extensions))

@@ -294,6 +294,42 @@ def test_sticky_cookie_ignores_forwarded_headers_without_xheaders(sticky_server)
         assert 'Secure' not in r.headers['Set-Cookie']
 
 
+def test_sticky_cookie_encodes_non_ascii_root_path(sticky_server):
+    """Worker cookie percent-encodes non-ASCII --root-path values instead of raising HTTPInputError."""
+    with sticky_server('--prefix', '/app', '--root-path', '/東京') as p:
+        output = Output(p.stdout)
+        output.wait_for(PID_PATTERN, 2)
+        port = int(output.wait_for(re.compile(r'running at: http://127[.]0[.]0[.]1:(\d+)/app/'))[0][0])
+        r = requests.get(f'http://127.0.0.1:{port}/app/app', timeout=10)
+        assert r.status_code == 200
+        assert 'Path=/%E6%9D%B1%E4%BA%AC/app;' in r.headers['Set-Cookie']
+        assert next(iter(r.cookies)).path == '/%E6%9D%B1%E4%BA%AC/app'
+
+
+def test_sticky_cookie_semicolon_forwarded_prefix(sticky_server):
+    """Unrepresentable ';' in X-Forwarded-Prefix skips Set-Cookie, while encoded '%3B' is preserved."""
+    with sticky_server('--prefix', '/app', '--use-xheaders') as p:
+        output = Output(p.stdout)
+        output.wait_for(PID_PATTERN, 2)
+        port = int(output.wait_for(re.compile(r'running at: http://127[.]0[.]0[.]1:(\d+)/app/'))[0][0])
+        r_raw = requests.get(
+            f'http://127.0.0.1:{port}/app/app',
+            headers={'X-Forwarded-Prefix': '/proxy;v=1'},
+            timeout=10,
+        )
+        assert r_raw.status_code == 200
+        assert 'Set-Cookie' not in r_raw.headers
+
+        r_encoded = requests.get(
+            f'http://127.0.0.1:{port}/app/app',
+            headers={'X-Forwarded-Prefix': '/proxy%3Bv=1'},
+            timeout=10,
+        )
+        assert r_encoded.status_code == 200
+        assert 'Path=/proxy%3Bv=1/app;' in r_encoded.headers['Set-Cookie']
+        assert next(iter(r_encoded.cookies)).path == '/proxy%3Bv=1/app'
+
+
 TLS_SCRIPT = """
 import ssl
 import sys
