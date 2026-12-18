@@ -34,6 +34,22 @@ def test_number_thresholds(document, comm):
     assert 'red' in model.text
 
 
+def test_number_thresholds_out_of_order(document, comm):
+    number = Number(value=0, colors=[(1, 'red'), (0.33, 'green'), (0.66, 'yellow')])
+
+    model = number.get_root(document, comm)
+
+    assert 'green' in model.text
+
+    number.value = 0.5
+
+    assert 'yellow' in model.text
+
+    number.value = 0.7
+
+    assert 'red' in model.text
+
+
 def test_dial_thresholds(document, comm):
     dial = Dial(value=0, colors=[(0.33, 'green'), (0.66, 'yellow'), (1, 'red')])
 
@@ -50,6 +66,24 @@ def test_dial_thresholds(document, comm):
     dial.value = 72
 
     assert ['red', '#e8e8e8'] == cds.data['color']
+
+def test_dial_thresholds_out_of_order(document, comm):
+    dial = Dial(value=0, colors=[(1, 'red'), (0.33, 'green'), (0.66, 'yellow')])
+
+    model = dial.get_root(document, comm)
+
+    cds = model.select(name='annulus_source')
+
+    assert ['green', '#e8e8e8'] == cds.data['color']
+
+    dial.value = 50
+
+    assert ['yellow', '#e8e8e8'] == cds.data['color']
+
+    dial.value = 72
+
+    assert ['red', '#e8e8e8'] == cds.data['color']
+
 
 
 def test_dial_none(document, comm):
