@@ -6,6 +6,8 @@ import threading
 import typing as t
 import weakref
 
+from concurrent.futures import ThreadPoolExecutor
+
 import pandas as pd
 import param
 import pytest
@@ -1809,6 +1811,41 @@ def test_param_method_pane(document, comm):
     assert inner_pane._models == {}
 
 
+@pytest.mark.skipif(not hasattr(param.parameterized, 'watch_ref'), reason='Requires rx dependencies on methods')
+def test_param_method_relinks_nested_dependencies_with_rx():
+    slider = IntInput(value=5)
+    expr = slider.param.value.rx() * 10
+    calls = []
+
+    class Outer(param.Parameterized):
+        sub = param.ClassSelector(class_=View)
+
+        @param.depends('sub', 'sub.a', expr)
+        def view(self):
+            calls.append((self.sub.a, expr.rx.value))
+            return f'{self.sub.a}: {expr.rx.value}'
+
+    source = Outer(sub=View(a=1))
+    before = len(slider.param.watchers['value']['value'])
+    pane = panel(source.view, loading_indicator=True)
+    for value in (10, 30):
+        old = source.sub
+        scaled = slider.value * 10
+        calls.clear()
+        source.sub = View(a=value)
+        source.sub.a += 1
+        assert pane.current_pane.object == f'{value+1}: {scaled}'
+        old.a += 1
+        slider.value += 1
+        assert pane.current_pane.object == f'{value+1}: {scaled+10}'
+        assert calls == [(value, scaled), (value+1, scaled), (value+1, scaled+10)]
+        assert not old.param.watchers['a']['value']
+        assert len(slider.param.watchers['value']['value']) == before
+        (widget, link), = _loading_links(pane)
+        assert widget is slider
+        assert link.properties == {'value': 'loading'}
+
+
 def test_discarded_param_method_unwatches_nested_dependencies():
     old, new = View(), View()
     source = View(b=old)
@@ -2780,6 +2817,25 @@ async def test_stale_coroutine_started_late_does_not_cancel_newer_result():
     assert pane._pane.object == 'current'
 
 
+@pytest.mark.parametrize('mode', ['coroutine', 'replace', 'append'])
+async def test_param_function_newer_update_during_async_pane_construction(mode):
+    widget = IntInput(value=0)
+    pane = ParamFunction(bind(str, widget), generator_mode='append' if mode == 'append' else 'replace')
+
+    class Output:
+        def __panel__(self):
+            widget.value = 2
+            return Str('stale')
+
+    async def generate():
+        yield Output()
+
+    result = asyncio.sleep(0, result=Output()) if mode == 'coroutine' else generate()
+    await pane._eval_async(result, pane._run)
+    assert pane.current_pane.object == '2'
+    assert pane._inner_layout.objects == [pane.current_pane]
+
+
 def test_param_function_slow_stale_evaluation_does_not_overwrite_newer():
     widget = IntInput(value=0)
     entered, release = threading.Event(), threading.Event()
@@ -2802,6 +2858,60 @@ def test_param_function_slow_stale_evaluation_does_not_overwrite_newer():
         thread.join(5)
 
     assert pane._pane.object == 'value: 2'
+
+
+@pytest.mark.parametrize('path', ['inplace', 'recursive', 'replace', 'construct'])
+def test_param_function_cross_updates_do_not_deadlock(path, monkeypatch):
+    """Two simultaneous callbacks can each write to the other pane's input."""
+    if path == 'recursive':
+        source = View(b=0)
+        left, right = source.param.a, source.param.b
+    else:
+        left, right = IntInput().param.value, IntInput().param.value
+    barrier = threading.Barrier(2, timeout=5)
+
+    def cross_update(other):
+        barrier.wait()
+        setattr(other.owner, other.name, 2)
+
+    def make_pane(widget, other):
+        class Output:
+            def __panel__(self):
+                cross_update(other)
+                return Str('1')
+
+        def render(value):
+            if path == 'recursive':
+                return Column(Markdown(str(value)))
+            if value != 1 or path == 'inplace':
+                return str(value)
+            return Output() if path == 'construct' else Str('1')
+
+        def changed(event):
+            if event.new == '1' or (path == 'replace' and isinstance(event.new[0], Str)):
+                cross_update(other)
+
+        pane = panel(bind(render, widget), inplace=path == 'recursive')
+        if path in ('inplace', 'recursive'):
+            pane.select(Markdown)[0].param.watch(changed, 'object')
+        elif path == 'replace':
+            pane._inner_layout.param.watch(changed, 'objects')
+        return pane
+
+    panes = [make_pane(left, right), make_pane(right, left)]
+
+    # A regression must not leave the test runner with permanently blocked threads.
+    def bounded_enter(lock):
+        assert lock._lock.acquire(timeout=3)
+
+    monkeypatch.setattr(type(panes[0]._update_lock), '__enter__', bounded_enter)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(setattr, dep.owner, dep.name, 1) for dep in (left, right)]
+        for future in futures:
+            future.result(timeout=10)
+    for pane in panes:
+        assert pane.select(Markdown)[0].object == '2'
+        assert pane._inner_layout.objects == [pane.current_pane]
 
 
 def test_param_function_concurrent_update_does_not_modify_user_pane():

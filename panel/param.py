@@ -31,9 +31,9 @@ except Exception:
         Exception that allows skipping an update for function-level updates.
         """
 from param.parameterized import (
-    Undefined, bothmethod, classlist, discard_events, edit_constant,
-    eval_function_with_deps, get_method_owner, iscoroutinefunction,
-    resolve_ref, resolve_value,
+    Undefined, batch_call_watchers, bothmethod, classlist, discard_events,
+    edit_constant, eval_function_with_deps, get_method_owner,
+    iscoroutinefunction, resolve_ref, resolve_value,
 )
 from param.reactive import rx
 
@@ -45,7 +45,7 @@ from .layout import (
 )
 from .layout.base import ListLike, NamedListLike
 from .pane import DataFrame as DataFramePane
-from .pane.base import Pane, ReplacementPane
+from .pane.base import Pane, ReplacementPane, panel
 from .reactive import Reactive, ReactiveData
 from .util import (
     abbreviated_repr, cancel_task, flatten, full_groupby, fullpath,
@@ -926,7 +926,6 @@ class ParamRef(ReplacementPane):
             params['loading_indicator'] = ParamMethod.loading_indicator
         super().__init__(object, **params)
         self._async_task = None
-        self._run = 0
         self._evaled = not (self.lazy or self.defer_load)
         self._link_object_params()
         if object is not None:
@@ -968,30 +967,33 @@ class ParamRef(ReplacementPane):
             if isinstance(awaitable, types.AsyncGeneratorType):
                 append_mode = self.generator_mode == 'append'
                 if append_mode:
-                    with self._update_lock:
+                    with self._publish():
                         if self._run == run:
                             self._inner_layout[:] = []
                 async for new_obj in awaitable:
-                    with self._update_lock:
-                        if self._run != run:
-                            break
-                        if append_mode:
-                            self._inner_layout.append(new_obj)
-                            self._pane = self._inner_layout[-1]
-                        else:
-                            try:
-                                self._update_inner(new_obj)
-                            except Skip:
-                                continue
-                        self._inner_layout.loading = False
+                    if self._run != run:
+                        break
+                    if append_mode:
+                        pane = panel(new_obj)
+                        internal = self._is_internal(pane, new_obj)
+                        with self._publish():
+                            if self._run != run:
+                                break
+                            self._inner_layout.append(pane)
+                            self._pane = pane
+                            self._internal = internal
+                    else:
+                        try:
+                            self._update_inner(new_obj, run)
+                        except Skip:
+                            continue
+                    self._clear_loading(run)
             else:
                 try:
                     new = await awaitable
                     if new is Skip or new is Undefined:
                         raise Skip
-                    with self._update_lock:
-                        if self._run == run:
-                            self._update_inner(new)
+                    self._update_inner(new, run)
                 except Skip:
                     self.param.log(
                         param.DEBUG, 'Skip event was raised, skipping update.'
@@ -1003,8 +1005,12 @@ class ParamRef(ReplacementPane):
             with self._update_lock:
                 if self._async_task is task:
                     self._async_task = None
-                if self._run == run:
-                    self._inner_layout.loading = False
+            self._clear_loading(run)
+
+    def _clear_loading(self, run):
+        with batch_call_watchers(self._inner_layout), self._update_lock:
+            if self._run == run:
+                self._inner_layout.loading = False
 
     def _replace_pane(self, *args, force=False):
         deferred = self.defer_load and not state.loaded
@@ -1037,14 +1043,11 @@ class ParamRef(ReplacementPane):
                 param.parameterized.async_executor(partial(self._eval_async, new_object, run))
                 scheduled = True
                 return
-            with self._update_lock:
-                if self._run == run:
-                    self._update_inner(new_object)
+            self._update_inner(new_object, run)
         finally:
             # _eval_async clears the loading state once the awaitable completes
-            with self._update_lock:
-                if not scheduled and self._run == run:
-                    self._inner_layout.loading = False
+            if not scheduled:
+                self._clear_loading(run)
 
     def _update_pane(self, *events):
         callbacks = []
@@ -1072,10 +1075,10 @@ class ParamRef(ReplacementPane):
             self._replace_pane(force=not deferred)
         return super()._get_model(doc, root, parent, comm)
 
-    def _link_rx(self, deps):
+    def _link_rx(self, deps, callback):
         if not any(isinstance(dep, rx) for dep in deps):
             return False
-        self._internal_callbacks.extend(watch_ref_weakly(self.object, self._replace_pane))
+        self._internal_callbacks.extend(watch_ref_weakly(self.object, callback))
         if self.loading_indicator:
             # Browser-side loading links need the actual widgets, not the expression.
             for _, group in full_groupby(resolve_ref(self.object), lambda p: id(p.owner)):
@@ -1084,7 +1087,7 @@ class ParamRef(ReplacementPane):
 
     def _link_object_params(self):
         dep_params = _reference_inputs(self.object)
-        if self._link_rx(dep_params):
+        if self._link_rx(dep_params, self._replace_pane):
             return
         if callable(self.object) and not (dep_params or self.lazy or self.defer_load or iscoroutinefunction(self.object)):
             fn = getattr(self.object, '__bound_function__', self.object)
@@ -1163,8 +1166,15 @@ class ParamMethod(ParamRef):
             self._link_object_params()
         self._replace_pane()
 
+    def _update_from_rx(self, *events):
+        # watch_ref subscribes to the nested owners resolved at registration time.
+        if any(is_parameterized(event.new) or is_parameterized(event.old) for event in events):
+            self._update_pane()
+        else:
+            self._replace_pane()
+
     def _link_object_params(self):
-        if hasattr(param.parameterized, 'watch_ref') and self._link_rx(_reference_inputs(self.object)):
+        if hasattr(param.parameterized, 'watch_ref') and self._link_rx(_reference_inputs(self.object), self._update_from_rx):
             return
         parameterized = get_method_owner(self.object)
         params = parameterized.param.method_dependencies(self.object.__name__)
