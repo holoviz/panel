@@ -1085,8 +1085,9 @@ class ParamRef(ReplacementPane):
         self._unlink_object_params()
         self._internal_callbacks.extend(watch_ref_weakly(self.object, callback))
         if self.loading_indicator:
-            # Browser-side loading links need the actual widgets, not the expression.
-            for _, group in full_groupby(resolve_ref(self.object), lambda p: id(p.owner)):
+            # Expand expressions without resolving nested method paths a second time.
+            params = resolve_ref(deps, recursive=True)
+            for _, group in full_groupby(params, lambda p: id(p.owner)):
                 self._link_loading(group[0].owner, [p.name for p in group])
         return True
 

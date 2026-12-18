@@ -1847,6 +1847,33 @@ def test_param_method_relinks_nested_dependencies_with_rx():
 
 
 @pytest.mark.skipif(not hasattr(param.parameterized, 'watch_ref'), reason='Requires rx dependencies on methods')
+@pytest.mark.parametrize('dependency', ['sub.a', 'sub.a:bounds'])
+def test_param_method_relinks_nested_rx_with_missing_owner(dependency):
+    slider = IntInput(value=5)
+    expr = slider.param.value.rx() * 10
+
+    class Outer(param.Parameterized):
+        sub = param.ClassSelector(class_=View, allow_None=True)
+
+        @param.depends('sub', dependency, expr)
+        def view(self):
+            value = self.sub.a if self.sub is not None else None
+            return f'{value}: {expr.rx.value}'
+
+    source = Outer(sub=View(a=1))
+    pane = panel(source.view, loading_indicator=True)
+    source.sub = None
+    assert pane.current_pane.object == 'None: 50'
+    (widget, link), = _loading_links(pane)
+    assert widget is slider
+    assert link.properties == {'value': 'loading'}
+    slider.value = 6
+    assert pane.current_pane.object == 'None: 60'
+    source.sub = View(a=3)
+    assert pane.current_pane.object == '3: 60'
+
+
+@pytest.mark.skipif(not hasattr(param.parameterized, 'watch_ref'), reason='Requires rx dependencies on methods')
 def test_param_method_relinks_nested_method_switching_to_rx():
     slider = IntInput(value=5)
     expr = slider.param.value.rx() * 10
@@ -1875,8 +1902,11 @@ def test_param_method_relinks_nested_method_switching_to_rx():
 
     old = Plain()
     source = Outer(sub=old)
-    pane = panel(source.view)
+    pane = panel(source.view, loading_indicator=True)
     source.sub = WithRx()
+    (widget, link), = _loading_links(pane)
+    assert widget is slider
+    assert link.properties == {'value': 'loading'}
     old.x = 2
     slider.value = 6
     source.sub = Plain(x=3)
