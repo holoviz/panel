@@ -57,6 +57,7 @@ options:
   --mem-log-frequency MILLISECONDS
                         How often to log memory usage information
   --use-xheaders        Trust the X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host and X-Forwarded-Prefix (or X-Script-Name) headers set by a reverse proxy to determine the client IP and the public URL of the server.
+  --use-forwarded-uri   With --use-xheaders, trust X-Forwarded-Uri for login redirects when a reverse proxy renames the app.
   --ssl-certfile CERTFILE
                         Absolute path to a certificate file for SSL termination
   --ssl-keyfile KEYFILE
@@ -180,7 +181,7 @@ Both ASGI implementations require `uvicorn` to be installed (and `fastapi` addit
 pip install uvicorn fastapi
 ```
 
-When the server runs behind a reverse proxy, `--prefix`, `--root-path`, `--use-xheaders` and `--oauth-redirect-uri` determine the public URL Panel redirects to. See [Configuring a reverse proxy](proxy) for how they fit together.
+When the server runs behind a reverse proxy, `--prefix`, `--root-path`, `--use-xheaders`, `--use-forwarded-uri` and `--oauth-redirect-uri` determine the public URL Panel redirects to. See [Configuring a reverse proxy](proxy) for how they fit together.
 
 The ASGI implementations support the same options as the Tornado server, with the exception of a few options that are implemented as Tornado request handlers or rely on Tornado specific functionality, and will error out if you supply them:
 

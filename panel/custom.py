@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import inspect
+import json
 import os
 import pathlib
 import sys
@@ -58,6 +59,7 @@ if t.TYPE_CHECKING:
 
     ExportSpec = dict[str, list[str | tuple[str, ...]]]
 
+_IMPORTMAP_HEADER = '// panel-importmap: '
 _IGNORED_ESM_PROPERTIES = ('js_event_callbacks', 'esm_constants', 'js_property_callbacks', 'subscribed_events', 'syncable')
 
 # Properties that are applied to the ReactiveESM model itself rather than
@@ -70,7 +72,6 @@ _ESM_SPECS: WeakKeyDictionary[type, _ESMSpec] = WeakKeyDictionary()
 _BUNDLE_PATHS: WeakKeyDictionary[type, dict[bool, os.PathLike | None]] = WeakKeyDictionary()
 _ESM_PATHS: WeakKeyDictionary[type, dict[tuple[bool, bool], os.PathLike | None]] = WeakKeyDictionary()
 _RESOURCE_PATHS: WeakKeyDictionary[type, dict[tuple, str]] = WeakKeyDictionary()
-_IMPORTMAPS: WeakKeyDictionary[type, dict[bool, dict]] = WeakKeyDictionary()
 _LINKED_PROPERTIES: WeakKeyDictionary[type, tuple[str, ...]] = WeakKeyDictionary()
 
 # Dedented ESM sources by path, together with the mtime they were read at.
@@ -101,6 +102,41 @@ def _read_esm_source(path: pathlib.Path) -> str:
     source = textwrap.dedent(path.read_text(encoding='utf-8'))
     _ESM_SOURCES[key] = (mtime, source)
     return source
+
+
+def _is_external(key: str, externals: list[str] | set[str]) -> bool:
+    # esbuild also leaves package subpaths bare for --external:package.
+    return key in externals or any(key.startswith(name.removesuffix('/') + '/') for name in externals)
+
+
+def _external_importmap(components: list[type[ReactiveESM]]) -> dict:
+    externals = {name for cls in components for name in cls._esm_externals}
+    if not externals:
+        return {}
+
+    def required(key: str) -> bool:
+        return _is_external(key, externals) or (key.endswith('/') and any(name.startswith(key) for name in externals))
+
+    result: dict = {}
+    for cls in components:
+        mapping = cls._process_importmap()
+        for key, url in mapping.get('imports', {}).items():
+            if required(key):
+                result.setdefault('imports', {})[key] = url
+        for scope, imports in mapping.get('scopes', {}).items():
+            for key, url in imports.items():
+                if required(key):
+                    result.setdefault('scopes', {}).setdefault(scope, {})[key] = url
+    return result
+
+
+@lru_cache(maxsize=256)
+def _shared_importmap(path: os.PathLike, mtime: int) -> dict:
+    # The first component to load a shared bundle may declare no externals itself.
+    with open(path, 'rb') as bundle:
+        if bundle.read(len(_IMPORTMAP_HEADER)) == _IMPORTMAP_HEADER.encode():
+            return json.loads(bundle.readline())
+    return {}
 
 
 @lru_cache(maxsize=256)
@@ -593,7 +629,6 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         data_props = {k: props.pop(k) for k in spec.data if k in props}
         events = [k for k in spec.events if k in data_props]
         bundle_path = self._bundle_path
-        importmap = self._process_importmap()
         is_session = notebook_bundle = False
         css_bundle = None
         if bundle_path:
@@ -632,9 +667,10 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         else:
             defs = [cls._data_model]
             cls._data_model__initialized = True
-        if bundle_hash == 'url':
-            # A bundle ships its own dependencies
-            importmap = {}
+        if bundle_hash == 'url' and bundle_path:
+            importmap = _shared_importmap(bundle_path, os.stat(bundle_path).st_mtime_ns) or _external_importmap([cls])
+        else:
+            importmap = self._process_importmap()
         props.update({
             '_defs': defs,
             'bundle': bundle_hash,

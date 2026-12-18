@@ -16,15 +16,8 @@ export class LocationView extends View {
   override initialize(): void {
     super.initialize()
 
-    this.model.pathname = window.location.pathname
-    this.model.search = window.location.search
-    this.model.hash = window.location.hash
-
-    // Readonly parameters on python side
-    this.model.href = window.location.href
-    this.model.hostname = window.location.hostname
-    this.model.protocol = window.location.protocol
-    this.model.port = window.location.port
+    const {pathname, search, hash, href, hostname, protocol, port} = window.location
+    this.model.setv({pathname, search, hash, href, hostname, protocol, port})
 
     this._hash_listener = () => {
       this.model.hash = window.location.hash

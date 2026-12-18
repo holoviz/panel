@@ -18,7 +18,9 @@ import threading
 import typing as t
 import uuid
 
-from collections import Counter, defaultdict, namedtuple
+from collections import (
+    Counter, defaultdict, deque, namedtuple,
+)
 from contextvars import ContextVar
 from functools import lru_cache, partial
 from html import escape
@@ -829,6 +831,55 @@ class Syncable(Renderable):
             self._log('finished processing bokeh event %s', event)
             state._remove_busy_event(busy_event_id)
 
+    def _event_queues(self, event: Event | None) -> dict[Document, deque] | None:
+        return None
+
+    def _submit_events(self, doc: Document, event: Event | None = None, comm: Comm | None = None) -> None:
+        if event is not None:
+            callback = partial(self._process_bokeh_event, doc, event)
+        elif comm is not None:
+            callback = partial(self._schedule_change, doc, comm)
+        else:
+            callback = partial(self._change_event, doc)
+
+        queues = self._event_queues(event)
+        if queues is not None:
+            with _EVENTS_LOCK:
+                if event is None:
+                    # Later edits must not be folded into an earlier queued change.
+                    callback = partial(callback, self._events.pop(doc, {}))
+                queue = queues.setdefault(doc, deque())
+                queue.append(callback)
+                if len(queue) > 1:
+                    return
+        self._submit_callback(doc, callback, queues)
+
+    def _submit_callback(self, doc: Document, callback: Callable[[], None], queues: dict[Document, deque] | None) -> None:
+        pool = state._thread_pool
+        try:
+            if pool is None:
+                raise RuntimeError('The thread pool was shut down before the event could be submitted.')
+            future = pool.submit(callback)
+        except RuntimeError:
+            # No future will advance the queue after a rejected submission.
+            if queues is not None:
+                with _EVENTS_LOCK:
+                    del queues[doc]
+            raise
+        future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+        if queues is not None:
+            future.add_done_callback(partial(self._advance_events, doc, queues))
+
+    def _advance_events(self, doc: Document, queues: dict[Document, deque], future) -> None:
+        with _EVENTS_LOCK:
+            queue = queues[doc]
+            queue.popleft()
+            if not queue:
+                del queues[doc]
+                return
+            callback = queue[0]
+        self._submit_callback(doc, callback, queues)
+
     async def _change_coroutine(self, doc: Document, event_id: str | None = None) -> None:
         if event_id is not None:
             # Determine if change event was already processed
@@ -840,8 +891,7 @@ class Syncable(Renderable):
                 del state._change_callbacks[doc]
 
         if state._thread_pool:
-            future = state._thread_pool.submit(self._change_event, doc)
-            future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+            self._submit_events(doc)
         else:
             with set_curdoc(doc):
                 try:
@@ -855,8 +905,7 @@ class Syncable(Renderable):
             await cb()
 
         if state._thread_pool:
-            future = state._thread_pool.submit(self._process_bokeh_event, doc, event)
-            future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+            self._submit_events(doc, event)
         else:
             # This coroutine runs on the event loop, so processing the event
             # here would block it until a sync callback returns, holding back
@@ -866,15 +915,17 @@ class Syncable(Renderable):
                 state._handle_exception_wrapper(partial(self._process_bokeh_event, doc, event), doc)
             )
 
-    def _change_event(self, doc: Document) -> None:
-        with _EVENTS_LOCK:
-            events = self._events.pop(doc, {})
-        with set_curdoc(doc):
-            self._process_events(events)
+    def _change_event(self, doc: Document, events: dict[str, t.Any] | None = None) -> None:
+        with state._startup_change_lock(doc, self), set_curdoc(doc):
+            if events is None:
+                with _EVENTS_LOCK:
+                    events = self._events.pop(doc, {})
+            if events:
+                self._process_events(events)
 
-    def _schedule_change(self, doc: Document, comm: Comm | None) -> None:
+    def _schedule_change(self, doc: Document, comm: Comm | None, events: dict[str, t.Any] | None = None) -> None:
         with hold(doc, comm=comm):
-            self._change_event(doc)
+            self._change_event(doc, events)
 
     def _comm_change(
         self, doc: Document, ref: str, comm: Comm | None, subpath: str | None,
@@ -891,8 +942,7 @@ class Syncable(Renderable):
         with _EVENTS_LOCK:
             self._events.setdefault(doc, {})[attr] = new
         if state._thread_pool:
-            future = state._thread_pool.submit(self._schedule_change, doc, comm)
-            future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+            self._submit_events(doc, comm=comm)
         else:
             try:
                 self._schedule_change(doc, comm)
@@ -901,8 +951,7 @@ class Syncable(Renderable):
 
     def _comm_event(self, doc: Document, event: Event) -> None:
         if state._thread_pool:
-            future = state._thread_pool.submit(self._process_bokeh_event, doc, event)
-            future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+            self._submit_events(doc, event)
         else:
             try:
                 self._process_bokeh_event(doc, event)
@@ -1026,7 +1075,7 @@ class Reactive(Syncable, Viewable):
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         design = self._design
-        params, _ = design.params(self, doc) if design else ({}, None)
+        params: dict[str, t.Any] = design.params(self, doc)[0] if design else {}
         for k, v in self._init_params().items():
             if k in ('stylesheets', 'tags') and k in params:
                 params[k] = v = params[k] + v

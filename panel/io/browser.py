@@ -83,5 +83,5 @@ class BrowserInfo(Syncable):
         else:
             ref = None
         super()._cleanup(root)
-        if ref in state._views:
-            del state._views[ref]
+        if ref is not None:
+            state._views.pop(ref, None)

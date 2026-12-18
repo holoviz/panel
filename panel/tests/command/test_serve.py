@@ -510,6 +510,7 @@ def test_serve_page_config(server, tmp_path):
     ['--plugins', 'some.module'],
     ['--rest-provider', 'param'],
     ['--enable-xsrf-cookies'],
+    ['--websocket-nodelay'],
     ['--num-procs', '2'],
 ])
 def test_serve_asgi_rejects_tornado_only_args(args, tmp_path):
@@ -573,26 +574,208 @@ def test_serve_subpaths_logs_display_route(server, tmp_path):
 
 @pytest.mark.parametrize('server', ['tornado', 'fastapi'])
 def test_serve_subpaths_does_not_swallow_files(server, tmp_path, monkeypatch):
+    """--subpaths recovers file and valid directory apps without reclassifying unrelated dirs or named selectors."""
     import argparse
 
     from panel.command.serve import Serve
 
     app = tmp_path / 'app.py'
     app.write_text('import panel as pn\npn.panel("x").servable()\n')
-    parser = argparse.ArgumentParser()
-    subcommand = Serve(parser=parser)
-    args = parser.parse_args(['--server', server, '--subpaths', str(app), 'other'])
-    assert args.subpaths == [str(app), 'other']
+    dir_py = tmp_path / 'dirapp'
+    dir_py.mkdir()
+    (dir_py / 'main.py').write_text('import panel as pn\npn.panel("dir").servable()\n')
+    dir_nb = tmp_path / 'nbapp'
+    dir_nb.mkdir()
+    (dir_nb / 'main.ipynb').write_text('{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}\n')
+    plain_dir = tmp_path / 'plain_dir'
+    plain_dir.mkdir()
+    (plain_dir / 'readme.txt').write_text('not an app\n')
+
     seen = {}
     monkeypatch.setattr(
         'bokeh.command.subcommands.serve.Serve.invoke', lambda self, args: seen.update(vars(args))
     )
     monkeypatch.setattr(Serve, '_invoke_asgi', lambda self, args: seen.update(vars(args)))
 
-    subcommand.invoke(args)
+    def invoke(cli_args):
+        seen.clear()
+        parser = argparse.ArgumentParser()
+        subcommand = Serve(parser=parser)
+        args = parser.parse_args(['--server', server, *cli_args])
+        subcommand.invoke(args)
+        return seen['files'], seen['subpaths']
 
-    assert seen['files'] == [str(app)]
-    assert seen['subpaths'] == ['other']
+    assert invoke(['--subpaths', str(app), str(dir_py), str(dir_nb), str(plain_dir), 'other']) == (
+        [str(app), str(dir_py), str(dir_nb)],
+        [str(plain_dir), 'other'],
+    )
+
+    monkeypatch.chdir(tmp_path)
+    # Bare or trailing-slash directory app after --subpaths is recovered when not already served
+    assert invoke(['--subpaths', 'dirapp']) == (['dirapp'], [])
+    assert invoke(['--subpaths', 'dirapp/']) == (['dirapp/'], [])
+    # Named route selector (with or without slashes) keeps selecting the served directory app
+    assert invoke(['dirapp', str(app), '--subpaths', 'dirapp']) == (
+        ['dirapp', str(app)],
+        ['dirapp'],
+    )
+    assert invoke(['dirapp', str(app), '--subpaths', 'dirapp/']) == (
+        ['dirapp', str(app)],
+        ['dirapp/'],
+    )
+    assert invoke(['dirapp', str(app), '--subpaths', '/dirapp/']) == (
+        ['dirapp', str(app)],
+        ['/dirapp/'],
+    )
+    # Named route selector matching an app listed later after --subpaths stays a selector
+    assert invoke(['--subpaths', 'dirapp', str(dir_py), str(app)]) == (
+        [str(dir_py), str(app)],
+        ['dirapp'],
+    )
+    assert invoke(['--subpaths', 'dirapp/', str(dir_py), str(app)]) == (
+        [str(dir_py), str(app)],
+        ['dirapp/'],
+    )
+    # Unrelated directory with the same name as a route stays a selector
+    assert invoke([str(app), '--subpaths', 'plain_dir']) == ([str(app)], ['plain_dir'])
+
+    # Serving '.' with a same-named child directory keeps the route selector
+    project = tmp_path / 'project'
+    project.mkdir()
+    (project / 'main.py').write_text('import panel as pn\npn.panel("outer").servable()\n')
+    child = project / 'project'
+    child.mkdir()
+    (child / 'main.py').write_text('import panel as pn\npn.panel("child").servable()\n')
+    other = project / 'other.py'
+    other.write_text('import panel as pn\npn.panel("other").servable()\n')
+    monkeypatch.chdir(project)
+    assert invoke(['.', 'other.py', '--subpaths', 'project']) == (
+        ['.', 'other.py'],
+        ['project'],
+    )
+    assert invoke(['--subpaths', 'project', '.', 'other.py']) == (
+        ['.', 'other.py'],
+        ['project'],
+    )
+
+    # --glob patterns after --subpaths are recovered while preserving route selectors
+    monkeypatch.chdir(tmp_path)
+    assert invoke(['--glob', '--subpaths', 'dir*']) == (['dir*'], [])
+    assert invoke(['--glob', 'dir*', '--subpaths']) == (['dir*'], [])
+    assert invoke(['--glob', '--subpaths', 'dirapp', 'dir*', str(app)]) == (
+        ['dir*', str(app)],
+        ['dirapp'],
+    )
+    assert invoke(['--glob', 'dir*', str(app), '--subpaths', 'dirapp']) == (
+        ['dir*', str(app)],
+        ['dirapp'],
+    )
+    assert invoke(['--glob', str(app), '--subpaths', 'plain*']) == (
+        [str(app)],
+        ['plain*'],
+    )
+
+
+def test_serve_subpaths_serves_directory_app_after_flag(server, tmp_path):
+    """panel serve --subpaths <dirapp> serves both /dirapp and /dirapp/nested."""
+    dirapp = tmp_path / 'dirapp'
+    dirapp.mkdir()
+    (dirapp / 'main.py').write_text("import panel as pn; pn.pane.Markdown('from dir').servable()\n")
+
+    args = ['--address', '127.0.0.1', '--port', '0', '--server', server, '--subpaths', str(dirapp)]
+    with run_panel_serve(args, cwd=tmp_path) as p:
+        url = wait_for_regex(p.stdout, re.compile(r'Bokeh app running at: (\S+)'))[0]
+        assert re.fullmatch(r'http://127\.0\.0\.1:\d+/dirapp', url)
+        assert requests.get(url, timeout=10).status_code == 200
+        assert requests.get(f'{url}/nested', timeout=10).status_code == 200
+
+
+def test_serve_subpaths_trailing_slash_selector_limits_to_matching_app(server, tmp_path):
+    """panel serve dirapp other.py --subpaths dirapp/ enables subpaths only on /dirapp."""
+    dirapp = tmp_path / 'dirapp'
+    dirapp.mkdir()
+    (dirapp / 'main.py').write_text("import panel as pn; pn.pane.Markdown('from dir').servable()\n")
+    (tmp_path / 'other.py').write_text("import panel as pn; pn.pane.Markdown('from other').servable()\n")
+
+    args = [
+        'dirapp', 'other.py', '--address', '127.0.0.1', '--port', '0',
+        '--server', server, '--subpaths', 'dirapp/',
+    ]
+    with run_panel_serve(args, cwd=tmp_path) as p:
+        base = wait_for_regex(p.stdout, re.compile(r'Bokeh app running at: (http://127\.0\.0\.1:\d+)/'))[0]
+        assert requests.get(f'{base}/dirapp', timeout=10).status_code == 200
+        assert requests.get(f'{base}/dirapp/nested', timeout=10).status_code == 200
+        assert requests.get(f'{base}/other', timeout=10).status_code == 200
+        assert requests.get(f'{base}/other/nested', timeout=10).status_code == 404
+
+
+def test_serve_subpaths_dot_selector_preserves_outer_app(server, tmp_path):
+    """panel serve . other.py --subpaths project keeps outer '.' app and limits subpaths to /project."""
+    project = tmp_path / 'project'
+    project.mkdir()
+    (project / 'main.py').write_text(
+        "import panel as pn; pn.pane.Markdown('outer').servable(title='Outer Project')\n"
+    )
+    child = project / 'project'
+    child.mkdir()
+    (child / 'main.py').write_text(
+        "import panel as pn; pn.pane.Markdown('child').servable(title='Child Project')\n"
+    )
+    (project / 'other.py').write_text(
+        "import panel as pn; pn.pane.Markdown('other').servable(title='Other App')\n"
+    )
+
+    args = [
+        '.', 'other.py', '--address', '127.0.0.1', '--port', '0',
+        '--server', server, '--subpaths', 'project',
+    ]
+    with run_panel_serve(args, cwd=project) as p:
+        base = wait_for_regex(p.stdout, re.compile(r'Bokeh app running at: (http://127\.0\.0\.1:\d+)/'))[0]
+        root_resp = requests.get(f'{base}/project', timeout=10)
+        assert root_resp.status_code == 200
+        assert '<title>Outer Project</title>' in root_resp.text
+        assert '<title>Child Project</title>' not in root_resp.text
+
+        nested_resp = requests.get(f'{base}/project/nested', timeout=10)
+        assert nested_resp.status_code == 200
+        assert '<title>Outer Project</title>' in nested_resp.text
+
+        other_resp = requests.get(f'{base}/other', timeout=10)
+        assert other_resp.status_code == 200
+        assert '<title>Other App</title>' in other_resp.text
+        assert requests.get(f'{base}/other/nested', timeout=10).status_code == 404
+
+
+@pytest.mark.parametrize(
+    ('cli_args', 'has_other'),
+    [
+        (['--glob', '--subpaths', 'proj*'], False),
+        (['--glob', 'proj*', '--subpaths'], False),
+        (['--glob', '--subpaths', 'project', 'proj*', 'other.py'], True),
+    ],
+    ids=['subpaths_before_glob', 'subpaths_after_glob', 'selector_and_glob'],
+)
+def test_serve_subpaths_glob_directory_app(server, tmp_path, cli_args, has_other):
+    """panel serve --glob with --subpaths serves matched directory apps in either argument order."""
+    project = tmp_path / 'project'
+    project.mkdir()
+    (project / 'main.py').write_text(
+        "import panel as pn; pn.pane.Markdown('from proj').servable(title='Proj App')\n"
+    )
+    (tmp_path / 'other.py').write_text(
+        "import panel as pn; pn.pane.Markdown('from other').servable(title='Other App')\n"
+    )
+
+    args = ['--address', '127.0.0.1', '--port', '0', '--server', server, *cli_args]
+    with run_panel_serve(args, cwd=tmp_path) as p:
+        base = wait_for_regex(p.stdout, re.compile(r'Bokeh app running at: (http://127\.0\.0\.1:\d+)/'))[0]
+        proj_resp = requests.get(f'{base}/project', timeout=10)
+        assert proj_resp.status_code == 200
+        assert '<title>Proj App</title>' in proj_resp.text
+        assert requests.get(f'{base}/project/nested', timeout=10).status_code == 200
+        if has_other:
+            assert requests.get(f'{base}/other', timeout=10).status_code == 200
+            assert requests.get(f'{base}/other/nested', timeout=10).status_code == 404
 
 
 def test_serve_subpaths_warns_for_unknown_application(monkeypatch):
@@ -610,3 +793,19 @@ def test_serve_subpaths_warns_for_unknown_application(monkeypatch):
     subcommand.customize_applications(args, {'/hub': object()})
     assert len(warnings) == 1
     assert "'missing'" in warnings[0] and "'hub'" in warnings[0]
+
+
+@pytest.mark.parametrize('cli,expected', [
+    ([], False),
+    (['--websocket-nodelay'], True),
+])
+def test_serve_customize_kwargs_websocket_nodelay(cli, expected):
+    import argparse
+
+    from panel.command.serve import Serve
+
+    parser = argparse.ArgumentParser()
+    subcommand = Serve(parser=parser)
+    args = parser.parse_args(cli)
+    kwargs = subcommand.customize_kwargs(args, {})
+    assert kwargs['websocket_nodelay'] is expected
