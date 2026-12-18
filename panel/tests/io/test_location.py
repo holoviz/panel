@@ -224,6 +224,21 @@ def test_location_sync_on_error(location):
     assert location._synced == []
     assert location.search == ""
 
+@pytest.mark.parametrize('value', ['-1', '11'])
+def test_location_sync_ignores_out_of_bounds_slider_value(location, value):
+    from panel.widgets import IntSlider
+
+    slider = IntSlider(start=0, end=10)
+    location.search = f'?value={value}'
+    location.sync(slider, {'value': 'value'})
+
+    assert slider.value == 0
+    assert parse_query(location.search) == {'value': 0}
+
+    location.search = f'?value={value}'
+    assert slider.value == 0
+
+
 def test_location_sync_param_init_partial(location):
     p = SyncParameterized()
     location.search = "?integer=1&string=abc"
