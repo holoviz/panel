@@ -1511,7 +1511,8 @@ def test_compute_hash_custom_hasher_not_retained():
     assert hasher_ref() is None
 
 
-def test_custom_hash_funcs_reuse_and_invalidation(monkeypatch):
+@pytest.mark.parametrize('form', ['decorator', 'direct'])
+def test_custom_hash_funcs_reuse_and_invalidation(monkeypatch, form):
     """Per-wrapper custom tables must reuse on repeated hits and invalidate on registry or mapping changes."""
     class Tagged:
         def __init__(self, tag):
@@ -1532,10 +1533,14 @@ def test_custom_hash_funcs_reuse_and_invalidation(monkeypatch):
     custom = {int: first_hasher}
     calls = []
 
-    @cache(hash_funcs=custom)
-    def combine(i, tagged):
+    def raw_combine(i, tagged):
         calls.append((i, tagged.tag))
         return (i, tagged.tag)
+
+    if form == 'decorator':
+        combine = cache(hash_funcs=custom)(raw_combine)
+    else:
+        combine = cache(raw_combine, hash_funcs=custom)
 
     # Decoration builds the custom table once and repeated calls reuse it.
     assert builds == 1
@@ -1581,6 +1586,52 @@ def test_custom_hash_funcs_reuse_and_invalidation(monkeypatch):
     assert combine(10, t3) == (10, 'a')
     gc.collect()
     assert second_ref() is None
+
+
+@pytest.mark.parametrize('form', ['decorator', 'deferred_decorator', 'direct'])
+def test_empty_hash_funcs_detached_from_later_mutation(form):
+    """Empty hash_funcs mappings must be detached at decoration time without pinning later values."""
+    class UnhashableDocHasher:
+        __hash__ = None  # type: ignore[assignment]
+
+        def __init__(self, doc):
+            self.doc = doc
+
+        def __call__(self, value):
+            return f'{value // 10}:{len(self.doc.roots)}'.encode()
+
+    def setup():
+        rules = {}
+        if form == 'decorator':
+            @cache(hash_funcs=rules)
+            def identity(i):
+                return i
+        elif form == 'deferred_decorator':
+            decorator = cache(hash_funcs=rules)
+        else:
+            identity = cache(lambda i: i, hash_funcs=rules)
+
+        doc = Document()
+        rules[int] = UnhashableDocHasher(doc)
+        if form == 'deferred_decorator':
+            identity = decorator(lambda i: i)
+        with set_curdoc(doc):
+            if form == 'direct':
+                session_fn = cache(lambda i: i, per_session=True, hash_funcs=rules)
+            else:
+                @cache(per_session=True, hash_funcs=rules)
+                def session_fn(i):
+                    return i
+
+            assert session_fn(1) == 1
+            assert session_fn(2) == 1
+        return identity, weakref.ref(doc)
+
+    identity, doc_ref = setup()
+    state.clear_caches()
+    gc.collect()
+    assert doc_ref() is None
+    assert (identity(1), identity(2)) == (1, 2)
 
 
 def test_custom_hash_funcs_unhashable_callable(monkeypatch):
@@ -1681,37 +1732,37 @@ def test_custom_hash_funcs_nested_and_concurrent_isolation():
     errors = []
 
     def run_collapsed():
-        barrier.wait(5)
-        for i in range(1, 200):
-            try:
+        try:
+            barrier.wait(5)
+            for i in range(1, 200):
                 assert collapsed(i) == 0
-            except Exception as e:
-                errors.append(e)
+        except Exception as e:
+            errors.append(e)
 
     def run_distinct():
-        barrier.wait(5)
-        for i in range(200):
-            try:
+        try:
+            barrier.wait(5)
+            for i in range(200):
                 assert distinct(i) == i
-            except Exception as e:
-                errors.append(e)
+        except Exception as e:
+            errors.append(e)
 
     def run_plain():
-        barrier.wait(5)
-        for i in range(200):
-            try:
+        try:
+            barrier.wait(5)
+            for i in range(200):
                 assert plain(i) == i
-            except Exception as e:
-                errors.append(e)
+        except Exception as e:
+            errors.append(e)
 
     def mutate_registry():
-        barrier.wait(5)
-        for i in range(50):
-            try:
+        try:
+            barrier.wait(5)
+            for i in range(50):
                 cache_module._hash_funcs[Transient] = lambda obj, n=i: str(n).encode()
                 cache_module._hash_funcs.pop(Transient, None)
-            except Exception as e:
-                errors.append(e)
+        except Exception as e:
+            errors.append(e)
 
     threads = [
         threading.Thread(target=run_collapsed),
@@ -1722,8 +1773,11 @@ def test_custom_hash_funcs_nested_and_concurrent_isolation():
     ]
     for thread in threads:
         thread.start()
-    for thread in threads:
-        thread.join(10)
-    cache_module._hash_funcs.pop(Transient, None)
+    try:
+        for thread in threads:
+            thread.join(10)
+    finally:
+        cache_module._hash_funcs.pop(Transient, None)
 
+    assert all(not thread.is_alive() for thread in threads)
     assert errors == []

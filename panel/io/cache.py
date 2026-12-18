@@ -967,6 +967,7 @@ def cache(
     if cache_path is None:
         cache_path = config.cache_path
 
+    hash_funcs = hash_funcs or None
     if func is None:
         def decorator(func: Callable[_P, _R]) -> _CachedFunc[Callable[_P, _R]]:
             return cache(
@@ -982,7 +983,6 @@ def cache(
             )
         return decorator
     custom_tables = _CustomTables() if hash_funcs is not None else None
-    hash_funcs = {} if hash_funcs is None else hash_funcs
     func_hashes = [None] # noqa
 
     # Computed once so that mutating or rebinding a captured value does
