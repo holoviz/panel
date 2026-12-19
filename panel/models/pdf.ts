@@ -32,6 +32,9 @@ export class PDFView extends PanelMarkupView {
   }
 
   update(): void {
+    if (this.container == null) {
+      return
+    }
     const {embed, text, start_page} = this.model
     let url: string | null = null
     if (!embed) {

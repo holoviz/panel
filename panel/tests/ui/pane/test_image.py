@@ -247,8 +247,11 @@ def test_pdf_local_bytes_no_embed_uses_blob_url(page):
 
 @pytest.fixture
 def assert_pdf_urls(page):
+    errors = []
+    page.on('pageerror', lambda error: errors.append(error))
     page.add_init_script("""
-        const create = URL.createObjectURL, revoke = URL.revokeObjectURL
+        const create = URL.createObjectURL.bind(URL)
+        const revoke = URL.revokeObjectURL.bind(URL)
         window.pdfUrls = {created: [], revoked: [], attached: []}
         window.pdfEmbeds = new Map()
         URL.createObjectURL = blob => {
@@ -271,10 +274,34 @@ def assert_pdf_urls(page):
             return url
         }""") for embed in embeds]
         urls = page.evaluate('pdfUrls')
+        assert not errors
         assert not urls['attached']
         assert sorted(urls['created']) == sorted(urls['revoked'] + live)
 
     return check
+
+
+def test_pdf_defers_blob_until_render(page, panel_ui, assert_pdf_urls):
+    pdf = panel_ui.PDF(Path(__file__).parents[2] / 'test_data' / 'sample.pdf')
+    serve_component(page, pdf)
+    embed = page.locator('embed[type="application/pdf"]')
+    assert_pdf_urls(embed)
+
+    model, _ = next(iter(pdf._models.values()))
+    created, src = page.evaluate("""async id => {
+        const {build_view} = Bokeh.require('core/build_views')
+        const view = await build_view(Bokeh.index.find_one_by_id(id).model.clone())
+        const before = pdfUrls.created.length
+        view.model.start_page = 2
+        const created = pdfUrls.created.length - before
+        view.render()
+        const src = view.shadow_el.querySelector('embed').src
+        view.remove()
+        return [created, src]
+    }""", model.id)
+    assert created == 0
+    assert src.endswith('#page=2')
+    assert_pdf_urls(embed)
 
 
 def test_pdf_releases_replaced_urls(page, panel_ui, assert_pdf_urls):
@@ -282,8 +309,6 @@ def test_pdf_releases_replaced_urls(page, panel_ui, assert_pdf_urls):
     pdf = panel_ui.PDF(data, embed=False, width=400, height=500)
     url = 'http://127.0.0.1/sample.pdf'
     page.route(url, lambda route: route.fulfill(body=data, content_type='application/pdf'))
-    errors = []
-    page.on('pageerror', errors.append)
 
     def button(label, **params):
         return panel_ui.Button(label=label, on_click=lambda event: pdf.param.update(**params))
@@ -319,37 +344,36 @@ def test_pdf_releases_replaced_urls(page, panel_ui, assert_pdf_urls):
     assert_pdf_urls()
 
     page.get_by_role('button', name='Reload').click()
-    expect(page.locator('embed[src^="blob:"]')).to_be_visible()
+    expect(page.locator('embed[src^="blob:"][src$="#page=2"]')).to_be_visible()
+    assert embed.evaluate('async el => (await (await fetch(el.src)).blob()).size') == len(data)
     assert_pdf_urls(embed)
 
     page.get_by_role('button', name='Clear').click()
     expect(embed).to_have_count(0)
     assert_pdf_urls()
-    assert not errors
 
 
 def test_pdf_removal_only_releases_own_url(page, panel_ui, assert_pdf_urls):
     path = Path(__file__).parents[2] / 'test_data' / 'sample.pdf'
     first, second = panel_ui.PDF(path), panel_ui.PDF(path, start_page=2)
-    serve_component(page, panel_ui.Row(first, second))
+    row = panel_ui.Row(first, second)
+    remove = panel_ui.Button(label='Remove first', on_click=lambda event: row.remove(first))
+    serve_component(page, panel_ui.Column(remove, row))
     embeds = page.locator('embed[type="application/pdf"]')
     expect(embeds).to_have_count(2)
     assert_pdf_urls(embeds.first, embeds.last)
 
-    def remove_twice(pane):
-        model, _ = next(iter(pane._models.values()))
-        page.evaluate("""id => {
-            const view = Bokeh.index.find_one_by_id(id)
-            view.remove()
-            view.remove()
-        }""", model.id)
-
-    remove_twice(first)
+    page.get_by_role('button', name='Remove first').click()
     expect(embeds).to_have_count(1)
     assert_pdf_urls(embeds)
     assert embeds.get_attribute('src').endswith('#page=2')
     assert embeds.evaluate('async el => (await fetch(el.src)).ok')
 
-    remove_twice(second)
+    model, _ = next(iter(second._models.values()))
+    page.evaluate("""id => {
+        const view = Bokeh.index.find_one_by_id(id)
+        view.remove()
+        view.remove()
+    }""", model.id)
     expect(embeds).to_have_count(0)
     assert_pdf_urls()
