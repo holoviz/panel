@@ -51,7 +51,7 @@ logger = logging.getLogger('panel.io.application')
 
 
 def _eval_panel(
-    panel: TViewableFuncOrPath, server_id: str | None, title: str,
+    panel: TViewableFuncOrPath | None, server_id: str | None, title: str,
     location: bool | Location, admin: bool, doc: Document
 ):
     from ..pane import panel as as_panel
@@ -64,8 +64,6 @@ def _eval_panel(
             body.classList.remove(...{json.dumps(_loading_css_classes())})
             """)
         )
-
-    doc.on_event('document_ready', partial(state._schedule_on_load, doc))
 
     with set_curdoc(doc):
         if isinstance(panel, (FunctionType, MethodType)):

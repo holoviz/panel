@@ -1,4 +1,5 @@
 import pathlib
+import threading
 
 import numpy as np
 import pandas as pd
@@ -18,6 +19,7 @@ from panel.pane import (
     Bokeh, HoloViews, Interactive, IPyWidget, Markdown, PaneBase, RGGPlot, Str,
     Vega,
 )
+from panel.pane.base import ReplacementPane
 from panel.param import (
     Param, ParamFunction, ParamMethod, ParamRef, ReactiveExpr,
 )
@@ -223,45 +225,37 @@ def test_get_pane_type(obj, expected):
     assert PaneBase.get_pane_type(obj).__name__ == expected
 
 
-def test_param_function_skips_pane_lookup_for_same_type(monkeypatch):
+def test_param_function_selects_svg_after_text():
+    ready = pn.widgets.Checkbox()
+    svg = '<svg></svg>'
+    pane = ParamFunction(pn.bind(lambda value: svg if value else 'Waiting', ready))
+    assert isinstance(pane.current_pane, Markdown)
+
+    ready.value = True
+    assert isinstance(pane.current_pane, pn.pane.SVG)
+    assert pane.current_pane.object == svg
+
+    ready.value = False
+    assert isinstance(pane.current_pane, Markdown)
+
+
+def test_param_function_reuses_pane_for_same_content_type():
     source = _Parameterized()
     pane = ParamFunction(pn.bind(str, source.param.a))
     inner = pane.current_pane
 
-    def unexpected_lookup(*args, **kwargs):
-        pytest.fail('A second string should not require pane selection')
-
-    monkeypatch.setattr(PaneBase, 'get_pane_type', unexpected_lookup)
     source.a = 2
     assert pane.current_pane is inner
     assert inner.object == '2'
 
 
-def test_replacement_pane_reuses_markdown_until_type_changes():
-    pane = pn.pane.Placeholder('text')
-    inner = pane.current_pane
-    svg = '<svg></svg>'
-    pane.update(svg)
-    assert pane.current_pane is inner
-    assert isinstance(inner, Markdown)
-    assert inner.object == svg
-
-    pane.update(1)
-    assert isinstance(pane.current_pane, Str)
-    pane.update(svg)
-    assert isinstance(pane.current_pane, pn.pane.SVG)
-    pane.update('text')
-    assert isinstance(pane.current_pane, Markdown)
-
-
-def test_replacement_pane_reuses_video_for_bytes():
+def test_replacement_pane_detects_png_bytes_after_video():
     pane = pn.pane.Placeholder(b'bytes')
-    inner = pane.current_pane
+    assert isinstance(pane.current_pane, pn.pane.Video)
     png = (pathlib.Path(__file__).parents[1] / 'test_data' / 'logo.png').read_bytes()
     pane.update(png)
-    assert pane.current_pane is inner
-    assert isinstance(inner, pn.pane.Video)
-    assert inner.object == png
+    assert isinstance(pane.current_pane, pn.pane.PNG)
+    assert pane.current_pane.object == png
 
 
 @pytest.mark.parametrize('wrapped', [False, True])
@@ -333,3 +327,38 @@ def test_get_pane_type_picks_up_late_subclass_and_releases_it():
     gc.collect()
     assert ref() is None, 'the dispatch cache must not keep pane classes alive'
     assert PaneBase.get_pane_type(1j) is Str
+
+
+def test_pane_param_change_from_other_thread_during_recursive_update(document, comm):
+    pane = Markdown('a')
+    model = pane.get_root(document, comm)
+    entered, release = threading.Event(), threading.Event()
+
+    def block(event):
+        entered.set()
+        release.wait(5)
+
+    pane.param.watch(block, 'object')
+    thread = threading.Thread(target=ReplacementPane._recursive_update, args=(pane, Markdown('b')))
+    thread.start()
+    try:
+        assert entered.wait(5)
+        pane.width = 300
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert model.width == 300
+
+
+def test_scheduled_pane_update_after_session_destroyed(document, comm):
+    pane = Markdown('A')
+    row = Row(pane)
+    root = row.get_root(document, comm)
+    ref = root.ref['id']
+    parent = pane._models[ref][1]
+    pane._cleanup(root)
+
+    pane._update_object(ref, document, root, parent, comm)
+
+    assert ref not in pane._models

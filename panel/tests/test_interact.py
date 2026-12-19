@@ -8,7 +8,9 @@ from bokeh.models import Column as BkColumn, Div as BkDiv
 from panel import widgets
 from panel.interact import interactive
 from panel.models import HTML as BkHTML
-from panel.pane import HTML, Markdown
+from panel.pane import (
+    HTML, PNG, SVG, Markdown,
+)
 from panel.widgets.widget import _get_min_max_value, fixed
 
 
@@ -27,14 +29,13 @@ def test_interact_accepts_material_widget(panel_ui):
     assert result._widgets['c'] is color
 
 
-def test_interact_reuses_markdown_for_strings():
+@pytest.mark.parametrize(('value', 'expected'), [('logo.png', PNG), ('<svg></svg>', SVG)])
+def test_interact_selects_pane_for_string_content(value, expected):
     result = interactive(lambda x: str(x), x='text')
-    pane = result._pane
-    assert isinstance(pane, Markdown)
-    for value in ('logo.png', '<svg></svg>'):
-        result._widgets['x'].value = value
-        assert result._pane is pane
-        assert pane.object == value
+    assert isinstance(result._pane, Markdown)
+    result._widgets['x'].value = value
+    assert isinstance(result._pane, expected)
+    assert result._pane.object == value
 
 
 def test_interact_preserves_initial_pane_from_wrapper():

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import threading
 import typing as t
 import weakref
 
@@ -73,6 +74,53 @@ def get_method_owner(meth):
         return meth.__self__
 
 
+# Objects inside edit_readonly with the parameters it unlocked on them
+_EDITING: dict[int, list] = {}
+_EDITING_LOCK = threading.Lock()
+
+
+def _locked_parameters(parameterized: param.Parameterized) -> list[tuple]:
+    # Only touch the locked parameters: this runs on every value sync and
+    # toggling every parameter of a widget dominated its cost.
+    owned = getattr(parameterized._param__private, 'params', {})
+    locked = []
+    for name, p in parameterized.param.objects("existing").items():
+        if not (p.readonly or p.constant):
+            continue
+        # Unlock a per-instance copy, never the class Parameter shared by
+        # every instance in every session
+        had_copy = name in owned
+        p = parameterized.param[name]
+        locked.append((name, p, p.readonly, p.constant, had_copy))
+    return locked
+
+
+def _set_readonly_flags(
+    parameterized: param.Parameterized, locked: list[tuple], events: list[tuple], *, restore: bool,
+) -> BaseException | None:
+    # Copies created here that got bound to a reference stay writable so
+    # the reference can keep updating them (panel-material-ui<0.17 links
+    # Page.busy this way).
+    refs = getattr(parameterized._param__private, 'refs', {})
+    error = None
+    for name, p, readonly, constant, had_copy in locked:
+        if restore and not had_copy and name in refs:
+            continue
+        for attr, original in (('readonly', readonly), ('constant', constant)):
+            value = original if restore else False
+            try:
+                # Defer only the notifications. Param batching would combine
+                # separate calls to a watcher registered on multiple parameters.
+                old = getattr(p, attr)
+                object.__setattr__(p, attr, value)
+                if attr in p.watchers:
+                    events.append((p, attr, old, value))
+            except BaseException as exc:
+                if error is None:
+                    error = exc
+    return error
+
+
 # This functionality should be contributed to param
 # See https://github.com/holoviz/param/issues/379
 @contextmanager
@@ -81,33 +129,47 @@ def edit_readonly(parameterized: param.Parameterized) -> Iterator:
     Temporarily set parameters on Parameterized object to readonly=False
     to allow editing them.
     """
-    # Only touch the locked parameters: this runs on every value sync and
-    # toggling every parameter of a widget dominated its cost.
-    locked = [
-        (name, p, p.readonly, p.constant)
-        for name, p in parameterized.param.objects("existing").items()
-        if p.readonly or p.constant
-    ]
-    for _, p, _, _ in locked:
-        p.readonly = False
-        p.constant = False
+    # Nested and concurrent blocks on the same object share one unlock,
+    # which is undone when the last of them exits.
+    key = id(parameterized)
+    events: list[tuple] = []
+    with _EDITING_LOCK:
+        entry = _EDITING.get(key)
+        if entry is None:
+            locked = _locked_parameters(parameterized)
+            error = _set_readonly_flags(parameterized, locked, events, restore=False)
+            if error is not None:
+                _set_readonly_flags(parameterized, locked, [], restore=True)
+                raise error
+            entry = _EDITING[key] = [0, locked]
+        entry[0] += 1
+
+    # Watchers can enter another edit, even on this same object.
+    error = None
     try:
+        for p, attr, old, new in events:
+            p._trigger_event(attr, old, new)
         yield
-    finally:
-        # Setting a value while unlocked can create a per-instance copy of a
-        # class-level parameter, which has to be locked again as well. Copies
-        # bound to a reference stay writable so the reference can keep
-        # updating them (panel-material-ui<0.17 links Page.busy this way).
-        current = parameterized.param.objects("existing")
-        refs = getattr(parameterized._param__private, 'refs', {})
-        for name, p, readonly, constant in locked:
-            targets = [p]
-            copy = current.get(name, p)
-            if copy is not p and name not in refs:
-                targets.append(copy)
-            for q in targets:
-                q.readonly = readonly
-                q.constant = constant
+    except BaseException as exc:
+        error = exc
+
+    # Finish all restoration before propagating the first failure.
+    events.clear()
+    with _EDITING_LOCK:
+        entry[0] -= 1
+        if not entry[0]:
+            del _EDITING[key]
+            restore_error = _set_readonly_flags(parameterized, entry[1], events, restore=True)
+            if error is None:
+                error = restore_error
+    for p, attr, old, new in events:
+        try:
+            p._trigger_event(attr, old, new)
+        except BaseException as exc:
+            if error is None:
+                error = exc
+    if error is not None:
+        raise error
 
 
 def extract_dependencies(function):

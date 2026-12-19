@@ -162,6 +162,24 @@ def _decode_user_data(value: t.Any, user: str) -> dict[str, t.Any] | None:
     return user_data
 
 
+def _check_next_url(next_url: str) -> str:
+    if not isinstance(next_url, str):
+        raise HTTPError(400, "Invalid next url")
+    try:
+        urlinfo = urlparse.urlsplit(next_url)
+    except ValueError as exc:
+        raise HTTPError(400, "Invalid next url") from exc
+    # urlparse only finds a netloc after exactly two slashes, while browsers
+    # skip any run of slashes, resolving '///evil.com' to https://evil.com.
+    if (
+        urlinfo.scheme or urlinfo.netloc or '\\' in next_url
+        or not next_url.isprintable() or next_url.lstrip(' ').startswith('//')
+    ):
+        log.warning("Rejecting tampered next_url: %r", next_url)
+        raise HTTPError(400, "Invalid next url")
+    return next_url
+
+
 @t.overload
 def _validate_next_url(next_url: str, handler: RequestHandler | None = None) -> str: ...
 @t.overload
@@ -178,25 +196,22 @@ def _validate_next_url(next_url: str | None, handler: RequestHandler | None = No
     """
     if not next_url:
         return None
-    urlinfo = urlparse.urlparse(next_url)
-    # urlparse only finds a netloc after exactly two slashes, while browsers
-    # skip any run of slashes, resolving '///evil.com' to https://evil.com.
-    if (
-        urlinfo.scheme or urlinfo.netloc or '\\' in next_url
-        or not next_url.isprintable() or next_url.lstrip(' ').startswith('//')
-    ):
-        log.warning("Rejecting tampered next_url: %r", next_url)
-        raise HTTPError(400, "Invalid next url")
+    _check_next_url(next_url)
     if handler is not None:
-        return external_path(handler, next_url)
+        return _check_next_url(external_path(handler, next_url))
     root = normalize_root_path(state.base_url)
     if root and next_url != root and not next_url.startswith((f'{root}/', f'{root}?')):
-        next_url = root + next_url
+        return _check_next_url(root + next_url)
     return next_url
 
 
 def _default_next_url(handler: RequestHandler) -> str:
     return f'{server_path(handler)}/'
+
+
+def _oauth_next_url(handler: RequestHandler, url_state: str) -> str:
+    next_url = _deserialize_state(url_state).get('next_url') or _default_next_url(handler)
+    return _check_next_url(next_url)
 
 
 def cookie_options(handler: RequestHandler, path: str | None = None) -> dict[str, t.Any]:
@@ -509,7 +524,7 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
                 log.warning("OAuth state mismatch: %s != %s", cookie_state, url_state)
                 raise HTTPError(401, "OAuth state mismatch. Please restart the authentication flow.", reason='state mismatch')
 
-            decoded_state = _deserialize_state(url_state)
+            next_url = _oauth_next_url(self, url_state)
             # For security reason, the state value (cross-site token) will be
             # retrieved from the query string.
             params.update({
@@ -521,7 +536,7 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
             if user is None:
                 raise HTTPError(403, "Permissions unknown.")
             log.debug("%s authorized user, redirecting to app.", type(self).__name__)
-            self.redirect(decoded_state.get('next_url', _default_next_url(self)))
+            self.redirect(next_url)
         else:
             # Redirect for user authentication
             params['state'] = decoded_state = self.get_state()
@@ -696,12 +711,12 @@ class CodeChallengeLoginHandler(GenericLoginHandler):
             log.warning("OAuth state mismatch: %s != %s", cookie_state, url_state)
             raise HTTPError(400, "OAuth state mismatch")
 
-        decoded_state = _deserialize_state(url_state)
+        next_url = _oauth_next_url(self, url_state)
         user = await self.get_authenticated_user(redirect_uri, config.oauth_key, url_state, code=code)
         if user is None:
             raise HTTPError(403)
         log.debug("%s authorized user, redirecting to app.", type(self).__name__)
-        self.redirect(decoded_state.get('next_url', _default_next_url(self)))
+        self.redirect(next_url)
 
     def _authorize_redirect(self, redirect_uri):
         state = self.get_state()
@@ -1076,9 +1091,13 @@ class BasicAuthProvider(AuthProvider):
         if guest_endpoints and not config.oauth_guest_endpoints:
             config.oauth_guest_endpoints = guest_endpoints  # type: ignore
 
-        state._on_session_created_internal.append(self._add_user)
-        state.on_session_destroyed(self._remove_user)
         super().__init__()
+        # Track users before application callbacks, but only until state.reset().
+        state._on_session_created.insert(0, self._on_session_created)
+
+    def _on_session_created(self, session_context) -> None:
+        self._add_user(session_context)
+        session_context._document.on_session_destroyed(self._remove_user)
 
     @staticmethod
     def _session_user(session_context) -> str | None:

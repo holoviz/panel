@@ -884,6 +884,18 @@ def test_nested_select_layout_listlike(document, comm):
     )
     assert isinstance(select._composite, Row)
 
+@pytest.mark.parametrize("layout_name", ["Row", "Column"])
+def test_nested_select_layout_ui(layout_name, panel_ui):
+    import panel.ui as ui
+
+    layout = getattr(ui, layout_name)
+    select = ui.NestedSelect(
+        options={"A": ["x"]},
+        layout=layout,
+    )
+
+    assert isinstance(select._composite[0], layout)
+    assert select.value == {0: "A", 1: "x"}
 
 def test_nested_select_layout_dict(document, comm):
     options = {

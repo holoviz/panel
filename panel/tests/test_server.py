@@ -16,6 +16,7 @@ import weakref
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from unittest.mock import patch
 from urllib.parse import urljoin
 
 import param
@@ -273,8 +274,6 @@ def test_server_doc_page_is_not_cached():
     assert r.headers.get('Cache-Control') == 'no-store'
 
 def test_warn_if_ws_token_too_large():
-    from unittest.mock import patch
-
     from panel.io import server as _server
 
     _server._ws_token_size_warned.clear()
@@ -426,6 +425,40 @@ def test_session_authorize_callback_applies_to_websocket(port):
     token = _page_token(port, 'user')
     assert asyncio.run(_ws_open(port, 'admin', token)) is None
     assert asyncio.run(_ws_open(port, 'user', token)) == 'ACK'
+
+
+@pytest.mark.parametrize('websocket_nodelay,expected', [
+    (None, False),
+    (False, False),
+    (True, True),
+])
+def test_server_websocket_tcp_nodelay(port, websocket_nodelay, expected):
+    """Ensure TCP_NODELAY stays off by default and is enabled when opted in."""
+    from tornado.httpclient import HTTPRequest
+    from tornado.websocket import websocket_connect
+
+    server_id = f'test-ws-nodelay-{port}'
+    kwargs = {} if websocket_nodelay is None else {'websocket_nodelay': websocket_nodelay}
+    serve_and_wait({'app': Markdown('# App')}, port=port, server_id=server_id, **kwargs)
+    server = state._servers[server_id][0]
+    token = _page_token(port, 'app')
+
+    async def _check():
+        ws = await websocket_connect(
+            HTTPRequest(f"ws://127.0.0.1:{port}/app/ws", connect_timeout=10),
+            subprotocols=['bokeh', token],
+        )
+        try:
+            header = await asyncio.wait_for(ws.read_message(), 10)
+            assert header is not None and json.loads(header)['msgtype'] == 'ACK'
+            clients = list(server._tornado._clients)
+            assert len(clients) == 1
+            sock = clients[0]._socket.ws_connection.stream.socket
+            return sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+        finally:
+            ws.close()
+
+    assert bool(asyncio.run(_check())) is expected
 
 
 def test_server_static_dirs_index():
@@ -1166,10 +1199,11 @@ def test_server_session_is_not_bound_without_auth():
 
 
 def test_server_guest_session_reconnects():
-    port = _serve_with_auth(oauth_optional=True)
-    guest = requests.Session()
-    token = _page_token(port, 'app', guest)
-    assert asyncio.run(_ws_open(port, 'app', token, guest)) == 'ACK'
+    with config.set():
+        port = _serve_with_auth(oauth_optional=True)
+        guest = requests.Session()
+        token = _page_token(port, 'app', guest)
+        assert asyncio.run(_ws_open(port, 'app', token, guest)) == 'ACK'
 
 
 FORGED_CONTEXT = {
@@ -1547,28 +1581,33 @@ def test_server_schedule_at_callable(server_implementation):
 
 
 def test_server_schedule_from_thread_while_loop_idle(server_implementation):
-    state.cache['at'] = []
-    def periodic_cb():
-        state.cache['at'].append(dt.datetime.now())
-
-    scheduled = []
+    docs = []
+    fired = {}
 
     def app():
-        doc = state.curdoc
-
-        def schedule():
-            time.sleep(0.5)
-            with set_curdoc(doc):
-                scheduled.append(dt.datetime.now() + dt.timedelta(seconds=0.3))
-                state.schedule_task('periodic', periodic_cb, at=scheduled[0])
-
-        threading.Thread(target=schedule, daemon=True).start()
+        docs.append(state.curdoc)
         return '# state.schedule test'
 
     serve_and_request(app)
 
-    wait_until(lambda: len(state.cache['at']) == 1)
-    assert abs(state.cache['at'][0] - scheduled[0]) < dt.timedelta(seconds=0.2)
+    def record(name):
+        fired[name] = time.monotonic()
+
+    with set_curdoc(docs[0]):
+        loop = state._ioloop
+        if isinstance(loop, IOLoop):
+            loop = loop.asyncio_loop
+        delay = 0.3
+        deadline = loop.time() + delay
+        at = dt.datetime.now() + dt.timedelta(seconds=delay)
+        # The reference timer must not supply a wakeup that Panel missed.
+        with patch.object(loop, 'call_soon_threadsafe', wraps=loop.call_soon_threadsafe) as wakeup:
+            state.schedule_task('periodic', partial(record, 'panel'), at=at)
+            wakeup.assert_called()
+        loop.call_soon_threadsafe(loop.call_at, deadline, record, 'reference')
+
+    wait_until(lambda: len(fired) == 2)
+    assert abs(fired['panel'] - fired['reference']) < 0.2
 
 
 @pytest.mark.xdist_group(name="server")
@@ -2072,6 +2111,28 @@ def test_threaded_server_stop_does_not_leave_unstarted_tasks(monkeypatch):
     gc.collect()
 
     assert [u.object for u in unraisable] == []
+
+
+@pytest.mark.parametrize('server_implementation', ['fastapi'], indirect=True)
+def test_threaded_server_finishes_transport_close_on_last_loop_turn(server_implementation, monkeypatch):
+    """A transport closed as serve() finishes still needs its connection_lost callback."""
+    serve_and_wait(Markdown('# Title'), server_id='last-turn')
+    thread = state._threads['last-turn']
+    server = state._servers['last-turn'][0]
+    shutdown = server.shutdown
+    loop = thread.asyncio_loop
+    sock, peer = socket.socketpair()
+    with sock, peer:
+        connection = loop.create_connection(asyncio.Protocol, sock=sock)
+        transport, _ = asyncio.run_coroutine_threadsafe(connection, loop).result(5)
+
+        async def close_on_shutdown(*args, **kwargs):
+            await shutdown(*args, **kwargs)
+            loop.call_soon(transport.close)
+
+        monkeypatch.setattr(server, 'shutdown', close_on_shutdown)
+        thread.stop()
+        assert sock.fileno() == -1
 
 
 def test_threaded_server_stop_closes_tornado_loop():

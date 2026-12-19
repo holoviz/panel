@@ -228,6 +228,9 @@ xfail_strict = true
 minversion = "7"
 log_cli_level = "INFO"
 timeout = 300
+# xdist workers discard stdout, so pytest-timeout's stack dump of a hung
+# test is lost; dump the stacks to stderr before the worker is killed
+faulthandler_timeout = 240
 filterwarnings = [
     "error",
     # 2023-11: `pkg_resources` is deprecated

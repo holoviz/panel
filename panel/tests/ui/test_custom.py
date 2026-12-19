@@ -21,6 +21,7 @@ from panel.layout import Column, Row
 from panel.layout.base import ListLike
 from panel.pane import Bokeh, Markdown
 from panel.tests.util import serve_component, wait_until
+from panel.widgets import Button
 
 pytestmark = [pytest.mark.ui, pytest.mark.usefixtures('cache_remote_requests')]
 
@@ -1138,7 +1139,7 @@ def test_send_event(page, component):
 
     page.locator('#button').click()
 
-    wait_until(lambda: button.clicks, page)
+    wait_until(lambda: button.clicks > 0, page)
 
 
 class JSSendMsg(JSComponent):
@@ -1187,7 +1188,7 @@ def test_send_msg(page, component):
 
     page.locator('#button').click()
 
-    wait_until(lambda: button.clicks, page)
+    wait_until(lambda: button.clicks > 0, page)
     assert button.msg == 'click'
 
 
@@ -1615,7 +1616,7 @@ def test_children_bokeh_plot_with_size_bar(page, component):
 
     size_bar = page.locator('.bk-SizeBar .bk-Canvas')
     expect(size_bar).to_be_visible()
-    wait_until(lambda: (box := size_bar.bounding_box()) and box['width'] > 0 and box['height'] > 0, page)
+    wait_until(lambda: (box := size_bar.bounding_box()) is not None and box['width'] > 0 and box['height'] > 0, page)
     x = size_bar.bounding_box()['x']
 
     page.set_viewport_size({'width': 600, 'height': 500})
@@ -2027,6 +2028,36 @@ def test_esm_compile_simple(page, component):
     example[0] = component()
 
     expect(page.locator('h1')).to_have_text('1')
+
+
+def test_shared_bundle_resolves_externals_on_first_load(page, tmp_path, monkeypatch):
+    from bokeh.embed.bundle import extension_dirs
+
+    bundle = tmp_path / 'shared.bundle.js'
+    monkeypatch.setitem(extension_dirs, 'panel-test-ext', tmp_path)
+
+    class First(JSComponent):
+        _bundle = bundle
+        _esm = """
+        export function render({el}) {
+          el.textContent = 'Loaded shared bundle'
+        }
+        """
+
+    class Second(JSComponent):
+        _bundle = bundle
+        _esm_externals = ['external']
+        _importmap = {'imports': {'external/sub': 'data:text/javascript,export default 42'}}
+        _esm = 'import value from "external/sub"; export function render({el}) { el.textContent = value }'
+
+    compile_components([First, Second], outfile=bundle)
+    button = Button(label='Load second')
+    layout = Column(First(), button)
+    button.on_click(lambda event: layout.append(Second()))
+    serve_component(page, layout)
+    expect(page.get_by_text('Loaded shared bundle')).to_be_visible()
+    page.get_by_role('button', name='Load second').click()
+    expect(page.get_by_text('42', exact=True)).to_be_visible()
 
 
 class JSBase(JSComponent):
@@ -3018,3 +3049,33 @@ def test_children_change_while_the_view_initializes(page):
     expect(page.get_by_text('Gated')).to_be_visible()
     expect(page.get_by_text('After')).to_be_visible()
     expect(page.get_by_text('Before')).to_have_count(0)
+
+
+def test_react_child_replaced_while_parent_removed_releases_views(page):
+    old, new = JSUpdate(text='Old'), JSUpdate(text='New')
+    holder = ReactChild(child=old)
+    layout = Column(holder, new, old)
+
+    serve_component(page, layout)
+    expect(page.locator('h1')).to_have_count(3)
+
+    ids = {
+        name: next(iter(obj._models.values()))[0].ref['id']
+        for name, obj in [('holder', holder), ('old', old), ('new', new), ('root', layout)]
+    }
+    page.evaluate(f"""async () => {{
+      const get = (id) => Bokeh.documents[0].get_model_by_id(id)
+      window.__old = get('{ids['old']}')
+      window.__new = get('{ids['new']}')
+      window.__old_views = [...window.__old._event_views]
+      get('{ids['holder']}').data.child = window.__new
+      // Removes the holder while it is still building the new child's view.
+      await Promise.resolve()
+      const root = get('{ids['root']}')
+      root.children = root.children.slice(1)
+    }}""")
+
+    wait_until(lambda: page.evaluate(
+        '[window.__old._event_views.size, window.__new._event_views.size]'
+    ) == [1, 1], page)
+    assert page.evaluate('window.__old_views.map((view) => view.is_destroyed).sort()') == [False, True]

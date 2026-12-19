@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import inspect
 import sys
 import typing as t
 import uuid
+import weakref
 
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
@@ -26,7 +28,9 @@ from bokeh.models.widgets.tables import (
 )
 from bokeh.util.serialization import convert_datetime_array
 from packaging.version import Version
-from param.parameterized import transform_reference
+from param.parameterized import (
+    Parameters, _instantiate_param_obj, resolve_ref, transform_reference,
+)
 from pyviz_comms import JupyterComm
 
 from ..io.model import JSCode
@@ -34,7 +38,7 @@ from ..io.resources import CDN_DIST, CSS_URLS
 from ..io.state import state
 from ..reactive import Reactive, ReactiveData
 from ..util import (
-    clone_model, datetime_as_utctimestamp, isdatetime, lazy_load,
+    clone_model, datetime_as_utctimestamp, full_groupby, isdatetime, lazy_load,
     styler_update, updating,
 )
 from ..util.dataframe import (
@@ -45,7 +49,7 @@ from ..util.dataframe import (
     row_position_array, row_positions, set_values, sort_frame, take_rows,
     to_column_data, to_narwhals,
 )
-from ..util.parameters import watch_weakly
+from ..util.parameters import get_method_owner, watch_ref_weakly, watch_weakly
 from ..util.warnings import deprecated, warn
 from .base import Widget
 from .button import Button
@@ -91,6 +95,10 @@ class ColumnSpec(t.TypedDict, total=False):
 class GroupSpec(t.TypedDict):
     columns: Sequence[ColumnSpec]
     title: str
+
+
+_RESOLVE_REF_HAS_FLAT = 'flat' in inspect.signature(resolve_ref).parameters
+_SETUP_REFS_HAS_WATCHERS = 'watchers' in inspect.signature(Parameters._setup_refs).parameters
 
 
 def _convert_datetime_array_ignore_list(v):
@@ -182,6 +190,127 @@ def _silence_chained_assignment():
         yield
 
 
+def _rebind_filter_dep(val: t.Any, memo: dict[int, t.Any]) -> t.Any:
+    if isinstance(val, param.Parameter):
+        if isinstance(val.owner, type) and val.name in val.owner.param:
+            return val.owner.param[val.name]
+        if val.owner is not None:
+            return copy.deepcopy(val, memo)
+        return val
+    if callable(val) and hasattr(val, '__bound_function__') and hasattr(val, '_dinfo'):
+        return _rebind_bound_filter(val, memo)
+    if isinstance(val, MethodType) and (
+        id(val.__self__) in memo or isinstance(val.__self__, param.Parameterized)
+    ):
+        return copy.deepcopy(val, memo)
+    return memo.get(id(val), val)
+
+
+def _rebind_bound_filter(func: Callable, memo: dict[int, t.Any]) -> Callable:
+    # Param 2.5 wraps sync/coroutine bound functions with @depends/@wraps, so
+    # combine_arguments lives on the unwrapped function while metadata stays on func.
+    inner = inspect.unwrap(func)
+    closure = (
+        dict(zip(inner.__code__.co_freevars, (cell.cell_contents for cell in inner.__closure__)))
+        if getattr(inner, '__closure__', None) else {}
+    )
+    combine = closure.get('combine_arguments')
+    if combine is None or not combine.__closure__:
+        return func
+    combine_closure = dict(
+        zip(combine.__code__.co_freevars, (cell.cell_contents for cell in combine.__closure__))
+    )
+    orig_args = combine_closure.get('args', ())
+    orig_kwargs = combine_closure.get('kwargs', {})
+    orig_fn = func.__bound_function__
+
+    new_fn = _rebind_filter_dep(orig_fn, memo)
+    new_args = tuple(_rebind_filter_dep(arg, memo) for arg in orig_args)
+    new_kwargs = {k: _rebind_filter_dep(v, memo) for k, v in orig_kwargs.items()}
+
+    if (
+        new_fn is orig_fn
+        and all(a is b for a, b in zip(new_args, orig_args))
+        and all(new_kwargs[k] is orig_kwargs[k] for k in orig_kwargs)
+    ):
+        return func
+
+    bind_kwargs: dict[str, t.Any] = {
+        'watch': func._dinfo.get('watch', False),
+    }
+    if 'process_failures' in closure:
+        bind_kwargs['process_failures'] = closure['process_failures']
+    rebound = param.bind(new_fn, *new_args, **bind_kwargs, **new_kwargs)
+    rebound._copied_from = getattr(func, '_copied_from', None) or weakref.ref(func)
+    return rebound
+
+
+class _WeakFilterCallback:
+
+    __slots__ = ('_method_ref', '_watchers')
+
+    def __init__(self, method: Callable | None = None):
+        self._watchers: list[param.parameterized.Watcher] = []
+        self._method_ref: weakref.WeakMethod | None = None
+        if method is not None:
+            self._bind(method)
+
+    def _bind(self, method: Callable) -> None:
+        watchers = self._watchers
+
+        def remove(_):
+            for watcher in watchers:
+                watcher.remove()
+            watchers.clear()
+
+        self._method_ref = weakref.WeakMethod(method, remove)
+
+    def __call__(self, *events):
+        if self._method_ref is not None and (callback := self._method_ref()) is not None:
+            return callback(*events)
+
+    def __deepcopy__(self, memo):
+        # Detached until the copied table binds it to its own callback.
+        copied = _WeakFilterCallback()
+        memo[id(self)] = copied
+        return copied
+
+
+class _WeakTableRefs(Parameters):
+    # Keep Param's own _sync_refs method so it coalesces updates to one table.
+    @property
+    def self(self):
+        return self._obj_ref()
+
+    @self.setter
+    def self(self, table):
+        watchers = self._subscriptions = []
+
+        def remove(_):
+            for _, watcher in watchers:
+                watcher.remove()
+            watchers.clear()
+
+        self._obj_ref = weakref.ref(table, remove)
+
+    def __deepcopy__(self, memo):
+        copied = _WeakTableRefs(self.cls, copy.deepcopy(self.self, memo))
+        memo[id(self)] = copied
+        return copied
+
+
+class _CopyParameters(Parameters):
+    def _setup_refs(self, refs, watchers=None):
+        # Param 2.5 rebuilds every subscription when any one reference changes.
+        relay = _WeakTableRefs(self.cls, self.self)
+        if watchers is None:
+            relay._setup_refs(refs)
+            watchers = self.self._param__private.ref_watchers
+        else:
+            relay._setup_refs(refs, watchers)
+        relay._subscriptions.extend(watchers)
+
+
 class BaseTable(ReactiveData, Widget):
 
     aggregators = param.Dict(default={}, nested_refs=True, doc="""
@@ -255,6 +384,125 @@ class BaseTable(ReactiveData, Widget):
         ])
         self.param.trigger('editors')
         self.param.trigger('formatters')
+
+    def _copy_param_private(self, priv, target):
+        copied = type(priv)(
+            values=priv.values.copy(), refs=priv.refs.copy(),
+            explicit_no_refs=priv.explicit_no_refs,
+            watchers={name: attrs.copy() for name, attrs in priv.watchers.items()},
+            dynamic_watchers={k: list(v) for k, v in priv.dynamic_watchers.items()},
+        )
+        for k, p in priv.params.items():
+            inst_p = _instantiate_param_obj(p, target)
+            cb = getattr(inst_p, 'callable', None)
+            if cb is not None and get_method_owner(cb) is self:
+                inst_p.callable = getattr(target, cb.__name__)
+            copied.params[k] = inst_p
+        return copied
+
+    def _rewatch_refs(self) -> None:
+        if hasattr(self, '_refs'):
+            if hasattr(param.parameterized, 'watch_ref'):
+                watch_ref_weakly(self._refs, self._sync_refs)
+            else:
+                for _, group in full_groupby(resolve_ref(self._refs), lambda p: id(p.owner)):
+                    watch_weakly(group[0].owner, self._sync_refs, [p.name for p in group])
+
+        private = self._param__private
+        if not private.refs:
+            return
+        self.param = _CopyParameters(type(self), self)
+        kwargs = {'flat': False} if _RESOLVE_REF_HAS_FLAT else {}
+        deps = {
+            name: resolve_ref(ref, self.param[name].nested_refs, **kwargs)
+            for name, ref in private.refs.items()
+        }
+        self.param._setup_refs(deps, private.ref_watchers if _SETUP_REFS_HAS_WATCHERS else None)
+
+    def __copy__(self):
+        cls = type(self)
+        copied = cls.__new__(cls)
+        state = self.__getstate__()
+        state['_filters'] = list(self._filters)
+        state['_filter_watchers'] = {}
+        state['_data'] = self._data.copy()
+        state['_renamed_cols'] = self._renamed_cols.copy()
+        state['_edited_indexes'] = list(self._edited_indexes)
+        for attr in (
+            '_models', '_documents', '_comms', '_kernels', '_model_parents',
+            '_changing', '_pending_objects', '_python_changed', '_sync_versions',
+        ):
+            if attr in state:
+                state[attr] = {}
+        if '_events' in state:
+            state['_events'] = type(state['_events'])()
+        if '_internal_callbacks' in state:
+            state['_internal_callbacks'] = []
+        state['_param__private'] = self._copy_param_private(state['_param__private'], copied)
+        copied.__setstate__(state)
+        copied._rewatch_refs()
+        copied._rewatch_filters()
+        return copied
+
+    def __deepcopy__(self, memo):
+        cls = type(self)
+        copied = cls.__new__(cls)
+        memo[id(self)] = copied
+
+        state = self.__getstate__()
+        orig_filters = list(self._filters)
+        orig_filter_watchers = state.pop('_filter_watchers', {})
+        state = copy.deepcopy(state, memo)
+        state['_filter_watchers'] = {}
+        copied.__setstate__(state)
+
+        watcher_queues = {
+            fid: list(watchers) for fid, watchers in orig_filter_watchers.items()
+        }
+        rebound_filters = []
+        for (_, orig_filt), (col, copied_filt) in zip(orig_filters, copied._filters):
+            if (
+                isinstance(copied_filt, param.Parameter)
+                and isinstance(copied_filt.owner, type)
+                and copied_filt.name in copied_filt.owner.param
+            ):
+                copied_filt = copied_filt.owner.param[copied_filt.name]
+            elif (
+                callable(copied_filt)
+                and hasattr(copied_filt, '__bound_function__')
+                and hasattr(copied_filt, '_dinfo')
+            ):
+                copied_filt = _rebind_bound_filter(copied_filt, memo)
+            rebound_filters.append((col, copied_filt))
+
+            queue = watcher_queues.get(id(orig_filt), [])
+            for dep in copied._filter_deps(copied_filt):
+                orig_watcher = queue.pop(0) if queue else None
+                if (
+                    orig_watcher is not None
+                    and orig_watcher.inst is not None
+                    and memo.get(id(orig_watcher.inst)) is dep.owner
+                    and dep.owner is not orig_watcher.inst
+                    and isinstance(orig_watcher.fn, _WeakFilterCallback)
+                ):
+                    # Reuse the copied callback handle without touching owners
+                    # whose __setstate__ may not have finished yet.
+                    copied_cb = memo.get(id(orig_watcher.fn))
+                    if copied_cb is None:
+                        copied_cb = _WeakFilterCallback()
+                        memo[id(orig_watcher.fn)] = copied_cb
+                    copied_watcher = orig_watcher._replace(inst=dep.owner, fn=copied_cb)
+                    copied_cb._watchers.append(copied_watcher)
+                    copied_cb._bind(copied._update_cds)
+                    copied._filter_watchers.setdefault(id(copied_filt), []).append(copied_watcher)
+                else:
+                    copied._watch_filter(copied_filt, [dep])
+        copied._filters = rebound_filters
+        for names, watcher in copied._param__private.ref_watchers:
+            relay = get_method_owner(watcher.fn)
+            if isinstance(relay, _WeakTableRefs):
+                relay._subscriptions.append((names, watcher))
+        return copied
 
     @param.depends('value', 'show_index', watch=True, on_init=True)
     def _compute_renamed_cols(self):
@@ -833,6 +1081,28 @@ class BaseTable(ReactiveData, Widget):
                 raise ValueError(f"Filter type {op!r} not recognized.")
         return filters
 
+    @staticmethod
+    def _filter_deps(filter: t.Any) -> list[param.Parameter]:
+        if isinstance(filter, (tuple, list, set)) or np.isscalar(filter):
+            return []
+        elif isinstance(filter, (FunctionType, MethodType, partial)):
+            return list(filter._dinfo['kw'].values()) if hasattr(filter, '_dinfo') else []
+        elif isinstance(filter, param.Parameter):
+            return [filter]
+        return []
+
+    def _watch_filter(self, filter: t.Any, deps: list[param.Parameter]) -> None:
+        for dep in deps:
+            callback = _WeakFilterCallback(self._update_cds)
+            watcher = dep.owner.param.watch(callback, dep.name)
+            callback._watchers.append(watcher)
+            self._filter_watchers.setdefault(id(filter), []).append(watcher)
+
+    def _rewatch_filters(self) -> None:
+        self._filter_watchers = {}
+        for _, filt in self._filters:
+            self._watch_filter(filt, self._filter_deps(filt))
+
     def add_filter(self, filter: t.Any, column: str | None = None):
         """
         Adds a filter to the table which can be a static value or
@@ -882,11 +1152,16 @@ class BaseTable(ReactiveData, Widget):
                                  'widget, a column to filter on must be '
                                  'declared.')
             deps = [filter]
-        for dep in deps:
-            watcher = watch_weakly(dep.owner, self._update_cds, dep.name)
-            self._filter_watchers.setdefault(id(filter), []).append(watcher)
+        self._watch_filter(filter, deps)
         self._filters.append((column, filter))
         self._update_cds()
+
+    @staticmethod
+    def _matches_filter(filt: t.Any, target: t.Any) -> bool:
+        if filt is target:
+            return True
+        orig_ref = getattr(filt, '_copied_from', None)
+        return orig_ref is not None and orig_ref() is target
 
     def remove_filter(self, filter):
         """
@@ -897,11 +1172,20 @@ class BaseTable(ReactiveData, Widget):
             or np.isscalar(filter)
         ):
             filter = transform_reference(filter)
-        self._filters = [(column, filt) for (column, filt) in self._filters
-                         if filt is not filter]
-        for watcher in self._filter_watchers.pop(id(filter), []):
-            owner = watcher.cls if watcher.inst is None else watcher.inst
-            owner.param.unwatch(watcher)
+        removed_ids = {id(filter)}
+        remaining = []
+        for column, filt in self._filters:
+            if self._matches_filter(filt, filter):
+                removed_ids.add(id(filt))
+            else:
+                remaining.append((column, filt))
+        self._filters = remaining
+        for fid in removed_ids:
+            for watcher in self._filter_watchers.pop(fid, []):
+                owner = watcher.cls if watcher.inst is None else watcher.inst
+                owner.param.unwatch(watcher)
+                if isinstance(watcher.fn, _WeakFilterCallback):
+                    watcher.fn._watchers.clear()
         self._update_cds()
 
     def _process_column(self, values: TDataColumn, col: str, df: pd.DataFrame | None = None):
@@ -1815,7 +2099,7 @@ class Tabulator(BaseTable):
         self._configuration = configuration
         self.param.watch(self._update_children, self._content_params)
         self.param.watch(self._clear_selection_remote_pagination, 'value')
-        self.param.watch(lambda e: self.param.trigger("hidden_columns"), 'show_index')
+        self.param.watch(self._update_hidden_columns, 'show_index')
         if click_handler:
             self.on_click(click_handler)
         if edit_handler:
@@ -1823,6 +2107,9 @@ class Tabulator(BaseTable):
         if style is not None:
             self.style._todo = style._todo
         self.param.selection.callable = self._get_selectable
+
+    def _update_hidden_columns(self, event):
+        self.param.trigger('hidden_columns')
 
     @param.depends('value', watch=True, on_init=True)
     def _apply_max_size(self):
@@ -2548,7 +2835,8 @@ class Tabulator(BaseTable):
             ilocs = [] if indices.flush else self.selection.copy()
             inds = indices.indices
         ilocs = self._map_indexes(inds, ilocs, add=selected)
-        if isinstance(self.selectable, int) and not isinstance(self.selectable, bool):
+        if (isinstance(self.selectable, int) and not isinstance(self.selectable, bool)
+                and len(ilocs) > self.selectable):
             ilocs = ilocs[len(ilocs) - self.selectable:]
         self.selection = ilocs  # type: ignore
 

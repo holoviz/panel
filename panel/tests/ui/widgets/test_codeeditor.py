@@ -1,5 +1,6 @@
 import re
 import sys
+import threading
 
 import pytest
 
@@ -8,9 +9,12 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect
 
 from panel.config import config
+from panel.custom import Child, JSComponent, ReactComponent
+from panel.io.document import hold
+from panel.io.state import state
 from panel.layout import Column
 from panel.tests.util import serve_component, wait_until
-from panel.widgets import CodeEditor, TextInput
+from panel.widgets import Button, CodeEditor, TextInput
 
 pytestmark = pytest.mark.ui
 
@@ -465,10 +469,13 @@ def test_code_editor_readonly_tooltip_styled(page):
     _assert_readonly_tooltip(page)
     assert editor.value == "print('Hello')"
 
+    text_input = page.locator(".ace_text-input")
     editor.readonly = False
+    expect(text_input).to_have_js_property("readOnly", False)
     expect(page.locator(".ace_tooltip", has_text="Editing is disabled")).to_have_count(0)
 
     editor.readonly = True
+    expect(text_input).to_have_js_property("readOnly", True)
     page.mouse.click(0, 0)
     _assert_readonly_tooltip(page)
 
@@ -598,6 +605,45 @@ def test_code_editor_focus_cursor_and_goto(page):
     wait_until(lambda: editor.cursor == (2, 6), page)
 
 
+def test_code_editor_threaded_shortcut_commits_before_run(page, monkeypatch, threads):
+    editor = CodeEditor(on_keyup=False, run_key='Ctrl-Enter|Command-Enter')
+    seen = []
+    editor.param.watch(lambda e: seen.append(editor.value), 'run')
+    release = threading.Event()
+    dispatched = threading.Event()
+    process = editor._process_events
+    dispatch = editor._event_coroutine
+
+    def pause(events):
+        if 'code' in events:
+            assert release.wait(10)
+        process(events)
+
+    async def dispatch_shortcut(doc, event):
+        await dispatch(doc, event)
+        dispatched.set()
+
+    # Keep the edit pending until the shortcut flushes it.
+    monkeypatch.setattr(editor, '_debounce', 10000)
+    monkeypatch.setattr(editor, '_process_events', pause)
+    monkeypatch.setattr(editor, '_event_coroutine', dispatch_shortcut)
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.type('x')
+    page.keyboard.press('ControlOrMeta+Enter')
+    try:
+        wait_until(dispatched.is_set, page)
+        # All workers except the one committing the edit must reach the barrier.
+        barrier = threading.Barrier(threads, timeout=5)
+        for _ in range(threads - 1):
+            state._thread_pool.submit(barrier.wait)
+        barrier.wait()
+    finally:
+        release.set()
+    wait_until(lambda: editor.value == 'x' and len(seen) == 1, page)
+    assert seen == ['x']
+
+
 def test_code_editor_shortcuts(page):
     editor = CodeEditor(on_keyup=False, run_key='Ctrl-Enter|Command-Enter', format_key='Shift-Alt-F')
     events = []
@@ -686,6 +732,242 @@ def test_code_editor_completion_after_minus(page, completions):
     wait_until(lambda: editor.value == 'a-revenue', page)
 
 
+def _blocking_completer(items):
+    received = threading.Event()
+    release = threading.Event()
+    prefixes = []
+
+    def complete(prefix):
+        prefixes.append(prefix)
+        received.set()
+        release.wait(5)
+        return [item for item in items if item.startswith(prefix)]
+
+    return complete, received, release, prefixes
+
+
+def _record_completion_replies(page):
+    page.evaluate("""() => {
+        const ace = [...Bokeh.documents[0].all_models].find((m) => 'completions' in m.properties)
+        window.completion_requests = 0
+        window.completion_replies = 0
+        const trigger_event = ace.trigger_event.bind(ace)
+        ace.trigger_event = (event) => {
+            if (event.values?.data?.action === 'complete') window.completion_requests++
+            trigger_event(event)
+        }
+        ace.command.connect((data) => {
+            if (data.command === 'complete') window.completion_replies++
+        })
+    }""")
+
+
+def _wait_for_completion_replies(page):
+    page.wait_for_function('window.completion_replies >= window.completion_requests')
+
+
+def _wait_for_mode(page, language):
+    # Ace fetches the mode, and with it the keywords, from the CDN.
+    ace_editor = page.locator('.ace_editor:not(.ace_autocomplete)').element_handle()
+    page.wait_for_function(
+        '([el, mode]) => el.env.editor.session.$modeId === mode', arg=[ace_editor, f'ace/mode/{language}']
+    )
+
+
+def test_code_editor_completion_refilters_before_next_key(page):
+    editor = CodeEditor(language='sql', completions=['revenue'])
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.type('a-r')
+    expect(page.locator('.ace_autocomplete')).to_contain_text('revenue')
+    # Keys queued in one task run before Ace's refilter timer can fire.
+    page.locator('.ace_editor:not(.ace_autocomplete)').evaluate("""el => {
+        const editor = el.env.editor
+        editor.execCommand('insertstring', 'e')
+        editor.execCommand('insertstring', 'v')
+        editor.completer.insertMatch()
+    }""")
+    wait_until(lambda: editor.value == 'a-revenue', page)
+
+
+def test_code_editor_completion_typed_while_pending(page):
+    complete, received, release, prefixes = _blocking_completer(['growth'])
+    editor = CodeEditor(completions=complete)
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.type('g')
+    assert received.wait(5)
+    page.keyboard.type('ro')
+    release.set()
+    popup = page.locator('.ace_autocomplete')
+    expect(popup).to_be_visible()
+    expect(popup).to_contain_text('growth')
+    assert prefixes[-1] == 'gro'
+    page.keyboard.press('Enter')
+    wait_until(lambda: editor.value == 'growth', page)
+
+
+@pytest.mark.parametrize('language, text, completion', [
+    ('python', 'gro', 'growth'),
+    ('sql', 'reven', 'revenue'),
+])
+def test_code_editor_completion_after_keywords_run_out(page, language, text, completion):
+    complete, received, release, prefixes = _blocking_completer([completion])
+    editor = CodeEditor(language=language, completions=complete)
+    serve_component(page, editor)
+    _wait_for_mode(page, language)
+    page.locator('.ace_content').click()
+    page.keyboard.type(text[0])
+    assert received.wait(5)
+    popup = page.locator('.ace_autocomplete')
+    # The language's keywords show before Python answers, then run out.
+    expect(popup).to_be_visible()
+    page.keyboard.type(text[1:])
+    release.set()
+    expect(popup).to_be_visible()
+    expect(popup).to_contain_text(completion)
+    assert prefixes[-1] == text
+    page.keyboard.press('Enter')
+    wait_until(lambda: editor.value == completion, page)
+
+
+def test_code_editor_completion_pending_does_not_leak_listeners(page):
+    complete, received, release, _ = _blocking_completer(['growth_rate_1'])
+    editor = CodeEditor(completions=complete)
+    serve_component(page, editor)
+    ace_editor = page.locator('.ace_editor:not(.ace_autocomplete)')
+    listeners = "el => el.env.editor.session.doc._eventRegistry.change.length"
+    page.locator('.ace_content').click()
+    baseline = ace_editor.evaluate(listeners)
+    page.keyboard.type('g')
+    assert received.wait(5)
+    page.keyboard.type('rowth_rate_')
+    expect(ace_editor.locator('.ace_content')).to_have_text('growth_rate_', use_inner_text=True)
+    # Only the anchor of the open completion listens for changes.
+    assert ace_editor.evaluate(listeners) == baseline + 1
+    page.keyboard.press('Escape')
+    assert ace_editor.evaluate(listeners) == baseline
+    release.set()
+
+
+@pytest.mark.parametrize('keyboard_accessible', [False, True])
+def test_code_editor_completion_escape_while_pending(page, keyboard_accessible):
+    complete, received, release, prefixes = _blocking_completer(['growth'])
+    editor = CodeEditor(completions=complete, keyboard_accessible=keyboard_accessible)
+    after = TextInput(label="After")
+    serve_component(page, Column(editor, after))
+    _record_completion_replies(page)
+    page.locator('.ace_content').click()
+    expect(page.locator(".ace_editor.ace_focus")).to_have_count(1)
+    # See test_code_editor_keyboard_accessible_escape_then_tab_leaves.
+    page.evaluate("() => new Promise((resolve) => setTimeout(resolve))")
+    page.keyboard.type('gro')
+    assert received.wait(5)
+    page.keyboard.press('Escape')
+    if keyboard_accessible:
+        page.keyboard.press('Tab')
+        page.keyboard.type('x')
+        # The server is blocked on the completion, so check the browser.
+        expect(page.locator('input.bk-input')).to_have_value('x')
+    release.set()
+    page.wait_for_function('window.completion_replies >= 1')
+    expect(page.locator('.ace_autocomplete')).not_to_be_visible()
+    assert prefixes == ['g']
+    if keyboard_accessible:
+        wait_until(lambda: after.value_input == 'x', page)
+        assert editor.value == 'gro'
+    else:
+        page.keyboard.press('Enter')
+        wait_until(lambda: editor.value == 'gro\n', page)
+
+
+@pytest.mark.parametrize('key, expected', [
+    ('End', 'result = g + rev\n'),
+    ('Shift+End', 'result = g\n'),
+])
+def test_code_editor_completion_navigate_away_while_pending(page, key, expected):
+    complete, received, release, prefixes = _blocking_completer(['growth', 'reversed'])
+    editor = CodeEditor(value='result =  + rev', language='python', completions=complete)
+    serve_component(page, editor)
+    _wait_for_mode(page, 'python')
+    _record_completion_replies(page)
+    page.locator('.ace_content').click()
+    page.keyboard.press('End')
+    for _ in range(6):
+        page.keyboard.press('ArrowLeft')
+    page.keyboard.type('g')
+    assert received.wait(5)
+    page.keyboard.press(key)
+    release.set()
+    _wait_for_completion_replies(page)
+    expect(page.locator('.ace_autocomplete')).not_to_be_visible()
+    page.keyboard.press('Enter')
+    wait_until(lambda: editor.value == expected, page)
+    assert prefixes == ['g']
+
+
+def test_code_editor_completion_exact_keyword_typed_while_pending(page):
+    complete, received, release, _ = _blocking_completer(['passenger'])
+    editor = CodeEditor(language='python', completions=complete)
+    serve_component(page, editor)
+    _wait_for_mode(page, 'python')
+    _record_completion_replies(page)
+    page.locator('.ace_content').click()
+    page.keyboard.type('p')
+    assert received.wait(5)
+    page.keyboard.type('ass')
+    page.keyboard.press('Enter')
+    release.set()
+    _wait_for_completion_replies(page)
+    expect(page.locator('.ace_autocomplete')).not_to_be_visible()
+    wait_until(lambda: editor.value == 'pass\n', page)
+
+
+@pytest.mark.parametrize('key', ['Enter', 'Tab'])
+def test_code_editor_completion_accept_exact_keyword_while_pending(page, key):
+    complete, received, release, _ = _blocking_completer(['selection'])
+    editor = CodeEditor(language='sql', completions=complete)
+    serve_component(page, editor)
+    _wait_for_mode(page, 'sql')
+    _record_completion_replies(page)
+    page.locator('.ace_content').click()
+    page.keyboard.type('s')
+    assert received.wait(5)
+    page.keyboard.type('elec')
+    popup = page.locator('.ace_autocomplete')
+    expect(popup).to_contain_text('select')
+    page.keyboard.press(key)
+    release.set()
+    _wait_for_completion_replies(page)
+    expect(popup).not_to_be_visible()
+    page.keyboard.press('Enter')
+    wait_until(lambda: editor.value == 'select\n', page)
+
+
+@pytest.mark.parametrize('edit', ['indent', 'paste'])
+def test_code_editor_completion_new_word_while_pending(page, edit):
+    complete, received, release, prefixes = _blocking_completer(['growth', 'revenue'])
+    editor = CodeEditor(completions=complete)
+    serve_component(page, editor)
+    page.locator('.ace_content').click()
+    page.keyboard.type('g')
+    assert received.wait(5)
+    if edit == 'indent':
+        page.keyboard.press('Tab')
+        page.keyboard.type('rev')
+    else:
+        page.locator('.ace_editor:not(.ace_autocomplete)').evaluate(
+            "el => el.env.editor.onPaste(' + rev')"
+        )
+    release.set()
+    popup = page.locator('.ace_autocomplete')
+    expect(popup).to_contain_text('revenue')
+    assert prefixes[-1] == 'rev'
+    page.keyboard.press('Enter')
+    expected = r'g\s+revenue' if edit == 'indent' else r'g \+ revenue'
+    wait_until(lambda: re.fullmatch(expected, editor.value) is not None, page)
+
+
 def test_code_editor_format_with_completion_open(page):
     editor = CodeEditor(on_keyup=False, format_key='Shift-Alt-F', completions=['print'])
     editor.param.watch(lambda event: editor.replace(editor.value.upper()), 'format')
@@ -698,3 +980,91 @@ def test_code_editor_format_with_completion_open(page):
     expect(page.locator('.ace_autocomplete')).not_to_be_visible()
     page.keyboard.press('ControlOrMeta+z')
     wait_until(lambda: editor.value_input == 'pr', page)
+
+
+class JSHolder(JSComponent):
+
+    child = Child()
+
+    _esm = """
+    export function render({ model }) {
+      return model.get_child('child')
+    }"""
+
+
+class ReactHolder(ReactComponent):
+
+    child = Child()
+
+    _esm = """
+    export function render({ model }) {
+      return <div>{model.get_child('child')}</div>
+    }"""
+
+
+_RECORD_ACE_VIEWS = """
+(editor_id) => {
+  const views = (view) => [view, ...(view.child_views ?? []).flatMap(views)]
+  const ace_view = Object.values(Bokeh.index).flatMap(views).find((view) => view.model.id === editor_id)
+  const proto = ace_view.constructor.prototype
+  const connect_signals = proto.connect_signals
+  window.__ace_views = [ace_view]
+  proto.connect_signals = function() {
+    window.__ace_views.push(this)
+    return connect_signals.call(this)
+  }
+}
+"""
+
+
+@pytest.mark.parametrize('holder_type', [JSHolder, ReactHolder, Column])
+def test_code_editor_undo_after_move_with_view_built_for_removed_parent(page, holder_type):
+    editor = CodeEditor(value='one two', on_keyup=True)
+    holder = holder_type()
+    source = Column(editor, css_classes=['source'])
+    dest = Column(css_classes=['dest'])
+    button = Button(label='Race')
+
+    def race(event):
+        # One patch: the holder starts building a view for the editor and
+        # is removed before that build finishes.
+        with hold():
+            if isinstance(holder, Column):
+                holder.append(editor)
+            else:
+                holder.child = editor
+            layout.remove(holder)
+
+    button.on_click(race)
+    layout = Column(button, holder, source, dest)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    msgs, _ = serve_component(page, layout)
+    expect(page.locator('.source .ace_content')).to_have_count(1)
+
+    source.clear()
+    dest.append(editor)
+    ace_input = page.locator('.dest .ace_content')
+    expect(ace_input).to_have_count(1)
+    expect(page.locator('.source .ace_content')).to_have_count(0)
+
+    editor_id = editor._models[next(iter(editor._models))][0].ref['id']
+    page.evaluate(_RECORD_ACE_VIEWS, editor_id)
+    page.locator('button').click()
+    wait_until(lambda: holder not in layout, page)
+    expect(page.locator('.ace_content')).to_have_count(1)
+
+    ace_input.click()
+    page.keyboard.press('End')
+    page.keyboard.type('!')
+    wait_until(lambda: editor.value == editor.value_input == 'one two!', page)
+    editor.replace('X', start=(0, 0), end=(0, 3))
+    wait_until(lambda: editor.value_input == 'X two!', page)
+    for expected in ('one two!', 'one two'):
+        page.keyboard.press('ControlOrMeta+z')
+        wait_until(lambda expected=expected: editor.value_input == expected, page)
+
+    assert errors == []
+    assert [str(msg) for msg in msgs if msg.type == 'error'] == []
+    live = page.evaluate('window.__ace_views.filter((view) => !view.is_destroyed).length')
+    assert live == 1

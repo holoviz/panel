@@ -6,6 +6,7 @@ from __future__ import annotations
 import difflib
 import json
 import sys
+import threading
 import typing as t
 import weakref
 
@@ -94,6 +95,10 @@ def assert_target_syncable(
                 "It requires a live Python kernel to have an effect."
             )
 
+# Guards registering and unregistering links in Callback.registry
+_REGISTRY_LOCK = threading.Lock()
+
+
 class Callback(param.Parameterized):
     """
     A Callback defines some callback to be triggered when a property
@@ -159,17 +164,20 @@ class Callback(param.Parameterized):
         """
         Registers the Callback
         """
-        if Callback._process_callbacks not in Viewable._preprocessing_hooks:
-            Viewable._preprocessing_hooks.append(Callback._process_callbacks)
+        with _REGISTRY_LOCK:
+            if Callback._process_callbacks not in Viewable._preprocessing_hooks:
+                Viewable._preprocessing_hooks.append(Callback._process_callbacks)
+        self._register()
 
+    def _register(self) -> None:
         source = self.source
         if source is None:
             return
-        if source in self.registry:
-            links = self.registry[source]
-            params = {
-                k: v for k, v in self.param.values().items() if k != 'name'
-            }
+        params = {
+            k: v for k, v in self.param.values().items() if k != 'name'
+        }
+        with _REGISTRY_LOCK:
+            links = self.registry.get(source, [])
             for link in links:
                 link_params = {
                     k: v for k, v in link.param.values().items() if k != 'name'
@@ -179,9 +187,9 @@ class Callback(param.Parameterized):
                 elif (type(link) is type(self) and link.source is source
                     and link.target is self.target and params == link_params):
                     return
-            self.registry[source].append(self)
-        else:
-            self.registry[source] = [self]
+            # Replaced rather than appended to, so that readers can
+            # iterate a list without holding the lock
+            self.registry[source] = [*links, self]
 
     def unwatch(self) -> None:
         """
@@ -190,12 +198,16 @@ class Callback(param.Parameterized):
         applied to a rendered model, it will not be removed from that
         model automatically.
         """
+        self._unregister()
+
+    def _unregister(self) -> None:
         source = self.source
         if source is None:
             return
-        callbacks = self.registry.get(source, [])
-        if self in callbacks:
-            callbacks.remove(self)
+        with _REGISTRY_LOCK:
+            links = self.registry.get(source, [])
+            if self in links:
+                self.registry[source] = [link for link in links if link is not self]
 
     @classmethod
     def register_callback(cls, callback: type[CallbackGenerator]) -> None:
@@ -208,6 +220,15 @@ class Callback(param.Parameterized):
     @property
     def source(self) -> Reactive | None:
         return self._source() if self._source else None
+
+    @classmethod
+    def _registry_items(cls) -> list[tuple[Reactive | BkModel, list[Callback]]]:
+        # Iterating the WeakKeyDictionary itself fails when another
+        # session registers a link or a source is collected meanwhile
+        return [
+            (src, links) for ref, links in cls.registry.data.copy().items()
+            if (src := ref()) is not None
+        ]
 
     @classmethod
     def _links_new_objects(cls, changed: Viewable, ref: str, old_models) -> bool:
@@ -241,7 +262,7 @@ class Callback(param.Parameterized):
             return False
         return any(
             id(src) in added or id(getattr(link, 'target', None)) in added
-            for src, links in list(cls.registry.items()) for link in links
+            for src, links in cls._registry_items() for link in links
         )
 
     @classmethod
@@ -258,7 +279,7 @@ class Callback(param.Parameterized):
             inspect = root_view.select(Viewable)
             if ref in changed._models:
                 inspect += changed._models[ref][0].select({'type' : BkModel})
-            targets = [link.target for links in cls.registry.values() for link in links if isinstance(link, Link)]
+            targets = [link.target for _, links in cls._registry_items() for link in links if isinstance(link, Link)]
             if not any(m in cls.registry or m in targets for m in inspect):
                 return
 
@@ -363,36 +384,12 @@ class Link(Callback):
         Registers the Link
         """
         self.init()
-        source = self.source
-        if source is None:
-            return
-
-        if source in self.registry:
-            links = self.registry[source]
-            params = {
-                k: v for k, v in self.param.values().items() if k != 'name'
-            }
-            for link in links:
-                link_params = {
-                    k: v for k, v in link.param.values().items() if k != 'name'
-                }
-                if (type(link) is type(self) and link.source is source
-                    and link.target is self.target and params == link_params):
-                    return
-            self.registry[source].append(self)
-        else:
-            self.registry[source] = [self]
 
     def unlink(self) -> None:
         """
         Unregisters the Link
         """
-        source = self.source
-        if source is None:
-            return
-        links = self.registry.get(source, [])
-        if self in links:
-            links.remove(self)
+        self._unregister()
 
 
 
