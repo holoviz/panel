@@ -995,12 +995,16 @@ class BaseTable(ReactiveData, Widget):
             df, getattr(self, 'filters', []), getattr(self, 'header_filters', {}) or {}
         )
 
-    def _get_header_filters(self, df: pd.DataFrame) -> list[pd.Series | np.ndarray]:
+    def _get_header_filters(
+        self, df: pd.DataFrame, columns: Sequence[str] | None = None
+    ) -> list[pd.Series | np.ndarray]:
         filters = []
         header_filters = getattr(self, 'header_filters', None)
         filt_def = header_filters if isinstance(header_filters, dict) else {}
         for filt in getattr(self, 'filters', []):
             col_name = filt['field']
+            if columns is not None and col_name not in columns:
+                continue
             op = filt['type']
             val = filt['value']
             if col_name in df.columns:
@@ -2208,7 +2212,9 @@ class Tabulator(BaseTable):
 
             if indexed:
                 import pandas as pd
-                filters = self._get_header_filters(pd.DataFrame({event.column: [event.value]}))
+                filters = self._get_header_filters(
+                    pd.DataFrame({event.column: [event.value]}), columns=(event.column,)
+                )
             else:
                 filter_df = frame_from_columns({event.column: [event.value]}, self.value)
                 exprs = self._header_filter_exprs(filter_df)
@@ -2219,8 +2225,9 @@ class Tabulator(BaseTable):
             # row range _update_column assumes it is writing (the full
             # column, or - for remote pagination - the full current page).
             # Track it so the mask keeps it included.
-            if filters and not filters[0].any():
-                self._edited_indexes.append(idx)
+            if filters and any(not f.any() for f in filters):
+                if idx not in self._edited_indexes:
+                    self._edited_indexes.append(idx)
 
             # Firing on_edit is deferred to _update_column, which is where
             # this same edit's value actually lands in self.value once the
@@ -2293,6 +2300,10 @@ class Tabulator(BaseTable):
                 # update to config
                 return
         model.configuration = self._get_configuration(model.columns)
+        if event.name == 'value':
+            model.editable = not self.disabled and not (
+                self.hierarchical and has_index(self.value) and self.value.index.nlevels > 1
+            )
 
     def _process_data(self, data):
         # Extending _process_data to cover the case when header filters are
@@ -2308,13 +2319,18 @@ class Tabulator(BaseTable):
 
         import pandas as pd
         df = pd.DataFrame(data)
+        if self.pagination == 'remote' and has_index(self._processed):
+            nrows = self.page_size or self.initial_page_size
+            start = (self.page - 1) * nrows
+            if len(df) == len(self._processed.iloc[start:start+nrows]):
+                return super()._process_data(data)
         filters = self._get_header_filters(df) if self.pagination == 'remote' else []
         if filters:
             mask = filters[0]
             for f in filters:
                 mask &= f
             if self._edited_indexes:
-                edited_mask = (df[self.value.index.name or 'index'].isin(self._edited_indexes))
+                edited_mask = df[self.value.index.name or 'index'].isin(self._edited_indexes)
                 mask = mask | edited_mask
             df = df[mask]
         data = {
@@ -2786,6 +2802,20 @@ class Tabulator(BaseTable):
                 self._processed.loc[index, column] = array
             else:
                 self._processed[column] = array
+        if remote and self.filters:
+            import pandas as pd
+            col_filters = self._get_header_filters(
+                pd.DataFrame({column: array}), columns=(column,)
+            )
+            if col_filters:
+                mask = np.ones(len(array), dtype=bool)
+                for f in col_filters:
+                    if hasattr(f, 'fillna'):
+                        f = f.fillna(False)
+                    mask &= np.asarray(f, dtype=bool)
+                for idx in index[~mask]:
+                    if idx not in self._edited_indexes:
+                        self._edited_indexes.append(idx)
         self._fire_pending_edits(column, index)
 
     def _map_indexes(self, indexes: list[int], existing: list[int] = [], add: bool = True) -> list[int]:
@@ -2875,7 +2905,9 @@ class Tabulator(BaseTable):
                 ]
         params = Reactive._process_param_change(self, params)
         if 'disabled' in params:
-            params['editable'] = not params.pop('disabled') and len(self.indexes) <= 1
+            params['editable'] = not params.pop('disabled') and not (
+                self.hierarchical and has_index(self.value) and self.value.index.nlevels > 1
+            )
         if 'frozen_rows' in params:
             length = self._length
             params['frozen_rows'] = [
