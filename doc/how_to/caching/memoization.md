@@ -44,6 +44,23 @@ def fetch_data(url):
 pn.ui.Column(select, pn.bind(pn.ui.Tabulator, pn.bind(fetch_data, select), page_size=10))
 ```
 
+## Disabling Caching
+
+Set `max_items=0` to call the function on every invocation without caching its
+result. This lets an application use a cache size from configuration, including
+zero, without replacing its decorators:
+
+```python
+@pn.cache(max_items=0)
+def load_data(path):
+    return pd.read_csv(path)
+```
+
+Disabled calls skip argument hashing and do not create memory cache entries or
+disk cache directories. Async functions remain awaitable and `.clear()` remains
+available. The size must be a non-negative integer, or `None` for an unlimited
+cache. The setting is chosen when the function is decorated.
+
 ## Caching Functions with Dependencies
 
 The `pn.cache` decorator can easily be combined with `pn.depends` to speed up the rendering of your reactive components:
