@@ -166,6 +166,16 @@ class SingleSelectBase(SelectBase):
                 lambda x: x.value, 'value', 'cb_obj.value')
 
 
+class _SelectValue(param.Parameter):
+    """A select value validated against the widget's current options."""
+
+    def _validate(self, val):
+        super()._validate(val)
+        owner = self.owner
+        if owner is not None and not isinstance(owner, type):
+            owner._validate_value(val)
+
+
 class Select(SingleSelectBase):
     """
     The `Select` widget allows selecting a value from a list or dictionary of
@@ -181,6 +191,8 @@ class Select(SingleSelectBase):
 
     >>> Select(name='Study', options=['Biology', 'Chemistry', 'Physics'])
     """
+
+    value = _SelectValue(default=None)
 
     description = param.String(default=None, doc="""
         A description of the widget, which will be displayed as a tooltip.""")
@@ -235,6 +247,17 @@ class Select(SingleSelectBase):
         ])
         self._validate_options_groups()
         self._validate_disabled_options()
+        self._validate_value(self.value)
+
+    def _validate_value(self, value: t.Any) -> None:
+        if value is None:
+            return
+        values = self.values
+        if values and not isIn(value, values):
+            raise ValueError(
+                f'{type(self).__name__} value {value!r} is not one of the '
+                f'options: {values!r}.'
+            )
 
     def _init_params(self) -> dict[str, t.Any]:
         params = super()._init_params()
