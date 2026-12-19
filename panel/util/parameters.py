@@ -94,31 +94,33 @@ def _init_parameter(obj: param.Parameterized, name: str, p: param.Parameter) -> 
     return private.params[name]
 
 
-def _locked_parameters(parameterized: param.Parameterized) -> list[tuple]:
+def _locked_parameters(parameterized: param.Parameterized | type[param.Parameterized]) -> list[tuple]:
     # Only touch the locked parameters: this runs on every value sync and
     # toggling every parameter of a widget dominated its cost.
     private = parameterized._param__private
-    owned = private.params if private.initialized else {}
     locked = []
     for name, p in parameterized.param.objects("existing").items():
         if not (p.readonly or p.constant):
             continue
-        had_copy = name in owned
-        p = parameterized.param[name] if private.initialized else _init_parameter(parameterized, name, p)
+        had_copy = p.owner is parameterized
+        if isinstance(parameterized, type) or private.initialized:
+            p = parameterized.param[name]
+        else:
+            p = _init_parameter(parameterized, name, p)
         locked.append((name, p, p.readonly, p.constant, had_copy))
     return locked
 
 
 def _set_readonly_flags(
-    parameterized: param.Parameterized, locked: list[tuple], events: list[tuple], *, restore: bool,
+    parameterized: param.Parameterized | type[param.Parameterized],
+    locked: list[tuple], events: list[tuple], *, restore: bool,
 ) -> BaseException | None:
-    # Copies created here that got bound to a reference stay writable so
-    # the reference can keep updating them (panel-material-ui<0.17 links
-    # Page.busy this way).
+    # Param cannot update a readonly reference, even if Reactive made the
+    # copy before this edit (panel-material-ui<0.17 binds Page.busy this way).
     refs = getattr(parameterized._param__private, 'refs', {})
     error = None
     for name, p, readonly, constant, had_copy in locked:
-        if restore and not had_copy and name in refs:
+        if restore and name in refs and p.owner is parameterized and (readonly or not had_copy):
             continue
         for attr, original in (('readonly', readonly), ('constant', constant)):
             value = original if restore else False
@@ -138,7 +140,7 @@ def _set_readonly_flags(
 # This functionality should be contributed to param
 # See https://github.com/holoviz/param/issues/379
 @contextmanager
-def edit_readonly(parameterized: param.Parameterized) -> Iterator:
+def edit_readonly(parameterized: param.Parameterized | type[param.Parameterized]) -> Iterator:
     """
     Temporarily set parameters on Parameterized object to readonly=False
     to allow editing them.

@@ -7,7 +7,7 @@ import param
 import pytest
 
 from panel import widgets
-from panel.io import block_comm
+from panel.io import block_comm, state
 from panel.layout import Row
 from panel.links import CallbackGenerator
 from panel.tests.util import check_layoutable_properties
@@ -33,12 +33,15 @@ all_widgets = [
 @pytest.mark.parametrize(('material', 'kind'), [
     (False, 'RangeSlider'), (True, 'RangeSlider'),
     (False, 'DatetimeRangeSlider'), (True, 'DatetimeRangeSlider'),
-    (True, 'CheckButtonGroup'),
+    (True, 'CheckButtonGroup'), (True, 'Page'),
 ])
-def test_concurrent_widget_construction(monkeypatch, panel_ui, material, kind):
+def test_concurrent_component_construction(monkeypatch, panel_ui, material, kind):
     """Constructors must not unlock a class parameter while initializing their own values."""
     cls = getattr(panel_ui if material else widgets, kind)
-    if kind == 'CheckButtonGroup':
+    if kind == 'Page':
+        params = {}
+        name, expected = 'busy', state.busy
+    elif kind == 'CheckButtonGroup':
         params = {'options': ['a', 'b'], 'value': ['b']}
         name, expected = 'active', [1]
     else:

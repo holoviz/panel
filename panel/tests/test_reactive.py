@@ -25,6 +25,7 @@ from panel.io.state import set_curdoc, state
 from panel.layout import Column, Tabs, WidgetBox
 from panel.pane import Markdown
 from panel.reactive import Reactive, ReactiveHTML, drop_default_properties
+from panel.util import edit_readonly
 from panel.viewable import Viewable
 from panel.widgets import (
     Button, Checkbox, IntInput, IntRangeSlider, IntSlider, RangeSlider,
@@ -1345,6 +1346,23 @@ def test_reactive_attribute_no_name(document, comm):
     component.get_root(document, comm)
     # Should not error out
     component.groups = []
+
+
+def test_refs_enabled_before_super_in_edit_readonly():
+    class Custom(Reactive):
+        value = param.String(default='', constant=True)
+
+        def __init__(self, **params):
+            with edit_readonly(self):
+                super().__init__(**params)
+
+    source = TextInput(value='initial')
+    obj = Custom()
+    with edit_readonly(obj):
+        obj.value = source.param.value
+        source.value = 'updated'
+        assert obj.value == 'updated'
+    assert obj.param.value.constant
 
 
 def test_refs_enabled_for_parameter_added_after_instantiation():
