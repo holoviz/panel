@@ -16,6 +16,7 @@ import weakref
 
 from collections import deque
 from contextlib import ExitStack, contextmanager, nullcontext
+from copy import copy
 from functools import partial, wraps
 from weakref import WeakKeyDictionary
 
@@ -1594,6 +1595,15 @@ def _trigger_on_change(self: DocumentCallbackManager, event: DocumentChangedEven
     _invoke_change_callbacks(doc, event)
 
 def _invoke_change_callbacks(doc: Document, event: DocumentChangedEvent) -> None:
+    notebook = getattr(doc, '_panel_notebook_patches', None)
+    if notebook is not None and isinstance(event, DocumentPatchedEvent):
+        comm_id, patches = notebook
+        if event.setter != comm_id:
+            # Queue before user callbacks can make further changes or push the document.
+            patch = copy(event)
+            patch.callback_invoker = None
+            with _document_hold(doc).lock:
+                _combine_document_events(patch, patches)
     if event.callback_invoker is not None:
         invoke_with_curdoc(doc, event.callback_invoker)
 
