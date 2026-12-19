@@ -64,7 +64,7 @@ from .util.dataframe import (
     ROW_INDEX, coerce_frame, column_names, column_to_numpy, concat_rows,
     copy_data, has_index, is_indexless, patch_rows, set_values, to_column_data,
 )
-from .util.parameters import watch_ref_weakly, watch_weakly
+from .util.parameters import _init_parameter, watch_ref_weakly, watch_weakly
 from .viewable import (
     _SYNC_CLOCK, Child, Children, Layoutable, Renderable, Viewable,
 )
@@ -1038,12 +1038,26 @@ class Reactive(Syncable, Viewable):
         # Class Parameters are shared by all instances so refs only have to
         # be enabled once per class; the count catches Parameters added to
         # the class afterwards via cls.param.add_parameter.
-        if cls.__dict__.get('_refs_enabled') != len(pobjs):
+        count, readonly = cls.__dict__.get('_refs_enabled', (None, ()))
+        if count != len(pobjs):
             no_refs = cls._param__private.explicit_no_refs
+            readonly = []
             for name, pobj in pobjs.items():
                 if name not in no_refs and not isinstance(pobj, Child):
                     pobj.allow_refs = True
-            cls._refs_enabled = len(pobjs)
+                if pobj.readonly:
+                    readonly.append((name, pobj))
+            cls._refs_enabled = (len(pobjs), readonly)
+
+        # edit_readonly may have made copies before references were enabled.
+        private = self.__dict__.get('_param__private')
+        if private is not None:
+            for name, pobj in private.params.items():
+                pobj.allow_refs = pobjs[name].allow_refs
+        # Material components edit existing parameters in on_init callbacks.
+        for name, pobj in readonly:
+            _init_parameter(self, name, pobj)
+
         if refs is not None:
             self._refs = refs
             if iscoroutinefunction(refs):
