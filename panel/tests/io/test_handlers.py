@@ -20,7 +20,7 @@ from panel.config import config
 from panel.io.handlers import (
     FunctionHandler, NotebookHandler, PanelCodeRunner, ScriptHandler,
     _create_copy_button, _isolate_pyplot, _patch_ipython_display, _ScriptLock,
-    capture_code_cell, extract_code, parse_notebook,
+    capture_code_cell, extract_code, parse_notebook, run_app,
 )
 from panel.io.state import state
 from panel.layout import Column
@@ -120,34 +120,40 @@ def script_lock(monkeypatch):
     return lock
 
 
-def test_script_sessions_share_process_state(tmp_path, script_lock):
+def test_script_sessions_share_process_state(tmp_path, script_lock, monkeypatch):
     """The first session can finish while another still needs the script's globals."""
     path = tmp_path / 'app.py'
     path.write_text(dedent('''
         import sys
         import panel as pn
-        from bokeh.io import curdoc
+        import bokeh.io as io
 
-        doc = curdoc()
+        doc = io.curdoc()
         pn.extension('tabulator', sizing_mode=doc.mode)
         assert 'tabulator' in pn.state._extensions
         doc.started.set()
         assert doc.finish.wait(10)
+        io.show(doc.mode)
         doc.result = (pn.state.curdoc, pn.config.sizing_mode, sys.argv, sys.path[:2])
     '''))
-    handler = ScriptHandler(filename=path, argv=['--flag'])
+    outside = []
+    monkeypatch.setattr(io, 'show', outside.append)
     docs = [Document(), Document()]
-    for doc, mode in zip(docs, ['stretch_width', 'fixed']):
+    handlers = [ScriptHandler(filename=path, argv=['--flag']) for _ in docs]
+    for doc, handler, mode in zip(docs, handlers, ['stretch_width', 'fixed']):
         doc.mode = mode
+        doc.shown = []
+        handler._loggers['show'] = doc.shown.append
         doc.started = threading.Event()
         doc.finish = threading.Event()
     old_path, old_argv, old_show = sys.path.copy(), sys.argv.copy(), io.show
     with ThreadPoolExecutor(max_workers=2) as pool:
         try:
-            first = pool.submit(handler.modify_document, docs[0])
+            first = pool.submit(handlers[0].modify_document, docs[0])
             assert docs[0].started.wait(5)
-            second = pool.submit(handler.modify_document, docs[1])
+            second = pool.submit(handlers[1].modify_document, docs[1])
             assert docs[1].started.wait(5)
+            io.show('outside')
             docs[0].finish.set()
             first.result(timeout=5)
             assert io.show is not old_show
@@ -155,20 +161,92 @@ def test_script_sessions_share_process_state(tmp_path, script_lock):
             for doc in docs:
                 doc.finish.set()
         second.result(timeout=5)
+    assert outside == ['outside']
     for doc in docs:
+        assert doc.shown == [doc.mode]
         assert doc.result == (doc, doc.mode, ['app.py', '--flag'], [str(tmp_path), old_path[0]])
     assert sys.path == old_path
     assert sys.argv == old_argv
     assert io.show is old_show
 
 
-@pytest.mark.parametrize(('runner_type', 'filename', 'args'), [
-    (PanelCodeRunner, 'other.py', []),
-    (PanelCodeRunner, 'app.py', ['different']),
-    (code_runner.CodeRunner, 'app.py', []),
+@pytest.mark.parametrize('before_run', [True, False])
+def test_script_session_errors_are_independent(tmp_path, script_lock, before_run):
+    """Bokeh checks failed after modify_document, even if a peer has since started."""
+    path = tmp_path / 'app.py'
+    path.write_text(dedent('''
+        from bokeh.io import curdoc
+        doc = curdoc()
+        if doc.fail:
+            raise ValueError('bad session')
+        doc.pause()
+        doc.title = 'finished'
+    '''))
+    handler = ScriptHandler(filename=path)
+    good, bad = Document(), Document()
+    good.fail, bad.fail = False, True
+    started, finish = threading.Event(), threading.Event()
+
+    def pause():
+        started.set()
+        assert finish.wait(10)
+
+    good.pause = pause
+
+    def succeed():
+        if before_run:
+            module = handler._runner.new_module()
+            pause()
+            run_app(handler, module, good)
+        else:
+            handler.modify_document(good)
+        assert good.title == 'finished'
+        assert not handler.failed
+        assert handler.error is handler.error_detail is None
+        assert handler.url_path() == '/app'
+        handler.modify_document(good)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        other = pool.submit(succeed)
+        try:
+            assert started.wait(5)
+            handler.modify_document(bad)
+        finally:
+            finish.set()
+        other.result(timeout=5)
+    assert handler.failed
+    assert 'bad session' in handler.error
+    assert 'ValueError: bad session' in handler.error_detail
+    handler.modify_document(good)
+    assert not handler.failed
+
+
+def test_reload_preserves_script_lock():
+    check_call([sys.executable, '-c', dedent('''
+        import importlib
+        import sys
+        from bokeh.application.handlers import code_runner
+        from panel.io import handlers
+
+        sys._is_gil_enabled = lambda: False
+        importlib.reload(handlers)
+        lock = code_runner._PROCESS_GLOBALS_LOCK
+        importlib.reload(handlers)
+        assert code_runner._PROCESS_GLOBALS_LOCK is lock
+        with handlers._script_state('app.py', []):
+            assert not lock._exclusive
+    ''')])
+
+
+@pytest.mark.parametrize(('runner_type', 'filename', 'args', 'settings'), [
+    (PanelCodeRunner, 'other.py', [], {}),
+    (PanelCodeRunner, 'app.py', ['different'], {}),
+    (code_runner.CodeRunner, 'app.py', [], {}),
+    (PanelCodeRunner, 'app.py', [], {'autoreload': True}),
+    (PanelCodeRunner, 'app.py', [], {'profiler': 'pyinstrument'}),
 ])
-def test_queued_script_runs_before_later_sessions(tmp_path, script_lock, monkeypatch, runner_type, filename, args):
-    """Neither a different app nor a plain Bokeh runner can be starved by new sessions."""
+def test_queued_script_runs_before_later_sessions(tmp_path, script_lock, monkeypatch, runner_type, filename, args, settings):
+    """A different app or an exclusive run cannot be starved by new sessions."""
     path = tmp_path / 'app.py'
     first = PanelCodeRunner('pass', path, [])
     other = runner_type('pass', tmp_path / filename, args)
@@ -194,7 +272,7 @@ def test_queued_script_runs_before_later_sessions(tmp_path, script_lock, monkeyp
         assert waiting.wait(5)
         check('first')
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with config.set(**settings), ThreadPoolExecutor(max_workers=2) as pool:
         first.run(first.new_module(), queue_sessions)
     assert not first.failed, first.error
     assert order == [('first', ['app.py']), ('other', [filename, *args]), ('later', ['app.py'])]
@@ -407,6 +485,20 @@ def _notebook_handler(tmp_path, name, source):
     cell = nbformat.v4.new_code_cell(source)
     nbformat.write(nbformat.v4.new_notebook(cells=[cell]), path)
     return NotebookHandler(filename=str(path))
+
+
+@nbformat_available
+def test_notebook_script_is_exclusive(tmp_path, script_lock):
+    pytest.importorskip('nbconvert')
+    handler = _notebook_handler(tmp_path, 'exclusive', dedent('''
+        from bokeh.application.handlers import code_runner
+        from bokeh.io import curdoc
+        curdoc().exclusive = code_runner._PROCESS_GLOBALS_LOCK._exclusive
+    '''))
+    doc = Document()
+    handler.modify_document(doc)
+    assert not handler.failed, handler.error
+    assert doc.exclusive == 1
 
 
 @nbformat_available

@@ -104,7 +104,7 @@ def _patch_ipython_display():
 def _script_state(path: PathLike, argv: Sequence[str]) -> Iterator[None]:
     lock = code_runner._PROCESS_GLOBALS_LOCK
     if (
-        isinstance(lock, _ScriptLock) and not config.autoreload and not config.profiler
+        hasattr(lock, 'run') and not config.autoreload and not config.profiler
         and _CELL_DISPLAY_RUN.get() is None
     ):
         with lock.run(path, argv):
@@ -497,7 +497,6 @@ def run_app(handler, module, doc: Document, post_run=None, allow_empty: bool = F
                     resolve_role('traceback')(
                         traceback=error_message, margin=5, sizing_mode='stretch_width'
                     ).servable()
-            # A transient runner.error can belong to another session of this script.
             elif runner is None or module is None:
                 if runner is None:
                     error, detail = 'Missing runner', 'Application handler did not provide a way to run the application.'
@@ -718,11 +717,41 @@ class _ScriptLock:
 
 # Bokeh 3.10 enters this lock as a context manager. Its own runners need
 # exclusive access, even if the first Panel thread has already returned.
-if hasattr(sys, '_is_gil_enabled') and not sys._is_gil_enabled():
+if (
+    hasattr(sys, '_is_gil_enabled') and not sys._is_gil_enabled()
+    and hasattr(code_runner._PROCESS_GLOBALS_LOCK, 'acquire')
+):
     code_runner._PROCESS_GLOBALS_LOCK = _ScriptLock(code_runner._PROCESS_GLOBALS_LOCK)  # type: ignore[assignment]
 
 
 class PanelCodeRunner(CodeRunner):
+
+    def reset_run_errors(self) -> None:
+        # Bokeh calls this in __init__ and before building each session's module.
+        if not hasattr(self, '_session'):
+            self._session = threading.local()
+        else:
+            self._session.failure = None
+        self._last_failure: Handler | None = None
+
+    @property
+    def _failure(self) -> Handler | None:
+        # Threads that have not run the script can inspect its latest result.
+        return getattr(self._session, 'failure', self._last_failure)
+
+    @property
+    def failed(self) -> bool:
+        return self._code is None or self._failure is not None
+
+    @property
+    def error(self) -> str | None:
+        failure = self._failure
+        return self._permanent_error if failure is None else failure.error
+
+    @property
+    def error_detail(self) -> str | None:
+        failure = self._failure
+        return self._permanent_error_detail if failure is None else failure.error_detail
 
     def run(self, module: ModuleType, post_check: Callable[[], None] | None = None) -> None:
         """
@@ -735,13 +764,18 @@ class PanelCodeRunner(CodeRunner):
         assert self._code is not None
 
         with _script_state(self._path, self._argv):
+            failure = None
             try:
                 exec(self._code, module.__dict__)
                 if post_check:
                     post_check()
             except Exception as e:
-                autoreload_handle_exception(self, module, e)
+                result = Handler()
+                autoreload_handle_exception(result, module, e)
+                if result.failed:
+                    failure = result
             finally:
+                self._session.failure = self._last_failure = failure
                 self.ran = True
 
 

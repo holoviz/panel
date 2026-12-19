@@ -989,37 +989,45 @@ class panel_extension(_pyviz_extension):
             else:
                 setattr(config, k, v)
 
+        if 'holoviews' in sys.modules:
+            import holoviews as hv
+            import holoviews.plotting.bokeh  # noqa
+        else:
+            hv = None
+
         with self._registration_lock:
             loaded = self._loaded
             panel_extension._loaded = True
 
-        # Short circuit pyvista extension load if VTK is already initialized
-        if loaded and args == ('vtk',) and 'vtk' in self._loaded_extensions:
-            curframe = inspect.currentframe()
-            calframe = inspect.getouterframes(curframe, 2)
-            if len(calframe) >= 3 and 'pyvista' in calframe[2].filename:
-                return
+            # Short circuit pyvista extension load if VTK is already initialized
+            if loaded and args == ('vtk',) and 'vtk' in self._loaded_extensions:
+                curframe = inspect.currentframe()
+                calframe = inspect.getouterframes(curframe, 2)
+                if len(calframe) >= 3 and 'pyvista' in calframe[2].filename:
+                    return
 
-        if 'holoviews' in sys.modules:
-            import holoviews as hv
-            import holoviews.plotting.bokeh  # noqa
-            loaded = loaded or getattr(hv.extension, '_loaded', False)
+            if hv is not None:
+                loaded = loaded or getattr(hv.extension, '_loaded', False)
 
-            if hv.Store.current_backend in hv.Store.renderers:
-                backend = hv.Store.current_backend
-            else:
-                backend = 'bokeh'
-            if not loaded or (loaded and backend != hv.Store.current_backend) and hasattr(hv.Store, 'set_current_backend'):
-                hv.Store.set_current_backend(backend)
-            else:
-                hv.Store.current_backend = backend
+                if hv.Store.current_backend in hv.Store.renderers:
+                    backend = hv.Store.current_backend
+                else:
+                    backend = 'bokeh'
+                if not loaded or (loaded and backend != hv.Store.current_backend) and hasattr(hv.Store, 'set_current_backend'):
+                    hv.Store.set_current_backend(backend)
+                else:
+                    hv.Store.current_backend = backend
 
-        if not loaded and config.load_entry_points:
-            self._load_entry_points()
+            if not loaded and config.load_entry_points:
+                try:
+                    self._load_entry_points()
+                except BaseException:
+                    panel_extension._loaded = False
+                    raise
 
-        # Runs after the entry-point hooks so the classes they define get signatures too.
-        if config.apply_signatures:
-            self._apply_signatures()
+            # Entry points can define classes that need signatures too.
+            if config.apply_signatures:
+                self._apply_signatures()
 
         # Abort if IPython not found
         if not (_in_ipython or 'ip' in params):
@@ -1044,7 +1052,7 @@ class panel_extension(_pyviz_extension):
             __import__(self._imports['ipywidgets'])
 
         nb_loaded = published = getattr(self, '_repeat_execution_in_cell', False)
-        if 'holoviews' in sys.modules:
+        if hv is not None:
             if getattr(hv.extension, '_loaded', False):
                 nb_loaded = True
             else:
