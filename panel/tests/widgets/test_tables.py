@@ -1080,8 +1080,73 @@ def test_tabulator_header_filters_config_boolean(document, comm):
         {'field': 'A', 'sorter': 'number', 'headerFilter': True, 'headerFilterPlaceholder': 'Filter by A...', 'headerHozAlign': 'right'},
         {'field': 'B', 'sorter': 'number', 'headerFilter': True, 'headerFilterPlaceholder': 'Filter by B...', 'headerHozAlign': 'right'},
         {'field': 'C', 'headerFilter': True, 'headerFilterPlaceholder': 'Filter by C...'},
-        {'field': 'D', 'headerFilter': False, 'sorter': 'timestamp', 'headerHozAlign': 'right'} # Datetime header filtering not supported
+        {
+            'field': 'D', 'headerFilter': 'datetime', 'headerFilterFunc': 'datetime',
+            'headerFilterPlaceholder': 'Filter by D...', 'sorter': 'timestamp', 'headerHozAlign': 'right'
+        }
     ]
+
+def test_tabulator_header_filters_config_datetime_index(document, comm):
+    df = pd.DataFrame({'n': [1, 2]}, index=pd.date_range('2023-01-01', periods=2))
+    table = Tabulator(df, header_filters=True)
+
+    model = table.get_root(document, comm)
+
+    columns = {col['field']: col for col in model.configuration['columns']}
+    assert columns['index']['headerFilter'] == 'datetime'
+    assert columns['index']['headerFilterFunc'] == 'datetime'
+
+@pytest.mark.parametrize('pagination', [None, 'local', 'remote'])
+def test_tabulator_header_filter_datetime_matches_utc_day(document, comm, pagination):
+    df = pd.DataFrame({
+        'dt': pd.to_datetime([
+            '2023-01-02 00:00:00', '2023-01-02 12:00:00',
+            '2023-01-02 23:59:59', '2023-01-03 00:00:00',
+        ]),
+        'n': [1, 2, 3, 4],
+    })
+    table = Tabulator(df, header_filters=True, pagination=pagination, page_size=10)
+    table.filters = [{'field': 'dt', 'type': 'datetime', 'value': '2023-01-02'}]
+
+    assert list(table.current_view['n']) == [1, 2, 3]
+
+def test_tabulator_header_filter_datetime_tz_aware(document, comm):
+    df = pd.DataFrame({
+        # 2023-01-01 20:00 PST == 2023-01-02 04:00 UTC
+        # 2023-01-02 20:00 PST == 2023-01-03 04:00 UTC
+        'dt': pd.to_datetime(['2023-01-01 20:00', '2023-01-02 20:00']).tz_localize('US/Pacific'),
+        'n': [1, 2],
+    })
+    table = Tabulator(df, header_filters=True)
+    table.filters = [{'field': 'dt', 'type': 'datetime', 'value': '2023-01-02'}]
+
+    assert list(table.current_view['n']) == [1]
+
+def test_tabulator_header_filter_datetime_index(document, comm):
+    df = pd.DataFrame(
+        {'n': [1, 2, 3]},
+        index=pd.to_datetime(['2023-01-02 01:00', '2023-01-02 15:00', '2023-01-03 01:00'])
+    )
+    table = Tabulator(df, header_filters=True)
+    table.filters = [{'field': 'index', 'type': 'datetime', 'value': '2023-01-02'}]
+
+    assert list(table.current_view['n']) == [1, 2]
+
+def test_header_filter_exprs_datetime_matches_utc_day():
+    import narwhals.stable.v2 as nw
+
+    from panel.util.dataframe import all_of, header_filter_exprs
+
+    df = pd.DataFrame({
+        'dt': pd.to_datetime([
+            '2023-01-02 00:00:00', '2023-01-02 23:59:59', '2023-01-03 00:00:00',
+        ]),
+        'n': [1, 2, 3],
+    })
+    exprs = header_filter_exprs(df, [{'field': 'dt', 'type': 'datetime', 'value': '2023-01-02'}])
+
+    filtered = nw.from_native(df).filter(all_of(exprs)).to_native()
+    assert list(filtered['n']) == [1, 2]
 
 def test_tabulator_header_filters_placeholder_uses_title(document, comm):
     df = makeMixedDataFrame()

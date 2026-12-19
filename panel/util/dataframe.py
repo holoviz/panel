@@ -477,6 +477,26 @@ def header_filter_exprs(
             if not isinstance(val, (list, np.ndarray)):
                 val = [val]
             expr = col.is_in(list(val))
+        elif op == 'datetime':
+            # The frontend date filter selects a UTC calendar day
+            # (see datetimeFilter in panel/models/tabulator.ts).
+            if isinstance(val, dt.date) and not isinstance(val, dt.datetime):
+                start = dt.datetime.combine(val, dt.time.min)
+            elif isinstance(val, dt.datetime):
+                start = val
+            else:
+                start = dt.datetime.fromisoformat(str(val)[:10])
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=dt.timezone.utc)
+            end = start + dt.timedelta(days=1)
+            tz = getattr(schema[col_name], 'time_zone', None)
+            if tz is None:
+                start, end = start.replace(tzinfo=None), end.replace(tzinfo=None)
+            else:
+                import zoneinfo
+                zone = zoneinfo.ZoneInfo(tz)
+                start, end = start.astimezone(zone), end.astimezone(zone)
+            expr = (col >= start) & (col < end)
         elif op == 'like':
             expr = text.str.contains(str(val).lower(), literal=True)
         elif op == 'starts':

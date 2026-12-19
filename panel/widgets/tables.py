@@ -1020,6 +1020,28 @@ class BaseTable(ReactiveData, Widget):
                 elif not val:
                     continue
 
+            if op == 'datetime':
+                # The frontend date filter selects a UTC calendar day
+                # (see datetimeFilter in panel/models/tabulator.ts).
+                import pandas as pd
+                if val in (None, ''):
+                    continue
+                try:
+                    start = pd.Timestamp(val)
+                except (TypeError, ValueError):
+                    continue
+                if col.dtype.kind == 'M':
+                    if getattr(getattr(col, 'dt', col), 'tz', None) is not None:
+                        start = (
+                            start.tz_localize('UTC') if start.tzinfo is None
+                            else start.tz_convert('UTC')
+                        )
+                    end = start + pd.Timedelta(days=1)
+                    filters.append((col >= start) & (col < end))
+                else:
+                    filters.append(col.astype('string').str.startswith(str(val)))
+                continue
+
             # Text filters read the displayed characters. A datetime or number
             # column has no ``.str`` accessor, so ``like`` on a date header
             # filter raised AttributeError (#4543). Compare those columns as
@@ -2921,16 +2943,15 @@ class Tabulator(BaseTable):
                     fspec['headerFilter'] = 'tickCross'
                     fspec['headerFilterParams'] = {'tristate': True, 'indeterminateValue': None}
                 elif isdatetime(col) or col.dtype.kind == 'M':
-                    fspec['headerFilter'] = False
+                    fspec['headerFilter'] = 'datetime'
+                    fspec['headerFilterFunc'] = 'datetime'
                 else:
                     fspec['headerFilter'] = True
             elif isinstance(column.editor, DateEditor) or (
                 isinstance(column.editor, dict) and column.editor['type'] == 'DateEditor'
             ):
-                # Datetime filtering currently broken with Tabulator 5.4.3
-                # Initial (empty) value of filter is passed to luxon.js
-                # and causes error
-                fspec['headerFilter'] = False
+                fspec['headerFilter'] = 'datetime'
+                fspec['headerFilterFunc'] = 'datetime'
             else:
                 fspec['headerFilter'] = True
             if fspec.get('headerFilter') not in (False, 'tickCross'):
