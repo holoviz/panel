@@ -21,6 +21,8 @@ from uuid import uuid4
 
 import param
 
+from param.parameterized import _syncing
+
 from .._param import Margin
 from ..io.resources import CDN_DIST
 from ..layout import (
@@ -336,11 +338,12 @@ class ChatFeed(ListPanel):
         self._current_callback_id = None
         self._pending_responses = 0
         self._dispatching = False
+        self._syncing_busy_mode = False
 
-        if "when_busy" in params:
-            params["adaptive"] = params["when_busy"] == "interrupt"
-        elif "adaptive" in params:
-            params["when_busy"] = "interrupt" if params["adaptive"] else "block"
+        has_when_busy = "when_busy" in params
+        has_adaptive = "adaptive" in params
+        if has_when_busy:
+            params.pop("adaptive", None)
 
         self._disabling_responses: set[object] = set()
         self._disabled_lock = _UpdateLock()
@@ -359,6 +362,15 @@ class ChatFeed(ListPanel):
         params["message_params"] = message_params
 
         super().__init__(*objects, **params)
+
+        if has_when_busy:
+            self._sync_adaptive()
+        elif has_adaptive:
+            self._sync_when_busy()
+        elif self.when_busy != "block":
+            self._sync_adaptive()
+        elif self.adaptive:
+            self._sync_when_busy()
 
         if self.help_text:
             self.objects = [
@@ -431,14 +443,31 @@ class ChatFeed(ListPanel):
 
     @param.depends("adaptive", watch=True)
     def _sync_when_busy(self):
-        if self.adaptive:
-            self.when_busy = "interrupt"
-        elif self.when_busy == "interrupt":
-            self.when_busy = "block"
+        if self._syncing_busy_mode:
+            return
+        self._syncing_busy_mode = True
+        try:
+            with _syncing(self, ["when_busy"]):
+                if self.adaptive:
+                    if self.when_busy != "interrupt":
+                        self.when_busy = "interrupt"
+                elif self.when_busy == "interrupt":
+                    self.when_busy = "block"
+        finally:
+            self._syncing_busy_mode = False
 
     @param.depends("when_busy", watch=True)
     def _sync_adaptive(self):
-        self.adaptive = self.when_busy == "interrupt"
+        if self._syncing_busy_mode:
+            return
+        self._syncing_busy_mode = True
+        try:
+            adaptive = self.when_busy == "interrupt"
+            if self.adaptive != adaptive:
+                with _syncing(self, ["adaptive"]):
+                    self.adaptive = adaptive
+        finally:
+            self._syncing_busy_mode = False
 
     def _is_busy(self) -> bool:
         task = self._callback_task

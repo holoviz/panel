@@ -1326,23 +1326,46 @@ def _match_subpath_routes_last(app: tornado.web.Application) -> None:
 # Patch Server to attach task factory to asyncio loop and handle Admin server context
 class Server(BokehServer):
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, num_loops=1, **kwargs):
         # Tornado application setting; gzips the pages, scripts and
         # stylesheets served to clients accepting it.
         kwargs.setdefault('compress_response', True)
-        worker = self._start_sticky_workers(args, kwargs)
-        self._sticky_worker = worker
-        if worker is None:
-            super().__init__(*args, **kwargs)
+        kwargs['websocket_nodelay'] = bool(kwargs.get('websocket_nodelay', False))
+        self._loop_group = self._sticky_worker = None
+        if num_loops != 1:
+            from .loops import LoopGroup
+            kwargs.pop('num_procs_mode', None)
+            self._loop_group = LoopGroup(self, num_loops, *args, **kwargs)
         else:
-            with worker.without_binding():
-                super().__init__(*args, **{**kwargs, 'num_procs': 1})
-            worker.attach(self)
-        self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
-        _match_subpath_routes_last(self._tornado)
+            worker = self._sticky_worker = self._start_sticky_workers(args, kwargs)
+            if worker is None:
+                super().__init__(*args, **kwargs)
+            else:
+                with worker.without_binding():
+                    super().__init__(*args, **{**kwargs, 'num_procs': 1})
+                worker.attach(self)
+            self._tornado.use_xheaders = bool(kwargs.get('use_xheaders'))  # type: ignore[attr-defined]
+            _match_subpath_routes_last(self._tornado)
         self._autoreload_stop_event = None
         if state._admin_context:
             state._admin_context._loop = self._loop
+
+    def get_session(self, app_path, session_id):
+        if self._loop_group is not None:
+            worker = self._loop_group.owners.get(session_id)
+            if worker is not None:
+                return worker.app.get_session(app_path, session_id)
+        return super().get_session(app_path, session_id)
+
+    def get_sessions(self, app_path=None):
+        if self._loop_group is not None:
+            return self._loop_group.get_sessions(app_path)
+        return super().get_sessions(app_path)
+
+    def unlisten(self):
+        if self._loop_group is not None:
+            self._loop_group.acceptor.stop()
+        super().unlisten()
 
     @staticmethod
     def _start_sticky_workers(args, kwargs):
@@ -1409,7 +1432,10 @@ class Server(BokehServer):
         # Route Bokeh's asyncio.to_thread offloading (locked callbacks and
         # eligible Document initialization) through Panel's bounded thread
         # pool so --num-threads bounds it.
-        state._install_thread_pool(self._loop.asyncio_loop)
+        if self._loop_group is None:
+            state._install_thread_pool(self._loop.asyncio_loop)
+        else:
+            self._loop_group.start()
         if state._admin_context:
             self._loop.add_callback(state._admin_context.run_load_hook)
         if state._setup_module and state._setup_file_callback:
@@ -1433,6 +1459,8 @@ class Server(BokehServer):
             logger.exception('Autoreload watcher failed')
 
     def stop(self, wait: bool = True) -> None:
+        if self._loop_group is not None:
+            self._loop_group.stop(wait)
         if self._autoreload_stop_event:
             # For the stop event to be processed we have to restart
             # the IOLoop briefly, ensuring an orderly cleanup
@@ -1447,6 +1475,8 @@ class Server(BokehServer):
             state._admin_context.run_unload_hook()
 
     async def stop_async(self) -> None:
+        if self._loop_group is not None:
+            await self._loop_group.stop_async()
         if self._autoreload_stop_event:
             await self._stop_autoreload()
         if self._sticky_worker is not None:
@@ -1799,7 +1829,10 @@ class WSHandler(BkWSHandler):
 
     def open(self, *args, **kwargs):
         _set_request_route_context(self, *args, suffix='/ws', **kwargs)
-        return super().open()
+        result = super().open()
+        if self.settings.get('websocket_nodelay', False):
+            self.set_nodelay(True)
+        return result
 
     async def _async_open(self, token: str) -> None:
         payload, session_id, expires_in = _validate_token_for_resign(
@@ -2031,9 +2064,17 @@ class ExtensionStaticHandler(PrecompressedStaticMixin, MultiRootStaticHandler):
 
 for _i, _pattern in enumerate(toplevel_patterns):
     if _pattern[1] is MultiRootStaticHandler:
-        toplevel_patterns[_i] = (_pattern[0], ExtensionStaticHandler, *_pattern[2:])
+        toplevel_patterns[_i] = (
+            (_pattern[0], ExtensionStaticHandler, _pattern[2])
+            if len(_pattern) == 3 else
+            (_pattern[0], ExtensionStaticHandler)
+        )
     elif _pattern[1] is StaticHandler:
-        toplevel_patterns[_i] = (_pattern[0], PanelStaticHandler, *_pattern[2:])
+        toplevel_patterns[_i] = (
+            (_pattern[0], PanelStaticHandler, _pattern[2])
+            if len(_pattern) == 3 else
+            (_pattern[0], PanelStaticHandler)
+        )
 del _i, _pattern
 
 
@@ -2278,6 +2319,10 @@ def serve(
       every path below their route, e.g. ``/app/projects/alpha`` as well
       as ``/app``, so that an app can reflect the page it shows in the
       path with ``pn.state.location.sync_path``.
+    websocket_nodelay: boolean (default=False)
+      Whether to enable ``TCP_NODELAY`` on server websocket connections.
+      Reduces small-message latency by avoiding Nagle/delayed-ACK stalls
+      at the cost of sending more TCP segments during bulk transfers.
     kwargs: dict
       Additional keyword arguments to pass to Server instance, e.g.
       `prefix` to serve everything under a URL prefix or
@@ -2440,6 +2485,7 @@ def get_server(
     warm: bool = False,
     compress: bool = True,
     subpaths: bool | list[str] = False,
+    websocket_nodelay: bool = False,
     **kwargs
 ) -> Server:
     """
@@ -2548,6 +2594,10 @@ def get_server(
       Whether the apps, or the apps with the given slugs, also handle
       every path below their route, e.g. to sync it with
       ``pn.state.location.sync_path``.
+    websocket_nodelay: bool (optional, default=False)
+      Whether to enable ``TCP_NODELAY`` on server websocket connections.
+      Reduces small-message latency by avoiding Nagle/delayed-ACK stalls
+      at the cost of sending more TCP segments during bulk transfers.
     kwargs: dict
       Additional keyword arguments to pass to Server instance.
 
@@ -2683,6 +2733,7 @@ def get_server(
     opts['cookie_path'] = config.cookie_path
     opts['cookie_secret'] = config.cookie_secret
     opts['compress_response'] = compress
+    opts['websocket_nodelay'] = websocket_nodelay
 
     server = Server(apps, port=port, **opts)
     if verbose:
@@ -2692,6 +2743,9 @@ def get_server(
 
     state._servers[server_id] = (server, panel, [])
     state._server_config[server._tornado] = server_config
+    if server._loop_group is not None:
+        for worker in server._loop_group.workers[1:]:
+            state._server_config[worker.app] = server_config
 
     # Bokeh forks the workers inside Server.__init__; only one should open a tab
     if show and task_id() in (None, 0):

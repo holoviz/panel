@@ -227,6 +227,33 @@ def test_reload_set_at_build_time_navigates_on_pathname_change(page):
     assert page.evaluate("() => window.__marker === undefined")
 
 
+@pytest.mark.parametrize('replace', [False, True])
+@pytest.mark.parametrize(('reload', 'start', 'target', 'end'), [
+    (False, '/', {'query': {'p': 1}}, '/?p=1'),
+    (True, '/', {'query': {'p': 1}}, '/?p=1'),
+    (True, '/', {'hash': 'frag'}, '/#frag'),
+    (True, '/#frag', {'hash': ''}, '/#'),
+    (True, '/', {'query': {'p': 1}, 'hash': 'frag'}, '/?p=1#frag'),
+])
+def test_navigate_history(page, replace, reload, start, target, end):
+    def app():
+        location = pn.state.location
+        location.reload = reload
+        button = pn.widgets.Button(label='Navigate')
+        button.on_click(lambda e: location.navigate(**target, replace=replace))
+        return button
+
+    serve_component(page, app, suffix=start)
+    button = page.get_by_role('button', name='Navigate')
+    before = page.evaluate('history.length')
+    page.evaluate('window.__marker = true')
+    button.click()
+    page.wait_for_url(f'**{end}')
+    expect(button).to_be_visible()
+    assert page.evaluate('history.length') == before + (0 if replace else 1)
+    assert page.evaluate('window.__marker === undefined') == (reload and 'query' in target)
+
+
 def test_default_location_pathname_change_does_not_reload(page):
     def app():
         button = pn.widgets.Button(label='Navigate')

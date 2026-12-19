@@ -1075,7 +1075,7 @@ class Reactive(Syncable, Viewable):
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         design = self._design
-        params, _ = design.params(self, doc) if design else ({}, None)
+        params: dict[str, t.Any] = design.params(self, doc)[0] if design else {}
         for k, v in self._init_params().items():
             if k in ('stylesheets', 'tags') and k in params:
                 params[k] = v = params[k] + v
@@ -1136,9 +1136,9 @@ class Reactive(Syncable, Viewable):
 
     def _update_properties(self, *events: param.parameterized.Event, doc: Document) -> dict[str, t.Any]:
         changes = {event.name: event.new for event in events}
-        if self._design and not changes.keys().isdisjoint(self._stylesheet_params):
+        if not changes.keys().isdisjoint(self._stylesheet_params) and (design := self._design):
             changes.setdefault('stylesheets', self.stylesheets)
-            params, _ = self._design.params(self, doc)
+            params, _ = design.params(self, doc)
             if 'stylesheets' in params:
                 changes['stylesheets'] = params['stylesheets'] + changes['stylesheets']
         return self._process_param_change(changes)
@@ -2428,7 +2428,7 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
     def _linkable_params(self) -> list[str]:
         return [
             p for p in super()._linkable_params if p not in self._parser.children.values() and
-            p not in ('loading')]
+            p != 'loading']
 
     @property
     def _child_names(self):

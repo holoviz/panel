@@ -1,7 +1,9 @@
+import asyncio
 import datetime as dt
 import decimal
 import enum
 import fractions
+import functools
 import gc
 import io
 import ipaddress
@@ -1465,3 +1467,663 @@ def test_per_session_cache_cleared_for_destroyed_session_only(monkeypatch):
     for callback in docs[1].session_destroyed_callbacks:
         callback(MockSessionContext(docs[1]))
     assert len(state._memoize_cache) == len(cache_module._STORE_LOCKS) == 1
+
+
+@pytest.mark.parametrize('clear_caches', [False, True], ids=['no_clear', 'clear_caches'])
+@pytest.mark.parametrize('with_session', [False, True], ids=['plain_doc', 'session_doc'])
+def test_custom_hash_funcs_released_with_discarded_document(clear_caches, with_session):
+    """Discarded per-session decorators with custom hashers must not pin documents."""
+    def run():
+        doc = Document()
+        if with_session:
+            doc._session_context = lambda doc=doc: MockSessionContext(doc)
+        hasher = lambda i: str(i + len(doc.roots)).encode()
+        with set_curdoc(doc):
+            @cache(per_session=True, hash_funcs={int: hasher})
+            def identity(i):
+                return i
+
+            assert identity(1) == 1
+        if with_session:
+            for callback in list(doc.session_destroyed_callbacks):
+                callback(MockSessionContext(doc))
+        return weakref.ref(doc), weakref.ref(identity), weakref.ref(hasher)
+
+    refs = [run() for _ in range(10)]
+    if clear_caches:
+        state.clear_caches()
+    gc.collect()
+    assert sum(doc_ref() is not None for doc_ref, _, _ in refs) == 0
+    assert sum(fn_ref() is not None for _, fn_ref, _ in refs) == 0
+    assert sum(h_ref() is not None for _, _, h_ref in refs) == 0
+
+
+def test_compute_hash_custom_hasher_not_retained():
+    """Direct compute_hash calls with custom hashers must not retain closures."""
+    def run():
+        doc = Document()
+        hasher = lambda i: str(i + len(doc.roots)).encode()
+        assert compute_hash(function_with_args, {int: hasher}, (1,), {})
+        return weakref.ref(doc), weakref.ref(hasher)
+
+    doc_ref, hasher_ref = run()
+    gc.collect()
+    assert doc_ref() is None
+    assert hasher_ref() is None
+
+
+@pytest.mark.parametrize('form', ['decorator', 'direct'])
+def test_custom_hash_funcs_reuse_and_invalidation(monkeypatch, form):
+    """Per-wrapper custom tables must reuse on repeated hits and invalidate on registry or mapping changes."""
+    class Tagged:
+        def __init__(self, tag):
+            self.tag = tag
+
+    builds = 0
+    orig_init = cache_module._HashTables.__init__
+
+    def count_init(self, *args, **kwargs):
+        nonlocal builds
+        builds += 1
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(cache_module._HashTables, '__init__', count_init)
+
+    first_hasher = lambda i: b'same'
+    first_ref = weakref.ref(first_hasher)
+    custom = {int: first_hasher}
+    calls = []
+
+    def raw_combine(i, tagged):
+        calls.append((i, tagged.tag))
+        return (i, tagged.tag)
+
+    if form == 'decorator':
+        combine = cache(hash_funcs=custom)(raw_combine)
+    else:
+        combine = cache(raw_combine, hash_funcs=custom)
+
+    # Decoration builds the custom table once and repeated calls reuse it.
+    assert builds == 1
+    t1 = Tagged('a')
+    assert combine(1, t1) == (1, 'a')
+    assert combine(2, t1) == (1, 'a')
+    assert combine(3, t1) == (1, 'a')
+    assert calls == [(1, 'a')]
+    assert builds == 1
+
+    # Registry mutation invalidates the wrapper's cached custom table.
+    cache_module._hash_funcs[Tagged] = lambda obj: obj.tag.encode()
+    try:
+        builds_after_registry = builds
+        assert combine(4, Tagged('a')) == (4, 'a')
+        assert combine(5, Tagged('a')) == (4, 'a')
+        assert calls == [(1, 'a'), (4, 'a')]
+        assert builds == builds_after_registry + 1
+    finally:
+        del cache_module._hash_funcs[Tagged]
+
+    builds_after_delete = builds
+    t3 = Tagged('a')
+    assert combine(6, t3) == (6, 'a')
+    assert combine(7, t3) == (6, 'a')
+    assert builds == builds_after_delete + 1
+
+    # Replacing a custom entry releases the old hasher before any further call.
+    second_hasher = lambda i: str(i).encode()
+    second_ref = weakref.ref(second_hasher)
+    custom[int] = second_hasher
+    del first_hasher
+    gc.collect()
+    assert first_ref() is None
+    builds_before_swap = builds
+    assert combine(8, t3) == (8, 'a')
+    assert combine(9, t3) == (9, 'a')
+    assert builds == builds_before_swap + 1
+
+    # Clearing the mapping releases the hasher before any further call and reverts to defaults.
+    custom.clear()
+    del second_hasher
+    gc.collect()
+    assert second_ref() is None
+    assert combine(10, t3) == (10, 'a')
+
+
+@pytest.mark.parametrize(
+    'kind',
+    ['unhashable_dataclass', 'closure', 'bound_method', 'partial', 'slotted_dataclass'],
+)
+def test_live_wrapper_releases_removed_session_hasher_before_next_call(kind):
+    """A live wrapper must release a removed session hasher and its Document before any further call."""
+    @dataclass
+    class ByDoc:
+        doc: Document
+
+        def __call__(self, value):
+            return f'{value}:{len(self.doc.roots)}'.encode()
+
+        def hash_value(self, value):
+            return f'{value}:{len(self.doc.roots)}'.encode()
+
+    @dataclass(slots=True)
+    class SlottedByDoc:
+        doc: Document
+
+        def __call__(self, value):
+            return f'{value}:{len(self.doc.roots)}'.encode()
+
+    def hash_with_doc(doc, value):
+        return f'{value}:{len(doc.roots)}'.encode()
+
+    rules: dict = {str: str.encode}
+
+    @cache(per_session=True, hash_funcs=rules)
+    def identity(value):
+        return value
+
+    def run_session():
+        doc = Document()
+        if kind == 'unhashable_dataclass':
+            hasher = ByDoc(doc)
+        elif kind == 'closure':
+            hasher = lambda value: f'{value}:{len(doc.roots)}'.encode()
+        elif kind == 'bound_method':
+            hasher = ByDoc(doc).hash_value
+        elif kind == 'partial':
+            hasher = functools.partial(hash_with_doc, doc)
+        else:
+            hasher = SlottedByDoc(doc)
+        hasher_ref = weakref.ref(hasher) if kind != 'slotted_dataclass' else None
+        with set_curdoc(doc):
+            rules[int] = hasher
+            assert identity(1) == 1
+            del rules[int]
+            identity.clear()
+        return weakref.ref(doc), hasher_ref
+
+    doc_ref, hasher_ref = run_session()
+    state.clear_caches()
+    gc.collect()
+    assert doc_ref() is None
+    if hasher_ref is not None:
+        assert hasher_ref() is None
+    # Wrapper remains live and functional on subsequent calls.
+    assert identity(2) == 2
+    assert identity('a') == 'a'
+
+
+@pytest.mark.parametrize('key_kind', ['type', 'type_tuple', 'predicate'])
+def test_live_wrapper_releases_removed_custom_key_and_reuses_table(monkeypatch, key_kind):
+    """Custom type, tuple, and predicate keys must reuse cached tables and collect before the next call."""
+    builds = 0
+    orig_init = cache_module._HashTables.__init__
+
+    def count_init(self, *args, **kwargs):
+        nonlocal builds
+        builds += 1
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(cache_module._HashTables, '__init__', count_init)
+
+    rules: dict = {str: str.encode}
+
+    @cache(per_session=True, hash_funcs=rules)
+    def identity(value):
+        return value
+
+    def run_session():
+        doc = Document()
+
+        class Local:
+            owner = doc
+
+            def __init__(self, tag):
+                self.tag = tag
+
+        class SubLocal(Local):
+            pass
+
+        hasher = lambda obj: b'same'
+        if key_kind == 'type':
+            key = Local
+        elif key_kind == 'type_tuple':
+            key = (Local,)
+        else:
+            key = lambda obj: isinstance(obj, Local) and len(doc.roots) >= 0
+
+        with set_curdoc(doc):
+            rules[key] = hasher
+            builds_before = builds
+            first = SubLocal('a')
+            second = SubLocal('b')
+            assert identity(first) is first
+            assert identity(second) is first
+            assert builds == builds_before + 1
+            del rules[key]
+            identity.clear()
+        return weakref.ref(doc), weakref.ref(Local), weakref.ref(SubLocal), weakref.ref(hasher)
+
+    doc_ref, local_ref, sublocal_ref, hasher_ref = run_session()
+    state.clear_caches()
+    gc.collect()
+    assert doc_ref() is None
+    assert local_ref() is None
+    assert sublocal_ref() is None
+    assert hasher_ref() is None
+    assert identity('ok') == 'ok'
+
+
+def test_live_wrapper_custom_hash_funcs_edge_cases():
+    """Custom tables must handle default-type overrides, mid-hash mutation, and None replacement."""
+    # Overriding a non-builtin default type applies to subclasses and releases before next call.
+    rules: dict = {str: str.encode}
+
+    @cache(hash_funcs=rules)
+    def echo(value):
+        return value
+
+    def run_path_override():
+        doc = Document()
+        path_hasher = lambda p: f'path:{len(doc.roots)}'.encode()
+        rules[pathlib.Path] = path_hasher
+        p1 = pathlib.Path('alpha')
+        p2 = pathlib.Path('beta')
+        assert echo(p1) == p1
+        assert echo(p2) == p1
+        del rules[pathlib.Path]
+        echo.clear()
+        return weakref.ref(doc), weakref.ref(path_hasher)
+
+    doc_ref, hasher_ref = run_path_override()
+    gc.collect()
+    assert doc_ref() is None
+    assert hasher_ref() is None
+
+    # Replacing a collected weak hasher with None must not match the dead weakref.
+    def add_and_drop_int_hasher():
+        doc = Document()
+        int_hasher = lambda i: f'int:{len(doc.roots)}'.encode()
+        rules[int] = int_hasher
+        assert echo(1) == 1
+        assert echo(2) == 1
+        del rules[int]
+        echo.clear()
+        return weakref.ref(doc), weakref.ref(int_hasher)
+
+    doc_ref, hasher_ref = add_and_drop_int_hasher()
+    gc.collect()
+    assert doc_ref() is None
+    assert hasher_ref() is None
+
+    rules[int] = None
+    assert echo(10) == 10
+    assert echo(20) == 20
+    del rules[int]
+    echo.clear()
+
+    # Mutating rules and collecting mid-hash must keep the active snapshot alive until hashing completes.
+    mutating_rules: dict = {str: str.encode}
+
+    @cache(hash_funcs=mutating_rules)
+    def keep_list(items):
+        return items
+
+    seen = []
+
+    def install_mid_hash_deleter():
+        doc = Document()
+
+        def self_deleting_hasher(value):
+            seen.append(value)
+            mutating_rules.pop(int, None)
+            gc.collect()
+            return f'{value}:{len(doc.roots)}'.encode()
+
+        mutating_rules[int] = self_deleting_hasher
+        return weakref.ref(doc), weakref.ref(self_deleting_hasher)
+
+    doc_ref, hasher_ref = install_mid_hash_deleter()
+    assert keep_list([1, 2, 3]) == [1, 2, 3]
+    assert seen == [1, 2, 3]
+    gc.collect()
+    assert doc_ref() is None
+    assert hasher_ref() is None
+
+
+@pytest.mark.parametrize('form', ['decorator', 'deferred_decorator', 'direct'])
+def test_empty_hash_funcs_detached_from_later_mutation(form):
+    """Empty hash_funcs mappings must be detached at decoration time without pinning later values."""
+    class UnhashableDocHasher:
+        __hash__ = None  # type: ignore[assignment]
+
+        def __init__(self, doc):
+            self.doc = doc
+
+        def __call__(self, value):
+            return f'{value // 10}:{len(self.doc.roots)}'.encode()
+
+    def setup():
+        rules = {}
+        if form == 'decorator':
+            @cache(hash_funcs=rules)
+            def identity(i):
+                return i
+        elif form == 'deferred_decorator':
+            decorator = cache(hash_funcs=rules)
+        else:
+            identity = cache(lambda i: i, hash_funcs=rules)
+
+        doc = Document()
+        rules[int] = UnhashableDocHasher(doc)
+        if form == 'deferred_decorator':
+            identity = decorator(lambda i: i)
+        with set_curdoc(doc):
+            if form == 'direct':
+                session_fn = cache(lambda i: i, per_session=True, hash_funcs=rules)
+            else:
+                @cache(per_session=True, hash_funcs=rules)
+                def session_fn(i):
+                    return i
+
+            assert session_fn(1) == 1
+            assert session_fn(2) == 1
+        return identity, weakref.ref(doc)
+
+    identity, doc_ref = setup()
+    state.clear_caches()
+    gc.collect()
+    assert doc_ref() is None
+    assert (identity(1), identity(2)) == (1, 2)
+
+
+def test_custom_hash_funcs_unhashable_callable(monkeypatch):
+    """Unhashable custom hashers must work, reuse cached tables, and collect with the wrapper."""
+    class UnhashableHasher:
+        __hash__ = None  # type: ignore[assignment]
+
+        def __init__(self, doc):
+            self.doc = doc
+
+        def __call__(self, value):
+            return f'custom:{len(self.doc.roots)}'.encode()
+
+    builds = 0
+    orig_init = cache_module._HashTables.__init__
+
+    def count_init(self, *args, **kwargs):
+        nonlocal builds
+        builds += 1
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(cache_module._HashTables, '__init__', count_init)
+
+    def make_and_run():
+        doc = Document()
+        hasher = UnhashableHasher(doc)
+        partial_hasher = functools.partial(lambda prefix, s: prefix[0] + s.encode(), [b'p:'])
+        calls = []
+
+        @cache(hash_funcs={int: hasher, str: partial_hasher})
+        def f(i, s):
+            calls.append((i, s))
+            return (i, s)
+
+        assert f(1, 'a') == (1, 'a')
+        assert f(2, 'a') == (1, 'a')
+        assert f(3, 'b') == (3, 'b')
+        assert calls == [(1, 'a'), (3, 'b')]
+        assert builds == 1
+        return weakref.ref(doc), weakref.ref(f), weakref.ref(hasher)
+
+    doc_ref, fn_ref, hasher_ref = make_and_run()
+    gc.collect()
+    assert doc_ref() is None
+    assert fn_ref() is None
+    assert hasher_ref() is None
+
+
+def test_custom_hash_funcs_nested_and_concurrent_isolation():
+    """Nested and concurrent custom-hasher calls must stay isolated across wrappers and registry updates."""
+    class Inner:
+        pass
+
+    class Transient:
+        pass
+
+    @cache(hash_funcs={str: lambda s: b'inner'})
+    def inner_cached(s):
+        return s
+
+    @cache
+    def default_cached(s):
+        return s
+
+    seen = []
+
+    def outer_inner_hasher(obj):
+        # Inner calls must not inherit outer's int/str hashers.
+        seen.append((inner_cached('x'), inner_cached('y'), default_cached('x'), default_cached('y')))
+        # After inner calls return, outer's custom hashers remain active.
+        assert hashes_equal('a', 'b')
+        return b'obj'
+
+    @cache(hash_funcs={str: lambda s: b'outer', Inner: outer_inner_hasher})
+    def outer_cached(obj, s):
+        return s
+
+    assert outer_cached(Inner(), 'first') == 'first'
+    assert outer_cached(Inner(), 'second') == 'first'
+    assert seen == [('x', 'x', 'x', 'y'), ('x', 'x', 'x', 'y')]
+
+    @cache(hash_funcs={int: lambda i: b'collapsed'})
+    def collapsed(i):
+        return i
+
+    @cache(hash_funcs={int: lambda i: str(i).encode()})
+    def distinct(i):
+        return i
+
+    @cache
+    def plain(i):
+        return i
+
+    # Prime the collapsed cache before concurrent threads contend on it.
+    assert collapsed(0) == 0
+
+    barrier = threading.Barrier(5)
+    errors = []
+
+    def run_collapsed():
+        try:
+            barrier.wait(5)
+            for i in range(1, 200):
+                assert collapsed(i) == 0
+        except Exception as e:
+            errors.append(e)
+
+    def run_distinct():
+        try:
+            barrier.wait(5)
+            for i in range(200):
+                assert distinct(i) == i
+        except Exception as e:
+            errors.append(e)
+
+    def run_plain():
+        try:
+            barrier.wait(5)
+            for i in range(200):
+                assert plain(i) == i
+        except Exception as e:
+            errors.append(e)
+
+    def mutate_registry():
+        try:
+            barrier.wait(5)
+            for i in range(50):
+                cache_module._hash_funcs[Transient] = lambda obj, n=i: str(n).encode()
+                cache_module._hash_funcs.pop(Transient, None)
+        except Exception as e:
+            errors.append(e)
+
+    threads = [
+        threading.Thread(target=run_collapsed),
+        threading.Thread(target=run_distinct),
+        threading.Thread(target=run_plain),
+        threading.Thread(target=run_distinct),
+        threading.Thread(target=mutate_registry),
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        for thread in threads:
+            thread.join(10)
+    finally:
+        cache_module._hash_funcs.pop(Transient, None)
+
+    assert all(not thread.is_alive() for thread in threads)
+    assert errors == []
+
+
+@pytest.mark.parametrize('hasher_kind', ['unhashable_dataclass', 'closure'])
+def test_live_wrapper_releases_removed_registry_entry_before_next_call(hasher_kind):
+    """Deleting a registry entry must release it from live wrappers' derived tables before another call."""
+    @dataclass
+    class IntHasher:
+        tag: str
+
+        def __call__(self, value):
+            return f'{self.tag}:{value}'.encode()
+
+    int_hasher = IntHasher('custom') if hasher_kind == 'unhashable_dataclass' else (lambda value: f'c:{value}'.encode())
+
+    @cache(hash_funcs={int: int_hasher})
+    def identity(value):
+        return value
+
+    def register_call_and_delete(fn):
+        doc = Document()
+
+        class Local:
+            owner = doc
+
+        reg_hasher = lambda obj: b'x'
+        cache_module._hash_funcs[Local] = reg_hasher
+        try:
+            assert fn(1) == 1
+        finally:
+            del cache_module._hash_funcs[Local]
+        return weakref.ref(doc), weakref.ref(Local), weakref.ref(reg_hasher)
+
+    doc_ref, local_ref, reg_hasher_ref = register_call_and_delete(identity)
+    state.clear_caches()
+    gc.collect()
+    assert doc_ref() is None
+    assert local_ref() is None
+    assert reg_hasher_ref() is None
+    assert identity(2) == 2
+
+    # Discarding the wrapper evicts its derived table from _DEFAULT_TABLES._derived.
+    derived_before = len(cache_module._DEFAULT_TABLES._derived)
+    fn_ref = weakref.ref(identity)
+    del identity
+    gc.collect()
+    assert fn_ref() is None
+    assert len(cache_module._DEFAULT_TABLES._derived) == derived_before - 1
+
+
+def test_inherited_asyncio_task_falls_back_to_default_hashers_after_exit():
+    """Tasks inheriting contextvars during hashing must not keep or use exited custom hash tables."""
+    from panel.widgets import IntInput
+
+    async def run():
+        async def check_after_gc():
+            return (
+                is_equal(1, 2),
+                is_equal(1, 1),
+                is_equal(object(), object()),
+                compute_hash(lambda x: x, None, (object(),), {}),
+                cache_module._current_approximate(),
+            )
+
+        def schedule_and_discard():
+            doc = Document()
+
+            class Local:
+                owner = doc
+
+            tasks = []
+
+            def int_hasher(value):
+                tasks.append(asyncio.create_task(check_after_gc()))
+                return f'same:{len(doc.roots)}'.encode()
+
+            predicate = lambda obj: isinstance(obj, Local) and len(doc.roots) >= 0
+            local_hasher = lambda obj: b'local'
+
+            @cache(
+                approximate=False,
+                hash_funcs={
+                    int: int_hasher,
+                    Local: local_hasher,
+                    (Local,): local_hasher,
+                    predicate: local_hasher,
+                },
+            )
+            def f(value):
+                return value
+
+            assert f(1) == 1
+            return (
+                tasks[0],
+                weakref.ref(doc),
+                weakref.ref(f),
+                weakref.ref(Local),
+                weakref.ref(predicate),
+                weakref.ref(int_hasher),
+            )
+
+        task, doc_ref, fn_ref, local_ref, pred_ref, hasher_ref = schedule_and_discard()
+        state.clear_caches()
+        gc.collect()
+        assert doc_ref() is None
+        assert fn_ref() is None
+        assert local_ref() is None
+        assert pred_ref() is None
+        assert hasher_ref() is None
+
+        eq_diff, eq_same, eq_objs, obj_hash, approx = await task
+        assert eq_diff is False
+        assert eq_same is True
+        assert eq_objs is False
+        assert isinstance(obj_hash, str)
+        assert approx is True
+
+        # Even while the wrapper stays alive, a scheduled task must not inherit its custom int hasher
+        # and suppress linked widget updates when a watcher clamps a parameter value.
+        class Clamped(param.Parameterized):
+            value = param.Integer(default=5)
+
+            @param.depends('value', watch=True)
+            def _clamp(self):
+                if self.value > 10:
+                    self.value = 10
+
+        model = Clamped()
+        widget = IntInput.from_param(model.param.value)
+        widget_tasks = []
+
+        async def set_over_limit():
+            widget.value = 12
+            return model.value, widget.value
+
+        @cache(hash_funcs={int: lambda value: (widget_tasks.append(asyncio.create_task(set_over_limit())), b'same')[1]})
+        def trigger(value):
+            return value
+
+        assert trigger(1) == 1
+        model_val, widget_val = await widget_tasks[0]
+        assert model_val == 10
+        assert widget_val == 10
+
+    asyncio.run(run())
