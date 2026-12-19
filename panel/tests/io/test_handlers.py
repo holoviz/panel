@@ -147,6 +147,7 @@ def test_script_sessions_share_process_state(tmp_path, script_lock, monkeypatch)
         doc.started = threading.Event()
         doc.finish = threading.Event()
     old_path, old_argv, old_show = sys.path.copy(), sys.argv.copy(), io.show
+    old_cwd = os.getcwd()
     with ThreadPoolExecutor(max_workers=2) as pool:
         try:
             first = pool.submit(handlers[0].modify_document, docs[0])
@@ -154,8 +155,10 @@ def test_script_sessions_share_process_state(tmp_path, script_lock, monkeypatch)
             second = pool.submit(handlers[1].modify_document, docs[1])
             assert docs[1].started.wait(5)
             io.show('outside')
+            monkeypatch.chdir(tmp_path)
             docs[0].finish.set()
             first.result(timeout=5)
+            assert os.path.samefile(os.getcwd(), tmp_path)
             assert io.show is not old_show
         finally:
             for doc in docs:
@@ -168,6 +171,18 @@ def test_script_sessions_share_process_state(tmp_path, script_lock, monkeypatch)
     assert sys.path == old_path
     assert sys.argv == old_argv
     assert io.show is old_show
+    assert os.getcwd() == old_cwd
+
+
+def test_script_error_visible_to_module_creator(tmp_path):
+    runner = PanelCodeRunner("raise ValueError('worker failed')", tmp_path / 'app.py', [])
+    module = runner.new_module()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(runner.run, module).result(timeout=5)
+
+    assert runner.failed
+    assert 'worker failed' in runner.error
+    assert 'ValueError: worker failed' in runner.error_detail
 
 
 @pytest.mark.parametrize('before_run', [True, False])
@@ -264,17 +279,23 @@ def test_queued_script_runs_before_later_sessions(tmp_path, script_lock, monkeyp
     def check(label):
         order.append((label, sys.argv.copy()))
 
+    futures = []
+
     def queue_sessions():
-        pool.submit(other.run, other.new_module(), lambda: check('other'))
-        assert waiting.wait(5)
+        with config.set(**settings):
+            futures.append(pool.submit(other.run, other.new_module(), lambda: check('other')))
+            assert waiting.wait(5)
         waiting.clear()
-        pool.submit(later.run, later.new_module(), lambda: check('later'))
+        futures.append(pool.submit(later.run, later.new_module(), lambda: check('later')))
         assert waiting.wait(5)
         check('first')
 
-    with config.set(**settings), ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         first.run(first.new_module(), queue_sessions)
-    assert not first.failed, first.error
+        for future in futures:
+            future.result(timeout=5)
+    for runner in (first, other, later):
+        assert not runner.failed, runner.error
     assert order == [('first', ['app.py']), ('other', [filename, *args]), ('later', ['app.py'])]
 
 
@@ -292,7 +313,7 @@ def test_nested_script_during_shared_run(tmp_path, script_lock):
         assert finish.wait(10)
 
     def nested():
-        pool.submit(peer.run, peer.new_module(), hold)
+        future = pool.submit(peer.run, peer.new_module(), hold)
         try:
             assert started.wait(5)
             inner.run(inner.new_module())
@@ -300,6 +321,7 @@ def test_nested_script_during_shared_run(tmp_path, script_lock):
                 different.run(different.new_module())
         finally:
             finish.set()
+        future.result(timeout=5)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         outer.run(outer.new_module(), nested)

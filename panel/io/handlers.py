@@ -727,11 +727,11 @@ if (
 class PanelCodeRunner(CodeRunner):
 
     def reset_run_errors(self) -> None:
-        # Bokeh calls this in __init__ and before building each session's module.
+        # new_module() may run on a different thread from run().
         if not hasattr(self, '_session'):
             self._session = threading.local()
-        else:
-            self._session.failure = None
+        elif hasattr(self._session, 'failure'):
+            del self._session.failure
         self._last_failure: Handler | None = None
 
     @property
@@ -745,13 +745,17 @@ class PanelCodeRunner(CodeRunner):
 
     @property
     def error(self) -> str | None:
+        if self._permanent_error is not None:
+            return self._permanent_error
         failure = self._failure
-        return self._permanent_error if failure is None else failure.error
+        return None if failure is None else failure.error
 
     @property
     def error_detail(self) -> str | None:
+        if self._permanent_error_detail is not None:
+            return self._permanent_error_detail
         failure = self._failure
-        return self._permanent_error_detail if failure is None else failure.error_detail
+        return None if failure is None else failure.error_detail
 
     def run(self, module: ModuleType, post_check: Callable[[], None] | None = None) -> None:
         """
