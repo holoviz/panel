@@ -3,6 +3,7 @@ import time
 
 from html import unescape
 
+import param
 import pytest
 
 from panel.chat.feed import CallbackState, ChatFeed
@@ -18,7 +19,8 @@ from panel.pane.markup import HTML, Markdown
 from panel.tests.util import async_wait_until, wait_until
 from panel.theme.base import Design
 from panel.widgets.indicators import LinearGauge
-from panel.widgets.input import TextAreaInput, TextInput
+from panel.widgets.input import Checkbox, TextAreaInput, TextInput
+from panel.widgets.select import Select
 
 LAYOUT_PARAMETERS = {
     "sizing_mode": "stretch_height",
@@ -1261,6 +1263,67 @@ class TestChatFeedCallback:
         await asyncio.sleep(1)
         assert chat_feed.objects[-1].object == "A"
 
+    async def test_interrupt_restores_disabled_when_callback_cleanup_raises(self, chat_feed):
+        started = asyncio.Event()
+
+        async def callback(msg, user, instance):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError as exc:
+                raise RuntimeError("cleanup failed") from exc
+
+        chat_feed.when_busy = "interrupt"
+        chat_feed.callback = callback
+        chat_feed.send("Message", respond=False)
+        first = asyncio.create_task(chat_feed._prepare_response())
+        await asyncio.wait_for(started.wait(), 5)
+        assert chat_feed.disabled
+        with pytest.raises(RuntimeError, match="cleanup failed"):
+            await chat_feed._prepare_response()
+        with pytest.raises(RuntimeError, match="cleanup failed"):
+            await first
+        assert not chat_feed.disabled
+
+    async def test_callback_stop_restores_disabled_state(self, chat_feed):
+        started = asyncio.Event()
+
+        async def callback(msg, user, instance):
+            started.set()
+            await asyncio.sleep(5)
+
+        chat_feed.callback = callback
+        chat_feed.disabled = True
+        chat_feed.send("Message", respond=True)
+        await asyncio.wait_for(started.wait(), 5)
+        assert chat_feed.stop()
+        await async_wait_until(lambda: chat_feed._callback_task.done())
+        await asyncio.sleep(0.1)
+        assert chat_feed.disabled
+
+    async def test_callback_stop_keeps_disabled_while_other_response_runs(self, chat_feed):
+        started, finish_first = [], asyncio.Event()
+
+        async def callback(msg, user, instance):
+            started.append(msg)
+            if len(started) == 1:
+                await finish_first.wait()
+            else:
+                await asyncio.sleep(5)
+
+        chat_feed.callback = callback
+        chat_feed.send("First", respond=True)
+        await async_wait_until(lambda: len(started) == 1)
+        chat_feed.send("Second", respond=True)
+        await async_wait_until(lambda: len(started) == 2)
+        assert chat_feed.stop()
+        await async_wait_until(lambda: chat_feed._callback_task.done())
+        await asyncio.sleep(0.1)
+        # The first response is still running
+        assert chat_feed.disabled
+        finish_first.set()
+        await async_wait_until(lambda: not chat_feed.disabled)
+
     async def test_callback_short_time(self, chat_feed):
         def callback(contents, user, instance):
             time.sleep(1)
@@ -1759,6 +1822,239 @@ class TestChatFeedWhenBusy:
         assert not chat_feed.adaptive
         chat_feed.adaptive = False
         assert chat_feed.when_busy == "queue"
+
+    def test_adaptive_bound_parameter_sync(self):
+        """Bound adaptive parameters initialize from the resolved value and stay connected."""
+        check_false = Checkbox(value=False)
+        feed_false = ChatFeed(adaptive=check_false.param.value)
+        assert feed_false.adaptive is False
+        assert feed_false.when_busy == "block"
+
+        feed_false.when_busy = "queue"
+        assert feed_false.when_busy == "queue"
+        assert feed_false.adaptive is False
+
+        check_false.value = True
+        assert feed_false.adaptive is True
+        assert feed_false.when_busy == "interrupt"
+
+        check_false.value = False
+        assert feed_false.adaptive is False
+        assert feed_false.when_busy == "block"
+
+        check_true = Checkbox(value=True)
+        feed_true = ChatFeed(adaptive=check_true.param.value)
+        assert feed_true.adaptive is True
+        assert feed_true.when_busy == "interrupt"
+
+        check_true.value = False
+        assert feed_true.adaptive is False
+        assert feed_true.when_busy == "block"
+
+        check_true.value = True
+        assert feed_true.adaptive is True
+        assert feed_true.when_busy == "interrupt"
+
+    def test_when_busy_bound_parameter_sync(self):
+        """Bound when_busy parameters initialize adaptive from the resolved value and stay connected."""
+        select = Select(options=["block", "interrupt", "queue"], value="interrupt")
+        feed = ChatFeed(when_busy=select.param.value)
+        assert feed.when_busy == "interrupt"
+        assert feed.adaptive is True
+
+        select.value = "queue"
+        assert feed.when_busy == "queue"
+        assert feed.adaptive is False
+
+        select.value = "block"
+        assert feed.when_busy == "block"
+        assert feed.adaptive is False
+
+        select.value = "interrupt"
+        assert feed.when_busy == "interrupt"
+        assert feed.adaptive is True
+
+        queue_select = Select(options=["block", "interrupt", "queue"], value="queue")
+        queue_feed = ChatFeed(when_busy=queue_select.param.value)
+        assert queue_feed.when_busy == "queue"
+        assert queue_feed.adaptive is False
+        queue_feed.adaptive = False
+        assert queue_feed.when_busy == "queue"
+        queue_select.value = "interrupt"
+        assert queue_feed.when_busy == "interrupt"
+        assert queue_feed.adaptive is True
+
+    def test_explicit_when_busy_overrides_adaptive_ref(self):
+        """Explicit when_busy takes precedence over adaptive while keeping its own reference."""
+        check = Checkbox(value=True)
+        feed = ChatFeed(when_busy="queue", adaptive=check.param.value)
+        assert feed.when_busy == "queue"
+        assert feed.adaptive is False
+        check.value = False
+        check.value = True
+        assert feed.when_busy == "queue"
+        assert feed.adaptive is False
+
+        select = Select(options=["block", "interrupt", "queue"], value="queue")
+        ref_feed = ChatFeed(when_busy=select.param.value, adaptive=True)
+        assert ref_feed.when_busy == "queue"
+        assert ref_feed.adaptive is False
+        select.value = "interrupt"
+        assert ref_feed.when_busy == "interrupt"
+        assert ref_feed.adaptive is True
+
+        interrupt_select = Select(options=["block", "interrupt", "queue"], value="interrupt")
+        interrupt_feed = ChatFeed(when_busy=interrupt_select.param.value, adaptive=False)
+        assert interrupt_feed.when_busy == "interrupt"
+        assert interrupt_feed.adaptive is True
+        interrupt_select.value = "queue"
+        assert interrupt_feed.when_busy == "queue"
+        assert interrupt_feed.adaptive is False
+
+    def test_alias_sync_preserves_bound_refs(self):
+        """Internal alias writes preserve reactive references in both directions."""
+        check = Checkbox(value=True)
+        feed = ChatFeed(adaptive=check.param.value)
+        assert feed.adaptive is True
+        assert feed.when_busy == "interrupt"
+
+        feed.when_busy = "queue"
+        assert feed.when_busy == "queue"
+        assert feed.adaptive is False
+
+        check.value = False
+        assert feed.when_busy == "queue"
+        assert feed.adaptive is False
+
+        check.value = True
+        assert feed.adaptive is True
+        assert feed.when_busy == "interrupt"
+
+        check.value = False
+        assert feed.adaptive is False
+        assert feed.when_busy == "block"
+
+        select = Select(options=["block", "interrupt", "queue"], value="interrupt")
+        busy_feed = ChatFeed(when_busy=select.param.value)
+        assert busy_feed.when_busy == "interrupt"
+        assert busy_feed.adaptive is True
+
+        busy_feed.adaptive = False
+        assert busy_feed.when_busy == "block"
+        assert busy_feed.adaptive is False
+
+        select.value = "queue"
+        assert busy_feed.when_busy == "queue"
+        assert busy_feed.adaptive is False
+
+        select.value = "interrupt"
+        assert busy_feed.when_busy == "interrupt"
+        assert busy_feed.adaptive is True
+
+    async def test_subclass_default_adaptive_cancels_in_flight(self):
+        """ChatFeed subclasses defaulting adaptive=True resolve to interrupt and honor explicit when_busy."""
+        class AdaptiveChatFeed(ChatFeed):
+            adaptive = param.Boolean(default=True)
+
+        class InterruptChatFeed(ChatFeed):
+            when_busy = param.Selector(default="interrupt", objects=["block", "interrupt", "queue"])
+
+        interrupt_feed = InterruptChatFeed()
+        assert interrupt_feed.when_busy == "interrupt"
+        assert interrupt_feed.adaptive is True
+
+        blocked = AdaptiveChatFeed(when_busy="block")
+        assert blocked.when_busy == "block"
+        assert blocked.adaptive is False
+
+        queued = AdaptiveChatFeed(when_busy="queue")
+        assert queued.when_busy == "queue"
+        assert queued.adaptive is False
+
+        first = asyncio.Event()
+        second = asyncio.Event()
+        cancelled_event = asyncio.Event()
+        release = asyncio.Event()
+        cancelled = []
+        pending_tasks = []
+
+        async def reply(contents, user, instance):
+            pending_tasks.append(asyncio.current_task())
+            if contents == "one":
+                first.set()
+            elif contents == "two":
+                second.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.append(contents)
+                cancelled_event.set()
+                raise
+
+        feed = AdaptiveChatFeed(callback=reply)
+        assert feed.adaptive is True
+        assert feed.when_busy == "interrupt"
+        try:
+            feed.send("one")
+            await asyncio.wait_for(first.wait(), 5)
+            feed.send("two")
+            await asyncio.wait_for(cancelled_event.wait(), 5)
+            await asyncio.wait_for(second.wait(), 5)
+            assert cancelled == ["one"]
+        finally:
+            release.set()
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+            await async_wait_until(lambda: feed._callback_state == CallbackState.IDLE)
+
+    async def test_adaptive_false_ref_does_not_interrupt(self):
+        """A False reactive adaptive flag must not cancel in-flight callbacks until enabled."""
+        first = asyncio.Event()
+        second = asyncio.Event()
+        third = asyncio.Event()
+        cancelled_event = asyncio.Event()
+        release = asyncio.Event()
+        cancelled = []
+        pending_tasks = []
+
+        async def reply(contents, user, instance):
+            pending_tasks.append(asyncio.current_task())
+            if contents == "one":
+                first.set()
+            elif contents == "two":
+                second.set()
+            elif contents == "three":
+                third.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.append(contents)
+                cancelled_event.set()
+                raise
+
+        check = Checkbox(value=False)
+        feed = ChatFeed(callback=reply, adaptive=check.param.value)
+        try:
+            feed.send("one")
+            await asyncio.wait_for(first.wait(), 5)
+            feed.send("two")
+            await asyncio.wait_for(second.wait(), 5)
+
+            assert feed.adaptive is False
+            assert feed.when_busy == "block"
+            assert cancelled == []
+
+            check.value = True
+            assert feed.when_busy == "interrupt"
+            feed.send("three")
+            await asyncio.wait_for(cancelled_event.wait(), 5)
+            await asyncio.wait_for(third.wait(), 5)
+            assert cancelled == ["two"]
+        finally:
+            release.set()
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+            await async_wait_until(lambda: feed._callback_state == CallbackState.IDLE)
 
     async def test_queue_while_busy(self):
         callback = _GatedCallback()

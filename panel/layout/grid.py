@@ -18,7 +18,7 @@ from ..io.document import freeze_doc, hold
 from ..io.resources import CDN_DIST
 from ..viewable import ChildDict
 from .base import (
-    ListPanel, Panel, _col, _row,
+    ListPanel, Panel, _batch_update, _col, _row,
 )
 
 if t.TYPE_CHECKING:
@@ -215,20 +215,13 @@ class GridBox(ListPanel):
         else:
             old_models = None
 
-        with hold(doc):
+        with hold(doc), _batch_update() as outermost:
             msg = {k: v for k, v in msg.items() if k not in ('nrows', 'ncols')}
-            update = Panel._batch_update
-            Panel._batch_update = True
-            try:
-                with freeze_doc(doc, model, msg, force=update_children):
-                    super(Panel, self)._update_model(events, msg, root, model, doc, comm)
-                    if update:
-                        return
-                    ref = root.ref['id']
-                    if ref in state._views and preprocess:
-                        state._views[ref][0]._preprocess(root, self, old_models)
-            finally:
-                Panel._batch_update = update
+            with freeze_doc(doc, model, msg, force=update_children):
+                super(Panel, self)._update_model(events, msg, root, model, doc, comm)
+                ref = root.ref['id']
+                if outermost and preprocess and ref in state._views:
+                    state._views[ref][0]._preprocess(root, self, old_models)
 
 
 class GridSpec(Panel):
@@ -309,13 +302,15 @@ class GridSpec(Panel):
     @param.depends('objects', watch=True)
     def _update_grid_size(self):
         self._updating = True
-        if not self._cols_fixed:
-            max_xidx = [x1 for (_, _, _, x1) in self.objects if x1 is not None]
-            self.ncols = max(max_xidx) if max_xidx else (1 if len(self.objects) else 0)
-        if not self._rows_fixed:
-            max_yidx = [y1 for (_, _, y1, _) in self.objects if y1 is not None]
-            self.nrows = max(max_yidx) if max_yidx else (1 if len(self.objects) else 0)
-        self._updating = False
+        try:
+            if not self._cols_fixed:
+                max_xidx = [x1 for (_, _, _, x1) in self.objects if x1 is not None]
+                self.ncols = max(max_xidx) if max_xidx else (1 if len(self.objects) else 0)
+            if not self._rows_fixed:
+                max_yidx = [y1 for (_, _, y1, _) in self.objects if y1 is not None]
+                self.nrows = max(max_yidx) if max_yidx else (1 if len(self.objects) else 0)
+        finally:
+            self._updating = False
 
     def _init_params(self):
         params = super()._init_params()

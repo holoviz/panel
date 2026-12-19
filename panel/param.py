@@ -31,9 +31,9 @@ except Exception:
         Exception that allows skipping an update for function-level updates.
         """
 from param.parameterized import (
-    Undefined, bothmethod, classlist, discard_events, edit_constant,
-    eval_function_with_deps, get_method_owner, iscoroutinefunction,
-    resolve_ref, resolve_value,
+    Undefined, batch_call_watchers, bothmethod, classlist, discard_events,
+    edit_constant, eval_function_with_deps, get_method_owner,
+    iscoroutinefunction, resolve_ref, resolve_value,
 )
 from param.reactive import rx
 
@@ -45,11 +45,11 @@ from .layout import (
 )
 from .layout.base import ListLike, NamedListLike
 from .pane import DataFrame as DataFramePane
-from .pane.base import Pane, ReplacementPane
+from .pane.base import Pane, ReplacementPane, panel
 from .reactive import Reactive, ReactiveData
 from .util import (
-    abbreviated_repr, flatten, full_groupby, fullpath, is_parameterized,
-    param_name, recursive_parameterized, to_async_gen,
+    abbreviated_repr, cancel_task, flatten, full_groupby, fullpath,
+    is_parameterized, param_name, recursive_parameterized, to_async_gen,
 )
 from .util.checks import is_dataframe, is_mpl_axes, is_series
 from .util.parameters import watch_ref_weakly, watch_weakly
@@ -277,7 +277,7 @@ class Param(Pane):
         if object and 'name' not in params:
             params['name'] = param_name(object.name)
         super().__init__(object, **params)
-        self._updating = []
+        self._updating_params = []
 
         # Construct Layout
         kwargs = {p: v for p, v in self.param.values().items()
@@ -565,13 +565,13 @@ class Param(Pane):
         is_instance = isinstance(self_or_cls, param.Parameterized)
         if is_instance:
             watchers = self_or_cls._internal_callbacks
-            updating = self_or_cls._updating
+            updating = self_or_cls._updating_params
         else:
             watchers, updating = [], []
             widgets = {p_name: widget}
 
         def link_widget(change, only_reset=False):
-            p_key = p_name if config.nthreads is None else (threading.get_ident(), p_name)
+            p_key = (threading.get_ident(), p_name)
             if p_key in updating:
                 return
             new = change.new
@@ -637,7 +637,7 @@ class Param(Pane):
                 widget = self_or_cls._widgets[p_name]
             else:
                 widget = widgets[p_name]
-            p_key = p_name if config.nthreads is None else (threading.get_ident(), p_name)
+            p_key = (threading.get_ident(), p_name)
             if change.what == 'constant':
                 updates['disabled'] = change.new
                 if self_or_cls.hide_constant:
@@ -926,7 +926,6 @@ class ParamRef(ReplacementPane):
             params['loading_indicator'] = ParamMethod.loading_indicator
         super().__init__(object, **params)
         self._async_task = None
-        self._run = 0
         self._evaled = not (self.lazy or self.defer_load)
         self._link_object_params()
         if object is not None:
@@ -952,36 +951,49 @@ class ParamRef(ReplacementPane):
         return resolve_value(ref)
 
     async def _eval_async(self, awaitable, run):
-        if self._async_task:
-            self._async_task.cancel()
-        self._async_task = task = asyncio.current_task()
+        with self._update_lock:
+            if self._run != run:
+                if inspect.iscoroutine(awaitable):
+                    awaitable.close()
+                return
+            if self._async_task:
+                cancel_task(self._async_task)
+            self._async_task = task = asyncio.current_task()
         curdoc = state.curdoc
         has_context = bool(curdoc.session_context) if curdoc else False
         if has_context:
-            curdoc.on_session_destroyed(lambda context: task.cancel())
+            curdoc.on_session_destroyed(lambda context: cancel_task(task))
         try:
             if isinstance(awaitable, types.AsyncGeneratorType):
                 append_mode = self.generator_mode == 'append'
                 if append_mode:
-                    self._inner_layout[:] = []
+                    with self._publish():
+                        if self._run == run:
+                            self._inner_layout[:] = []
                 async for new_obj in awaitable:
                     if self._run != run:
                         break
                     if append_mode:
-                        self._inner_layout.append(new_obj)
-                        self._pane = self._inner_layout[-1]
+                        pane = panel(new_obj)
+                        internal = self._is_internal(pane, new_obj)
+                        with self._publish():
+                            if self._run != run:
+                                break
+                            self._inner_layout.append(pane)
+                            self._pane = pane
+                            self._internal = internal
                     else:
                         try:
-                            self._update_inner(new_obj)
+                            self._update_inner(new_obj, run)
                         except Skip:
                             continue
-                    self._inner_layout.loading = False
+                    self._clear_loading(run)
             else:
                 try:
                     new = await awaitable
                     if new is Skip or new is Undefined:
                         raise Skip
-                    self._update_inner(new)
+                    self._update_inner(new, run)
                 except Skip:
                     self.param.log(
                         param.DEBUG, 'Skip event was raised, skipping update.'
@@ -990,8 +1002,13 @@ class ParamRef(ReplacementPane):
             if not curdoc or (has_context and curdoc.session_context):
                 raise e
         finally:
-            if self._async_task is task:
-                self._async_task = None
+            with self._update_lock:
+                if self._async_task is task:
+                    self._async_task = None
+            self._clear_loading(run)
+
+    def _clear_loading(self, run):
+        with batch_call_watchers(self._inner_layout), self._update_lock:
             if self._run == run:
                 self._inner_layout.loading = False
 
@@ -1002,7 +1019,9 @@ class ParamRef(ReplacementPane):
         self._evaled |= force or not (self.lazy or deferred)
         if not self._evaled:
             return
-        self._run += 1
+        with self._update_lock:
+            self._run += 1
+            run = self._run
         scheduled = False
         try:
             if self.object is None:
@@ -1021,17 +1040,16 @@ class ParamRef(ReplacementPane):
             if isinstance(new_object, Generator):
                 new_object = to_async_gen(new_object)
             if inspect.isawaitable(new_object) or isinstance(new_object, types.AsyncGeneratorType):
-                param.parameterized.async_executor(partial(self._eval_async, new_object, self._run))
+                param.parameterized.async_executor(partial(self._eval_async, new_object, run))
                 scheduled = True
                 return
-            else:
-                self._update_inner(new_object)
+            self._update_inner(new_object, run)
         finally:
             # _eval_async clears the loading state once the awaitable completes
             if not scheduled:
-                self._inner_layout.loading = False
+                self._clear_loading(run)
 
-    def _update_pane(self, *events):
+    def _unlink_object_params(self):
         callbacks = []
         for watcher in self._internal_callbacks:
             obj = watcher.cls if watcher.inst is None else watcher.inst
@@ -1040,6 +1058,9 @@ class ParamRef(ReplacementPane):
                 continue
             watcher.remove()
         self._internal_callbacks = callbacks
+
+    def _update_pane(self, *events):
+        self._unlink_object_params()
         self._link_object_params()
         self._replace_pane()
 
@@ -1057,19 +1078,22 @@ class ParamRef(ReplacementPane):
             self._replace_pane(force=not deferred)
         return super()._get_model(doc, root, parent, comm)
 
-    def _link_rx(self, deps):
+    def _link_rx(self, deps, callback):
         if not any(isinstance(dep, rx) for dep in deps):
             return False
-        self._internal_callbacks.extend(watch_ref_weakly(self.object, self._replace_pane))
+        # A nested method can switch from ordinary dependencies to an rx expression.
+        self._unlink_object_params()
+        self._internal_callbacks.extend(watch_ref_weakly(self.object, callback))
         if self.loading_indicator:
-            # Browser-side loading links need the actual widgets, not the expression.
-            for _, group in full_groupby(resolve_ref(self.object), lambda p: id(p.owner)):
+            # Expand expressions without resolving nested method paths a second time.
+            params = resolve_ref(deps, recursive=True)
+            for _, group in full_groupby(params, lambda p: id(p.owner)):
                 self._link_loading(group[0].owner, [p.name for p in group])
         return True
 
     def _link_object_params(self):
         dep_params = _reference_inputs(self.object)
-        if self._link_rx(dep_params):
+        if self._link_rx(dep_params, self._replace_pane):
             return
         if callable(self.object) and not (dep_params or self.lazy or self.defer_load or iscoroutinefunction(self.object)):
             fn = getattr(self.object, '__bound_function__', self.object)
@@ -1148,8 +1172,15 @@ class ParamMethod(ParamRef):
             self._link_object_params()
         self._replace_pane()
 
+    def _update_from_rx(self, *events):
+        # watch_ref subscribes to the nested owners resolved at registration time.
+        if any(is_parameterized(event.new) or is_parameterized(event.old) for event in events):
+            self._update_pane()
+        else:
+            self._replace_pane()
+
     def _link_object_params(self):
-        if hasattr(param.parameterized, 'watch_ref') and self._link_rx(_reference_inputs(self.object)):
+        if hasattr(param.parameterized, 'watch_ref') and self._link_rx(_reference_inputs(self.object), self._update_from_rx):
             return
         parameterized = get_method_owner(self.object)
         params = parameterized.param.method_dependencies(self.object.__name__)

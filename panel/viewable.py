@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
+import itertools
 import logging
 import sys
 import traceback
@@ -661,6 +662,24 @@ class MimeRenderMixin:
         )
 
 
+# Stamps parameter changes that are synced to models so that a render
+# can tell which changes it may have missed: one that read a value
+# before another thread changed it and registered its model after the
+# change was applied to all models registered at the time.
+_SYNC_CLOCK = itertools.count(1)
+
+
+def _resync_rendered(view: Renderable, ref: str, since: int) -> None:
+    """
+    Applies changes made to the view and its children since the render
+    of root ref started at clock value since to the rendered models.
+    """
+    if next(_SYNC_CLOCK) == since + 1 or not isinstance(view, Viewable):
+        return
+    for obj in view.select():
+        obj._resync(ref, since)
+
+
 class Renderable(param.Parameterized, MimeRenderMixin):
     """
     Baseclass for objects which can be rendered to a Bokeh model.
@@ -747,7 +766,11 @@ class Renderable(param.Parameterized, MimeRenderMixin):
             # by the parent it was created for.
             parents = self._model_parents.setdefault(ref, [owner])
         else:
+            since = next(_SYNC_CLOCK)
             model = self._get_model(doc, root, parent, comm)
+            if ref in state._views:
+                # get_root resyncs roots that are still being rendered
+                _resync_rendered(self, ref, since)
             parents = self._model_parents.setdefault(ref, [])
         if not any(p is parent for p in parents):
             parents.append(parent)
@@ -776,6 +799,12 @@ class Renderable(param.Parameterized, MimeRenderMixin):
             if parents:
                 return
         self._cleanup(root)
+
+    def _resync(self, ref: str, since: int) -> None:
+        """
+        Applies parameter changes stamped after the supplied clock value
+        to the model rendered for the root ref.
+        """
 
     def _cleanup(self, root: Model | None = None) -> None:
         """
@@ -884,6 +913,7 @@ class Renderable(param.Parameterized, MimeRenderMixin):
         Returns the bokeh model corresponding to this panel object
         """
         doc = create_doc_if_none_exists(doc)
+        since = next(_SYNC_CLOCK)
         if self._design and (comm or (state._is_pyodide and not doc.session_context)):
             wrapper = self._design._wrapper(self)
             if wrapper is self:
@@ -900,6 +930,7 @@ class Renderable(param.Parameterized, MimeRenderMixin):
                 self._preprocess(root)
         ref = root.ref['id']
         state._views[ref] = (root_view, root, doc, comm)
+        _resync_rendered(root_view, ref, since)
         return root
 
 
@@ -953,12 +984,28 @@ class Viewable(Renderable, Layoutable, ServableMixin):
         design = getattr(self, '_assigned_design', None)
         if design is not None:
             return design
+        document_designs = self.__dict__.get('_document_designs')
+        if document_designs and (doc := state.curdoc) is not None:
+            design = document_designs.get(doc)
+            if design is not None:
+                return design
         from .theme.native import Native
         return self._instantiate_design(config.design or Native, config.theme)
 
     @_design.setter
     def _design(self, design):
         self._assigned_design = design
+
+    def _set_document_design(self, doc: Document, design: Design) -> None:
+        """
+        Records the design a template or parent applied to this component
+        in one Document, without affecting the other Documents it is
+        rendered in.
+        """
+        document_designs = self.__dict__.get('_document_designs')
+        if document_designs is None:
+            document_designs = self.__dict__.setdefault('_document_designs', weakref.WeakKeyDictionary())
+        document_designs[doc] = design
 
     def _update_design(self, explicit=True):
         from .theme import Design

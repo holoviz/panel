@@ -1,10 +1,18 @@
 
+import asyncio
+import copy
+import threading
 import typing as t
+
+from contextlib import contextmanager
 
 import param
 import pytest
 
+from bokeh.document import Document
 from bokeh.models import Column as BkColumn, Div, Row as BkRow
+
+import panel.layout.base as layout_base
 
 from panel.chat import ChatInterface
 from panel.config import config
@@ -16,6 +24,7 @@ from panel.pane import Bokeh, Markdown
 from panel.param import Param
 from panel.tests.util import check_layoutable_properties
 from panel.util import _descendents
+from panel.viewable import Viewable
 from panel.widgets import Debugger, MultiSelect
 
 excluded = (NamedListPanel, Debugger, ChatInterface)
@@ -1091,3 +1100,174 @@ def test_layout_sizing_after_mutation_matches_fresh_layout(
     fresh_model = layout(*mutated.objects, **params).get_root(Document())
 
     assert sizing == {p: getattr(fresh_model, p) for p in _LAYOUT_SIZING}
+
+
+async def test_layout_update_preprocesses_in_task_started_by_hook():
+    first, second = Column(), Column()
+    first.get_root(Document())
+    second_root = second.get_root(Document())
+    preprocessed = []
+    tasks = []
+
+    async def update_second():
+        second.append('B')
+
+    first._hooks.append(lambda view, root: tasks.append(asyncio.create_task(update_second())))
+    second._hooks.append(lambda view, root: preprocessed.append(root))
+    first.append('A')
+    await asyncio.gather(*tasks)
+
+    assert preprocessed == [second_root]
+
+
+def test_layout_update_preprocesses_during_concurrent_update(monkeypatch):
+    col_a, col_b = Column(), Column()
+    doc_a, doc_b = Document(), Document()
+    root_a, root_b = col_a.get_root(doc_a), col_b.get_root(doc_b)
+    entered, release = threading.Event(), threading.Event()
+    preprocessed = []
+    freeze_doc = layout_base.freeze_doc
+
+    @contextmanager
+    def blocking_freeze_doc(doc, *args, **kwargs):
+        with freeze_doc(doc, *args, **kwargs):
+            if doc is doc_a:
+                entered.set()
+                release.wait(5)
+            yield
+
+    def hook(viewable, root, changed=None, old_models=None):
+        preprocessed.append(root)
+
+    monkeypatch.setattr(layout_base, 'freeze_doc', blocking_freeze_doc)
+    monkeypatch.setattr(Viewable, '_preprocessing_hooks', [*Viewable._preprocessing_hooks, hook])
+    thread = threading.Thread(target=col_a.append, args=('A',))
+    thread.start()
+    try:
+        # Another session updates its own layout while the update in
+        # the first one is in progress
+        assert entered.wait(5)
+        col_b.append('B')
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert root_b in preprocessed
+    assert root_a in preprocessed
+
+
+def test_mutated_layout_can_be_copied():
+    layout = Column()
+    layout.append('first')
+    copied = copy.deepcopy(layout)
+    copied.append('second')
+    assert len(layout) == 1
+    assert len(copied) == 2
+
+
+@pytest.mark.parametrize('layout', [Column, Tabs])
+def test_layout_watchers_can_append_to_each_other(layout):
+    left, right = layout(), layout()
+    barrier = threading.Barrier(2, timeout=5)
+
+    def cross_append(event):
+        if not event.old:
+            barrier.wait()
+            other = right if event.obj is left else left
+            other.append(Markdown('second', name='second'))
+
+    threads = []
+    for obj in (left, right):
+        obj.param.watch(cross_append, 'objects')
+        first = Markdown('first', name='first')
+        threads.append(threading.Thread(target=obj.append, args=(first,), daemon=True))
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+        assert not thread.is_alive()
+
+    for obj in (left, right):
+        assert [pane.name for pane in obj] == ['first', 'second']
+        if layout is Tabs:
+            assert obj.labels == ('first', 'second')
+
+
+@pytest.mark.parametrize('layout', [Column, Tabs])
+@pytest.mark.parametrize('mutate', [
+    pytest.param(lambda obj, fn: obj.append(fn), id='append'),
+    pytest.param(lambda obj, fn: obj.extend([fn]), id='extend'),
+    pytest.param(lambda obj, fn: obj.insert(0, fn), id='insert'),
+    pytest.param(lambda obj, fn: obj.__setitem__(0, fn), id='replace'),
+    pytest.param(lambda obj, fn: obj.__setitem__(slice(1), [fn]), id='slice'),
+])
+def test_layout_callables_can_append_to_each_other(layout, mutate):
+    left, right = layout('first'), layout('first')
+    barrier = threading.Barrier(2, timeout=5)
+
+    def update(obj, other):
+        def child():
+            barrier.wait()
+            other.append(Markdown('inner', name='inner'))
+            return 'outer'
+
+        mutate(obj, child)
+
+    threads = [
+        threading.Thread(target=update, args=pair, daemon=True)
+        for pair in ((left, right), (right, left))
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+        assert not thread.is_alive()
+
+    for obj in (left, right):
+        assert {'inner', 'outer'} <= {pane.object for pane in obj.select(Markdown)}
+        if layout is Tabs:
+            assert obj[obj.labels.index('inner')].name == 'inner'
+
+
+def test_tabs_concurrent_append_during_watcher_batch():
+    tabs = Tabs()
+    sizes = []
+    tabs.param.watch(lambda event: sizes.append(len(event.new)), 'objects')
+
+    with param.parameterized.batch_call_watchers(tabs):
+        tabs.append(('One', 'a'))
+        thread = threading.Thread(target=tabs.append, args=(('Two', 'b'),), daemon=True)
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive()
+        assert sizes == [2]
+
+    assert sorted(sizes) == [1, 2]
+    assert tabs.labels == ('One', 'Two')
+    assert tabs.param.active.bounds == (-1, 1)
+
+
+@pytest.mark.parametrize('layout', [Column, Tabs])
+def test_layout_concurrent_appends_keep_all_objects(layout):
+    n_threads, n_appends = 8, 100
+    obj = layout()
+    sizes = []
+    obj.param.watch(lambda event: sizes.append(len(event.new)), 'objects')
+    barrier = threading.Barrier(n_threads, timeout=5)
+
+    def append(i):
+        barrier.wait()
+        for j in range(n_appends):
+            obj.append(Markdown(f'{i}-{j}', name=f'{i}-{j}'))
+
+    threads = [threading.Thread(target=append, args=(i,)) for i in range(n_threads)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    assert len(obj) == n_threads * n_appends
+    assert not obj.param._BATCH_WATCH
+    assert sorted(sizes) == list(range(1, len(obj) + 1))
+    if layout is Tabs:
+        assert obj._names == [o.name for o in obj]

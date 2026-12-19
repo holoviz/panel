@@ -461,11 +461,8 @@ def test_text_input_value_syncs_value_input_in_one_update(document, comm):
     # A Python-side value change carries value_input in the same update,
     # a frontend change leaves value_input to the frontend
     assert text._process_param_change({'value': 'X'}) == {'value': 'X', 'value_input': 'X'}
-    text._param__private.syncing.add('value')
-    try:
+    with param.parameterized._syncing(text, ['value']):
         assert text._process_param_change({'value': 'X'}) == {'value': 'X'}
-    finally:
-        text._param__private.syncing.discard('value')
 
 def test_color_picker_set_value_none(document, comm):
     picker = ColorPicker(value='#ff0000')

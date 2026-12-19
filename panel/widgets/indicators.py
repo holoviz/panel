@@ -408,7 +408,7 @@ class Number(ValueIndicator):
         nan_format = props.pop('nan_format', self.nan_format)
         color = props.pop('default_color', self.default_color)
         colors = props.pop('colors', self.colors)
-        for val, clr in (colors or [])[::-1]:
+        for val, clr in sorted(colors or [], key=lambda threshold: threshold[0])[::-1]:
             if value is not None and value <= val:
                 color = clr
         if value is None:
@@ -807,8 +807,9 @@ class Dial(ValueIndicator):
         angle = start if np.isnan(fraction) else (start-radial_fraction)
         inner_radius = 1-self.annulus_width
 
+        colors = sorted(self.colors or [], key=lambda threshold: threshold[0])
         color = self.default_color
-        for val, clr in (self.colors or [])[::-1]:
+        for val, clr in colors[::-1]:
             if fraction <= val:
                 color = clr
 
@@ -820,7 +821,6 @@ class Dial(ValueIndicator):
         }
 
         x0s, y0s, x1s, y1s, clrs = [], [], [], [], []
-        colors = self.colors or []
         for (val, _), (_, clr) in zip(colors[:-1], colors[1:]):
             tangle = start-(distance*val)
             if (vmin + val * (vmax-vmin)) <= value:

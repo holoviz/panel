@@ -7,11 +7,15 @@ import os
 import pathlib
 import re
 import sys
+import threading
 import traceback
 import typing as t
 import urllib.parse as urlparse
 
+from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import wraps
 
 import bokeh.command.util
 
@@ -45,21 +49,51 @@ log = logging.getLogger('panel.io.handlers')
 _ANSI_ESCAPE = re.compile(r'\033\[[0-9;]*m')
 
 CELL_DISPLAY: list = []
+_CELL_DISPLAY_RUN: ContextVar[list | None] = ContextVar('cell_display', default=None)
+_DISPLAY_LOCK = threading.Lock()
+_display_users = 0
+_original_display: Callable[..., t.Any]
+_FIGURE_LOCK = threading.Lock()
+_FIGURE_MANAGERS: ContextVar[_FigureManagers] = ContextVar('figure_managers')
+
+
+def _cell_display() -> list:
+    run = _CELL_DISPLAY_RUN.get()
+    return CELL_DISPLAY if run is None else run
 
 
 @contextmanager
 def _patch_ipython_display():
+    global _display_users, _original_display
     try:
-        import IPython
-        _orig_display = IPython.display
-        IPython.display.display = display
-    except Exception:
-        pass
-    yield
+        import IPython.display as ip_display
+    except ImportError:
+        yield
+        return
+
+    # Overlapping notebooks can finish in either order. Only the last one
+    # can restore IPython's display function.
+    with _DISPLAY_LOCK:
+        if not _display_users:
+            original = _original_display = ip_display.display
+
+            @wraps(original)
+            def dispatch(*args, **kwargs):
+                if _CELL_DISPLAY_RUN.get() is None:
+                    return original(*args, **kwargs)
+                return display(*args, **kwargs)
+
+            ip_display.display = dispatch
+        _display_users += 1
     try:
-        IPython.display.display = _orig_display
-    except Exception:
-        pass
+        yield
+    finally:
+        with _DISPLAY_LOCK:
+            _display_users -= 1
+            if not _display_users:
+                ip_display.display = _original_display
+                del _original_display
+
 
 @contextmanager
 def _monkeypatch_io(loggers: dict[str, Callable[..., None]] | None) -> Iterator[None]:
@@ -86,26 +120,91 @@ def set_env_vars(**env_vars):
         else:
             os.environ[var] = value
 
-def get_figure():
-    if 'matplotlib.pyplot' not in sys.modules:
+
+class _FigureManagers(OrderedDict):
+    active = True
+
+
+class _NotebookFigures:
+    def __init__(self):
+        self.users = 0
+        self.gcf = None
+
+    def __get__(self, obj, owner):
+        managers = _FIGURE_MANAGERS.get(None)
+        if managers is None or not managers.active:
+            return self.original
+        return managers
+
+    def find_spec(self, fullname, path, target=None):
+        # Observe the first pyplot import without loading Matplotlib for text notebooks.
+        if fullname == 'matplotlib.pyplot':
+            self.install()
         return None
-    import matplotlib.pyplot as plt
-    fig = plt.gcf()
+
+    def install(self):
+        from matplotlib._pylab_helpers import Gcf
+
+        # Implicit plots can modify another run's figure before we capture outputs.
+        with _FIGURE_LOCK:
+            if self.users and self.gcf is None:
+                self.gcf = Gcf
+                self.original = Gcf.figs
+                Gcf.figs = self
+
+
+_notebook_figures = _NotebookFigures()
+
+
+@contextmanager
+def _isolate_pyplot():
+    figures = _notebook_figures
+    with _FIGURE_LOCK:
+        if not figures.users and 'matplotlib.pyplot' not in sys.modules:
+            sys.meta_path.insert(0, figures)
+        figures.users += 1
+    managers = _FigureManagers()
+    token = _FIGURE_MANAGERS.set(managers)
+    try:
+        if 'matplotlib.pyplot' in sys.modules:
+            figures.install()
+        yield
+    finally:
+        # Scheduled callbacks retain a copy of the run's context.
+        managers.active = False
+        managers.clear()
+        _FIGURE_MANAGERS.reset(token)
+        with _FIGURE_LOCK:
+            figures.users -= 1
+            if not figures.users:
+                if figures in sys.meta_path:
+                    sys.meta_path.remove(figures)
+                if figures.gcf is not None:
+                    figures.gcf.figs = figures.original
+                    figures.gcf = None
+
+
+def get_figure():
+    managers = _FIGURE_MANAGERS.get(None)
+    if not managers:
+        return None
+    fig = next(reversed(managers.values())).canvas.figure
     if fig.get_axes():
         return fig
 
 def display(*args, **kwargs):
+    cell_display = _cell_display()
     if kwargs.get('raw'):
         for arg in args:
             for mime_type in arg:
                 if mime_type in MIME_RENDERERS:
                     out = MIME_RENDERERS[mime_type](arg[mime_type], {}, mime_type)
-                    CELL_DISPLAY.append(out)
+                    cell_display.append(out)
                     break
             else:
-                CELL_DISPLAY.append(arg)
+                cell_display.append(arg)
     else:
-        CELL_DISPLAY.extend(args)
+        cell_display.extend(args)
 
 def extract_code(
     filehandle: t.IO, supported_syntax: tuple[str, ...] = ('{pyodide}', 'python')
@@ -653,7 +752,8 @@ class NotebookHandler(PanelCodeHandler):
 
     _imports = [
         'from panel import state as _pn__state',
-        'from panel.io.handlers import CELL_DISPLAY as _CELL__DISPLAY, display, get_figure as _get__figure\n'
+        'from panel.io.handlers import _cell_display as _cell__display, display, get_figure as _get__figure',
+        '_CELL__DISPLAY = _cell__display()\n'
     ]
 
     _logger_text = "%s: call to %s() ignored when running notebooks with the 'panel' command."
@@ -816,9 +916,15 @@ class NotebookHandler(PanelCodeHandler):
                 self._render_template(doc, path)
             state._cell_outputs.clear()
 
-        with _patch_ipython_display():
-            with set_env_vars(MPLBACKEND='agg'):
-                run_app(self, module, doc, post_run, allow_empty=True)
+        outputs_token = state._cell_outputs_run.set(defaultdict(list))
+        display_token = _CELL_DISPLAY_RUN.set([])
+        try:
+            with _patch_ipython_display():
+                with set_env_vars(MPLBACKEND='agg'), _isolate_pyplot():
+                    run_app(self, module, doc, post_run, allow_empty=True)
+        finally:
+            _CELL_DISPLAY_RUN.reset(display_token)
+            state._cell_outputs_run.reset(outputs_token)
 
     def _update_position_metadata(self, event):
         """

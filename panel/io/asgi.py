@@ -11,21 +11,31 @@ core behind :mod:`panel.io.fastapi`, :mod:`panel.io.django` and
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
+import os
 import pathlib
 import re
+import stat
+import time
 import typing as t
 
-from functools import partial
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from functools import lru_cache, partial
+from hashlib import file_digest
 from urllib.parse import parse_qs, urljoin, urlparse
 
+from bokeh.embed.bundle import extension_dirs
 from bokeh.server.asgi import BokehASGI, _ASGIWebSocketTransport
 from bokeh.server.core import SessionError
+from bokeh.settings import settings
 from bokeh.util.token import (
     generate_jwt_token, generate_session_id, get_session_id, get_token_payload,
 )
-from tornado.web import HTTPError
+from tornado.httputil import format_timestamp
+from tornado.web import HTTPError, StaticFileHandler
 
 from ..config import config
 from .admin_auth import (
@@ -45,13 +55,13 @@ from .proxy import forwarded_prefix, forwarded_proto
 from .reload import record_modules
 from .resources import COMPONENT_PATH, DIST_DIR, Resources
 from .server import (
-    COMPONENT_RESOURCE_PATH, INDEX_HTML, _app_route_path,
-    _sanitize_route_context, app_route_order, authorize_app_request,
-    authorize_request, autoload_cors_headers, autoload_js_script,
-    bind_request_user, client_token, compile_route_template,
-    credential_allowlist, credentials_allowed, display_route, index_redirect,
-    public_session_info, register_issued_token, render_auth_error,
-    render_index_page, resolve_component_resource, resolve_session,
+    _VERSIONED_PATH_RE, COMPONENT_RESOURCE_PATH, INDEX_HTML, _app_route_path,
+    _resolve_session, _sanitize_route_context, app_route_order,
+    authorize_app_request, authorize_request, autoload_cors_headers,
+    autoload_js_script, bind_request_user, client_token,
+    compile_route_template, credential_allowlist, credentials_allowed,
+    display_route, index_redirect, public_session_info, register_issued_token,
+    render_auth_error, render_index_page, resolve_component_resource,
     sanitize_token_argument, server_html_page_for_session,
     session_user_allowed, strip_request_credentials, subpath_param,
     token_payload_for_request, validate_static_dirs,
@@ -60,8 +70,6 @@ from .session import generate_session
 from .state import set_curdoc, state
 
 if t.TYPE_CHECKING:
-    import os
-
     from collections.abc import (
         Awaitable, Callable, Mapping, Sequence,
     )
@@ -93,6 +101,8 @@ if t.TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_BOKEH_STATIC_REQUEST = 'request' in inspect.signature(BokehASGI._serve_static).parameters
+_BOKEH_JS_RE = re.compile(r'js/bokeh(?:-api|-gl|-mathjax|-tables|-widgets)?(?:\.min)?\.js')
 _WS_SCHEMES = {'http': 'ws', 'https': 'wss'}
 
 __all__ = ("PanelASGI", "build_asgi_app", "dispatch_asgi")
@@ -107,6 +117,75 @@ _APP_SUFFIXES: tuple[str, ...] = (
     r'(?P<__suffix__>/static/.*)',
     r'(?P<__suffix__>/?)',
 )
+
+
+@lru_cache(maxsize=256)
+def _content_etag(path: pathlib.Path, mtime_ns: int, size: int) -> str:
+    with path.open('rb') as stream:
+        return f'"{file_digest(stream, "sha512").hexdigest()}"'
+
+
+def _static_file_info(
+    root: str | pathlib.Path | None, relative: str, content_hash: bool,
+) -> tuple[os.stat_result, str | None] | None:
+    # A conditional request must pass the same path checks as Bokeh's file response.
+    if root is None or not relative:
+        return None
+    root_path = pathlib.Path(root).resolve()
+    path = (root_path / relative).resolve()
+    if not path.is_relative_to(root_path):
+        return None
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    etag = _content_etag(path, info.st_mtime_ns, info.st_size) if content_hash else None
+    return info, etag
+
+
+def _versioned_headers() -> Headers:
+    max_age = StaticFileHandler.CACHE_MAX_AGE
+    return [
+        (b'cache-control', f'max-age={max_age}'.encode()),
+        (b'expires', format_timestamp(time.time() + max_age).encode()),
+    ]
+
+
+def _send_with_cache(send: Send, headers: Headers) -> Send:
+    async def send_with_cache(event: Event) -> None:
+        if event['type'] == 'http.response.start' and event['status'] in (200, 304):
+            merged = list(event.get('headers', ()))
+            existing = {name.lower() for name, _ in merged}
+            if b'cache-control' in existing:
+                existing.add(b'expires')
+            merged.extend((name, value) for name, value in headers if name.lower() not in existing)
+            event = {**event, 'headers': merged}
+        await send(event)
+
+    return send_with_cache
+
+
+def _static_headers(
+    request: ServerRequest, info: os.stat_result, etag: str | None = None,
+) -> tuple[Headers, bool]:
+    if etag is None:
+        etag = f'"{info.st_mtime_ns:x}-{info.st_size:x}"'
+    modified = int(info.st_mtime)
+    headers = [(b'etag', etag.encode()), (b'last-modified', format_timestamp(modified).encode())]
+    if 'v' in request.arguments:
+        headers.extend(_versioned_headers())
+
+    if tags := request.headers.get('If-None-Match'):
+        matched = tags.strip() == '*' or any(tag.strip().removeprefix('W/') == etag for tag in tags.split(','))
+        return headers, matched
+    if since := request.headers.get('If-Modified-Since'):
+        try:
+            date = parsedate_to_datetime(since)
+        except (ValueError, OverflowError):
+            return headers, False
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=UTC)
+        return headers, date >= datetime.fromtimestamp(modified, UTC)
+    return headers, False
 
 
 async def _write_unlocked(socket: _ASGIWebSocketTransport, msg: Message) -> None:
@@ -187,6 +266,9 @@ class PanelASGI(BokehASGI):
         Whether to trust the ``X-Forwarded-Prefix`` and ``X-Forwarded-Host``
         headers of a reverse proxy to determine the external URL of the
         server. Only enable this behind a proxy which sets them.
+    use_forwarded_uri: bool
+        With use_xheaders, trust X-Forwarded-Uri for login redirects when
+        a proxy renames the app.
     """
 
     def __init__(
@@ -207,11 +289,13 @@ class PanelASGI(BokehASGI):
         auth_policy: AuthPolicy | None = None,
         server_config: dict[str, t.Any] | None = None,
         use_xheaders: bool = False,
+        use_forwarded_uri: bool = False,
         **kwargs
     ) -> None:
         if auth_policy is None and auth_provider is not None:
             auth_policy = PanelAuthPolicy(
-                auth_provider, server_config, prefix=prefix, use_xheaders=use_xheaders
+                auth_provider, server_config, prefix=prefix, use_xheaders=use_xheaders,
+                use_forwarded_uri=use_forwarded_uri,
             )
         self._use_xheaders = use_xheaders
         super().__init__(applications, prefix=prefix, auth_policy=auth_policy, **kwargs)
@@ -265,13 +349,13 @@ class PanelASGI(BokehASGI):
     #-----------------------------------------------------------------
 
     @staticmethod
-    def _load_icon(ico_path: str | os.PathLike | None) -> bytes | None:
+    def _load_icon(ico_path: str | os.PathLike | None) -> tuple[bytes, os.stat_result] | None:
         if ico_path is None:
             ico_path = DIST_DIR / 'images' / 'favicon.ico'
         elif ico_path == 'none':
             return None
         with open(ico_path, 'rb') as f:
-            return f.read()
+            return f.read(), os.fstat(f.fileno())
 
     def _compile_app_routes(self) -> list[tuple[re.Pattern[str], str]]:
         """
@@ -475,7 +559,7 @@ class PanelASGI(BokehASGI):
             await self._favicon(request, send)
             return
         if route.startswith('/static/'):
-            await self._global_static(route, request, send)
+            await self._static_route(route, request, send)
             return
 
         resolved = self._resolve_route(route)
@@ -495,7 +579,7 @@ class PanelASGI(BokehASGI):
             elif suffix == '/autoload.js':
                 await self._autoload(context, request, send)
             elif suffix.startswith('/static/'):
-                await self._application_static(context, suffix, request, send)
+                await self._static_route(suffix, request, send, context)
             elif suffix == '/ws':
                 # Match Tornado's response to a plain GET on the websocket URL.
                 await self._respond(
@@ -557,6 +641,60 @@ class PanelASGI(BokehASGI):
     # Panel routes
     #-----------------------------------------------------------------
 
+    async def _static_route(
+        self, route: str, request: ServerRequest, send: Send, context: ApplicationContext | None = None,
+    ) -> None:
+        relative = route.removeprefix('/static/')
+        extension = relative.startswith('extensions/')
+        if extension and 'v' not in request.arguments and _VERSIONED_PATH_RE.search(relative):
+            send = _send_with_cache(send, _versioned_headers())
+        if _BOKEH_STATIC_REQUEST:
+            if context is None:
+                await self._global_static(route, request, send)
+            else:
+                await self._application_static(context, route, request, send)
+            return
+
+        if not await self._check_method(request, send):
+            return
+        is_bokeh_static = getattr(self, '_is_bokeh_static', _BOKEH_JS_RE.fullmatch)
+        if extension:
+            name, _, artifact = relative.removeprefix('extensions/').partition('/')
+            await self._static_file(request, send, extension_dirs.get(name), artifact)
+        elif is_bokeh_static(relative):
+            await self._static_file(request, send, settings.bokehjs_path(), relative)
+        elif context is not None:
+            await self._static_file(request, send, context.application.static_path, relative)
+        else:
+            root_context = self._core.applications.get('/')
+            root = root_context.application.static_path if root_context is not None else None
+            await self._static_file(request, send, root or settings.bokehjs_path(), relative)
+
+    async def _static_file(
+        self, request: ServerRequest, send: Send, root: str | pathlib.Path | None,
+        relative: str, *, component: bool = False,
+    ) -> None:
+        if _BOKEH_STATIC_REQUEST and not component:
+            await self._serve_static(send, root, relative, request=request)  # type: ignore[call-arg]
+            return
+
+        # Bokeh also sends a content ETag when serving a component without a request.
+        content_hash = component or root == settings.bokehjs_path()
+        try:
+            result = await asyncio.to_thread(_static_file_info, root, relative, content_hash)
+        except OSError:
+            result = None
+        if result is None:
+            await self._not_found(request, send)
+            return
+        headers, cached = _static_headers(request, *result)
+        if cached:
+            await self._respond(request, send, 304, b'', '', extra_headers=headers)
+            return
+        await self._serve_static(
+            _send_with_cache(send, headers), root, relative, head=request.method.upper() == 'HEAD',
+        )
+
     async def _favicon(self, request: ServerRequest, send: Send) -> None:
         if not await self._check_method(request, send):
             return
@@ -564,7 +702,12 @@ class PanelASGI(BokehASGI):
         if self._icon is None:
             await self._respond(request, send, 404, b'Not found', 'text/plain', head=head)
             return
-        await self._respond(request, send, 200, self._icon, 'image/x-icon', head=head)
+        icon, info = self._icon
+        headers, cached = _static_headers(request, info)
+        await self._respond(
+            request, send, 304 if cached else 200, b'' if cached else icon,
+            'image/x-icon', head=head, extra_headers=headers,
+        )
 
     async def _liveness(
         self, request: ServerRequest, receive: Receive, send: Send, params: dict[str, str]
@@ -623,7 +766,7 @@ class PanelASGI(BokehASGI):
             await self._respond(request, send, e.status_code, reason.encode(), 'text/plain', head=head)
             return
         path = pathlib.Path(resolved)
-        await self._serve_static(send, path.parent, path.name, head=head)
+        await self._static_file(request, send, path.parent, path.name, component=True)
 
     async def _static_dir(
         self, root: str, request: ServerRequest, receive: Receive, send: Send,
@@ -639,7 +782,7 @@ class PanelASGI(BokehASGI):
             relative += 'index.html'
         elif (pathlib.Path(root) / relative).is_dir():
             relative = f'{relative}/index.html'
-        await self._serve_static(send, root, relative, head=head)
+        await self._static_file(request, send, root, relative)
 
     async def _admin_login(
         self, request: ServerRequest, receive: Receive, send: Send, params: dict[str, str]
@@ -798,10 +941,8 @@ class PanelASGI(BokehASGI):
                 )
                 return
 
-        key_func = state._session_key_funcs.get(request.path, lambda r: r.path)
-        old_request = key_func(request) in state._sessions
         try:
-            session = await resolve_session(
+            session, reused = await _resolve_session(
                 request, partial(self._create_session, context, request),
                 app_route=context.url
             )
@@ -811,7 +952,7 @@ class PanelASGI(BokehASGI):
             )
             return
 
-        if old_request and state._sessions.get(key_func(request)) is session:
+        if reused:
             session_id = generate_session_id(
                 secret_key=core.secret_key, signed=core.sign_sessions
             )

@@ -40,6 +40,7 @@ from markupsafe import Markup
 
 from ..config import config, panel_extension as extension
 from ..util import _descendents, isurl, url_path
+from .model import _discard_events
 from .pages import page_theme
 from .state import state
 
@@ -559,24 +560,15 @@ def patch_model_css(root: Model, dist_url: str):
 
     ALERT: Should find better solution before official Bokeh 3.x compatible release
     """
-    # Patch model CSS properties
     doc = root.document
-    stylesheets: t.Iterable[Model]
-    if doc:
-        held = doc.callbacks.hold_value
-        events = list(doc.callbacks._held_events)
-        doc.hold()
-        stylesheets = [m for m in _document_models(doc) if isinstance(m, ImportedStyleSheet)]
-    else:
-        stylesheets = root.select({'type': ImportedStyleSheet})
-    for stylesheet in stylesheets:
-        patch_stylesheet(stylesheet, dist_url)
-    if doc:
-        doc.callbacks._held_events = events
-        if held or not state._loaded.get(doc):
-            doc.callbacks._hold = held
-        else:
-            doc.unhold()
+    if doc is None:
+        for stylesheet in root.select({'type': ImportedStyleSheet}):
+            patch_stylesheet(stylesheet, dist_url)
+        return
+    with _discard_events(doc):
+        for model in _document_models(doc):
+            if isinstance(model, ImportedStyleSheet):
+                patch_stylesheet(model, dist_url)
 
 def global_css(name: str) -> str:
     if RESOURCE_MODE == 'server':
@@ -817,7 +809,7 @@ def _extension_bundles(resources: BkResources) -> list:
 
 
 
-def _resource_key(url: str) -> str:
+def _resource_key(url: str | URL) -> str:
     """
     Normalizes a resource url for duplicate detection: the scheme, a leading
     ./ and the ?v= cache buster do not make it a different file.
