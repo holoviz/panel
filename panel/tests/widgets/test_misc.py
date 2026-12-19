@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from panel.io.state import state
 from panel.widgets import FileDownload, Progress, __file__ as wfile
 
 
@@ -156,6 +157,77 @@ def test_file_path_download():
     file_download._clicks += 1
     assert file_download.data
     assert file_download._transfers == 1
+
+
+@pytest.mark.parametrize('auto', [True, False])
+def test_ui_file_download_pyodide_keeps_data_uri(tmp_path, monkeypatch, auto, panel_ui):
+    payload = b'\x00\xff\x80'
+    path = tmp_path / 'example.zip'
+    path.write_bytes(payload)
+    download = panel_ui.FileDownload(file=path, auto=auto)
+    monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
+
+    download._clicks += 1
+    assert download.data == 'data:application/zip;base64,AP+A'
+    assert download._file_bytes is None
+    assert download._transfers == 1
+
+
+def test_file_download_pyodide_empty_file(tmp_path, monkeypatch):
+    path = tmp_path / 'empty.zip'
+    path.write_bytes(b'')
+    download = FileDownload(file=path)
+    model = download.get_root()
+    monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
+
+    download._clicks += 1
+    assert model._file_bytes == (b'', 'application/zip')
+    assert model.data is None
+    assert model._transfers == 1
+
+
+def test_file_download_pyodide_repeated_downloads(tmp_path, monkeypatch):
+    first = tmp_path / 'first.bin'
+    second = tmp_path / 'second.bin'
+    first.write_bytes(b'one')
+    second.write_bytes(b'two')
+    download = FileDownload(file=first)
+    model = download.get_root()
+    monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
+
+    download._clicks += 1
+    assert model._file_bytes == (b'one', 'application/octet-stream')
+    assert model.data is None
+
+    download.file = second
+    download._clicks += 1
+    assert model._file_bytes == (b'two', 'application/octet-stream')
+    assert model.data is None
+    assert model._transfers == 2
+
+
+def test_file_download_pyodide_bytes_and_embed_fallback(tmp_path, monkeypatch):
+    payload = b'\x00\xff\x80'
+    path = tmp_path / 'example.txt'
+    path.write_bytes(payload)
+    download = FileDownload(file=path)
+    model = download.get_root()
+    monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
+
+    download._clicks += 1
+    assert model._file_bytes == (payload, 'text/plain')
+    assert model.data is None
+    assert model._transfers == 1
+
+    download.embed = True
+    assert model._file_bytes is None
+    assert model.data == 'data:text/plain;charset=UTF-8;base64,AP+A'
+
+    download.embed = False
+    download._clicks += 1
+    assert model._file_bytes == (payload, 'text/plain')
+    assert model.data is None
+    assert model._transfers == 3
 
 
 def test_file_pathlike_download(tmp_path):

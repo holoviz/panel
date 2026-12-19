@@ -118,6 +118,34 @@ out = pn.pane.Str('')
 pn.Row(Sender(), out).servable();
 """
 
+file_download_app = """
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import panel as pn
+
+directory = TemporaryDirectory()
+path = Path(directory.name) / 'example.zip'
+path.write_bytes(bytes([0, 255, 128]))
+pn.widgets.FileDownload(file=path).servable()
+"""
+
+ui_file_download_app = """
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import panel as pn
+
+directory = TemporaryDirectory()
+path = Path(directory.name) / 'example.zip'
+path.write_bytes(bytes([0, 255, 128]))
+
+def callback():
+    return path
+
+pn.ui.FileDownload(callback=callback, filename='example.zip', auto={auto}).servable()
+"""
+
 error_app = """
 import panel as pn
 
@@ -245,6 +273,38 @@ def test_pyodide_test_convert_esm_messages_with_binary_data(http_serve, page, ru
     expect(page.locator('pre:not([class])')).to_have_text('0:- 1:[1, 2, 3] 2:-')
 
     assert [msg for msg in msgs if msg.type == 'error' and 'favicon' not in msg.location['url']] == []
+
+
+@pytest.mark.parametrize('auto', [True, False])
+def test_pyodide_ui_file_download_saves_bytes(http_serve, page, auto):
+    wait_for_app(http_serve, ui_file_download_app.format(auto=auto), page, 'pyodide')
+
+    if auto:
+        with page.expect_download() as download_info:
+            page.get_by_text('Download example.zip', exact=True).click()
+    else:
+        page.get_by_text('Fetch example.zip', exact=True).click()
+        expect(page.get_by_text('Download example.zip', exact=True)).to_be_visible(timeout=TIMEOUT)
+        with page.expect_download() as download_info:
+            page.get_by_text('Download example.zip', exact=True).click()
+
+    download = download_info.value
+    assert download.suggested_filename == 'example.zip'
+    assert download.path().read_bytes() == b'\x00\xff\x80'
+
+
+@pytest.mark.parametrize('runtime', RUNTIMES)
+def test_pyodide_file_download_uses_binary_data(http_serve, page, runtime):
+    wait_for_app(http_serve, file_download_app, page, runtime)
+
+    with page.expect_download() as download_info:
+        page.get_by_text('Download example.zip', exact=True).click()
+
+    download = download_info.value
+    assert download.suggested_filename == 'example.zip'
+    assert download.path().read_bytes() == b'\x00\xff\x80'
+    assert page.evaluate('Bokeh.documents[0].roots()[0].data') is None
+    assert page.evaluate('Bokeh.documents[0].roots()[0]._file_bytes[0].byteLength') == 3
 
 
 @pytest.mark.parametrize('runtime', RUNTIMES)
