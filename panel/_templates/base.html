@@ -221,8 +221,11 @@ that accepts these same parameters.
       const NativeWebSocket = window.WebSocket;
       function TrackedWebSocket(...args) {
         const ws = new NativeWebSocket(...args);
-        ws.addEventListener('error', () => { window._panelConnectionError = true; });
-        ws.addEventListener('close', (e) => { if (e.code !== 1000) { window._panelConnectionError = true; } });
+        // Bokeh can reject the session after the upgrade, before sending its ACK.
+        let acknowledged = false;
+        ws.addEventListener('message', () => { acknowledged = true; }, {once: true});
+        ws.addEventListener('error', () => { if (!acknowledged) { window._panelConnectionError = true; } });
+        ws.addEventListener('close', (e) => { if (!acknowledged && e.code !== 1000) { window._panelConnectionError = true; } });
         return ws;
       }
       TrackedWebSocket.prototype = NativeWebSocket.prototype;

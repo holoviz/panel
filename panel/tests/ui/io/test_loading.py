@@ -5,6 +5,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect
 
 from panel.config import config
+from panel.io.server import WSHandler
 from panel.pane import Markdown
 from panel.tests.util import serve_component
 
@@ -27,6 +28,16 @@ def test_base_template_loader_hides_once_idle(page):
     expect(page.locator('#loader')).to_be_hidden()
     expect(page.locator('#loader-error')).to_be_hidden()
     expect(page.locator('.markdown')).to_have_text('Blah')
+
+
+def test_base_template_loader_reports_rejected_session(page, monkeypatch):
+    """Bokeh can reject a session after the WebSocket opens but before the ACK."""
+    monkeypatch.setattr(WSHandler, 'open', lambda self, *args: self.close())
+    serve_component(page, Markdown('Blah'), wait=False)
+
+    expect(page.locator('#loader-error')).to_have_text(
+        'Connection with the server could not be established.'
+    )
 
 
 def test_base_template_loader_reports_failed_connection(page):
