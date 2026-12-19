@@ -5,10 +5,199 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
+import panel as pn
+
+from panel.config import config
+from panel.layout import Column, Row
+from panel.pane import Markdown
 from panel.reactive import ReactiveHTML
 from panel.tests.util import serve_component, wait_until
+from panel.widgets import Button, IntSlider, Select
 
 pytestmark = pytest.mark.ui
+
+
+def test_align_controls_select_and_slider_sync(page):
+    slider = IntSlider(align='start')
+    controls = slider.controls(['align'])
+    align_select = controls[1]
+
+    serve_component(page, Row(slider, controls))
+
+    select = page.locator('select')
+    expect(select).to_have_value('start')
+
+    select.select_option(label='(center, end)')
+    wait_until(lambda: slider.align == ('center', 'end'), page)
+
+    slider.align = ('end', 'center')
+    wait_until(lambda: align_select.value == ('end', 'center'), page)
+    expect(page.locator('select option:checked')).to_have_text('(end, center)')
+
+
+def test_align_controls_material_select_and_slider_sync(page, panel_ui):
+    holder = {}
+
+    def app():
+        # The design is session-scoped inside the served app, so it does not
+        # leak into the classic test suite.
+        pn.config.design = panel_ui.MaterialUIDesign
+        slider = IntSlider(align='start')
+        controls = slider.controls(['align'])
+        holder['slider'], holder['select'] = slider, controls[1]
+        return Row(slider, controls)
+
+    serve_component(page, app)
+    slider, align_select = holder['slider'], holder['select']
+
+    combo = page.get_by_role('combobox').first
+    expect(combo).to_have_text('start')
+
+    combo.click()
+    page.get_by_role('option', name='(center, end)', exact=True).click()
+    wait_until(lambda: slider.align == ('center', 'end'), page)
+
+    slider.align = ('end', 'center')
+    wait_until(lambda: align_select.value == ('end', 'center'), page)
+    expect(combo).to_have_text('(end, center)')
+
+
+def test_embed_align_controls_saved_html(page, tmp_path):
+    slider = IntSlider(start=0, end=10)
+    controls = slider.controls(['align'])
+    path = tmp_path / 'embed.html'
+    Column(slider, controls).save(path, embed=True, resources='inline')
+
+    page.goto(path.as_uri())
+    select = page.locator('select').last
+    expect(select).to_have_value('start')
+
+    def select_model_value():
+        return page.evaluate("""() => {
+          const m = Array.from(Bokeh.documents[0]._all_models.values())
+            .find(m => m.type === 'panel.models.widgets.CustomSelect')
+          return m.value
+        }""")
+
+    def visible_slider_align():
+        return page.evaluate("""() => {
+          const m = Array.from(Bokeh.documents[0]._all_models.values())
+            .find(m => m.type === 'Slider')
+          return m.align
+        }""")
+
+    select.select_option(label='(center, end)')
+    wait_until(lambda: visible_slider_align() == ['center', 'end'], page)
+
+    page.evaluate("""() => {
+      const m = Array.from(Bokeh.documents[0]._all_models.values())
+        .find(m => m.type === 'Slider')
+      m.align = ['end', 'center']
+    }""")
+    wait_until(lambda: select_model_value() == "('end', 'center')", page)
+    expect(select.locator('option:checked')).to_have_text('(end, center)')
+
+
+def _standalone_align_state(page):
+    return page.evaluate("""() => Object.fromEntries(
+      Array.from(Bokeh.documents[0]._all_models.values())
+        .filter(m => m.align !== undefined)
+        .map(m => [m.id, JSON.stringify(m.align)]))""")
+
+
+@pytest.mark.parametrize('component', [
+    Button(label='Button'), Markdown('text'), Row(), Select(options={'A': 'a', 'B': 'b'}),
+], ids=['button', 'markdown', 'row', 'select'])
+def test_align_controls_standalone(page, tmp_path, component):
+    controls = component.controls(['align'])
+    path = tmp_path / 'align.html'
+    Row(component, controls).save(path, resources='inline')
+
+    page_errors = []
+    page.on('pageerror', lambda e: page_errors.append(str(e)))
+    page.context.set_offline(True)
+    page.goto(path.as_uri())
+
+    # The generated control is the last Select (a Select component renders one too)
+    select = page.locator('select').last
+    expect(select).to_have_value('start')
+    options = select.locator('option').all_text_contents()
+    assert len(options) == 13
+    assert {'auto', 'start', 'center', 'end'} <= set(options)
+
+    target = None
+    for label, expected in [
+        ('(center, end)', '["center","end"]'),
+        ('(end, start)', '["end","start"]'),
+        ('center', '"center"'),
+        ('(start, end)', '["start","end"]'),
+        ('auto', '"auto"'),
+    ]:
+        before = _standalone_align_state(page)
+        select.select_option(label=label)
+
+        def check(before=before, expected=expected):
+            now = _standalone_align_state(page)
+            diff = {k: v for k, v in now.items() if before.get(k) != v}
+            assert list(diff.values()) == [expected], diff
+            return True
+        wait_until(check, page)
+        assert select.locator('option:checked').text_content() == label
+        if target is None:
+            now = _standalone_align_state(page)
+            target = next(k for k, v in now.items() if before.get(k) != v)
+
+    for align, label in [
+        ('["center","end"]', '(center, end)'),
+        ('"start"', 'start'),
+        ('["end","center"]', '(end, center)'),
+    ]:
+        page.evaluate(f"""() => {{
+          const m = Array.from(Bokeh.documents[0]._all_models.values()).find(m => m.id === '{target}')
+          m.align = {align}
+        }}""")
+        wait_until(
+            lambda label=label: select.locator('option:checked').text_content() == label,
+            page,
+        )
+
+    assert page_errors == []
+
+
+def test_align_controls_material_standalone(page, tmp_path, panel_ui):
+    with config.set(design=panel_ui.MaterialUIDesign):
+        component = Button(label='Button')
+        controls = component.controls(['align'])
+        path = tmp_path / 'align_material.html'
+        Row(component, controls).save(path, resources='inline')
+
+    page_errors = []
+    page.on('pageerror', lambda e: page_errors.append(str(e)))
+    page.goto(path.as_uri())
+
+    combo = page.locator('[role=combobox]').first
+    combo.wait_for(state='visible', timeout=30000)
+    expect(combo).to_have_text('start')
+
+    combo.click()
+    page.locator('[role=option]').first.wait_for(state='visible', timeout=10000)
+    options = page.locator('[role=option]').all_text_contents()
+    assert len(options) == 13
+    assert {'auto', 'start', 'center', 'end'} <= set(options)
+
+    page.locator('[role=option]').filter(has_text='(center, end)').first.click()
+    wait_until(lambda: combo.text_content() == '(center, end)', page)
+
+    before = _standalone_align_state(page)
+    page.evaluate("""() => {
+      const changed = Array.from(Bokeh.documents[0]._all_models.values())
+        .find(m => Array.isArray(m.align) && m.align[0] === 'center' && m.align[1] === 'end')
+      changed.align = ['end', 'center']
+    }""")
+    wait_until(lambda: combo.text_content() == '(end, center)', page)
+    assert before
+
+    assert page_errors == []
 
 
 class ReactiveComponent(ReactiveHTML):

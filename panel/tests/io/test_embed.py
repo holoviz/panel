@@ -9,11 +9,12 @@ from io import StringIO
 
 import pytest
 
-from bokeh.models import CustomJS, Div
+from bokeh.models import CustomJS, Div, Slider
 
-from panel import Row
+from panel import Column, Row
 from panel.config import config
 from panel.io.embed import always_changed, embed_state
+from panel.models.widgets import CustomSelect
 from panel.pane import Str
 from panel.param import Param
 from panel.widgets import (
@@ -504,6 +505,58 @@ def test_embed_slider_str_jslink(document, comm):
       console.log(err)
     }
     """
+
+
+def test_embed_align_controls(document, comm):
+    slider = IntSlider(start=0, end=10)
+    out = Str()
+    slider.param.watch(lambda event: setattr(out, 'object', str(event.new)), 'value')
+    controls = slider.controls(['align'])
+    panel = Column(slider, controls, out)
+    with config.set(embed=True):
+        model = panel.get_root(document, comm)
+
+    state_model = embed_state(panel, model, document, progress=False)
+
+    assert state_model is not None
+    # The slider must remain embeddable even though the align Select links to it
+    assert set(state_model.state) == {0, 1, 2}
+    out_ref = model.children[-1].ref['id']
+    for key, value in state_model.state.items():
+        events = json.loads(value['content'])['events']
+        assert any(
+            event['model'] == {'id': out_ref} and event['attr'] == 'text'
+            for event in events
+        ), key
+
+
+def test_embed_align_controls_retargets_links(document, comm):
+    slider = IntSlider(start=0, end=10)
+    controls = slider.controls(['align'])
+    panel = Column(slider, controls)
+    with config.set(embed=True):
+        model = panel.get_root(document, comm)
+
+    state_model = embed_state(panel, model, document, progress=False)
+
+    assert state_model is not None
+    assert slider._models == {}
+    sliders = list(model.select({'type': Slider}))
+    selects = list(model.select({'type': CustomSelect}))
+    assert len(sliders) == 1
+    assert len(selects) == 1
+
+    link_cbs = [
+        cb for cb in model.select({'type': CustomJS})
+        if cb.tags and cb.tags[0][1] == (None, 'value') and cb.tags[0][2] == (None, 'align')
+    ]
+    assert len(link_cbs) == 2
+    refs = {
+        arg.ref['id']
+        for cb in link_cbs for key in ('source', 'target')
+        if hasattr(arg := cb.args.get(key), 'ref')
+    }
+    assert refs == {sliders[0].ref['id'], selects[0].ref['id']}
 
 
 def test_embed_merged_sliders(document, comm):

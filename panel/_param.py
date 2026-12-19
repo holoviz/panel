@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import typing as t
 
-from bokeh.core.enums import enumeration
+from bokeh.core.enums import Align as BokehAlign, enumeration
 from param import Parameter, _is_number
 
 AlignmentType = t.Literal["auto", "start", "center", "end"]
@@ -37,6 +37,27 @@ class Align(Parameter):
             "'center', 'end' or a two-tuple specifying the (vertical, "
             f"horizontal) values for the alignment, not {value!r}."
         )
+
+    def get_range(
+        self
+    ) -> dict[str, AlignmentType | tuple[AlignmentType, AlignmentType] | None]:
+        """
+        Return valid scalar and 2-tuple alignment options for selector widgets.
+
+        The scalar values include 'auto', while the 2-tuple options are
+        restricted to Bokeh's Align enum, matching the LayoutDOM.align
+        property definition.
+        """
+        alignments: tuple[AlignmentType, ...] = t.get_args(AlignmentType)
+        options: dict[str, AlignmentType | tuple[AlignmentType, AlignmentType] | None] = {
+            v: v for v in alignments
+        }
+        for v1 in BokehAlign:
+            for v2 in BokehAlign:
+                options[f"({v1}, {v2})"] = (v1, v2)
+        if self.allow_None:
+            options['None'] = None
+        return options
 
 
 class Aspect(Parameter):

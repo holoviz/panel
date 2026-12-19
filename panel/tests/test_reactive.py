@@ -22,13 +22,15 @@ from panel.io.document import _cleanup_doc
 from panel.io.loading import loading_css
 from panel.io.resources import stylesheet_url
 from panel.io.state import set_curdoc, state
-from panel.layout import Column, Tabs, WidgetBox
+from panel.layout import (
+    Column, Row, Tabs, WidgetBox,
+)
 from panel.pane import Markdown
 from panel.reactive import Reactive, ReactiveHTML, drop_default_properties
 from panel.viewable import Viewable
 from panel.widgets import (
-    Button, Checkbox, IntInput, IntRangeSlider, IntSlider, RangeSlider,
-    StaticText, TextInput,
+    Button, Checkbox, IntInput, IntRangeSlider, IntSlider, LiteralInput,
+    RangeSlider, Select, StaticText, TextInput,
 )
 
 
@@ -334,6 +336,177 @@ def test_text_input_controls():
 
     assert not len(params1 - params2)
     assert not len(params2 - params1)
+
+@pytest.mark.parametrize('jslink', [True, False])
+@pytest.mark.parametrize('initial', ['start', ('start', 'end')])
+def test_align_controls(document, comm, jslink, initial):
+    slider = IntSlider(align=initial)
+    controls = slider.controls(['align'], jslink=jslink)
+    align_select = controls[1]
+
+    assert isinstance(align_select, Select)
+    assert align_select.value == initial
+
+    controls.get_root(document, comm=comm)
+
+    align_select._process_events({'value': "('center', 'start')"})
+    assert slider.align == ('center', 'start')
+    assert align_select.value == ('center', 'start')
+
+    align_select._process_events({'value': 'end'})
+    assert slider.align == 'end'
+    assert align_select.value == 'end'
+
+    slider.align = 'center'
+    assert align_select.value == 'center'
+
+
+def test_align_controls_jslink_callbacks(document, comm):
+    import json
+    import shutil
+    import subprocess
+
+    from panel.layout import Row
+
+    slider = IntSlider(align=('start', 'end'))
+    controls = slider.controls(['align'], jslink=True)
+    align_select = controls[1]
+
+    row = Row(slider, controls)
+    root = row.get_root(document, comm=comm)
+    ref = root.ref['id']
+    m_slider = slider._models[ref][0]
+    m_select = align_select._models[ref][0]
+
+    assert m_select.value == "('start', 'end')"
+    assert m_slider.align == ('start', 'end')
+
+    forward_cbs = m_select.js_property_callbacks.get('change:value', [])
+    reverse_cbs = m_slider.js_property_callbacks.get('change:align', [])
+    assert len(forward_cbs) == 1
+    assert len(reverse_cbs) == 1
+    fwd_code = forward_cbs[0].code
+    rev_code = reverse_cbs[0].code
+    assert 'source.options' in fwd_code
+    assert "target['align'] = value" in fwd_code
+    assert 'target.options' in rev_code
+    assert "target['value'] = value" in rev_code
+
+    node = shutil.which('node')
+    if node:
+        js_check = (
+            "const assert = require('assert');"
+            f"const fwd = new Function('source', 'target', {json.dumps(fwd_code)});"
+            f"const rev = new Function('source', 'target', {json.dumps(rev_code)});"
+            # Default design: Select options are (value, label) pairs
+            "const slider = {align: 'start', properties: {}};"
+            "const select = {options: [['start', 'start'], [\"('center', 'end')\", '(center, end)'], ['auto', 'auto']], "
+            "value: \"('center', 'end')\", properties: {}};"
+            "fwd(select, slider);"
+            "assert.deepStrictEqual(slider.align, ['center', 'end']);"
+            "slider.align = 'auto';"
+            "rev(slider, select);"
+            "assert.strictEqual(select.value, 'auto');"
+            # Material UI design: Select options are labels
+            "const slider2 = {align: 'start', properties: {}};"
+            "const select2 = {options: ['start', '(center, end)', '(end, center)', 'auto', 'None'], value: '(center, end)', properties: {}};"
+            "fwd(select2, slider2);"
+            "assert.deepStrictEqual(slider2.align, ['center', 'end']);"
+            "slider2.align = ['end', 'center'];"
+            "rev(slider2, select2);"
+            "assert.strictEqual(select2.value, '(end, center)');"
+            # None is not a valid Bokeh align, so the slider keeps its value
+            "select2.value = 'None';"
+            "fwd(select2, slider2);"
+            "assert.deepStrictEqual(slider2.align, ['end', 'center']);"
+        )
+        subprocess.run([node, '-e', js_check], check=True)
+
+
+@pytest.mark.parametrize('component', [
+    Button(label='Button'),
+    Markdown('text'),
+    Row(),
+    Select(options={'A': 'a', 'B': 'b'}),
+], ids=['button', 'markdown', 'row', 'select'])
+def test_align_controls_transforms_are_scoped(document, comm, component):
+    controls = component.controls(['align'])
+    select = controls[1]
+
+    root = Row(component, controls).get_root(document, comm=comm)
+    ref = root.ref['id']
+
+    fwd_code = select._models[ref][0].js_property_callbacks['change:value'][0].code
+    rev_code = component._models[ref][0].js_property_callbacks['change:align'][0].code
+
+    # The conversions are declared on the generated control, not on the
+    # controlled class, whose transform dictionaries may be overridden.
+    assert 'source.options' in fwd_code
+    assert 'target.options' in rev_code
+
+
+def test_align_controls_multiple_widgets(document, comm):
+    slider1, slider2 = IntSlider(align='start'), IntSlider(align='end')
+    controls1, controls2 = slider1.controls(['align']), slider2.controls(['align'])
+
+    root = Row(slider1, controls1, slider2, controls2).get_root(document, comm=comm)
+    ref = root.ref['id']
+
+    for slider, controls in ((slider1, controls1), (slider2, controls2)):
+        select = controls[1]
+        fwd = select._models[ref][0].js_property_callbacks['change:value'][0]
+        rev = slider._models[ref][0].js_property_callbacks['change:align'][0]
+        assert fwd.args['target'] is slider._models[ref][0]
+        assert rev.args['source'] is slider._models[ref][0]
+
+
+def test_ordinary_jslink_select_to_align(document, comm):
+    slider = IntSlider()
+    select = Select(options={'Left': 'start', 'Right': 'end'})
+
+    select.jslink(slider, value='align')
+    root = Row(select, slider).get_root(document, comm=comm)
+    ref = root.ref['id']
+    cb = select._models[ref][0].js_property_callbacks['change:value'][0]
+
+    # No Align-specific decoding leaks into an ordinary Select link
+    assert 'options' not in cb.code
+
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which('node')
+    if node:
+        js_check = (
+            "const assert = require('assert');"
+            f"const fn = new Function('source', 'target', {json.dumps(cb.code)});"
+            "const target = {align: 'start', properties: {}};"
+            "fn({value: 'end'}, target);"
+            "assert.strictEqual(target.align, 'end');"
+            "fn({value: 'start'}, target);"
+            "assert.strictEqual(target.align, 'start');"
+        )
+        subprocess.run([node, '-e', js_check], check=True)
+
+
+@pytest.mark.parametrize('options', [
+    ['A', 'B'],
+    {'Auto': 'auto', 'Center': 'center'},
+    {1: 10, 2: 20},
+], ids=['list', 'labels-differ', 'numeric'])
+def test_ordinary_jslink_keeps_select_value_semantics(document, comm, options):
+    select = Select(options=options)
+    literal = LiteralInput()
+
+    select.jslink(literal, value='value')
+    root = Row(select, literal).get_root(document, comm=comm)
+    ref = root.ref['id']
+    cb = select._models[ref][0].js_property_callbacks['change:value'][0]
+
+    # No Align-specific decoding leaks into an ordinary Select link
+    assert 'options' not in cb.code
+
 
 def test_pass_widget_by_reference():
     int_input = IntInput(start=0, end=400, value=42)
