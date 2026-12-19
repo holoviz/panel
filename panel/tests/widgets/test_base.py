@@ -1,6 +1,12 @@
+import datetime as dt
+import threading
+
+from concurrent.futures import ThreadPoolExecutor
+
 import param
 import pytest
 
+from panel import widgets
 from panel.io import block_comm
 from panel.layout import Row
 from panel.links import CallbackGenerator
@@ -22,6 +28,44 @@ all_widgets = [
     w for w in _descendents(Widget, concrete=True)
     if not w.__name__.startswith('_') and not issubclass(w, excluded)
 ]
+
+
+@pytest.mark.parametrize(('material', 'kind'), [
+    (False, 'RangeSlider'), (True, 'RangeSlider'),
+    (False, 'DatetimeRangeSlider'), (True, 'DatetimeRangeSlider'),
+    (True, 'CheckButtonGroup'),
+])
+def test_concurrent_widget_construction(monkeypatch, panel_ui, material, kind):
+    """Constructors must not unlock a class parameter while initializing their own values."""
+    cls = getattr(panel_ui if material else widgets, kind)
+    if kind == 'CheckButtonGroup':
+        params = {'options': ['a', 'b'], 'value': ['b']}
+        name, expected = 'active', [1]
+    else:
+        value = (2, 4) if kind == 'RangeSlider' else (dt.datetime(2025, 1, 1), dt.datetime(2025, 1, 2))
+        params = {'value': value}
+        name, expected = 'value_start', value[0]
+
+    descriptor = cls.param[name]
+    set_value = type(descriptor).__set__
+    barrier = threading.Barrier(8, timeout=10)
+
+    def set_together(p, obj, value):
+        if p is descriptor and isinstance(obj, cls):
+            barrier.wait()
+            assert p.readonly
+        set_value(p, obj, value)
+
+    monkeypatch.setattr(type(descriptor), '__set__', set_together)
+    with ThreadPoolExecutor(max_workers=barrier.parties) as pool:
+        futures = [pool.submit(cls, **params) for _ in range(barrier.parties)]
+        for future in futures:
+            widget = future.result()
+            assert getattr(widget, name) == expected
+            assert widget.param[name].readonly
+            assert widget.param[name].allow_refs == descriptor.allow_refs
+    assert descriptor.readonly
+
 
 @pytest.mark.parametrize('widget', all_widgets)
 def test_widget_signature(widget):

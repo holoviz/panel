@@ -9,6 +9,8 @@ from contextlib import contextmanager
 
 import param
 
+from param.parameterized import _InstancePrivate, _instantiate_param_obj
+
 if t.TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
@@ -79,18 +81,30 @@ _EDITING: dict[int, list] = {}
 _EDITING_LOCK = threading.Lock()
 
 
+def _init_parameter(obj: param.Parameterized, name: str, p: param.Parameter) -> param.Parameter:
+    # Before Parameterized.__init__, obj.param[name] still returns the class descriptor.
+    cls = type(obj)._param__private
+    if not p.per_instance or cls.disable_instance_params:
+        return p
+    private = obj.__dict__.get('_param__private')
+    if private is None:
+        private = obj.__dict__['_param__private'] = _InstancePrivate(explicit_no_refs=cls.explicit_no_refs)
+    if name not in private.params:
+        private.params[name] = _instantiate_param_obj(p, obj)
+    return private.params[name]
+
+
 def _locked_parameters(parameterized: param.Parameterized) -> list[tuple]:
     # Only touch the locked parameters: this runs on every value sync and
     # toggling every parameter of a widget dominated its cost.
-    owned = getattr(parameterized._param__private, 'params', {})
+    private = parameterized._param__private
+    owned = private.params if private.initialized else {}
     locked = []
     for name, p in parameterized.param.objects("existing").items():
         if not (p.readonly or p.constant):
             continue
-        # Unlock a per-instance copy, never the class Parameter shared by
-        # every instance in every session
         had_copy = name in owned
-        p = parameterized.param[name]
+        p = parameterized.param[name] if private.initialized else _init_parameter(parameterized, name, p)
         locked.append((name, p, p.readonly, p.constant, had_copy))
     return locked
 

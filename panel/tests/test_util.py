@@ -290,6 +290,20 @@ class _Locked(param.Parameterized):
     fixed = param.Integer(default=2, readonly=True)
 
 
+def test_edit_readonly_before_super():
+    class Locked(_Locked):
+        def __init__(self):
+            with edit_readonly(self):
+                assert type(self).param.fixed.readonly
+                assert type(self).param.frozen.constant
+                super().__init__(fixed=3)
+                self.frozen = 4
+
+    obj = Locked()
+    assert (obj.fixed, obj.frozen) == (3, 4)
+    assert obj.param.fixed.readonly and obj.param.frozen.constant
+
+
 def test_edit_readonly_unlocks_and_restores_locked_parameters():
     obj = _Locked()
     with edit_readonly(obj):

@@ -21,6 +21,7 @@ from ..io.state import state
 from ..layout.base import Row
 from ..reactive import Reactive, drop_default_properties
 from ..util import edit_readonly, unique_iterator
+from ..util.parameters import _init_parameter
 from ..util.warnings import find_stack_level
 from ..viewable import Layoutable, Viewable
 
@@ -133,6 +134,15 @@ class WidgetBase(param.Parameterized):
             params["label"] = params["name"]
         else:
             params["name"] = params.get("label", "")
+
+        # Material widgets edit existing parameters in on_init callbacks.
+        private = self.__dict__.get('_param__private')
+        for name, p in type(self).param.objects(False).items():
+            if private is not None and name in private.params:
+                # Reactive enables references after a slider enters edit_readonly.
+                private.params[name].allow_refs = p.allow_refs
+            elif p.readonly:
+                _init_parameter(self, name, p)
         super().__init__(**params)
 
     @property
