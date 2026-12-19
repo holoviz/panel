@@ -24,6 +24,11 @@ declare type A11yDialogView = {
 declare interface A11yDialogInterface { new (container: HTMLElement): A11yDialogView }
 declare const A11yDialog: A11yDialogInterface
 
+// Dispatched on the document, since a Modal in a shadow root is otherwise
+// invisible to the elements its content renders into the document body.
+export const MODAL_TOGGLE_EVENT = "pnx-modal-toggle"
+export type ModalToggle = {dialog: HTMLElement, open: boolean}
+
 @server_event("modal-dialog-event")
 export class ModalDialogEvent extends ModelEvent {
   constructor(readonly model: Modal, readonly open: boolean) {
@@ -130,6 +135,10 @@ export class ModalView extends BkColumnView {
     content.append(this.close_button)
     this.shadow_el.append(dialog)
     let first_open = false
+    const notify = (open: boolean) => {
+      const detail: ModalToggle = {dialog, open}
+      document.dispatchEvent(new CustomEvent(MODAL_TOGGLE_EVENT, {detail}))
+    }
 
     this.modal = new A11yDialog(dialog)
     this.update_close_button()
@@ -140,10 +149,12 @@ export class ModalView extends BkColumnView {
         requestAnimationFrame(() => { this.invalidate_layout(); dialog.focus() })
         first_open = true
       }
+      notify(true)
     })
     this.modal.on("hide", () => {
       this.model.open = false
       dialog.style.display = "none"
+      notify(false)
     })
 
     if (this.model.open) { this.modal.show() }

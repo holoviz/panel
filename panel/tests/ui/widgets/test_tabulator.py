@@ -28,6 +28,7 @@ from panel.depends import bind
 from panel.io.model import JSCode
 from panel.io.state import state
 from panel.layout.base import Column
+from panel.layout.modal import Modal
 from panel.models.tabulator import _TABULATOR_THEMES_MAPPING
 from panel.pane import Markdown
 from panel.tests.util import get_ctrl_modifier, serve_component, wait_until
@@ -1054,6 +1055,185 @@ def test_tabulator_editors_tabulator_list_default(page):
     # There should be a select element with the list of unique values
     # found in the column.
     expect(page.locator('.tabulator-edit-list')).to_have_text('AB')
+
+
+def test_tabulator_editors_select_body_popup_above_modal(page):
+    # https://github.com/holoviz/panel/issues/8096
+    df = pd.DataFrame({'col': ['a']})
+    widget = Tabulator(
+        df, editors={'col': SelectEditor(options=['a', 'b', 'c'])},
+        container_popup=False, show_index=False
+    )
+    modal = Modal(widget)
+
+    serve_component(page, modal)
+    modal.open = True
+    expect(page.locator('#pnx_dialog_content')).to_be_visible()
+
+    page.locator('.tabulator-cell[tabulator-field="col"]').click()
+    item = page.locator('.tabulator-edit-list-item', has_text='c')
+    expect(item).to_be_visible()
+
+    # The list is appended to the body, outside the modal, so it must
+    # stack above the modal to be seen and clicked.
+    on_top = item.evaluate("""(el) => {
+        const box = el.getBoundingClientRect()
+        const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+        return el.contains(top)
+    }""")
+    assert on_top
+
+    item.click()
+    wait_until(lambda: widget.value.iloc[0, 0] == 'c', page)
+    # Picking an option must not close the modal
+    expect(page.locator('#pnx_dialog_content')).to_be_visible()
+
+
+def test_tabulator_body_popup_of_background_table_stays_under_modal(page):
+    # Only popups of a table inside the Modal are raised above it
+    df = pd.DataFrame({'col': ['a']})
+    action = JSCode("function(e, row) { window._pnx_menu_action = true }")
+    widget = Tabulator(
+        df, container_popup=False, show_index=False,
+        configuration={'rowContextMenu': [{'label': 'Act', 'action': action}]}
+    )
+    modal = Modal(Markdown('Modal'), background_close=False)
+
+    serve_component(page, Column(widget, modal))
+    page.locator('.tabulator-cell[tabulator-field="col"]').click(button='right')
+    item = page.locator('.tabulator-menu-item', has_text='Act')
+    expect(item).to_be_visible()
+
+    modal.open = True
+    expect(page.locator('#pnx_dialog_content')).to_be_visible()
+
+    box = item.bounding_box()
+    page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+    page.wait_for_timeout(200)
+    assert not page.evaluate("Boolean(window._pnx_menu_action)")
+    expect(page.locator('#pnx_dialog_content')).to_be_visible()
+
+
+def test_tabulator_editors_multiselect_body_popup_keyboard_in_modal(page):
+    # Clicking an option must not move focus out of the list to the Modal
+    df = pd.DataFrame({'tags': ['']}, dtype=object)
+    editors = {'tags': {'type': 'list', 'values': ['red', 'green', 'blue'], 'multiselect': True}}
+    widget = Tabulator(df, editors=editors, container_popup=False, show_index=False)
+    modal = Modal(widget)
+
+    serve_component(page, modal)
+    modal.open = True
+    expect(page.locator('#pnx_dialog_content')).to_be_visible()
+
+    page.locator('.tabulator-cell[tabulator-field="tags"]').click()
+    page.locator('.tabulator-edit-list-item', has_text='blue').click()
+    green = page.locator('.tabulator-edit-list-item', has_text='green')
+
+    page.keyboard.press('ArrowUp')
+    expect(green).to_have_class(re.compile('focused'))
+    page.keyboard.press('Enter')
+    expect(green).to_have_class(re.compile('active'))
+
+    page.keyboard.press('Escape')
+    expect(page.locator('.tabulator-edit-list')).to_have_count(0)
+    page.wait_for_timeout(200)
+    assert widget.value.iloc[0, 0] == ''
+    expect(page.locator('#pnx_dialog_content')).to_be_visible()
+
+
+@pytest.mark.parametrize('hide_first', [True, False], ids=['hidden', 'covered'])
+def test_tabulator_body_popup_dismissed_with_its_modal(page, hide_first):
+    # A raised popup must not outlive its Modal or stay above the next one
+    df = pd.DataFrame({'col': ['a']})
+    action = JSCode("function(e, row) { window._pnx_menu_action = true }")
+    widget = Tabulator(
+        df, container_popup=False, show_index=False,
+        configuration={'rowContextMenu': [{'label': 'Act', 'action': action}]}
+    )
+    first = Modal(widget)
+    second = Modal(Markdown('Second', css_classes=['second']), background_close=False)
+
+    serve_component(page, Column(first, second))
+    first.open = True
+    cell = page.locator('.tabulator-cell[tabulator-field="col"]')
+    cell.click(button='right')
+    item = page.locator('.tabulator-menu-item', has_text='Act')
+    expect(item).to_be_visible()
+
+    if hide_first:
+        first.open = False
+        expect(item).to_have_count(0)
+    second.open = True
+    expect(page.locator('.second')).to_be_visible()
+    expect(item).to_have_count(0)
+
+    # The menu works again once its Modal is back on top
+    second.open = False
+    expect(page.locator('.second')).not_to_be_visible()
+    first.open = True
+    cell.click(button='right')
+    item.click()
+    assert page.evaluate("window._pnx_menu_action")
+
+
+def test_tabulator_header_filter_list_dismissed_with_its_modal(page):
+    # A header filter reuses its popup, so every time it shows counts
+    widget = Tabulator(
+        pd.DataFrame({'col': ['a', 'b']}), container_popup=False, show_index=False,
+        header_filters={'col': {'type': 'list', 'values': ['a', 'b']}}
+    )
+    modal = Modal(widget)
+
+    serve_component(page, modal)
+    items = page.locator('.tabulator-edit-list-item')
+    for _ in range(2):
+        modal.open = True
+        page.locator('.tabulator-header-filter input').click()
+        expect(items).to_have_count(2)
+        # The browser reports every toggle back, so let it arrive before the next
+        page.wait_for_timeout(200)
+        modal.open = False
+        expect(items).to_have_count(0)
+        page.wait_for_timeout(200)
+
+
+@pytest.mark.parametrize('key', ['Tab', 'Shift+Tab'])
+@pytest.mark.parametrize('columns', [['tags'], ['before', 'tags', 'after']], ids=['single', 'middle'])
+def test_tabulator_editors_multiselect_body_popup_tab_in_modal(page, key, columns):
+    # Tab must commit the selection and keep the focus inside the Modal
+    df = pd.DataFrame({col: [''] for col in columns}, dtype=object)
+    editors = {col: 'input' for col in columns}
+    editors['tags'] = {'type': 'list', 'values': ['red', 'green', 'blue'], 'multiselect': True}
+    widget = Tabulator(df, editors=editors, container_popup=False, show_index=False)
+    modal = Modal(widget)
+
+    serve_component(page, modal)
+    modal.open = True
+    expect(page.locator('#pnx_dialog_content')).to_be_visible()
+
+    page.locator('.tabulator-cell[tabulator-field="tags"]').click()
+    page.locator('.tabulator-edit-list-item', has_text='red').click()
+    page.locator('.tabulator-edit-list-item', has_text='blue').click()
+    page.keyboard.press(key)
+
+    expect(page.locator('.tabulator-edit-list')).to_have_count(0)
+    wait_until(lambda: widget.value['tags'].iloc[0] == ['red', 'blue'], page)
+    focus = page.evaluate("""() => {
+        let el = document.activeElement
+        while (el.shadowRoot?.activeElement) { el = el.shadowRoot.activeElement }
+        const field = el.closest('.tabulator-cell')?.getAttribute('tabulator-field') ?? null
+        let node = el
+        while (node && node.id !== 'pnx_dialog') { node = node.parentNode ?? node.host }
+        return {in_dialog: node != null && el !== node, field}
+    }""")
+    assert focus['in_dialog']
+    if len(columns) > 1:
+        assert focus['field'] == ('after' if key == 'Tab' else 'before')
+
+    # Clicking back into the Modal must not commit an empty selection
+    page.locator('#pnx_dialog_content').click(position={'x': 2, 'y': 2})
+    page.wait_for_timeout(200)
+    assert widget.value['tags'].iloc[0] == ['red', 'blue']
 
 
 def test_tabulator_editors_tabulator_multiselect(page, exception_handler_accumulator):
