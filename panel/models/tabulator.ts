@@ -1,7 +1,8 @@
 import {display, undisplay} from "@bokehjs/core/dom"
 import {sum} from "@bokehjs/core/util/arrayable"
 import {delay, paint} from "@bokehjs/core/util/defer"
-import {isArray, isBoolean, isFunction, isString, isNumber} from "@bokehjs/core/util/types"
+import {is_equal} from "@bokehjs/core/util/eq"
+import {isArray, isBoolean, isFunction, isPlainObject, isString, isNumber} from "@bokehjs/core/util/types"
 import {ModelEvent} from "@bokehjs/core/bokeh_events"
 import type {StyleSheetLike} from "@bokehjs/core/dom"
 import {div} from "@bokehjs/core/dom"
@@ -395,6 +396,103 @@ function page_counter(page_size: number, current_row: number, _page: number, tot
   return `${current_row}–${last} of ${total}`
 }
 
+const HEADER_FILTER_KEYS = [
+  "headerFilter",
+  "headerFilterParams",
+  "headerFilterFunc",
+  "headerFilterFuncParams",
+  "headerFilterPlaceholder",
+  "headerFilterEmptyCheck",
+  "headerFilterLiveFilter",
+] as const
+
+const HEADER_FILTER_KEY_SET = new Set<string>(HEADER_FILTER_KEYS)
+
+const HEADER_FILTER_BEHAVIOR_KEYS = [
+  "headerFilter",
+  "headerFilterParams",
+  "headerFilterFunc",
+  "headerFilterFuncParams",
+  "headerFilterEmptyCheck",
+] as const
+
+function columns_match_except_header_filters(prev: unknown, next: unknown): boolean {
+  if (!Array.isArray(prev) || !Array.isArray(next) || prev.length !== next.length) {
+    return false
+  }
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i]
+    const b = next[i]
+    if (!isPlainObject(a) || !isPlainObject(b)) {
+      return false
+    }
+    const keysA = Object.keys(a).filter((k) => !HEADER_FILTER_KEY_SET.has(k))
+    const keysB = Object.keys(b).filter((k) => !HEADER_FILTER_KEY_SET.has(k))
+    if (keysA.length !== keysB.length) {
+      return false
+    }
+    for (const k of keysA) {
+      if (!Object.prototype.hasOwnProperty.call(b, k)) {
+        return false
+      }
+      if (k === "columns") {
+        if (!columns_match_except_header_filters(a[k], b[k])) {
+          return false
+        }
+      } else if (!is_equal(a[k], b[k])) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+function is_header_filter_only_change(prev: unknown, next: unknown): boolean {
+  if (!isPlainObject(prev) || !isPlainObject(next)) {
+    return false
+  }
+  const keysA = Object.keys(prev)
+  const keysB = Object.keys(next)
+  if (keysA.length !== keysB.length) {
+    return false
+  }
+  for (const k of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(next, k)) {
+      return false
+    }
+    if (k === "columns") {
+      if (!columns_match_except_header_filters(prev[k], next[k])) {
+        return false
+      }
+    } else if (!is_equal(prev[k], next[k])) {
+      return false
+    }
+  }
+  return true
+}
+
+function collect_config_columns(columns: any[] | undefined, out: Map<string, any>): void {
+  if (columns == null) {
+    return
+  }
+  for (const col of columns) {
+    if (col.columns != null) {
+      collect_config_columns(col.columns, out)
+    } else if (col.field != null) {
+      out.set(col.field, col)
+    }
+  }
+}
+
+function header_filter_specs_equal(a: any, b: any, keys: readonly string[] = HEADER_FILTER_KEYS): boolean {
+  for (const k of keys) {
+    if (!is_equal(a?.[k], b?.[k])) {
+      return false
+    }
+  }
+  return true
+}
+
 function find_column(group: any, field: string): any {
   if (group.columns != null) {
     for (const col of group.columns) {
@@ -498,6 +596,8 @@ export class DataTabulatorView extends HTMLBoxView {
   _last_after_resize_el_width: number | null = null
   _last_after_resize_el_height: number | null = null
   _fonts_loaded: (() => void) | null = null
+  _last_configuration: any = null
+  _pending_filter_refresh: boolean = false
 
   override connect_signals(): void {
     super.connect_signals()
@@ -508,9 +608,22 @@ export class DataTabulatorView extends HTMLBoxView {
       page_size_options, placeholder, row_count,
     } = this.model.properties
 
-    this.on_change([configuration, layout, groupby, movable_columns, page_size_options, placeholder], debounce(() => {
+    const debounced_invalidate = debounce(() => {
       this.invalidate_render()
-    }, 20, false))
+    }, 20, false)
+
+    this.on_change([layout, groupby, movable_columns, page_size_options, placeholder], debounced_invalidate)
+
+    this.on_change(configuration, () => {
+      const prev = this._last_configuration
+      const next = this.model.configuration
+      this._last_configuration = next
+      if (this.tabulator != null && !this._building && is_header_filter_only_change(prev, next)) {
+        this.updateHeaderFilters(prev, next)
+      } else {
+        debounced_invalidate()
+      }
+    })
 
     this.on_change(columns, () => {
       this.tabulator.setColumns(this.getColumns())
@@ -648,10 +761,23 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   override invalidate_render(): void {
+    this._pending_filter_refresh = false
     this.tabulator?.destroy()
     this.tabulator = null
     this._resized_columns.clear()
     this.rerender_()
+  }
+
+  private _restore_resized_columns(): void {
+    if (this.tabulator == null) {
+      return
+    }
+    for (const [name, width] of this._resized_columns) {
+      const col = this.tabulator.getColumn(name)
+      if (col != null && col.getWidth() !== width) {
+        col.setWidth(width)
+      }
+    }
   }
 
   refitColumns(field?: string): void {
@@ -668,9 +794,7 @@ export class DataTabulatorView extends HTMLBoxView {
     }
     this.tabulator.columnManager.layoutRefresh(true)
     // The refit discards the widths of columns the user has dragged.
-    for (const [name, width] of this._resized_columns) {
-      this.tabulator.getColumn(name)?.setWidth(width)
-    }
+    this._restore_resized_columns()
   }
 
   redraw(columns: boolean = true, rows: boolean = true): void {
@@ -680,6 +804,7 @@ export class DataTabulatorView extends HTMLBoxView {
     this._redrawing = true
     if (columns && (this.tabulator.columnManager.element != null)) {
       this.tabulator.columnManager.redraw(true)
+      this._restore_resized_columns()
     }
     if (rows && (this.tabulator.rowManager.renderer != null)) {
       this.tabulator.rowManager.redraw(true)
@@ -851,6 +976,8 @@ export class DataTabulatorView extends HTMLBoxView {
     container.appendChild(el)
     this.shadow_el.appendChild(container)
 
+    this._pending_filter_refresh = false
+    this._last_configuration = this.model.configuration
     const configuration = this.getConfiguration()
     this.tabulator = new Tabulator(el, configuration)
     this.watch_stylesheets()
@@ -907,6 +1034,24 @@ export class DataTabulatorView extends HTMLBoxView {
     this.tabulator.modules.page._parseRemoteData = (): boolean => {
       return false
     }
+    // Guard header filter callbacks so a pending debounce timer from a replaced
+    // or removed header filter input cannot overwrite newer filter state.
+    const filterModule = this.tabulator.modules.filter
+    const origGenerateHeaderFilterElement = filterModule.generateHeaderFilterElement.bind(filterModule)
+    filterModule.generateHeaderFilterElement = (col: any, ...args: any[]) => {
+      const colFilter = col.modules?.filter
+      if (colFilter != null && colFilter._guarded !== true) {
+        const origSuccess = colFilter.success
+        colFilter._guarded = true
+        colFilter.success = (val: any) => {
+          if (col.modules?.filter !== colFilter) {
+            return true
+          }
+          return origSuccess(val)
+        }
+      }
+      return origGenerateHeaderFilterElement(col, ...args)
+    }
   }
 
   init_callbacks(): void {
@@ -930,11 +1075,17 @@ export class DataTabulatorView extends HTMLBoxView {
       this.rowSelectionChanged(data, rows, selected, deselected)
     })
     this.tabulator.on("rowClick", (e: any, row: any) => this.rowClicked(e, row))
-    this.tabulator.on("cellEdited", (cell: any) => this.cellEdited(cell))
+    this.tabulator.on("cellEdited", (cell: any) => {
+      this.cellEdited(cell)
+      this._flushPendingFilterRefresh()
+    })
+    this.tabulator.on("cellEditCancelled", () => this._flushPendingFilterRefresh())
     this.tabulator.on("columnResized", (column: any) => this._resized_columns.set(column.getField(), column.getWidth()))
     this.tabulator.on("dataFiltering", (filters: any) => {
       this.record_scroll()
-      this.model.filters = filters
+      if (!this._updating_data) {
+        this.model.filters = filters
+      }
     })
     this.tabulator.on("dataFiltered", (_: any, rows: any[]) => {
       if (this._building) {
@@ -1088,7 +1239,7 @@ export class DataTabulatorView extends HTMLBoxView {
               sorts.push({field: s.field, dir: s.dir})
             }
           }
-          this.model.sorters = sorts
+          this.model.sorters = sorts.reverse()
           this._updating_sort = false
           this._updating_page = true
           try {
@@ -1622,6 +1773,7 @@ export class DataTabulatorView extends HTMLBoxView {
   postUpdate(): void {
     this.setSelection()
     this.setStyles()
+    this._restore_resized_columns()
     // Tabulator also redraws by itself, e.g. when resized, resetting the scroll.
     const restore = this._restore_scroll || "horizontal"
     this.restore_scroll(restore !== "vertical", restore !== "horizontal")
@@ -2043,6 +2195,103 @@ export class DataTabulatorView extends HTMLBoxView {
     }
     this.refitColumns(field)
     this.tabulator.scrollToRow(index, "top", false)
+  }
+
+  private _flushPendingFilterRefresh(): void {
+    if (!this._pending_filter_refresh || this.tabulator == null) {
+      return
+    }
+    this._pending_filter_refresh = false
+    this.tabulator.modules.filter.refreshFilter()
+  }
+
+  updateHeaderFilters(prev: any, next: any): void {
+    if (this.tabulator == null) {
+      return
+    }
+    const prevCols = new Map<string, any>()
+    const nextCols = new Map<string, any>()
+    collect_config_columns(transformJsPlaceholders(prev?.columns), prevCols)
+    collect_config_columns(transformJsPlaceholders(next?.columns), nextCols)
+
+    const filterModule = this.tabulator.modules.filter
+    let filtersChanged = false
+
+    for (const col of this.tabulator.columnManager.columnsByIndex) {
+      const field = col.getField()
+      if (!field || field === "_index") {
+        continue
+      }
+      const prevSpec = prevCols.get(field)
+      const nextSpec = nextCols.get(field)
+      if (header_filter_specs_equal(prevSpec, nextSpec)) {
+        continue
+      }
+
+      const hadActiveFilter = Object.prototype.hasOwnProperty.call(filterModule.headerFilters, field)
+      const prevVal = col.modules?.filter?.value
+
+      const headerElementParent = col.modules?.filter?.headerElement?.parentNode
+      if (headerElementParent != null && col.contentElement != null && headerElementParent.parentNode === col.contentElement) {
+        col.contentElement.removeChild(headerElementParent)
+      }
+      const filterColIndex = filterModule.headerFilterColumns.indexOf(col)
+      if (filterColIndex !== -1) {
+        filterModule.headerFilterColumns.splice(filterColIndex, 1)
+      }
+      if (col.modules?.filter != null) {
+        delete col.modules.filter
+      }
+
+      const tabCol = this.columns.get(field)
+      for (const k of HEADER_FILTER_KEYS) {
+        delete col.definition[k]
+        if (tabCol != null) {
+          delete tabCol[k]
+        }
+        if (nextSpec?.[k] !== undefined) {
+          col.definition[k] = nextSpec[k]
+          if (tabCol != null) {
+            tabCol[k] = nextSpec[k]
+          }
+        }
+      }
+      if (col.definition.headerFilter) {
+        if (isBoolean(col.definition.headerFilter) && isString(tabCol?.editor)) {
+          col.definition.headerFilter = tabCol.editor
+          col.definition.headerFilterParams = tabCol.editorParams
+        }
+      }
+
+      if (col.definition.headerFilter) {
+        filterModule.initializeColumn(col)
+        if (hadActiveFilter) {
+          if (header_filter_specs_equal(prevSpec, nextSpec, HEADER_FILTER_BEHAVIOR_KEYS)) {
+            filterModule.generateHeaderFilterElement(col, prevVal, true)
+            col.modules.filter.prevSuccess = prevVal
+          } else {
+            delete filterModule.headerFilters[field]
+            filtersChanged = true
+          }
+        }
+      } else if (hadActiveFilter) {
+        delete filterModule.headerFilters[field]
+        filtersChanged = true
+      }
+    }
+
+    this.tabulator.columnManager.verticalAlignHeaders()
+    this.invalidate_layout()
+
+    if (filtersChanged) {
+      filterModule.prevHeaderFilterChangeCheck = JSON.stringify(filterModule.headerFilters)
+      filterModule.trackChanges()
+      if (this.tabulator.modules.edit?.currentCell) {
+        this._pending_filter_refresh = true
+      } else {
+        filterModule.refreshFilter()
+      }
+    }
   }
 }
 
