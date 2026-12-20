@@ -5848,25 +5848,68 @@ def test_tabulator_placeholder_is_text(page):
     assert page.evaluate('window.__xss') is None
 
 
-def test_tabulator_remote_page_size_on_last_page(page):
+@pytest.mark.parametrize(('size', 'change', 'expected_page'), [
+    (25, 'size_only', 2),
+    (5, 'size_only', 5),
+    (25, 'together', 1),
+    (15, 'together', 2),
+    (25, 'sequential', 1),
+])
+def test_tabulator_remote_page_size_on_last_page(page, size, change, expected_page):
     widget = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page_size=10)
-    resize = Button(label='Show 25 rows')
-    resize.on_click(lambda event: widget.param.update(page_size=25))
+
+    def change_page(event):
+        if change == 'together':
+            widget.param.update(page_size=size, page=expected_page)
+        else:
+            widget.page_size = size
+            if change == 'sequential':
+                widget.page = expected_page
+
+    resize = Button(label='Resize')
+    resize.on_click(change_page)
     serve_component(page, Column(resize, widget))
     counter = page.locator('.tabulator-page-counter')
     page.locator('.tabulator-page[data-page="last"]').click()
     expect(counter).to_have_text('41–41 of 41')
     wait_until(lambda: widget.page == 5, page)
 
-    page.get_by_role('button', name='Show 25 rows').click()
-    expect(counter).to_have_text('26–41 of 41')
+    page.get_by_role('button', name='Resize').click()
+    start = (expected_page - 1) * size
+    stop = min(start + size, 41)
+    expect(counter).to_have_text(f'{start + 1}–{stop} of 41')
     indices = page.locator('.tabulator-cell[tabulator-field="index"]')
-    expect(indices).to_have_text([str(i) for i in range(25, 41)])
+    expect(indices).to_have_text([str(i) for i in range(start, stop)])
 
     indices.first.click()
-    wait_until(lambda: widget.selection == [25], page)
-    assert widget.page == 2
+    wait_until(lambda: widget.selection == [start], page)
+    assert widget.page == expected_page
+    expect(page.locator('.tabulator-page.active')).to_have_text(str(expected_page))
+
+
+@pytest.mark.parametrize(('height', 'size'), [(None, 17), (200, 4)])
+def test_tabulator_remote_page_size_reset(page, height, size):
+    widget = Tabulator(
+        pd.DataFrame({'a': range(41)}), pagination='remote', page_size=10, height=height,
+        initial_page_size=17, page_size_options=[10, 25],
+    )
+    reset = Button(label='Reset size')
+    reset.on_click(lambda event: widget.param.update(page_size=None))
+    serve_component(page, Column(reset, widget))
+    counter = page.locator('.tabulator-page-counter')
+    page.locator('.tabulator-page[data-page="next"]').click()
+    expect(counter).to_have_text('11–20 of 41')
+    wait_until(lambda: widget.page == 2, page)
+
+    page.get_by_role('button', name='Reset size').click()
+    indices = page.locator('.tabulator-cell[tabulator-field="index"]')
+    expect(indices).to_have_text([str(i) for i in range(size, 2 * size)])
+    expect(counter).to_have_text(f'{size + 1}–{2 * size} of 41')
+    expect(page.locator('.tabulator-page-size')).to_have_value(str(size))
+    indices.first.click()
+    wait_until(lambda: widget.selection == [size], page)
     expect(page.locator('.tabulator-page.active')).to_have_text('2')
+    assert widget.page == 2
 
 
 @pytest.mark.parametrize('pagination', ['local', 'remote'])
@@ -5881,14 +5924,16 @@ def test_tabulator_page_size_options(page, pagination):
     expect(counter).to_have_text('1–10 of 30')
     expect(select.locator('option')).to_have_count(2)
 
-    page.locator('.tabulator-page[data-page="next"]').click()
-    expect(counter).to_have_text('11–20 of 30')
-    wait_until(lambda: widget.page == 2, page)
+    page.locator('.tabulator-page[data-page="last"]').click()
+    expect(counter).to_have_text('21–30 of 30')
+    wait_until(lambda: widget.page == 3, page)
 
     select.select_option('25')
-    wait_until(lambda: widget.page_size == 25, page)
+    wait_until(lambda: widget.page_size == 25 and widget.page == 1, page)
     expect(counter).to_have_text('1–25 of 30')
-    expect(page.locator('.tabulator-row')).to_have_count(25)
+    expect(page.locator('.tabulator-page.active')).to_have_text('1')
+    indices = page.locator('.tabulator-cell[tabulator-field="index"]')
+    expect(indices).to_have_text([str(i) for i in range(25)])
 
     widget.page_size = 10
     expect(select).to_have_value('10')

@@ -1430,6 +1430,20 @@ def test_tabulator_remote_page_size_and_page(document, comm):
     assert list(model.source.data['a']) == [40]
 
 
+def test_tabulator_remote_page_size_reset(document, comm):
+    table = Tabulator(
+        pd.DataFrame({'a': range(41)}), pagination='remote', page=2,
+        page_size=10, initial_page_size=17,
+    )
+    model = table.get_root(document, comm)
+    table.page_size = None
+
+    assert model.page_size is None
+    assert model.initial_page_size == 17
+    assert model.max_page == 3
+    assert list(model.source.data['a']) == list(range(17, 34))
+
+
 def test_tabulator_invalid_remote_page_preserves_bounds(document, comm):
     table = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page_size=25)
     table.get_root(document, comm)

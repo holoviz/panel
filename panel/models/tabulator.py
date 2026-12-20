@@ -174,6 +174,8 @@ class DataTabulator(HTMLBox):
 
     indexes = List(String)
 
+    initial_page_size = Int(default=20)
+
     layout = Enum('fit_data', 'fit_data_fill', 'fit_data_stretch', 'fit_data_table', 'fit_columns', default="fit_data")
 
     movable_columns = Bool(default=False)

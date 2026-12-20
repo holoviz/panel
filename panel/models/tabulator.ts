@@ -962,7 +962,7 @@ export class DataTabulatorView extends HTMLBoxView {
     this.tabulator.on("pageSizeChanged", (size: number) => {
       // Fired just before Tabulator rebuilds the selector from this list.
       this.setPageSizeSelector(size)
-      if (this._initializing || this.model.page_size_options.length === 0 || size === this.model.page_size) {
+      if (this._initializing || this.model.page_size_options.length === 0 || size === this.page_size) {
         return
       }
       this._automatic_page_size = false
@@ -1013,8 +1013,9 @@ export class DataTabulatorView extends HTMLBoxView {
       })
     }
 
-    if (this.model.pagination) {
-      this.setRowCount()
+    if (this.model.pagination === "remote") {
+      this.setRemotePage()
+    } else if (this.model.pagination === "local") {
       this.setMaxPage()
       this.tabulator.setPage(this.model.page)
     }
@@ -1027,6 +1028,10 @@ export class DataTabulatorView extends HTMLBoxView {
       }).then(() => this.postUpdate())
     }
     this._request_resize_redraw()
+  }
+
+  get page_size(): number {
+    return this.model.page_size ?? this.model.initial_page_size
   }
 
   recompute_page_size(): void {
@@ -1142,7 +1147,7 @@ export class DataTabulatorView extends HTMLBoxView {
       layout: this.getLayout(),
       pagination: this.model.pagination != null,
       paginationMode: this.model.pagination,
-      paginationSize: this.model.page_size || 20,
+      paginationSize: this.page_size,
       paginationInitialPage: 1,
       popupContainer: this.model.container_popup && this.container,
       groupBy: this.groupBy,
@@ -1585,7 +1590,7 @@ export class DataTabulatorView extends HTMLBoxView {
           return
         }
         if (this.model.pagination) {
-          await table.setPage(Math.max(1, Math.ceil(table.rowManager.getDataCount() / (this.model.page_size || 20))))
+          await table.setPage(Math.max(1, Math.ceil(table.rowManager.getDataCount() / this.page_size)))
           if (table !== this.tabulator) {
             return
           }
@@ -1806,8 +1811,23 @@ export class DataTabulatorView extends HTMLBoxView {
     }
   }
 
+  setRemotePage(): void {
+    // Tabulator's public setters can request an intermediate page back from Python.
+    const page = this.tabulator.modules.page
+    page.max = Math.max(1, this.model.max_page)
+    page.page = Math.max(1, Math.min(page.max, this.model.page))
+    if (page.pagesElement) {
+      page._setPageButtons()
+    }
+    this.setRowCount()
+  }
+
   setMaxPage(): void {
     if (this.tabulator == null) {
+      return
+    }
+    if (this.model.pagination === "remote") {
+      this.setRemotePage()
       return
     }
     this.tabulator.setMaxPage(this.model.max_page)
@@ -1818,6 +1838,10 @@ export class DataTabulatorView extends HTMLBoxView {
 
   setPage(): void {
     if (this.tabulator == null) {
+      return
+    }
+    if (this.model.pagination === "remote") {
+      this.setRemotePage()
       return
     }
     this.tabulator.setPage(Math.min(this.model.max_page, this.model.page))
@@ -1847,12 +1871,15 @@ export class DataTabulatorView extends HTMLBoxView {
       return
     }
     if (!this._updating_page_size) {
-      this._automatic_page_size = false
+      this._automatic_page_size = this.model.page_size == null
     }
     if (this.model.pagination === "remote") {
       // The public setter also requests page 1, overriding the page clamped by Python.
-      this.tabulator.modules.page.setPageSize(this.model.page_size)
+      this.tabulator.modules.page.setPageSize(this.page_size)
       this.setRowCount()
+      if (this.model.page_size == null) {
+        this._request_resize_redraw()
+      }
     } else if (this.model.pagination === "local") {
       this.tabulator.setPageSize(this.model.page_size)
       this.setStyles()
@@ -2139,6 +2166,7 @@ export namespace DataTabulator {
     groupby: p.Property<string[]>
     hidden_columns: p.Property<string[]>
     indexes: p.Property<string[]>
+    initial_page_size: p.Property<number>
     layout: p.Property<typeof TableLayout["__type__"]>
     max_page: p.Property<number>
     movable_columns: p.Property<boolean>
@@ -2190,6 +2218,7 @@ export class DataTabulator extends HTMLBox {
       groupby:        [ List(Str),           [] ],
       hidden_columns: [ List(Str),           [] ],
       indexes:        [ List(Str),           [] ],
+      initial_page_size: [ Float,             20 ],
       layout:         [ TableLayout,     "fit_data" ],
       max_page:       [ Float,                   0 ],
       movable_columns: [ Bool,               false ],
