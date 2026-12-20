@@ -68,6 +68,10 @@ def total_with_depends(a):
     return add(a, b=1)
 
 pn.ui.Column(slider, total_with_depends)
+```
+
+Normally, `pn.bind` will be used with standalone functions, providing full flexibility about binding to any argument at the point of use, while `@pn.depends` will be used to decorate methods within a Python class at the point of definition, explicitly declaring linkages between a Parameter and the argument it controls.
+
 ## Related Resources
 
 - Learn [how to use reactive functions to update components](bind_component)
