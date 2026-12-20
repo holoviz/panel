@@ -553,7 +553,10 @@ class ChatMessage(Pane):
 
         if renderer is not None:
             renderers.append(renderer)
+        reuse_markdown = isinstance(old, Markdown) and isinstance(value, str)
         for renderer in renderers:
+            if renderer is _render_text and reuse_markdown:
+                break
             try:
                 if self._is_widget_renderer(renderer):
                     object_panel = renderer(value=value)
@@ -566,7 +569,7 @@ class ChatMessage(Pane):
         else:
             renderer = None
 
-        if renderer in (None, _render_text) and isinstance(old, Markdown) and isinstance(value, str):
+        if reuse_markdown and renderer in (None, _render_text):
             self._set_params(old, enable_streaming=True, object=value)
             return old
         if renderer is None:

@@ -15,7 +15,8 @@ from ..io.resources import bundled_files
 from ..util import classproperty
 from .layout import HTMLBox
 
-# tabulator.ts reaches into the Page module (setRowCount, pageSizeSelector); recheck them on upgrade.
+# Recheck private Page module access in tabulator.ts on upgrade, especially
+# setRowCount, pageSizeSelector, setRemotePage and setPageSize.
 TABULATOR_VERSION = "6.7.1"
 
 JS_SRC = f"{config.npm_cdn}/tabulator-tables@{TABULATOR_VERSION}/dist/js/tabulator.min.js"
@@ -173,6 +174,8 @@ class DataTabulator(HTMLBox):
     hidden_columns = List(String)
 
     indexes = List(String)
+
+    initial_page_size = Int(default=20)
 
     layout = Enum('fit_data', 'fit_data_fill', 'fit_data_stretch', 'fit_data_table', 'fit_columns', default="fit_data")
 
