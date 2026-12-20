@@ -65,6 +65,36 @@ def test_json_links_open_in_new_tab(page):
     wait_until(lambda: button.clicks == 1, page)
 
 
+@pytest.mark.parametrize('remove', [False, True], ids=['rerender', 'remove'])
+def test_json_links_stop_updating_detached_rows(page, remove):
+    url = 'https://example.com/updated'
+    pane = JSON({'old': {'url': 'https://example.com/old'}}, depth=1)
+    button = Button(label='Update')
+    layout = Column(pane, button)
+
+    def update(event):
+        if remove:
+            layout.remove(pane)
+        else:
+            pane.object = {'new': {'url': url}}
+
+    button.on_click(update)
+    serve_component(page, layout)
+    old = page.get_by_text('old:', exact=True).element_handle()
+    page.get_by_role('button', name='Update').click()
+    expect(page.get_by_text('old:', exact=True)).to_have_count(0)
+
+    old.evaluate('key => key.click()')
+    link = page.wait_for_function('key => key.getRootNode().querySelector("a[href]")', arg=old)
+    assert link.evaluate('a => a.target') == ''
+
+    if not remove:
+        page.get_by_text('new:', exact=True).click()
+        updated = page.locator(f'a[href="{url}"]')
+        expect(updated).to_have_attribute('target', '_blank')
+        expect(updated).to_have_attribute('rel', 'noopener noreferrer')
+
+
 def test_update_markdown_pane(page):
     md = Markdown('Initial')
 
