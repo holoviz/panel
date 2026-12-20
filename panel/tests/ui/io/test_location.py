@@ -545,30 +545,91 @@ def test_sync_path_follows_values_the_app_changes_while_loading(page):
     assert (states[0].project, states[0].view) == ('alpha', 'tasks')
 
 
-def test_navigate_redirect_replaces_history_entry(page):
+def test_back_and_forward_restore_unchanged_query_after_path_reset(page):
+    def app():
+        state = _Route()
+        location = pn.state.location
+        state.param.watch(lambda event: setattr(state, 'item', 1), 'project')
+        location.sync_path(state, '/{project}')
+        location.sync(state, ['item'])
+        button = pn.widgets.Button(label='Next')
+        button.on_click(lambda event: location.navigate('/beta', query='item=3'))
+        status = pn.bind(lambda p, i: f'{p} {i}', state.param.project, state.param.item)
+        return pn.Column(button, pn.pane.Markdown(status))
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app/alpha?item=3')
+    page.get_by_role('button', name='Next').click()
+    expect(page.locator('.markdown')).to_have_text('beta 3')
+    verify_document_location({'pathname': '/app/beta', 'search': '?item=3'}, page)
+    page.go_back()
+    expect(page.locator('.markdown')).to_have_text('alpha 3')
+    verify_document_location({'pathname': '/app/alpha', 'search': '?item=3'}, page)
+    page.go_forward()
+    expect(page.locator('.markdown')).to_have_text('beta 3')
+    verify_document_location({'pathname': '/app/beta', 'search': '?item=3'}, page)
+
+
+def test_back_redirect_preserves_forward_entry(page):
+    def app():
+        state = _Route()
+        location = pn.state.location
+
+        def guard(event):
+            if event.new == 'admin' and location.navigating:
+                location.navigate('/login', replace=True)
+
+        state.param.watch(guard, 'project')
+        location.sync_path(state, '/{project}')
+        button = pn.widgets.Button(label='Next')
+        button.on_click(lambda event: location.navigate('/public'))
+        return pn.Column(button, TextInput.from_param(state.param.project))
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app/admin')
+    page.get_by_role('button', name='Next').click()
+    verify_document_location({'pathname': '/app/public'}, page)
+    page.go_back()
+    expect(page.get_by_role('textbox')).to_have_value('login')
+    verify_document_location({'pathname': '/app/login'}, page)
+    page.go_forward()
+    expect(page.get_by_role('textbox')).to_have_value('public')
+
+
+@pytest.mark.parametrize('held', [False, True])
+@pytest.mark.parametrize(('redirect', 'project', 'item'), [(False, 'admin', 1), (True, 'login', 3)])
+def test_navigate_corrections_push_once(page, redirect, project, item, held):
     def app():
         state = _Route()
         location = pn.state.location
 
         def guard(event):
             if event.new == 'admin':
-                location.navigate('/login', replace=True)
+                state.item = 1
+                if redirect:
+                    location.navigate('/login', query='item=3', replace=True)
+
+        def navigate(event):
+            if held:
+                with pn.io.hold():
+                    location.navigate('/admin')
+            else:
+                location.navigate('/admin')
 
         state.param.watch(guard, 'project')
         location.sync_path(state, '/{project}')
+        location.sync(state, ['item'])
         button = pn.widgets.Button(label='Admin')
-        button.on_click(lambda event: location.navigate('/admin'))
+        button.on_click(navigate)
         return pn.Column(button, TextInput.from_param(state.param.project))
 
-    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app')
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app?item=5')
     loaded = page.evaluate('history.length')
     page.get_by_role('button', name='Admin').click()
-    verify_document_location({'pathname': '/app/login'}, page)
-    expect(page.get_by_role('textbox')).to_have_value('login')
+    verify_document_location({'pathname': f'/app/{project}', 'search': f'?item={item}'}, page)
+    expect(page.get_by_role('textbox')).to_have_value(project)
     assert page.evaluate('history.length') == loaded + 1
     page.go_back()
     expect(page.get_by_role('textbox')).to_have_value('alpha')
-    verify_document_location({'pathname': '/app'}, page)
+    verify_document_location({'pathname': '/app', 'search': '?item=5'}, page)
 
 
 def test_navigating_tells_back_from_app_changes_and_can_undo_it(page):

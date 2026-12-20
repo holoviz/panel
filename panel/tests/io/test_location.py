@@ -349,6 +349,17 @@ def test_location_sync_unknown_parameter_keeps_param_error(location):
     with pytest.raises(ValueError, match="nope"):
         location.sync(p, {'nope': 'x'})
 
+def test_location_noop_search_does_not_repeat_error(location):
+    errors = []
+    other = SyncParameterized()
+    location.sync(other, ['string'])
+    location.sync(SyncParameterized(), ['integer'], on_error=errors.append)
+    location.search = '?integer=bad'
+    location.update_query()
+    location.unsync(other)
+    assert errors == [{'integer': 'bad'}]
+
+
 def test_location_sync_on_error(location):
     p = SyncParameterized(string='abc')
     changes = []
@@ -858,8 +869,12 @@ def test_location_sync_applies_supplied_query_after_path(search_first, initial):
     events = {'pathname': '/app/beta', 'search': '?item=3'}
     if search_first:
         events = dict(reversed(events.items()))
+    if initial == 3:
+        del events['search']
     location._process_events(dict(events, navigation=1))
     assert (obj.project, obj.item, location.search) == ('beta', 3, '?item=3')
+    location.navigate('/gamma', query='item=3')
+    assert (obj.item, location.search) == (3, '?item=3')
     location.navigate('/alpha')
     assert (obj.item, location.search) == (1, '?item=1')
 

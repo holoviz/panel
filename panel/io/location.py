@@ -336,8 +336,8 @@ class Location(Syncable):
         self._sync_watchers: dict[int, param.parameterized.Watcher] = {}
         self._redirects: list[Callable[[], None]] | None = None
         self._syncing = False
-        # Whether the URL update being sent replaces the history entry
-        self._replace = False
+        # None outside a URL write, False for a push and True for a replacement.
+        self._replace: bool | None = None
         # Whether the URL change being processed is a browser navigation
         self._navigating = False
         self._path_route: _PathRoute | None = None
@@ -362,7 +362,7 @@ class Location(Syncable):
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         msg = super()._process_param_change(params)
         if any(p in msg for p in ('pathname', 'search', 'hash')):
-            msg['replace'] = self._replace
+            msg['replace'] = bool(self._replace)
         return msg
 
     @contextmanager
@@ -456,7 +456,14 @@ class Location(Syncable):
             state._views.pop(ref, None)
 
     def _update_synced(self, *events: param.parameterized.Event) -> None:
-        self._apply_url(**{event.name: event.new for event in events})
+        # An explicit query still applies after path watchers, even if it didn't change.
+        if all(e.old == e.new and e.type != 'triggered' for e in events):
+            return
+        changes = {e.name: e.new for e in events}
+        if self._navigated() and 'pathname' in changes:
+            # Bokeh only sends the fields that changed on Back or Forward.
+            changes.setdefault('search', self.search)
+        self._apply_url(**changes)
 
     def _apply_url(self, pathname: str | None = None, search: str | None = None) -> None:
         if self._syncing:
@@ -624,11 +631,8 @@ class Location(Syncable):
         self, touched: Mapping[int, list[str]], applied: Mapping[int, Mapping[str, t.Any]]
     ) -> None:
         """
-        Writes the synced parameters a watcher changed while the URL was
-        applied back to the URL. A URL the browser reports, e.g. after
-        Back, keeps its history entry, which the corrections replace,
-        while a navigation of the app goes to the corrected URL, since the
-        browser writes the changes of one update as a single entry.
+        Write watcher corrections to the same history entry as the URL
+        that triggered them.
         """
         def corrected(owner: param.Parameterized, names: Iterable[str]) -> list[str]:
             done = applied.get(id(owner), {})
@@ -649,20 +653,20 @@ class Location(Syncable):
             for name in corrected(owner, parameters):
                 query[parameters[name]] = self._serialize_query_value(owner, name, getattr(owner, name))
         reported = any(p in self._param__private.syncing for p in ('pathname', 'search', 'hash'))
-        replace = reported or self._replace
-        if query:
-            with self._writing_url(replace):
-                self.update_query(**query)
+        changes = {'search': self._updated_search(query)} if query else {}
         route = self._path_route
-        if route is None or not corrected(
-            route.parameterized, [name for name, is_param, _ in route.segments if is_param]
-        ):
+        if route is not None and corrected(route.parameterized, route.defaults):
+            if reported:
+                self._schedule_path_write()
+            elif (pathname := self._render_path()) is not None and pathname != self.pathname:
+                changes['pathname'] = pathname
+        if not changes:
             return
-        if reported:
-            self._schedule_path_write()
-        elif (pathname := self._render_path()) is not None and pathname != self.pathname:
-            with self._writing_url(replace):
-                self.pathname = pathname
+        # An unheld server callback already sent the original URL in a separate patch.
+        doc = state.curdoc
+        flushed = doc is not None and doc.session_context is not None and not doc.callbacks.hold_value
+        with self._writing_url(reported or self._replace or flushed):
+            self.param.update(**changes)
 
     @staticmethod
     def _serialize_query_value(owner: param.Parameterized, name: str, value: t.Any) -> t.Any:
@@ -947,7 +951,10 @@ class Location(Syncable):
     def _navigate(self, changes: dict[str, str], replace: bool) -> None:
         def update():
             previous = self._replace
-            self._replace = replace
+            # A held redirect shares the patch that pushes its destination.
+            doc = state.curdoc
+            held_push = previous is False and doc is not None and doc.callbacks.hold_value is not None
+            self._replace = replace and not held_push
             try:
                 self.param.update(**changes)
             finally:
