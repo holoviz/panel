@@ -14,6 +14,7 @@ from panel.io.datamodel import create_linked_datamodel
 from panel.io.document import (
     MockSessionContext, _destroy_document, hold, immediate_dispatch,
 )
+from panel.io.model import monkeypatch_events
 from panel.io.state import set_curdoc, state
 
 
@@ -77,6 +78,30 @@ def test_linked_datamodel_python_write_supersedes_held_edit(document, policy, se
     assert owner.value == model.value == value
     assert values == [value]
     assert changes == ([1] if value == 1 else [1, 2])
+
+
+@pytest.mark.parametrize('held', [False, True])
+def test_linked_datamodel_immediate_write_supersedes_suspended_edit(document, held):
+    owner = Linked()
+    model = create_linked_datamodel(owner)
+    document.add_root(model)
+    document._session_context = lambda: MockSessionContext(document)
+    values = []
+    owner.param.watch(lambda e: values.append(e.new), 'value', onlychanged=False)
+
+    document.hold('collect')
+    model.value = 1
+    with set_curdoc(document), immediate_dispatch(document):
+        assert not document.callbacks.hold_value
+        if held:
+            document.hold('collect')
+        owner.value = 2
+        if held:
+            document.unhold()
+    document.unhold()
+
+    assert owner.value == model.value == 2
+    assert values == [2]
 
 
 def test_linked_datamodel_worker_writes_during_immediate_dispatch(document, monkeypatch):
@@ -158,6 +183,28 @@ def test_linked_datamodel_does_not_retain_root_or_model():
     assert owner.value == 2
 
 
+@pytest.mark.parametrize('array', [
+    np.array([1, 2]), np.array([np.nan]), np.array(['a', None], dtype=object),
+])
+def test_linked_datamodel_python_write_supersedes_patched_array(document, array):
+    owner = Linked()
+    model = create_linked_datamodel(owner)
+    document.add_root(model)
+    values = []
+    owner.param.watch(lambda e: values.append(e.new), 'array', onlychanged=False)
+
+    document.hold('collect')
+    model.array = array
+    monkeypatch_events(document.callbacks._held_events)
+    monkeypatch_events(document.callbacks._held_events)
+    owner.array = np.array([3, 4])
+    document.unhold()
+
+    np.testing.assert_array_equal(owner.array, [3, 4])
+    np.testing.assert_array_equal(model.array, [3, 4])
+    assert len(values) == 1
+
+
 def test_linked_datamodel_held_array_edit(document):
     owner = Linked()
     model = create_linked_datamodel(owner)
@@ -173,6 +220,27 @@ def test_linked_datamodel_held_array_edit(document):
 
     assert arrays == [[1, 2], [3, 4], [1, 2]]
     np.testing.assert_array_equal(owner.array, [1, 2])
+
+
+@pytest.mark.parametrize('held', [False, True])
+def test_linked_datamodel_nested_python_write(document, held):
+    owner = Linked()
+    model = create_linked_datamodel(owner)
+    document.add_root(model)
+
+    def edit(attr, old, new):
+        if new == 1:
+            owner.value = 2
+
+    model.on_change('value', edit)
+    model._callbacks['value'].reverse()
+    if held:
+        document.hold()
+    owner.value = 1
+    if held:
+        document.unhold()
+
+    assert owner.value == model.value == 2
 
 
 @pytest.mark.parametrize('held', [False, True])

@@ -20,6 +20,7 @@ from ..viewable import Child, Children, Viewable
 from .document import (
     _IN_THREADED_HOLD, _document_hold, _is_destroyed, unlocked,
 )
+from .model import comparable_array
 from .notebook import push
 from .state import set_curdoc, state
 
@@ -255,6 +256,9 @@ def create_linked_datamodel(obj, root=None):
     def cb_bokeh(attr, old, new):
         if attr in outgoing:
             expected_old, expected_new = outgoing[attr]
+            # monkeypatch_events wraps the event value but not the callback argument.
+            while isinstance(expected_new, comparable_array) and expected_new is not new:
+                expected_new = expected_new.base
             if old is expected_old or new is expected_new:
                 del outgoing[attr]
                 return
@@ -266,11 +270,15 @@ def create_linked_datamodel(obj, root=None):
 
     def dispatch(attr, callback, *args, old=missing, new=missing):
         # Bokeh may convert the new value during setattr. Held events only expose new.
+        previous = outgoing.get(attr)
         outgoing[attr] = (old, new)
         try:
             callback(*args)
         finally:
-            outgoing.pop(attr, None)
+            if previous is None:
+                outgoing.pop(attr, None)
+            else:
+                outgoing[attr] = previous
 
     def guard_held_events(events, model, update):
         # A Python write supersedes earlier edits even if Bokeh emits no new event.
@@ -292,12 +300,13 @@ def create_linked_datamodel(obj, root=None):
                 return
             entry = _document_hold(doc)
             with entry.lock:
-                threaded = doc in _IN_THREADED_HOLD.get()
-                if doc.callbacks.hold_value or (threaded and entry.count):
+                held = doc.callbacks.hold_value or (entry.count and doc in _IN_THREADED_HOLD.get())
+                if held:
                     model.update(**update)
                     guard_held_events(doc.callbacks._held_events, model, update)
-                    if threaded and entry.suspended is not None:
-                        guard_held_events(entry.suspended, model, update)
+                if entry.suspended is not None:
+                    guard_held_events(entry.suspended, model, update)
+                if held:
                     return
         for attr, value in update.items():
             dispatch(attr, setattr, model, attr, value, old=getattr(model, attr))
@@ -334,7 +343,7 @@ def create_linked_datamodel(obj, root=None):
         if p in properties:
             model.on_change(p, cb_bokeh)
 
-    model_ref = weakref.ref(model, lambda _: obj.param.unwatch(watcher))
     watcher = obj.param.watch(cb_param, list(set(properties) & set(obj.param)))
+    model_ref = weakref.ref(model, lambda _: obj.param.unwatch(watcher))
 
     return model
