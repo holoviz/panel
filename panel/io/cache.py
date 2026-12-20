@@ -92,7 +92,8 @@ _MAX_BUCKETS = 256
 _STORES_LOCK = threading.Lock()
 
 # GC can run under any store lock, even during registry iteration.
-_PENDING_SESSION_CLEARS: deque[tuple[Callable[[int], t.Iterable[str]], int]] = deque()
+_PENDING_SESSION_CLEARS: deque[_SessionCache] = deque()
+_SESSION_CACHES: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 # The lock guarding each memoization store, by bucket hash. A store is
 # shared by every decoration of a function, e.g. one per session when
@@ -990,23 +991,48 @@ def _cleanup_cache(cache, policy, max_items, time):
             key = min(cache.items(), key=lambda o: o[1][2])[0]
         del cache[key]
 
+class _SessionCache:
+    def __init__(self):
+        self.token = uuid.uuid4().hex
+        self.active = True
+        self.hashes: dict[object, set[str]] = {}
+
+    def clear(self, session_context):
+        _PENDING_SESSION_CLEARS.append(self)
+        _drain_session_clears()
+
+
+def _session_cache(doc):
+    session = _SESSION_CACHES.get(doc)
+    if session is not None and session.active:
+        return session
+    with _STORES_LOCK:
+        session = _SESSION_CACHES.get(doc)
+        if session is None or not session.active:
+            session = _SessionCache()
+            if doc.session_context:
+                doc.on_session_destroyed(session.clear)
+            finalize(doc, _PENDING_SESSION_CLEARS.append, session)
+            _SESSION_CACHES[doc] = session
+        return session
+
+
 def _drain_session_clears():
     if not _PENDING_SESSION_CLEARS:
         return
     memory_stores = []
     with _STORES_LOCK:
         while _PENDING_SESSION_CLEARS:
-            # Keep cleanup visible to concurrent lookups until the old buckets are gone.
-            discard, doc_id = _PENDING_SESSION_CLEARS[0]
-            keys = discard(doc_id)
-            _PENDING_SESSION_CLEARS.popleft()
+            session = _PENDING_SESSION_CLEARS.popleft()
+            session.active = False
+            keys = set().union(*session.hashes.values())
+            session.hashes.clear()
             for key in keys:
                 store = state._memoize_cache.pop(key, None)
                 lock = _STORE_LOCKS.pop(key, None)
                 if store is None:
                     continue
                 if hasattr(store, 'directory'):
-                    # A new document can reuse the same disk directory.
                     with lock or nullcontext():
                         store.clear()
                         store.cache.close()
@@ -1016,7 +1042,7 @@ def _drain_session_clears():
         with lock or nullcontext():
             store.clear()
 
-def _memo_store(func_hash, to_disk, cache_path, *, create=True):
+def _memo_store(func_hash, to_disk, cache_path, *, create=True, session=None):
     """
     Returns the memoization store for a bucket and the lock guarding
     it, creating them once.
@@ -1025,8 +1051,12 @@ def _memo_store(func_hash, to_disk, cache_path, *, create=True):
     store = state._memoize_cache.get(func_hash)
     # A concurrent clear can replace both between the two lookups.
     if store is not None and store_lock is not None and _STORE_LOCKS.get(func_hash) is store_lock:
+        if session is not None and not session.active:
+            return None, None
         return store, store_lock
     with _STORES_LOCK:
+        if session is not None and not session.active:
+            return None, None
         store = state._memoize_cache.get(func_hash)
         if store is None:
             if not create:
@@ -1291,21 +1321,13 @@ def cache(
     # The bucket and the time of its last ttl sweep per method owner and
     # session, since the bucket hash is otherwise fixed for the function
     buckets: dict[tuple, tuple[str, list[float]]] = {}
-    # Active sessions can outlive entries in the bounded bucket memo.
-    session_hashes: dict[int, dict[tuple, str]] = {}
-
-    def server_clear(session_context):
-        _PENDING_SESSION_CLEARS.append((discard_session, id(session_context.document)))
-        _drain_session_clears()
-
-    def discard_session(doc_id):
-        hashes = session_hashes.pop(doc_id, {})
-        for scope in hashes:
-            buckets.pop(scope, None)
-        return hashes.values()
+    # The session must remember evicted buckets without retaining the wrapper.
+    wrapper_key = object()
 
     def lookup(args, kwargs):
         _drain_session_clears()
+        doc = state.curdoc if per_session else None
+        session = _session_cache(doc) if doc is not None else None
         # Handle param.depends method by adding parameters to arguments
         is_method = args and getattr(type(args[0]), func_name, None) is wrapped_func
         hash_args, hash_kwargs = args, kwargs
@@ -1318,10 +1340,9 @@ def cache(
 
         time = _TIME_FN()
 
-        doc = state.curdoc if per_session else None
         scope = (
             type(args[0]).__name__ if is_method else None,
-            id(doc) if per_session else None,
+            session.token if session is not None else None,
         )
         bucket = buckets.get(scope)
         if bucket is None:
@@ -1332,26 +1353,27 @@ def cache(
             else:
                 func_hash = (fname, qualname)
             func_hash += (closure_key, settings)
-            if per_session:
-                func_hash += (scope[1],)
+            if per_session and session is None:
+                func_hash += (id(None),)
             with _hash_context(None):
-                func_hash = hashlib.sha256(_generate_hash(func_hash)).hexdigest()
-            if doc is not None:
-                doc_id = id(doc)
-                with _STORES_LOCK:
-                    if doc_id not in session_hashes:
-                        if doc.session_context:
-                            doc.on_session_destroyed(server_clear)
-                        finalize(doc, _PENDING_SESSION_CLEARS.append, (discard_session, doc_id))
-                        session_hashes[doc_id] = {}
-                    session_hashes[doc_id][scope] = func_hash
-            buckets[scope] = bucket = (func_hash, [time])
+                digest = hashlib.sha256(_generate_hash(func_hash))
+            if session is not None:
+                digest.update(session.token.encode())
+            func_hash = digest.hexdigest()
+            with _STORES_LOCK if session is not None else nullcontext():
+                if session is not None:
+                    if not session.active:
+                        return None
+                    session.hashes.setdefault(wrapper_key, set()).add(func_hash)
+                buckets[scope] = bucket = (func_hash, [time])
         func_hash, sweep = bucket
 
         if doc is None:
             func_hashes[0] = func_hash
         while True:
-            func_cache, store_lock = _memo_store(func_hash, to_disk, cache_path)
+            func_cache, store_lock = _memo_store(func_hash, to_disk, cache_path, session=session)
+            if func_cache is None:
+                return None
             if ttl is None and not to_disk:
                 entry = func_cache.get(hash_value)
                 break
@@ -1402,7 +1424,10 @@ def cache(
     if iscoroutinefunction(func):
         @functools.wraps(func)
         async def wrapped_func(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-            func_hash, func_cache, store_lock, hash_value, time, entry = lookup(args, kwargs)
+            result = lookup(args, kwargs)
+            if result is None:
+                return await t.cast("Awaitable[t.Any]", func(*args, **kwargs))
+            func_hash, func_cache, store_lock, hash_value, time, entry = result
             if entry is not None:
                 if track_usage:
                     record_hit(func_hash, func_cache, store_lock, hash_value, time)
@@ -1413,7 +1438,10 @@ def cache(
     else:
         @functools.wraps(func)
         def wrapped_func(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-            func_hash, func_cache, store_lock, hash_value, time, entry = lookup(args, kwargs)
+            result = lookup(args, kwargs)
+            if result is None:
+                return func(*args, **kwargs)
+            func_hash, func_cache, store_lock, hash_value, time, entry = result
             if entry is not None:
                 if track_usage:
                     record_hit(func_hash, func_cache, store_lock, hash_value, time)
@@ -1426,7 +1454,10 @@ def cache(
         _drain_session_clears()
         if per_session and (doc := state.curdoc) is not None:
             with _STORES_LOCK:
-                func_hashes = tuple(session_hashes.get(id(doc), {}).values())
+                session = _SESSION_CACHES.get(doc)
+                if session is None:
+                    return
+                func_hashes = tuple(session.hashes.get(wrapper_key, ()))
         for func_hash in func_hashes:
             if func_hash is None:
                 continue

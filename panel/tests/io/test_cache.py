@@ -1435,6 +1435,72 @@ def test_per_session_cache_reused_document_id(monkeypatch, tmp_path, clear_first
         assert value() != b
 
 
+@pytest.mark.parametrize('when', ['registered', 'before_store', 'after_store'])
+@pytest.mark.parametrize('to_disk', [False, pytest.param(True, marks=diskcache_available)])
+def test_per_session_cache_destroyed_during_lookup(monkeypatch, tmp_path, to_disk, when):
+    """A lookup crossing teardown must not recreate a retired session's store."""
+    monkeypatch.setattr(cache_module, 'id', lambda obj: 42 if isinstance(obj, Document) else id(obj), raising=False)
+    first = Document()
+    first._session_context = lambda: MockSessionContext(first)
+    calls = 0
+
+    @cache(per_session=True, to_disk=to_disk, cache_path=tmp_path, ttl=60)
+    def value():
+        nonlocal calls
+        calls += 1
+        return calls
+
+    lock = cache_module._STORES_LOCK
+    memo_store = cache_module._memo_store
+
+    def destroy():
+        monkeypatch.setattr(cache_module, '_STORES_LOCK', lock)
+        monkeypatch.setattr(cache_module, '_memo_store', memo_store)
+        callback, = first.session_destroyed_callbacks
+        callback(MockSessionContext(first))
+
+    class StoresLock:
+        def __enter__(self):
+            lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+            if first.session_destroyed_callbacks:
+                destroy()
+
+    def select(*args, **kwargs):
+        if when == 'before_store':
+            destroy()
+        pair = memo_store(*args, **kwargs)
+        if when == 'after_store':
+            destroy()
+        return pair
+
+    if when == 'registered':
+        monkeypatch.setattr(cache_module, '_STORES_LOCK', StoresLock())
+    else:
+        monkeypatch.setattr(cache_module, '_memo_store', select)
+    with set_curdoc(first):
+        assert value() == 1
+    ref = weakref.ref(first)
+    first = None
+    gc.collect()
+    assert ref() is None
+    assert not state._memoize_cache
+    assert not cache_module._STORE_LOCKS
+
+    second = Document()
+    second._session_context = lambda: MockSessionContext(second)
+    with set_curdoc(second):
+        assert value() == value() == 2
+        value.clear()
+        assert value() == 3
+    callback, = second.session_destroyed_callbacks
+    callback(MockSessionContext(second))
+    assert not state._memoize_cache
+    assert not cache_module._STORE_LOCKS
+
+
 def test_per_session_cache_cleared_for_destroyed_session_only(monkeypatch):
     """Session cleanup must survive eviction from the decorator's bucket memo."""
     monkeypatch.setattr(cache_module, '_MAX_BUCKETS', 1)
