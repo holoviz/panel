@@ -14,6 +14,7 @@ from unittest.mock import Mock
 
 import param
 import pytest
+import tornado.ioloop
 import tornado.locks
 
 from bokeh.core.serialization import Deserializer
@@ -1400,6 +1401,100 @@ def test_cleanup_doc_runs_session_destroyed_callbacks_with_context():
 
     assert len(contexts) == 1
     assert contexts[0].document is doc
+
+
+def test_clear_document_state_uses_current_registries(monkeypatch):
+    doc = Document()
+    other = Document()
+    locations = weakref.WeakKeyDictionary({doc: object(), other: object()})
+    monkeypatch.setattr(_state, '_locations', locations)
+    monkeypatch.setitem(state._notifications, doc, Mock())
+    monkeypatch.setattr(_state, '_ioloop', property(lambda self: pytest.fail('read _ioloop')))
+
+    document_module._clear_document_state(doc, keep_notifications=True)
+    assert list(locations) == [other]
+    assert doc in state._notifications
+    document_module._clear_document_state(doc)
+    assert doc not in state._notifications
+
+
+@pytest.mark.asyncio
+async def test_destroy_document_cancels_writes_on_owning_loop(monkeypatch):
+    doc = Document()
+    loop = asyncio.get_running_loop()
+    task = loop.create_task(asyncio.sleep(60))
+    future = loop.create_future()
+    document_module._track_task(doc, task)
+    document_module._WRITE_FUTURES[doc] = [future]
+    monkeypatch.setattr(_state, '_scheduled', {})
+    monkeypatch.setitem(state._loaded, doc, True)
+    await asyncio.sleep(0)
+
+    def check_loop(cancel):
+        def checked_cancel():
+            assert asyncio.get_running_loop() is loop
+            return cancel()
+        return checked_cancel
+
+    try:
+        with monkeypatch.context() as patch:
+            for write in (task, future):
+                patch.setattr(write, 'cancel', check_loop(write.cancel))
+            await asyncio.to_thread(_destroy_document, doc, None)
+            await asyncio.wait([task, future], timeout=2)
+        assert doc not in state._loaded
+        assert future.cancelled()
+        assert task.cancelled()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stopped_loop', [False, True])
+async def test_worker_teardown_schedules_gc_on_server_loop(monkeypatch, stopped_loop):
+    loop = asyncio.get_running_loop()
+    server_loop = tornado.ioloop.IOLoop.current()
+    collected = asyncio.Event()
+    monkeypatch.setattr(state, '_server_loop', lambda: server_loop)
+    monkeypatch.setattr(_state, '_scheduled', {})
+    monkeypatch.setattr(document_module, 'GC_DEBOUNCE', 0)
+    monkeypatch.setattr(document_module, 'gc', SimpleNamespace(collect=collected.set))
+
+    def destroy():
+        current = tornado.ioloop.IOLoop.current(instance=stopped_loop)
+        try:
+            _destroy_document(Document(), None)
+            assert tornado.ioloop.IOLoop.current(instance=False) is current
+        finally:
+            if worker_loop := tornado.ioloop.IOLoop.current(instance=False):
+                worker_loop.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        await loop.run_in_executor(pool, destroy)
+    await asyncio.wait_for(collected.wait(), timeout=2)
+    assert not state._scheduled
+
+
+def test_worker_teardown_without_server_does_not_claim_gc(monkeypatch):
+    monkeypatch.setattr(state, '_server_loop', lambda: None)
+    monkeypatch.setattr(_state, '_scheduled', {})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for _ in range(2):
+            pool.submit(_destroy_document, Document(), None).result(timeout=5)
+            assert not state._scheduled
+
+
+def test_document_gc_waits_for_remaining_debounce(monkeypatch):
+    monkeypatch.setattr(document_module, '_panel_last_cleanup', 100)
+    monkeypatch.setattr(document_module, 'time', SimpleNamespace(monotonic=lambda: 100.05))
+    monkeypatch.setattr(state, 'schedule_task', Mock())
+    clock = Mock(wraps=document_module.dt)
+    now = clock.datetime.now.return_value = document_module.dt.datetime.now()
+    monkeypatch.setattr(document_module, 'dt', clock)
+    document_module._garbage_collect()
+    delay = (state.schedule_task.call_args.kwargs['at'] - now).total_seconds()
+    assert delay == pytest.approx(document_module.GC_DEBOUNCE - 0.05)
 
 
 def test_destroy_document_releases_document_held_by_model():

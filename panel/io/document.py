@@ -37,6 +37,7 @@ from bokeh.server.session import _needs_document_lock_on_loop
 from bokeh.util.datatypes import MultiValuedDict
 
 from ..config import config
+from ..util import cancel_task
 from .loading import _loading_css_classes
 from .model import diff, monkeypatch_events  # noqa: F401 API import
 from .state import set_curdoc, state
@@ -64,6 +65,12 @@ logger = logging.getLogger(__name__)
 #---------------------------------------------------------------------
 
 GC_DEBOUNCE = 5
+_DOC_STATE_REGISTRIES = tuple(
+    name for name, registry in vars(type(state)).items()
+    if isinstance(registry, WeakKeyDictionary) and name not in (
+        '_document_lock_owners', '_server_config', '_stacks', '_startup_locks'
+    )
+)
 _MODEL_CHANGE_EVENTS = (ModelChangedEvent, ColumnDataChangedEvent, ColumnsStreamedEvent, ColumnsPatchedEvent)
 _HOLD_POLICY: WeakKeyDictionary[Document, HoldPolicyType] = WeakKeyDictionary()
 _COMM_VIEWS: WeakKeyDictionary[Document, str] = WeakKeyDictionary()
@@ -394,15 +401,10 @@ def _clear_document_state(doc: Document, *, keep_notifications: bool = False) ->
     stylesheet model attached to it) keeps its own key alive, so the
     entries have to be removed explicitly.
     """
-    for attr in dir(state):
-        # _param_watchers is deprecated in Param 2.0 and will raise a warning
-        if not attr.startswith('_') or attr == "_param_watchers":
-            continue
+    for attr in _DOC_STATE_REGISTRIES:
         if keep_notifications and attr == '_notifications':
             continue
-        state_obj = getattr(state, attr)
-        if isinstance(state_obj, weakref.WeakKeyDictionary) and doc in state_obj:
-            del state_obj[doc]
+        getattr(state, attr).pop(doc, None)
 
 def _cleanup_doc(doc, destroy=True):
     from ..viewable import Viewable
@@ -899,11 +901,36 @@ async def _dispatch_msgs(doc):
                         batches.popleft()
 
 def _garbage_collect():
-    if (new_time:= time.monotonic()-_panel_last_cleanup) < GC_DEBOUNCE:
-        at = dt.datetime.now() + dt.timedelta(seconds=new_time)
+    remaining = GC_DEBOUNCE - (time.monotonic() - _panel_last_cleanup)
+    if remaining > 0:
+        at = dt.datetime.now() + dt.timedelta(seconds=remaining)
         state.schedule_task('gc.collect', _garbage_collect, at=at)
         return
     gc.collect()
+
+def _schedule_gc(document_loop):
+    global _panel_last_cleanup
+    _panel_last_cleanup = time.monotonic()
+    at = dt.datetime.now() + dt.timedelta(seconds=GC_DEBOUNCE)
+    schedule = partial(state.schedule_task, 'gc.collect', _garbage_collect, at=at)
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        # Claim the task only on a live loop. A worker's current IOLoop may never run.
+        loop = getattr(document_loop, 'asyncio_loop', document_loop)
+        if loop is None or not loop.is_running():
+            server_loop = state._server_loop()
+            if server_loop is None:
+                return
+            loop = getattr(server_loop, 'asyncio_loop', server_loop)
+        try:
+            loop.call_soon_threadsafe(schedule, context=contextvars.Context())
+        except RuntimeError:
+            # The server closed the loop during teardown.
+            if not loop.is_closed():
+                raise
+    else:
+        schedule()
 
 def _destroy_document(self, session):
     """
@@ -915,6 +942,7 @@ def _destroy_document(self, session):
     if session is not None:
         self.remove_on_change(session)
 
+    document_loop = state._document_loop(self)
     del self._roots
     del self._theme
     del self._template
@@ -958,9 +986,12 @@ def _destroy_document(self, session):
     with _SCHEDULED_UPDATES_LOCK:
         _SCHEDULED_UPDATES.pop(self, None)
     for future in _WRITE_FUTURES.pop(self, []):
-        future.cancel()
+        if isinstance(future, asyncio.Future):
+            cancel_task(future)  # type: ignore[arg-type]
+        else:
+            future.cancel()
     for task in _write_tasks.pop(self, []):
-        task.cancel()
+        cancel_task(task)
 
     # Clean up pn.state to avoid tasks getting executed on dead session
     # The session-destroyed callback still needs the notification lookup.
@@ -971,11 +1002,7 @@ def _destroy_document(self, session):
         ),
     )
 
-    # Schedule GC
-    global _panel_last_cleanup
-    _panel_last_cleanup = time.monotonic()
-    at = dt.datetime.now() + dt.timedelta(seconds=GC_DEBOUNCE)
-    state.schedule_task('gc.collect', _garbage_collect, at=at)
+    _schedule_gc(document_loop)
 
     if 'destroy' in self.__dict__:
         del self.destroy
