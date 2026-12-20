@@ -202,6 +202,22 @@ def test_location_sync_param_init_string_not_parsed(location, value):
     assert p.string == value
     assert location.search == search
 
+@pytest.mark.parametrize(('value', 'expected'), [('03', '03'), ('3', '3'), ('2', 2), ('[draft', '[draft')])
+def test_location_sync_raw_strings_and_selector_options(value, expected):
+    class Settings(param.Parameterized):
+        view = param.Selector(default='01', objects=['01', '03', 3, '3', 2, '[draft'])
+        q = param.String('a')
+
+    obj = Settings()
+    location = Location(search='?' + urlparse.urlencode({'q': '[draft', 'view': value}))
+    location.sync(obj)
+    assert (obj.q, obj.view) == ('[draft', expected)
+    obj.q = '{notes'
+    target = Settings()
+    Location(search=location.search).sync(target)
+    assert (target.q, target.view) == ('{notes', expected)
+
+
 def test_location_sync_query(location):
     p = SyncParameterized()
     location.sync(p)

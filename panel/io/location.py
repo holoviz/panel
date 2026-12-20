@@ -169,15 +169,15 @@ def _parse_route(route: str, parameterized: param.Parameterized) -> list[tuple[s
     return segments
 
 
+def _matches_string(parameter: param.Parameter, raw: str) -> bool:
+    return isinstance(parameter, param.String) or (
+        isinstance(parameter, param.Selector) and is_in(raw, parameter.objects)
+    )
+
+
 def _path_value(parameter: param.Parameter, raw: str) -> t.Any:
-    if isinstance(parameter, param.String):
+    if _matches_string(parameter, raw):
         return raw
-    if isinstance(parameter, param.Selector):
-        try:
-            if is_in(raw, list(parameter.objects)):
-                return raw
-        except Exception:
-            pass
     try:
         value = json.loads(raw)
     except Exception:
@@ -493,34 +493,30 @@ class Location(Syncable):
             self._write_corrections(touched, applied)
 
     def _query_updates(self, search: str):
-        query_params = parse_query(search, keep_blank_values=True)
         raw_params = self._raw_query(search)
         for p, parameters, _, on_error in self._synced:
             mapping = {v: k for k, v in parameters.items()}
             mapped = {}
-            for k, v in query_params.items():
+            for k, raw in raw_params.items():
                 if k not in mapping:
                     continue
                 pname = mapping[k]
                 parameter = p.param[pname]
-                if isinstance(parameter, param.String):
-                    # parse_query converts numeric, boolean and JSON-like
-                    # strings, but a String parameter takes the raw value
-                    v = raw_params[k]
-                elif raw_params[k] == '':
+                v = raw
+                if raw == '':
                     # Empty form fields are missing unless the parameter accepts ''.
                     try:
                         parameter._validate('')
                     except (TypeError, ValueError):
                         continue
-                elif pname == 'value':
-                    # Selectors hold their options as given, so an option
-                    # such as '02' must not be coerced to the int 2
-                    try:
-                        if is_in(raw_params[k], list(p.values)):
-                            v = raw_params[k]
-                    except Exception:
-                        pass
+                elif not _matches_string(parameter, raw) and not (
+                    pname == 'value' and isinstance(options := getattr(p, 'values', None), t.Iterable)
+                    and is_in(raw, options)
+                ):
+                    parsed = parse_query('?' + urlparse.urlencode({k: raw}))
+                    if k not in parsed:
+                        continue
+                    v = parsed[k]
                 try:
                     v = _deserialize(parameter, v)
                 except Exception:
