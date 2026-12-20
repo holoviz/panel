@@ -215,6 +215,33 @@ The task is available in the following environments: `test-310`, `test-311`, `te
 
 If you haven't set the environment flag in the command, a menu will help you select which one of the environments to use.
 
+### Performance benchmarks
+
+Run `pixi run benchmark` from the repository root to try each [ASV](https://asv.readthedocs.io/) benchmark once. The suite measures Python work from a cold import through session cleanup. It uses in-process requests and local loopback connections, so it doesn't measure browser rendering.
+
+In an environment with Panel installed from this checkout, install `asv`, `virtualenv`, `diskcache`, `matplotlib`, `pandas` and `plotly`, then run:
+
+```bash
+asv machine --yes  # once per machine
+asv run --python=same --quick
+asv run --python=same --quick -b 'layout.NamedLayout'
+```
+
+`--python=same` uses the installed Panel without rebuilding it. If your editable install points elsewhere, set `ASV_PYTHONPATH` to the absolute path of this checkout for that command only. ASV ignores `PYTHONPATH`.
+
+For a comparison, commit your changes first. ASV builds each revision in a virtual environment using the current Python version. It sets `PANEL_LITE=1` to skip TypeScript compilation and asset downloads. This makes comparisons possible without Node.js, but benchmarks can't depend on generated bundles. Leave `ASV_PYTHONPATH` unset so the installed wheels take precedence.
+
+```bash
+asv check
+asv continuous main HEAD -b 'layout.NamedLayout'
+asv publish
+asv preview
+```
+
+Omit `-b` for a full comparison. Use `--quick` to check that benchmarks work, not to compare timings. `asv publish` graphs saved results for commits on `main`.
+
+To add a benchmark, put a class in the relevant module under `benchmarks/`. Prepare inputs in `setup`, measure one operation in `time_*`, and release resources in `teardown`. Use `params` and `param_names` to vary input sizes, or `track_*` for counts and sizes. Run `asv check` and a quick run filtered to the new class.
+
 ### Example tests
 
 Panel's documentation consists mainly of Jupyter Notebooks. The example tests execute all the notebooks and fail if an error is raised. Example tests are possible thanks to [nbval](https://nbval.readthedocs.io/) and can be found in the `examples/` folder.
