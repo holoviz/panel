@@ -118,6 +118,50 @@ def test_update(page, component):
     expect(page.locator('h1')).to_have_text('Foo!')
 
 
+def test_import_map_skips_equivalent_targets_and_keeps_new_entries(page):
+    class First(JSUpdate):
+        _importmap = {
+            'imports': {'root': '/lib.js', 'relative': './lib.js', 'version': '/v1.js', 'same': 'https://example.org/lib.js'},
+            'scopes': {'./app/': {'scoped': '../lib.js'}},
+        }
+
+    class Second(JSUpdate):
+        _importmap = {
+            'imports': {
+                'root': '/lib.js', 'relative': './lib.js', 'version': '/v2.js',
+                'same': 'https://example.org/lib.js', 'added': '/added.js',
+            },
+            'scopes': {'./app/': {'scoped': '../lib.js', 'extra': './extra.js'}},
+            'integrity': {'/added.js': 'sha256-test'},
+        }
+
+    def app():
+        col = Column(First(text='First'))
+        col.append(Button(label='Add', on_click=lambda event: col.append(Second(text='Second'))))
+        return col
+
+    messages, _ = serve_component(page, app)
+    expect(page.locator('h1')).to_have_text('First')
+    page.evaluate("""() => {
+      history.pushState(null, '', '/another/page')
+      const add = importShim.addImportMap
+      window.maps = []
+      importShim.addImportMap = map => { window.maps.push(map); add(map) }
+    }""")
+    page.get_by_role('button', name='Add').click()
+    expect(page.locator('h1')).to_have_text(['First', 'Second'])
+    warnings = [m.text for m in messages if 'keeping the existing import map' in m.text]
+    assert len(warnings) == 1
+    assert '"version"' in warnings[0]
+    assert '"root"' not in warnings[0] and '"relative"' not in warnings[0] and '"scoped"' not in warnings[0]
+    assert page.evaluate('window.maps') == [{
+        'imports': {'added': '/added.js'},
+        'scopes': {'./app/': {'extra': './extra.js'}},
+        'integrity': {'/added.js': 'sha256-test'},
+    }]
+    assert page.evaluate('importShim.getImportMap().imports.version') == page.evaluate('location.origin') + '/v1.js'
+
+
 class AnyWidgetConflictingImportMap(AnyWidgetComponent):
 
     _importmap = {
