@@ -28,7 +28,6 @@ import unittest.mock
 import uuid
 import weakref
 
-from _thread import RLock
 from collections import deque
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
@@ -985,8 +984,27 @@ def _cleanup_cache(cache, policy, max_items, time):
             key = min(cache.items(), key=lambda o: o[1][2])[0]
         del cache[key]
 
-class _StoreLock(RLock):
-    generation = 0
+class _StoreLock:
+    __slots__ = ('_lock', 'generation')
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self.generation = 0
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def __enter__(self) -> bool:
+        return self._lock.__enter__()
+
+    def __exit__(self, *exc) -> None:
+        self._lock.__exit__(*exc)
+
+    def is_current(self, func_hash: str, generation: int) -> bool:
+        return _STORE_LOCKS.get(func_hash) is self and self.generation == generation
 
 
 class _SessionCache:
@@ -1385,9 +1403,8 @@ def cache(
         return func_hash, func_cache, store_lock, hash_value, time, generation, entry
 
     def record_miss(func_hash, func_cache, store_lock, hash_value, time, generation, ret):
-        # A scoped clear keeps the store and lock but invalidates outstanding misses.
         with store_lock:
-            if _STORE_LOCKS.get(func_hash) is not store_lock or store_lock.generation != generation:
+            if not store_lock.is_current(func_hash, generation):
                 return
             if track_usage and len(func_cache) >= max_items and hash_value not in func_cache:
                 if ttl is not None:
@@ -1396,9 +1413,9 @@ def cache(
                 _cleanup_cache(func_cache, policy, max_items, time)
             func_cache[hash_value] = (ret, time, 0, time)
 
-    def record_hit(func_hash, func_cache, store_lock, hash_value, time):
+    def record_hit(func_hash, func_cache, store_lock, hash_value, time, generation):
         with store_lock:
-            if _STORE_LOCKS.get(func_hash) is not store_lock:
+            if not store_lock.is_current(func_hash, generation):
                 return
             entry = func_cache.get(hash_value)
             if entry is None:
@@ -1417,7 +1434,7 @@ def cache(
             func_hash, func_cache, store_lock, hash_value, time, generation, entry = result
             if entry is not None:
                 if track_usage:
-                    record_hit(func_hash, func_cache, store_lock, hash_value, time)
+                    record_hit(func_hash, func_cache, store_lock, hash_value, time, generation)
                 return entry[0]
             ret = await t.cast("Awaitable[t.Any]", func(*args, **kwargs))
             record_miss(func_hash, func_cache, store_lock, hash_value, time, generation, ret)
@@ -1431,7 +1448,7 @@ def cache(
             func_hash, func_cache, store_lock, hash_value, time, generation, entry = result
             if entry is not None:
                 if track_usage:
-                    record_hit(func_hash, func_cache, store_lock, hash_value, time)
+                    record_hit(func_hash, func_cache, store_lock, hash_value, time, generation)
                 return entry[0]
             ret = func(*args, **kwargs)
             record_miss(func_hash, func_cache, store_lock, hash_value, time, generation, ret)

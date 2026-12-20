@@ -1366,6 +1366,33 @@ def test_disk_cache_clear_during_miss(tmp_path):
     assert not state._memoize_cache
 
 
+def test_cache_clear_during_hit():
+    """A hit before clear must not affect which replacement entry LFU evicts."""
+    calls = []
+
+    @cache(max_items=2, policy='LFU')
+    def value(x):
+        calls.append(x)
+        return x
+
+    class Store(dict):
+        def get(self, key):
+            entry = super().get(key)
+            self.get = super().get
+            value.clear()
+            value(1)
+            value(2)
+            return entry
+
+    value(1)
+    key, = state._memoize_cache
+    state._memoize_cache[key] = Store(state._memoize_cache[key])
+    value(1)
+    value(3)
+    value(2)
+    assert calls == [1, 1, 2, 3]
+
+
 @pytest.mark.parametrize('to_disk', [False, pytest.param(True, marks=diskcache_available)])
 def test_cache_clear_during_sync_miss(tmp_path, to_disk):
     calls = 0
@@ -1550,15 +1577,17 @@ def test_per_session_cache_reused_document_id(monkeypatch, tmp_path, clear_first
 
 
 @pytest.mark.parametrize('when', ['registered', 'before_store', 'after_store'])
-@pytest.mark.parametrize('to_disk', [False, pytest.param(True, marks=diskcache_available)])
-def test_per_session_cache_destroyed_during_lookup(monkeypatch, tmp_path, to_disk, when):
+@pytest.mark.parametrize(('to_disk', 'ttl'), [
+    (False, None), (False, 60), pytest.param(True, 60, marks=diskcache_available),
+])
+def test_per_session_cache_destroyed_during_lookup(monkeypatch, tmp_path, to_disk, ttl, when):
     """A lookup crossing teardown must not recreate a retired session's store."""
     monkeypatch.setattr(cache_module, 'id', lambda obj: 42 if isinstance(obj, Document) else id(obj), raising=False)
     first = Document()
     first._session_context = lambda: MockSessionContext(first)
     calls = 0
 
-    @cache(per_session=True, to_disk=to_disk, cache_path=tmp_path, ttl=60)
+    @cache(per_session=True, to_disk=to_disk, cache_path=tmp_path, ttl=ttl)
     def value():
         nonlocal calls
         calls += 1
