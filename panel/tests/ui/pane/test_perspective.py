@@ -667,6 +667,80 @@ def test_perspective_patch_during_schema_change(page, perspective_data):
     wait_until(lambda: _view_data(page)['X'] == [1, 10], page)
 
 
+def test_perspective_initial_update_failure(perspective_view):
+    deletes = perspective_view.evaluate("""async view => {
+      view.teardown()
+      let deletes = 0
+      view.worker.table = async () => ({
+        update: async () => { throw Error('update') },
+        delete: async () => { deletes++ },
+      })
+      const viewer = view.perspective_element = {delete: async () => {}}
+      await view._initialize(viewer).catch(e => {
+        if (e.message !== 'update') throw e
+      })
+      view.teardown()
+      await Promise.resolve()
+      return deletes
+    }""")
+    assert deletes == 1
+
+
+@pytest.mark.parametrize('failure', ['update', 'styles', 'restore', 'attached', 'remove', 'remove_error'])
+def test_perspective_reload_table_ownership(page, perspective_view, failure):
+    result = perspective_view.evaluate_handle("""async (view, failure) => {
+      const viewer = view.perspective_element
+      const client = view.worker
+      const original = view.table
+      const oldName = await original.get_name()
+      const deletes = []
+      const track = (table, name) => ({
+        get_name: () => table.get_name(),
+        update: data => table.update(data),
+        delete: () => { deletes.push(name); return table.delete() },
+      })
+      view.table = track(original, 'old')
+      const old = view.table
+      let retry = false
+      view.worker = {table: async schema => {
+        const table = track(await client.table(schema), retry ? 'retry' : 'candidate')
+        if (!retry && failure === 'update') table.update = async () => { throw Error(failure) }
+        return table
+      }}
+      const styles = view.styles.bind(view)
+      view.styles = async () => {
+        if (!retry && failure === 'styles') throw Error(failure)
+        return styles()
+      }
+      view.perspective_element = {
+        delete: () => viewer.delete(), save: () => viewer.save(),
+        restore: async config => {
+          if (retry || config.table === oldName) return viewer.restore(config)
+          if (failure === 'restore') throw Error(failure)
+          await viewer.restore(config)
+          if (failure.startsWith('remove')) view.teardown()
+          if (failure !== 'remove') throw Error(failure)
+        },
+      }
+      await view.reload().catch(e => {
+        if (e.message !== failure) throw e
+      })
+      if (!failure.startsWith('remove')) {
+        if (view.table !== old || (await viewer.save()).table !== oldName) throw Error('lost original')
+        retry = true
+        await view.reload()
+        if ((await viewer.save()).table !== await view.table.get_name()) throw Error('retry failed')
+        view.teardown()
+      }
+      return {deletes, client}
+    }""", failure)
+    expected = ['candidate', 'old']
+    if not failure.startswith('remove'):
+        expected.append('retry')
+    wait_until(lambda: result.evaluate('async r => (await r.client.get_hosted_table_names()).length') == 0, page)
+    assert result.evaluate('r => r.deletes.sort()') == expected
+
+
 def test_perspective_remove_frees_table(page, perspective_data):
     p1 = Perspective(perspective_data, height=300)
     p2 = Perspective(perspective_data, height=300)

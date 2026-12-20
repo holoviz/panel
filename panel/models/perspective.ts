@@ -152,6 +152,7 @@ export class PerspectiveView extends HTMLBoxView {
 
   perspective_element: any
   table: any
+  _candidate: any = null
   worker: any
   _updating: boolean = false
   _listeners = new AbortController()
@@ -271,6 +272,8 @@ export class PerspectiveView extends HTMLBoxView {
   teardown(): void {
     const viewer = this.perspective_element
     const table = this.table
+    const candidate = this._candidate
+    this._candidate = null
     this._listeners.abort()
     this._listeners = new AbortController()
     this._pending = null
@@ -280,7 +283,7 @@ export class PerspectiveView extends HTMLBoxView {
     this.perspective_element = null
     this.table = null
     if (viewer != null) {
-      viewer.delete().catch(() => {}).then(() => table?.delete()).catch(() => {})
+      viewer.delete().catch(() => {}).then(() => Promise.allSettled([table?.delete(), candidate?.delete()]))
     }
   }
 
@@ -369,6 +372,7 @@ export class PerspectiveView extends HTMLBoxView {
     this._initialize(viewer).catch((e: any) => {
       if (viewer === this.perspective_element) {
         console.error(e)
+        this.teardown()
       }
     })
   }
@@ -381,45 +385,7 @@ export class PerspectiveView extends HTMLBoxView {
       return
     }
     this.worker = worker
-    const table = await worker.table(this.model.schema)
-    if (viewer !== this.perspective_element) {
-      await table.delete()
-      return
-    }
-    await table.update(this.data)
-    if (viewer !== this.perspective_element) {
-      await table.delete()
-      return
-    }
-    this.table = table
-
-    const theme = THEMES[this.model.theme]
-    const themes = [theme, ...Object.values(THEMES).filter(t => t !== theme)]
-    await viewer.resetThemes(themes).catch(() => {})
-
-    if (viewer !== this.perspective_element) {
-      return
-    }
-    await viewer.load(worker)
-    if (viewer !== this.perspective_element) {
-      return
-    }
-    try {
-      const {migrated, ...styles} = await this.styles()
-      if (viewer !== this.perspective_element) {
-        return
-      }
-      const name = await table.get_name()
-      if (viewer !== this.perspective_element) {
-        return
-      }
-      await viewer.restore({table: name, ...this.viewer_config, ...styles})
-      if (migrated && viewer === this.perspective_element) {
-        await this.sync_styles()
-      }
-    } catch (e) {
-      console.warn(e)
-    }
+    await this.reload()
     if (viewer !== this.perspective_element) {
       return
     }
@@ -449,46 +415,86 @@ export class PerspectiveView extends HTMLBoxView {
   }
 
   async reload(): Promise<void> {
-    // The view may be torn down, by a re-render or its removal, while the
-    // new table is created; teardown() then only deletes the table it holds,
-    // so the new one has to be deleted here or it leaks in the shared worker.
     const viewer = this.perspective_element
     if (viewer == null) {
       return
     }
-    const table = await this.worker.table(this.model.schema)
-    const stale = async (): Promise<boolean> => {
-      if (viewer === this.perspective_element) {
-        return false
-      }
-      await table.delete().catch(() => {})
-      return true
-    }
-    if (await stale()) {
-      return
-    }
-    await table.update(this.data)
-    if (await stale()) {
-      return
-    }
-    // From here on teardown() deletes the new table and the old one is
-    // deleted below, whether or not the viewer survives the restore.
     const old_table = this.table
-    this.table = table
+    const table = await this.worker.table(this.model.schema)
+    if (viewer !== this.perspective_element) {
+      await table.delete()
+      return
+    }
+    // Teardown must detach the viewer before deleting either table during restore.
+    this._candidate = table
     try {
-      const {migrated: _, ...styles} = await this.styles()
-      if (viewer === this.perspective_element) {
-        const name = await table.get_name()
-        if (viewer === this.perspective_element) {
-          await viewer.restore({table: name, ...this.valid_config(), ...styles})
+      await table.update(this.data)
+      if (viewer !== this.perspective_element) {
+        return
+      }
+      if (old_table == null) {
+        const theme = THEMES[this.model.theme]
+        const themes = [theme, ...Object.values(THEMES).filter(t => t !== theme)]
+        await viewer.resetThemes(themes).catch(() => {})
+        if (viewer !== this.perspective_element) {
+          return
         }
+        await viewer.load(this.worker)
+        if (viewer !== this.perspective_element) {
+          return
+        }
+      }
+      const [{migrated, ...styles}, name, previous] = await Promise.all([
+        this.styles(), table.get_name(), old_table == null ? null : viewer.save(),
+      ])
+      if (viewer !== this.perspective_element) {
+        return
+      }
+      const config = old_table == null ? this.viewer_config : this.valid_config()
+      try {
+        await viewer.restore({table: name, ...config, ...styles})
+      } catch (e) {
+        if (viewer === this.perspective_element) {
+          if (previous != null) {
+            await this.recover(viewer, previous)
+          } else {
+            console.warn(e)
+            this.teardown()
+          }
+          throw e
+        }
+        return
+      }
+      if (viewer !== this.perspective_element) {
+        return
+      }
+      this.table = table
+      this._candidate = null
+      await old_table?.delete().catch(() => {})
+      if (migrated && old_table == null && viewer === this.perspective_element) {
+        await this.sync_styles()
+      }
+    } finally {
+      if (this._candidate === table) {
+        this._candidate = null
+        await table.delete().catch(() => {})
+      }
+    }
+  }
+
+  // A failed restore can already have attached the new table.
+  async recover(viewer: any, previous: any): Promise<void> {
+    try {
+      const {table} = await viewer.save()
+      if (viewer === this.perspective_element && table !== previous.table) {
+        await viewer.restore(previous)
       }
     } catch (e) {
       if (viewer === this.perspective_element) {
-        throw e
+        console.warn(e)
+        this.teardown()
       }
     }
-    await old_table?.delete().catch(() => {})
   }
 
   // The new data may lack columns the current config refers to, which the
