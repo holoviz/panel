@@ -308,12 +308,17 @@ def subpath_routes(
         )
 
     chosen = {id(app) for route, app in apps.items() if selected(route)}
-    routes = {}
-    for route, app in apps.items():
+    sources = {}
+    for source, app in apps.items():
+        route = source
         if route not in skip and subpath_param(route) is None and is_concrete_route(route) and id(app) in chosen:
             route = f"{route.rstrip('/')}/{{subpath:path}}"
-        routes[route] = app
-    return routes
+        if route in sources:
+            raise ValueError(
+                f"Application routes {source!r} and {sources[route]!r} resolve to the same subpath route."
+            )
+        sources[route] = source
+    return {route: apps[source] for route, source in sources.items()}
 
 
 def display_route(route: str) -> str:

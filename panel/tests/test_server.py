@@ -3164,6 +3164,18 @@ def test_set_response_status_validates():
     assert state._response_status[doc] == 404
 
 
+@pytest.mark.parametrize('routes', [
+    ('/sales', '/sales/{subpath:path}'),
+    ('/sales/{subpath:path}', '/sales'),
+])
+def test_subpath_routes_reject_collisions(routes):
+    from panel.io.server import subpath_routes
+
+    with pytest.raises(ValueError) as exc:
+        subpath_routes({route: object() for route in routes}, True)
+    assert all(repr(route) in str(exc.value) for route in routes)
+
+
 def test_subpath_routes_selects_apps_and_their_index():
     from panel.io.server import display_route, index_page_items, subpath_routes
     hub, other, admin = object(), object(), object()
