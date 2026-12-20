@@ -11,7 +11,9 @@ import pytest
 from bokeh.models import Div
 
 from panel.io.datamodel import create_linked_datamodel
-from panel.io.document import MockSessionContext, hold, immediate_dispatch
+from panel.io.document import (
+    MockSessionContext, _destroy_document, hold, immediate_dispatch,
+)
 from panel.io.state import set_curdoc, state
 
 
@@ -106,6 +108,34 @@ def test_linked_datamodel_worker_writes_during_immediate_dispatch(document, monk
 
     assert values == [1, 2]
     assert owner.value == model.value == 2
+
+
+def test_linked_datamodel_ignores_destroyed_view(document, monkeypatch):
+    owner = Linked()
+    root = Div()
+    model = create_linked_datamodel(owner, root)
+    document.add_root(model)
+    pushes = []
+    monkeypatch.setitem(state._views, root.id, (None, root, document, object()))
+    monkeypatch.setattr('panel.io.datamodel.push', lambda doc, comm: pushes.append(doc))
+
+    _destroy_document(document, None)
+    owner.value = 1
+
+    assert not pushes
+    assert model.value == 0
+
+
+def test_linked_datamodel_ignores_updates_during_document_destroy(document):
+    owner = Linked()
+    model = create_linked_datamodel(owner)
+    document.add_root(model)
+
+    # Bokeh deletes the roots before detaching the models.
+    del document._roots
+    owner.value = 1
+
+    assert model.value == 0
 
 
 def test_linked_datamodel_does_not_retain_root_or_model():

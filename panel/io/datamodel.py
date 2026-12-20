@@ -17,7 +17,9 @@ from bokeh.models import ColumnDataSource
 
 from ..reactive import Syncable
 from ..viewable import Child, Children, Viewable
-from .document import _IN_THREADED_HOLD, _document_hold, unlocked
+from .document import (
+    _IN_THREADED_HOLD, _document_hold, _is_destroyed, unlocked,
+)
 from .notebook import push
 from .state import set_curdoc, state
 
@@ -282,6 +284,8 @@ def create_linked_datamodel(obj, root=None):
             return
         doc = model.document
         if doc is not None:
+            if _is_destroyed(doc):
+                return
             entry = _document_hold(doc)
             with entry.lock:
                 threaded = doc in _IN_THREADED_HOLD.get()
@@ -311,6 +315,8 @@ def create_linked_datamodel(obj, root=None):
             update_model(update)
             return
         _, root_model, doc, comm = view
+        if _is_destroyed(doc):
+            return
         if comm or state._unblocked(doc) or not doc.session_context:
             with unlocked():
                 update_model(update)
