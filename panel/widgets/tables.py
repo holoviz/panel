@@ -594,8 +594,8 @@ class BaseTable(ReactiveData, Widget):
         # All levels share the last index column in a hierarchical table.
         if not self.hierarchical or len(self.indexes) < 2:
             return False
-        index = self.value.index
-        return len({index.get_level_values(i).dtype.kind for i in range(index.nlevels)}) > 1
+        levels = self.value.index.levels
+        return len({(level.dtype.kind, isdatetime(level.values)) for level in levels}) > 1
 
     def _get_column_definitions(self, col_names: list[str], df: pd.DataFrame) -> list[TableColumn]:
         indexes = self.indexes

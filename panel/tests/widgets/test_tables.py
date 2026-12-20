@@ -4536,7 +4536,9 @@ def test_tabulator_aggregators(document, comm, df_agg, aggs):
     tabulator.get_root(document, comm)
 
 
-@pytest.mark.parametrize('leaves', [[2020, 2021], [True, False], pd.date_range('2020', periods=2)])
+@pytest.mark.parametrize('leaves', [
+    [2020, 2021], [True, False], pd.date_range('2020', periods=2), [dt.date(2020, 1, 1), dt.date(2021, 1, 1)],
+])
 def test_tabulator_hierarchical_mixed_index_formatter(document, comm, leaves):
     index = pd.MultiIndex.from_product([['Germany', 'UK'], leaves], names=['Country', 'Year'])
     df = pd.DataFrame({'value': range(4)}, index=index)
