@@ -745,12 +745,20 @@ class NamedListLike(param.Parameterized):
     @labels.setter
     def labels(self, labels: Iterable[str]) -> None:
         labels = list(labels)
-        if len(labels) != len(self):
-            raise ValueError(
-                f'{type(self).__name__} has {len(self)} objects, but '
-                f'{len(labels)} labels were supplied.'
-            )
-        self[:] = list(zip(labels, self.objects, strict=True))
+        with _mutation_lock(self):
+            if len(labels) != len(self):
+                raise ValueError(
+                    f'{type(self).__name__} has {len(self)} objects, but '
+                    f'{len(labels)} labels were supplied.'
+                )
+            self._names = labels
+            objects = self.objects
+        if isinstance(self, Panel):
+            # Refresh titles without replacing a reference bound to objects.
+            self._param_change(param.parameterized.Event(
+                what='value', name='objects', obj=self, cls=type(self),
+                old=objects, new=objects, type='triggered'
+            ))
 
     def _to_object_and_name(self, item):
         from ..pane import panel

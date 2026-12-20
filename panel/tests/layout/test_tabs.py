@@ -769,6 +769,27 @@ def test_tabs_set_labels(document, comm):
     assert [panel.title for panel in model.tabs] == ['X', 'Y']
 
 
+@pytest.mark.parametrize('dynamic', [False, True])
+def test_tabs_relabel_bound_objects(document, dynamic):
+    toggle = pn.widgets.Checkbox()
+    calls = []
+
+    def items(checked):
+        calls.append(checked)
+        return [('A', 'a'), ('B', 'b')] if not checked else [('C', 'c')]
+
+    tabs = Tabs(objects=pn.bind(items, toggle), dynamic=dynamic)
+    model = tabs.get_root(document)
+    panels = list(model.tabs)
+    tabs.labels = ['X', 'X']
+    assert model.tabs == panels
+    assert [tab.title for tab in model.tabs] == ['X', 'X']
+    assert calls == [False]
+    toggle.value = True
+    assert tabs.labels == ('C',)
+    assert [tab.title for tab in model.tabs] == ['C']
+
+
 def test_tabs_set_labels_length_mismatch():
     tabs = Tabs(('A', Div()), ('B', Div()))
     with pytest.raises(ValueError):
