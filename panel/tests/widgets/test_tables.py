@@ -5103,9 +5103,13 @@ def test_tabulator_theme_change_keeps_native_design_stylesheets(document, comm):
 
 
 @pytest.fixture(params=['pandas', 'polars', 'pyarrow'])
-def table_backend(request):
-    backend = pytest.importorskip(request.param)
-    return backend.table if request.param == 'pyarrow' else backend.DataFrame
+def table_module(request):
+    return pytest.importorskip(request.param)
+
+
+@pytest.fixture
+def table_backend(table_module):
+    return table_module.table if table_module.__name__ == 'pyarrow' else table_module.DataFrame
 
 
 @pytest.mark.parametrize('field, op, value, expected', [
@@ -5156,14 +5160,18 @@ def test_tabulator_numeric_header_filters(table_backend, field, op, value, expec
     ('u', '<', -1, []),
     ('b', '=', 'false', [1]),
 ])
-def test_tabulator_nullable_numeric_header_filters(table_backend, field, op, value, expected):
-    df = table_backend({
-        'row': [0, 1, 2],
-        'i': pd.Series([1, 2, None], dtype='Int64'),
-        'u': pd.Series([0, 1, None], dtype='UInt64'),
-        'b': pd.Series([True, False, None], dtype='boolean'),
-        'f': [1.5, 2., None],
-    })
+def test_tabulator_nullable_numeric_header_filters(table_module, field, op, value, expected):
+    data = {
+        'row': [0, 1, 2], 'i': [1, 2, None], 'u': [0, 1, None],
+        'b': [True, False, None], 'f': [1.5, 2., None],
+    }
+    if table_module is pd:
+        df = pd.DataFrame(data).astype({'i': 'Int64', 'u': 'UInt64', 'b': 'boolean'})
+    elif table_module.__name__ == 'polars':
+        df = table_module.DataFrame(data, schema_overrides={'u': table_module.UInt64})
+    else:
+        data['u'] = table_module.array(data['u'], type=table_module.uint64())
+        df = table_module.table(data)
     table = Tabulator(df, pagination='remote', filters=[{'field': field, 'type': op, 'value': value}])
     assert list(table._data['row']) == expected
 

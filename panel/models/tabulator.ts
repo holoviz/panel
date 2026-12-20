@@ -603,6 +603,9 @@ export class DataTabulatorView extends HTMLBoxView {
         this.refitColumns()
         this.postUpdate()
         this.restore_scroll()
+        if (this.model.pagination === "remote" && this.model.page_size == null) {
+          this._request_resize_redraw()
+        }
       })
     })
     // The streaming signal carries no payload; the document event also tells how
@@ -1037,6 +1040,13 @@ export class DataTabulatorView extends HTMLBoxView {
   recompute_page_size(): void {
     if (!this.model.pagination || (this.model.page_size !== null && !this._automatic_page_size) || this._initializing || !this.tabulator) {
       return
+    }
+    if (this.model.pagination === "remote" && this.model.page_size == null) {
+      // A resize between the size reset and the data update would measure the old page.
+      const remaining = this.model.row_count - (this.model.page - 1) * this.page_size
+      if (this.model.source.get_length() !== Math.min(this.page_size, remaining)) {
+        return
+      }
     }
     const holder = this.shadow_el.querySelector(".tabulator-tableholder")
     const table = this.shadow_el.querySelector(".tabulator-table")

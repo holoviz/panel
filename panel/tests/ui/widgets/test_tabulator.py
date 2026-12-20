@@ -5904,11 +5904,19 @@ def test_tabulator_remote_page_size_reset(page, height, size):
     expect(counter).to_have_text('11–20 of 41')
     wait_until(lambda: widget.page == 2, page)
 
+    # A pending resize can run after the size resets but before the new rows arrive.
+    page.evaluate("""() => {
+      const view = Bokeh.index.query_one(v => v.model.type.endsWith('DataTabulator'))
+      view.model.properties.page_size.change.connect(() => {
+        if (view.model.page_size === null) view.recompute_page_size()
+      })
+    }""")
     page.get_by_role('button', name='Reset size').click()
     indices = page.locator('.tabulator-cell[tabulator-field="index"]')
     expect(indices).to_have_text([str(i) for i in range(size, 2 * size)])
     expect(counter).to_have_text(f'{size + 1}–{2 * size} of 41')
     expect(page.locator('.tabulator-page-size')).to_have_value(str(size))
+    wait_until(lambda: widget.page_size == size, page)
     indices.first.click()
     wait_until(lambda: widget.selection == [size], page)
     expect(page.locator('.tabulator-page.active')).to_have_text('2')
