@@ -621,9 +621,9 @@ def test_back_redirect_preserves_forward_entry(page):
     expect(page.get_by_role('textbox')).to_have_value('public')
 
 
-@pytest.mark.parametrize('held', [False, True])
+@pytest.mark.parametrize('trigger', ['click', 'held', 'onload'])
 @pytest.mark.parametrize(('redirect', 'project', 'item'), [(False, 'admin', 1), (True, 'login', 3)])
-def test_navigate_corrections_push_once(page, redirect, project, item, held):
+def test_navigate_corrections_push_once(page, redirect, project, item, trigger):
     def app():
         state = _Route()
         location = pn.state.location
@@ -634,8 +634,8 @@ def test_navigate_corrections_push_once(page, redirect, project, item, held):
                 if redirect:
                     location.navigate('/login', query='item=3', replace=True)
 
-        def navigate(event):
-            if held:
+        def navigate(event=None):
+            if trigger == 'held':
                 with pn.io.hold():
                     location.navigate('/admin')
             else:
@@ -646,11 +646,15 @@ def test_navigate_corrections_push_once(page, redirect, project, item, held):
         location.sync(state, ['item'])
         button = pn.widgets.Button(label='Admin')
         button.on_click(navigate)
+        if trigger == 'onload':
+            pn.state.onload(navigate)
         return pn.Column(button, TextInput.from_param(state.param.project))
 
+    page.add_init_script('window.initialHistoryLength = history.length')
     serve_component(page, {'/app/{subpath:path}': app}, suffix='/app?item=5')
-    loaded = page.evaluate('history.length')
-    page.get_by_role('button', name='Admin').click()
+    loaded = page.evaluate('window.initialHistoryLength')
+    if trigger != 'onload':
+        page.get_by_role('button', name='Admin').click()
     verify_document_location({'pathname': f'/app/{project}', 'search': f'?item={item}'}, page)
     expect(page.get_by_role('textbox')).to_have_value(project)
     assert page.evaluate('history.length') == loaded + 1

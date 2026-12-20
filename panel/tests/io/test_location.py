@@ -1359,6 +1359,15 @@ def test_location_sync_path_rejects_incoming_dot_segments_in_segment(served_loca
     assert any('"." or ".."' in w for w in warnings)
 
 
+def test_location_dot_segment_warning_identifies_rejected_path(monkeypatch):
+    warnings = []
+    monkeypatch.setattr('panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args))
+    location = Location(pathname='/app')
+    location.sync_path(RouteParameterized(), '/{project}')
+    location._apply_url(pathname='/app/%2E')
+    assert any("'/app/%2E'" in warning for warning in warnings)
+
+
 def test_location_sync_path_rejects_dot_segments_set_by_frontend():
     location = Location(pathname='/app')
     location._anchor_path()

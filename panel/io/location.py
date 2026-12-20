@@ -208,9 +208,12 @@ def _path_segment(parameter: param.Parameter, value: t.Any) -> str:
 
 
 def _url_flushed() -> bool:
-    # Only an unheld server callback sends the original URL in a separate patch.
+    # A correction can replace the original URL only if unlocked() sent it separately.
     doc = state.curdoc
-    return doc is not None and doc.session_context is not None and not doc.callbacks.hold_value
+    return (
+        doc is not None and getattr(doc.session_context, 'session', None) is not None
+        and state.loaded and not state._jupyter_kernel_context and not doc.callbacks.hold_value
+    )
 
 
 def _app_route() -> str | None:
@@ -1162,7 +1165,7 @@ class Location(Syncable):
             else:
                 log.warning(
                     'The path %r is not applied because it contains a "." or ".." '
-                    "segment, which could leave the root of the app.", self.pathname
+                    "segment, which could leave the root of the app.", pathname
                 )
             return None
         obj = route.parameterized
