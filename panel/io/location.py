@@ -136,7 +136,10 @@ def _validate_softbounds(parameter: param.Parameter, value: t.Any) -> None:
     # Soft bounds only restrict URL input when there are no hard bounds;
     # hard bounds are validated by the parameter itself.
     softbounds = getattr(parameter, 'softbounds', None)
-    if softbounds is None or value is None or getattr(parameter, 'bounds', None) is not None:
+    if softbounds is None or value is None:
+        return
+    bounds = getattr(parameter, 'bounds', None)
+    if bounds is not None and any(bound is not None for bound in bounds):
         return
     low, high = softbounds
     try:

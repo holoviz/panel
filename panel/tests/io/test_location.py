@@ -17,7 +17,9 @@ from bokeh.server.contexts import _RequestProxy
 from tornado.httputil import HTTPHeaders, HTTPServerRequest, RequestStartLine
 
 from panel._param import Margin
-from panel.io.location import Location, _deserialize, _get_location_params
+from panel.io.location import (
+    Location, _deserialize, _get_location_params, _validate_softbounds,
+)
 from panel.io.state import set_curdoc, state
 from panel.tests.util import serve_and_request, wait_until
 from panel.util import edit_readonly, parse_query
@@ -509,10 +511,12 @@ def test_location_sync_on_error(location):
     assert location.search == ""
 
 @pytest.mark.parametrize('value', ['-1', '11'])
-def test_location_sync_ignores_out_of_bounds_slider_value(location, value):
-    from panel.widgets import IntSlider
+@pytest.mark.parametrize('widget', ['IntSlider', 'EditableIntSlider'])
+def test_location_sync_ignores_out_of_bounds_slider_value(location, widget, value):
+    from panel.widgets import EditableIntSlider, IntSlider
 
-    slider = IntSlider(start=0, end=10)
+    widget_type = {'IntSlider': IntSlider, 'EditableIntSlider': EditableIntSlider}[widget]
+    slider = widget_type(start=0, end=10)
     location.search = f'?value={value}'
     location.sync(slider, {'value': 'value'})
 
@@ -521,6 +525,11 @@ def test_location_sync_ignores_out_of_bounds_slider_value(location, value):
 
     location.search = f'?value={value}'
     assert slider.value == 0
+
+
+def test_validate_softbounds_ignores_incomparable_value():
+    parameter = param.Number(softbounds=(0, 10))
+    _validate_softbounds(parameter, 'not-a-number')
 
 
 def test_location_sync_param_init_partial(location):
