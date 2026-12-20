@@ -23,7 +23,7 @@ import math
 import typing as t
 
 from collections.abc import Iterable, Mapping, Sequence
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 import numpy as np
 
@@ -388,9 +388,11 @@ def concat_rows(obj: t.Any, other: t.Any, rollover: int | None = None) -> t.Any:
 
 def numeric_header_filter(kind: str, op: str, value: t.Any) -> tuple[str, t.Any]:
     """Normalize header operands without rounding integer IDs or truncating fractions."""
-    if value is None or op not in ('=', '!=', '<', '<=', '>', '>=', 'in'):
+    if op != 'in' and (value is None or op not in ('=', '!=', '<', '<=', '>', '>=')):
         return op, value
     values = value if isinstance(value, (list, np.ndarray)) else [value]
+    if op == 'in':
+        values = [v for v in values if v is not None]
     converted: list[t.Any]
     if kind == 'b':
         converted = [
@@ -406,7 +408,10 @@ def numeric_header_filter(kind: str, op: str, value: t.Any) -> tuple[str, t.Any]
         converted = []
         for v in values:
             if isinstance(v, str):
-                v = Decimal(v)
+                try:
+                    v = Decimal(v)
+                except InvalidOperation:
+                    raise ValueError(f'Invalid numeric filter value: {v!r}') from None
             # Compare against a representable endpoint so nulls stay excluded.
             if v != v:  # NaN is unordered, including Decimal('NaN').
                 if op == 'in':
