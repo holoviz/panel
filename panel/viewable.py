@@ -684,8 +684,8 @@ class Renderable(param.Parameterized, MimeRenderMixin):
 
     __abstract = True
 
-    # Parameters whose values must never be written to the logs, e.g.
-    # the value of a password input.
+    # Only flat property mappings (including dotted keys) are filtered,
+    # not nested values or event objects.
     _log_redacted: t.ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, **params):
@@ -700,7 +700,8 @@ class Renderable(param.Parameterized, MimeRenderMixin):
         self._logger = logging.getLogger(f'{__name__}.{type(self).__name__}')
 
     def _log(self, msg: str, *args, level: str = 'debug') -> None:
-        args = tuple(self._redact(arg) for arg in args)
+        if self._log_redacted:
+            args = tuple(self._redact(arg) for arg in args)
         getattr(self._logger, level)(f'Session %s {msg}', id(state.curdoc), *args)
 
     def _redacted_keys(self, obj: t.Any) -> set[str]:
@@ -715,7 +716,10 @@ class Renderable(param.Parameterized, MimeRenderMixin):
             *self._log_redacted,
             *(mapping.get(p) for p in self._log_redacted)
         }
-        return {k for k in obj if k in redacted}
+        return {
+            k for k in obj if isinstance(k, str) and
+            (k in redacted or k.rsplit('.', 1)[-1] in redacted)
+        }
 
     def _redact(self, obj: t.Any) -> t.Any:
         """

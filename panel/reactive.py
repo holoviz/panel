@@ -779,6 +779,8 @@ class Syncable(Renderable):
 
     def _process_events(self, events: dict[str, t.Any]) -> None:
         self._log('received events %s', events)
+        # Property converters can consume entries before raising.
+        redacted = self._log_redacted and self._redacted_keys(events)
         busy_event_id = None
         if any(e for e in events if e not in self._busy__ignore):
             busy_event_id = f'events-{uuid.uuid4().hex}'
@@ -806,20 +808,17 @@ class Syncable(Renderable):
                     with _syncing(obj, [p]):
                         obj.param.update(**{p: v})
         except Exception as e:
-            if len(params) > 1:
-                msg_end = f"changing properties {pformat(self._redact(params))} \n"
-            elif len(params) == 1:
-                msg_end = f"changing property {pformat(self._redact(params))} \n"
-            else:
-                msg_end = "\n"
-            msg = f'Callback failed for object named {self.name!r} {msg_end}'
-            if self._redacted_keys(events) or self._redacted_keys(params):
-                # Exception messages often echo the offending value, e.g.
-                # int('hunter2'), so only the exception type is logged.
-                log.error(f'{msg}{type(e).__name__} (details withheld, the update contains redacted values)')
-            else:
-                log.exception(msg)
-            raise e
+            msg = f'Callback failed for object named {self.name!r}'
+            if params:
+                label = 'property' if len(params) == 1 else 'properties'
+                msg += f' changing {label} {pformat(self._redact(params))}'
+            if redacted or self._redacted_keys(params):
+                # Outer handlers may log the exception, including its cause.
+                msg += f'\n{type(e).__name__} (details withheld, the update contains redacted values)'
+                log.error(msg)
+                raise RuntimeError(msg) from None
+            log.exception(msg)
+            raise
         finally:
             if token is not None:
                 # Contexts copied in the meantime, e.g. by tasks started
