@@ -10,6 +10,7 @@ from functools import partial
 import numpy as np
 import param
 
+from bokeh.document.events import ColumnDataChangedEvent
 from bokeh.models import ColumnDataSource
 from pyviz_comms import JupyterComm
 
@@ -429,10 +430,19 @@ class Perspective(ModelPane, ReactiveData):
         ])
         return to_column_data(nw_df.to_native())
 
-    def _apply_stream(self, ref, model, stream, rollover):
-        super()._apply_stream(ref, model, stream, rollover)
+    def _apply_stream(self, ref, model, stream, rollover, data):
+        # BokehJS leaves stale rows in numeric columns when the window shrinks.
+        source = model.source
+        if rollover is not None and len(next(iter(source.data.values()), ())) > rollover:
+            # A held event must not serialize the result of a later stream.
+            hint = ColumnDataChangedEvent(source.document, source, 'data', data=data)
+            old = dict(source.data)
+            dict.update(source.data, data)
+            source.trigger('data', old, source.data, hint=hint)
+            return
+        super()._apply_stream(ref, model, stream, rollover, data)
         # Bokeh concatenates onto its own copy of each column, share ours instead
-        dict.update(model.source.data, self._data)
+        dict.update(model.source.data, data)
 
     def _apply_patch(self, ref, model, patch):
         data = model.source.data

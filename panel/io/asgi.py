@@ -307,7 +307,11 @@ class PanelASGI(BokehASGI):
         self._icon = self._load_icon(ico_path)
         self._static_dirs = validate_static_dirs(static_dirs or {})
         self._app_routes = self._compile_app_routes()
-        self._handles_subpaths = any(subpath_param(path) for path in self._core.applications)
+        contexts = self._core.applications
+        self._root_context = contexts.get('/') or next(
+            (context for path, context in contexts.items() if display_route(path) == '/'), None
+        )
+        self._handles_subpaths = any(subpath_param(path) for path in contexts)
         self._extra_routes: list[tuple[re.Pattern[str], RouteHandler]] = []
         self._panel_started = False
         self._autoreload_stop_event: asyncio.Event | None = None
@@ -532,7 +536,7 @@ class PanelASGI(BokehASGI):
         if route := self._route_path(scope):
             if (resolved := self._resolve_route(route)) is not None:
                 _, suffix, params = resolved
-                app_path = (route[:len(route)-len(suffix)] if suffix else route) or '/'
+                app_path = route if suffix in ('', '/') else _app_route_path(route, suffix)
         # ServerRequest is a plain dataclass, so the route context can be
         # attached to it directly for RequestProxy and Application to pick up.
         request.route_params, request.app_path = _sanitize_route_context(params, app_path)  # type: ignore[attr-defined]
@@ -648,6 +652,10 @@ class PanelASGI(BokehASGI):
         extension = relative.startswith('extensions/')
         if extension and 'v' not in request.arguments and _VERSIONED_PATH_RE.search(relative):
             send = _send_with_cache(send, _versioned_headers())
+        bokeh_static = getattr(self, '_is_bokeh_static', _BOKEH_JS_RE.fullmatch)(relative)
+        if context is None and not extension and not bokeh_static:
+            if self._root_context is not None and self._root_context.application.static_path:
+                context = self._root_context
         if _BOKEH_STATIC_REQUEST:
             if context is None:
                 await self._global_static(route, request, send)
@@ -657,18 +665,13 @@ class PanelASGI(BokehASGI):
 
         if not await self._check_method(request, send):
             return
-        is_bokeh_static = getattr(self, '_is_bokeh_static', _BOKEH_JS_RE.fullmatch)
         if extension:
             name, _, artifact = relative.removeprefix('extensions/').partition('/')
             await self._static_file(request, send, extension_dirs.get(name), artifact)
-        elif is_bokeh_static(relative):
+        elif bokeh_static or context is None:
             await self._static_file(request, send, settings.bokehjs_path(), relative)
-        elif context is not None:
-            await self._static_file(request, send, context.application.static_path, relative)
         else:
-            root_context = self._core.applications.get('/')
-            root = root_context.application.static_path if root_context is not None else None
-            await self._static_file(request, send, root or settings.bokehjs_path(), relative)
+            await self._static_file(request, send, context.application.static_path, relative)
 
     async def _static_file(
         self, request: ServerRequest, send: Send, root: str | pathlib.Path | None,

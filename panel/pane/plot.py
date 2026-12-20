@@ -67,11 +67,13 @@ class _BokehNotebookCallback:
             if self.owners:
                 self._replace(self.callback, self)
             # push consumes the held patch events, so it must precede unhold.
-            push(self.doc, self.comm)
-            if hold is None:
-                self.doc.unhold()
-            else:
-                self.doc.hold(hold)
+            try:
+                push(self.doc, self.comm)
+            finally:
+                if hold is None:
+                    self.doc.unhold()
+                else:
+                    self.doc.hold(hold)
 
     def release(self) -> None:
         self.owners -= 1
