@@ -1030,7 +1030,65 @@ def test_hash_memo_distinguishes_equal_values_of_different_types():
     assert compute_hash(f, {}, ((1,),), {}) != compute_hash(f, {}, ([1],), {})
     assert compute_hash(f, {}, ((1,),), {}) != compute_hash(f, {}, (Point(1),), {})
 
-def test_hash_memo_distinguishes_functions():
+def test_hash_memo_skips_native_subclasses():
+    class Name(str):
+        pass
+
+    _HASH_MAP.clear()
+    name = Name('x')
+    ref = weakref.ref(name)
+    compute_hash(len, {}, (name,), {})
+    del name
+    gc.collect()
+    assert ref() is None
+
+
+def test_hash_memo_releases_session_function():
+    def run():
+        doc = Document()
+        doc._session_context = lambda: MockSessionContext(doc)
+
+        @cache(per_session=True)
+        def count(n):
+            return n + len(doc.roots)
+
+        with set_curdoc(doc):
+            assert count(1) == 1
+        for callback in doc.session_destroyed_callbacks:
+            callback(MockSessionContext(doc))
+        return weakref.ref(doc), weakref.ref(count.__wrapped__)
+
+    refs = run()
+    state.clear_caches()
+    gc.collect()
+    assert all(ref() is None for ref in refs)
+
+
+@pytest.mark.parametrize('finish_first', [False, True])
+def test_hash_memo_registry_snapshot(monkeypatch, finish_first):
+    """An in-flight hash must use a single registry and cannot refill its replacement."""
+    _HASH_MAP.clear()
+    blocking = _Blocking()
+    args = (1, [2])
+    old = compute_hash(len, {int: lambda obj: b'blocking'}, args, {})
+    new = compute_hash(len, {int: lambda obj: b'new'}, args, {})
+    assert old != new
+    monkeypatch.setitem(cache_module._hash_funcs, int, blocking.hash)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(compute_hash, len, {}, args, {})
+        try:
+            assert blocking.entered.wait(5)
+            if finish_first:
+                blocking.release.set()
+                assert future.result() == old
+            monkeypatch.setitem(cache_module._hash_funcs, int, lambda obj: b'new')
+        finally:
+            blocking.release.set()
+        assert future.result() == old
+    assert compute_hash(len, {}, args, {}) == new
+
+
+def test_hash_memo_shared_across_functions():
     _HASH_MAP.clear()
 
     def f(a):
@@ -1040,7 +1098,8 @@ def test_hash_memo_distinguishes_functions():
         return a
 
     assert compute_hash(f, {}, (1,), {}) == compute_hash(g, {}, (1,), {})
-    assert len(_HASH_MAP) == 2
+    assert len(_HASH_MAP) == 1
+    assert compute_hash(f, {}, (1,), {}) != compute_hash(g, {}, (True,), {})
 
 def test_hash_memo_skipped_for_custom_hash_funcs():
     _HASH_MAP.clear()

@@ -184,9 +184,6 @@ def _float_to_bytes(f: float) -> bytes:
     # 0.0 == -0.0 even though functions can tell them apart.
     return struct.pack('!d', f)
 
-def _is_native(obj: t.Any) -> bool:
-    return isinstance(obj, _NATIVE_TYPES)
-
 def _container_hash(obj: t.Any) -> bytes:
     obj_type = type(obj)
     tables = _current_hash_tables()
@@ -726,12 +723,10 @@ class _HashTables:
         )
 
 _DEFAULT_TABLES: _HashTables
-_REGISTRY_VERSION = 0
 
 def _rebuild_hash_tables():
-    global _DEFAULT_TABLES, _REGISTRY_VERSION
+    global _DEFAULT_TABLES
     _DEFAULT_TABLES = _HashTables(dict(_hash_funcs), track_derived=True)
-    _REGISTRY_VERSION += 1
 
 def _custom_tables(hash_funcs) -> _HashTables:
     return _HashTables({**_DEFAULT_TABLES.funcs, **hash_funcs})
@@ -901,13 +896,11 @@ def _key(obj, _seen=None):
                 '__dict', tuple(map(type, obj)), tuple(obj),
                 tuple(map(type, obj.values())), tuple(obj.values())
             )
-    if isinstance(obj, bytearray):
+    if obj_type is bytearray:
         return ('bytearray', bytes(obj))
-    elif isinstance(obj, float):
-        return (type(obj).__name__, _float_to_bytes(obj))
-    elif _is_native(obj):
-        return (type(obj).__name__, obj)
-    elif isinstance(obj, (list, tuple, dict)):
+    elif obj_type is float:
+        return ('float', _float_to_bytes(obj))
+    elif obj_type in (list, tuple, dict):
         if _seen is None:
             _seen = set()
         if id(obj) in _seen:
@@ -931,12 +924,12 @@ def _key(obj, _seen=None):
             _seen.remove(id(obj))
     return _INDETERMINATE
 
-def _memoize_hash(key, hash_value):
+def _memoize_hash(tables, key, hash_value):
     """
     Stores a computed hash in the bounded _HASH_MAP.
     """
     with _HASH_MAP_LOCK:
-        if key in _HASH_MAP:
+        if tables is not _DEFAULT_TABLES or key in _HASH_MAP:
             return
         while len(_HASH_MAP) >= _HASH_MAP_MAX_ITEMS:
             # dicts preserve insertion order, so this evicts FIFO
@@ -1107,39 +1100,26 @@ def _hash_arguments(args, kwargs):
         hasher.update(_generate_hash(kwargs))
     return hasher.hexdigest()
 
-def _compute_hash(func, hash_funcs, args, kwargs, approximate=True, tables=None, keepalive=None):
-    # Memoizing is only sound if the key describes the arguments
-    # unambiguously and the hash functions applied to them are the
-    # default ones, since custom hash functions may compute a different
-    # hash for the very same arguments.
-    key = _INDETERMINATE
-    if not hash_funcs and tables is None:
-        args_key = _key(args)
-        if args_key is not _INDETERMINATE:
-            kwargs_key = _key(kwargs)
-            if kwargs_key is not _INDETERMINATE:
-                key = (func, args_key, kwargs_key, approximate)
-                try:
-                    hash_value = _HASH_MAP.get(key)
-                except TypeError:
-                    # The callable itself is not hashable
-                    key = _INDETERMINATE
-                else:
-                    if hash_value is not None:
-                        return hash_value
-    scope = _HASH_TABLES.get()
-    if (
-        tables is not None
-        or hash_funcs
-        or _current_approximate() != approximate
-        or (scope is not None and scope.tables is not None)
-    ):
+def _compute_hash(hash_funcs, args, kwargs, approximate=True, tables=None, keepalive=None):
+    if hash_funcs or tables is not None:
         with _hash_context(tables if tables is not None else hash_funcs, approximate, keepalive):
-            hash_value = _hash_arguments(args, kwargs)
-    else:
+            return _hash_arguments(args, kwargs)
+
+    # Pin one registry for the whole traversal, but don't retain removed rules in the memo.
+    tables = _DEFAULT_TABLES
+    key = _INDETERMINATE
+    args_key = _key(args)
+    if args_key is not _INDETERMINATE:
+        kwargs_key = _key(kwargs)
+        if kwargs_key is not _INDETERMINATE:
+            key = (weakref.ref(tables), args_key, kwargs_key, approximate)
+            hash_value = _HASH_MAP.get(key)
+            if hash_value is not None:
+                return hash_value
+    with _hash_context(tables, approximate):
         hash_value = _hash_arguments(args, kwargs)
     if key is not _INDETERMINATE:
-        _memoize_hash(key, hash_value)
+        _memoize_hash(tables, key, hash_value)
     return hash_value
 
 #---------------------------------------------------------------------
@@ -1164,7 +1144,7 @@ def compute_hash(func, hash_funcs, args, kwargs, approximate=True):
         Whether DataFrames, Series and arrays above 100k rows (or
         elements) may be hashed from a sample of their contents.
     """
-    return _compute_hash(func, hash_funcs, args, kwargs, approximate)
+    return _compute_hash(hash_funcs, args, kwargs, approximate)
 
 @t.overload
 def cache(
@@ -1336,7 +1316,7 @@ def cache(
             hash_args = tuple(getattr(args[0], d) for d in dinfo.get('dependencies', ())) + args[1:]
             hash_kwargs = dict(dinfo.get('kw', {}), **kwargs)
         tables, keepalive = custom_tables.get(hash_funcs) if custom_tables is not None else (None, None)
-        hash_value = _compute_hash(func, hash_funcs, hash_args, hash_kwargs, approximate, tables, keepalive)
+        hash_value = _compute_hash(hash_funcs, hash_args, hash_kwargs, approximate, tables, keepalive)
 
         time = _TIME_FN()
 
