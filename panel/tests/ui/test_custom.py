@@ -118,17 +118,21 @@ def test_update(page, component):
     expect(page.locator('h1')).to_have_text('Foo!')
 
 
-def test_import_map_skips_equivalent_targets_and_keeps_new_entries(page):
+@pytest.mark.parametrize('prefix', [{}, {'./': 'https://cdn.example.org/app/'}], ids=['plain', 'remapped'])
+def test_import_map_skips_equivalent_targets_and_keeps_new_entries(page, prefix):
     class First(JSUpdate):
         _importmap = {
-            'imports': {'root': '/lib.js', 'relative': './lib.js', 'version': '/v1.js', 'same': 'https://example.org/lib.js'},
+            'imports': {
+                **prefix, './a.js': '/a.js', 'root': '/lib.js', 'relative': './lib.js',
+                'version': '/v1.js', 'same': 'https://example.org/lib.js',
+            },
             'scopes': {'./app/': {'scoped': '../lib.js'}},
         }
 
     class Second(JSUpdate):
         _importmap = {
             'imports': {
-                'root': '/lib.js', 'relative': './lib.js', 'version': '/v2.js',
+                './a.js': '/a.js', 'root': '/lib.js', 'relative': './lib.js', 'version': '/v2.js',
                 'same': 'https://example.org/lib.js', 'added': '/added.js',
             },
             'scopes': {'./app/': {'scoped': '../lib.js', 'extra': './extra.js'}},
@@ -159,7 +163,10 @@ def test_import_map_skips_equivalent_targets_and_keeps_new_entries(page):
         'scopes': {'./app/': {'extra': './extra.js'}},
         'integrity': {'/added.js': 'sha256-test'},
     }]
-    assert page.evaluate('importShim.getImportMap().imports.version') == page.evaluate('location.origin') + '/v1.js'
+    imports = page.evaluate('importShim.getImportMap().imports')
+    origin = page.evaluate('location.origin')
+    assert imports['version'] == origin + '/v1.js'
+    assert imports['added'] == prefix.get('./', origin + '/') + 'added.js'
 
 
 class AnyWidgetConflictingImportMap(AnyWidgetComponent):

@@ -460,6 +460,8 @@ export class ResourceRegistry {
   readonly exports: Map<string, any> = new Map()
 
   protected _shim: Promise<void> | null = null
+  // The shim fixes its base at load time, and resolve("./") can itself be remapped.
+  protected _shim_base = LOADED_URL
 
   /**
    * Records resources that are already on the page, without fetching.
@@ -676,6 +678,7 @@ export class ResourceRegistry {
     }
     const key = url_key(url)
     const scripts = existing_urls("script[src]", "src")
+    this._shim_base = document.baseURI
     const promise = on_page(scripts, url) ? Promise.resolve() : inject_script(url)
     this.urls.set(key, promise)
     this._shim = promise.catch((e) => {
@@ -718,8 +721,7 @@ export class ResourceRegistry {
   add_import_map(map: any): void {
     const shim = (globalThis as any).importShim
     const current = shim.getImportMap?.() ?? {imports: {}, scopes: {}}
-    // The shim keeps its original base after history.pushState changes document.baseURI.
-    const base = shim.resolve?.("./") ?? document.baseURI
+    const base = this._shim_base ?? document.baseURI
     const conflicts: string[] = []
     const keep = (entries: {[key: string]: string} | undefined, existing: {[key: string]: string} = {}) => {
       const kept: {[key: string]: string} = {}
