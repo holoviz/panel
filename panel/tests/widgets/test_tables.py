@@ -4504,20 +4504,38 @@ def test_tabulator_aggregators(document, comm, df_agg, aggs):
     tabulator.get_root(document, comm)
 
 
-def test_tabulator_hierarchical_mixed_index_formatter(document, comm, df_agg):
-    model = Tabulator(df_agg, hierarchical=True).get_root(document, comm)
+@pytest.mark.parametrize('leaves', [[2020, 2021], [True, False], pd.date_range('2020', periods=2)])
+def test_tabulator_hierarchical_mixed_index_formatter(document, comm, leaves):
+    index = pd.MultiIndex.from_product([['Germany', 'UK'], leaves], names=['Country', 'Year'])
+    df = pd.DataFrame({'value': range(4)}, index=index)
+    model = Tabulator(df, hierarchical=True).get_root(document, comm)
 
     index_col = model.columns[0]
     assert index_col.title == 'Index: Country | Year'
     assert index_col.formatter['type'] == 'StringFormatter'
+    config = model.configuration['columns'][0]
+    assert 'sorter' not in config
+    assert 'formatter' not in config
+
+    table = Tabulator(df, hierarchical=True, formatters={'Year': 'plaintext'})
+    assert table.get_root(document, comm).configuration['columns'][0]['formatter'] == 'plaintext'
 
 
-def test_tabulator_hierarchical_same_kind_index_formatter(document, comm, df_agg):
-    df = df_agg.reset_index()
-    df['Country'] = df['Country'].map({'Germany': 1, 'UK': 2})
-    model = Tabulator(df.set_index(['Country', 'Year']), hierarchical=True).get_root(document, comm)
+@pytest.mark.parametrize('levels, formatter, sorter', [
+    ([1, 2], 'NumberFormatter', 'number'),
+    ([True, False], 'StringFormatter', 'boolean'),
+    (pd.date_range('2020', periods=2), 'DateFormatter', 'timestamp'),
+])
+def test_tabulator_hierarchical_same_kind_index_formatter(document, comm, levels, formatter, sorter):
+    index = pd.MultiIndex.from_product([levels, levels], names=['group', 'sub'])
+    df = pd.DataFrame({'value': range(4)}, index=index)
+    model = Tabulator(df, hierarchical=True).get_root(document, comm)
 
-    assert model.columns[0].formatter['type'] == 'NumberFormatter'
+    assert model.columns[0].formatter['type'] == formatter
+    config = model.configuration['columns'][0]
+    assert config['sorter'] == sorter
+    if sorter == 'boolean':
+        assert config['formatter'] == 'tickCross'
 
 
 def _assert_cds_data_equal(actual, expected):

@@ -5227,6 +5227,17 @@ def test_tabulator_hierarchical_styling(page):
     expect(cells.nth(3)).to_have_css('color', _color_mapping['red'])
 
 
+def test_tabulator_hierarchical_boolean_leaf_sort(page):
+    index = pd.MultiIndex.from_product([['B', 'A'], [True, False]], names=['group', 'flag'])
+    widget = Tabulator(pd.DataFrame({'value': range(4)}, index=index), hierarchical=True)
+    serve_component(page, widget)
+
+    labels = page.locator(".tabulator-tree-level-0 .tabulator-cell[tabulator-field='flag']")
+    expect(labels).to_have_text(['B', 'A'])
+    page.locator(".tabulator-col[tabulator-field='flag'] .tabulator-col-sorter").click()
+    expect(labels).to_have_text(['A', 'B'])
+
+
 def test_tabulator_hierarchical_mixed_index_labels(page):
     df = pd.DataFrame(
         {"v": [1, 2, 3, 4]},

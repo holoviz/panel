@@ -589,15 +589,18 @@ class BaseTable(ReactiveData, Widget):
         df = self.value.reset_index() if len(indexes) > 1 else self.value
         return self._get_column_definitions(fields, df)
 
+    @property
+    def _mixed_index(self) -> bool:
+        # All levels share the last index column in a hierarchical table.
+        if not self.hierarchical or len(self.indexes) < 2:
+            return False
+        index = self.value.index
+        return len({index.get_level_values(i).dtype.kind for i in range(index.nlevels)}) > 1
+
     def _get_column_definitions(self, col_names: list[str], df: pd.DataFrame) -> list[TableColumn]:
         indexes = self.indexes
         columns = []
-        # A hierarchical table shows every index level in the column of the
-        # last level, so levels of different kinds are displayed as text
-        mixed_index = (
-            self.hierarchical and len(indexes) > 1 and
-            len({self._column_kind(df, idx)[0] for idx in indexes}) > 1
-        )
+        mixed_index = self._mixed_index
         for col in col_names:
             kind, is_datetime, date_only = self._column_kind(df, col)
             if mixed_index and col in indexes:
@@ -3085,7 +3088,9 @@ class Tabulator(BaseTable):
                 col_dict['titleFormatter'] = title_formatter.pop('type')
                 col_dict['titleFormatterParams'] = title_formatter
             if field in self.indexes:
-                if len(self.indexes) == 1:
+                if self._mixed_index:
+                    kind = 'O'
+                elif len(self.indexes) == 1:
                     kind = self.value.index.dtype.kind
                 else:
                     kind = self.value.index.get_level_values(self.indexes.index(field)).dtype.kind
