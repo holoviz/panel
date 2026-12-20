@@ -2068,6 +2068,12 @@ def _unfreeze_doc(
     gone = [ref for ref in old if id(ref) not in new_ids]
     models = manager._models
     if isinstance(models, _CountedModels):
+        # Only build a second set for a large overlap. Duplicates need every occurrence counted.
+        if len(old) - len(gone) >= 100 and len(new_ids) == len(new):
+            old_ids = {id(ref) for ref in old}
+            if len(old_ids) == len(old):
+                old = gone
+                new = [ref for ref in new if id(ref) not in old_ids]
         if not _update_counted_models(doc, models, old, new, gone):
             _recompute_with_refcounts(doc)
     elif gone:
