@@ -1,3 +1,4 @@
+import asyncio
 import errno
 import selectors
 import socket
@@ -42,6 +43,7 @@ def test_parse_request_head_cookies():
         b'GET /app?x=1 HTTP/1.1\r\nHost: localhost\r\n'
         b'Cookie: a=1; panel_worker=3\r\ncookie: b=2\r\n\r\nbody'
     )
+    assert head.path == b'/app'
     assert head.cookies == {'a': '1', 'panel_worker': '3', 'b': '2'}
     assert not head.websocket
 
@@ -95,8 +97,11 @@ def ws_head(session_id, cookie=None):
     return parse_request_head(('\r\n'.join(lines) + '\r\n\r\n').encode())
 
 
-def test_choose_worker_by_cookie():
-    head = parse_request_head(b'GET / HTTP/1.1\r\nCookie: panel_worker=2\r\n\r\n')
+@pytest.mark.parametrize('prefix', [
+    '', 'x={"a":1}; ', 'x=a b; ', 'bad[cookie]=1; ', 'x="open; ', 'x=1;; ',
+])
+def test_choose_worker_by_cookie(prefix):
+    head = parse_request_head(f'GET / HTTP/1.1\r\nCookie: {prefix}panel_worker=2\r\n\r\n'.encode())
     assert choose_worker(head, [True] * 3, [0, 0, 9], {}) == 2
 
 
@@ -1004,6 +1009,113 @@ def test_worker_bounds_handoffs_per_turn(worker, monkeypatch):
     assert len(worker.handled) == 3
     for sock in [*worker.handled, *(s for pair in sockets for s in pair)]:
         sock.close()
+
+
+@pytest.fixture
+async def sticky_server(dispatcher):
+    dispatcher, _, workers = dispatcher
+    worker = StickyWorker(1, workers[1], 0)
+    with patch.object(Server, '_start_sticky_workers', return_value=worker):
+        server = Server({'/one': Application(), '/two': Application()}, port=0)
+    try:
+        yield dispatcher, worker, server._tornado.applications
+    finally:
+        await server.stop_async()
+
+
+@unix_only
+@pytest.mark.parametrize('error', [ValueError, asyncio.CancelledError])
+async def test_worker_releases_failed_creation(sticky_server, monkeypatch, error):
+    dispatcher, _, apps = sticky_server
+    context = apps['/one']
+
+    async def initialize(doc):
+        dispatcher._read_control(1)
+        assert dispatcher.sessions == {'pending': 1}
+        raise error()
+
+    monkeypatch.setattr(context, '_initialize_document_async', initialize)
+    with pytest.raises(error):
+        await context.create_session_if_needed('pending')
+    dispatcher._read_control(1)
+    assert not dispatcher.sessions
+
+
+@unix_only
+async def test_worker_keeps_owner_until_last_app_exits(sticky_server):
+    dispatcher, worker, apps = sticky_server
+    with patch.object(worker._session_reporter, '_send', wraps=worker._send) as send:
+        first = await apps['/one'].create_session_if_needed('shared')
+        second = await apps['/two'].create_session_if_needed('shared')
+        send.assert_called_once_with('Sshared')
+    await apps['/one']._discard_session(first, lambda session: True)
+    dispatcher._read_control(1)
+    assert dispatcher.sessions == {'shared': 1}
+    await apps['/two']._discard_session(second, lambda session: True)
+    dispatcher._read_control(1)
+    assert not dispatcher.sessions
+
+
+@unix_only
+async def test_worker_keeps_replacement_during_destroy(sticky_server, monkeypatch):
+    dispatcher, _, apps = sticky_server
+    context = apps['/one']
+    original = await context.create_session_if_needed('same')
+    destroy = context.application.on_session_destroyed
+
+    async def replace(session_context):
+        await context.create_session_if_needed('same')
+        await destroy(session_context)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(context.application, 'on_session_destroyed', replace)
+        await context._discard_session(original, lambda session: True)
+    dispatcher._read_control(1)
+    assert dispatcher.sessions == {'same': 1}
+    await context._discard_session(context.get_session('same'), lambda session: True)
+    dispatcher._read_control(1)
+    assert not dispatcher.sessions
+
+
+@unix_only
+async def test_worker_keeps_owner_when_request_is_cancelled(sticky_server, monkeypatch):
+    dispatcher, _, apps = sticky_server
+    context = apps['/one']
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def initialize(doc):
+        entered.set()
+        await finish.wait()
+
+    monkeypatch.setattr(context, '_initialize_document_async', initialize)
+    request = asyncio.create_task(context.create_session_if_needed('pending'))
+    await entered.wait()
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    finish.set()
+    await context.create_session_if_needed('pending')
+    dispatcher._read_control(1)
+    assert dispatcher.sessions == {'pending': 1}
+
+
+@unix_only
+async def test_worker_detach_during_creation(sticky_server, monkeypatch):
+    dispatcher, worker, apps = sticky_server
+    context = apps['/one']
+
+    async def initialize(doc):
+        dispatcher._read_control(1)
+        assert dispatcher.sessions == {'pending': 1}
+        worker.detach()
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(context, '_initialize_document_async', initialize)
+    with pytest.raises(asyncio.CancelledError):
+        await context.create_session_if_needed('pending')
+    dispatcher._read_control(1)
+    assert not dispatcher.sessions
+    assert not worker._outbox
 
 
 @unix_only
