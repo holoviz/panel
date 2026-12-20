@@ -1,3 +1,4 @@
+import asyncio
 import datetime as dt
 import gc
 import pathlib
@@ -13,13 +14,21 @@ import pytest
 
 from bokeh.document import Document
 from bokeh.server.contexts import _RequestProxy
-from tornado.httputil import HTTPServerRequest
+from tornado.httputil import HTTPHeaders, HTTPServerRequest, RequestStartLine
 
 from panel._param import Margin
 from panel.io.location import Location, _deserialize, _get_location_params
 from panel.io.state import set_curdoc, state
 from panel.tests.util import serve_and_request, wait_until
 from panel.util import edit_readonly, parse_query
+
+
+def _request_proxy(uri, host='localhost'):
+    request = HTTPServerRequest(
+        start_line=RequestStartLine('GET', uri, 'HTTP/1.1'),
+        headers=HTTPHeaders({'Host': host}),
+    )
+    return _RequestProxy(request)
 
 
 @pytest.fixture
@@ -33,6 +42,17 @@ def location():
         loc.search = ""
         loc.hash = ""
     return loc
+
+
+@pytest.fixture
+def location_document(server_document):
+    context = server_document.session_context
+    context.server_context = None
+    # Mock's own RLock lacks locked() before Python 3.14, unlike Bokeh's session lock.
+    context.session._lock = asyncio.Lock()
+    context.session._subscribed_connections = set()
+    context.session._pending_writes = []
+    return server_document
 
 
 class SyncParameterized(param.Parameterized):
@@ -86,18 +106,14 @@ def test_location_query_params_omits_blank_values(location):
 
 
 @pytest.mark.parametrize('from_request, values', [(False, [2]), (True, [2]), (True, [2, 1])])
-async def test_location_initial_query_does_not_overwrite_onload(server_document, location, from_request, values):
+async def test_location_initial_query_does_not_overwrite_onload(location_document, location, from_request, values):
     """A delayed startup restore must not replace an onload push, even to the same URL."""
-    context = server_document.session_context
-    context.server_context = None
-    context.session._subscribed_connections = set()
-    context.session._pending_writes = []
     if from_request:
-        context.request = _RequestProxy(HTTPServerRequest(uri='/app', host='localhost'))
+        location_document.session_context.request = _request_proxy('/app')
         location = state.location
     obj = SyncParameterized(integer=1)
     location.sync(obj, ['integer'])
-    model = location.get_root(server_document)
+    model = location.get_root(location_document)
 
     def onload():
         for value in values:
@@ -105,12 +121,12 @@ async def test_location_initial_query_does_not_overwrite_onload(server_document,
 
     state.onload(onload)
     model.search = ''
-    timeout, = server_document.session_callbacks
+    timeout, = location_document.session_callbacks
     await timeout.callback()
-    pending = server_document.session_callbacks
+    pending = location_document.session_callbacks
     if from_request:
         assert pending
-    state._on_load(server_document)
+    state._on_load(location_document)
     expected = f'?integer={values[-1]}'
     assert model.search == expected
     for callback in pending:
@@ -121,24 +137,20 @@ async def test_location_initial_query_does_not_overwrite_onload(server_document,
 
 
 @pytest.mark.parametrize('onload', [False, True])
-async def test_location_initial_query_keeps_construction_changes(server_document, onload):
-    context = server_document.session_context
-    context.request = _RequestProxy(HTTPServerRequest(uri='/app?q=1&other=03', host='localhost'))
-    context.server_context = None
-    context.session._subscribed_connections = set()
-    context.session._pending_writes = []
+async def test_location_initial_query_keeps_construction_changes(location_document, onload):
+    location_document.session_context.request = _request_proxy('/app?q=1&other=03')
     location = state.location
     obj = SyncParameterized()
     location.sync(obj, {'integer': 'q'})
     assert obj.integer == 1
     obj.integer = 2
-    model = location.get_root(server_document)
+    model = location.get_root(location_document)
     model.search = '?q=1&other=03'
-    timeout, = server_document.session_callbacks
+    timeout, = location_document.session_callbacks
     if onload:
-        state._on_load(server_document)
+        state._on_load(location_document)
     await timeout.callback()
-    for callback in server_document.session_callbacks:
+    for callback in location_document.session_callbacks:
         callback.callback()
     assert obj.integer == 2
     assert model.search == location.search == '?q=2&other=03'
@@ -147,15 +159,28 @@ async def test_location_initial_query_keeps_construction_changes(server_document
     assert obj.integer == 1
 
 
-def test_location_first_report_without_search_ends_startup():
-    request = _RequestProxy(HTTPServerRequest(uri='/app?q=1', host='localhost'))
-    location = Location.from_request(request)
+def test_location_first_query_after_load_can_restore_request_value(location_document):
+    """An exact match at startup sends no initial patch from the browser."""
+    location_document.session_context.request = _request_proxy('/app?q=1')
+    location = state.location
     obj = SyncParameterized()
     location.sync(obj, {'integer': 'q'})
-    location._process_events({'href': 'http://localhost/app?q=1'})
+    state._on_load(location_document)
     obj.integer = 2
     location._process_events({'search': '?q=1'})
     assert (obj.integer, location.search) == (1, '?q=1')
+
+
+@pytest.mark.parametrize(('reported', 'expected'), [(True, 1), (False, 2)])
+def test_location_first_report_without_search_ends_startup(reported, expected):
+    location = Location.from_request(_request_proxy('/app?q=1'))
+    obj = SyncParameterized()
+    location.sync(obj, {'integer': 'q'})
+    if reported:
+        location._process_events({'href': 'http://localhost/app?q=1'})
+    obj.integer = 2
+    location._process_events({'search': '?q=1'})
+    assert (obj.integer, location.search) == (expected, f'?q={expected}')
 
 
 def test_location_first_client_query_applies_without_request(location):
@@ -490,7 +515,7 @@ def test_location_sync_param_update(location):
     ('::1', 'localhost', ''),
 ])
 def test_location_request_host(host, hostname, port):
-    location = Location.from_request(_RequestProxy(HTTPServerRequest(uri='/app', host=host)))
+    location = Location.from_request(_request_proxy('/app', host=host))
     assert (location.hostname, location.port) == (hostname, port)
     authority = f'{hostname}:{port}' if port else hostname
     assert location.href == location.url(absolute=True) == f'http://{authority}/app'
@@ -1042,16 +1067,41 @@ def test_location_navigate_from_synced_watcher(initial):
 
     obj.param.watch(guard, 'project')
     location.sync(obj, ['item'])
-    model = location.get_root(Document())
-    location.sync_path(obj, '/{project}')
-    if not initial:
-        location.navigate('/admin')
+    doc = Document()
+    model = location.get_root(doc)
+    with set_curdoc(doc):
+        location.sync_path(obj, '/{project}')
+        if not initial:
+            location.navigate('/admin')
     assert (obj.project, obj.item) == ('login', 3)
     assert model.pathname == location.pathname == '/app/login'
     assert model.search == location.search == '?item=3'
-    assert model.replace is True
+    # A standalone view writes the push and redirect in one microtask.
+    assert model.replace is initial
     obj.project = 'public'
     assert model.replace is False
+
+
+@pytest.mark.parametrize('replace', [True, False])
+def test_location_back_redirect_keeps_destination_query_reset(replace):
+    obj = RouteParameterized(item=3)
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{project}')
+    location.sync(obj, ['item'])
+    model = location.get_root(Document())
+
+    def guard(event):
+        if event.new == 'admin':
+            location.navigate('/login', replace=replace)
+        elif event.new == 'login':
+            obj.item = 1
+
+    obj.param.watch(guard, 'project')
+    location._process_events({'pathname': '/app/admin', 'navigation': 1})
+    assert (obj.project, obj.item) == ('login', 1)
+    assert (location.pathname, location.search) == ('/app/login', '?item=1')
+    assert location.root == '/app'
+    assert model.replace is replace
 
 
 def test_location_navigate_from_path_error():

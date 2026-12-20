@@ -207,6 +207,12 @@ def _path_segment(parameter: param.Parameter, value: t.Any) -> str:
     return value if isinstance(value, str) else json.dumps(value)
 
 
+def _url_flushed() -> bool:
+    # Only an unheld server callback sends the original URL in a separate patch.
+    doc = state.curdoc
+    return doc is not None and doc.session_context is not None and not doc.callbacks.hold_value
+
+
 def _app_route() -> str | None:
     doc = state.curdoc
     try:
@@ -401,7 +407,10 @@ class Location(Syncable):
             return
         # The app may have changed synced values since reading the request.
         restore_query = False
-        if not navigated and self._synced and 'search' in events and events['search'] == request_search:
+        if (
+            not navigated and self._synced and 'search' in events and
+            events['search'] == request_search and (state.curdoc is None or not state.loaded)
+        ):
             restore_query = events.pop('search') != self.search
         self._navigating = navigated
         try:
@@ -413,13 +422,9 @@ class Location(Syncable):
         finally:
             self._navigating = False
 
-    def _navigated(self) -> bool:
-        """
-        Whether the URL change being processed is a navigation in the
-        browser, i.e. Back or Forward, rather than the frontend reporting
-        the URL of the page it loaded.
-        """
-        return self._navigating
+    def _reporting_loaded_path(self) -> bool:
+        # A synchronous redirect can run while the browser's pathname is still syncing.
+        return self._replace is None and not self.navigating and 'pathname' in self._param__private.syncing
 
     def _get_model(
         self, doc: Document, root: Model | None = None,
@@ -434,7 +439,7 @@ class Location(Syncable):
     def _record_loaded_pathname(self, event: param.parameterized.Event) -> None:
         # The frontend reports the URL of the page it loaded, which may
         # include the root path of a proxy the server never sees.
-        if 'pathname' in self._param__private.syncing and not self._navigated():
+        if self._reporting_loaded_path():
             self._loaded_pathname = event.new
 
     def get_root(
@@ -478,7 +483,7 @@ class Location(Syncable):
             and changes.get('search') is self._unsync_search and events[0].type != 'triggered'
         ):
             return
-        if self._navigated() and 'pathname' in changes:
+        if self.navigating and 'pathname' in changes:
             # Bokeh only sends the fields that changed on Back or Forward.
             changes.setdefault('search', self.search)
         self._apply_url(**changes)
@@ -676,7 +681,9 @@ class Location(Syncable):
         for owner, parameters, _, _ in self._synced:
             for name in corrected(owner, parameters):
                 query[parameters[name]] = self._serialize_query_value(owner, name, getattr(owner, name))
-        reported = any(p in self._param__private.syncing for p in ('pathname', 'search', 'hash'))
+        reported = self._replace is None and any(
+            p in self._param__private.syncing for p in ('pathname', 'search', 'hash')
+        )
         changes = {'search': self._updated_search(query)} if query else {}
         route = self._path_route
         if route is not None and corrected(route.parameterized, route.defaults):
@@ -686,10 +693,7 @@ class Location(Syncable):
                 changes['pathname'] = pathname
         if not changes:
             return
-        # An unheld server callback already sent the original URL in a separate patch.
-        doc = state.curdoc
-        flushed = doc is not None and doc.session_context is not None and not doc.callbacks.hold_value
-        with self._writing_url(reported or self._replace or flushed):
+        with self._writing_url(reported or self._replace or _url_flushed()):
             self.param.update(**changes)
 
     @staticmethod
@@ -980,15 +984,14 @@ class Location(Syncable):
 
     def _navigate(self, changes: dict[str, str], replace: bool) -> None:
         def update():
-            previous = self._replace
-            # A held redirect shares the patch that pushes its destination.
-            doc = state.curdoc
-            held_push = previous is False and doc is not None and doc.callbacks.hold_value is not None
-            self._replace = replace and not held_push
+            previous, navigating = self._replace, self._navigating
+            pending_push = previous is False and not _url_flushed()
+            self._replace = replace and not pending_push
+            self._navigating = False
             try:
                 self.param.update(**changes)
             finally:
-                self._replace = previous
+                self._replace, self._navigating = previous, navigating
 
         doc = state.curdoc
         syncing = self._param__private.syncing
@@ -1196,7 +1199,7 @@ class Location(Syncable):
                 mapped[name] = value
         if not mapped:
             return None
-        if 'pathname' in self._param__private.syncing and not self._navigated():
+        if self._reporting_loaded_path():
             # The frontend reports the URL it loaded, which the path was
             # already applied from, so the parameters differ because the
             # app changed them since and the URL has to follow them.
