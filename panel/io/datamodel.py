@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 import typing as t
+import weakref
 
 from functools import partial
 from weakref import WeakKeyDictionary
@@ -241,8 +242,9 @@ def create_linked_datamodel(obj, root=None):
         _DATA_MODELS[cls] = model = construct_data_model(obj)
     properties = model.properties()
     props = {k: v for k, v in obj.param.values().items() if k in properties}
-    if root:
-        props['name'] = f"{root.ref['id']}-{id(obj)}"
+    root_id = root.id if root else None
+    if root_id:
+        props['name'] = f"{root_id}-{id(obj)}"
     model = model(**props)
     changing = []
     outgoing = set()
@@ -265,6 +267,9 @@ def create_linked_datamodel(obj, root=None):
             outgoing.discard(attr)
 
     def update_model(update):
+        model = model_ref()
+        if model is None:
+            return
         doc = model.document
         for attr, value in update.items():
             if not doc or not doc.callbacks.hold_value:
@@ -290,15 +295,12 @@ def create_linked_datamodel(obj, root=None):
             event.name: event.new for event in events
             if event.name not in changing
         }
-        if not update:
+        model = model_ref()
+        if not update or model is None:
             return
-        tags = [tag for tag in model.tags if tag.startswith('__ref:')]
-        if root:
-            ref = root.ref['id']
-        elif tags:
-            ref = tags[0].split('__ref:')[-1]
-        else:
-            ref = None
+        ref = root_id or next((
+            tag.removeprefix('__ref:') for tag in model.tags if tag.startswith('__ref:')
+        ), None)
 
         view = state._views.get(ref) if ref else None
         if view is None:
@@ -318,6 +320,7 @@ def create_linked_datamodel(obj, root=None):
         if p in properties:
             model.on_change(p, cb_bokeh)
 
-    obj.param.watch(cb_param, list(set(properties) & set(obj.param)))
+    model_ref = weakref.ref(model, lambda _: obj.param.unwatch(watcher))
+    watcher = obj.param.watch(cb_param, list(set(properties) & set(obj.param)))
 
     return model

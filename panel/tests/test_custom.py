@@ -1,6 +1,8 @@
 import builtins
+import gc
 import os
 import sys
+import weakref
 
 import numpy as np
 import pandas as pd
@@ -14,6 +16,7 @@ from bokeh.protocol import Protocol
 
 from panel.config import config
 from panel.custom import PyComponent, ReactComponent, ReactiveESM
+from panel.io.document import _cleanup_doc
 from panel.io.state import set_curdoc, state
 from panel.layout import Row
 from panel.pane import Bokeh, Markdown
@@ -519,6 +522,37 @@ class ESMWithNested(ReactiveESM):
     child = param.ClassSelector(class_=Inner)
 
     children = param.List(item_type=Inner)
+
+
+def test_esm_releases_nested_models_with_shared_owner(document):
+    owner = Inner()
+    live = ESMWithNested(child=owner).get_root(document)
+    document.add_root(live)
+    other = Document()
+    esm = ESMWithNested(child=owner, children=[owner])
+    root = esm.get_root(other)
+    other.add_root(root)
+    other.models.flush_synced()
+    replaced = weakref.ref(root.data.child)
+    removed = weakref.ref(root.data.children[0])
+    assert len(owner.param.watchers['text']['value']) == 3
+
+    esm.child = Inner()
+    gc.collect()
+    assert replaced() is None
+    assert len(owner.param.watchers['text']['value']) == 2
+    owner.text = 'b'
+    assert root.data.children[0].text == live.data.child.text == 'b'
+
+    _cleanup_doc(other)
+    del other, root, esm
+    gc.collect()
+    assert removed() is None
+    assert len(owner.param.watchers['text']['value']) == 1
+    owner.text = 'c'
+    assert live.data.child.text == 'c'
+    live.data.child.text = 'd'
+    assert owner.text == 'd'
 
 
 def test_reactive_esm_tags_nested_datamodels(document, comm):

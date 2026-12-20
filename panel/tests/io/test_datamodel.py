@@ -1,3 +1,6 @@
+import gc
+import weakref
+
 import numpy as np
 import param
 import pytest
@@ -46,6 +49,26 @@ def test_linked_datamodel_does_not_replay_python_changes(document, monkeypatch, 
     assert values == [1, 1, 2, 1]
     assert owner.value == 1
     assert not document.session_callbacks
+
+
+def test_linked_datamodel_does_not_retain_root_or_model():
+    owner = Linked()
+    standalone = create_linked_datamodel(owner)
+    root = Div()
+    linked = create_linked_datamodel(owner, root)
+    root_ref, model_ref = weakref.ref(root), weakref.ref(linked)
+    del root
+    gc.collect()
+    assert root_ref() is None
+    owner.value = 1
+    assert linked.value == standalone.value == 1
+
+    del linked
+    gc.collect()
+    assert model_ref() is None
+    assert len(owner.param.watchers['value']['value']) == 1
+    standalone.value = 2
+    assert owner.value == 2
 
 
 def test_linked_datamodel_held_array_edit(document):
