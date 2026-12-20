@@ -312,6 +312,11 @@ class Matplotlib(Image, IPyWidget):
         super().__init__(object, **params)
         self._managers = {}
 
+    def _cleanup(self, root: Model | None = None) -> None:
+        super()._cleanup(root)
+        if root is not None:
+            self._managers.pop(root.ref['id'], None)
+
     def _get_widget(self, fig):
         import matplotlib.backends
         old_backend = getattr(matplotlib.backends, 'backend', 'agg')

@@ -1529,6 +1529,14 @@ class SyncableData(Reactive):
         for ref, (m, _) in self._models.copy().items():
             self._apply_update(named_events, msg, m.source.selected, ref)
 
+    def _scheduled_data_update(
+        self, apply: Callable[..., None], ref: str, model: Model, *args: t.Any
+    ) -> None:
+        entry = self._models.get(ref)
+        if entry is None or entry[0] is not model or self._get_live_view(ref) is None:
+            return
+        apply(ref, model, *args)
+
     def _apply_stream(
         self, ref: str, model: Model, stream: DataDict, rollover: int | None, data: DataDict
     ) -> None:
@@ -1542,16 +1550,17 @@ class SyncableData(Reactive):
     def _stream(self, stream: DataDict, rollover: int | None = None) -> None:
         self._processed, self._data = self._get_data()
         for ref, (m, _) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
+            view = self._get_live_view(ref)
+            if view is None or ref in state._fake_roots:
                 continue
-            viewable, root, doc, comm = state._views[ref]
+            _, root, doc, comm = view
             if comm or not doc.session_context or state._unblocked(doc):
                 with unlocked():
                     self._apply_stream(ref, m, stream, rollover, self._data)
                 if comm and 'embedded' not in root.tags:
                     push(doc, comm)
             else:
-                cb = partial(self._apply_stream, ref, m, stream, rollover, self._data)
+                cb = partial(self._scheduled_data_update, self._apply_stream, ref, m, stream, rollover, self._data)
                 with set_curdoc(doc):
                     state.execute(cb, schedule=True)
 
@@ -1565,16 +1574,17 @@ class SyncableData(Reactive):
     @updating
     def _patch(self, patch: Patches) -> None:
         for ref, (m, _) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
+            view = self._get_live_view(ref)
+            if view is None or ref in state._fake_roots:
                 continue
-            viewable, root, doc, comm = state._views[ref]
+            _, root, doc, comm = view
             if comm or not doc.session_context or state._unblocked(doc):
                 with unlocked():
                     self._apply_patch(ref, m, patch)
                 if comm and 'embedded' not in root.tags:
                     push(doc, comm)
             else:
-                cb = partial(self._apply_patch, ref, m, patch)
+                cb = partial(self._scheduled_data_update, self._apply_patch, ref, m, patch)
                 with set_curdoc(doc):
                     state.execute(cb, schedule=True)
 

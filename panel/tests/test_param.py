@@ -1846,6 +1846,40 @@ def test_param_method_relinks_nested_dependencies_with_rx():
         assert link.properties == {'value': 'loading'}
 
 
+@pytest.mark.parametrize('dependency', ['sub.a', 'sub.a:bounds'])
+def test_param_method_detaches_missing_owner(dependency):
+    calls = []
+
+    class Outer(param.Parameterized):
+        sub = param.ClassSelector(class_=View, allow_None=True)
+
+        @param.depends('sub', dependency)
+        def view(self):
+            value = self.sub.a if self.sub is not None else None
+            calls.append(value)
+            return str(value)
+
+    old = View(a=1)
+    source = Outer(sub=old)
+    pane = ParamMethod(source.view, loading_indicator=False)
+    watchers = source.param.watchers['sub']['value'].copy()
+    source.sub = None
+    old.a = 2
+    old.param.a.bounds = (0, 5)
+    assert calls == [1, None]
+    ref = weakref.ref(old)
+    del old
+    gc.collect()
+    assert ref() is None
+
+    source.sub = View(a=3)
+    source.sub.a = 4
+    source.sub.param.a.bounds = (0, 6)
+    assert calls == [1, None, 3, 4]
+    assert pane.current_pane.object == '4'
+    assert source.param.watchers['sub']['value'] == watchers
+
+
 @pytest.mark.skipif(not hasattr(param.parameterized, 'watch_ref'), reason='Requires rx dependencies on methods')
 @pytest.mark.parametrize('dependency', ['sub.a', 'sub.a:bounds'])
 def test_param_method_relinks_nested_rx_with_missing_owner(dependency):
@@ -2674,6 +2708,56 @@ async def test_param_async_generator_abort(document, comm):
     assert root.children[0].text == '&lt;p&gt;6&lt;/p&gt;\n'
 
 
+@pytest.mark.parametrize('result', [Skip, param.Undefined, Skip(), None])
+def test_param_function_skip_keeps_output(result):
+    checkbox = Checkbox()
+
+    def evaluate(checked):
+        if not checked:
+            return 'keep'
+        if isinstance(result, Skip):
+            raise result
+        return result
+
+    pane = ParamFunction(bind(evaluate, checkbox), loading_indicator=True)
+    previous = pane.current_pane
+    checkbox.value = True
+    if result is None:
+        assert pane.current_pane.object is None
+    else:
+        assert pane.current_pane is previous
+        assert pane.current_pane.object == 'keep'
+    assert not pane._inner_layout.loading
+
+
+@pytest.mark.parametrize('result', [Skip, param.Undefined])
+async def test_param_function_skip_keeps_newer_run_loading(result, monkeypatch):
+    widget = LiteralInput(value='old')
+    scheduled = []
+    monkeypatch.setattr(param.parameterized, 'async_executor', scheduled.append)
+
+    def evaluate(value):
+        if value == 'old':
+            return value
+        if value == 'new':
+            return asyncio.sleep(0, result=value)
+        if value == 'overlap':
+            widget.value = 'new'
+        return result
+
+    pane = ParamFunction(bind(evaluate, widget), loading_indicator=True)
+    widget.value = 'skip'
+    assert pane.current_pane.object == 'old'
+    assert not pane._inner_layout.loading
+
+    widget.value = 'overlap'
+    loading = pane._inner_layout.loading
+    await scheduled.pop()()
+    assert loading
+    assert pane.current_pane.object == 'new'
+    assert not pane._inner_layout.loading
+
+
 def test_skip_param(document, comm):
     checkbox = Checkbox(value=False)
     button = Button()
@@ -2867,6 +2951,64 @@ def test_param_function_current_pane():
 
     with pytest.raises(AttributeError):
         pane.current_pane = None
+
+
+@pytest.mark.parametrize('outcome', ['success', 'error', 'cancel', 'generator'])
+async def test_param_async_releases_finished_task(server_document, outcome):
+    pane = ParamFunction(bind(str, IntInput()))
+    callbacks = server_document.session_destroyed_callbacks.copy()
+
+    async def evaluate():
+        if outcome == 'error':
+            raise ValueError('failed')
+        if outcome == 'cancel':
+            raise asyncio.CancelledError
+        return 'done'
+
+    async def generate():
+        yield 'done'
+
+    work = generate() if outcome == 'generator' else evaluate()
+    task = asyncio.create_task(pane._eval_async(work, pane._run))
+    ref = weakref.ref(task)
+    if outcome == 'error':
+        with pytest.raises(ValueError, match='failed'):
+            await task
+    elif outcome == 'cancel':
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        await task
+        assert pane.current_pane.object == 'done'
+    del task
+    await asyncio.sleep(0)
+    gc.collect()
+    assert server_document.session_destroyed_callbacks == callbacks
+    assert ref() is None
+
+
+async def test_param_async_replacement_remains_cancellable(server_document):
+    pane = ParamFunction(bind(str, IntInput()))
+    callbacks = server_document.session_destroyed_callbacks.copy()
+    started = asyncio.Event()
+
+    async def wait():
+        started.set()
+        await asyncio.Event().wait()
+
+    first = asyncio.create_task(pane._eval_async(wait(), pane._run))
+    await started.wait()
+    pane._run += 1
+    second = asyncio.create_task(pane._eval_async(wait(), pane._run))
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    pending = server_document.session_destroyed_callbacks - callbacks
+    for callback in pending:
+        callback(server_document.session_context)
+    with pytest.raises(asyncio.CancelledError):
+        await second
+    assert len(pending) == 1
+    assert server_document.session_destroyed_callbacks == callbacks
 
 
 async def test_stale_coroutine_started_late_does_not_cancel_newer_result():

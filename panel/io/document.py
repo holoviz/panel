@@ -40,7 +40,7 @@ from ..config import config
 from ..util import cancel_task
 from .loading import _loading_css_classes
 from .model import diff, monkeypatch_events  # noqa: F401 API import
-from .state import set_curdoc, state
+from .state import _ViewRegistry, set_curdoc, state
 
 if t.TYPE_CHECKING:
     from asyncio.futures import Future
@@ -73,7 +73,7 @@ _DOC_STATE_REGISTRIES = tuple(
 )
 _MODEL_CHANGE_EVENTS = (ModelChangedEvent, ColumnDataChangedEvent, ColumnsStreamedEvent, ColumnsPatchedEvent)
 _HOLD_POLICY: WeakKeyDictionary[Document, HoldPolicyType] = WeakKeyDictionary()
-_COMM_VIEWS: WeakKeyDictionary[Document, str] = WeakKeyDictionary()
+_COMM_VIEWS: WeakKeyDictionary[Document, object] = WeakKeyDictionary()
 
 @dataclasses.dataclass
 class _Hold:
@@ -301,15 +301,21 @@ def _take_held_events(doc: Document, unhold: bool = False) -> list[DocumentChang
     return events
 
 def _has_comm(doc: Document) -> bool:
-    # Cache only the view id so removing a view cannot keep its comm alive.
-    ref = _COMM_VIEWS.get(doc)
-    if ref is not None and (view := state._views.get(ref)) is not None:
+    views = state._views
+    # Capture the generation before copying so a concurrent insertion expires the miss.
+    generation = views.generation if isinstance(views, _ViewRegistry) else None
+    cached = _COMM_VIEWS.get(doc)
+    if generation is not None and cached is generation:
+        return False
+    if isinstance(cached, str) and (view := views.get(cached)) is not None:
         if view[2] is doc and view[3] is not None:
             return True
-    for ref, (_, _, view_doc, comm) in state._views.copy().items():
+    for ref, (_, _, view_doc, comm) in views.copy().items():
         if view_doc is doc and comm is not None:
             _COMM_VIEWS[doc] = ref
             return True
+    if generation is not None:
+        _COMM_VIEWS[doc] = generation
     return False
 
 def _client_has_document(doc: Document) -> bool:
@@ -2068,6 +2074,12 @@ def _unfreeze_doc(
     gone = [ref for ref in old if id(ref) not in new_ids]
     models = manager._models
     if isinstance(models, _CountedModels):
+        # Only build a second set for a large overlap. Duplicates need every occurrence counted.
+        if len(old) - len(gone) >= 100 and len(new_ids) == len(new):
+            old_ids = {id(ref) for ref in old}
+            if len(old_ids) == len(old):
+                old = gone
+                new = [ref for ref in new if id(ref) not in old_ids]
         if not _update_counted_models(doc, models, old, new, gone):
             _recompute_with_refcounts(doc)
     elif gone:
