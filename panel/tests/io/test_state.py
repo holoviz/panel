@@ -1,5 +1,6 @@
 import asyncio
 import datetime as dt
+import gc
 import os
 import sys
 import threading
@@ -570,6 +571,68 @@ def test_schedule_task_from_concurrent_threads_schedules_once(monkeypatch):
         first.result()
 
     assert len(scheduled) == 1
+
+
+@pytest.mark.parametrize('worker', [False, True])
+@pytest.mark.parametrize('tornado', [False, True])
+async def test_cancelled_timer_releases_scheduling_session(monkeypatch, worker, tornado):
+    from tornado.ioloop import IOLoop
+
+    loop = IOLoop.current() if tornado else asyncio.get_running_loop()
+    monkeypatch.setattr(state, '_document_loop', lambda doc: loop)
+
+    def schedule():
+        doc = Document()
+        with set_curdoc(doc):
+            state.schedule_task('tomorrow', lambda: None, at=dt.datetime.now() + dt.timedelta(days=1))
+            state.cancel_task('tomorrow')
+        return weakref.ref(doc)
+
+    if worker:
+        with ThreadPoolExecutor(1) as pool:
+            ref = pool.submit(schedule).result(timeout=5)
+    else:
+        ref = schedule()
+    gc.collect()
+    assert ref() is None
+
+
+async def test_call_later_inherits_context_by_default():
+    seen = asyncio.get_running_loop().create_future()
+    doc = Document()
+
+    async def callback():
+        seen.set_result(state.curdoc)
+
+    with set_curdoc(doc):
+        state._call_later(0, callback)
+    assert await asyncio.wait_for(seen, 5) is doc
+
+
+@pytest.mark.parametrize('at', [iter(()), lambda now: None])
+async def test_empty_schedule_releases_name(at):
+    callback = Mock()
+    state.schedule_task('empty', callback, at=at)
+    state.schedule_task('empty', callback, at=dt.datetime.now())
+    await async_wait_until(lambda: callback.called)
+    callback.assert_called_once_with()
+    assert f'{os.getpid()}_empty' not in state._scheduled
+
+
+async def test_finite_schedule_stops_after_last_time():
+    callback = Mock()
+    state.schedule_task('finite', callback, at=iter([dt.datetime.now()] * 2))
+    await async_wait_until(lambda: callback.call_count == 2)
+    assert f'{os.getpid()}_finite' not in state._scheduled
+
+
+def test_schedule_propagates_time_error():
+    def fail(now):
+        raise ValueError('invalid time')
+
+    with pytest.raises(ValueError, match='invalid time'):
+        state.schedule_task('failed', lambda: None, at=fail)
+    assert f'{os.getpid()}_failed' not in state._scheduled
 
 
 async def test_cancelled_timer_does_not_run_replacement(monkeypatch):

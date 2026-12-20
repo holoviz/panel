@@ -840,17 +840,19 @@ class _state(param.Parameterized):
             _tasks.add(task)
             task.add_done_callback(_tasks.discard)
 
-        if not isinstance(loop, asyncio.AbstractEventLoop):
-            if running is getattr(loop, 'asyncio_loop', None):
+        def _schedule() -> None:
+            if running is getattr(loop, 'asyncio_loop', loop):
                 loop.call_at(deadline, _run)
+            elif isinstance(loop, asyncio.AbstractEventLoop):
+                loop.call_soon_threadsafe(loop.call_at, deadline, _run)
             else:
                 loop.add_callback(loop.call_at, deadline, _run)
-            return
 
-        if running is loop:
-            loop.call_at(deadline, _run)
+        # Both the timer and any cross-thread handoff capture the current context.
+        if context is None:
+            _schedule()
         else:
-            loop.call_soon_threadsafe(loop.call_at, deadline, _run)
+            context.copy().run(_schedule)
 
     async def _scheduled_cb(self, name: str, token: object) -> None:
         with self._scheduled_lock:
@@ -1463,18 +1465,18 @@ class _state(param.Parameterized):
                     )
                 def dgen():
                     if isinstance(at, Iterator):
-                        while True:
-                            new = next(at)
+                        for new in at:
                             yield new.timestamp()
+                        return
                     elif callable(at):
                         while True:
                             new = at(dt.datetime.now(dt.timezone.utc).replace(tzinfo=None))
                             if new is None:
-                                raise StopIteration
+                                return
                             yield new.replace(tzinfo=dt.timezone.utc).astimezone().timestamp()
                     elif period is None:
                         yield at.timestamp()
-                        raise StopIteration
+                        return
                     new_time = at or dt.datetime.now()
                     while True:
                         yield new_time.timestamp()
