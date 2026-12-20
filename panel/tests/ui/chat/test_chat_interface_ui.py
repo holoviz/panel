@@ -10,7 +10,9 @@ from panel.chat import ChatAreaInput, ChatInterface, ChatMessage
 from panel.layout import Column
 from panel.pane import SVG, Markdown
 from panel.tests.util import serve_component, wait_until
-from panel.widgets import Checkbox, FileInput, TextAreaInput
+from panel.widgets import (
+    Button, Checkbox, FileInput, TextAreaInput,
+)
 
 pytestmark = [pytest.mark.ui, pytest.mark.internet]
 
@@ -216,6 +218,33 @@ def test_chat_interface_queue(page):
     expect(page.locator(".message").nth(3)).to_contain_text("Re: Second")
     expect(page.get_by_role("button", name="Stop")).to_be_hidden()
     assert chat_interface.queued == []
+
+
+def test_chat_interface_queue_insert_edit_remove(page):
+    chat = ChatInterface()
+    entry = chat.queue("Original")
+    edit = Button(label="Edit queue")
+    dispatch = Button(label="Dispatch")
+
+    def edit_queue(event):
+        chat.queue("First", index=0)
+        chat.update_queued(entry.id, "<second>")
+        chat.update_queued(entry.id, "<edited> & done")
+
+    edit.on_click(edit_queue)
+    dispatch.on_click(lambda event: chat.dispatch_queued())
+    serve_component(page, Column(chat, edit, dispatch))
+
+    queue = page.locator(".chat-interface-queued")
+    expect(queue.get_by_text("Original")).to_be_visible()
+    page.get_by_role("button", name="Edit queue").click()
+    expect(queue.get_by_text("<edited> & done")).to_be_visible()
+    queue.locator(".bk-TablerIcon").nth(1).click()
+    expect(queue.get_by_text("Queued")).to_have_count(1)
+    expect(queue.get_by_text("First")).to_be_visible()
+    page.get_by_role("button", name="Dispatch").click()
+    expect(queue).to_be_hidden()
+    expect(page.locator(".message")).to_have_text("First")
 
 
 def test_chat_interface_queued_upload_with_caption(page):
