@@ -1430,6 +1430,15 @@ def test_tabulator_remote_page_size_and_page(document, comm):
     assert list(model.source.data['a']) == [40]
 
 
+def test_tabulator_invalid_remote_page_preserves_bounds(document, comm):
+    table = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page_size=25)
+    table.get_root(document, comm)
+    with pytest.raises(ValueError, match='page'):
+        table._process_events({'page': 6, 'page_size': 10})
+    assert table.page_size == 25
+    assert table.param.page.bounds == (1, 2)
+
+
 def test_tabulator_page_size_from_frontend(document, comm):
     df = pd.DataFrame({'a': range(30)})
     table = Tabulator(df, pagination='remote', page_size=10, page_size_options=[10, 25])
@@ -3153,6 +3162,20 @@ def test_table_shallow_copy_value_reference():
     assert list(tb.value['a']) == [5, 6]
     assert list(tb.current_view['a']) == [5, 6]
     assert list(model_b.source.data['a']) == [5, 6]
+
+
+def test_tabulator_shallow_copy_ignores_pending_edits():
+    original = Tabulator(pd.DataFrame({'a': [1]}))
+    events = []
+    original.on_edit(events.append)
+    edit = TableEditEvent(None, 'a', 0, value=2, old=1)
+    original._process_event(edit)
+    copied = copy.copy(original)
+
+    copied._process_events({'data': {'a': [3]}})
+    assert events == []
+    original._process_events({'data': {'a': [2]}})
+    assert events == [edit]
 
 
 def test_tabulator_shallow_copy_callbacks():

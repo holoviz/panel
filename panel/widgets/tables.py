@@ -2107,6 +2107,7 @@ class Tabulator(BaseTable):
 
     def __copy__(self):
         copied = super().__copy__()
+        copied._pending_edits = {}
         copied._on_edit_callbacks = self._on_edit_callbacks.copy()
         copied._on_click_callbacks = {
             column: callbacks.copy() for column, callbacks in self._on_click_callbacks.items()
@@ -2178,7 +2179,13 @@ class Tabulator(BaseTable):
         if (self.pagination == 'remote' and 'page' in events and size is not None
                 and 0 < size < (self.page_size or self.initial_page_size)):
             # Param validates both values before the page_size watcher runs.
+            bounds = self.param.page.bounds
             self.param.page.bounds = (1, self._max_page(self._length, size))
+            try:
+                return super()._process_events(events)
+            finally:
+                if self.page_size != size:
+                    self.param.page.bounds = bounds
         return super()._process_events(events)
 
     def _process_event(self, event) -> None:

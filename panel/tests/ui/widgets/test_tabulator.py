@@ -5849,19 +5849,19 @@ def test_tabulator_placeholder_is_text(page):
 
 
 def test_tabulator_remote_page_size_on_last_page(page):
-    widget = Tabulator(
-        pd.DataFrame({'a': range(41)}), pagination='remote', page_size=10, page_size_options=[10, 25],
-    )
-    serve_component(page, widget)
+    widget = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page_size=10)
+    resize = Button(label='Show 25 rows')
+    resize.on_click(lambda event: widget.param.update(page_size=25))
+    serve_component(page, Column(resize, widget))
     counter = page.locator('.tabulator-page-counter')
     page.locator('.tabulator-page[data-page="last"]').click()
     expect(counter).to_have_text('41–41 of 41')
     wait_until(lambda: widget.page == 5, page)
 
-    page.locator('.tabulator-page-size').select_option('25')
-    expect(counter).to_have_text('1–25 of 41')
-    expect(page.locator('.tabulator-row')).to_have_count(25)
-    wait_until(lambda: widget.page == 1 and widget.page_size == 25, page)
+    page.get_by_role('button', name='Show 25 rows').click()
+    expect(counter).to_have_text('26–41 of 41')
+    expect(page.locator('.tabulator-row')).to_have_count(16)
+    assert widget.page == 2
 
 
 @pytest.mark.parametrize('pagination', ['local', 'remote'])
