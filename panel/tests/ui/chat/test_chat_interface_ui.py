@@ -161,6 +161,19 @@ def test_chat_interface_adaptive(page):
     assert message_count < 8, f"Expected less than 8 messages, got {message_count}"
 
 
+def test_chat_interface_enter_after_button_rebuild(page):
+    chat = ChatInterface(reset_on_send=False)
+    for icon in ("check", "send"):
+        chat.button_properties = {"send": {"icon": icon}}
+    serve_component(page, chat)
+
+    chat_input = page.locator(".bk-input").first
+    chat_input.fill("Hello")
+    chat_input.press("Enter")
+    expect(page.locator(".message")).to_have_text(["Hello"])
+    assert len(chat.objects) == 1
+
+
 def test_chat_interface_queue(page):
     released = []
 
