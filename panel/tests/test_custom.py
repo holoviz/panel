@@ -276,6 +276,49 @@ def test_react_component_initial_data_serialization(document, comm):
     assert [item["id"] for item in data["attributes"]["items"]] == [model.data.items[0].id]
 
 
+def test_reactive_esm_select_calls_predicate_once_per_component():
+    leaf = ReactiveESM()
+    container = ESMWithChildren(child=leaf)
+    visited = []
+
+    def first(view):
+        visited.append(view)
+        return len(visited) == 1
+
+    assert container.select(first) == [container]
+    assert visited == [container, leaf]
+
+
+def test_reactive_esm_select_includes_hidden_children_in_parameter_order():
+    class Container(ReactiveESM):
+        header = Child()
+        items = Children()
+        footer = Child()
+
+        _rename = {'items': None}
+
+    header, first, second, footer = Row(), Markdown('first'), Markdown('second'), Markdown('footer')
+    container = Container(header=header, items=[first, second], footer=footer)
+
+    assert container.select() == [container, header, first, second, footer]
+    assert container.select(Markdown) == [first, second, footer]
+    assert Container().select(Markdown) == []
+
+
+def test_reactive_esm_select_finds_dynamically_added_child():
+    class Container(ReactiveESM):
+        pass
+
+    container = Container()
+    assert container.select() == [container]
+
+    Container.param.add_parameter('extra', Child())
+    child = Markdown('extra')
+    container.extra = child
+
+    assert container.select() == [container, child]
+
+
 def test_reactive_esm_model_cleanup(document, comm):
     esm = ReactiveESM()
 
