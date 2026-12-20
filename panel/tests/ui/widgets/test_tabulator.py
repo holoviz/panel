@@ -5942,7 +5942,7 @@ def test_tabulator_page_size_options_list_only_the_current_size(page, pagination
 
 def test_tabulator_updates_before_render(page):
     widget = Tabulator(
-        pd.DataFrame({'a': [1], 'b': [2]}), show_index=False,
+        pd.DataFrame({'a': range(4), 'b': range(4)}), show_index=False, pagination='local', page_size=1,
         stylesheets=['.tall .tabulator-row .tabulator-cell { padding: 20px 4px; }'],
     )
     serve_component(page, widget)
@@ -5963,8 +5963,20 @@ def test_tabulator_updates_before_render(page):
     views.evaluate("({live}) => { live.model.theme_classes = ['tall'] }")
     wait_until(lambda: row.bounding_box()['height'] >= before + 20, page)
 
+    with page.expect_download():
+        views.evaluate("({live}) => { live.model.download = true }")
+    views.evaluate("""({live}) => {
+        const model = live.model
+        model.properties.children.change.emit()
+        model.sorters = [{field: 'a', dir: 'desc'}]
+        model.page_size = 2
+        model.max_page = 2
+        model.page = 2
+    }""")
+    expect(row.locator(".tabulator-cell[tabulator-field='a']")).to_have_text(['1', '0'])
     views.evaluate("""({live, pending}) => {
         const model = live.model
+        model.frozen_rows = [0]
         const [a, b] = model.columns
         const column = a.clone()
         column.title = 'Updated'
@@ -5975,8 +5987,15 @@ def test_tabulator_updates_before_render(page):
     for view in ['#live', '#pending']:
         table = page.locator(f'{view} .tabulator.tall')
         expect(table.get_by_text('Updated')).to_be_visible()
-        expect(table.locator(".tabulator-cell[tabulator-field='b']")).to_be_hidden()
-    views.evaluate("views => Object.values(views).forEach(view => view.remove())")
+        expect(table.locator(".tabulator-cell[tabulator-field='b']").first).to_be_hidden()
+        expect(table.locator('.tabulator-frozen-rows-holder .tabulator-row')).to_have_count(1)
+    assert views.evaluate("""async ({live, pending}) => {
+        const rendering = live.renderChildren()
+        live.remove()
+        pending.remove()
+        await rendering
+        return live.tabulator == null && pending.tabulator == null
+    }""")
 
 
 def test_tabulator_theme_classes_redraw_rows(page):
