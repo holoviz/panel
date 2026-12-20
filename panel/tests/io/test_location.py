@@ -662,6 +662,31 @@ def test_location_sync_path_validates_route(location):
         location.sync_path(obj, '/{view}')
 
 
+@pytest.mark.parametrize('path_replace, query_replace', [(False, True), (True, False), (True, True), (False, False)])
+@pytest.mark.parametrize('path_first', [True, False])
+def test_location_sync_mixed_path_query_batch(path_replace, query_replace, path_first):
+    obj = RouteParameterized(item=1)
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{project}', replace=path_replace)
+    location.sync(obj, ['item'], replace=query_replace)
+    model = location.get_root(Document())
+    updates = []
+    location.param.watch(lambda *events: updates.append({e.name for e in events}), ['pathname', 'search'])
+    values = {'project': 'beta', 'item': 3}
+    obj.param.update(**(values if path_first else dict(reversed(values.items()))))
+    assert (model.pathname, model.search) == ('/app/beta', '?item=3')
+    assert model.replace is (path_replace and query_replace)
+    assert updates == [{'pathname', 'search'}]
+    if path_first:
+        location.unsync_path()
+        obj.param.update(project='gamma', item=4)
+        assert (model.pathname, model.search, model.replace) == ('/app/beta', '?item=4', query_replace)
+    else:
+        location.unsync(obj)
+        obj.param.update(project='gamma', item=4)
+        assert (model.pathname, model.search, model.replace) == ('/app/gamma', '', path_replace)
+
+
 def test_location_sync_replace_flag(location):
     obj = SyncParameterized()
     location.sync(obj, ['string'], replace=True)

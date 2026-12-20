@@ -389,6 +389,26 @@ def test_sync_query_keeps_construction_changes(page):
     expect(page.get_by_role('textbox')).to_have_value('beta')
 
 
+@pytest.mark.parametrize('replace', [False, True])
+def test_sync_mixed_path_query_batch_pushes_once(page, replace):
+    def app():
+        state = _Route(item=1)
+        pn.state.location.sync_path(state, '/{project}')
+        pn.state.location.sync(state, ['item'], replace=replace)
+        button = pn.widgets.Button(label='Next')
+        button.on_click(lambda event: state.param.update(project='beta', item=3))
+        return pn.Column(button, TextInput.from_param(state.param.project))
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app?item=1')
+    loaded = page.evaluate('history.length')
+    page.get_by_role('button', name='Next').click()
+    verify_document_location({'pathname': '/app/beta', 'search': '?item=3'}, page)
+    assert page.evaluate('history.length') == loaded + 1
+    page.go_back()
+    expect(page.get_by_role('textbox')).to_have_value('alpha')
+    verify_document_location({'pathname': '/app', 'search': '?item=1'}, page)
+
+
 def test_sync_replace_only_for_registered_parameters(page):
     def app():
         state = _Route()
