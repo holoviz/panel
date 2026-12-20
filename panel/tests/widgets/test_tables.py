@@ -1418,6 +1418,59 @@ def test_tabulator_remote_page_size_clamps_page(table_backend, document, comm):
     assert len(model.source.data['a']) == 0
 
 
+@pytest.mark.parametrize('expanded', [12, 40])
+def test_tabulator_remote_shrink_clears_expanded_before_page_change(document, comm, expanded):
+    rendered = []
+
+    def row_content(row):
+        rendered.append(row['a'])
+        return str(row['a'])
+
+    table = Tabulator(
+        pd.DataFrame({'a': range(41)}), pagination='remote', page=5, page_size=10,
+        expanded=[expanded], row_content=row_content,
+    )
+    model = table.get_root(document, comm)
+    rendered.clear()
+    table.value = pd.DataFrame({'a': range(15)})
+
+    assert table.page == model.page == 2
+    assert table.expanded == model.expanded == []
+    assert model.children == {}
+    assert rendered == []
+
+
+@pytest.mark.parametrize('change', ['page_size', 'filters', 'value'])
+def test_tabulator_remote_clamped_page_watcher(document, comm, change):
+    table = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page=5, page_size=10)
+    model = table.get_root(document, comm)
+    pages = []
+
+    def reset_page(event):
+        pages.append(event.new)
+        assert table.param.page.bounds == (1, 2)
+        assert model.max_page == 2
+        assert model.page == event.new
+        assert model.row_count == (41 if change == 'page_size' else 15)
+        start = (event.new - 1) * table.page_size
+        rows = list(range(start, min(start + table.page_size, model.row_count)))
+        assert list(table._data['a']) == list(model.source.data['a']) == rows
+        if event.new == 2:
+            table.page = 1
+
+    table.param.watch(reset_page, 'page')
+    if change == 'page_size':
+        table.page_size = 25
+    elif change == 'filters':
+        table.filters = [{'field': 'a', 'type': '<', 'value': 15}]
+    else:
+        table.value = table.value.iloc[:15]
+
+    assert pages == [2, 1]
+    assert table.page == model.page == 1
+    assert list(model.source.data['a']) == list(range(table.page_size))
+
+
 def test_tabulator_remote_page_size_and_page(document, comm):
     table = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page=5, page_size=10)
     model = table.get_root(document, comm)
@@ -5044,6 +5097,36 @@ def test_tabulator_numeric_header_filters(table_backend, field, op, value, expec
     })
     table = Tabulator(df, pagination='remote', filters=[{'field': field, 'type': op, 'value': value}])
     assert list(table._data['row']) == expected
+
+
+@pytest.mark.parametrize('field, op, value, expected', [
+    ('i', 'in', [1, None], [0]),
+    ('u', 'in', [1, None], [1]),
+    ('b', 'in', [True, None], [0]),
+    ('f', 'in', [1.5, None], [0]),
+    ('i', 'in', [None], []),
+    ('i', '!=', 1.5, [0, 1]),
+    ('i', '=', 1.5, []),
+    ('u', '>', -1, [0, 1]),
+    ('u', '<', -1, []),
+    ('b', '=', 'false', [1]),
+])
+def test_tabulator_nullable_numeric_header_filters(table_backend, field, op, value, expected):
+    df = table_backend({
+        'row': [0, 1, 2],
+        'i': pd.Series([1, 2, None], dtype='Int64'),
+        'u': pd.Series([0, 1, None], dtype='UInt64'),
+        'b': pd.Series([True, False, None], dtype='boolean'),
+        'f': [1.5, 2., None],
+    })
+    table = Tabulator(df, pagination='remote', filters=[{'field': field, 'type': op, 'value': value}])
+    assert list(table._data['row']) == expected
+
+
+def test_tabulator_invalid_integer_header_filter(table_backend):
+    filters = [{'field': 'i', 'type': '=', 'value': 'abc'}]
+    with pytest.raises(ValueError, match='abc'):
+        Tabulator(table_backend({'i': [1]}), pagination='remote', filters=filters)
 
 
 @pytest.mark.parametrize('op, message', [('bogus', 'not recognized'), ('regex', 'not supported')])

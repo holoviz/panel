@@ -2088,6 +2088,7 @@ class Tabulator(BaseTable):
         self._computed_styler = None
         self._child_panels = {}
         self._indexed_children = {}
+        self._data_page: int | None = None
         self._explicit_pagination = 'pagination' in params
         self._on_edit_callbacks = []
         self._on_click_callbacks = {}
@@ -2378,10 +2379,6 @@ class Tabulator(BaseTable):
         df = self._sort_df(self._filter_dataframe(value))
         nrows = self.page_size or self.initial_page_size
         page = max(1, min(self.page, self._max_page(len(df), nrows)))
-        if page != self.page:
-            # Expanded rows need the new frame when the page watcher runs.
-            self._processed = df
-            self.page = page
         start = (page-1)*nrows
         if indexless:
             page_df = take_rows(df, slice(start, start+nrows))
@@ -2718,6 +2715,10 @@ class Tabulator(BaseTable):
             self._processed, _ = self._get_data()
             return
         elif self.pagination == 'remote':
+            # The clamped page is already in the source when its watchers run.
+            if (len(events) == 1 and events[0].name == 'page' and
+                    events[0].type == 'changed' and self.page == self._data_page):
+                return
             self._processed = None
         recompute = not all(
             e.name in ('page', 'page_size', 'pagination') for e in events
@@ -2725,6 +2726,13 @@ class Tabulator(BaseTable):
         super()._update_cds(*events)
         if self.pagination:
             self._update_max_page()
+        if self.pagination == 'remote':
+            page = self._data_page = self.param.page.crop_to_bounds(self.page)
+            if self.page != page:
+                if any(e.name == 'value' and self._indexes_changed(e.old, e.new) for e in events):
+                    self.expanded = []
+                    self._indexed_children.clear()
+                self.page = page
         self._update_selected()
         self._update_style(recompute)
         self._update_selectable()

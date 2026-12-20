@@ -5854,6 +5854,7 @@ def test_tabulator_placeholder_is_text(page):
     (25, 'together', 1),
     (15, 'together', 2),
     (25, 'sequential', 1),
+    (25, 'watcher', 1),
 ])
 def test_tabulator_remote_page_size_on_last_page(page, size, change, expected_page):
     widget = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page_size=10)
@@ -5862,6 +5863,8 @@ def test_tabulator_remote_page_size_on_last_page(page, size, change, expected_pa
         if change == 'together':
             widget.param.update(page_size=size, page=expected_page)
         else:
+            if change == 'watcher':
+                widget.param.watch(lambda e: widget.param.update(page=expected_page), 'page')
             widget.page_size = size
             if change == 'sequential':
                 widget.page = expected_page
