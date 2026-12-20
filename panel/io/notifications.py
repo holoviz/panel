@@ -113,6 +113,13 @@ class NotificationAreaBase(param.Parameterized):
             The background color of the notification.
         icon: str
             The icon of the notification.
+
+        Returns
+        -------
+        Notification
+            Custom areas must return the Notification instance (or subclass)
+            added to their notifications list so existing handles can dismiss
+            it after a design change.
         """
         raise NotImplementedError
 
