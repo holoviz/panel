@@ -318,6 +318,7 @@ class Location(Syncable):
         loc = cls()
         with edit_readonly(loc):
             loc.param.update(params)
+        loc._request_search = loc.search
         loc._anchor_path()
         return loc
 
@@ -338,6 +339,7 @@ class Location(Syncable):
         self._reserved_warned: set[str] = set()
         # The pathname of the page as the browser loaded it
         self._loaded_pathname: str | None = None
+        self._request_search: str | None = None
         self.param.watch(self._record_loaded_pathname, ['pathname'])
         self.param.watch(self._update_synced, ['pathname', 'search'], onlychanged=False)
 
@@ -373,9 +375,19 @@ class Location(Syncable):
         navigated = events.pop('navigation', None) is not None
         if not events:
             return
+        # The app may have changed synced values since reading the request.
+        restore_query = False
+        if 'search' in events or navigated:
+            if not navigated and self._synced and events['search'] == self._request_search:
+                restore_query = events.pop('search') != self.search
+            self._request_search = None
         self._navigating = navigated
         try:
-            super()._process_events(events)
+            if events:
+                super()._process_events(events)
+            if restore_query:
+                with self._writing_url(True):
+                    self.param.trigger('search')
         finally:
             self._navigating = False
 

@@ -10,6 +10,8 @@ import param
 import pytest
 
 from bokeh.document import Document
+from bokeh.server.contexts import _RequestProxy
+from tornado.httputil import HTTPServerRequest
 
 from panel._param import Margin
 from panel.io.location import Location, _deserialize, _get_location_params
@@ -99,6 +101,40 @@ async def test_location_initial_query_does_not_overwrite_onload(server_document,
         callback.callback()
 
     assert model.search == location.search == '?integer=2'
+
+
+@pytest.mark.parametrize('onload', [False, True])
+async def test_location_initial_query_keeps_construction_changes(server_document, onload):
+    context = server_document.session_context
+    context.request = _RequestProxy(HTTPServerRequest(uri='/app?q=1&other=03', host='localhost'))
+    context.server_context = None
+    context.session._subscribed_connections = set()
+    context.session._pending_writes = []
+    location = state.location
+    obj = SyncParameterized()
+    location.sync(obj, {'integer': 'q'})
+    assert obj.integer == 1
+    obj.integer = 2
+    model = location.get_root(server_document)
+    model.search = '?q=1&other=03'
+    timeout, = server_document.session_callbacks
+    if onload:
+        state._on_load(server_document)
+    await timeout.callback()
+    for callback in server_document.session_callbacks:
+        callback.callback()
+    assert obj.integer == 2
+    assert model.search == location.search == '?q=2&other=03'
+    assert model.replace is True
+    location._process_events({'search': '?q=1&other=03', 'navigation': 1})
+    assert obj.integer == 1
+
+
+def test_location_first_client_query_applies_without_request(location):
+    obj = SyncParameterized(integer=2)
+    location.sync(obj, ['integer'])
+    location._process_events({'search': '?integer=1'})
+    assert obj.integer == 1
 
 
 def test_location_sync_query_init(location):

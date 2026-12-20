@@ -377,6 +377,18 @@ def test_sync_query_on_load(page, query, project):
     expect(page.get_by_role('textbox')).to_have_value(project)
 
 
+def test_sync_query_keeps_construction_changes(page):
+    def app():
+        state = _Route()
+        pn.state.location.sync(state, ['project'])
+        state.project = 'beta'
+        return TextInput.from_param(state.param.project)
+
+    serve_component(page, app, suffix='/?project=alpha&other=03')
+    verify_document_location({'search': '?project=beta&other=03'}, page)
+    expect(page.get_by_role('textbox')).to_have_value('beta')
+
+
 def test_sync_replace_only_for_registered_parameters(page):
     def app():
         state = _Route()
