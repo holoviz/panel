@@ -352,6 +352,24 @@ def _quote_non_ascii(route: str) -> str:
     """
     return quote(route, safe=_ASCII)
 
+
+def _tornado_applications(
+    apps: dict[str, BkApplication],
+) -> tuple[dict[str, BkApplication], dict[str, str]]:
+    sources: dict[str, str] = {}
+    display_routes = {}
+    for route in apps:
+        pattern = _quote_non_ascii(_path_template_to_tornado_route(route))
+        if pattern in sources:
+            raise ValueError(
+                f"Application routes {route!r} and {sources[pattern]!r} normalize to the same Tornado route."
+            )
+        sources[pattern] = route
+        if (display := display_route(route)) != route:
+            display_routes[pattern] = _quote_non_ascii(display)
+    return {pattern: apps[route] for pattern, route in sources.items()}, display_routes
+
+
 _tasks: set = set()
 
 
@@ -1894,7 +1912,9 @@ class MetadataHandler(LoginUrlMixin, _BaseMetadataHandler):  # type: ignore[vali
         if callable(data):
             data = data()
         self.set_header("Content-Type", 'application/json')
-        self.write(json.dumps({'url': display_route(self.application_context.url), 'data': data or {}}))
+        route = self.application_context.url
+        url = self.settings.get('panel_display_routes', {}).get(route) or display_route(route)
+        self.write(json.dumps({'url': url, 'data': data or {}}))
 
 
 per_app_patterns[:] = [
@@ -1961,11 +1981,13 @@ class RootHandler(LoginUrlMixin, BkRootHandler):
 
     @authenticated
     async def get(self, *args, **kwargs):
-        if (redirect := index_redirect(self.applications, self.use_redirect)) is not None:
+        display_routes = self.settings.get('panel_display_routes', {})
+        routes = [display_routes.get(route, route) for route in self.applications]
+        if (redirect := index_redirect(routes, self.use_redirect)) is not None:
             self.redirect(redirect)
             return
         items = index_page_items(
-            self.applications.keys(), self.prefix, index=self.index, uri=self.request.uri
+            routes, self.prefix, index=self.index, uri=self.request.uri
         )
         self.render(self.index or 'app_index.html', prefix=self.prefix, items=items)
 
@@ -2639,18 +2661,7 @@ def get_server(
         panel, title=title, location=location, admin=admin, custom_handlers=(flask_handler,),
         subpaths=subpaths
     )
-    normalized_apps: dict[str, BkApplication] = {}
-    normalized_sources: dict[str, str] = {}
-    for endpoint, app in apps.items():
-        normalized_endpoint = _quote_non_ascii(_path_template_to_tornado_route(endpoint))
-        if normalized_endpoint in normalized_apps:
-            raise ValueError(
-                f"Application routes {endpoint!r} and {normalized_sources[normalized_endpoint]!r} "
-                "normalize to the same Tornado route."
-            )
-        normalized_apps[normalized_endpoint] = app
-        normalized_sources[normalized_endpoint] = endpoint
-    apps = normalized_apps
+    apps, display_routes = _tornado_applications(apps)
 
     if warm or config.autoreload:
         for endpoint, app in apps.items():
@@ -2739,6 +2750,7 @@ def get_server(
     opts['cookie_secret'] = config.cookie_secret
     opts['compress_response'] = compress
     opts['websocket_nodelay'] = websocket_nodelay
+    opts['panel_display_routes'] = display_routes
 
     server = Server(apps, port=port, **opts)
     if verbose:

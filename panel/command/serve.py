@@ -47,9 +47,8 @@ from ..io.reload import record_modules, watch
 from ..io.resources import DIST_DIR
 from ..io.rest import get_rest_provider
 from ..io.server import (
-    INDEX_HTML, _path_template_to_tornado_route, _quote_non_ascii,
-    admin_auth_patterns, display_route, get_session_info_routes,
-    get_static_routes, set_curdoc, subpath_routes,
+    INDEX_HTML, _tornado_applications, admin_auth_patterns, display_route,
+    get_session_info_routes, get_static_routes, set_curdoc, subpath_routes,
 )
 from ..io.state import state
 from ..util import edit_readonly, fullpath
@@ -626,14 +625,8 @@ class Serve(_BkServe):
             applications = subpath_routes(applications, args.subpaths or True)
         if getattr(args, 'server', 'tornado') == 'tornado':
             # Starlette matches the decoded path, so ASGI routes stay raw
-            applications = {
-                _quote_non_ascii(_path_template_to_tornado_route(route)): app
-                for route, app in applications.items()
-            }
-            self._display_routes.update({
-                route: display for route in applications
-                if (display := display_route(route)) != route
-            })
+            applications, display_routes = _tornado_applications(applications)
+            self._display_routes.update(display_routes)
         return super().customize_applications(args, applications)
 
     def customize_server(self, server):
@@ -678,6 +671,7 @@ class Serve(_BkServe):
         self._tornado_routes(args, kwargs)
         kwargs['num_procs_mode'] = getattr(args, 'num_procs_mode', None)
         kwargs['num_loops'] = args.num_loops
+        kwargs['panel_display_routes'] = self._display_routes
         kwargs['websocket_nodelay'] = bool(getattr(args, 'websocket_nodelay', False))
         return kwargs
 

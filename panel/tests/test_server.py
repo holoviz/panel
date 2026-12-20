@@ -3128,15 +3128,28 @@ def test_server_sync_path_not_found_status(server_implementation):
     assert [get(p) for p in ('/app', '/app/tasks', '/app/nonsense', '/app/tasks/extra')] == [200, 200, 404, 404]
 
 
-def test_server_subpaths_metadata_reports_display_route(server_implementation):
-    import requests
-
-    from panel.tests.util import serve_and_wait
-
-    port = serve_and_wait({'/app': lambda: 'app'}, subpaths=True)
-    metadata = requests.get(f'http://127.0.0.1:{port}/app/x/metadata', timeout=10)
+@pytest.mark.parametrize('route', ['/sales-q4', '/sales.q4'])
+def test_server_subpaths_metadata_reports_display_route(server_implementation, route):
+    port = serve_and_wait({route: lambda: 'app'}, subpaths=True)
+    metadata = requests.get(f'http://127.0.0.1:{port}{route}/x/metadata', timeout=10)
     assert metadata.status_code == 200
-    assert metadata.json() == {'url': '/app', 'data': {}}
+    assert metadata.json() == {'url': route, 'data': {}}
+
+
+@pytest.mark.parametrize('route', ['/sales-q4', '/sales.q4'])
+def test_server_subpaths_root_redirect(route):
+    port = serve_and_wait({route: lambda: 'app'}, subpaths=True)
+    response = requests.get(f'http://127.0.0.1:{port}/', allow_redirects=False, timeout=10)
+    assert response.status_code == 302
+    assert response.headers['Location'] == f'.{route}'
+
+
+def test_server_subpaths_index_links():
+    with config.set(index_titles={'/sales.q4': 'Quarterly sales'}):
+        response = serve_and_request({'/sales-q4': Markdown('A'), '/sales.q4': Markdown('B')}, subpaths=True)
+    assert 'href="./sales-q4"' in response.text
+    assert 'href="./sales.q4"' in response.text
+    assert '<h2 class="pn-card-title">Quarterly sales</h2>' in response.text
 
 
 def test_server_uri_with_two_question_marks(server_implementation):
