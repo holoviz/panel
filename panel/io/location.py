@@ -19,7 +19,7 @@ from ..models.location import Location as _BkLocation
 from ..reactive import Syncable
 from ..util import edit_readonly, isIn as is_in, parse_query
 from .cache import is_equal
-from .document import create_doc_if_none_exists
+from .document import create_doc_if_none_exists, unlocked
 from .proxy import normalize_root_path
 from .routes import subpath_param
 from .state import set_curdoc, state
@@ -207,15 +207,6 @@ def _path_segment(parameter: param.Parameter, value: t.Any) -> str:
     return value if isinstance(value, str) else json.dumps(value)
 
 
-def _url_flushed() -> bool:
-    # A correction can replace the original URL only if unlocked() sent it separately.
-    doc = state.curdoc
-    return (
-        doc is not None and getattr(doc.session_context, 'session', None) is not None
-        and state.loaded and not state._jupyter_kernel_context and not doc.callbacks.hold_value
-    )
-
-
 def _app_route() -> str | None:
     doc = state.curdoc
     try:
@@ -358,8 +349,12 @@ class Location(Syncable):
         # The pathname of the page as the browser loaded it
         self._loaded_pathname: str | None = None
         self._request_search: str | None = None
-        self.param.watch(self._record_loaded_pathname, ['pathname'])
-        self.param.watch(self._update_synced, ['pathname', 'search'], onlychanged=False)
+        self._supplied_query = set(self._raw_query())
+
+    def _link_params(self) -> None:
+        # An explicit query still applies after path watchers, even if it didn't change.
+        watcher = self.param.watch(self._param_change, self._synced_params, onlychanged=False)
+        self._internal_callbacks.append(watcher)
 
     def _update_properties(self, *events: param.parameterized.Event, doc: Document) -> dict[str, t.Any]:
         # A queued echo of the page's initial URL can run after onload has changed it.
@@ -389,12 +384,12 @@ class Location(Syncable):
 
     @contextmanager
     def _writing_url(self, replace: bool):
-        previous = self._syncing, self._replace
-        self._syncing, self._replace = True, replace
-        try:
-            yield
-        finally:
-            self._syncing, self._replace = previous
+        with self._url_transaction(replace):
+            previous, self._syncing = self._syncing, True
+            try:
+                yield
+            finally:
+                self._syncing = previous
 
     @property
     def _linked_properties(self) -> tuple[str, ...]:
@@ -407,10 +402,10 @@ class Location(Syncable):
         request_search, self._request_search = self._request_search, None
         if not events:
             return
-        # The app may have changed synced values since reading the request.
+        # The app may have changed the query since reading the request.
         restore_query = False
         if (
-            not navigated and self._synced and 'search' in events and
+            not navigated and 'search' in events and
             events['search'] == request_search and (state.curdoc is None or not state.loaded)
         ):
             restore_query = events.pop('search') != self.search
@@ -437,12 +432,6 @@ class Location(Syncable):
         self._models[root.ref['id']] = (model, parent)
         self._link_props(model, self._linked_properties, doc, root, comm)
         return model
-
-    def _record_loaded_pathname(self, event: param.parameterized.Event) -> None:
-        # The frontend reports the URL of the page it loaded, which may
-        # include the root path of a proxy the server never sees.
-        if self._reporting_loaded_path():
-            self._loaded_pathname = event.new
 
     def get_root(
         self, doc: Document | None = None, comm: Comm | None = None,
@@ -476,36 +465,56 @@ class Location(Syncable):
         if ref is not None:
             state._views.pop(ref, None)
 
-    def _update_synced(self, *events: param.parameterized.Event) -> None:
-        # An explicit query still applies after path watchers, even if it didn't change.
-        if all(e.old == e.new and e.type != 'triggered' for e in events):
+    def _param_change(self, *events: param.parameterized.Event) -> None:
+        changed = {e.name for e in events if e.old != e.new or e.type == 'triggered'}
+        if not changed:
             return
-        changes = {e.name: e.new for e in events}
+        if self._syncing or changed.isdisjoint(('pathname', 'search')):
+            super()._param_change(*events)
+            return
+        changes = {e.name: e.new for e in events if e.name in ('pathname', 'search')}
+        if 'pathname' in changes and self._reporting_loaded_path():
+            self._loaded_pathname = changes['pathname']
         if self.navigating and 'pathname' in changes:
             # Bokeh only sends the fields that changed on Back or Forward.
             changes.setdefault('search', self.search)
-        self._apply_url(**changes)
+        if 'search' in changes:
+            self._supplied_query = set(self._raw_query(changes['search']))
+        replace = self._replace
+        if replace is None and not self._param__private.syncing:
+            replace = False
+        with self._url_transaction(replace):
+            super()._param_change(*events)
+            self._apply_url(**changes)
 
-    def _apply_url(self, pathname: str | None = None, search: str | None = None) -> None:
-        if self._syncing:
-            return
+    @contextmanager
+    def _url_transaction(self, replace: bool | None):
         if self._redirects is not None:
-            self._apply_url_values(pathname, search)
+            # A redirect can replace the destination, not the page we came from.
+            if self._replace is not False:
+                self._replace = replace
+            yield
             return
-        self._redirects = []
-        try:
-            self._apply_url_values(pathname, search)
-            for _ in range(10):
-                if not self._redirects:
-                    break
-                redirect = self._redirects.pop(0)
-                redirect()
-            if self._redirects:
-                log.warning("Stopped after 10 consecutive URL redirects.")
-        finally:
-            self._redirects = None
+        # Send one patch even if the socket is busy or the document is held.
+        with unlocked():
+            self._replace = replace
+            self._redirects = []
+            try:
+                yield
+                for _ in range(10):
+                    if not self._redirects:
+                        break
+                    redirect = self._redirects.pop(0)
+                    redirect()
+                if self._redirects:
+                    log.warning("Stopped after 10 consecutive URL redirects.")
+            finally:
+                self._redirects = None
+                self._replace = None
 
-    def _apply_url_values(self, pathname: str | None, search: str | None) -> None:
+    def _apply_url(
+        self, pathname: str | None = None, search: str | None = None, *, initial_path: bool = False
+    ) -> None:
         applied: dict[int, dict[str, t.Any]] = {}
         touched = None
         with ExitStack() as stack:
@@ -515,7 +524,7 @@ class Location(Syncable):
                 if mapped:
                     applied[id(route.parameterized)] = mapped
             if search is not None:
-                for obj, mapped, on_error in self._query_updates(search):
+                for obj, mapped, on_error in self._query_updates(search, touched if initial_path else None):
                     if touched is None:
                         touched = stack.enter_context(self._applying_url())
                     try:
@@ -528,7 +537,7 @@ class Location(Syncable):
         if touched is not None:
             self._write_corrections(touched, applied)
 
-    def _query_updates(self, search: str):
+    def _query_updates(self, search: str, touched: Mapping[int, list[str]] | None = None):
         raw_params = self._raw_query(search)
         for p, parameters, _, on_error in self._synced:
             mapping = {v: k for k, v in parameters.items()}
@@ -537,6 +546,9 @@ class Location(Syncable):
                 if k not in mapping:
                     continue
                 pname = mapping[k]
+                # Defaults written by sync() must not undo a path watcher's reset.
+                if touched is not None and (k not in self._supplied_query or pname not in touched.get(id(p), [])):
+                    continue
                 parameter = p.param[pname]
                 v = raw
                 if raw == '':
@@ -544,6 +556,7 @@ class Location(Syncable):
                     try:
                         parameter._validate('')
                     except (TypeError, ValueError):
+                        self._supplied_query.discard(k)
                         continue
                 elif not _matches_string(parameter, raw) and not (
                     pname == 'value' and isinstance(options := getattr(p, 'values', None), t.Iterable)
@@ -685,7 +698,7 @@ class Location(Syncable):
                 changes['pathname'] = pathname
         if not changes:
             return
-        with self._writing_url(reported or self._replace or _url_flushed()):
+        with self._writing_url(reported or bool(self._replace)):
             self.param.update(**changes)
 
     @staticmethod
@@ -783,9 +796,10 @@ class Location(Syncable):
             _check_syncable(parameterized, parameters)
         registration = _QuerySync(parameterized, parameters, replace, on_error)
         self._set_syncs(parameterized, [*self._synced, registration])
-        self._apply_url(search=self.search)
         if self._syncing:
             return
+        with self._url_transaction(True):
+            self._apply_url(search=self.search)
         query = {
             key: self._serialize_query_value(parameterized, name, value)
             for name, key in parameters.items()
@@ -970,14 +984,12 @@ class Location(Syncable):
 
     def _navigate(self, changes: dict[str, str], replace: bool) -> None:
         def update():
-            previous, navigating = self._replace, self._navigating
-            pending_push = previous is False and not _url_flushed()
-            self._replace = replace and not pending_push
-            self._navigating = False
-            try:
-                self.param.update(**changes)
-            finally:
-                self._replace, self._navigating = previous, navigating
+            with self._url_transaction(replace):
+                navigating, self._navigating = self._navigating, False
+                try:
+                    self.param.update(**changes)
+                finally:
+                    self._navigating = navigating
 
         doc = state.curdoc
         syncing = self._param__private.syncing
@@ -1306,7 +1318,9 @@ class Location(Syncable):
             on_error, replace
         )
         self._set_syncs(parameterized, self._synced)
-        self._apply_url(pathname=self.pathname)
+        if not self._syncing:
+            with self._url_transaction(True):
+                self._apply_url(pathname=self.pathname, search=self.search, initial_path=True)
 
     def unsync_path(self) -> None:
         """

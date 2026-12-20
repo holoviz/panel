@@ -157,6 +157,15 @@ async def test_location_initial_query_keeps_construction_changes(location_docume
     assert obj.integer == 1
 
 
+def test_location_initial_query_keeps_unsynced_redirect():
+    location = Location.from_request(_request_proxy('/app'))
+    location.navigate('/login', query='reason=auth', replace=True)
+    location._process_events({'search': ''})
+    assert location.search == '?reason=auth'
+    location._process_events({'search': '', 'navigation': 1})
+    assert location.search == ''
+
+
 def test_location_first_query_after_load_can_restore_request_value(location_document):
     """An exact match at startup sends no initial patch from the browser."""
     location_document.session_context.request = _request_proxy('/app?q=1')
@@ -898,6 +907,27 @@ def test_location_sync_corrects_after_all_registrations(location, separate, quer
     assert parse_query(model.search) == location.query_params == {'project': 'beta', 'item': other.item}
 
 
+@pytest.mark.parametrize(('search', 'expected'), [('', 1), ('?selected=', 1), ('?selected=3', 3)])
+def test_location_sync_query_before_path_on_load(served_location, search, expected):
+    location = served_location('/app/beta')
+    location.search = search
+    obj = RouteParameterized(item=5)
+    obj.param.watch(lambda e: setattr(obj, 'item', 1), 'project')
+    location.sync(obj, {'item': 'selected'})
+    location.sync_path(obj, '/{project}')
+    assert (obj.project, obj.item, location.search) == ('beta', expected, f'?selected={expected}')
+
+
+def test_location_sync_path_does_not_retry_unrelated_query_error(served_location):
+    location = served_location('/app/beta')
+    location.search = '?item=invalid'
+    obj = RouteParameterized()
+    errors = []
+    location.sync(obj, ['item'], on_error=errors.append)
+    location.sync_path(obj, '/{project}')
+    assert errors == [{'item': 'invalid'}]
+
+
 @pytest.mark.parametrize('search_first', [False, True])
 @pytest.mark.parametrize('initial', [1, 3, 5])
 def test_location_sync_applies_supplied_query_after_path(search_first, initial):
@@ -1012,6 +1042,28 @@ def test_location_back_redirect_keeps_destination_query_reset(replace):
     assert (location.pathname, location.search) == ('/app/login', '?item=1')
     assert location.root == '/app'
     assert model.replace is replace
+
+
+@pytest.mark.parametrize('source', ['pathname', 'parameter'])
+def test_location_redirect_from_url_write(source):
+    obj = RouteParameterized()
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{project}')
+    model = location.get_root(Document())
+
+    def guard(event):
+        if location.pathname == '/app/admin':
+            location.navigate('/login', replace=True)
+
+    if source == 'pathname':
+        obj.param.watch(guard, 'project')
+        location.pathname = '/app/admin'
+    else:
+        location.param.watch(guard, 'pathname')
+        obj.project = 'admin'
+    assert obj.project == 'login'
+    assert model.pathname == location.pathname == '/app/login'
+    assert model.replace is False
 
 
 def test_location_navigate_from_path_error():

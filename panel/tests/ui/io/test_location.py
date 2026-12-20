@@ -1,6 +1,8 @@
 import os
 import time
 
+from unittest.mock import patch
+
 import param
 import pytest
 
@@ -545,6 +547,39 @@ def test_sync_path_follows_values_the_app_changes_while_loading(page):
     assert (states[0].project, states[0].view) == ('alpha', 'tasks')
 
 
+@pytest.mark.parametrize(('search', 'item'), [('', 1), ('?item=3', 3)])
+def test_sync_query_before_path_on_load(page, search, item):
+    def app():
+        state = _Route(item=5)
+        location = pn.state.location
+        state.param.watch(lambda event: setattr(state, 'item', 1), 'project')
+        location.sync(state, ['item'])
+        location.sync_path(state, '/{project}')
+        return pn.pane.Markdown(pn.bind(lambda p, i: f'{p} {i}', state.param.project, state.param.item))
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix=f'/app/beta{search}')
+    expect(page.locator('.markdown')).to_have_text(f'beta {item}')
+    verify_document_location({'pathname': '/app/beta', 'search': f'?item={item}'}, page)
+
+
+def test_startup_redirect_keeps_unsynced_query(page):
+    def app():
+        state = _Route()
+        location = pn.state.location
+
+        def guard(event):
+            if event.new == 'admin':
+                location.navigate('/login', query='reason=auth', replace=True)
+
+        state.param.watch(guard, 'project')
+        location.sync_path(state, '/{project}')
+        return TextInput.from_param(state.param.project)
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app/admin')
+    expect(page.get_by_role('textbox')).to_have_value('login')
+    verify_document_location({'pathname': '/app/login', 'search': '?reason=auth'}, page)
+
+
 def test_back_and_forward_restore_unchanged_query_after_path_reset(page):
     def app():
         state = _Route()
@@ -621,7 +656,7 @@ def test_back_redirect_preserves_forward_entry(page):
     expect(page.get_by_role('textbox')).to_have_value('public')
 
 
-@pytest.mark.parametrize('trigger', ['click', 'held', 'onload'])
+@pytest.mark.parametrize('trigger', ['click', 'held', 'onload', 'queued', 'assignment'])
 @pytest.mark.parametrize(('redirect', 'project', 'item'), [(False, 'admin', 1), (True, 'login', 3)])
 def test_navigate_corrections_push_once(page, redirect, project, item, trigger):
     def app():
@@ -634,8 +669,15 @@ def test_navigate_corrections_push_once(page, redirect, project, item, trigger):
                 if redirect:
                     location.navigate('/login', query='item=3', replace=True)
 
+        async def queued(event):
+            with patch('panel.io.document._is_write_locked', return_value=True):
+                location.navigate('/admin')
+
         def navigate(event=None):
-            if trigger == 'held':
+            if trigger == 'assignment':
+                with pn.io.hold():
+                    location.pathname = '/app/admin'
+            elif trigger == 'held':
                 with pn.io.hold():
                     location.navigate('/admin')
             else:
@@ -645,7 +687,7 @@ def test_navigate_corrections_push_once(page, redirect, project, item, trigger):
         location.sync_path(state, '/{project}')
         location.sync(state, ['item'])
         button = pn.widgets.Button(label='Admin')
-        button.on_click(navigate)
+        button.on_click(queued if trigger == 'queued' else navigate)
         if trigger == 'onload':
             pn.state.onload(navigate)
         return pn.Column(button, TextInput.from_param(state.param.project))
