@@ -130,6 +130,17 @@ async def test_location_initial_query_keeps_construction_changes(server_document
     assert obj.integer == 1
 
 
+def test_location_first_report_without_search_ends_startup():
+    request = _RequestProxy(HTTPServerRequest(uri='/app?q=1', host='localhost'))
+    location = Location.from_request(request)
+    obj = SyncParameterized()
+    location.sync(obj, {'integer': 'q'})
+    location._process_events({'href': 'http://localhost/app?q=1'})
+    obj.integer = 2
+    location._process_events({'search': '?q=1'})
+    assert (obj.integer, location.search) == (1, '?q=1')
+
+
 def test_location_first_client_query_applies_without_request(location):
     obj = SyncParameterized(integer=2)
     location.sync(obj, ['integer'])
@@ -218,6 +229,35 @@ def test_location_sync_raw_strings_and_selector_options(value, expected):
     assert (target.q, target.view) == ('{notes', expected)
 
 
+@pytest.mark.parametrize('path', [False, True])
+def test_location_sync_selector_with_cleared_options(location, path):
+    class Settings(param.Parameterized):
+        view = param.Selector(default=1, objects=[1, 2])
+
+    obj = Settings()
+    obj.param.view.objects = None
+    errors = []
+    if path:
+        location.sync_path(obj, '/{view}', on_error=errors.append)
+        location.navigate('/2')
+    else:
+        location.sync(obj, ['view'], on_error=errors.append)
+        location.navigate(query='view=2')
+    assert errors == [{'view': 2}]
+    assert obj.view == 1
+
+
+def test_location_sync_string_is_not_a_collection_of_options(location):
+    class Settings(param.Parameterized):
+        value = param.Integer(default=1)
+        values = '03'
+
+    obj = Settings()
+    location.search = '?value=0'
+    location.sync(obj, ['value'])
+    assert obj.value == 0
+
+
 def test_location_sync_query(location):
     p = SyncParameterized()
     location.sync(p)
@@ -281,6 +321,19 @@ def test_location_sync_rejects_batch_when_parameter_becomes_constant(location, f
     assert (obj.integer, obj.string) == (1, 'a')
     assert changes == []
     assert errors == [{'integer': 2, 'string': 'b'}]
+
+
+def test_location_sync_readonly_set_before_registration(location):
+    obj = SyncParameterized(integer=1, string='fixed')
+    obj.param.string.readonly = True
+    with pytest.raises(ValueError, match='string'):
+        location.sync(obj, ['string'])
+    with pytest.raises(ValueError, match='string'):
+        location.sync_path(obj, '/{string}')
+    location.search = '?integer=2&string=bad'
+    location.sync(obj)
+    assert (obj.integer, obj.string) == (2, 'fixed')
+    assert location.search == '?integer=2&string=bad'
 
 
 def test_location_sync_constant_parameter_raises(location):
@@ -912,6 +965,15 @@ def test_location_standalone_navigation_keeps_root(start):
     location.navigate('/b')
     assert (location.root, location.path, location.pathname) == (root, '/b', f'{root}/b')
     assert location.url('/c') == f'{root}/c'
+
+
+def test_location_rejected_navigation_does_not_anchor_path():
+    location = Location()
+    with pytest.raises(ValueError, match='segment'):
+        location.navigate('..')
+    location.pathname = '/prefix/app'
+    location.navigate('/next')
+    assert location.pathname == '/prefix/app/next'
 
 
 def test_location_query_only_navigation_does_not_anchor_path():

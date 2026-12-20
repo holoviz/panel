@@ -117,11 +117,15 @@ def _check_syncable(
         )
 
 
+def _writable(parameter: param.Parameter) -> bool:
+    return not (parameter.constant or parameter.readonly)
+
+
 def _apply_url_params(obj: param.Parameterized, values: dict[str, t.Any]) -> None:
     # Param batches notifications but assigns values one at a time.
     for name, value in values.items():
         parameter = obj.param[name]
-        if parameter.constant or parameter.readonly:
+        if not _writable(parameter):
             raise ValueError(f"Cannot sync constant parameter {name!r} with the URL.")
         parameter._validate(value)
     obj.param.update(**values)
@@ -160,7 +164,7 @@ def _parse_route(route: str, parameterized: param.Parameterized) -> list[tuple[s
                 f"Route {route!r} refers to {name!r}, which is not a parameter "
                 f"of {type(parameterized).__name__}."
             )
-        if parameterized.param[name].constant:
+        if not _writable(parameterized.param[name]):
             raise ValueError(f"Cannot sync constant parameter {name!r} with the URL.")
         _check_syncable(parameterized, (name,))
         if is_path and i != len(parts) - 1:
@@ -170,9 +174,14 @@ def _parse_route(route: str, parameterized: param.Parameterized) -> list[tuple[s
 
 
 def _matches_string(parameter: param.Parameter, raw: str) -> bool:
-    return isinstance(parameter, param.String) or (
-        isinstance(parameter, param.Selector) and is_in(raw, parameter.objects)
-    )
+    if not isinstance(parameter, param.Selector):
+        return isinstance(parameter, param.String)
+    try:
+        options = parameter.objects
+    except TypeError:
+        # Param's list proxy cannot wrap a cleared (None) option list.
+        return False
+    return options is not None and is_in(raw, options)
 
 
 def _path_value(parameter: param.Parameter, raw: str) -> t.Any:
@@ -373,14 +382,13 @@ class Location(Syncable):
         # The frontend counts the navigations in the browser history and
         # sends the count along with the URL they lead to.
         navigated = events.pop('navigation', None) is not None
+        request_search, self._request_search = self._request_search, None
         if not events:
             return
         # The app may have changed synced values since reading the request.
         restore_query = False
-        if 'search' in events or navigated:
-            if not navigated and self._synced and events['search'] == self._request_search:
-                restore_query = events.pop('search') != self.search
-            self._request_search = None
+        if not navigated and self._synced and 'search' in events and events['search'] == request_search:
+            restore_query = events.pop('search') != self.search
         self._navigating = navigated
         try:
             if events:
@@ -511,7 +519,7 @@ class Location(Syncable):
                         continue
                 elif not _matches_string(parameter, raw) and not (
                     pname == 'value' and isinstance(options := getattr(p, 'values', None), t.Iterable)
-                    and is_in(raw, options)
+                    and not isinstance(options, (str, bytes)) and is_in(raw, options)
                 ):
                     parsed = parse_query('?' + urlparse.urlencode({k: raw}))
                     if k not in parsed:
@@ -733,7 +741,7 @@ class Location(Syncable):
         parameters = parameters or [
             p for p in parameterized.param
             if p != 'name' and p not in unsyncable
-            and not parameterized.param[p].constant
+            and _writable(parameterized.param[p])
             and self._url_serializable(parameterized, p)
         ]
         if not isinstance(parameters, dict):
@@ -741,7 +749,7 @@ class Location(Syncable):
         if explicit:
             constant = [
                 p for p in parameters
-                if p in parameterized.param and parameterized.param[p].constant
+                if p in parameterized.param and not _writable(parameterized.param[p])
             ]
             if constant:
                 raise ValueError(
@@ -922,6 +930,7 @@ class Location(Syncable):
         changes = {}
         if path is not None:
             if self._loaded_pathname is None and self._path_anchor is None:
+                _validate_path(path)
                 self._anchor_path()
             changes['pathname'] = self.url(path)
         if query is not None:
