@@ -1275,27 +1275,101 @@ def test_comm_patch_syncs_changes_across_models():
 
 def test_hold_with_comm_restores_unheld_state(monkeypatch):
     pushed = []
-    monkeypatch.setattr('panel.io.notebook.push', lambda doc, comm: pushed.append(comm))
+    monkeypatch.setattr('panel.io.notebook.send', lambda comm, msg: pushed.append(comm))
     doc = Document()
-    comm = state._comm_manager.get_server_comm()
+    comm = Mock()
 
     with hold(doc, comm=comm):
-        pass
+        doc.title = 'Updated'
 
     assert doc.callbacks.hold_value is None
     assert pushed == [comm]
 
 
-def test_hold_with_comm_keeps_persistent_hold(monkeypatch):
-    monkeypatch.setattr('panel.io.notebook.push', lambda doc, comm: None)
+def test_hold_with_comm_keeps_persistent_hold():
     doc = Document()
-    comm = state._comm_manager.get_server_comm()
+    comm = Mock()
     doc.hold('combine')
 
     with hold(doc, comm=comm):
-        pass
+        doc.title = 'Updated'
 
     assert doc.callbacks.hold_value == 'combine'
+    assert len(doc.callbacks._held_events) == 1
+    doc.unhold()
+    with hold(doc):
+        doc.title = 'Later'
+    comm.send.assert_not_called()
+
+
+@pytest.mark.parametrize('comm_first_out', [True, False])
+def test_overlapping_holds_send_one_notebook_patch(monkeypatch, comm_first_out):
+    doc = Document()
+    model = Div()
+    doc.add_root(model)
+    doc.models.flush_synced()
+    comm = Mock()
+    monkeypatch.setitem(state._views, model.id, (None, model, doc, comm))
+
+    @contextmanager
+    def update(comm, **changes):
+        with hold(doc, comm=comm):
+            model.update(**changes)
+            yield
+
+    _overlap_contexts(update(comm, text='hello'), update(None, width=200), comm_first_out)
+    assert comm.send.call_count == 3
+    events = json.loads(comm.send.call_args.args[0])['events']
+    assert [(e['attr'], e['new']) for e in events] == [('text', 'hello'), ('width', 200)]
+    assert doc.callbacks.hold_value is None
+    assert not doc.callbacks._held_events
+
+
+def test_hold_sends_same_patch_once_per_distinct_comm():
+    doc = Document()
+    first, second = Mock(), Mock()
+    with hold(doc, comm=first), hold(doc, comm=second), hold(doc, comm=first):
+        doc.title = 'Updated'
+
+    assert first.send.call_count == 3
+    assert second.send.call_args_list == first.send.call_args_list
+    with hold(doc, comm=second):
+        doc.title = 'Later'
+    assert first.send.call_count == 3
+    assert second.send.call_count == 6
+
+
+def test_notebook_push_does_not_consume_next_batch(monkeypatch):
+    from panel.io.notebook import push
+
+    doc = Document()
+    first, second = Mock(), Mock()
+    pushing, resume = threading.Event(), threading.Event()
+
+    def pause_push(doc, comm, **kwargs):
+        if comm is first:
+            pushing.set()
+            assert resume.wait(5)
+        push(doc, comm, **kwargs)
+
+    def worker():
+        with hold(doc, comm=first):
+            doc.title = 'First'
+
+    monkeypatch.setattr('panel.io.notebook.push', pause_push)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(worker)
+        assert pushing.wait(5)
+        with hold(doc, comm=second):
+            doc.title = 'Second'
+            resume.set()
+            future.result(timeout=5)
+
+    for comm, title in [(first, 'First'), (second, 'Second')]:
+        assert comm.send.call_count == 3
+        assert json.loads(comm.send.call_args.args[0])['events'] == [
+            {'kind': 'TitleChanged', 'title': title}
+        ]
 
 
 def test_cleanup_doc_releases_document():

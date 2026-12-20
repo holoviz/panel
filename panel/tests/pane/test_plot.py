@@ -188,6 +188,31 @@ def test_bokeh_notebook_callback_keeps_existing_hold(document, comm, monkeypatch
     assert document.callbacks.hold_value == 'collect'
 
 
+@pytest.mark.parametrize('policy', [None, 'collect'])
+def test_bokeh_notebook_callback_restores_hold_after_send_error(document, comm, monkeypatch, policy):
+    monkeypatch.setattr(comm, '_comm', Mock())
+    monkeypatch.setattr(comm, 'send', Mock(side_effect=OSError('send failed')))
+    plot = figure()
+
+    def on_tap():
+        plot.title.text += '!'
+
+    plot.on_event(Tap, on_tap)
+    document.add_root(pn.Row(plot).get_root(document, comm=comm))
+    if policy:
+        document.hold(policy)
+
+    with pytest.raises(OSError, match='send failed'):
+        plot._trigger_event(Tap(model=plot))
+    assert document.callbacks.hold_value == policy
+
+    comm.send.reset_mock(side_effect=True)
+    plot._trigger_event(Tap(model=plot))
+    assert plot.title.text == '!!'
+    assert comm.send.called
+    assert document.callbacks.hold_value == policy
+
+
 def test_bokeh_notebook_callback_error_pushes_and_releases_hold(document, comm, monkeypatch):
     monkeypatch.setattr(comm, '_comm', Mock())
     plot = figure()

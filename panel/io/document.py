@@ -38,7 +38,7 @@ from bokeh.util.datatypes import MultiValuedDict
 
 from ..config import config
 from .loading import _loading_css_classes
-from .model import monkeypatch_events  # noqa: F401 API import
+from .model import diff, monkeypatch_events  # noqa: F401 API import
 from .state import set_curdoc, state
 
 if t.TYPE_CHECKING:
@@ -73,6 +73,7 @@ class _Hold:
     lock: threading.RLock = dataclasses.field(default_factory=threading.RLock)
     count: int = 0
     owned: bool = False
+    comms: tuple[Comm, ...] = ()
     policy: HoldPolicyType = 'combine'
     suspended: list[DocumentChangedEvent] | None = None
 
@@ -1516,7 +1517,7 @@ def dispatch_events(events, doc: Document | None = None):
     with immediate_dispatch(doc):
         doc.callbacks._held_events = events
 
-def _enter_hold(doc: Document, entry: _Hold, policy: HoldPolicyType) -> None:
+def _enter_hold(doc: Document, entry: _Hold, policy: HoldPolicyType, comm: Comm | None) -> None:
     with entry.lock:
         # A pending release still belongs to the same batch, even at count zero.
         if policy == 'collect' or not (entry.count or entry.owned):
@@ -1526,21 +1527,30 @@ def _enter_hold(doc: Document, entry: _Hold, policy: HoldPolicyType) -> None:
             entry.owned = True
         elif policy == 'collect':
             _HOLD_POLICY[doc] = 'collect'
+        if comm is not None and all(comm is not other for other in entry.comms):
+            entry.comms += (comm,)
         entry.count += 1
 
-def _exit_hold(doc: Document, entry: _Hold, threaded: bool, comm: Comm | None) -> None:
+def _exit_hold(doc: Document, entry: _Hold, threaded: bool) -> None:
     """Only the last participant can release a hold that Panel established."""
     with entry.lock:
         entry.count -= 1
-        if entry.count or not entry.owned:
+        if entry.count:
+            return
+        comms, entry.comms = entry.comms, ()
+        if not entry.owned:
             return
         entry.owned = False
         session = None if threaded else getattr(doc.session_context, 'session', None)
         if session is not None and (not state.loaded or state._jupyter_kernel_context):
             session = None
-        events = None
-        if comm is not None:
+        events = msg = None
+        if comms:
+            # diff consumes held events, so finish the patch before another hold starts.
             doc.callbacks._held_events = _take_held_events(doc, unhold=True)
+            msg = diff(doc)
+            if msg is None:
+                return
         elif session is None:
             if not _client_has_document(doc):
                 events = _drain_unconnected_events(doc)
@@ -1550,9 +1560,10 @@ def _exit_hold(doc: Document, entry: _Hold, threaded: bool, comm: Comm | None) -
                 events = _suppress_property_callbacks(_take_held_events(doc, unhold=True))
 
     # A change callback can itself enter hold, including from another thread.
-    if comm is not None:
+    if msg is not None:
         from .notebook import push
-        push(doc, comm)
+        for comm in comms:
+            push(doc, comm, msg=msg)
     elif session is not None:
         _flush_events(doc, session)
     elif events is not None:
@@ -1634,7 +1645,8 @@ def hold(
         setting the same property are combined or accumulated to be
         dispatched when the context manager exits.
     comm: Comm
-        The Comm to dispatch events on when the context manager exits.
+        When Panel releases overlapping holds, each distinct Comm receives
+        the batch once, regardless of which hold exits last.
     freeze: bool
         **Experimental.** Whether to freeze the Document model
         references for the duration of the hold. When True, defers
@@ -1660,7 +1672,7 @@ def hold(
             stack.enter_context(set_curdoc(doc))
         threaded = not state._on_loop_thread
         entry = _document_hold(doc)
-        _enter_hold(doc, entry, policy)
+        _enter_hold(doc, entry, policy, comm)
         if threaded:
             token = _IN_THREADED_HOLD.set((*_IN_THREADED_HOLD.get(), doc))
         try:
@@ -1668,7 +1680,7 @@ def hold(
         finally:
             if threaded:
                 _IN_THREADED_HOLD.reset(token)
-            _exit_hold(doc, entry, threaded, comm)
+            _exit_hold(doc, entry, threaded)
 
 @contextmanager
 def immediate_dispatch(doc: Document | None = None):
