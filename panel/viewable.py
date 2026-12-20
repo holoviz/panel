@@ -34,7 +34,7 @@ from param.parameterized import instance_descriptor
 from ._param import Align, Aspect, Margin
 from .config import config, panel_extension
 from .io import serve
-from .io.document import create_doc_if_none_exists, init_doc
+from .io.document import _is_destroyed, create_doc_if_none_exists, init_doc
 from .io.embed import embed_state
 from .io.loading import start_loading_spinner, stop_loading_spinner
 from .io.model import add_to_doc, patch_cds_msg
@@ -825,6 +825,12 @@ class Renderable(param.Parameterized, MimeRenderMixin):
         if ref in state._handles:
             del state._handles[ref]
 
+    def _get_live_view(self, ref: str) -> tuple[Renderable, Model, Document, Comm | None] | None:
+        view = state._views.get(ref)
+        if view is None or _is_destroyed(view[2]):
+            return None
+        return view
+
     def _preprocess(self, root: Model, changed=None, old_models=None) -> None:
         """
         Applies preprocessing hooks to the root model.
@@ -836,10 +842,14 @@ class Renderable(param.Parameterized, MimeRenderMixin):
         so they can be skipped (see https://github.com/holoviz/panel/pull/4989)
         """
         ref = root.ref['id']
-        if changed is not None and ref in changed._models and ref in state._views:
-            _, _, doc, comm = state._views[ref]
-            if comm is not None and config.inline:
-                for model in changed._models[ref][0].select({'type': UIElement}):
+        if changed is not None:
+            view = self._get_live_view(ref)
+            if view is None:
+                return
+            _, _, doc, comm = view
+            entry = changed._models.get(ref)
+            if entry is not None and comm is not None and config.inline:
+                for model in entry[0].select({'type': UIElement}):
                     patch_inline_stylesheets(model, doc)
 
         changed = self if changed is None else changed

@@ -9,7 +9,7 @@ import requests
 
 from panel.chat.input import ChatAreaInput
 from panel.chat.interface import CallbackState, ChatInterface
-from panel.chat.message import ChatMessage
+from panel.chat.message import ChatMessage, _FileInputMessage
 from panel.layout import Row, Tabs
 from panel.pane import (
     HTML, PNG, SVG, Image, Markdown,
@@ -891,6 +891,31 @@ class TestChatInterfaceQueue:
         await async_wait_until(lambda: not chat_interface.queued)
         gate.set()
         await async_wait_until(lambda: not chat_interface.disabled)
+
+    def test_queued_rows_follow_message_ids(self):
+        chat = ChatInterface()
+        display = chat._queued_display
+        entry = chat.queue("same")
+        row = display[0]
+        first = chat.queue("same", index=0)
+        assert display[1] is row
+        assert display[0] is not row
+
+        chat.update_queued(entry.id, _FileInputMessage(b"abc", "<file>.txt", "text/plain"))
+        assert "&lt;file&gt;.txt" in row[0].object
+        chat.update_queued(entry.id, "<b>&")
+        assert display[1] is row
+        assert row[0].object.endswith("&lt;b&gt;&amp;")
+        assert display[0][0].object.endswith("same")
+
+        row[1].clicks += 1
+        assert chat.queued == [first]
+        assert entry.id not in chat._queued_rows
+        assert len(display) == 1
+        chat.dispatch_queued()
+        assert not display.visible
+        assert len(display) == 0
+        assert not chat._queued_rows
 
     async def test_queued_display(self, chat_interface, gate):
         display = chat_interface._queued_display

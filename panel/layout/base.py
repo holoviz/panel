@@ -415,10 +415,9 @@ class Panel(Reactive, SizingModeMixin):
         with hold(doc), _batch_update() as outermost:
             with freeze_doc(doc, model, msg, force=update_children):
                 super()._update_model(events, msg, root, model, doc, comm)
-                from ..io import state
                 ref = root.ref['id']
-                if outermost and preprocess and ref in state._views:
-                    state._views[ref][0]._preprocess(root, self, old_children)
+                if outermost and preprocess and (view := self._get_live_view(ref)):
+                    view[0]._preprocess(root, self, old_children)
 
     #----------------------------------------------------------------
     # Model API
@@ -746,12 +745,20 @@ class NamedListLike(param.Parameterized):
     @labels.setter
     def labels(self, labels: Iterable[str]) -> None:
         labels = list(labels)
-        if len(labels) != len(self):
-            raise ValueError(
-                f'{type(self).__name__} has {len(self)} objects, but '
-                f'{len(labels)} labels were supplied.'
-            )
-        self[:] = list(zip(labels, self.objects, strict=True))
+        with _mutation_lock(self):
+            if len(labels) != len(self):
+                raise ValueError(
+                    f'{type(self).__name__} has {len(self)} objects, but '
+                    f'{len(labels)} labels were supplied.'
+                )
+            self._names = labels
+            objects = self.objects
+        if isinstance(self, Panel):
+            # Refresh titles without replacing a reference bound to objects.
+            self._param_change(param.parameterized.Event(
+                what='value', name='objects', obj=self, cls=type(self),
+                old=objects, new=objects, type='triggered'
+            ))
 
     def _to_object_and_name(self, item):
         from ..pane import panel
