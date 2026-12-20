@@ -3,7 +3,8 @@ from unittest.mock import patch
 import panel as pn
 
 from ._util import (
-    SingleRun, chat_message, cleanup, render,
+    DocumentRun, SingleRun, chat_message, document_cleanup, queued_chat,
+    render, require,
 )
 
 
@@ -13,6 +14,7 @@ def count_constructions(cls, operation, param):
 
     def counted(instance, *args, **kwargs):
         nonlocal count
+        # Each queued row ends with its remove button.
         if cls is not pn.Row or (args and isinstance(args[-1], pn.widgets.ButtonIcon)):
             count += 1
         init(instance, *args, **kwargs)
@@ -27,7 +29,7 @@ class Queue(SingleRun):
     param_names = ['messages']
 
     def setup(self, messages):
-        self.chat = pn.chat.ChatInterface(when_busy='queue')
+        self.chat = queued_chat()
 
     def time_append(self, messages):
         for i in range(messages):
@@ -42,7 +44,8 @@ class EditQueue(SingleRun):
     param_names = Queue.param_names
 
     def setup(self, messages):
-        self.chat = pn.chat.ChatInterface(when_busy='queue')
+        self.chat = queued_chat()
+        require(self.chat, 'update_queued')
         for i in range(messages):
             self.chat.queue(str(i))
         self.last = self.chat.queued[-1].id
@@ -69,8 +72,9 @@ class Streaming(SingleRun):
         return count_constructions(pn.pane.Markdown, self.time_stream_200_tokens, renderer)
 
 
-class Feed(SingleRun):
+class Feed(DocumentRun):
     def setup(self):
+        self.cleanup = document_cleanup()
         self.feed = pn.chat.ChatFeed()
         self.message = self.feed.send('start', respond=False)
         self.doc = render(self.feed)
@@ -78,5 +82,6 @@ class Feed(SingleRun):
     def time_stream(self):
         self.feed.stream(' more', message=self.message)
 
-    def teardown(self):
-        cleanup(self.doc)
+    def time_stream_200_tokens(self):
+        for _ in range(200):
+            self.feed.stream('x', message=self.message)

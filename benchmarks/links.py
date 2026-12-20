@@ -2,10 +2,11 @@ from bokeh.models import Column
 
 import panel as pn
 
-from panel.links import Callback
 from panel.viewable import Viewable
 
-from ._util import SingleRun, process_callbacks
+from ._util import (
+    SingleRun, callbacks, process_callbacks, require,
+)
 from .components import Javascript
 
 
@@ -14,6 +15,7 @@ class Registration(SingleRun):
     param_names = ['targets']
 
     def setup(self, targets):
+        self.registry = require(callbacks(), 'registry')
         self.source = pn.widgets.IntSlider()
         self.targets = [pn.widgets.IntSlider() for _ in range(targets)]
 
@@ -26,11 +28,14 @@ class Registration(SingleRun):
             self.source.jscallback(args={'target': target}, value='target.value = cb_obj.value')
 
     def teardown(self, targets):
-        assert len(Callback.registry.pop(self.source)) == targets
+        if hasattr(self, 'source'):
+            assert len(self.registry.pop(self.source)) == targets
 
 
 class UnrelatedLinks:
     def setup(self):
+        self.process = process_callbacks()
+        self.registry = require(callbacks(), 'registry')
         self.sources = [pn.widgets.IntSlider() for _ in range(10)]
         self.targets = [pn.widgets.IntSlider() for _ in range(2000)]
         for i, target in enumerate(self.targets):
@@ -39,11 +44,11 @@ class UnrelatedLinks:
         self.model = Column()
 
     def time_process_callbacks(self):
-        process_callbacks(self.root, self.model)
+        self.process(self.root, self.model, changed=self.root)
 
     def teardown(self):
-        for source in self.sources:
-            Callback.registry.pop(source)
+        for source in getattr(self, 'sources', ()):
+            self.registry.pop(source)
 
 
 class ESMSelection:

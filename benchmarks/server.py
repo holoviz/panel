@@ -4,17 +4,20 @@ from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from bokeh.protocol import Protocol
+from bokeh.protocol.receiver import Receiver
 from bokeh.server.core import BokehServerCore
+from bokeh.util.token import generate_jwt_token, generate_session_id
 from tornado.httpclient import AsyncHTTPClient
 from tornado.httputil import HTTPServerRequest
+from tornado.websocket import websocket_connect
 
 import panel as pn
 
-from panel.io.application import build_applications
 from panel.io.state import set_curdoc
 
 from ._util import (
-    SingleRun, destroy_sessions, release_server, run_onload,
+    SingleRun, release_server, require, server_registry, session_hooks,
 )
 
 
@@ -40,7 +43,8 @@ class Sessions(SingleRun):
             target.write_text("import panel as pn\npn.Column('# App', pn.widgets.IntSlider()).servable()\n")
         else:
             target = synced_app if app_type == 'query' else app
-        self.core = BokehServerCore(build_applications(target))
+        build = require('panel.io.application', 'build_applications')
+        self.core = BokehServerCore(build(target))
         self.runner.run(self.core.start())
         self.request = HTTPServerRequest(method='GET', uri='/?value=42', host='localhost')
 
@@ -48,6 +52,8 @@ class Sessions(SingleRun):
         self.session = self.runner.run(self.core.create_session(self.core.applications['/'], self.request))
 
     def teardown(self, app_type):
+        if not hasattr(self, 'session'):
+            return
         assert self.session.document.roots
         if app_type == 'query':
             assert self.session.document.roots[0].value == 42
@@ -63,9 +69,11 @@ class Lifecycle(SingleRun):
     def setup(self, widgets):
         self.runner = asyncio.Runner()
         self.sliders = [pn.widgets.IntSlider() for _ in range(widgets)]
-        self.core = BokehServerCore(build_applications(pn.Column(*self.sliders)))
+        build = require('panel.io.application', 'build_applications')
+        self.core = BokehServerCore(build(pn.Column(*self.sliders)))
         self.runner.run(self.core.start())
         self.context = self.core.applications['/']
+        self.onload, self.destroy = session_hooks(self.context)
         request = HTTPServerRequest(method='GET', uri='/', host='localhost')
         self.session = self.runner.run(self.core.create_session(self.context, request))
         with set_curdoc(self.session.document):
@@ -73,12 +81,14 @@ class Lifecycle(SingleRun):
                 pn.state.onload(lambda s=slider: s.param.update(value=1))
 
     def time_onload(self, widgets):
-        self.runner.run(run_onload(self.session))
+        self.runner.run(self.session.with_document_locked(self.onload, self.session.document))
 
     def time_destroy(self, widgets):
-        self.runner.run(destroy_sessions(self.context))
+        self.runner.run(self.destroy())
 
     def teardown(self, widgets):
+        if not hasattr(self, 'session'):
+            return
         if not self.session.destroyed:
             assert all(slider.value == 1 for slider in self.sliders)
         self.runner.run(self.core.stop())
@@ -87,6 +97,7 @@ class Lifecycle(SingleRun):
 
 class Tornado(SingleRun):
     def setup(self, apps):
+        self.registry = server_registry()
         self.apps = {f'/app{i}': app for i in range(apps)}
         self.stack = ExitStack()
         self.runner = self.stack.enter_context(asyncio.Runner())
@@ -99,7 +110,9 @@ class Tornado(SingleRun):
         self.server.start()
 
     def teardown(self, apps):
-        release_server(self.server)
+        if not hasattr(self, 'server'):
+            return
+        release_server(self.server, self.registry)
         self.runner.run(self.server.stop_async())
         self.stack.close()
 
@@ -110,6 +123,43 @@ class Serve(Tornado):
 
     def time_serve(self, apps):
         self.runner.run(self.start())
+
+
+class Websocket(Tornado):
+    params = [1, 4]
+    param_names = ['apps']
+
+    def setup(self, apps):
+        super().setup(apps)
+        self.runner.run(self.start())
+        self.tokens = [generate_jwt_token(generate_session_id()) for _ in range(apps)]
+
+    async def pull(self, i, token):
+        url = f'ws://127.0.0.1:{self.server.port}/app{i}/ws'
+        socket = await websocket_connect(url, subprotocols=['bokeh', token])
+        protocol = Protocol()
+        receiver = Receiver(protocol)
+        try:
+            for expected in ('ACK', 'PULL-DOC-REPLY'):
+                message = None
+                while message is None:
+                    frame = await socket.read_message()
+                    assert frame is not None
+                    message = await receiver.consume(frame)
+                assert message.header['msgtype'] == expected
+                if expected == 'ACK':
+                    request = protocol.create('PULL-DOC-REQ')
+                    for part in (request.header_json, request.metadata_json, request.content_json):
+                        await socket.write_message(part)
+            assert message.content['doc']['roots']
+        finally:
+            socket.close()
+
+    async def load(self):
+        await asyncio.gather(*(self.pull(i, token) for i, token in enumerate(self.tokens)))
+
+    def time_pull(self, apps):
+        self.runner.run(self.load())
 
 
 class Page(Tornado):
@@ -133,6 +183,8 @@ class Page(Tornado):
         self.response = self.runner.run(self.fetch())
 
     def teardown(self, request):
+        if not hasattr(self, 'response'):
+            return
         assert b'Bokeh' in self.response.body
         if request == 'reuse':
             assert len(self.server.get_sessions()) == 1

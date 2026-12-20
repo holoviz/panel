@@ -11,7 +11,9 @@ from panel.custom import (
     AnyWidgetComponent, JSComponent, ReactComponent, ReactiveHTML,
 )
 
-from ._util import SingleRun, cleanup, render
+from ._util import (
+    DocumentRun, SingleRun, document_cleanup, render,
+)
 
 
 def grid():
@@ -38,6 +40,27 @@ def chat(cls, size):
 def factory(component):
     if component in FACTORIES:
         return FACTORIES[component]
+    if component == 'card':
+        return lambda: pn.Card('hello', title='Details')
+    if component == 'fast_list':
+        return lambda: pn.template.FastListTemplate(main=['hello'])
+    if component == 'holoviews':
+        import holoviews as hv
+        hv.extension('bokeh')
+        return partial(pn.pane.HoloViews, hv.Curve([1, 2, 1]))
+    if component == 'hvplot':
+        from hvplot import hvPlotTabular
+        plot = hvPlotTabular(pd.DataFrame({'x': range(100), 'y': range(100)})).scatter('x', 'y')
+        return partial(pn.pane.HoloViews, plot)
+    if component == 'mixed_table':
+        frame = pd.DataFrame({
+            'name': ['A', 'B'] * 500, 'active': [True, False] * 500,
+            'price': [1.50, 2.75] * 500, 'date': pd.date_range('2020-01-01', periods=1000),
+        })
+        return partial(
+            pn.widgets.Tabulator, frame, formatters={'price': {'type': 'money', 'precision': 2}},
+            editors={'name': {'type': 'list', 'values': ['A', 'B']}, 'active': 'tickCross'},
+        )
     if component == 'bokeh':
         plot = figure()
         plot.line([0, 1], [1, 0])
@@ -122,10 +145,13 @@ FACTORIES = {
 
 class Components(SingleRun):
     params = [
-        *FACTORIES, 'dataframe', 'bokeh', 'matplotlib', 'plotly',
+        'slider', 'select', 'text', 'button', 'datetime', 'markdown', 'html', 'str', 'json',
+        'row', 'column', 'tabs', 'accordion', 'grid', 'flex', 'reactive_html', 'javascript',
+        'react', 'anywidget', 'bootstrap', 'vanilla', 'bind', 'rx', 'depends', 'dataframe', 'bokeh', 'matplotlib', 'plotly',
         'deep:5', 'deep:20', 'wide:10', 'wide:100', 'param:10', 'param:50',
         'tabulator:10', 'tabulator:1000', 'tabulator:100000',
         'ChatFeed:1', 'ChatFeed:10', 'ChatInterface:1', 'ChatInterface:10',
+        'card', 'fast_list', 'holoviews', 'hvplot', 'mixed_table',
     ]
     param_names = ['component']
 
@@ -136,25 +162,25 @@ class Components(SingleRun):
         self.create()
 
 
-class Rendering(SingleRun):
-    params = Components.params
+class Rendering(DocumentRun):
+    # FastListTemplate.server_doc requires compiled assets missing from PANEL_LITE wheels.
+    params = [name for name in Components.params if name != 'fast_list']
     param_names = Components.param_names
 
     def setup(self, component):
+        self.cleanup = document_cleanup()
         self.view = factory(component)()
 
     def time_get_root(self, component):
         self.doc = render(self.view)
 
-    def teardown(self, component):
-        cleanup(self.doc)
 
-
-class Serialization(SingleRun):
-    params = Components.params
+class Serialization(DocumentRun):
+    params = Rendering.params
     param_names = Components.param_names
 
     def setup(self, component):
+        self.cleanup = document_cleanup()
         self.doc = render(factory(component)())
 
     def time_to_json(self, component):
@@ -162,6 +188,3 @@ class Serialization(SingleRun):
 
     def track_models(self, component):
         return len(self.doc.models)
-
-    def teardown(self, component):
-        cleanup(self.doc)

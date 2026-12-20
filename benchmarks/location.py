@@ -1,11 +1,8 @@
 import param
 
-from bokeh.document import Document
-
-from panel.io.document import MockSessionContext
 from panel.io.location import Location
 
-from ._util import SingleRun, destroy_location
+from ._util import SingleRun, location_destroy, mock_document
 
 
 class Owner(param.Parameterized):
@@ -25,7 +22,7 @@ class Query(SingleRun):
             self.location.sync(owner, mapping)
 
 
-class SyncedQuery(SingleRun):
+class Synced(SingleRun):
     params = Query.params
     param_names = Query.param_names
 
@@ -34,11 +31,26 @@ class SyncedQuery(SingleRun):
         self.owners = [Owner() for _ in range(owners)]
         for i, owner in enumerate(self.owners):
             self.location.sync(owner, {'value': f'v{i}'})
-        self.search = self.location.search.replace('v0=0', 'v0=1')
-        self.session = MockSessionContext(Document())
+
+
+class SyncedQuery(Synced):
+    def setup(self, owners):
+        super().setup(owners)
+        self.original = self.location.search
+        self.search = self.original.replace('v0=0', 'v0=1')
+        assert self.search != self.original
 
     def time_edit_one(self, owners):
-        self.location.search = self.search
+        for _ in range(50):
+            self.location.search = self.search
+            self.location.search = self.original
+
+
+class Destroy(Synced):
+    def setup(self, owners):
+        super().setup(owners)
+        self.destroy = location_destroy(self.location)
+        self.session = mock_document().session_context
 
     def time_destroy(self, owners):
-        destroy_location(self.location, self.session)
+        self.destroy(self.session)

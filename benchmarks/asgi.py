@@ -1,29 +1,73 @@
-import asyncio
 import gzip
+import json
 
 from pathlib import Path
 
+from bokeh.protocol import Protocol
 from bokeh.settings import settings
+from bokeh.util.token import generate_jwt_token, generate_session_id
 
-import panel as pn
-
-from panel.io.asgi import build_asgi_app
-
-from ._util import SingleRun
+from ._util import (
+    SingleRun, asgi_cleanup, require, reset_gzip, runner,
+)
+from .server import synced_app
 
 
 async def receive():
     return {'type': 'http.request', 'body': b''}
 
 
+class Websocket(SingleRun):
+    def setup(self):
+        build = require('panel.io.asgi', 'build_asgi_app')
+        self.runner = runner()
+        self.app = build({'/app': synced_app})
+        self.close = asgi_cleanup(self.app)
+        self.scope = dict(
+            type='websocket', path='/app/ws', scheme='ws', query_string=b'value=42',
+            headers=[(b'host', b'localhost')], server=('localhost', 80),
+            subprotocols=['bokeh', generate_jwt_token(generate_session_id())],
+        )
+        request = Protocol().create('PULL-DOC-REQ')
+        frames = (request.header_json, request.metadata_json, request.content_json)
+        self.events = iter([
+            {'type': 'websocket.connect'},
+            *({'type': 'websocket.receive', 'text': frame} for frame in frames),
+            {'type': 'websocket.disconnect'},
+        ])
+        self.replies = []
+
+    async def receive(self):
+        return next(self.events)
+
+    async def send(self, event):
+        self.replies.append(event)
+
+    def time_pull(self):
+        self.runner.run(self.app(self.scope, self.receive, self.send))
+
+    def teardown(self):
+        if not hasattr(self, 'replies'):
+            return
+        self.runner.run(self.close())
+        self.runner.close()
+        assert self.replies[0]['type'] == 'websocket.accept'
+        assert json.loads(self.replies[-3]['text'])['msgtype'] == 'PULL-DOC-REPLY'
+        roots = json.loads(self.replies[-1]['text'])['doc']['roots']
+        assert roots[0]['attributes']['value'] == 42
+
+
 class Request(SingleRun):
     params = ['page', 'gzip first', 'gzip warm', 'gzip HEAD', 'gzip 304', 'identity', 'identity 304']
     param_names = ['request']
-    repeat = 1
 
     def setup(self, request):
-        self.runner = asyncio.Runner()
-        self.app = build_asgi_app({'/app': lambda: 'hello'})
+        build = require('panel.io.asgi', 'build_asgi_app')
+        if request == 'gzip first':
+            reset_gzip()
+        self.runner = runner()
+        self.app = build({'/app': lambda: 'hello'})
+        self.close = asgi_cleanup(self.app)
         headers = [(b'host', b'localhost')]
         if request != 'page':
             encoding = b'gzip' if request.startswith('gzip') else b'identity'
@@ -35,7 +79,10 @@ class Request(SingleRun):
         if request not in ('page', 'gzip first'):
             events = self.runner.run(self.fetch())
             if request.endswith('304'):
-                headers.append((b'if-none-match', dict(events[0]['headers'])[b'etag']))
+                etag = dict(events[0]['headers']).get(b'etag')
+                if etag is None:
+                    raise NotImplementedError('Conditional static requests')
+                headers.append((b'if-none-match', etag))
             elif request.endswith('HEAD'):
                 self.scope['method'] = 'HEAD'
 
@@ -52,9 +99,11 @@ class Request(SingleRun):
         self.events = self.runner.run(self.fetch())
 
     def teardown(self, request):
-        self.runner.run(self.app.core.stop())
-        self.runner.close()
-        pn.state._server_config.pop(self.app, None)
+        if hasattr(self, 'close'):
+            self.runner.run(self.close())
+            self.runner.close()
+        if not hasattr(self, 'events'):
+            return
         assert self.events[0]['status'] == (304 if request.endswith('304') else 200)
         body = b''.join(event['body'] for event in self.events[1:])
         if request == 'page':
@@ -62,6 +111,7 @@ class Request(SingleRun):
         elif request.endswith(('HEAD', '304')):
             assert not body
         else:
-            if request.startswith('gzip'):
+            # Older revisions return identity even when the client accepts gzip.
+            if dict(self.events[0]['headers']).get(b'content-encoding') == b'gzip':
                 body = gzip.decompress(body)
             assert body == (Path(settings.bokehjs_path()) / 'js/bokeh.min.js').read_bytes()

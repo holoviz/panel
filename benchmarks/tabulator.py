@@ -3,7 +3,11 @@ import pandas as pd
 
 import panel as pn
 
-from ._util import SingleRun, cleanup, render
+from panel.io.state import set_curdoc
+
+from ._util import (
+    DocumentRun, SingleRun, document_cleanup, mock_document, render,
+)
 
 
 def data(rows):
@@ -16,12 +20,13 @@ class Filter(SingleRun):
     param_names = ['binding']
 
     def setup(self, binding):
+        self.cleanup = document_cleanup()
         self.slider = pn.widgets.IntSlider(start=0, end=100)
         self.table = pn.widgets.Tabulator(data(100_000), pagination='remote', page_size=20)
         self.calls = 0
         kwargs = {'upper': self.slider} if binding == 'twice' else {}
         self.table.add_filter(pn.bind(self.predicate, lower=self.slider, **kwargs))
-        self.doc = render(self.table)
+        self.doc = render(self.table, mock_document())
         self.calls = 0
 
     def predicate(self, df, lower, upper=None):
@@ -31,31 +36,33 @@ class Filter(SingleRun):
         return df[(df.a >= lower) & (df.b <= upper)]
 
     def time_filter(self, binding):
-        for value in range(25, 75):
-            self.slider.value = value
+        with set_curdoc(self.doc):
+            for value in range(25, 75):
+                self.slider.value = value
 
     def track_predicate_calls(self, binding):
         self.time_filter(binding)
         return self.calls
 
     def teardown(self, binding):
+        if not hasattr(self, 'doc'):
+            return
         df = self.table.value
         expected = df[(df.a >= 74) & (df.b <= 74)].head(20)
         assert list(self.doc.roots[0].source.data['index']) == list(expected.index)
-        cleanup(self.doc)
+        self.cleanup(self.doc)
 
 
-class Stream(SingleRun):
+class Stream(DocumentRun):
     params = [100, 100_000]
     param_names = ['rows']
 
     def setup(self, rows):
+        self.cleanup = document_cleanup()
         self.table = pn.widgets.Tabulator(data(rows), pagination='remote', page_size=20)
         self.batch = data(10)
-        self.doc = render(self.table)
+        self.doc = render(self.table, mock_document())
 
     def time_stream(self, rows):
-        self.table.stream(self.batch)
-
-    def teardown(self, rows):
-        cleanup(self.doc)
+        with set_curdoc(self.doc):
+            self.table.stream(self.batch)

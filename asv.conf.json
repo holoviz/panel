@@ -9,6 +9,13 @@
     "env_dir": ".asv/env",
     "results_dir": ".asv/results",
     "html_dir": ".asv/html",
+    "default_benchmark_timeout": 180,
+    "matrix": {
+        "bokeh": ["3.10.0"],
+        "pandas": ["3.1.2"],
+        "param": ["2.5.0"],
+        "tornado": ["6.6.2"]
+    },
     "build_command": ["PANEL_LITE=1 python -m pip wheel --no-deps -w {build_cache_dir} ."],
-    "install_command": ["in-dir={env_dir} python -m pip install {wheel_file} diskcache matplotlib pandas plotly"]
+    "install_command": ["in-dir={env_dir} python -m pip install {wheel_file} diskcache matplotlib plotly hvplot"]
 }

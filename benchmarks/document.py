@@ -5,12 +5,9 @@ from bokeh.models import Column, Div
 
 import panel as pn
 
-from panel.io.document import freeze_doc, hold
-from panel.io.embed import embed_state
-from panel.io.save import save
-
 from ._util import (
-    SingleRun, cleanup, prime_refcounts, register_views, remove_views, render,
+    DocumentRun, SingleRun, document_cleanup, register_views, render, require,
+    synced,
 )
 
 
@@ -19,20 +16,21 @@ class Children:
     param_names = ['size', 'operation']
 
     def setup(self, size, operation):
+        self.freeze = require('panel.io.document', 'freeze_doc')
         self.doc = Document()
         self.base = [Div() for _ in range(size)]
         self.root = Column(children=self.base)
         self.doc.add_root(self.root)
-        prime_refcounts(self.doc)
         if operation == 'reverse':
             self.changed = self.base[::-1]
         else:
             self.changed = self.base.copy()
             self.changed.insert(size if operation == 'end' else size // 2, Div())
+        self.time_replace(size, operation)
 
     def time_replace(self, size, operation):
         for children in (self.changed, self.base):
-            with freeze_doc(self.doc, self.root, {'children': children}):
+            with self.freeze(self.doc, self.root, {'children': children}):
                 self.root.children = children
 
 
@@ -41,48 +39,70 @@ class Notebook(SingleRun):
     param_names = ['other_views']
 
     def setup(self, other_views):
-        self.views = register_views(other_views)
+        self.cleanup = document_cleanup()
+        self.hold = require('panel.io.document', 'hold')
+        self.registry, self.views = register_views(other_views)
         self.pane = pn.pane.Str('test')
         self.doc = render(self.pane)
-        self.doc.models.flush_synced()
+        synced(self.doc)
         self.changes = []
         self.doc.on_change(self.changes.append)
-        with hold(self.doc):
+        with self.hold(self.doc):
             pass
 
     def time_empty_hold(self, other_views):
-        with hold(self.doc):
-            pass
+        for _ in range(100):
+            with self.hold(self.doc):
+                pass
 
     def time_live_update(self, other_views):
-        with hold(self.doc):
+        with self.hold(self.doc):
             self.pane.object = 'changed'
 
-    def time_embed(self, other_views):
-        doc = Document()
+    def teardown(self, other_views):
+        if not hasattr(self, 'views'):
+            return
+        for key in self.views:
+            self.registry.pop(key)
+        self.cleanup(self.doc)
+
+
+class Embed(SingleRun):
+    def setup(self):
+        self.cleanup = document_cleanup()
+        self.embed = require('panel.io.embed', 'embed_state')
+        self.doc = Document()
         select = pn.widgets.Select(options=list('abcdefghijklmnopqrst'))
         out = pn.pane.Str()
         select.link(out, callbacks={'value': lambda target, event: setattr(target, 'object', event.new)})
-        row = pn.Row(select, out)
+        self.row = pn.Row(select, out)
         with pn.config.set(embed=True):
-            model = row.get_root(doc)
-        self.embedded = embed_state(row, model, doc, progress=False)
-        self.embed_doc = doc
+            self.model = self.row.get_root(self.doc)
 
-    def teardown(self, other_views):
-        remove_views(self.views)
-        if hasattr(self, 'embed_doc'):
-            assert len(self.embedded.state) == 20
-            cleanup(self.embed_doc)
-        cleanup(self.doc)
+    def time_embed(self):
+        self.embedded = self.embed(self.row, self.model, self.doc, progress=False)
+
+    def teardown(self):
+        if not hasattr(self, 'embedded'):
+            return
+        assert len(self.embedded.state) == 20
+        self.cleanup(self.doc)
 
 
-class HTML(SingleRun):
+class Cleanup(SingleRun):
     def setup(self):
+        self.destroy = document_cleanup()
+        self.doc = render(pn.Column(*(pn.widgets.IntSlider() for _ in range(500))))
+
+    def time_cleanup(self):
+        self.destroy(self.doc)
+
+
+class HTML(DocumentRun):
+    def setup(self):
+        self.cleanup = document_cleanup()
+        self.save = require('panel.io.save', 'save')
         self.doc = render(pn.Column('# Title', pn.widgets.IntSlider()))
 
     def time_save(self):
-        save(self.doc, StringIO(), resources='cdn')
-
-    def teardown(self):
-        cleanup(self.doc)
+        self.save(self.doc, StringIO(), resources='cdn')

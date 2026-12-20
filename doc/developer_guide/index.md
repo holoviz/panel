@@ -217,9 +217,9 @@ If you haven't set the environment flag in the command, a menu will help you sel
 
 ### Performance benchmarks
 
-Run `pixi run benchmark` from the repository root to try each [ASV](https://asv.readthedocs.io/) benchmark once. The suite measures Python work from a cold import through session cleanup. It uses in-process requests and local loopback connections, so it doesn't measure browser rendering.
+Run `pixi run benchmark` from the repository root to try each [ASV](https://asv.readthedocs.io/) benchmark once. The task initializes ASV's machine file if needed. The suite measures Python work from a cold import through session cleanup, including the first WebSocket document response. Interaction benchmarks apply patches under the document lock and run scheduled callbacks without waiting for debounce timers. They don't measure browser rendering.
 
-In an environment with Panel installed from this checkout, install `asv`, `virtualenv`, `diskcache`, `matplotlib`, `pandas` and `plotly`, then run:
+In an environment with Panel installed from this checkout, install `asv`, `virtualenv`, `diskcache`, `hvplot`, `matplotlib`, `pandas` and `plotly`, then run:
 
 ```bash
 asv machine --yes  # once per machine
@@ -237,6 +237,8 @@ asv continuous main HEAD -b 'layout.NamedLayout'
 asv publish
 asv preview
 ```
+
+ASV runs the current benchmarks against both wheels. Cases that need an API missing from an older release (such as the chat queue in 1.11.2) show up as `n/a`. Pass `--show-stderr` to see why ASV skipped a case.
 
 Omit `-b` for a full comparison. Use `--quick` to check that benchmarks work, not to compare timings. `asv publish` graphs saved results for commits on `main`.
 

@@ -7,24 +7,24 @@ from bokeh.resources import CDN
 import panel as pn
 
 from panel.custom import JSComponent
-from panel.io.resources import bundle_resources
 
-from ._util import SingleRun, cleanup, render
+from ._util import (
+    DocumentRun, SingleRun, document_cleanup, render, require,
+)
 from .components import Javascript
 
 
-class Resources(SingleRun):
+class Resources(DocumentRun):
     params = [1, 50]
     param_names = ['components']
 
     def setup(self, components):
+        self.cleanup = document_cleanup()
+        self.bundle = require('panel.io.resources', 'bundle_resources')
         self.doc = render(pn.Column(*(Javascript() for _ in range(components))))
 
     def time_bundle(self, components):
-        bundle_resources(self.doc.roots, CDN)
-
-    def teardown(self, components):
-        cleanup(self.doc)
+        self.bundle(self.doc.roots, CDN)
 
 
 class InlineESM(SingleRun):
@@ -32,6 +32,7 @@ class InlineESM(SingleRun):
     param_names = ['components']
 
     def setup(self, components):
+        self.cleanup = document_cleanup()
         self.directory = TemporaryDirectory()
         bundle = Path(self.directory.name) / 'shared.js'
         bundle.write_text('export function render() {}')
@@ -50,5 +51,6 @@ class InlineESM(SingleRun):
         return len(serialize_json(self.doc.to_json()).encode())
 
     def teardown(self, components):
-        cleanup(self.doc)
-        self.directory.cleanup()
+        if hasattr(self, 'directory'):
+            self.cleanup(self.doc)
+            self.directory.cleanup()
