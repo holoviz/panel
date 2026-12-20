@@ -340,6 +340,34 @@ def test_matplotlib_pane(document, comm):
     # Cleanup
     pane._cleanup(model)
     assert pane._models == {}
+    assert pane._managers == {}
+
+
+@mpl_available
+def test_matplotlib_interactive_cleanup_per_root(monkeypatch):
+    pane = Matplotlib(mpl_figure(), interactive=True)
+
+    def get_widget(fig):
+        return Mock(canvas=Mock(figure=fig, device_pixel_ratio=1, _size=(640, 480)))
+
+    monkeypatch.setattr(pane, '_get_widget', get_widget)
+    monkeypatch.setattr(pane, '_get_ipywidget', lambda *args, **kwargs: Div())
+    live = pane.get_root()
+    manager = pane._managers[live.id]
+    for _ in range(2):
+        other = pane.get_root()
+        pane._cleanup(other)
+        pane._cleanup(other)
+        assert pane._managers == {live.id: manager}
+        assert list(pane._models) == [live.id]
+
+    pane.object = mpl_figure()
+    assert manager.canvas.figure is pane.object
+    manager.canvas.draw_idle.assert_called_once()
+    pane._cleanup(live)
+    assert pane._managers == {}
+    assert pane._models == {}
+    manager.destroy.assert_not_called()
 
 
 @mpl_available
@@ -364,6 +392,8 @@ def test_matplotlib_pane_interactive_canvas_size(document, comm, monkeypatch, ra
     w, h = fig.get_size_inches()
     assert canvas.get_width_height() == (int(w * 100), int(h * 100))
     assert fig.dpi == 100 * (ratio or 1)
+    pane._cleanup(model)
+    assert pane._managers == {}
 
 
 @mpl_available

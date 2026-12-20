@@ -558,9 +558,10 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
     def _update_esm(self):
         for ref, (model, _) in self._models.copy().items():
-            if ref not in state._views:
+            view = self._get_live_view(ref)
+            if view is None:
                 continue
-            doc = state._views[ref][2]
+            doc = view[2]
             is_session = doc.session_context and doc.session_context.server_context
             esm = self._render_esm(not config.autoreload, server=is_session)
             esm = self._bundle_esm(doc, model.bundle, esm)
@@ -845,8 +846,8 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                         changing += self._set_on_model(model_msg, root, model)
                     if data_msg:
                         changing += self._set_on_model(data_msg, root, model.data)
-                    if outermost and update_children and ref in state._views:
-                        state._views[ref][0]._preprocess(root, self, old_children)
+                    if outermost and update_children and (view := self._get_live_view(ref)):
+                        view[0]._preprocess(root, self, old_children)
                 self._changing[ref] = changing
         finally:
             if prev_changing:
