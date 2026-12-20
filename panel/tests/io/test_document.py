@@ -44,7 +44,9 @@ from panel.io.document import (
     schedule_write_events, unlocked, write_events,
 )
 from panel.io.model import apply_changes_without_dispatch
-from panel.io.state import _state, set_curdoc, state
+from panel.io.state import (
+    _state, _ViewRegistry, set_curdoc, state,
+)
 from panel.tests.util import serve_and_request, wait_until
 from panel.widgets import IntSlider
 
@@ -1733,6 +1735,87 @@ def test_freeze_doc_detaches_removed_models_without_recompute(full_recomputes):
     _assert_graph_matches_recompute(doc)
 
 
+def test_freeze_doc_updates_only_changed_counts_in_large_layout(full_recomputes):
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    class TrackedCounts(dict):
+        def __setitem__(self, key, value):
+            touched.add(key)
+            super().__setitem__(key, value)
+
+    doc = Document()
+    kept = [Div() for _ in range(150)]
+    shared, moved, removed = Div(), Div(), Div()
+    removed.js_on_change('text', CustomJS(args={'self': removed, 'shared': shared}))
+    root = BkColumn(children=[*kept, shared, removed, moved])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+    touched = set()
+    models = doc.models._models
+    models.refcounts = TrackedCounts(models.refcounts)
+
+    added = Div()
+    changes = {'children': [added, shared, *reversed(kept)], 'elements': [moved]}
+    with freeze_doc(doc, root, changes):
+        root.update(**changes)
+
+    assert not full_recomputes
+    assert removed.document is None
+    assert shared.document is moved.document is added.document is doc
+    assert touched.isdisjoint([moved.id, *(child.id for child in kept)])
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_preserves_duplicate_counts_in_large_layout(full_recomputes):
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    kept = [Div() for _ in range(150)]
+    child = Div()
+    root = BkColumn(children=kept)
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    for copies in (2, 1, 3, 0):
+        children = [*kept, *([child] * copies)]
+        with freeze_doc(doc, root, {'children': children}):
+            root.children = children
+        assert child.document is (doc if copies else None)
+        _assert_graph_consistent(doc)
+    assert not full_recomputes
+
+
+def test_freeze_doc_uses_actual_references_by_identity(full_recomputes):
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    class EqualDiv(Div):
+        def __eq__(self, other):
+            return isinstance(other, EqualDiv)
+
+        def __hash__(self):
+            return 0
+
+    doc = Document()
+    old, new = EqualDiv(), EqualDiv()
+    kept = [Div() for _ in range(150)]
+    root = BkColumn(children=[old, *kept])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    with freeze_doc(doc, root, {'children': kept}):
+        root.children = [new, *kept, Div()]
+
+    assert not full_recomputes
+    assert old.document is None
+    assert new.document is doc
+    _assert_graph_consistent(doc)
+
+
 def test_freeze_doc_keeps_removed_models_referenced_elsewhere(full_recomputes):
     from bokeh.models import CustomJS
 
@@ -3345,6 +3428,88 @@ def test_threaded_hold_keeps_changes_held_after_other_context_releases_it(monkey
     finally:
         state._connected.pop(doc, None)
         session.destroy()
+
+
+def test_comm_view_miss_expires_on_registry_changes(monkeypatch):
+    doc = Document()
+    root, other = Div(), Div()
+    doc.add_root(root)
+    doc.add_root(other)
+    doc.models.flush_synced()
+    copies = []
+
+    class Views(_ViewRegistry):
+        def copy(self):
+            copies.append(True)
+            return super().copy()
+
+    views = Views()
+    monkeypatch.setattr(_state, '_views', views)
+    views[root.id] = (None, root, doc, None)
+    assert not _client_has_document(doc)
+    assert not _client_has_document(doc)
+    assert len(copies) == 1
+
+    views[root.id] = (None, root, doc, object())
+    assert _client_has_document(doc)
+    views[other.id] = (None, other, doc, object())
+    _in_thread(lambda: views.pop(root.id))
+    assert _client_has_document(doc)
+    del views[other.id]
+    assert not _client_has_document(doc)
+
+    views.setdefault(root.id, (None, root, doc, object()))
+    assert _client_has_document(doc)
+    views.popitem()
+    assert not _client_has_document(doc)
+    views |= {other.id: (None, other, doc, object())}
+    assert _client_has_document(doc)
+    views.clear()
+    assert not _client_has_document(doc)
+
+    def partial_update():
+        yield root.id, (None, root, doc, object())
+        assert _client_has_document(doc)
+        raise ValueError('incomplete')
+
+    with pytest.raises(ValueError, match='incomplete'):
+        views.update(partial_update())
+    assert _client_has_document(doc)
+
+
+def test_comm_miss_during_view_change_does_not_hide_late_comm(monkeypatch):
+    doc = Document()
+    root = Div()
+    doc.add_root(root)
+    doc.models.flush_synced()
+
+    class Views(_ViewRegistry):
+        def copy(self):
+            snapshot = super().copy()
+            if 'old' in self:
+                _in_thread(lambda: self.pop('old'))
+                _in_thread(lambda: self.update({root.id: (None, root, doc, object())}))
+            return snapshot
+
+    views = Views(old=(None, None, Document(), None))
+    monkeypatch.setattr(_state, '_views', views)
+    assert not _client_has_document(doc)
+    assert _client_has_document(doc)
+
+
+def test_comm_lookup_releases_document_and_comm(monkeypatch):
+    doc, comm = Document(), Mock()
+    refs = weakref.ref(doc), weakref.ref(comm)
+    views = _ViewRegistry()
+    monkeypatch.setattr(_state, '_views', views)
+    assert not document_module._has_comm(doc)
+    views['root'] = (None, None, doc, comm)
+    assert document_module._has_comm(doc)
+    views.clear()
+    assert not document_module._has_comm(doc)
+    del doc, comm
+    gc.collect()
+    assert all(ref() is None for ref in refs)
 
 
 def test_comm_view_lookup_rechecks_cached_view(monkeypatch):
