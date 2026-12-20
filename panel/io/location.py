@@ -120,7 +120,10 @@ def _check_syncable(
 def _apply_url_params(obj: param.Parameterized, values: dict[str, t.Any]) -> None:
     # Param batches notifications but assigns values one at a time.
     for name, value in values.items():
-        obj.param[name]._validate(value)
+        parameter = obj.param[name]
+        if parameter.constant or parameter.readonly:
+            raise ValueError(f"Cannot sync constant parameter {name!r} with the URL.")
+        parameter._validate(value)
     obj.param.update(**values)
 
 
@@ -634,7 +637,7 @@ class Location(Syncable):
         """
         Syncs the parameters of a Parameterized object with the query
         parameters in the URL. If no parameters are supplied all
-        parameters except the name (and parameters that cannot be synced
+        writable parameters except the name (and parameters that cannot be synced
         with the URL) are synced.
 
         Parameters
@@ -664,6 +667,7 @@ class Location(Syncable):
         parameters = parameters or [
             p for p in parameterized.param
             if p != 'name' and p not in unsyncable
+            and not parameterized.param[p].constant
             and self._url_serializable(parameterized, p)
         ]
         if not isinstance(parameters, dict):

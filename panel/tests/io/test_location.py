@@ -199,6 +199,38 @@ def test_location_sync_param_init(location):
     assert location._synced == []
     assert location.search == ""
 
+@pytest.mark.parametrize('query', ['x=b&kind=bad', 'kind=bad&x=b'])
+@pytest.mark.parametrize('flag', ['constant', 'readonly'])
+def test_location_sync_skips_implicit_constants(location, query, flag):
+    class Settings(param.Parameterized):
+        x = param.String('a')
+        kind = param.String('fixed', **{flag: True})
+
+    obj = Settings()
+    changes = []
+    obj.param.watch(changes.append, 'x')
+    location.search = f'?{query}&other=1'
+    location.sync(obj)
+    assert (obj.x, obj.kind) == ('b', 'fixed')
+    assert [e.new for e in changes] == ['b']
+    assert location.query_params == {'x': 'b', 'kind': 'bad', 'other': 1}
+    location.unsync(obj)
+    assert location.query_params == {'kind': 'bad', 'other': 1}
+
+
+@pytest.mark.parametrize('flag', ['constant', 'readonly'])
+def test_location_sync_rejects_batch_when_parameter_becomes_constant(location, flag):
+    obj = SyncParameterized(integer=1, string='a')
+    errors, changes = [], []
+    obj.param.watch(changes.append, 'integer')
+    location.sync(obj, ['integer', 'string'], on_error=errors.append)
+    setattr(obj.param.string, flag, True)
+    location.search = '?integer=2&string=b'
+    assert (obj.integer, obj.string) == (1, 'a')
+    assert changes == []
+    assert errors == [{'integer': 2, 'string': 'b'}]
+
+
 def test_location_sync_constant_parameter_raises(location):
     class Constant(param.Parameterized):
         fixed = param.Integer(default=1, constant=True)
