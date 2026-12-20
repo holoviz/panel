@@ -930,7 +930,7 @@ def _schedule_gc(document_loop):
             if not loop.is_closed():
                 raise
     else:
-        schedule()
+        contextvars.Context().run(schedule)
 
 def _destroy_document(self, session):
     """
@@ -985,12 +985,13 @@ def _destroy_document(self, session):
     _HOLDS.pop(self, None)
     with _SCHEDULED_UPDATES_LOCK:
         _SCHEDULED_UPDATES.pop(self, None)
-    for future in _WRITE_FUTURES.pop(self, []):
+    # A completion callback may still hold and mutate the popped list.
+    for future in tuple(_WRITE_FUTURES.pop(self, ())):
         if isinstance(future, asyncio.Future):
             cancel_task(future)  # type: ignore[arg-type]
         else:
             future.cancel()
-    for task in _write_tasks.pop(self, []):
+    for task in tuple(_write_tasks.pop(self, ())):
         cancel_task(task)
 
     # Clean up pn.state to avoid tasks getting executed on dead session

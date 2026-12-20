@@ -1467,6 +1467,33 @@ async def test_destroy_document_cancels_writes_on_owning_loop(monkeypatch):
         await asyncio.gather(task, return_exceptions=True)
 
 
+def test_destroy_document_cancels_writes_when_cleanup_removes_first_task(monkeypatch):
+    doc = Document()
+    first, second = Mock(), Mock()
+    tasks = [first, second]
+    document_module._write_tasks[doc] = tasks
+    monkeypatch.setattr(state, '_server_loop', lambda: None)
+    for task in tasks:
+        task.get_loop.return_value.is_running.return_value = False
+    first.cancel.side_effect = lambda: tasks.remove(first)
+
+    _destroy_document(doc, None)
+
+    second.cancel.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_document_gc_timer_does_not_retain_current_document(monkeypatch):
+    monkeypatch.setattr(_state, '_scheduled', {})
+    doc = Document()
+    ref = weakref.ref(doc)
+    with set_curdoc(doc):
+        _destroy_document(doc, None)
+    del doc
+    gc.collect()
+    assert ref() is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('stopped_loop', [False, True])
 async def test_worker_teardown_schedules_gc_on_server_loop(monkeypatch, stopped_loop):
@@ -1491,6 +1518,23 @@ async def test_worker_teardown_schedules_gc_on_server_loop(monkeypatch, stopped_
         await loop.run_in_executor(pool, destroy)
     await asyncio.wait_for(collected.wait(), timeout=2)
     assert not state._scheduled
+
+
+@pytest.mark.parametrize('closes', [False, True])
+def test_worker_gc_prefers_running_document_loop(monkeypatch, closes):
+    loop = Mock(spec=asyncio.AbstractEventLoop)
+    loop.is_running.return_value = True
+    if closes:
+        loop.call_soon_threadsafe.side_effect = RuntimeError('Event loop is closed')
+        loop.is_closed.return_value = True
+    server_loop = Mock()
+    monkeypatch.setattr(state, '_server_loop', server_loop)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(document_module._schedule_gc, loop).result(timeout=5)
+
+    loop.call_soon_threadsafe.assert_called_once()
+    server_loop.assert_not_called()
 
 
 def test_worker_teardown_without_server_does_not_claim_gc(monkeypatch):
@@ -2019,6 +2063,38 @@ def test_overlapping_freezes_restore_model_index(recompute_count, first_out, out
     left.children = [later]
     assert later.document is doc
     assert set(doc.models) == root.references()
+
+
+@pytest.mark.parametrize('destroy', [False, True])
+def test_overlapping_freezes_unwind_after_error_or_destruction(recompute_count, destroy):
+    from panel.io.document import freeze_doc
+
+    doc = Document()
+    root = BkColumn()
+    doc.add_root(root)
+    manager = doc.models
+    recompute_count.clear()
+    child = Div()
+
+    @contextmanager
+    def update():
+        with pytest.raises(RuntimeError, match='failed update'):
+            with freeze_doc(doc, root, {'children': [child]}):
+                root.children = [child]
+                yield
+                if destroy:
+                    _destroy_document(doc, None)
+                raise RuntimeError('failed update')
+
+    _overlap_contexts(update(), freeze_doc(doc, root, {'children': []}), first_out=True)
+
+    assert manager._freeze_count == 0
+    assert 'invalidate' not in manager.__dict__
+    if destroy:
+        assert not recompute_count
+    else:
+        assert len(recompute_count) == 1
+        assert child.document is doc
 
 
 def test_freeze_doc_nested_freezes_recompute_once(recompute_count):
