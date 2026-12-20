@@ -5860,8 +5860,13 @@ def test_tabulator_remote_page_size_on_last_page(page):
 
     page.get_by_role('button', name='Show 25 rows').click()
     expect(counter).to_have_text('26–41 of 41')
-    expect(page.locator('.tabulator-row')).to_have_count(16)
+    indices = page.locator('.tabulator-cell[tabulator-field="index"]')
+    expect(indices).to_have_text([str(i) for i in range(25, 41)])
+
+    indices.first.click()
+    wait_until(lambda: widget.selection == [25], page)
     assert widget.page == 2
+    expect(page.locator('.tabulator-page.active')).to_have_text('2')
 
 
 @pytest.mark.parametrize('pagination', ['local', 'remote'])

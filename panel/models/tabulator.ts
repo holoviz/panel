@@ -1849,8 +1849,12 @@ export class DataTabulatorView extends HTMLBoxView {
     if (!this._updating_page_size) {
       this._automatic_page_size = false
     }
-    this.tabulator.setPageSize(this.model.page_size)
-    if (this.model.pagination === "local") {
+    if (this.model.pagination === "remote") {
+      // The public setter also requests page 1, overriding the page clamped by Python.
+      this.tabulator.modules.page.setPageSize(this.model.page_size)
+      this.setRowCount()
+    } else if (this.model.pagination === "local") {
+      this.tabulator.setPageSize(this.model.page_size)
       this.setStyles()
     }
   }
