@@ -24,6 +24,8 @@ class Linked(param.Parameterized):
 
     value = param.Integer()
 
+    values = param.Dict()
+
 
 @pytest.mark.parametrize('queued', [False, True])
 @pytest.mark.parametrize('policy', [None, 'collect', 'combine'])
@@ -55,6 +57,62 @@ def test_linked_datamodel_does_not_replay_python_changes(document, monkeypatch, 
     assert values == [1, 1, 2, 1]
     assert owner.value == 1
     assert not document.session_callbacks
+
+
+def test_linked_datamodel_hold_starts_during_batch(document):
+    owner = Linked()
+    model = create_linked_datamodel(owner)
+    document.add_root(model)
+    changes = []
+    owner.param.watch(lambda e: changes.append(e.new), 'values', onlychanged=False)
+
+    def hold_and_edit(attr, old, new):
+        if new == 1:
+            document.hold('collect')
+            model.value = 3
+
+    model.on_change('value', hold_and_edit)
+    owner.param.update(value=1, values={'a': 2})
+    assert owner.value == 1
+    document.unhold()
+
+    assert owner.value == model.value == 3
+    assert changes == [{'a': 2}]
+
+
+def test_linked_datamodel_hold_starts_during_setattr(document, monkeypatch):
+    owner = Linked()
+    model = create_linked_datamodel(owner)
+    document.add_root(model)
+    values = []
+    owner.param.watch(lambda e: values.append(e.new), 'value', onlychanged=False)
+    trigger = type(model).trigger
+
+    def hold_before_notification(self, *args, **kwargs):
+        document.hold('collect')
+        trigger(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(model), 'trigger', hold_before_notification)
+    owner.value = 1
+    document.unhold()
+
+    assert values == [1]
+
+
+def test_linked_datamodel_held_batch_validation_error(document):
+    owner = Linked()
+    values = []
+    owner.param.watch(lambda e: values.append(e.new), 'value', onlychanged=False)
+    model = create_linked_datamodel(owner)
+    document.add_root(model)
+
+    document.hold('collect')
+    with pytest.raises(ValueError, match='failed to validate'):
+        owner.param.update(value=1, values={1: 'invalid key'})
+    document.unhold()
+
+    assert owner.value == model.value == 1
+    assert values == [1]
 
 
 @pytest.mark.parametrize(('policy', 'setter', 'value'), [

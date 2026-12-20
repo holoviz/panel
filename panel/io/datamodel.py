@@ -5,6 +5,7 @@ import typing as t
 import weakref
 
 from functools import partial
+from itertools import chain
 from weakref import WeakKeyDictionary
 
 import bokeh.core.properties as bp
@@ -280,36 +281,44 @@ def create_linked_datamodel(obj, root=None):
             else:
                 outgoing[attr] = previous
 
-    def guard_held_events(events, model, update):
+    def guard_held_events(doc, entry, model, attr):
         # A Python write supersedes earlier edits even if Bokeh emits no new event.
-        for event in events:
-            if not isinstance(event, ModelChangedEvent) or event.model is not model or event.attr not in update:
+        for event in chain(doc.callbacks._held_events, entry.suspended or ()):
+            if not isinstance(event, ModelChangedEvent) or event.model is not model or event.attr != attr:
                 continue
             invoker = event.callback_invoker
             if invoker is None or (isinstance(invoker, partial) and invoker.func is dispatch):
                 continue
             event.callback_invoker = partial(dispatch, event.attr, invoker, new=event.new)
 
+    def set_property(model, attr, value):
+        doc = model.document
+        if doc is None:
+            setattr(model, attr, value)
+            return
+        if _is_destroyed(doc):
+            return
+        entry = _document_hold(doc)
+        with entry.lock:
+            if doc.callbacks.hold_value or (entry.count and doc in _IN_THREADED_HOLD.get()):
+                setattr(model, attr, value)
+                guard_held_events(doc, entry, model, attr)
+                return
+            if entry.suspended is not None:
+                guard_held_events(doc, entry, model, attr)
+
+        # Run user callbacks outside the lock. A hold can start during the write.
+        setattr(model, attr, value)
+        if attr in outgoing:
+            with entry.lock:
+                guard_held_events(doc, entry, model, attr)
+
     def update_model(update):
         model = model_ref()
         if model is None:
             return
-        doc = model.document
-        if doc is not None:
-            if _is_destroyed(doc):
-                return
-            entry = _document_hold(doc)
-            with entry.lock:
-                held = doc.callbacks.hold_value or (entry.count and doc in _IN_THREADED_HOLD.get())
-                if held:
-                    model.update(**update)
-                    guard_held_events(doc.callbacks._held_events, model, update)
-                if entry.suspended is not None:
-                    guard_held_events(entry.suspended, model, update)
-                if held:
-                    return
         for attr, value in update.items():
-            dispatch(attr, setattr, model, attr, value, old=getattr(model, attr))
+            dispatch(attr, set_property, model, attr, value, old=getattr(model, attr))
 
     def cb_param(*events):
         update = {
@@ -339,11 +348,11 @@ def create_linked_datamodel(obj, root=None):
             with set_curdoc(doc):
                 state.execute(partial(update_model, update), schedule=True)
 
-    for p in obj.param:
-        if p in properties:
-            model.on_change(p, cb_bokeh)
+    linked = [p for p in obj.param if p in properties]
+    for p in linked:
+        model.on_change(p, cb_bokeh)
 
-    watcher = obj.param.watch(cb_param, list(set(properties) & set(obj.param)))
+    watcher = obj.param.watch(cb_param, linked)
     model_ref = weakref.ref(model, lambda _: obj.param.unwatch(watcher))
 
     return model
