@@ -302,11 +302,13 @@ class GridSpec(Panel):
         self._updating = True
         try:
             if not self._cols_fixed:
-                max_xidx = [x1 for (_, _, _, x1) in self.objects if x1 is not None]
-                self.ncols = max(max_xidx) if max_xidx else (1 if len(self.objects) else 0)
+                self.ncols = max((
+                    x1 if x1 is not None else (x0 or 0) + 1 for _, x0, _, x1 in self.objects
+                ), default=0)
             if not self._rows_fixed:
-                max_yidx = [y1 for (_, _, y1, _) in self.objects if y1 is not None]
-                self.nrows = max(max_yidx) if max_yidx else (1 if len(self.objects) else 0)
+                self.nrows = max((
+                    y1 if y1 is not None else (y0 or 0) + 1 for y0, _, y1, _ in self.objects
+                ), default=0)
         finally:
             self._updating = False
 
@@ -532,9 +534,7 @@ class GridSpec(Panel):
                 'Assigned object to negative row or column index '
                 f'({t}, {l}); GridSpec indices must be non-negative.'
             )
-        if (x0 is not None and x1 is not None and x1 <= x0) or (
-            y0 is not None and y1 is not None and y1 <= y0
-        ):
+        if (x1 is not None and x1 <= l) or (y1 is not None and y1 <= t):
             raise IndexError(
                 'Assigned object to an empty or reversed slice '
                 f'({y0}:{y1}, {x0}:{x1}); slice start must be smaller '
