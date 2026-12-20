@@ -1171,7 +1171,7 @@ class ParamMethod(ParamRef):
         )
 
     def _update_from_method(self, *events):
-        if any(is_parameterized(event.new) for event in events):
+        if any(is_parameterized(event.new) or is_parameterized(event.old) for event in events):
             self._link_object_params()
         self._replace_pane()
 

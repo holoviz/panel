@@ -1846,6 +1846,40 @@ def test_param_method_relinks_nested_dependencies_with_rx():
         assert link.properties == {'value': 'loading'}
 
 
+@pytest.mark.parametrize('dependency', ['sub.a', 'sub.a:bounds'])
+def test_param_method_detaches_missing_owner(dependency):
+    calls = []
+
+    class Outer(param.Parameterized):
+        sub = param.ClassSelector(class_=View, allow_None=True)
+
+        @param.depends('sub', dependency)
+        def view(self):
+            value = self.sub.a if self.sub is not None else None
+            calls.append(value)
+            return str(value)
+
+    old = View(a=1)
+    source = Outer(sub=old)
+    pane = ParamMethod(source.view, loading_indicator=False)
+    watchers = source.param.watchers['sub']['value'].copy()
+    source.sub = None
+    old.a = 2
+    old.param.a.bounds = (0, 5)
+    assert calls == [1, None]
+    ref = weakref.ref(old)
+    del old
+    gc.collect()
+    assert ref() is None
+
+    source.sub = View(a=3)
+    source.sub.a = 4
+    source.sub.param.a.bounds = (0, 6)
+    assert calls == [1, None, 3, 4]
+    assert pane.current_pane.object == '4'
+    assert source.param.watchers['sub']['value'] == watchers
+
+
 @pytest.mark.skipif(not hasattr(param.parameterized, 'watch_ref'), reason='Requires rx dependencies on methods')
 @pytest.mark.parametrize('dependency', ['sub.a', 'sub.a:bounds'])
 def test_param_method_relinks_nested_rx_with_missing_owner(dependency):
