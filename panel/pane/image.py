@@ -48,15 +48,15 @@ def _svg_encoding(data: bytes) -> str:
     return declaration[1].decode('ascii') if declaration else 'utf-8'
 
 
-def _is_svg(data: str | bytes) -> bool:
+def _decode_svg(data: str | bytes) -> str | None:
     if isinstance(data, bytes):
         try:
             data = data.decode(_svg_encoding(data))
         except (LookupError, UnicodeError):
-            return False
-    if not isinstance(data, str):
-        return False
-    return bool(_SVG_PROLOG_RE.match(data.lstrip('\ufeff \t\r\n')))
+            return None
+    if isinstance(data, str) and _SVG_PROLOG_RE.match(data.lstrip('\ufeff \t\r\n')):
+        return data
+    return None
 
 
 class FileBase(HTMLBasePane):
@@ -490,7 +490,7 @@ class SVG(ImageBase):
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
         return (super().applies(object) or
-                (isinstance(object, (str, bytes)) and _is_svg(object)))
+                (isinstance(object, (str, bytes)) and _decode_svg(object) is not None))
 
     def _type_error(self, object):
         if isinstance(object, (str, PurePath)):
@@ -499,7 +499,7 @@ class SVG(ImageBase):
         super()._type_error(object)
 
     def _data(self, obj):
-        if isinstance(obj, str) and _is_svg(obj):
+        if isinstance(obj, str) and _decode_svg(obj) is not None:
             return obj
         return super()._data(obj)
 
@@ -509,7 +509,7 @@ class SVG(ImageBase):
     def _transform_object(self, obj: t.Any) -> dict[str, t.Any]:
         width, height = self.width, self.height
         w, h = self._img_dims(width, height)
-        if self.embed or (isfile(obj) or (isinstance(obj, str) and _is_svg(obj))
+        if self.embed or (isfile(obj) or (isinstance(obj, str) and _decode_svg(obj) is not None)
                           or not isinstance(obj, (str, PurePath))):
             data = self._data(obj)
         elif isinstance(obj, PurePath):
@@ -519,16 +519,15 @@ class SVG(ImageBase):
 
         if data is None:
             return dict(object='<img></img>')
-        if not _is_svg(data):
+        svg = _decode_svg(data)
+        if svg is None:
             raise ValueError(f"{type(self).__name__} pane data is not valid SVG ({obj!r}).")
         if self.encode:
             ws = f' width: {w};' if w else ''
             hs = f' height: {h};' if h else ''
             object_fit = "contain" if self.fixed_aspect else "fill"
-            data = f'<img src="{self._b64(data)}" style="max-width: 100%; max-height: 100%; object-fit: {object_fit};{ws}{hs}"></img>'
-        if isinstance(data, bytes):
-            data = data.decode('utf-8')
-        return dict(width=width, height=height, text=escape(data))
+            svg = f'<img src="{self._b64(data)}" style="max-width: 100%; max-height: 100%; object-fit: {object_fit};{ws}{hs}"></img>'
+        return dict(width=width, height=height, text=escape(svg))
 
 
 class PDF(FileBase):

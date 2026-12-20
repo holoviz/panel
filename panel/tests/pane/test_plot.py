@@ -188,6 +188,31 @@ def test_bokeh_notebook_callback_keeps_existing_hold(document, comm, monkeypatch
     assert document.callbacks.hold_value == 'collect'
 
 
+@pytest.mark.parametrize('policy', [None, 'collect'])
+def test_bokeh_notebook_callback_restores_hold_after_send_error(document, comm, monkeypatch, policy):
+    monkeypatch.setattr(comm, '_comm', Mock())
+    monkeypatch.setattr(comm, 'send', Mock(side_effect=OSError('send failed')))
+    plot = figure()
+
+    def on_tap():
+        plot.title.text += '!'
+
+    plot.on_event(Tap, on_tap)
+    document.add_root(pn.Row(plot).get_root(document, comm=comm))
+    if policy:
+        document.hold(policy)
+
+    with pytest.raises(OSError, match='send failed'):
+        plot._trigger_event(Tap(model=plot))
+    assert document.callbacks.hold_value == policy
+
+    comm.send.reset_mock(side_effect=True)
+    plot._trigger_event(Tap(model=plot))
+    assert plot.title.text == '!!'
+    assert comm.send.called
+    assert document.callbacks.hold_value == policy
+
+
 def test_bokeh_notebook_callback_error_pushes_and_releases_hold(document, comm, monkeypatch):
     monkeypatch.setattr(comm, '_comm', Mock())
     plot = figure()
@@ -315,6 +340,34 @@ def test_matplotlib_pane(document, comm):
     # Cleanup
     pane._cleanup(model)
     assert pane._models == {}
+    assert pane._managers == {}
+
+
+@mpl_available
+def test_matplotlib_interactive_cleanup_per_root(monkeypatch):
+    pane = Matplotlib(mpl_figure(), interactive=True)
+
+    def get_widget(fig):
+        return Mock(canvas=Mock(figure=fig, device_pixel_ratio=1, _size=(640, 480)))
+
+    monkeypatch.setattr(pane, '_get_widget', get_widget)
+    monkeypatch.setattr(pane, '_get_ipywidget', lambda *args, **kwargs: Div())
+    live = pane.get_root()
+    manager = pane._managers[live.id]
+    for _ in range(2):
+        other = pane.get_root()
+        pane._cleanup(other)
+        pane._cleanup(other)
+        assert pane._managers == {live.id: manager}
+        assert list(pane._models) == [live.id]
+
+    pane.object = mpl_figure()
+    assert manager.canvas.figure is pane.object
+    manager.canvas.draw_idle.assert_called_once()
+    pane._cleanup(live)
+    assert pane._managers == {}
+    assert pane._models == {}
+    manager.destroy.assert_not_called()
 
 
 @mpl_available
@@ -339,6 +392,8 @@ def test_matplotlib_pane_interactive_canvas_size(document, comm, monkeypatch, ra
     w, h = fig.get_size_inches()
     assert canvas.get_width_height() == (int(w * 100), int(h * 100))
     assert fig.dpi == 100 * (ratio or 1)
+    pane._cleanup(model)
+    assert pane._managers == {}
 
 
 @mpl_available

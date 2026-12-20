@@ -121,6 +121,40 @@ def test_tabs_linked_plot_waits_for_auto_range_on_activation(page):
     assert (event.y0, event.y1) == (3, 4)
 
 
+def test_tabs_removed_root_stops_tracking_ranges(page):
+    visible = figure(width=200, height=100, x_range=(0, 3))
+    visible.line([0, 1], [0, 1])
+    hidden = figure(width=200, height=100, x_range=visible.x_range, y_range=(0, 5))
+    hidden.line([1, 2], [3, 4])
+    hidden.js_on_event(RangesUpdate, CustomJS(code='window.lastRange = cb_obj.x1'))
+    serve_component(page, Tabs(('A', visible), ('B', hidden)))
+    expect(page.locator('.bk-Canvas')).to_be_visible()
+
+    result = page.evaluate('''async () => {
+        const view = Bokeh.index.query_one(v => v.model.type.endsWith('Tabs'))
+        const tabs = view.model
+        const doc = tabs.document
+        const range = tabs.tabs[0].child.x_range
+        doc.add_root(range, {sync: false})
+        let updates = 0
+        const update = view._update_hidden_ranges.bind(view)
+        view._update_hidden_ranges = () => { updates++; update() }
+        range.tags = ['pending']
+        doc.remove_root(tabs, {sync: false})
+        await Promise.resolve()
+        range.tags = ['detached']
+        await Promise.resolve()
+        doc.add_root(tabs, {sync: false})
+        return {updates, subscribed: doc._callbacks.has(view._on_document_change)}
+    }''')
+    assert result == {'updates': 0, 'subscribed': False}
+    expect(page.locator('.bk-Canvas')).to_be_visible()
+    assert page.evaluate('window.lastRange') is None
+    page.evaluate("Bokeh.index.query_one(v => v.model.type.endsWith('Tabs')).model.tabs[0].child.x_range.end = 9")
+    page.locator('.bk-tab').last.click()
+    page.wait_for_function('window.lastRange === 9')
+
+
 def test_tabs_removed_plot_does_not_receive_range_on_activation(page):
     visible = figure(width=200, height=100, x_range=(0, 3))
     visible.line([0, 1], [0, 1])

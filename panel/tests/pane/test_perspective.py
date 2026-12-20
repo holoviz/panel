@@ -215,6 +215,30 @@ def test_perspective_pandas_stream_into_empty(document, comm, stream):
     assert list(model.source.data['a']) == [1]
 
 
+@pytest.mark.parametrize('kind', ['scalar', 'series', 'columns'])
+@pytest.mark.parametrize('initial, rollover', [([], 1), ([1, 2], 1), ([1, 2], 2)])
+def test_perspective_pandas_row_rollover(document, comm, kind, initial, rollover):
+    pd = pytest.importorskip('pandas')
+    frame = pd.DataFrame({'a': initial}, index=pd.Index(initial, name='row', dtype='int64'), dtype='int64')
+    psp = Perspective(frame)
+    models = [psp.get_root(document, comm) for _ in range(2)]
+    row = {'scalar': {'a': 3}, 'series': pd.Series({'a': 3}), 'columns': {'a': [3]}}
+
+    psp.stream(row[kind], rollover=rollover)
+
+    models.append(psp.get_root(document, comm))
+    expected = (initial + [3])[-rollover:]
+    index = expected.copy() if initial else [0]
+    assert list(psp.object['a']) == expected
+    assert list(psp.object.index) == index
+    psp.patch({'a': [(0, 10)]})
+    expected[0] = 10
+    assert list(psp.object['a']) == expected
+    for model in models:
+        assert list(model.source.data['row']) == index
+        assert list(model.source.data['a']) == expected
+
+
 def test_perspective_pandas_patch_does_not_write_streamed_columns(document, comm):
     psp = Perspective(_pandas_frame({'a': [1, 2]}))
     model = psp.get_root(document, comm)
@@ -241,6 +265,34 @@ def test_perspective_object_replaces_data_once(document):
 
     assert model.source.data == {'a': [3]}
     assert len([e for e in events if isinstance(e, ColumnDataChangedEvent)]) == 1
+
+
+def test_perspective_pandas_queued_shrink(server_document):
+    from bokeh.document import Document
+    from bokeh.document.events import (
+        ColumnDataChangedEvent, ColumnsStreamedEvent,
+    )
+
+    from panel.io.state import set_curdoc
+
+    psp = Perspective(_pandas_frame({'a': [0, 1, 2, 3, 4]}))
+    server_document.session_context.session = None
+    model = psp.get_root(server_document)
+    server_document.add_root(model)
+    events = []
+    server_document.on_change(events.append)
+    with set_curdoc(Document()):
+        psp.stream({'a': [5]}, rollover=3)
+        psp.stream({'a': [6]}, rollover=3)
+    callback, = server_document.session_callbacks
+    callback.callback()
+
+    replace, stream = [e for e in events if isinstance(e, (ColumnDataChangedEvent, ColumnsStreamedEvent))]
+    assert isinstance(replace, ColumnDataChangedEvent)
+    assert list(replace.data['a']) == [3, 4, 5]
+    assert isinstance(stream, ColumnsStreamedEvent)
+    assert list(stream.data['a']) == [6]
+    assert list(model.source.data['a']) == [4, 5, 6]
 
 
 def test_perspective_pandas_queued_updates(server_document):
