@@ -811,6 +811,18 @@ def _login(port):
     return session
 
 
+@pytest.mark.parametrize('endpoint', ['metadata', 'autoload.js'])
+def test_server_app_endpoint_login_redirect_with_prefix(endpoint):
+    port = serve_and_wait(
+        {'app': Markdown('# App')}, prefix='/prefix', basic_auth='secret-password',
+        cookie_secret='cookie-secret', use_xheaders=True
+    )
+    url = f'http://127.0.0.1:{port}/prefix/app/{endpoint}'
+    response = requests.get(url, headers={'X-Forwarded-Prefix': '/proxy'}, allow_redirects=False, timeout=10)
+    assert response.status_code == 302
+    assert response.headers['Location'] == f'/proxy/prefix/login?next=%2Fproxy%2Fprefix%2Fapp%2F{endpoint}'
+
+
 def test_autoload_js_credentials_follow_websocket_allowlist(port, server_implementation):
     from panel.io.server import _is_public_header
 

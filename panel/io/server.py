@@ -1729,7 +1729,7 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
         self.write(page)
 
 # Patch Bokeh Autoload handler
-class AutoloadJsHandler(BkAutoloadJsHandler):
+class AutoloadJsHandler(LoginUrlMixin, BkAutoloadJsHandler):
     ''' Implements a custom Tornado handler for the autoload JS chunk
 
     '''
@@ -1882,7 +1882,7 @@ class WSHandler(BkWSHandler):
 
 _BaseMetadataHandler = per_app_patterns[2][1] if len(per_app_patterns) > 2 else BkMetadataHandler
 
-class MetadataHandler(_BaseMetadataHandler):  # type: ignore[valid-type,misc]
+class MetadataHandler(LoginUrlMixin, _BaseMetadataHandler):  # type: ignore[valid-type,misc]
     """
     Serves the metadata of an application with the route it is reached
     on rather than the regex the route compiles to.
