@@ -44,8 +44,8 @@ def _get_location_params(protocol: str|None, host: str| None, uri: str| None)->d
             host = host.replace('::1', 'localhost')
 
         href += f'//{host}'
-        if ':' in host:
-            params['hostname'], params['port'] = host.split(':')
+        if ':' in host and not host.endswith(']'):
+            params['hostname'], params['port'] = host.rsplit(':', 1)
         else:
             params['hostname'] = host
     if uri:

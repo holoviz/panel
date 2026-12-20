@@ -322,6 +322,21 @@ def test_location_sync_param_update(location):
     assert location._synced == []
     assert location.search == ""
 
+@pytest.mark.parametrize(('host', 'hostname', 'port'), [
+    ('[::1]', '[::1]', ''),
+    ('[::1]:5006', '[::1]', '5006'),
+    ('[2001:db8::1]:8080', '[2001:db8::1]', '8080'),
+    ('localhost:5006', 'localhost', '5006'),
+    ('::ffff:127.0.0.1', '127.0.0.1', ''),
+    ('::1', 'localhost', ''),
+])
+def test_location_request_host(host, hostname, port):
+    location = Location.from_request(_RequestProxy(HTTPServerRequest(uri='/app', host=host)))
+    assert (location.hostname, location.port) == (hostname, port)
+    authority = f'{hostname}:{port}' if port else hostname
+    assert location.href == location.url(absolute=True) == f'http://{authority}/app'
+
+
 def test_server_location_populate_from_request():
     locs = []
 
