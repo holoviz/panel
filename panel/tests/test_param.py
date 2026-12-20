@@ -2730,6 +2730,34 @@ def test_param_function_skip_keeps_output(result):
     assert not pane._inner_layout.loading
 
 
+@pytest.mark.parametrize('result', [Skip, param.Undefined])
+async def test_param_function_skip_keeps_newer_run_loading(result, monkeypatch):
+    widget = LiteralInput(value='old')
+    scheduled = []
+    monkeypatch.setattr(param.parameterized, 'async_executor', scheduled.append)
+
+    def evaluate(value):
+        if value == 'old':
+            return value
+        if value == 'new':
+            return asyncio.sleep(0, result=value)
+        if value == 'overlap':
+            widget.value = 'new'
+        return result
+
+    pane = ParamFunction(bind(evaluate, widget), loading_indicator=True)
+    widget.value = 'skip'
+    assert pane.current_pane.object == 'old'
+    assert not pane._inner_layout.loading
+
+    widget.value = 'overlap'
+    loading = pane._inner_layout.loading
+    await scheduled.pop()()
+    assert loading
+    assert pane.current_pane.object == 'new'
+    assert not pane._inner_layout.loading
+
+
 def test_skip_param(document, comm):
     checkbox = Checkbox(value=False)
     button = Button()
