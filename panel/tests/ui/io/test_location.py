@@ -1,6 +1,7 @@
 import os
 import time
 
+from threading import Event
 from unittest.mock import patch
 
 import param
@@ -621,6 +622,44 @@ def test_back_and_forward_restore_unchanged_query_after_path_reset(page):
     page.go_forward()
     expect(page.locator('.markdown')).to_have_text('beta 3')
     verify_document_location({'pathname': '/app/beta', 'search': '?item=3'}, page)
+
+
+@pytest.mark.parametrize('trigger', ['navigate', 'update_query', 'back'])
+def test_location_shows_progress_during_synced_watcher(page, trigger):
+    resume = Event()
+    target = 'alpha' if trigger == 'back' else 'beta'
+
+    def app():
+        state = _Route()
+        location = pn.state.location
+        status = pn.pane.Markdown('Ready')
+        button = pn.widgets.Button(label='Next')
+        if trigger == 'navigate':
+            location.sync_path(state, '/{project}')
+            button.on_click(lambda event: location.navigate('/beta'))
+        else:
+            location.sync(state, ['project'])
+            button.on_click(lambda event: location.update_query(project='beta'))
+
+        def load(event):
+            if event.new == target:
+                status.object = f'Loading {target}'
+                resume.wait(timeout=15)
+            status.object = f'Loaded {event.new}'
+
+        state.param.watch(load, 'project')
+        return pn.Column(button, status)
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app?project=alpha')
+    try:
+        page.get_by_role('button', name='Next').click()
+        if trigger == 'back':
+            verify_document_location({'search': '?project=beta'}, page)
+            page.go_back()
+        expect(page.get_by_text(f'Loading {target}', exact=True)).to_be_visible()
+    finally:
+        resume.set()
+    expect(page.locator('.markdown')).to_have_text(f'Loaded {target}')
 
 
 def test_back_query_redirect_is_app_navigation(page):

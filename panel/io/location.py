@@ -19,7 +19,7 @@ from ..models.location import Location as _BkLocation
 from ..reactive import Syncable
 from ..util import edit_readonly, isIn as is_in, parse_query
 from .cache import is_equal
-from .document import create_doc_if_none_exists, unlocked
+from .document import create_doc_if_none_exists
 from .proxy import normalize_root_path
 from .routes import subpath_param
 from .state import set_curdoc, state
@@ -335,6 +335,7 @@ class Location(Syncable):
         self._synced: list[_QuerySync] = []
         self._sync_watchers: dict[int, param.parameterized.Watcher] = {}
         self._redirects: list[Callable[[], None]] | None = None
+        self._url_events: dict[str, param.parameterized.Event] = {}
         self._syncing = False
         # None outside a URL write, False for a push and True for a replacement.
         self._replace: bool | None = None
@@ -469,22 +470,25 @@ class Location(Syncable):
         changed = {e.name for e in events if e.old != e.new or e.type == 'triggered'}
         if not changed:
             return
-        if self._syncing or changed.isdisjoint(('pathname', 'search')):
+        if changed.isdisjoint(('pathname', 'search', 'hash')):
             super()._param_change(*events)
             return
-        changes = {e.name: e.new for e in events if e.name in ('pathname', 'search')}
-        if 'pathname' in changes and self._reporting_loaded_path():
-            self._loaded_pathname = changes['pathname']
-        if self.navigating and 'pathname' in changes:
-            # Bokeh only sends the fields that changed on Back or Forward.
-            changes.setdefault('search', self.search)
-        if 'search' in changes:
-            self._supplied_query = set(self._raw_query(changes['search']))
         replace = self._replace
         if replace is None and not self._param__private.syncing:
             replace = False
         with self._url_transaction(replace):
-            super()._param_change(*events)
+            # Only batch Location writes so watchers can display progress while they run.
+            self._url_events.update((e.name, e) for e in events)
+            if self._syncing or changed.isdisjoint(('pathname', 'search')):
+                return
+            changes = {e.name: e.new for e in events if e.name in ('pathname', 'search')}
+            if 'pathname' in changes and self._reporting_loaded_path():
+                self._loaded_pathname = changes['pathname']
+            if self.navigating and 'pathname' in changes:
+                # Bokeh only sends the fields that changed on Back or Forward.
+                changes.setdefault('search', self.search)
+            if 'search' in changes:
+                self._supplied_query = set(self._raw_query(changes['search']))
             self._apply_url(**changes)
 
     @contextmanager
@@ -495,21 +499,24 @@ class Location(Syncable):
                 self._replace = replace
             yield
             return
-        # Send one patch even if the socket is busy or the document is held.
-        with unlocked():
-            self._replace = replace
-            self._redirects = []
+        self._replace = replace
+        self._redirects = []
+        try:
+            yield
+            for _ in range(10):
+                if not self._redirects:
+                    break
+                redirect = self._redirects.pop(0)
+                redirect()
+            if self._redirects:
+                log.warning("Stopped after 10 consecutive URL redirects.")
+        finally:
+            self._redirects = None
+            events, self._url_events = self._url_events, {}
             try:
-                yield
-                for _ in range(10):
-                    if not self._redirects:
-                        break
-                    redirect = self._redirects.pop(0)
-                    redirect()
-                if self._redirects:
-                    log.warning("Stopped after 10 consecutive URL redirects.")
+                if events:
+                    super()._param_change(*events.values())
             finally:
-                self._redirects = None
                 self._replace = None
 
     def _apply_url(

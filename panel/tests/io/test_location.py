@@ -1042,6 +1042,8 @@ def test_location_navigate_from_synced_watcher(initial):
     location.sync(obj, ['item'])
     doc = Document()
     model = location.get_root(doc)
+    paths = []
+    model.on_change('pathname', lambda attr, old, new: paths.append(new))
     with set_curdoc(doc):
         location.sync_path(obj, '/{project}')
         if not initial:
@@ -1049,7 +1051,7 @@ def test_location_navigate_from_synced_watcher(initial):
     assert (obj.project, obj.item) == ('login', 3)
     assert model.pathname == location.pathname == '/app/login'
     assert model.search == location.search == '?item=3'
-    # A standalone view writes the push and redirect in one microtask.
+    assert paths == ['/app/login']
     assert model.replace is initial
     obj.project = 'public'
     assert model.replace is False
