@@ -17,6 +17,7 @@ pytest.importorskip("httpx")
 import anyio
 
 from bokeh.server.asgi import BokehASGI, _ASGIWebSocketTransport
+from bokeh.settings import settings
 from starlette.testclient import TestClient
 from tornado.web import StaticFileHandler
 
@@ -205,6 +206,7 @@ def directory_app(tmp_path):
 def test_asgi_static_cache(asgi_client, directory_app, url, subpaths):
     route = '/app' if url.startswith('/app/') else '/'
     with asgi_client({route: directory_app}, subpaths=subpaths, static_dirs={'assets': str(ASSETS)}) as client:
+        client.headers['Accept-Encoding'] = 'identity'
         response = client.get(url)
         assert response.status_code == 200
         etag = response.headers['etag']
@@ -231,8 +233,83 @@ def test_asgi_static_cache(asgi_client, directory_app, url, subpaths):
 
 def test_asgi_bokehjs_etag(asgi_client):
     with asgi_client() as client:
-        response = client.get('/static/js/bokeh.min.js')
+        response = client.get('/static/js/bokeh.min.js', headers={'Accept-Encoding': 'identity'})
     assert response.headers['etag'] == f'"{hashlib.sha512(response.content).hexdigest()}"'
+
+
+@pytest.mark.parametrize('delegated', [False, True])
+def test_asgi_static_gzip(asgi_client, monkeypatch, delegated):
+    """Bokeh's request-aware static routes must negotiate the same variants as Panel's."""
+    async def global_static(self, route, request, send):
+        await self._serve_static(send, settings.bokehjs_path(), route.removeprefix('/static/'), request)
+
+    monkeypatch.setattr('panel.io.asgi._BOKEH_STATIC_REQUEST', delegated)
+    if delegated:
+        monkeypatch.setattr(BokehASGI, '_global_static', global_static)
+    url = '/static/js/bokeh.min.js?v=42'
+    with asgi_client() as client:
+        plain = client.get(url, headers={'Accept-Encoding': 'identity'})
+        client.headers['Accept-Encoding'] = 'br, GZip;q=0.8'
+        compressed = client.get(url, headers={'If-None-Match': plain.headers['etag']})
+        assert compressed.status_code == 200
+        assert compressed.headers['content-encoding'] == 'gzip'
+        assert int(compressed.headers['content-length']) < len(plain.content)
+        assert compressed.content == plain.content
+        assert compressed.headers['content-type'] == plain.headers['content-type']
+        assert compressed.headers['etag'] != plain.headers['etag']
+        head = client.head(url)
+        assert head.content == b''
+        assert head.headers['content-length'] == compressed.headers['content-length']
+        assert head.headers['content-encoding'] == 'gzip'
+        assert head.headers['etag'] == compressed.headers['etag']
+        cached = client.get(url, headers={'If-None-Match': head.headers['etag']})
+        assert cached.status_code == 304
+        assert cached.content == b''
+        assert 'content-length' not in cached.headers
+        for response in (plain, compressed, head, cached):
+            assert response.headers.get_list('vary') == ['Accept-Encoding']
+            assert response.headers.get_list('cache-control') == [f'max-age={StaticFileHandler.CACHE_MAX_AGE}']
+
+
+def test_asgi_static_gzip_invalidation(asgi_client, tmp_path, monkeypatch):
+    path = tmp_path / 'style.css'
+    path.write_text('body {}\n' * 200)
+    with asgi_client(static_dirs={'assets': str(tmp_path)}) as client:
+        client.headers['Accept-Encoding'] = 'gzip'
+        url = '/assets/style.css'
+        response = client.get(url)
+        assert response.headers['content-encoding'] == 'gzip'
+        with monkeypatch.context() as patch:
+            patch.setattr('panel.io.asgi.gzip.compress', lambda *args, **kwargs: pytest.fail('recompressed'))
+            assert client.get(url).content == response.content
+        for headers in ({'Accept-Encoding': 'gzip;q=0, *;q=1'}, {'Accept-Encoding': 'notgzip'}, {'Range': 'bytes=0-10'}):
+            assert 'content-encoding' not in client.get(url, headers=headers).headers
+        path.write_text('div {}\n' * 200)
+        updated = client.get(url, headers={'If-None-Match': response.headers['etag']})
+        assert updated.text == path.read_text()
+        assert updated.headers['etag'] != response.headers['etag']
+        assert updated.headers['content-encoding'] == 'gzip'
+
+
+@pytest.mark.parametrize(('name', 'size'), [('small.css', 80), ('image.png', 2048), ('large.js', 8192)])
+def test_asgi_static_uncompressed(asgi_client, tmp_path, monkeypatch, name, size):
+    monkeypatch.setattr('panel.io.asgi._MAX_BUFFERED_STATIC_SIZE', 4096)
+    (tmp_path / name).write_bytes(b'x' * size)
+    with asgi_client(static_dirs={'assets': str(tmp_path)}) as client:
+        response = client.get(f'/assets/{name}', headers={'Accept-Encoding': 'gzip'})
+        assert 'content-encoding' not in response.headers
+        assert response.content == b'x' * size
+
+
+def test_asgi_static_gzip_symlink(asgi_client, tmp_path):
+    root = tmp_path / 'assets'
+    root.mkdir()
+    outside = tmp_path / 'outside.css'
+    outside.write_text('body {}\n' * 200)
+    (root / 'style.css').symlink_to(outside)
+    with asgi_client(static_dirs={'assets': str(root)}) as client:
+        headers = {'Accept-Encoding': 'gzip', 'If-None-Match': '*'}
+        assert client.get('/assets/style.css', headers=headers).status_code == 404
 
 
 @pytest.mark.parametrize('url', [
