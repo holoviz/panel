@@ -1,3 +1,4 @@
+import asyncio
 import datetime as dt
 import gc
 import pathlib
@@ -39,6 +40,17 @@ def location():
         loc.search = ""
         loc.hash = ""
     return loc
+
+
+@pytest.fixture
+def location_document(server_document):
+    context = server_document.session_context
+    context.server_context = None
+    # Mock's own RLock lacks locked() before Python 3.14, unlike Bokeh's session lock.
+    context.session._lock = asyncio.Lock()
+    context.session._subscribed_connections = set()
+    context.session._pending_writes = []
+    return server_document
 
 
 class SyncParameterized(param.Parameterized):
@@ -92,18 +104,14 @@ def test_location_query_params_omits_blank_values(location):
 
 
 @pytest.mark.parametrize('from_request, values', [(False, [2]), (True, [2]), (True, [2, 1])])
-async def test_location_initial_query_does_not_overwrite_onload(server_document, location, from_request, values):
+async def test_location_initial_query_does_not_overwrite_onload(location_document, location, from_request, values):
     """A delayed startup restore must not replace an onload push, even to the same URL."""
-    context = server_document.session_context
-    context.server_context = None
-    context.session._subscribed_connections = set()
-    context.session._pending_writes = []
     if from_request:
-        context.request = _request_proxy('/app')
+        location_document.session_context.request = _request_proxy('/app')
         location = state.location
     obj = SyncParameterized(integer=1)
     location.sync(obj, ['integer'])
-    model = location.get_root(server_document)
+    model = location.get_root(location_document)
 
     def onload():
         for value in values:
@@ -111,12 +119,12 @@ async def test_location_initial_query_does_not_overwrite_onload(server_document,
 
     state.onload(onload)
     model.search = ''
-    timeout, = server_document.session_callbacks
+    timeout, = location_document.session_callbacks
     await timeout.callback()
-    pending = server_document.session_callbacks
+    pending = location_document.session_callbacks
     if from_request:
         assert pending
-    state._on_load(server_document)
+    state._on_load(location_document)
     expected = f'?integer={values[-1]}'
     assert model.search == expected
     for callback in pending:
@@ -127,24 +135,20 @@ async def test_location_initial_query_does_not_overwrite_onload(server_document,
 
 
 @pytest.mark.parametrize('onload', [False, True])
-async def test_location_initial_query_keeps_construction_changes(server_document, onload):
-    context = server_document.session_context
-    context.request = _request_proxy('/app?q=1&other=03')
-    context.server_context = None
-    context.session._subscribed_connections = set()
-    context.session._pending_writes = []
+async def test_location_initial_query_keeps_construction_changes(location_document, onload):
+    location_document.session_context.request = _request_proxy('/app?q=1&other=03')
     location = state.location
     obj = SyncParameterized()
     location.sync(obj, {'integer': 'q'})
     assert obj.integer == 1
     obj.integer = 2
-    model = location.get_root(server_document)
+    model = location.get_root(location_document)
     model.search = '?q=1&other=03'
-    timeout, = server_document.session_callbacks
+    timeout, = location_document.session_callbacks
     if onload:
-        state._on_load(server_document)
+        state._on_load(location_document)
     await timeout.callback()
-    for callback in server_document.session_callbacks:
+    for callback in location_document.session_callbacks:
         callback.callback()
     assert obj.integer == 2
     assert model.search == location.search == '?q=2&other=03'
