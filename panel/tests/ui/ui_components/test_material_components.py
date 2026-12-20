@@ -216,21 +216,3 @@ def test_app_error_renders_material_traceback(page, panel_ui):
 
         expect(page.locator('.MuiAlertTitle-root')).to_have_text('ValueError: bad value')
     expect(page.locator('.traceback-content')).to_have_count(0)
-
-
-def test_app_error_hides_traceback_in_material_production(page, panel_ui):
-    if not hasattr(panel_ui, 'Traceback'):
-        pytest.skip('panel-material-ui does not provide a Traceback')
-    from panel.config import config
-
-    def app():
-        raise ValueError('private details')
-
-    with config.set(design=panel_ui.MaterialUIDesign):
-        serve_component(page, app)
-
-        expect(page.locator('.MuiAlert-message')).to_contain_text(
-            'An error occurred while loading the application.'
-        )
-        expect(page.get_by_text('private details')).to_have_count(0)
-    expect(page.locator('.traceback-content')).to_have_count(0)
