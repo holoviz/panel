@@ -9,8 +9,8 @@ from playwright.sync_api import expect
 from panel.chat import ChatAreaInput, ChatInterface, ChatMessage
 from panel.layout import Column
 from panel.pane import SVG, Markdown
-from panel.tests.util import serve_component
-from panel.widgets import Checkbox, TextAreaInput
+from panel.tests.util import serve_component, wait_until
+from panel.widgets import Checkbox, FileInput, TextAreaInput
 
 pytestmark = [pytest.mark.ui, pytest.mark.internet]
 
@@ -161,6 +161,19 @@ def test_chat_interface_adaptive(page):
     assert message_count < 8, f"Expected less than 8 messages, got {message_count}"
 
 
+def test_chat_interface_enter_after_button_rebuild(page):
+    chat = ChatInterface(reset_on_send=False)
+    for icon in ("check", "send"):
+        chat.button_properties = {"send": {"icon": icon}}
+    serve_component(page, chat)
+
+    chat_input = page.locator(".bk-input").first
+    chat_input.fill("Hello")
+    chat_input.press("Enter")
+    expect(page.locator(".message")).to_have_text(["Hello"])
+    assert len(chat.objects) == 1
+
+
 def test_chat_interface_queue(page):
     released = []
 
@@ -203,6 +216,40 @@ def test_chat_interface_queue(page):
     expect(page.locator(".message").nth(3)).to_contain_text("Re: Second")
     expect(page.get_by_role("button", name="Stop")).to_be_hidden()
     assert chat_interface.queued == []
+
+
+def test_chat_interface_queued_upload_with_caption(page):
+    async def callback(contents):
+        if contents == "First":
+            await asyncio.Event().wait()
+        return "Received: " + ", ".join(pane.object for pane in contents)
+
+    upload = FileInput(label="Upload")
+    chat = ChatInterface(
+        widgets=[ChatAreaInput(label="Text"), upload], when_busy="queue",
+        callback=callback, placeholder_threshold=0,
+    )
+    serve_component(page, chat)
+    chat_input = page.locator("textarea.bk-input")
+    chat_input.fill("First")
+    chat_input.press("Enter")
+    stop = page.get_by_role("button", name="Stop")
+    expect(stop).to_be_visible()
+
+    page.get_by_text("Upload", exact=True).click()
+    page.locator('input[type="file"]').set_input_files({
+        "name": "note.txt", "mimeType": "text/plain", "buffer": b"Hello",
+    })
+    wait_until(lambda: upload.value == b"Hello", page)
+    page.get_by_role("button", name="Send").click()
+    expect(page.get_by_text("Queued note.txt")).to_be_visible()
+    stop.click()
+    expect(stop).to_be_hidden()
+
+    page.get_by_text("Text", exact=True).click()
+    chat_input.fill("Caption")
+    chat_input.press("Enter")
+    expect(page.locator(".message")).to_have_text(["First", "Hello", "Caption", "Received: Hello, Caption"])
 
 
 def test_chat_interface_exception_renders_classic_alert(page):

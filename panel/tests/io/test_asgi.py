@@ -190,6 +190,7 @@ def directory_app(tmp_path):
     return build_single_handler_application(str(tmp_path))
 
 
+@pytest.mark.parametrize('subpaths', [False, True])
 @pytest.mark.parametrize('url', [
     '/static/js/bokeh.min.js',
     '/static/extensions/panel/css/markdown.css',
@@ -201,9 +202,9 @@ def directory_app(tmp_path):
     '/app/static/style.css',
     '/static/style.css',
 ])
-def test_asgi_static_cache(asgi_client, directory_app, url):
+def test_asgi_static_cache(asgi_client, directory_app, url, subpaths):
     route = '/app' if url.startswith('/app/') else '/'
-    with asgi_client({route: directory_app}, static_dirs={'assets': str(ASSETS)}) as client:
+    with asgi_client({route: directory_app}, subpaths=subpaths, static_dirs={'assets': str(ASSETS)}) as client:
         response = client.get(url)
         assert response.status_code == 200
         etag = response.headers['etag']
@@ -237,6 +238,7 @@ def test_asgi_bokehjs_etag(asgi_client):
 @pytest.mark.parametrize('url', [
     '/static/js/bokeh.min.js?v=42',
     '/static/extensions/panel/css/markdown.css?v=42',
+    '/static/style.css?v=42',
     '/app/static/style.css?v=42',
     '/assets/custom.css?v=42',
     '/static/extensions/panel/pkg@1.2.3/style.css',
@@ -253,12 +255,16 @@ def test_asgi_defers_static_cache_to_bokeh(asgi_client, directory_app, monkeypat
         await self._response(send, 304 if cached else 200, b'', 'text/plain', extra_headers=headers)
 
     async def global_static(self, route, request, send):
+        assert route.startswith(('/static/js/', '/static/extensions/'))
         assert route == url.split('?')[0]
         await respond(self, request, send)
 
     async def application_static(self, context, suffix, request, send):
         assert context.application.static_path == directory_app.static_path
-        assert f'/app{suffix}' == url.split('?')[0]
+        if route == '/':
+            assert suffix == '/static/style.css'
+        else:
+            assert f'/app{suffix}' == url.split('?')[0]
         await respond(self, request, send)
 
     async def serve_static(self, send, root, relative, request=None, *, head=None):
@@ -271,7 +277,7 @@ def test_asgi_defers_static_cache_to_bokeh(asgi_client, directory_app, monkeypat
     monkeypatch.setattr(BokehASGI, '_serve_static', serve_static)
     monkeypatch.setattr('panel.io.asgi._BOKEH_STATIC_REQUEST', True, raising=False)
     route = '/app' if url.startswith('/app/') else '/'
-    with asgi_client({route: directory_app}, static_dirs={'assets': str(ASSETS)}) as client:
+    with asgi_client({route: directory_app}, subpaths=True, static_dirs={'assets': str(ASSETS)}) as client:
         response = client.get(url)
         assert response.status_code == 200
         cached = client.head(url, headers={'If-None-Match': response.headers['etag']})
@@ -471,6 +477,24 @@ def test_asgi_root_path(asgi_apps):
         assert r.status_code == 200
         assert 'src="static/js/bokeh.min.js"' in r.text
         assert client.get('/mounted/static/js/bokeh.min.js').status_code == 200
+
+
+@pytest.mark.parametrize('root_path, prefix', [('', '/p'), ('/mounted', ''), ('/mounted', '/p')])
+def test_asgi_document_trailing_slash(asgi_apps, root_path, prefix):
+    paths = []
+
+    def app():
+        paths.append((state.base_url, state.rel_path))
+        return markdown_app()
+
+    base = f'{root_path}{prefix}/'
+    asgi = asgi_apps({'/sales': app}, prefix=prefix)
+    with TestClient(asgi, root_path=root_path) as client:
+        assert client.get(f'{base}sales').status_code == 200
+        token = _token(client, f'{base}sales/')
+        with client.websocket_connect(f'{base}sales/ws', subprotocols=['bokeh', token]) as ws:
+            assert _receive(ws)[0] == 'ACK'
+    assert paths == [(base, ''), (base, '..')]
 
 
 def test_asgi_wildcard_route_params(asgi_client):

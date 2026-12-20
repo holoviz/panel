@@ -368,6 +368,32 @@ class TestChatInterface:
         assert chat_interface.objects[1].object == "This should show"
         assert len(chat_interface.objects) == 2
 
+    @pytest.mark.parametrize("reset_on_send", [True, False])
+    def test_auto_send_uses_only_current_callback(self, reset_on_send):
+        calls = []
+        chat = ChatInterface(reset_on_send=reset_on_send)
+        chat.button_properties = {"send": {"callback": lambda *_: calls.append("old")}}
+        chat.button_properties = {"send": {"callback": lambda *_: calls.append("new")}}
+        chat.active_widget.value = "Hello"
+
+        assert calls == ["new"]
+        assert [m.object for m in chat.objects] == ["Hello"]
+        assert chat.active_widget.value == ("" if reset_on_send else "Hello")
+
+    def test_auto_send_detaches_only_its_own_watcher(self):
+        widget = TextInput()
+        values = []
+        widget.param.watch(lambda event: values.append(event.new), "value")
+        chat = ChatInterface(widgets=[widget], reset_on_send=False)
+        chat.widgets = [TextAreaInput(value="draft")]
+        widget.value = "removed"
+        assert not chat.objects
+
+        chat.widgets = [widget]
+        widget.value = "reused"
+        assert [m.object for m in chat.objects] == ["reused"]
+        assert values == ["removed", "reused"]
+
     def test_button_properties_new_button_missing_callback(self, chat_interface):
         chat_interface.widgets = TextAreaInput()
         with pytest.raises(ValueError, match="A 'callback' key is required for"):
@@ -850,6 +876,21 @@ class TestChatInterfaceQueue:
         assert chat_interface.objects[2].user == "User"
         gate.set()
         await async_wait_until(lambda: chat_interface.objects[-1].object == "Re: B")
+
+    async def test_queued_upload_preview(self, chat_interface, gate):
+        chat_interface.widgets = [FileInput()]
+        chat_interface.send("First")
+        await async_wait_until(lambda: chat_interface.disabled)
+        chat_interface.active_widget.param.update(
+            filename="<note>&.txt", mime_type="text/plain", value=b"Hello",
+        )
+        chat_interface._click_send()
+        assert chat_interface.queued[0].text == ""
+        assert "&lt;note&gt;&amp;.txt" in chat_interface._queued_display[0][0].object
+        gate.set()
+        await async_wait_until(lambda: not chat_interface.queued)
+        gate.set()
+        await async_wait_until(lambda: not chat_interface.disabled)
 
     async def test_queued_display(self, chat_interface, gate):
         display = chat_interface._queued_display
