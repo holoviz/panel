@@ -33,6 +33,21 @@ export class JSONView extends PanelMarkupView {
     } else {
       rendered.style.cssText = style
     }
+    // The formatter adds rows lazily when a node is expanded.
+    const observer = new MutationObserver((mutations) => {
+      for (const {addedNodes} of mutations) {
+        for (const row of addedNodes) {
+          if (!(row instanceof Element)) {
+            continue
+          }
+          for (const link of row.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+            link.target = "_blank"
+            link.rel = "noopener noreferrer"
+          }
+        }
+      }
+    })
+    observer.observe(this.container, {childList: true, subtree: true})
     this.container.append(rendered)
   }
 }

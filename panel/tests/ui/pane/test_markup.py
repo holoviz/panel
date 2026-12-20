@@ -16,7 +16,7 @@ from panel.layout import Column, Row
 from panel.models import HTML
 from panel.models.markup import HTMLStreamEvent
 from panel.pane import (
-    HTML as HTMLPane, Alert, DataFrame, Markdown, Str,
+    HTML as HTMLPane, JSON, Alert, DataFrame, Markdown, Str,
 )
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import Button
@@ -39,6 +39,30 @@ def test_dataframe_header_justify(page, justify, alignment):
     pane.text_align = 'center'
     expect(page.locator('.panel-df tbody td').first).to_have_css('text-align', 'center')
     expect(page.locator('.panel-df thead th').nth(1)).to_have_css('text-align', alignment)
+
+
+def test_json_links_open_in_new_tab(page):
+    url = 'https://example.com/download'
+    page.context.route(url, lambda route: route.fulfill(body='Download'))
+    pane = JSON({'url': 'https://example.com/', 'nested': {'url': url}}, depth=1)
+    button = Button(label='Check connection')
+    serve_component(page, Column(pane, button))
+    app_url = page.url
+
+    links = page.get_by_role('link')
+    expect(links).to_have_count(1)
+    page.get_by_text('nested:', exact=True).click()
+    expect(links).to_have_count(2)
+    for link in links.all():
+        expect(link).to_have_attribute('target', '_blank')
+        expect(link).to_have_attribute('rel', 'noopener noreferrer')
+
+    with page.expect_popup() as popup:
+        page.locator(f'a[href="{url}"]').click()
+    expect(popup.value).to_have_url(url)
+    expect(page).to_have_url(app_url)
+    page.get_by_role('button', name='Check connection').click()
+    wait_until(lambda: button.clicks == 1, page)
 
 
 def test_update_markdown_pane(page):
