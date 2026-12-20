@@ -9,7 +9,7 @@ import re
 import typing as t
 import urllib.parse as urlparse
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import partial
 
 import param
@@ -338,9 +338,8 @@ class Location(Syncable):
         self._reserved_warned: set[str] = set()
         # The pathname of the page as the browser loaded it
         self._loaded_pathname: str | None = None
-        self.param.watch(self._update_synced, ['search'])
         self.param.watch(self._record_loaded_pathname, ['pathname'])
-        self.param.watch(self._update_path_synced, ['pathname'])
+        self.param.watch(self._update_synced, ['pathname', 'search'], onlychanged=False)
 
     def _update_properties(self, *events: param.parameterized.Event, doc: Document) -> dict[str, t.Any]:
         # A queued echo of the page's initial URL can run after onload has changed it.
@@ -436,11 +435,37 @@ class Location(Syncable):
         if ref is not None:
             state._views.pop(ref, None)
 
-    def _update_synced(self, event: param.parameterized.Event | None = None) -> None:
+    def _update_synced(self, *events: param.parameterized.Event) -> None:
+        self._apply_url(**{event.name: event.new for event in events})
+
+    def _apply_url(self, pathname: str | None = None, search: str | None = None) -> None:
         if self._syncing:
             return
-        query_params = parse_query(self.search, keep_blank_values=True)
-        raw_params = self._raw_query()
+        applied: dict[int, dict[str, t.Any]] = {}
+        touched = None
+        with ExitStack() as stack:
+            if pathname is not None and (route := self._path_route) is not None:
+                touched = stack.enter_context(self._applying_url())
+                mapped = self._apply_path(pathname, route)
+                if mapped:
+                    applied[id(route.parameterized)] = mapped
+            if search is not None:
+                for obj, mapped, on_error in self._query_updates(search):
+                    if touched is None:
+                        touched = stack.enter_context(self._applying_url())
+                    try:
+                        _apply_url_params(obj, mapped)
+                    except Exception:
+                        if on_error:
+                            on_error(mapped)
+                    else:
+                        applied.setdefault(id(obj), {}).update(mapped)
+        if touched is not None:
+            self._write_corrections(touched, applied)
+
+    def _query_updates(self, search: str):
+        query_params = parse_query(search, keep_blank_values=True)
+        raw_params = self._raw_query(search)
         for p, parameters, _, on_error in self._synced:
             mapping = {v: k for k, v in parameters.items()}
             mapped = {}
@@ -478,13 +503,8 @@ class Location(Syncable):
 
                 if not equal:
                     mapped[pname] = v
-            with self._applying_url() as touched:
-                try:
-                    _apply_url_params(p, mapped)
-                except Exception:
-                    if on_error:
-                        on_error(mapped)
-            self._write_corrections(touched, {id(p): mapped})
+            if mapped:
+                yield p, mapped, on_error
 
     def _set_query_syncs(self, owner: param.Parameterized, synced: list[_QuerySync]) -> None:
         # One watcher sees the whole batch even when it spans several sync calls.
@@ -620,8 +640,10 @@ class Location(Syncable):
     def query_params(self) -> dict[str, t.Any]:
         return parse_query(self.search)
 
-    def _raw_query(self) -> dict[str, str]:
-        return dict(urlparse.parse_qsl(self.search[1:], keep_blank_values=True))
+    def _raw_query(self, search: str | None = None) -> dict[str, str]:
+        if search is None:
+            search = self.search
+        return dict(urlparse.parse_qsl(search[1:], keep_blank_values=True))
 
     def update_query(self, **kwargs: Mapping[str, t.Any]) -> None:
         # query_params holds parsed values, encoding those again would
@@ -685,7 +707,7 @@ class Location(Syncable):
             _check_syncable(parameterized, parameters)
         registration = _QuerySync(parameterized, parameters, replace, on_error)
         self._set_query_syncs(parameterized, [*self._synced, registration])
-        self._update_synced()
+        self._apply_url(search=self.search)
         if self._syncing:
             return
         query = {
@@ -1042,14 +1064,11 @@ class Location(Syncable):
                 _RESERVED_FIRST_SEGMENT
             )
 
-    def _update_path_synced(self, event: param.parameterized.Event | None = None) -> None:
-        route = self._path_route
-        if self._syncing or route is None:
-            return
-        values = self._route_values(self.pathname)
+    def _apply_path(self, pathname: str, route: _PathRoute) -> dict[str, t.Any] | None:
+        values = self._route_values(pathname)
         if values is None:
             self._not_found()
-            return
+            return None
         if unsafe := {name: value for name, value in values.items() if _has_dot_segment(value)}:
             self._not_found()
             if route.on_error:
@@ -1059,7 +1078,7 @@ class Location(Syncable):
                     'The path %r is not applied because it contains a "." or ".." '
                     "segment, which could leave the root of the app.", self.pathname
                 )
-            return
+            return None
         obj = route.parameterized
         mapped = {}
         for name, is_param, _ in route.segments:
@@ -1076,23 +1095,23 @@ class Location(Syncable):
             if not equal:
                 mapped[name] = value
         if not mapped:
-            return
-        if event is not None and 'pathname' in self._param__private.syncing and not self._navigated():
+            return None
+        if 'pathname' in self._param__private.syncing and not self._navigated():
             # The frontend reports the URL it loaded, which the path was
             # already applied from, so the parameters differ because the
             # app changed them since and the URL has to follow them.
             self._schedule_path_write()
-            return
-        with self._applying_url() as touched:
-            try:
-                _apply_url_params(obj, mapped)
-            except Exception as e:
-                self._not_found()
-                if route.on_error:
-                    route.on_error(mapped)
-                else:
-                    log.warning("The path %r does not map to the parameters: %s", self.pathname, e)
-        self._write_corrections(touched, {id(obj): mapped})
+            return None
+        try:
+            _apply_url_params(obj, mapped)
+        except Exception as e:
+            self._not_found()
+            if route.on_error:
+                route.on_error(mapped)
+            else:
+                log.warning("The path %r does not map to the parameters: %s", pathname, e)
+            return None
+        return mapped
 
     def _not_found(self) -> None:
         try:
@@ -1198,7 +1217,7 @@ class Location(Syncable):
             parameterized, segments, {name: getattr(parameterized, name) for name in names},
             watcher, on_error, replace
         )
-        self._update_path_synced()
+        self._apply_url(pathname=self.pathname)
 
     def unsync_path(self) -> None:
         """

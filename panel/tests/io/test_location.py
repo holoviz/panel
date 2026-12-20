@@ -686,6 +686,47 @@ def test_location_sync_mixed_batch_adds_one_history_entry(location, replace_firs
     assert model.replace is False
 
 
+@pytest.mark.parametrize('separate', [True, False])
+@pytest.mark.parametrize('query_first', [True, False])
+def test_location_sync_corrects_after_all_registrations(location, separate, query_first):
+    obj = RouteParameterized(item=5)
+    other = RouteParameterized(item=5) if separate else obj
+    obj.param.watch(lambda e: setattr(other, 'item', 1), 'project')
+    registrations = [(obj, 'project'), (other, 'item')]
+    for owner, name in reversed(registrations) if query_first else registrations:
+        location.sync(owner, [name])
+    model = location.get_root(Document())
+    location.navigate(query='project=beta&item=3')
+    assert obj.project == 'beta'
+    assert other.item == (1 if query_first else 3)
+    assert parse_query(model.search) == location.query_params == {'project': 'beta', 'item': other.item}
+
+
+@pytest.mark.parametrize('search_first', [False, True])
+@pytest.mark.parametrize('initial', [1, 3, 5])
+def test_location_sync_applies_supplied_query_after_path(search_first, initial):
+    obj = RouteParameterized(item=initial)
+    obj.param.watch(lambda e: setattr(obj, 'item', 1), 'project')
+    location = Location(pathname='/app')
+    location.sync(obj, ['item'])
+    location.sync_path(obj, '/{project}')
+    events = {'pathname': '/app/beta', 'search': '?item=3'}
+    if search_first:
+        events = dict(reversed(events.items()))
+    location._process_events(dict(events, navigation=1))
+    assert (obj.project, obj.item, location.search) == ('beta', 3, '?item=3')
+    location.navigate('/alpha')
+    assert (obj.item, location.search) == (1, '?item=1')
+
+
+def test_location_sync_corrects_recovered_sibling_of_invalid_path():
+    location = Location(pathname='/app')
+    obj = RouteParameterized(item=2)
+    location.sync_path(obj, '/{item}/{project}', on_error=lambda values: setattr(obj, 'project', 'detail'))
+    location.navigate('/bad/detail')
+    assert location.pathname == '/app/2/detail'
+
+
 def test_location_sync_writes_back_values_corrected_while_applying_url(location):
     class Corrects(param.Parameterized):
         integer = param.Integer(default=None)
