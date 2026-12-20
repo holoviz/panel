@@ -156,9 +156,25 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: holoviz-dev/holoviz_tasks/pixi-install@11eb638302f76ec64217e2eeddfb11df1f788b54 # v1.0.2
+        id: install
+        continue-on-error: true
         with:
           environments: ${{ matrix.environment }}
           opengl: true
+      - name: Retry environment setup
+        if: steps.install.outcome == 'failure'
+        run: |
+          for attempt in 1 2 3; do
+            if pixi install -e "${ENV}" --locked --concurrent-downloads 5; then
+              pixi run -e "${ENV}" install -v
+              if pixi task list -e "${ENV}" | grep -q download-data; then
+                pixi run -e "${ENV}" download-data
+              fi
+              exit 0
+            fi
+            sleep "$((attempt * 10))"
+          done
+          exit 1
       - name: Test unit
         run: |
           pixi run -e "${ENV}" test-unit $COV
