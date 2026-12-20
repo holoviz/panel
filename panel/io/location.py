@@ -349,6 +349,7 @@ class Location(Syncable):
         # The pathname of the page as the browser loaded it
         self._loaded_pathname: str | None = None
         self._request_search: str | None = None
+        self._unsync_search: str | None = None
         self.param.watch(self._record_loaded_pathname, ['pathname'])
         self.param.watch(self._update_synced, ['pathname', 'search'], onlychanged=False)
 
@@ -448,13 +449,12 @@ class Location(Syncable):
         return root
 
     def _server_destroy(self, session_context: BokehSessionContext) -> None:
-        for p, ps, _, _ in self._synced:
-            try:
-                self.unsync(p, list(ps))
-            except Exception:
-                pass
-        if self._path_route is not None:
-            self.unsync_path()
+        for watcher in self._sync_watchers.values():
+            owner = watcher.cls if watcher.inst is None else watcher.inst
+            owner.param.unwatch(watcher)
+        self._sync_watchers.clear()
+        self._synced.clear()
+        self._path_route = None
         super()._server_destroy(session_context)
 
     def _cleanup(self, root: Model | None = None) -> None:
@@ -473,20 +473,28 @@ class Location(Syncable):
         if all(e.old == e.new and e.type != 'triggered' for e in events):
             return
         changes = {e.name: e.new for e in events}
+        if (
+            self._unsync_search is not None and len(events) == 1
+            and changes.get('search') is self._unsync_search and events[0].type != 'triggered'
+        ):
+            return
         if self._navigated() and 'pathname' in changes:
             # Bokeh only sends the fields that changed on Back or Forward.
             changes.setdefault('search', self.search)
         self._apply_url(**changes)
 
-    def _apply_url(self, pathname: str | None = None, search: str | None = None) -> None:
+    def _apply_url(
+        self, pathname: str | None = None, search: str | None = None,
+        registration: _QuerySync | None = None
+    ) -> None:
         if self._syncing:
             return
         if self._redirects is not None:
-            self._apply_url_values(pathname, search)
+            self._apply_url_values(pathname, search, registration)
             return
         self._redirects = []
         try:
-            self._apply_url_values(pathname, search)
+            self._apply_url_values(pathname, search, registration)
             for _ in range(10):
                 if not self._redirects:
                     break
@@ -497,7 +505,9 @@ class Location(Syncable):
         finally:
             self._redirects = None
 
-    def _apply_url_values(self, pathname: str | None, search: str | None) -> None:
+    def _apply_url_values(
+        self, pathname: str | None, search: str | None, registration: _QuerySync | None
+    ) -> None:
         applied: dict[int, dict[str, t.Any]] = {}
         touched = None
         with ExitStack() as stack:
@@ -507,7 +517,8 @@ class Location(Syncable):
                 if mapped:
                     applied[id(route.parameterized)] = mapped
             if search is not None:
-                for obj, mapped, on_error in self._query_updates(search):
+                registrations = self._synced if registration is None else (registration,)
+                for obj, mapped, on_error in self._query_updates(search, registrations):
                     if touched is None:
                         touched = stack.enter_context(self._applying_url())
                     try:
@@ -520,9 +531,9 @@ class Location(Syncable):
         if touched is not None:
             self._write_corrections(touched, applied)
 
-    def _query_updates(self, search: str):
+    def _query_updates(self, search: str, registrations: Iterable[_QuerySync]):
         raw_params = self._raw_query(search)
-        for p, parameters, _, on_error in self._synced:
+        for p, parameters, _, on_error in registrations:
             mapping = {v: k for k, v in parameters.items()}
             mapped = {}
             for k, raw in raw_params.items():
@@ -776,7 +787,7 @@ class Location(Syncable):
             _check_syncable(parameterized, parameters)
         registration = _QuerySync(parameterized, parameters, replace, on_error)
         self._set_syncs(parameterized, [*self._synced, registration])
-        self._apply_url(search=self.search)
+        self._apply_url(search=self.search, registration=registration)
         if self._syncing:
             return
         query = {
@@ -784,8 +795,9 @@ class Location(Syncable):
             for name, key in parameters.items()
             if (value := getattr(parameterized, name)) is not None
         }
-        with self._writing_url(True):
-            self.update_query(**query)
+        if query:
+            with self._writing_url(True):
+                self.update_query(**query)
 
     def unsync(self, parameterized: param.Parameterized, parameters: list[str] | None = None) -> None:
         """
@@ -823,7 +835,12 @@ class Location(Syncable):
             k: v for k, v in self._raw_query().items()
             if k not in unsynced
         }
-        self.search = '?' + urlparse.urlencode(query) if query else ''
+        # A deferred event may include other query edits, so skip only the immediate echo.
+        self._unsync_search = '?' + urlparse.urlencode(query) if query else ''
+        try:
+            self.search = self._unsync_search
+        finally:
+            self._unsync_search = None
 
     #----------------------------------------------------------------
     # Path routing
