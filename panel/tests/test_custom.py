@@ -413,6 +413,46 @@ class ESMWithValue(ReactiveESM):
     value = param.String(default='A', doc="Test value")
 
 
+def test_esm_watcher_restores_frontend_value_across_documents(document):
+    esm = ESMWithValue(value='initial')
+    first = esm.get_root(document)
+    second = esm.get_root(Document())
+
+    def validate(event):
+        if event.old == 'initial':
+            esm.value = 'B'
+            esm.value = event.new
+
+    esm.param.watch(validate, 'value')
+    first.data.value = 'A'
+
+    assert esm.value == first.data.value == second.data.value == 'A'
+    second.data.value = 'next'
+    assert esm.value == first.data.value == second.data.value == 'next'
+
+
+def test_esm_python_update_supersedes_pending_edit(document):
+    esm = ESMWithValue(value='initial')
+    model = esm.get_root(document)
+    esm._events[document] = {'value': 'A'}
+
+    esm.value = 'B'
+    esm._change_event(document)
+
+    assert esm.value == model.data.value == 'B'
+
+
+def test_esm_matching_pending_edit_is_not_sent_back(document):
+    esm = ESMWithValue(value='initial')
+    model = esm.get_root(document)
+    esm._events[document] = {'value': 'A'}
+
+    esm.value = 'A'
+
+    assert not esm._events.get(document)
+    assert model.data.value == 'initial'
+
+
 def test_esm_python_update_not_suppressed_by_stale_frontend_event(document, comm):
     esm = ESMWithValue(value='A')
 

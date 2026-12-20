@@ -956,6 +956,7 @@ class JSInput(JSComponent):
       const inp = document.createElement('input')
       inp.id = 'input'
       inp.value = model.text
+      model.on('text', () => { inp.value = model.text })
       inp.addEventListener('change', (event) => {
         model.text = event.target.value;
       })
@@ -1014,6 +1015,27 @@ def test_gather_input(page, component):
     inp.press('Enter')
 
     wait_until(lambda: example.text == 'Foo!', page)
+
+
+def test_js_input_restores_validated_value(page):
+    component = JSInput()
+    status = JSUpdate()
+
+    def validate(event):
+        if not event.old:
+            component.text = 'checking'
+            component.text = event.new
+            status.text = 'validated'
+
+    component.param.watch(validate, 'text')
+    serve_component(page, Column(component, status))
+    inp = page.locator('#input')
+    inp.fill('accepted')
+    inp.press('Enter')
+
+    expect(page.locator('h1')).to_have_text('validated')
+    expect(inp).to_have_value('accepted', timeout=5000)
+    assert component.text == 'accepted'
 
 
 def test_react_use_state_controlled_input_keeps_caret(page):
