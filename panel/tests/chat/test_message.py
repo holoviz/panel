@@ -3,6 +3,7 @@ import os
 import pathlib
 
 from io import BytesIO
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -491,6 +492,39 @@ class TestChatMessage:
         message.edit_icon.value = True
         assert not message.edit_icon.value
         assert message.object.value == "a"
+
+    @pytest.mark.parametrize("renderers", [[], [_render_text]])
+    def test_stream_and_edit_reuse_markdown(self, renderers):
+        message = ChatMessage(object="First", renderers=renderers, show_edit_icon=True)
+        pane = message._object_panel
+        assert isinstance(pane, Markdown)
+
+        with patch.object(Markdown, "__init__", autospec=True, side_effect=Markdown.__init__) as init:
+            message.stream("\nSecond")
+            assert message._object_panel is pane
+            assert pane.object == "First\nSecond"
+            assert pane.enable_streaming
+
+            message.edit_icon.value = True
+            message._edit_area.value = "Edited\ntext"
+            message._edit_area.param.trigger("enter_pressed")
+            assert message._object_panel is pane
+            assert pane.object == "Edited\ntext"
+            assert pane.hard_line_break
+            init.assert_not_called()
+
+    def test_custom_renderer_precedes_markdown_reuse(self):
+        def render(value):
+            if value == "custom":
+                return Str(value)
+
+        message = ChatMessage(object="First", renderers=[render, _render_text])
+        pane = message._object_panel
+        message.stream(" token")
+        assert message._object_panel is pane
+        message.stream("custom", replace=True)
+        assert isinstance(message._object_panel, Str)
+        assert message._object_panel.object == "custom"
 
     @pytest.mark.parametrize("kind", ["svg", "pdf", "url"])
     def test_submit_edit_from_non_markdown_text_pane_renders_as_markdown(self, tmp_path, kind):
