@@ -84,11 +84,44 @@ async def test_stop_before_deferred_start(monkeypatch):
     cb = PeriodicCallback(callback=lambda: None, session_scoped=False)
     with ThreadPoolExecutor(1) as pool:
         pool.submit(cb.start).result(timeout=5)
+        with pytest.raises(RuntimeError, match='already started'):
+            pool.submit(cb.start).result(timeout=5)
         cb.stop()
     await asyncio.sleep(0)
     try:
         assert not cb.running
         assert cb._cb is None
+    finally:
+        cb.stop()
+
+
+@pytest.mark.parametrize('closed', [False, True])
+async def test_start_retries_after_unavailable_loop(monkeypatch, closed):
+    cb = PeriodicCallback(callback=lambda: None, count=1)
+    if closed:
+        loop = asyncio.new_event_loop()
+        loop.close()
+        with monkeypatch.context() as patch:
+            patch.setattr(state, '_document_loop', lambda doc: loop)
+            with pytest.raises(RuntimeError, match='closed'):
+                await asyncio.to_thread(cb.start)
+    else:
+        await asyncio.to_thread(cb.start)
+    assert cb._cb is None
+    cb.start()
+    await asyncio.sleep(0)
+    assert not cb.running
+
+
+async def test_lowering_count_during_callback_stops_on_same_tick():
+    def lower_count():
+        cb.count = 0
+
+    cb = PeriodicCallback(callback=lower_count, count=2)
+    cb.start()
+    try:
+        await asyncio.sleep(0)
+        assert not cb.running
     finally:
         cb.stop()
 

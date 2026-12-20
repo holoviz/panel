@@ -620,6 +620,15 @@ async def test_cancelled_timer_releases_scheduling_session(monkeypatch, worker, 
     assert ref() is None
 
 
+def test_call_later_hands_off_to_loop_without_asyncio_loop(monkeypatch):
+    loop = Mock(asyncio_loop=None)
+    loop.time.return_value = 10
+    monkeypatch.setattr(state, '_document_loop', lambda doc: loop)
+    state._call_later(1, Mock())
+    loop.add_callback.assert_called_once()
+    loop.call_at.assert_not_called()
+
+
 async def test_call_later_inherits_context_by_default():
     seen = asyncio.get_running_loop().create_future()
     doc = Document()

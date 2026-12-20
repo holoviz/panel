@@ -841,7 +841,7 @@ class _state(param.Parameterized):
             task.add_done_callback(_tasks.discard)
 
         def _schedule() -> None:
-            if running is getattr(loop, 'asyncio_loop', loop):
+            if running is not None and running is getattr(loop, 'asyncio_loop', loop):
                 loop.call_at(deadline, _run)
             elif isinstance(loop, asyncio.AbstractEventLoop):
                 loop.call_soon_threadsafe(loop.call_at, deadline, _run)

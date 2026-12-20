@@ -122,7 +122,7 @@ class PeriodicCallback(param.Parameterized):
                 _periodic_logger.info(LOG_PERIODIC_END, id(doc), function_name(callback), counter)
             with self._lock:
                 if run is self._run and (
-                    self.counter == self.count or
+                    (self.count is not None and self.counter >= self.count) or
                     (self.timeout is not None and (time.time() - self._start_time) * 1000 > self.timeout)
                 ):
                     self.stop()
@@ -195,7 +195,7 @@ class PeriodicCallback(param.Parameterized):
             self._start_callback()
 
     def _start_callback(self):
-        if self._cb is not None:
+        if self._cb is not None or self._run is not None:
             raise RuntimeError('Periodic callback has already started.')
         if not self.running:
             try:
@@ -204,19 +204,23 @@ class PeriodicCallback(param.Parameterized):
             finally:
                 self._updating = False
         self._start_time = time.time()
-        self._run = object()
+        run = object()
         if state.curdoc and state.curdoc.session_context and not state._is_pyodide and self.session_scoped:
             self._doc = state.curdoc
             # Bokeh schedules periodic callbacks in a threadsafe manner so we
             # can register directly even when initialization runs on a worker
             # thread rather than the server event loop thread.
-            self._cb = self._doc.add_periodic_callback(partial(self._periodic_callback, self._run), self.period)
+            self._cb = self._doc.add_periodic_callback(partial(self._periodic_callback, run), self.period)
         elif not state._on_loop_thread:
             # Bokeh may run locked document callbacks on an executor thread
             loop = state._document_loop(state.curdoc)
-            getattr(loop, 'asyncio_loop', loop).call_soon_threadsafe(self._start_on_loop, self._run)
+            getattr(loop, 'asyncio_loop', loop).call_soon_threadsafe(self._start_on_loop, run)
         else:
-            self._start_on_loop(self._run)
+            self._run = run
+            self._start_on_loop(run)
+            return
+        # A failed registration must leave start() retryable.
+        self._run = run
 
     def _start_on_loop(self, run):
         with self._lock:
@@ -225,6 +229,7 @@ class PeriodicCallback(param.Parameterized):
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
+                self._run = None
                 return
             # Global callbacks must not retain the session that started them.
             self._cb = loop.create_task(
@@ -249,7 +254,6 @@ class PeriodicCallback(param.Parameterized):
                 self._updating = False
         with param.discard_events(self):
             self.counter = 0
-        self._timeout = None
         if self._doc and self._cb and not state._is_pyodide:
             if self._doc._session_context:
                 self._doc.callbacks.remove_session_callback(self._cb)
