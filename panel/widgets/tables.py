@@ -45,9 +45,9 @@ from ..util.dataframe import (
     ROW_INDEX, add_row_index, all_of, coerce_frame, column_names,
     column_to_numpy, concat_rows, drop_row_index, dtype_kind, evaluate_mask,
     filter_expr, frame_from_columns, has_index, header_filter_exprs,
-    indexed_column_data, is_date, is_indexless, patch_rows, row_dict,
-    row_position_array, row_positions, set_values, sort_frame, take_rows,
-    to_column_data, to_narwhals,
+    indexed_column_data, is_date, is_indexless, numeric_header_filter,
+    patch_rows, row_dict, row_position_array, row_positions, set_values,
+    sort_frame, take_rows, to_column_data, to_narwhals,
 )
 from ..util.parameters import get_method_owner, watch_ref_weakly, watch_weakly
 from ..util.warnings import deprecated, warn
@@ -589,15 +589,18 @@ class BaseTable(ReactiveData, Widget):
         df = self.value.reset_index() if len(indexes) > 1 else self.value
         return self._get_column_definitions(fields, df)
 
+    @property
+    def _mixed_index(self) -> bool:
+        # All levels share the last index column in a hierarchical table.
+        if not self.hierarchical or len(self.indexes) < 2:
+            return False
+        levels = self.value.index.levels
+        return len({(level.dtype.kind, isdatetime(level.values)) for level in levels}) > 1
+
     def _get_column_definitions(self, col_names: list[str], df: pd.DataFrame) -> list[TableColumn]:
         indexes = self.indexes
         columns = []
-        # A hierarchical table shows every index level in the column of the
-        # last level, so levels of different kinds are displayed as text
-        mixed_index = (
-            self.hierarchical and len(indexes) > 1 and
-            len({self._column_kind(df, idx)[0] for idx in indexes}) > 1
-        )
+        mixed_index = self._mixed_index
         for col in col_names:
             kind, is_datetime, date_only = self._column_kind(df, col)
             if mixed_index and col in indexes:
@@ -1024,19 +1027,15 @@ class BaseTable(ReactiveData, Widget):
             # column has no ``.str`` accessor, so ``like`` on a date header
             # filter raised AttributeError (#4543). Compare those columns as
             # text and leave equality and range filters on the original dtype.
+            if op == 'regex':
+                raise ValueError("Regex filtering not supported.")
             if op in {'like', 'starts', 'ends', 'keywords'}:
                 if col.dtype.kind not in 'SUO':
                     col = col.astype('string')
                 if not isinstance(val, str):
                     val = str(val)
-            elif col.dtype.kind == 'b':
-                if isinstance(val, str):
-                    val = val.strip().lower() not in ('false', '0', '')
-                val = col.dtype.type(val)
-            elif col.dtype.kind in 'iu' and np.isscalar(val):
-                # Casting would truncate e.g. 1.5 to 1
-                fval = float(val)  # type: ignore[arg-type]
-                val = col.dtype.type(val) if fval.is_integer() else fval
+            elif col.dtype.kind in 'iufb':
+                op, val = numeric_header_filter(col.dtype.kind, op, val)
             elif col.dtype.kind != 'O':
                 val = col.dtype.type(val)
             if op == '=':
@@ -1075,8 +1074,6 @@ class BaseTable(ReactiveData, Widget):
                     for match in matches[1:]:
                         filt |= col.str.contains(match, case=False, regex=False)
                     filters.append(filt)
-            elif op == 'regex':
-                raise ValueError("Regex filtering not supported.")
             else:
                 raise ValueError(f"Filter type {op!r} not recognized.")
         return filters
@@ -2063,7 +2060,7 @@ class Tabulator(BaseTable):
         'selection': None, 'row_content': None, 'row_height': None,
         'text_align': None, 'header_align': None, 'header_filters': None,
         'header_tooltips': None, 'styles': 'cell_styles',
-        'title_formatters': None, 'sortable': None, 'initial_page_size': None
+        'title_formatters': None, 'sortable': None
     }
 
     _js_events: t.ClassVar[Mapping[str, str]] = {'selection': 'selection-change'}
@@ -2091,6 +2088,7 @@ class Tabulator(BaseTable):
         self._computed_styler = None
         self._child_panels = {}
         self._indexed_children = {}
+        self._data_page: int | None = None
         self._explicit_pagination = 'pagination' in params
         self._on_edit_callbacks = []
         self._on_click_callbacks = {}
@@ -2107,6 +2105,15 @@ class Tabulator(BaseTable):
         if style is not None:
             self.style._todo = style._todo
         self.param.selection.callable = self._get_selectable
+
+    def __copy__(self):
+        copied = super().__copy__()
+        copied._pending_edits = {}
+        copied._on_edit_callbacks = self._on_edit_callbacks.copy()
+        copied._on_click_callbacks = {
+            column: callbacks.copy() for column, callbacks in self._on_click_callbacks.items()
+        }
+        return copied
 
     def _update_hidden_columns(self, event):
         self.param.trigger('hidden_columns')
@@ -2160,11 +2167,26 @@ class Tabulator(BaseTable):
             p._cleanup(root)
         super()._cleanup(root)
 
+    @staticmethod
+    def _max_page(length: int, page_size: int) -> int:
+        return max(1, (length + page_size - 1) // page_size)
+
     def _process_events(self, events: dict[str, t.Any]) -> None:
         if 'expanded' in events:
             self._update_expanded(events.pop('expanded'))
         if events.get('page_size') == 0:  # page_size can't be 0
             events.pop('page_size')
+        size = events.get('page_size')
+        if (self.pagination == 'remote' and 'page' in events and size is not None
+                and 0 < size < (self.page_size or self.initial_page_size)):
+            # Param validates both values before the page_size watcher runs.
+            bounds = self.param.page.bounds
+            self.param.page.bounds = (1, self._max_page(self._length, size))
+            try:
+                return super()._process_events(events)
+            finally:
+                if self.page_size != size:
+                    self.param.page.bounds = bounds
         return super()._process_events(events)
 
     def _process_event(self, event) -> None:
@@ -2352,10 +2374,13 @@ class Tabulator(BaseTable):
 
         # If data is paginated the current view on the frontend
         # and locally are identical and both paginated
+        indexless = is_indexless(self.value)
+        value = add_row_index(self.value) if indexless else self.value
+        df = self._sort_df(self._filter_dataframe(value))
         nrows = self.page_size or self.initial_page_size
-        start = (self.page-1)*nrows
-        if is_indexless(self.value):
-            df = self._sort_df(self._filter_dataframe(add_row_index(self.value)))
+        page = max(1, min(self.page, self._max_page(len(df), nrows)))
+        start = (page-1)*nrows
+        if indexless:
             page_df = take_rows(df, slice(start, start+nrows))
             return df, {
                 k: self._process_column(v, k, page_df)
@@ -2363,8 +2388,6 @@ class Tabulator(BaseTable):
             }
 
         import pandas as pd
-        df = self._filter_dataframe(self.value)
-        df = self._sort_df(df)
         page_df = df.iloc[start: start+nrows]
         if isinstance(self.value.index, pd.MultiIndex):
             indexes = [
@@ -2613,7 +2636,7 @@ class Tabulator(BaseTable):
         self._update_max_page()
         if follow:
             length = self._length
-            last_page = max(length//nrows + bool(length%nrows), 1)
+            last_page = self._max_page(length, nrows)
             if self.page != last_page:
                 self.page = last_page
                 return
@@ -2681,24 +2704,35 @@ class Tabulator(BaseTable):
         self._update_selectable()
 
     def _update_cds(self, *events):
-        if any(event.name == 'filters' for event in events):
+        if any(e.obj is self and e.name == 'filters' for e in events):
             self._edited_indexes = []
-        page_events = ('page', 'page_size', 'sorters')
+        page_only = events and all(e.obj is self and e.name in ('page', 'page_size', 'sorters') for e in events)
         if self._updating:
             return
-        elif events and all(e.name in page_events for e in events) and self.pagination == 'local':
+        elif page_only and self.pagination == 'local':
             return
-        elif events and all(e.name in page_events for e in events) and not self.pagination:
+        elif page_only and not self.pagination:
             self._processed, _ = self._get_data()
             return
         elif self.pagination == 'remote':
+            # The clamped page is already in the source when its watchers run.
+            if (len(events) == 1 and events[0].obj is self and events[0].name == 'page' and
+                    events[0].type == 'changed' and self.page == self._data_page):
+                return
             self._processed = None
         recompute = not all(
-            e.name in ('page', 'page_size', 'pagination') for e in events
+            e.obj is self and e.name in ('page', 'page_size', 'pagination') for e in events
         )
         super()._update_cds(*events)
         if self.pagination:
             self._update_max_page()
+        if self.pagination == 'remote':
+            page = self._data_page = self.param.page.crop_to_bounds(self.page)
+            if self.page != page:
+                if any(e.obj is self and e.name == 'value' and self._indexes_changed(e.old, e.new) for e in events):
+                    self.expanded = []
+                    self._indexed_children.clear()
+                self.page = page
         self._update_selected()
         self._update_style(recompute)
         self._update_selectable()
@@ -2712,7 +2746,7 @@ class Tabulator(BaseTable):
     def _update_max_page(self):
         length = self._length
         nrows = self.page_size or self.initial_page_size
-        max_page = max(length//nrows + bool(length%nrows), 1)
+        max_page = self._max_page(length, nrows)
         self.param.page.bounds = (1, max_page)
         for ref, (model, _) in self._models.copy().items():
             self._apply_update([], {'max_page': max_page, 'row_count': length}, model, ref)
@@ -2858,7 +2892,7 @@ class Tabulator(BaseTable):
         if self.pagination:
             length = self._length
             page_size = self.page_size or self.initial_page_size
-            properties['max_page'] = max(length//page_size + bool(length % page_size), 1)
+            properties['max_page'] = self._max_page(length, page_size)
             properties['row_count'] = length
         if isinstance(self.selectable, str) and self.selectable.startswith('checkbox'):
             properties['select_mode'] = 'checkbox'
@@ -3077,7 +3111,9 @@ class Tabulator(BaseTable):
                 col_dict['titleFormatter'] = title_formatter.pop('type')
                 col_dict['titleFormatterParams'] = title_formatter
             if field in self.indexes:
-                if len(self.indexes) == 1:
+                if self._mixed_index:
+                    kind = 'O'
+                elif len(self.indexes) == 1:
                     kind = self.value.index.dtype.kind
                 else:
                     kind = self.value.index.get_level_values(self.indexes.index(field)).dtype.kind
