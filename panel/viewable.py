@@ -52,7 +52,7 @@ if t.TYPE_CHECKING:
     import os
     import threading
 
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from bokeh.model import Model
     from bokeh.resources import Resources
@@ -110,18 +110,11 @@ def _added_subtrees(
     from .custom import ReactiveESM
     from .layout.base import Panel
     select = type(changed).select
-    children: list[Viewable]
+    children: Iterable[Viewable]
     if select is Panel.select and isinstance(getattr(changed, 'objects', None), list):
         children = changed.objects  # type: ignore[attr-defined]
-    elif select is ReactiveESM.select:
-        children = []
-        for p, pobj in changed.param.objects(instance='existing').items():
-            if isinstance(pobj, Children):
-                children.extend(getattr(changed, p, None) or [])
-            elif isinstance(pobj, Child):
-                child = getattr(changed, p, None)
-                if child is not None:
-                    children.append(child)
+    elif isinstance(changed, ReactiveESM) and select is ReactiveESM.select:
+        children = changed._iter_children()
     else:
         return [changed]
     old = {id(model) for model in old_models}

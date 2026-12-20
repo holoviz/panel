@@ -329,6 +329,8 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
     _bokeh_model = _BkReactiveESM
 
+    _esm_child_params: t.ClassVar[tuple[dict[str, param.Parameter], tuple[str, ...]] | None] = None
+
     _bundle: t.ClassVar[str | os.PathLike | None] = None
 
     _constants: t.ClassVar[dict[str, t.Any]] = {}
@@ -915,6 +917,24 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         """
         self._event__callbacks[event].append(callback)
 
+    def _iter_children(self) -> Iterator[Viewable]:
+        cls = type(self)
+        params = cls.param.objects(instance=False)
+        cached = cls._esm_child_params
+        # Param replaces the class parameter mapping when a parameter is added.
+        if cached is None or cached[0] is not params:
+            # Unlike the ESM model, selection includes children hidden by _rename.
+            names = tuple(k for k, p in params.items() if isinstance(p, (Child, Children)))
+            cls._esm_child_params = (params, names)
+        else:
+            names = cached[1]
+        for name in names:
+            value = getattr(self, name)
+            if isinstance(params[name], Children):
+                yield from value or ()
+            elif value is not None:
+                yield value
+
     def select(
         self, selector: type | Callable[[Viewable], bool] | None = None
     ) -> list[Viewable]:
@@ -933,21 +953,8 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         viewables: list(Viewable)
         """
         selected = super().select(selector)
-        if (selector is None or
-            (isinstance(selector, type) and isinstance(self, selector)) or
-            (callable(selector) and not isinstance(selector, type) and selector(self))):
-            selected = [self]
-        else:
-            selected = []
-        for p, pobj in self.param.objects(instance='existing').items():
-            if isinstance(pobj, Children):
-                p_children = getattr(self, p, []) or []
-                for child in p_children:
-                    selected += child.select(selector)
-            elif isinstance(pobj, Child):
-                p_child = getattr(self, p, None)
-                if p_child is not None:
-                    selected += p_child.select(selector)
+        for child in self._iter_children():
+            selected += child.select(selector)
         return selected
 
 

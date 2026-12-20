@@ -11,6 +11,7 @@ export class LocationView extends View {
   private _idle_connected = false
   private _from_history = false
   private _flush_scheduled = false
+  private _reload_pending = false
   private _pending = false
 
   override initialize(): void {
@@ -74,7 +75,7 @@ export class LocationView extends View {
       return
     }
 
-    doc.idle.connect(() => {
+    this.connect(doc.idle, () => {
       this._idle_ready = true
       if (this._pending) {
         this._pending = false
@@ -128,7 +129,15 @@ export class LocationView extends View {
   private _write_url(replace: boolean): void {
     const url = this.url
     const path_and_search = `${window.location.pathname}${window.location.search}`
-    if (url === path_and_search + window.location.hash) {
+    const current = url === path_and_search + window.location.hash
+    if (this._reload_pending) {
+      this._reload_pending = false
+      if (current || this._push_url(url, replace)) {
+        window.location.reload()
+      }
+      return
+    }
+    if (current) {
       return
     }
     if (!this.model.reload) {
@@ -167,7 +176,9 @@ export class LocationView extends View {
     this._flush_scheduled = true
     queueMicrotask(() => {
       this._flush_scheduled = false
-      this._write_url(this.model.replace)
+      if (!this.is_destroyed) {
+        this._write_url(this.model.replace)
+      }
     })
   }
 
@@ -177,13 +188,10 @@ export class LocationView extends View {
     }
 
     if (change === "reload") {
+      this._reload_pending = this.model.reload
       if (!this.model.reload) {
         return
       }
-      if (this._push_url(this.url, false)) {
-        window.location.reload()
-      }
-      return
     }
 
     this._schedule_write()

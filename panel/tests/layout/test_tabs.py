@@ -729,6 +729,21 @@ def test_tabs_set_objects_rename_reordered(document, comm):
     assert [t.child for t in model.tabs] == [child2, child1]
 
 
+def test_tabs_replace_objects_with_repeated_child():
+    child = pn.Spacer()
+    others = [pn.Spacer() for _ in range(50)]
+    tabs = Tabs(('', child), ('Other', child), *others, active=1)
+
+    tabs.objects = [child, child, *others[:-1]]
+    assert tabs.labels[:2] == ('', '')
+    assert tabs.active == 1
+    assert tabs.param.active.bounds == (-1, 50)
+
+    tabs.objects = []
+    assert tabs.labels == ()
+    assert tabs.param.active.bounds == (-1, -1)
+
+
 def test_tabs_clone_clamps_active():
     tabs = Tabs(('a', 1), ('b', 2), ('c', 3), active=2)
     clone = tabs.clone('x')
