@@ -777,15 +777,23 @@ class _state(param.Parameterized):
                 self.param.trigger('_profiles')
 
     def _run_onload_callbacks(self, doc: Document) -> None:
+        errors = []
         while True:
             # A late registration must either join the queue or see loaded=True.
             with self._onload_lock:
                 callbacks = self._onload.pop(doc, None)
                 if callbacks is None:
                     self._loaded[doc] = True
-                    return
+                    break
             for cb, threaded in callbacks:
-                self.execute(cb, schedule='thread' if threaded else False)
+                try:
+                    self.execute(cb, schedule='thread' if threaded else False)
+                except Exception as exc:
+                    errors.append(exc)
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            raise ExceptionGroup('Errors in onload callbacks', errors)
 
     def _server_loop(self) -> IOLoop | None:
         """

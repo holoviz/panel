@@ -870,6 +870,46 @@ async def test_onload_waits_for_in_flight_browser_info(threads, monkeypatch):
     assert languages == ['en']
 
 
+@pytest.mark.parametrize('with_handler', [False, True])
+def test_onload_drains_queue_after_error(with_handler):
+    doc = _session_doc()
+    calls = []
+    errors = []
+
+    def fail():
+        state.onload(lambda: calls.append('nested'))
+        raise ValueError('failed')
+
+    handler = errors.append if with_handler else None
+    with set_curdoc(doc), config.set(exception_handler=handler):
+        state.onload(fail)
+        state.onload(lambda: calls.append('sibling'))
+        if with_handler:
+            state._on_load(doc)
+            assert list(map(str, errors)) == ['failed']
+        else:
+            with pytest.raises(ValueError, match='failed'):
+                state._on_load(doc)
+        assert state.loaded
+        state.onload(lambda: calls.append('late'))
+    assert calls == ['sibling', 'nested', 'late']
+
+
+def test_onload_reports_multiple_errors_after_loading():
+    doc = _session_doc()
+
+    def fail():
+        raise ValueError('failed')
+
+    with set_curdoc(doc):
+        state.onload(fail)
+        state.onload(fail)
+        with pytest.raises(ExceptionGroup) as exc:
+            state._on_load(doc)
+        assert list(map(str, exc.value.exceptions)) == ['failed', 'failed']
+        assert state.loaded
+
+
 def test_second_onload_does_not_mark_document_loaded_early():
     doc = _session_doc()
     with set_curdoc(doc), ThreadPoolExecutor(1) as pool:
