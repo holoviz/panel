@@ -207,6 +207,17 @@ def test_accordion_clone_drops_out_of_range_active():
     assert accordion.clone(('A', 1), active=[0]).active == [0]
 
 
+def test_accordion_replace_objects_with_repeated_child():
+    child = pn.Spacer()
+    others = [pn.Spacer() for _ in range(50)]
+    accordion = Accordion(('', child), ('Other', child), *others, active=[1])
+
+    accordion.objects = [child, pn.Spacer(name='New'), child, *others]
+
+    assert accordion.labels[:3] == ('', 'New', '')
+    assert accordion.active == [1]
+
+
 def test_accordion_labels():
     accordion = Accordion(('A', Div()), ('B', Div()))
     assert accordion.labels == ('A', 'B')

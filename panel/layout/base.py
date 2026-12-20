@@ -12,6 +12,7 @@ from collections.abc import (
     Generator, Iterable, Iterator, Mapping,
 )
 from contextlib import contextmanager
+from itertools import chain
 
 import param
 
@@ -797,6 +798,18 @@ class NamedListLike(param.Parameterized):
 
     def _update_names(self, event: param.parameterized.Event) -> None:
         if len(event.new) == len(self._names):
+            return
+        # Scans are cheaper for small lists and necessary if either side overrides equality.
+        if min(len(event.old), len(event.new)) >= 32 and all(
+            type(obj).__eq__ is object.__eq__ for obj in chain(event.old, event.new)
+        ):
+            first_index: dict[int, int] = {}
+            for i, obj in enumerate(event.old):
+                first_index.setdefault(id(obj), i)
+            self._names = [
+                self._names[index] if (index := first_index.get(id(obj))) is not None else obj.name
+                for obj in event.new
+            ]
             return
         names = []
         for obj in event.new:
