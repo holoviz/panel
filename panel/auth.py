@@ -179,8 +179,8 @@ def _decode_expiry(value: bytes | None, access_token: str) -> float | None:
     if not value:
         return None
     try:
-        expiry, digest = value.decode('utf-8').split(':', 1)
-        expiry = float(expiry)
+        expiry_text, digest = value.decode('utf-8').split(':', 1)
+        expiry = float(expiry_text)
     except (ValueError, UnicodeDecodeError):
         return None
     expected = hashlib.sha256(access_token.encode('utf-8')).hexdigest()
