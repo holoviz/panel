@@ -1,5 +1,8 @@
 import gc
+import threading
 import weakref
+
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import param
@@ -8,8 +11,8 @@ import pytest
 from bokeh.models import Div
 
 from panel.io.datamodel import create_linked_datamodel
-from panel.io.document import MockSessionContext
-from panel.io.state import state
+from panel.io.document import MockSessionContext, hold, immediate_dispatch
+from panel.io.state import set_curdoc, state
 
 
 class Linked(param.Parameterized):
@@ -49,6 +52,60 @@ def test_linked_datamodel_does_not_replay_python_changes(document, monkeypatch, 
     assert values == [1, 1, 2, 1]
     assert owner.value == 1
     assert not document.session_callbacks
+
+
+@pytest.mark.parametrize(('policy', 'setter', 'value'), [
+    ('combine', 'session', 2),
+    ('collect', None, 2),
+    ('collect', None, 1),
+])
+def test_linked_datamodel_python_write_supersedes_held_edit(document, policy, setter, value):
+    owner = Linked()
+    model = create_linked_datamodel(owner)
+    document.add_root(model)
+    changes, values = [], []
+    model.on_change('value', lambda attr, old, new: changes.append(new))
+    owner.param.watch(lambda e: values.append(e.new), 'value', onlychanged=False)
+
+    document.hold(policy)
+    model.set_from_json('value', 1, setter=setter)
+    owner.value = value
+    document.unhold()
+
+    assert owner.value == model.value == value
+    assert values == [value]
+    assert changes == ([1] if value == 1 else [1, 2])
+
+
+def test_linked_datamodel_worker_writes_during_immediate_dispatch(document, monkeypatch):
+    owner = Linked()
+    model = create_linked_datamodel(owner)
+    document.add_root(model)
+    document._session_context = lambda: MockSessionContext(document)
+    loop_thread = threading.get_ident()
+    monkeypatch.setattr(type(state), '_on_loop_thread', property(lambda self: threading.get_ident() == loop_thread))
+    values = []
+    owner.param.watch(lambda e: values.append(e.new), 'value', onlychanged=False)
+    barrier = threading.Barrier(2, timeout=5)
+
+    def worker():
+        with hold(document, 'collect'):
+            barrier.wait()
+            barrier.wait()
+            owner.value = 1
+            owner.value = 2
+
+    document.hold('collect')
+    with set_curdoc(document), ThreadPoolExecutor(1) as pool:
+        future = pool.submit(worker)
+        barrier.wait()
+        with immediate_dispatch(document):
+            barrier.wait()
+            future.result(timeout=5)
+    document.unhold()
+
+    assert values == [1, 2]
+    assert owner.value == model.value == 2
 
 
 def test_linked_datamodel_does_not_retain_root_or_model():

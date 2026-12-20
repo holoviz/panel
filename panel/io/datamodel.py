@@ -17,7 +17,7 @@ from bokeh.models import ColumnDataSource
 
 from ..reactive import Syncable
 from ..viewable import Child, Children, Viewable
-from .document import unlocked
+from .document import _IN_THREADED_HOLD, _document_hold, unlocked
 from .notebook import push
 from .state import set_curdoc, state
 
@@ -266,29 +266,33 @@ def create_linked_datamodel(obj, root=None):
         finally:
             outgoing.discard(attr)
 
+    def guard_held_events(events, model, update):
+        # A Python write supersedes earlier edits even if Bokeh emits no new event.
+        for event in events:
+            if not isinstance(event, ModelChangedEvent) or event.model is not model or event.attr not in update:
+                continue
+            invoker = event.callback_invoker
+            if invoker is None or (isinstance(invoker, partial) and invoker.func is dispatch):
+                continue
+            event.callback_invoker = partial(dispatch, event.attr, invoker)
+
     def update_model(update):
         model = model_ref()
         if model is None:
             return
         doc = model.document
+        if doc is not None:
+            entry = _document_hold(doc)
+            with entry.lock:
+                threaded = doc in _IN_THREADED_HOLD.get()
+                if doc.callbacks.hold_value or (threaded and entry.count):
+                    model.update(**update)
+                    guard_held_events(doc.callbacks._held_events, model, update)
+                    if threaded and entry.suspended is not None:
+                        guard_held_events(entry.suspended, model, update)
+                    return
         for attr, value in update.items():
-            if not doc or not doc.callbacks.hold_value:
-                dispatch(attr, setattr, model, attr, value)
-                continue
-            old = getattr(model, attr)
-            setattr(model, attr, value)
-            new = getattr(model, attr)
-            prop = model.lookup(attr).property
-            if old is new and prop.matches(new, old):
-                continue
-            # A combined event keeps only the last invoker. Guard that delivery
-            # rather than leaving a pending value that could mask a later edit.
-            for event in reversed(doc.callbacks._held_events):
-                if (isinstance(event, ModelChangedEvent) and event.model is model and
-                    event.attr == attr and event.setter is None and event.callback_invoker and
-                    (event.new is new or prop.matches(event.new, new))):
-                    event.callback_invoker = partial(dispatch, attr, event.callback_invoker)
-                    break
+            dispatch(attr, setattr, model, attr, value)
 
     def cb_param(*events):
         update = {
