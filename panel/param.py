@@ -962,7 +962,9 @@ class ParamRef(ReplacementPane):
         curdoc = state.curdoc
         has_context = bool(curdoc.session_context) if curdoc else False
         if has_context:
-            curdoc.on_session_destroyed(lambda context: cancel_task(task))
+            def cancel(context):
+                cancel_task(task)
+            curdoc.on_session_destroyed(cancel)
         try:
             if isinstance(awaitable, types.AsyncGeneratorType):
                 append_mode = self.generator_mode == 'append'
@@ -1002,6 +1004,8 @@ class ParamRef(ReplacementPane):
             if not curdoc or (has_context and curdoc.session_context):
                 raise e
         finally:
+            if has_context:
+                curdoc.session_destroyed_callbacks.discard(cancel)
             with self._update_lock:
                 if self._async_task is task:
                     self._async_task = None
@@ -1029,8 +1033,7 @@ class ParamRef(ReplacementPane):
             else:
                 try:
                     new_object = self.eval(self.object)
-                    if new_object is Skip and new_object is Undefined:
-                        self._inner_layout.loading = False
+                    if new_object is Skip or new_object is Undefined:
                         raise Skip
                 except Skip:
                     self.param.log(

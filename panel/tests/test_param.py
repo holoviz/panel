@@ -2674,6 +2674,28 @@ async def test_param_async_generator_abort(document, comm):
     assert root.children[0].text == '&lt;p&gt;6&lt;/p&gt;\n'
 
 
+@pytest.mark.parametrize('result', [Skip, param.Undefined, Skip(), None])
+def test_param_function_skip_keeps_output(result):
+    checkbox = Checkbox()
+
+    def evaluate(checked):
+        if not checked:
+            return 'keep'
+        if isinstance(result, Skip):
+            raise result
+        return result
+
+    pane = ParamFunction(bind(evaluate, checkbox), loading_indicator=True)
+    previous = pane.current_pane
+    checkbox.value = True
+    if result is None:
+        assert pane.current_pane.object is None
+    else:
+        assert pane.current_pane is previous
+        assert pane.current_pane.object == 'keep'
+    assert not pane._inner_layout.loading
+
+
 def test_skip_param(document, comm):
     checkbox = Checkbox(value=False)
     button = Button()
@@ -2867,6 +2889,64 @@ def test_param_function_current_pane():
 
     with pytest.raises(AttributeError):
         pane.current_pane = None
+
+
+@pytest.mark.parametrize('outcome', ['success', 'error', 'cancel', 'generator'])
+async def test_param_async_releases_finished_task(server_document, outcome):
+    pane = ParamFunction(bind(str, IntInput()))
+    callbacks = server_document.session_destroyed_callbacks.copy()
+
+    async def evaluate():
+        if outcome == 'error':
+            raise ValueError('failed')
+        if outcome == 'cancel':
+            raise asyncio.CancelledError
+        return 'done'
+
+    async def generate():
+        yield 'done'
+
+    work = generate() if outcome == 'generator' else evaluate()
+    task = asyncio.create_task(pane._eval_async(work, pane._run))
+    ref = weakref.ref(task)
+    if outcome == 'error':
+        with pytest.raises(ValueError, match='failed'):
+            await task
+    elif outcome == 'cancel':
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        await task
+        assert pane.current_pane.object == 'done'
+    del task
+    await asyncio.sleep(0)
+    gc.collect()
+    assert server_document.session_destroyed_callbacks == callbacks
+    assert ref() is None
+
+
+async def test_param_async_replacement_remains_cancellable(server_document):
+    pane = ParamFunction(bind(str, IntInput()))
+    callbacks = server_document.session_destroyed_callbacks.copy()
+    started = asyncio.Event()
+
+    async def wait():
+        started.set()
+        await asyncio.Event().wait()
+
+    first = asyncio.create_task(pane._eval_async(wait(), pane._run))
+    await started.wait()
+    pane._run += 1
+    second = asyncio.create_task(pane._eval_async(wait(), pane._run))
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    pending = server_document.session_destroyed_callbacks - callbacks
+    for callback in pending:
+        callback(server_document.session_context)
+    with pytest.raises(asyncio.CancelledError):
+        await second
+    assert len(pending) == 1
+    assert server_document.session_destroyed_callbacks == callbacks
 
 
 async def test_stale_coroutine_started_late_does_not_cancel_newer_result():
