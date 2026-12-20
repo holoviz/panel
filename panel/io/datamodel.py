@@ -10,6 +10,7 @@ import bokeh.core.properties as bp
 import param as pm
 
 from bokeh.core.property.bases import Property
+from bokeh.document.events import ModelChangedEvent
 from bokeh.model import DataModel, Model
 from bokeh.models import ColumnDataSource
 
@@ -243,50 +244,75 @@ def create_linked_datamodel(obj, root=None):
     if root:
         props['name'] = f"{root.ref['id']}-{id(obj)}"
     model = model(**props)
-    _changing = []
+    changing = []
+    outgoing = set()
 
     def cb_bokeh(attr, old, new):
-        if attr in _changing:
+        if attr in outgoing:
+            outgoing.remove(attr)
             return
         try:
-            _changing.append(attr)
+            changing.append(attr)
             obj.param.update(**{attr: new})
         finally:
-            _changing.remove(attr)
+            changing.remove(attr)
+
+    def dispatch(attr, callback, *args):
+        outgoing.add(attr)
+        try:
+            callback(*args)
+        finally:
+            outgoing.discard(attr)
+
+    def update_model(update):
+        doc = model.document
+        for attr, value in update.items():
+            if not doc or not doc.callbacks.hold_value:
+                dispatch(attr, setattr, model, attr, value)
+                continue
+            old = getattr(model, attr)
+            setattr(model, attr, value)
+            new = getattr(model, attr)
+            prop = model.lookup(attr).property
+            if old is new and prop.matches(new, old):
+                continue
+            # A combined event keeps only the last invoker. Guard that delivery
+            # rather than leaving a pending value that could mask a later edit.
+            for event in reversed(doc.callbacks._held_events):
+                if (isinstance(event, ModelChangedEvent) and event.model is model and
+                    event.attr == attr and event.setter is None and event.callback_invoker and
+                    (event.new is new or prop.matches(event.new, new))):
+                    event.callback_invoker = partial(dispatch, attr, event.callback_invoker)
+                    break
 
     def cb_param(*events):
         update = {
             event.name: event.new for event in events
-            if event.name not in _changing
+            if event.name not in changing
         }
-        try:
-            _changing.extend(list(update))
+        if not update:
+            return
+        tags = [tag for tag in model.tags if tag.startswith('__ref:')]
+        if root:
+            ref = root.ref['id']
+        elif tags:
+            ref = tags[0].split('__ref:')[-1]
+        else:
+            ref = None
 
-            tags = [tag for tag in model.tags if tag.startswith('__ref:')]
-            if root:
-                ref = root.ref['id']
-            elif tags:
-                ref = tags[0].split('__ref:')[-1]
-            else:
-                ref = None
-
-            view = state._views.get(ref) if ref else None
-            if view is not None:
-                _, root_model, doc, comm = view
-                if comm or state._unblocked(doc) or not doc.session_context:
-                    with unlocked():
-                        model.update(**update)
-                    if comm and 'embedded' not in root_model.tags:
-                        push(doc, comm)
-                else:
-                    cb = partial(model.update, **update)
-                    with set_curdoc(doc):
-                        state.execute(cb, schedule=True)
-            else:
-                model.update(**update)
-        finally:
-            for attr in update:
-                _changing.remove(attr)
+        view = state._views.get(ref) if ref else None
+        if view is None:
+            update_model(update)
+            return
+        _, root_model, doc, comm = view
+        if comm or state._unblocked(doc) or not doc.session_context:
+            with unlocked():
+                update_model(update)
+            if comm and 'embedded' not in root_model.tags:
+                push(doc, comm)
+        else:
+            with set_curdoc(doc):
+                state.execute(partial(update_model, update), schedule=True)
 
     for p in obj.param:
         if p in properties:
