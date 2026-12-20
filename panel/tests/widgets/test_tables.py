@@ -4879,6 +4879,42 @@ def test_tabulator_theme_change_keeps_native_design_stylesheets(document, comm):
     assert not any(url.endswith('tabulator_simple.min.css') for url in urls)
 
 
+@pytest.fixture(params=['pandas', 'polars', 'pyarrow'])
+def table_backend(request):
+    backend = pytest.importorskip(request.param)
+    return backend.table if request.param == 'pyarrow' else backend.DataFrame
+
+
+@pytest.mark.parametrize('field, op, value, expected', [
+    ('i', '=', '1.0', [0]),
+    ('i', '=', '1e1', [2]),
+    ('i', '=', 1.5, []),
+    ('i', '<', '1.5', [0]),
+    ('i', '>=', 1.5, [1, 2]),
+    ('i', 'in', [1.5, 2.5], []),
+    ('i', 'in', ['1.0', 2.5, '1e1'], [0, 2]),
+    ('i', 'in', [], [0, 1, 2]),
+    ('b', '=', 'false', [1]),
+    ('b', 'in', ['false', '0'], [1]),
+    ('f', 'in', ['1.5', '2'], [0, 1]),
+    ('id', '=', str(2**53 + 1), [1]),
+    ('id', 'in', [str(2**53 + 1), 1.5], [1]),
+    ('u', '>', -1, [0, 1, 2]),
+    ('u', '=', str(2**64 - 1), [2]),
+    ('u', '<', str(2**64), [0, 1, 2]),
+    ('u', 'in', [-1, '1', str(2**64)], [1]),
+    ('u', 'in', [0, str(2**64 - 1)], [0, 2]),
+    ('f', '>', '1.5', [1]),
+])
+def test_tabulator_numeric_header_filters(table_backend, field, op, value, expected):
+    df = table_backend({
+        'row': [0, 1, 2], 'i': [1, 2, 10], 'b': [True, False, True], 'f': [1.5, 2., None],
+        'id': [2**53, 2**53 + 1, 2**53 + 2], 'u': np.array([0, 1, 2**64 - 1], dtype='uint64'),
+    })
+    table = Tabulator(df, pagination='remote', filters=[{'field': field, 'type': op, 'value': value}])
+    assert list(table._data['row']) == expected
+
+
 def test_tabulator_header_filter_fractional_value_on_int_column():
     df = pd.DataFrame({'i': [1, 2, 3]})
     table = Tabulator(df, pagination='remote')

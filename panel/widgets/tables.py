@@ -45,9 +45,9 @@ from ..util.dataframe import (
     ROW_INDEX, add_row_index, all_of, coerce_frame, column_names,
     column_to_numpy, concat_rows, drop_row_index, dtype_kind, evaluate_mask,
     filter_expr, frame_from_columns, has_index, header_filter_exprs,
-    indexed_column_data, is_date, is_indexless, patch_rows, row_dict,
-    row_position_array, row_positions, set_values, sort_frame, take_rows,
-    to_column_data, to_narwhals,
+    indexed_column_data, is_date, is_indexless, numeric_header_filter,
+    patch_rows, row_dict, row_position_array, row_positions, set_values,
+    sort_frame, take_rows, to_column_data, to_narwhals,
 )
 from ..util.parameters import get_method_owner, watch_ref_weakly, watch_weakly
 from ..util.warnings import deprecated, warn
@@ -1029,14 +1029,8 @@ class BaseTable(ReactiveData, Widget):
                     col = col.astype('string')
                 if not isinstance(val, str):
                     val = str(val)
-            elif col.dtype.kind == 'b':
-                if isinstance(val, str):
-                    val = val.strip().lower() not in ('false', '0', '')
-                val = col.dtype.type(val)
-            elif col.dtype.kind in 'iu' and np.isscalar(val):
-                # Casting would truncate e.g. 1.5 to 1
-                fval = float(val)  # type: ignore[arg-type]
-                val = col.dtype.type(val) if fval.is_integer() else fval
+            elif col.dtype.kind in 'iufb':
+                op, val = numeric_header_filter(col.dtype.kind, op, val)
             elif col.dtype.kind != 'O':
                 val = col.dtype.type(val)
             if op == '=':
