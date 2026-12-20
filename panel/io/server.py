@@ -308,7 +308,7 @@ def subpath_routes(
         )
 
     chosen = {id(app) for route, app in apps.items() if selected(route)}
-    sources = {}
+    sources: dict[str, str] = {}
     for source, app in apps.items():
         route = source
         if route not in skip and subpath_param(route) is None and is_concrete_route(route) and id(app) in chosen:
