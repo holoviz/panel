@@ -8,7 +8,7 @@ import pytest
 
 from panel.chat.feed import CallbackState, ChatFeed
 from panel.chat.icon import ChatReactionIcons
-from panel.chat.message import DEFAULT_AVATARS, ChatMessage
+from panel.chat.message import DEFAULT_AVATARS, ChatMessage, _FileInputMessage
 from panel.chat.step import ChatStep
 from panel.chat.utils import avatar_lookup
 from panel.config import config
@@ -2255,6 +2255,23 @@ class TestChatFeedWhenBusy:
         assert isinstance(merged, Column)
         assert merged.objects[0] is image
         assert merged.objects[1].object == "Look\n\nAnd this"
+
+    @pytest.mark.parametrize("file_first", [True, False])
+    async def test_queue_passes_upload_and_caption_to_callback(self, file_first):
+        calls = []
+        feed = ChatFeed(callback=lambda contents: calls.append(contents))
+        upload = _FileInputMessage(b"Hello", "note.txt", "text/plain")
+        for part in ([upload, "Caption"] if file_first else ["Caption", upload]):
+            feed.queue(part)
+
+        message = feed.dispatch_queued()
+        await async_wait_until(lambda: not feed._is_busy())
+        assert len(feed.objects) == len(calls) == 1
+        assert isinstance(message.object, Column)
+        assert calls[0] == message.object.objects
+        assert all(isinstance(pane, Markdown) for pane in calls[0])
+        expected = ["Hello", "Caption"] if file_first else ["Caption", "Hello"]
+        assert [pane.object for pane in calls[0]] == expected
 
     async def test_queue_keeps_users_apart(self):
         callback = _GatedCallback()

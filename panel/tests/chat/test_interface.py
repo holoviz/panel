@@ -877,6 +877,21 @@ class TestChatInterfaceQueue:
         gate.set()
         await async_wait_until(lambda: chat_interface.objects[-1].object == "Re: B")
 
+    async def test_queued_upload_preview(self, chat_interface, gate):
+        chat_interface.widgets = [FileInput()]
+        chat_interface.send("First")
+        await async_wait_until(lambda: chat_interface.disabled)
+        chat_interface.active_widget.param.update(
+            filename="<note>&.txt", mime_type="text/plain", value=b"Hello",
+        )
+        chat_interface._click_send()
+        assert chat_interface.queued[0].text == ""
+        assert "&lt;note&gt;&amp;.txt" in chat_interface._queued_display[0][0].object
+        gate.set()
+        await async_wait_until(lambda: not chat_interface.queued)
+        gate.set()
+        await async_wait_until(lambda: not chat_interface.disabled)
+
     async def test_queued_display(self, chat_interface, gate):
         display = chat_interface._queued_display
         assert display in chat_interface._card.objects

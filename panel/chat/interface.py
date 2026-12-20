@@ -240,8 +240,9 @@ class ChatInterface(ChatFeed):
                 margin=(0, 5), align="center",
             )
             remove.on_click(partial(self._remove_queued_on_click, entry.id))
+            preview = entry.value.file_name if isinstance(entry.value, _FileInputMessage) else entry.text
             text = HTML(
-                f"<b>Queued</b>&nbsp; {escape(entry.text)}", sizing_mode="stretch_width",
+                f"<b>Queued</b>&nbsp; {escape(str(preview or ''))}", sizing_mode="stretch_width",
                 margin=(0, 5), styles={"opacity": "0.65", "font-size": "0.9em"},
             )
             rows.append(Row(text, remove, sizing_mode="stretch_width", margin=0))

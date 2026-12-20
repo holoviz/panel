@@ -36,7 +36,7 @@ from ..viewable import Children, Viewable
 from ..widgets.button import Button
 from ._param import CallbackException
 from .icon import ChatReactionIcons
-from .message import ChatMessage, _render_text
+from .message import ChatMessage, _MessageParts, _render_text
 from .step import ChatStep
 
 if t.TYPE_CHECKING:
@@ -129,7 +129,7 @@ def _merge_values(values: list[t.Any]) -> t.Any:
                 parts.append(part)
     if len(parts) == 1:
         return parts[0]
-    return Column(*(Markdown(part) if isinstance(part, str) else part for part in parts))
+    return _MessageParts([Markdown(part) if isinstance(part, str) else part for part in parts])
 
 
 def _stretches_height(obj: Viewable) -> param.rx:
