@@ -21,6 +21,7 @@ import typing as t
 import uuid
 import weakref
 
+from collections.abc import Mapping
 from html import escape
 
 import param  # type: ignore
@@ -52,7 +53,7 @@ if t.TYPE_CHECKING:
     import os
     import threading
 
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable
 
     from bokeh.model import Model
     from bokeh.resources import Resources
@@ -690,6 +691,10 @@ class Renderable(param.Parameterized, MimeRenderMixin):
 
     __abstract = True
 
+    # Parameters whose values must never be written to the logs, e.g.
+    # the value of a password input.
+    _log_redacted: t.ClassVar[tuple[str, ...]] = ()
+
     def __init__(self, **params):
         self._internal_callbacks = []
         self._documents = {}
@@ -702,7 +707,25 @@ class Renderable(param.Parameterized, MimeRenderMixin):
         self._logger = logging.getLogger(f'{__name__}.{type(self).__name__}')
 
     def _log(self, msg: str, *args, level: str = 'debug') -> None:
+        args = tuple(self._redact(arg) for arg in args)
         getattr(self._logger, level)(f'Session %s {msg}', id(state.curdoc), *args)
+
+    def _redact(self, obj: t.Any) -> t.Any:
+        """
+        Returns a copy of a mapping of parameter or property names to
+        values with the values of the _log_redacted parameters replaced.
+        """
+        if not self._log_redacted or not isinstance(obj, Mapping):
+            return obj
+        mapping = getattr(type(self), '_property_mapping', {})
+        redacted = {
+            *self._log_redacted,
+            *(mapping.get(p) for p in self._log_redacted)
+        }
+        return {
+            k: '<redacted>' if k in redacted else v
+            for k, v in obj.items()
+        }
 
     def _get_model(
         self, doc: Document, root: Model | None = None,

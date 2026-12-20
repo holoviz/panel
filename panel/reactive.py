@@ -807,9 +807,9 @@ class Syncable(Renderable):
                         obj.param.update(**{p: v})
         except Exception as e:
             if len(params) > 1:
-                msg_end = f"changing properties {pformat(params)} \n"
+                msg_end = f"changing properties {pformat(self._redact(params))} \n"
             elif len(params) == 1:
-                msg_end = f"changing property {pformat(params)} \n"
+                msg_end = f"changing property {pformat(self._redact(params))} \n"
             else:
                 msg_end = "\n"
             log.exception(f'Callback failed for object named {self.name!r} {msg_end}')

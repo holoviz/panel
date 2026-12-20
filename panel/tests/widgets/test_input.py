@@ -1,3 +1,5 @@
+import logging
+
 from datetime import date, datetime, time as dt_time
 from pathlib import Path
 
@@ -463,6 +465,59 @@ def test_text_input_value_syncs_value_input_in_one_update(document, comm):
     assert text._process_param_change({'value': 'X'}) == {'value': 'X', 'value_input': 'X'}
     with param.parameterized._syncing(text, ['value']):
         assert text._process_param_change({'value': 'X'}) == {'value': 'X'}
+
+@pytest.fixture
+def panel_debug_log(caplog):
+    logger = logging.getLogger('panel')
+    level = logger.level
+    logger.addHandler(caplog.handler)
+    logger.setLevel(logging.DEBUG)
+    caplog.handler.setLevel(logging.DEBUG)
+    yield caplog
+    logger.removeHandler(caplog.handler)
+    logger.setLevel(level)
+
+@pytest.mark.parametrize('prop', ['value', 'value_input'])
+def test_password_input_typed_value_not_logged(prop, document, comm, panel_debug_log):
+    password, text = PasswordInput(), TextInput()
+    for widget, typed in ((password, 'hunter2'), (text, 'visible')):
+        model = widget.get_root(document, comm=comm)
+        widget._comm_change(document, model.ref['id'], comm, None, prop, '', typed)
+
+    assert getattr(password, prop) == 'hunter2'
+    assert getattr(text, prop) == 'visible'
+    assert 'hunter2' not in panel_debug_log.text
+    assert f"{{'{prop}': '<redacted>'}}" in panel_debug_log.text
+    assert f"{{'{prop}': 'visible'}}" in panel_debug_log.text
+
+def test_password_input_value_not_logged_when_callback_fails(document, comm, panel_debug_log):
+    password = PasswordInput()
+    password.get_root(document, comm=comm)
+
+    def fail(event):
+        raise ValueError('callback failed')
+
+    password.param.watch(fail, 'value')
+    with pytest.raises(ValueError):
+        password._process_events({'value': 'hunter2'})
+
+    assert 'Callback failed' in panel_debug_log.text
+    assert 'hunter2' not in panel_debug_log.text
+
+def test_log_redacted_applies_to_renamed_properties(panel_debug_log):
+    class Secret(PasswordInput):
+
+        _log_redacted = ('value_input',)
+
+        _rename = {'value_input': 'typed'}
+
+    secret = Secret()
+    secret._process_events({'typed': 'hunter2', 'placeholder': 'shown'})
+
+    assert secret.value_input == 'hunter2'
+    assert 'hunter2' not in panel_debug_log.text
+    assert "'typed': '<redacted>'" in panel_debug_log.text
+    assert "'placeholder': 'shown'" in panel_debug_log.text
 
 def test_color_picker_set_value_none(document, comm):
     picker = ColorPicker(value='#ff0000')
