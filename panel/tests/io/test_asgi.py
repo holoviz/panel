@@ -273,7 +273,7 @@ def test_asgi_static_gzip(asgi_client, monkeypatch, delegated):
 
 def test_asgi_static_gzip_invalidation(asgi_client, tmp_path, monkeypatch):
     path = tmp_path / 'style.css'
-    path.write_text('body {}\n' * 200)
+    path.write_bytes(b'body {}\r\n' * 200)
     with asgi_client(static_dirs={'assets': str(tmp_path)}) as client:
         client.headers['Accept-Encoding'] = 'gzip'
         url = '/assets/style.css'
@@ -284,9 +284,9 @@ def test_asgi_static_gzip_invalidation(asgi_client, tmp_path, monkeypatch):
             assert client.get(url).content == response.content
         for headers in ({'Accept-Encoding': 'gzip;q=0, *;q=1'}, {'Accept-Encoding': 'notgzip'}, {'Range': 'bytes=0-10'}):
             assert 'content-encoding' not in client.get(url, headers=headers).headers
-        path.write_text('div {}\n' * 200)
+        path.write_bytes(b'div {}\r\n' * 200)
         updated = client.get(url, headers={'If-None-Match': response.headers['etag']})
-        assert updated.text == path.read_text()
+        assert updated.content == path.read_bytes()
         assert updated.headers['etag'] != response.headers['etag']
         assert updated.headers['content-encoding'] == 'gzip'
 
