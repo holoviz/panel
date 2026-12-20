@@ -933,7 +933,7 @@ class ChatFeed(ListPanel):
             self._callback_state in (CallbackState.RUNNING, CallbackState.GENERATING)):
             self.stop()
         elif (self.when_busy == "queue" and respond and self.callback is not None and
-              not self._dispatching and (self.queued or self._is_busy())):
+              (self._dispatching or self.queued or self._is_busy())):
             self.queue(
                 value, user=user, avatar=avatar,
                 trigger_post_hook=trigger_post_hook, **message_params
@@ -1425,10 +1425,9 @@ class ChatFeed(ListPanel):
         -------
         The last message that was sent, if any.
         """
-        if not self.queued or self._is_busy():
+        if self._dispatching or not self.queued or self._is_busy():
             return None
         entries = list(self.queued) if self.merge_queued else self.queued[:1]
-        self._set_queued(self.queued[len(entries):])
 
         # Consecutive messages from the same user are merged; ChatMessage
         # and dict values carry their own parameters, so they stay separate.
@@ -1446,9 +1445,11 @@ class ChatFeed(ListPanel):
                 groups.append([entry])
 
         message = None
+        sent = 0
         self._dispatching = True
         try:
-            for i, group in enumerate(groups):
+            self._set_queued(self.queued[len(entries):])
+            for group in groups:
                 first = group[0]
                 value = first.value if len(group) == 1 else _merge_values([e.value for e in group])
                 message_params = dict(first.message_params)
@@ -1462,12 +1463,19 @@ class ChatFeed(ListPanel):
                     message_params["renderers"] = renderers
                 message = self.send(
                     value, user=first.user, avatar=first.avatar,
-                    respond=i == len(groups) - 1,
-                    trigger_post_hook=any(e.trigger_post_hook for e in group),
-                    **message_params
+                    respond=False, trigger_post_hook=False, **message_params
                 )
+                # A failing hook must not put an already appended message back in the queue.
+                sent += len(group)
+                if any(e.trigger_post_hook for e in group):
+                    self._run_post_hook(message)
         finally:
-            self._dispatching = False
+            try:
+                if sent < len(entries):
+                    self._set_queued(entries[sent:] + self.queued)
+            finally:
+                self._dispatching = False
+        self.respond()
         return message
 
     def undo(self, count: int = 1) -> list[t.Any]:

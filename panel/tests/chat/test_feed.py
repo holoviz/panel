@@ -2151,6 +2151,55 @@ class TestChatFeedWhenBusy:
         await async_wait_until(lambda: len(chat_feed.objects) == 3)
         assert callback.calls == ["A", "B\n\nC"]
 
+    @pytest.mark.parametrize("merge_queued", [True, False])
+    def test_dispatch_queued_invalid_message(self, merge_queued):
+        feed = ChatFeed(merge_queued=merge_queued)
+        first = feed.queue({"user": "Alice"})
+        second = feed.queue("B", user="Bob")
+
+        with pytest.raises(ValueError, match="it must contain an 'object' key"):
+            feed.dispatch_queued()
+
+        assert feed.objects == []
+        assert feed.queued == [first, second]
+        feed.update_queued(first.id, "A")
+        feed.dispatch_queued()
+        if not merge_queued:
+            assert feed.queued == [second]
+            feed.dispatch_queued()
+        assert [m.object for m in feed.objects] == ["A", "B"]
+        assert not feed.queued
+
+    async def test_dispatch_queued_post_hook_failure_after_stop(self):
+        def post_hook(message, feed):
+            if message.object == "A":
+                feed.queue("D", user="Dana")
+                feed.dispatch_queued()
+                raise RuntimeError("hook failed")
+
+        callback = _GatedCallback()
+        feed = ChatFeed(when_busy="queue", callback=callback.respond, post_hook=post_hook)
+        feed.send("start")
+        await asyncio.wait_for(callback.started.wait(), 5)
+        feed.send("A", user="Alice")
+        feed.send("B", user="Bob")
+        feed.send("C", user="Bob")
+        _, b, c = feed.queued
+        feed.stop()
+        await async_wait_until(lambda: not feed._is_busy())
+
+        with pytest.raises(RuntimeError, match="hook failed"):
+            feed.dispatch_queued()
+
+        assert [m.object for m in feed.objects] == ["start", "A"]
+        assert feed.queued[:2] == [b, c]
+        assert [e.text for e in feed.queued] == ["B", "C", "D"]
+        feed.dispatch_queued()
+        assert [m.object for m in feed.objects] == ["start", "A", "B\n\nC", "D"]
+        await callback.next_turn()
+        await async_wait_until(lambda: callback.calls == ["start", "D"])
+        assert not feed.queued
+
     async def test_dispatch_queued_after_stop(self):
         callback = _GatedCallback()
         chat_feed = ChatFeed(callback=callback.respond, when_busy="queue")
