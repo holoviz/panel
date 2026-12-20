@@ -4972,6 +4972,10 @@ def table_backend(request):
 
 
 @pytest.mark.parametrize('field, op, value, expected', [
+    ('i', '=', 'nan', []),
+    ('i', '!=', np.nan, [0, 1, 2]),
+    ('i', '<', 'nan', []),
+    ('i', 'in', [1, 'nan'], [0]),
     ('i', '=', '1.0', [0]),
     ('i', '=', '1e1', [2]),
     ('i', '=', 1.5, []),
@@ -4990,15 +4994,24 @@ def table_backend(request):
     ('u', '<', str(2**64), [0, 1, 2]),
     ('u', 'in', [-1, '1', str(2**64)], [1]),
     ('u', 'in', [0, str(2**64 - 1)], [0, 2]),
+    ('small', 'in', [0, str(2**63)], [0]),
     ('f', '>', '1.5', [1]),
 ])
 def test_tabulator_numeric_header_filters(table_backend, field, op, value, expected):
     df = table_backend({
         'row': [0, 1, 2], 'i': [1, 2, 10], 'b': [True, False, True], 'f': [1.5, 2., None],
         'id': [2**53, 2**53 + 1, 2**53 + 2], 'u': np.array([0, 1, 2**64 - 1], dtype='uint64'),
+        'small': np.array([0, 1, 255], dtype='uint8'),
     })
     table = Tabulator(df, pagination='remote', filters=[{'field': field, 'type': op, 'value': value}])
     assert list(table._data['row']) == expected
+
+
+@pytest.mark.parametrize('op, message', [('bogus', 'not recognized'), ('regex', 'not supported')])
+def test_tabulator_invalid_numeric_header_filter(table_backend, op, message):
+    filters = [{'field': 'i', 'type': op, 'value': str(2**100)}]
+    with pytest.raises(ValueError, match=message):
+        Tabulator(table_backend({'i': [1]}), pagination='remote', filters=filters)
 
 
 def test_tabulator_header_filter_fractional_value_on_int_column():

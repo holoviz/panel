@@ -1027,6 +1027,8 @@ class BaseTable(ReactiveData, Widget):
             # column has no ``.str`` accessor, so ``like`` on a date header
             # filter raised AttributeError (#4543). Compare those columns as
             # text and leave equality and range filters on the original dtype.
+            if op == 'regex':
+                raise ValueError("Regex filtering not supported.")
             if op in {'like', 'starts', 'ends', 'keywords'}:
                 if col.dtype.kind not in 'SUO':
                     col = col.astype('string')
@@ -1072,8 +1074,6 @@ class BaseTable(ReactiveData, Widget):
                     for match in matches[1:]:
                         filt |= col.str.contains(match, case=False, regex=False)
                     filters.append(filt)
-            elif op == 'regex':
-                raise ValueError("Regex filtering not supported.")
             else:
                 raise ValueError(f"Filter type {op!r} not recognized.")
         return filters

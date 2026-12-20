@@ -388,7 +388,7 @@ def concat_rows(obj: t.Any, other: t.Any, rollover: int | None = None) -> t.Any:
 
 def numeric_header_filter(kind: str, op: str, value: t.Any) -> tuple[str, t.Any]:
     """Normalize header operands without rounding integer IDs or truncating fractions."""
-    if value is None:
+    if value is None or op not in ('=', '!=', '<', '<=', '>', '>=', 'in'):
         return op, value
     values = value if isinstance(value, (list, np.ndarray)) else [value]
     converted: list[t.Any]
@@ -408,6 +408,10 @@ def numeric_header_filter(kind: str, op: str, value: t.Any) -> tuple[str, t.Any]
             if isinstance(v, str):
                 v = Decimal(v)
             # Compare against a representable endpoint so nulls stay excluded.
+            if v != v:  # NaN is unordered, including Decimal('NaN').
+                if op == 'in':
+                    continue
+                return ('>=' if op == '!=' else '<'), integer(bounds.min)
             if v < bounds.min or v > bounds.max:
                 if op == 'in':
                     continue
@@ -515,7 +519,7 @@ def header_filter_exprs(
         elif op == 'in':
             if not isinstance(val, (list, np.ndarray)):
                 val = [val]
-            if schema[col_name] == nw.UInt64:
+            if schema[col_name].is_unsigned_integer():
                 # Polars infers signed integers from the first small ID.
                 val = nw.new_series(col_name, val, nw.UInt64, backend=frame.implementation)
             expr = col.is_in(val)
