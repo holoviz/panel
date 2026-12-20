@@ -483,8 +483,7 @@ class Pane(PaneBase, Reactive):
         self, ref: str, doc: Document, root: Model, parent: Model, comm: Comm | None
     ) -> None:
         entry = self._models.get(ref)
-        if entry is None:
-            # The session was destroyed before the scheduled update ran
+        if entry is None or self._get_live_view(ref) is None:
             return
         old_model = entry[0]
         if self._updates:
@@ -493,10 +492,12 @@ class Pane(PaneBase, Reactive):
 
         new_model = self._get_model(doc, root, parent, comm)
 
-        # Ensure we also update any fake root referencing the object
         current = self._get_live_view(ref)
         if current is None:
+            self._cleanup(root)
             return
+
+        # Ensure we also update any fake root referencing the object
         view = current[0]
         for fake_ref in state._fake_roots.copy():
             fake = self._get_live_view(fake_ref)

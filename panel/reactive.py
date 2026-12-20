@@ -1519,6 +1519,14 @@ class SyncableData(Reactive):
         for ref, (m, _) in self._models.copy().items():
             self._apply_update(named_events, msg, m.source.selected, ref)
 
+    def _scheduled_data_update(
+        self, apply: Callable[..., None], ref: str, model: Model, *args: t.Any
+    ) -> None:
+        entry = self._models.get(ref)
+        if entry is None or entry[0] is not model or self._get_live_view(ref) is None:
+            return
+        apply(ref, model, *args)
+
     def _apply_stream(self, ref: str, model: Model, stream: DataDict, rollover: int | None) -> None:
         self._changing[ref] = ['data']
         try:
@@ -1540,7 +1548,7 @@ class SyncableData(Reactive):
                 if comm and 'embedded' not in root.tags:
                     push(doc, comm)
             else:
-                cb = partial(self._apply_stream, ref, m, stream, rollover)
+                cb = partial(self._scheduled_data_update, self._apply_stream, ref, m, stream, rollover)
                 with set_curdoc(doc):
                     state.execute(cb, schedule=True)
 
@@ -1564,7 +1572,7 @@ class SyncableData(Reactive):
                 if comm and 'embedded' not in root.tags:
                     push(doc, comm)
             else:
-                cb = partial(self._apply_patch, ref, m, patch)
+                cb = partial(self._scheduled_data_update, self._apply_patch, ref, m, patch)
                 with set_curdoc(doc):
                     state.execute(cb, schedule=True)
 
