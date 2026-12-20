@@ -34,6 +34,64 @@ def test_notification_area_classic_without_design(panel_ui, session):
     assert state._resolve_notifications() is state.notifications
 
 
+def test_clear_releases_notifications():
+    area = NotificationArea()
+    handle = area.info('Held', duration=0)
+    refs = [weakref.ref(area.info(str(i), duration=0)) for i in range(10)]
+    area.clear()
+    assert area._clear == 1
+    assert not area.notifications
+    assert not area._notification_watchers
+    gc.collect()
+    assert all(ref() is None for ref in refs)
+    area.clear()
+    handle.destroy()
+    assert not area.notifications
+
+
+@pytest.mark.parametrize('original_first', [False, True])
+def test_notification_destroy_after_design_change(panel_ui, session, original_first):
+    early = weakref.ref(state.notifications)
+    handle = state.notifications.info('Working', duration=0)
+    with config.set(design=panel_ui.MaterialUIDesign):
+        area = state._resolve_notifications()
+        assert state._resolve_notifications() is area
+    replacement, = area.notifications
+    if original_first:
+        handle.destroy()
+    else:
+        replacement.destroy()
+    assert not area.notifications
+    handle.destroy()
+    replacement.destroy()
+    gc.collect()
+    assert early() is None
+
+
+def test_notification_destroy_after_multiple_design_changes(panel_ui, session):
+    handle = state.notifications.info('Working', duration=0)
+    with config.set(design=panel_ui.MaterialUIDesign):
+        middle = weakref.ref(state._resolve_notifications())
+    config.design = None
+    area = state._resolve_notifications()
+    assert type(area) is NotificationArea
+    assert len(area.notifications) == 1
+    gc.collect()
+    assert middle() is None
+    handle.destroy()
+    assert not area.notifications
+
+
+def test_original_notification_does_not_retain_session_area(panel_ui, session):
+    handle = state.notifications.info('Working', duration=0)
+    with config.set(design=panel_ui.MaterialUIDesign):
+        area = weakref.ref(state._resolve_notifications())
+    del state._notifications[session]
+    gc.collect()
+    assert area() is None
+    handle.destroy()
+
+
 def test_notification_area_resolved_when_design_selected_later(panel_ui, session):
     early = state.notifications
     assert type(early) is NotificationArea
