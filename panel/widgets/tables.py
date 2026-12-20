@@ -2154,11 +2154,20 @@ class Tabulator(BaseTable):
             p._cleanup(root)
         super()._cleanup(root)
 
+    @staticmethod
+    def _max_page(length: int, page_size: int) -> int:
+        return max(1, (length + page_size - 1) // page_size)
+
     def _process_events(self, events: dict[str, t.Any]) -> None:
         if 'expanded' in events:
             self._update_expanded(events.pop('expanded'))
         if events.get('page_size') == 0:  # page_size can't be 0
             events.pop('page_size')
+        size = events.get('page_size')
+        if (self.pagination == 'remote' and 'page' in events and size is not None
+                and 0 < size < (self.page_size or self.initial_page_size)):
+            # Param validates both values before the page_size watcher runs.
+            self.param.page.bounds = (1, self._max_page(self._length, size))
         return super()._process_events(events)
 
     def _process_event(self, event) -> None:
@@ -2346,10 +2355,17 @@ class Tabulator(BaseTable):
 
         # If data is paginated the current view on the frontend
         # and locally are identical and both paginated
+        indexless = is_indexless(self.value)
+        value = add_row_index(self.value) if indexless else self.value
+        df = self._sort_df(self._filter_dataframe(value))
         nrows = self.page_size or self.initial_page_size
-        start = (self.page-1)*nrows
-        if is_indexless(self.value):
-            df = self._sort_df(self._filter_dataframe(add_row_index(self.value)))
+        page = max(1, min(self.page, self._max_page(len(df), nrows)))
+        if page != self.page:
+            # Expanded rows need the new frame when the page watcher runs.
+            self._processed = df
+            self.page = page
+        start = (page-1)*nrows
+        if indexless:
             page_df = take_rows(df, slice(start, start+nrows))
             return df, {
                 k: self._process_column(v, k, page_df)
@@ -2357,8 +2373,6 @@ class Tabulator(BaseTable):
             }
 
         import pandas as pd
-        df = self._filter_dataframe(self.value)
-        df = self._sort_df(df)
         page_df = df.iloc[start: start+nrows]
         if isinstance(self.value.index, pd.MultiIndex):
             indexes = [
@@ -2607,7 +2621,7 @@ class Tabulator(BaseTable):
         self._update_max_page()
         if follow:
             length = self._length
-            last_page = max(length//nrows + bool(length%nrows), 1)
+            last_page = self._max_page(length, nrows)
             if self.page != last_page:
                 self.page = last_page
                 return
@@ -2706,7 +2720,7 @@ class Tabulator(BaseTable):
     def _update_max_page(self):
         length = self._length
         nrows = self.page_size or self.initial_page_size
-        max_page = max(length//nrows + bool(length%nrows), 1)
+        max_page = self._max_page(length, nrows)
         self.param.page.bounds = (1, max_page)
         for ref, (model, _) in self._models.copy().items():
             self._apply_update([], {'max_page': max_page, 'row_count': length}, model, ref)
@@ -2852,7 +2866,7 @@ class Tabulator(BaseTable):
         if self.pagination:
             length = self._length
             page_size = self.page_size or self.initial_page_size
-            properties['max_page'] = max(length//page_size + bool(length % page_size), 1)
+            properties['max_page'] = self._max_page(length, page_size)
             properties['row_count'] = length
         if isinstance(self.selectable, str) and self.selectable.startswith('checkbox'):
             properties['select_mode'] = 'checkbox'

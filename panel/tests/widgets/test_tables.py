@@ -1394,6 +1394,42 @@ def test_tabulator_page_size_options_must_be_positive():
     assert table.page_size_options == [10]
 
 
+def test_tabulator_remote_page_size_clamps_page(table_backend, document, comm):
+    table = Tabulator(
+        table_backend({'a': list(range(41))}), pagination='remote', page=5, page_size=10,
+        selection=[40], expanded=[40], row_content=lambda row: str(row['a']),
+    )
+    model = table.get_root(document, comm)
+    pages = []
+    table.param.watch(lambda e: pages.append(e.new), 'page')
+
+    table._process_events({'page_size': 25})
+
+    assert table.page == model.page == model.max_page == 2
+    assert pages == [2]
+    assert table.param.page.bounds == (1, 2)
+    assert list(model.source.data['a']) == list(range(25, 41))
+    assert model.source.selected.indices == [15]
+    assert model.expanded == [15]
+
+    table.filters = [{'field': 'a', 'type': '<', 'value': 0}]
+    assert table.page == model.page == model.max_page == 1
+    assert table.param.page.bounds == (1, 1)
+    assert len(model.source.data['a']) == 0
+
+
+def test_tabulator_remote_page_size_and_page(document, comm):
+    table = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page=5, page_size=10)
+    model = table.get_root(document, comm)
+    table._process_events({'page_size': 25, 'page': 1})
+    assert table.page == model.page == 1
+    assert list(model.source.data['a']) == list(range(25))
+
+    table._process_events({'page_size': 10, 'page': 5})
+    assert table.page == model.page == model.max_page == 5
+    assert list(model.source.data['a']) == [40]
+
+
 def test_tabulator_page_size_from_frontend(document, comm):
     df = pd.DataFrame({'a': range(30)})
     table = Tabulator(df, pagination='remote', page_size=10, page_size_options=[10, 25])
