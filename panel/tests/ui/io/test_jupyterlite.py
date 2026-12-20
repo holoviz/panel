@@ -75,7 +75,7 @@ def test_jupyterlite_execution(launch_jupyterlite, page):
         page.locator('jp-button[data-command="notebook:run-cell-and-select-next"]').click()
         if page.locator('.jp-Dialog').count() == 1: # Select the kernel if pop-up
             page.locator('.jp-select-wrapper > select').select_option('Python (Pyodide)')
-            page.locator('.jp-Dialog-footer > button').nth(1).click()
+            page.locator('.jp-Dialog button.jp-mod-accept').click()
         page.wait_for_load_state('networkidle')
         expect(page.locator('.jp-Notebook-ExecutionIndicator')).to_have_attribute('data-status', 'idle', timeout=60_000)
 
