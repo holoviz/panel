@@ -532,6 +532,11 @@ def test_esm_event_reset_does_not_retrigger_watchers(document, comm):
     assert values == [True]
     assert model.data.value is False
 
+    model.data.value = True
+
+    assert values == [True, True]
+    assert esm.value is False
+
 
 def test_reactive_esm_children_preprocess_jslink(document, comm):
     from panel.widgets import IntSlider
