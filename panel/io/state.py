@@ -968,7 +968,6 @@ class _state(param.Parameterized):
         the cache.
         """
         cache_key = (key, args, tuple(sorted(kwargs.items())))
-        new_expiry = time.monotonic() + ttl if ttl else None
         main = self._cache_locks['main']
         with main:
             lock = self._cache_locks.get(cache_key)
@@ -983,7 +982,9 @@ class _state(param.Parameterized):
                 else:
                     ret, expiry = _Undefined, None
                 if ret is _Undefined or (expiry is not None and expiry < time.monotonic()):
-                    ret, _ = self.cache[cache_key] = (fn(*args, **kwargs), new_expiry)
+                    ret = fn(*args, **kwargs)
+                    expiry = time.monotonic() + ttl if ttl else None
+                    self.cache[cache_key] = (ret, expiry)
         finally:
             # Only the last user may drop the lock, otherwise a caller
             # waiting on it and a new caller would hold different locks.

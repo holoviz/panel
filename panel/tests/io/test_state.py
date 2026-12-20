@@ -80,6 +80,29 @@ def test_as_cached_keeps_lock_for_concurrent_waiter(monkeypatch):
     assert len(state._cache_locks) == 1
 
 
+@pytest.mark.parametrize('ttl', [1, 0, None])
+def test_as_cached_ttl_starts_after_computation(monkeypatch, ttl):
+    clock = Mock()
+    clock.monotonic.return_value = 0
+    monkeypatch.setattr(sys.modules['panel.io.state'], 'time', clock)
+    calls = []
+
+    def compute():
+        calls.append(1)
+        if len(calls) == 1:
+            wait_until(lambda: state._cache_lock_users[('slow', (), ())] == 2)
+        clock.monotonic.return_value += 2
+        return len(calls)
+
+    with ThreadPoolExecutor(2) as pool:
+        readers = [pool.submit(state.as_cached, 'slow', compute, ttl=ttl) for _ in range(2)]
+        assert [reader.result(timeout=5) for reader in readers] == [1, 1]
+    clock.monotonic.return_value += 0.5
+    assert state.as_cached('slow', compute, ttl=ttl) == 1
+    clock.monotonic.return_value += 1
+    assert state.as_cached('slow', compute, ttl=ttl) == (2 if ttl else 1)
+
+
 def test_as_cached_key_only():
     def test_fn(i=[0]):
         i[0] += 1
