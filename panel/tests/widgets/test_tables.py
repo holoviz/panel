@@ -3155,6 +3155,38 @@ def test_table_shallow_copy_value_reference():
     assert list(model_b.source.data['a']) == [5, 6]
 
 
+def test_tabulator_shallow_copy_callbacks():
+    calls = []
+
+    def register(table, name):
+        table.on_click(lambda event: calls.append((name, 'click')))
+        table.on_click(lambda event: calls.append((name, 'column')), column='a')
+        table.on_edit(lambda event: calls.append((name, 'edit')))
+
+    original = Tabulator(pd.DataFrame({'a': [1], 'b': [2]}))
+    register(original, 'shared')
+    copied = copy.copy(original)
+    register(original, 'original')
+    register(copied, 'copy')
+    copied.on_click(lambda event: calls.append(('copy', 'b')), column='b')
+
+    assert copied.value is original.value
+    for table, name in [(original, 'original'), (copied, 'copy')]:
+        calls.clear()
+        table._process_event(CellClickEvent(None, 'a', 0))
+        table._process_event(TableEditEvent(None, 'a', 0, value=1, old=0))
+        assert calls == [
+            ('shared', 'click'), (name, 'click'), ('shared', 'column'), (name, 'column'),
+            ('shared', 'edit'), (name, 'edit'),
+        ]
+        calls.clear()
+        table._process_event(CellClickEvent(None, 'b', 0))
+        expected = [('shared', 'click'), (name, 'click')]
+        if table is copied:
+            expected.append(('copy', 'b'))
+        assert calls == expected
+
+
 def test_table_shallow_copy_remote_pagination_page_bounds():
     """Shallow-copied tables own independent instance parameters such as page.bounds."""
     df = pd.DataFrame({'a': [1, 2, 3, 4]})

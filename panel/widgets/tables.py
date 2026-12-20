@@ -2105,6 +2105,14 @@ class Tabulator(BaseTable):
             self.style._todo = style._todo
         self.param.selection.callable = self._get_selectable
 
+    def __copy__(self):
+        copied = super().__copy__()
+        copied._on_edit_callbacks = self._on_edit_callbacks.copy()
+        copied._on_click_callbacks = {
+            column: callbacks.copy() for column, callbacks in self._on_click_callbacks.items()
+        }
+        return copied
+
     def _update_hidden_columns(self, event):
         self.param.trigger('hidden_columns')
 
