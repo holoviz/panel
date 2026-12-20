@@ -2704,24 +2704,24 @@ class Tabulator(BaseTable):
         self._update_selectable()
 
     def _update_cds(self, *events):
-        if any(event.name == 'filters' for event in events):
+        if any(e.obj is self and e.name == 'filters' for e in events):
             self._edited_indexes = []
-        page_events = ('page', 'page_size', 'sorters')
+        page_only = events and all(e.obj is self and e.name in ('page', 'page_size', 'sorters') for e in events)
         if self._updating:
             return
-        elif events and all(e.name in page_events for e in events) and self.pagination == 'local':
+        elif page_only and self.pagination == 'local':
             return
-        elif events and all(e.name in page_events for e in events) and not self.pagination:
+        elif page_only and not self.pagination:
             self._processed, _ = self._get_data()
             return
         elif self.pagination == 'remote':
             # The clamped page is already in the source when its watchers run.
-            if (len(events) == 1 and events[0].name == 'page' and
+            if (len(events) == 1 and events[0].obj is self and events[0].name == 'page' and
                     events[0].type == 'changed' and self.page == self._data_page):
                 return
             self._processed = None
         recompute = not all(
-            e.name in ('page', 'page_size', 'pagination') for e in events
+            e.obj is self and e.name in ('page', 'page_size', 'pagination') for e in events
         )
         super()._update_cds(*events)
         if self.pagination:
@@ -2729,7 +2729,7 @@ class Tabulator(BaseTable):
         if self.pagination == 'remote':
             page = self._data_page = self.param.page.crop_to_bounds(self.page)
             if self.page != page:
-                if any(e.name == 'value' and self._indexes_changed(e.old, e.new) for e in events):
+                if any(e.obj is self and e.name == 'value' and self._indexes_changed(e.old, e.new) for e in events):
                     self.expanded = []
                     self._indexed_children.clear()
                 self.page = page

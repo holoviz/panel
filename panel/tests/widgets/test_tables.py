@@ -34,7 +34,7 @@ from panel.tests.util import (
     async_wait_until, mpl_available, serve_and_request, wait_until,
 )
 from panel.widgets import (
-    Button, IntSlider, Select, TextInput,
+    Button, IntSlider, MultiChoice, Select, TextInput,
 )
 from panel.widgets.tables import DataFrame, Tabulator, _values_equal
 
@@ -1416,6 +1416,51 @@ def test_tabulator_remote_page_size_clamps_page(table_backend, document, comm):
     assert table.page == model.page == model.max_page == 1
     assert table.param.page.bounds == (1, 1)
     assert len(model.source.data['a']) == 0
+
+
+@pytest.mark.parametrize('widget', ['slider', 'multichoice'])
+def test_tabulator_remote_filter_clamp_preserves_expanded(document, comm, widget):
+    df = pd.DataFrame({'a': range(5), 'group': ['A', 'A', 'A', 'B', 'B']})
+    table = Tabulator(
+        df, pagination='remote', page=3, page_size=2,
+        expanded=[2], row_content=lambda row: str(row['a']),
+    )
+    model = table.get_root(document, comm)
+    if widget == 'slider':
+        slider = IntSlider(start=0, end=5, value=5)
+        table.add_filter(bind(lambda df, limit: df[df.a < limit], limit=slider))
+        slider.value = 3
+    else:
+        choice = MultiChoice(options=['A', 'B'], value=['A', 'B'])
+        table.add_filter(choice, 'group')
+        choice.value = ['A']
+
+    assert table.page == model.page == model.max_page == 2
+    assert list(model.source.data['a']) == [2]
+    assert table.expanded == [2]
+    assert model.expanded == [0]
+    assert list(model.children) == [0]
+
+
+@pytest.mark.parametrize('pagination', ['remote', 'local', None])
+def test_tabulator_filter_parameter_named_page(document, comm, pagination):
+    class Filter(param.Parameterized):
+        page = param.Integer(default=1)
+
+    state = Filter()
+    table = Tabulator(pd.DataFrame({'a': [1, 1, 2]}), pagination=pagination, page_size=1)
+    table.add_filter(state.param.page, 'a')
+    model = table.get_root(document, comm)
+    if pagination == 'remote':
+        table.page = 2
+    assert model.source.data['a'][0] == 1
+
+    state.page = 2
+
+    assert list(model.source.data['a']) == [2]
+    assert table.page == model.page == 1
+    if pagination:
+        assert model.max_page == 1
 
 
 @pytest.mark.parametrize('expanded', [12, 40])
