@@ -1589,8 +1589,15 @@ def _exit_hold(doc: Document, entry: _Hold, threaded: bool) -> None:
     # A change callback can itself enter hold, including from another thread.
     if msg is not None:
         from .notebook import push
+        first_error = None
         for comm in comms:
-            push(doc, comm, msg=msg)
+            try:
+                push(doc, comm, msg=msg)
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
     elif session is not None:
         _flush_events(doc, session)
     elif events is not None:

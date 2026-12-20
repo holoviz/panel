@@ -1340,6 +1340,23 @@ def test_hold_sends_same_patch_once_per_distinct_comm():
     assert second.send.call_count == 6
 
 
+def test_hold_sends_to_remaining_comms_before_raising_first_error():
+    doc = Document()
+    first, second, live = Mock(), Mock(), Mock()
+    first.send.side_effect = OSError('closed comm')
+    second.send.side_effect = RuntimeError('another failure')
+
+    with pytest.raises(OSError, match='closed comm'):
+        with hold(doc, comm=first), hold(doc, comm=second), hold(doc, comm=live):
+            doc.title = 'Updated'
+
+    second.send.assert_called_once()
+    assert live.send.call_count == 3
+    assert json.loads(live.send.call_args.args[0])['events'] == [
+        {'kind': 'TitleChanged', 'title': 'Updated'}
+    ]
+
+
 def test_notebook_push_does_not_consume_next_batch(monkeypatch):
     from panel.io.notebook import push
 
