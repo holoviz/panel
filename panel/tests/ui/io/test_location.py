@@ -417,6 +417,25 @@ def test_sync_query_on_load(page, query, project):
     expect(page.get_by_role('textbox')).to_have_value(project)
 
 
+def test_sync_query_does_not_reload_for_defaults(page):
+    loads = []
+
+    def app():
+        location = pn.state.location
+        loads.append(location)
+        location.reload = True
+        location.sync(_Route(item=1), ['item'])
+        button = pn.widgets.Button(label='Check')
+        button.on_click(lambda event: setattr(button, 'label', 'Done'))
+        return button
+
+    serve_component(page, app)
+    page.get_by_role('button', name='Check').click()
+    expect(page.get_by_role('button', name='Done')).to_be_visible()
+    assert len(loads) == 1
+    assert page.evaluate('location.search') == loads[0].search == ''
+
+
 def test_sync_query_keeps_construction_changes(page):
     def app():
         state = _Route()

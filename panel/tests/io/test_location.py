@@ -109,8 +109,9 @@ async def test_location_initial_query_does_not_overwrite_onload(location_documen
     if from_request:
         location_document.session_context.request = _request_proxy('/app')
         location = state.location
-    obj = SyncParameterized(integer=1)
+    obj = SyncParameterized()
     location.sync(obj, ['integer'])
+    obj.integer = 1
     model = location.get_root(location_document)
 
     def onload():
@@ -132,6 +133,38 @@ async def test_location_initial_query_does_not_overwrite_onload(location_documen
 
     assert model.search == location.search == expected
     assert model.replace is False
+
+
+@pytest.mark.parametrize('search', ['', '?integer=01'])
+def test_location_initial_query_does_not_publish_defaults(search):
+    location = Location.from_request(_request_proxy('/app' + search))
+    obj = SyncParameterized(integer=1, string='abc')
+    location.sync(obj)
+    writes = []
+    location.param.watch(lambda e: writes.append(e.new), 'search', onlychanged=False)
+    location._process_events({'search': search})
+    assert location.search == search
+    assert writes == []
+
+
+def test_location_initial_query_only_publishes_app_changes():
+    location = Location.from_request(_request_proxy('/app?integer=01'))
+    obj = SyncParameterized(integer=1, string='abc')
+    location.sync(obj, ['string'])
+    obj.string = 'changed'
+    location.sync(obj, ['integer'])
+    location._process_events({'search': '?integer=01'})
+    assert location.search == '?integer=01&string=changed'
+
+
+def test_location_initial_query_does_not_reload_construction_changes():
+    location = Location.from_request(_request_proxy('/app?integer=1'))
+    location.reload = True
+    obj = SyncParameterized()
+    location.sync(obj, ['integer'])
+    obj.integer = 2
+    location._process_events({'search': '?integer=1'})
+    assert (location.search, obj.integer) == ('?integer=1', 1)
 
 
 @pytest.mark.parametrize('onload', [False, True])

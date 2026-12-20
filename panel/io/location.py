@@ -405,7 +405,7 @@ class Location(Syncable):
         # The app may have changed the query since reading the request.
         restore_query = False
         if (
-            not navigated and 'search' in events and
+            not self.reload and not navigated and 'search' in events and
             events['search'] == request_search and (state.curdoc is None or not state.loaded)
         ):
             restore_query = events.pop('search') != self.search
@@ -800,6 +800,9 @@ class Location(Syncable):
             return
         with self._url_transaction(True):
             self._apply_url(search=self.search)
+        # Publishing defaults here would make them look like app edits on the first browser report.
+        if self._request_search is not None and not self._models:
+            return
         query = {
             key: self._serialize_query_value(parameterized, name, value)
             for name, key in parameters.items()
