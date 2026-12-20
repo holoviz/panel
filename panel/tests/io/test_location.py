@@ -904,6 +904,25 @@ def test_location_navigate_bounds_cyclic_redirects(monkeypatch):
     assert obj.project == 'done'
 
 
+@pytest.mark.parametrize('start', ['', '/', '/app.html'])
+def test_location_standalone_navigation_keeps_root(start):
+    location = Location(pathname=start)
+    root = start.rstrip('/')
+    location.navigate('/a')
+    location.navigate('/b')
+    assert (location.root, location.path, location.pathname) == (root, '/b', f'{root}/b')
+    assert location.url('/c') == f'{root}/c'
+
+
+def test_location_query_only_navigation_does_not_anchor_path():
+    location = Location()
+    location.navigate(query={'item': 1})
+    location.pathname = '/prefix/app'
+    location.navigate('/next')
+    assert location.url('/other') == '/prefix/app/other'
+    assert location.search == '?item=1'
+
+
 def test_location_url_path_and_navigate():
     location = Location(pathname='/app')
     with edit_readonly(location):

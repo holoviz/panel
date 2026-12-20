@@ -825,7 +825,7 @@ class Location(Syncable):
         """
         pathname = self._loaded_pathname
         if pathname is None:
-            pathname = self._path_anchor or self.pathname
+            pathname = self.pathname if self._path_anchor is None else self._path_anchor
         parts = pathname.rstrip('/').split('/')
         removed = 0
         while len(parts) > 1 and removed < self._depth:
@@ -921,6 +921,8 @@ class Location(Syncable):
         """
         changes = {}
         if path is not None:
+            if self._loaded_pathname is None and self._path_anchor is None:
+                self._anchor_path()
             changes['pathname'] = self.url(path)
         if query is not None:
             query = query if isinstance(query, str) else urlparse.urlencode(query)
