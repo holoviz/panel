@@ -23,12 +23,13 @@ from panel.io.loading import loading_css
 from panel.io.resources import stylesheet_url
 from panel.io.state import set_curdoc, state
 from panel.layout import Column, Tabs, WidgetBox
-from panel.pane import Markdown
+from panel.pane import Bokeh, Markdown, Perspective
 from panel.reactive import Reactive, ReactiveHTML, drop_default_properties
+from panel.template import Template
 from panel.viewable import Viewable
 from panel.widgets import (
     Button, Checkbox, IntInput, IntRangeSlider, IntSlider, RangeSlider,
-    StaticText, TextInput,
+    StaticText, Tabulator, TextInput,
 )
 
 
@@ -1579,6 +1580,68 @@ def test_param_change_updates_remaining_documents_after_empty_update():
     widget.value = 'new'
 
     assert model_b.value == 'new'
+
+
+@pytest.mark.parametrize('component', [Tabulator, Perspective])
+@pytest.mark.parametrize('operation', ['stream', 'patch'])
+@pytest.mark.parametrize('closing', ['removed', 'destroyed'])
+def test_data_update_skips_closing_view(component, operation, closing, monkeypatch):
+    pd = pytest.importorskip('pandas')
+    table = component(pd.DataFrame({'a': [1, 2]}))
+    doc = Document()
+    first = table.get_root(doc)
+    second = table.get_root(Document())
+    changes = []
+    first.source.on_change('data', lambda attr, old, new: changes.append(new))
+
+    class ClosingViews(dict):
+        def __contains__(self, key):
+            present = super().__contains__(key)
+            if key == first.id:
+                self.pop(key, None)
+            return present
+
+    if closing == 'removed':
+        monkeypatch.setattr(state, '_views', ClosingViews(state._views))
+    else:
+        monkeypatch.delattr(doc, '_roots')
+
+    if operation == 'stream':
+        table.stream({'a': [3]})
+        assert list(second.source.data['a']) == [1, 2, 3]
+    else:
+        table.patch({'a': [(0, 3)]})
+        assert list(second.source.data['a']) == [3, 2]
+    if closing == 'destroyed':
+        assert not changes
+
+
+def test_pane_replacement_skips_removed_template_root(document, monkeypatch):
+    pane = Bokeh(Div(text='old'))
+    template = Template('{{ embed(roots.A) }}')
+    template.add_panel('A', pane)
+    template._init_doc(document)
+    ref = state._fake_roots[-1]
+    monkeypatch.setattr(state, '_fake_roots', [ref, 'removed'])
+    pane.object = Div(text='new')
+    assert pane._models[ref][0] is pane.object
+
+
+def test_pane_replacement_skips_closing_view(monkeypatch):
+    pane = Bokeh(Div(text='old'))
+    layout = Column(pane)
+    first = layout.get_root(Document())
+    second = layout.get_root(Document())
+    get_model = pane._get_model
+
+    def close_during_render(*args, **kwargs):
+        model = get_model(*args, **kwargs)
+        state._views.pop(first.id, None)
+        return model
+
+    monkeypatch.setattr(pane, '_get_model', close_during_render)
+    pane.object = Div(text='new')
+    assert second.children[0].text == 'new'
 
 
 def test_update_skips_view_destroyed_after_lookup(document, monkeypatch):

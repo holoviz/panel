@@ -415,10 +415,9 @@ class Panel(Reactive, SizingModeMixin):
         with hold(doc), _batch_update() as outermost:
             with freeze_doc(doc, model, msg, force=update_children):
                 super()._update_model(events, msg, root, model, doc, comm)
-                from ..io import state
                 ref = root.ref['id']
-                if outermost and preprocess and ref in state._views:
-                    state._views[ref][0]._preprocess(root, self, old_children)
+                if outermost and preprocess and (view := self._get_live_view(ref)):
+                    view[0]._preprocess(root, self, old_children)
 
     #----------------------------------------------------------------
     # Model API

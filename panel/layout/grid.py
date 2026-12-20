@@ -198,8 +198,6 @@ class GridBox(ListPanel):
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
         root: Model, model: Model, doc: Document, comm: Comm | None
     ) -> None:
-        from ..io import state
-
         msg = dict(msg)
         preprocess = any(self._rename.get(k, k) in self._preprocess_params for k in msg)
         update_children = self._rename['objects'] in msg
@@ -220,8 +218,8 @@ class GridBox(ListPanel):
             with freeze_doc(doc, model, msg, force=update_children):
                 super(Panel, self)._update_model(events, msg, root, model, doc, comm)
                 ref = root.ref['id']
-                if outermost and preprocess and ref in state._views:
-                    state._views[ref][0]._preprocess(root, self, old_models)
+                if outermost and preprocess and (view := self._get_live_view(ref)):
+                    view[0]._preprocess(root, self, old_models)
 
 
 class GridSpec(Panel):

@@ -1530,9 +1530,10 @@ class SyncableData(Reactive):
     def _stream(self, stream: DataDict, rollover: int | None = None) -> None:
         self._processed, self._data = self._get_data()
         for ref, (m, _) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
+            view = self._get_live_view(ref)
+            if view is None or ref in state._fake_roots:
                 continue
-            viewable, root, doc, comm = state._views[ref]
+            _, root, doc, comm = view
             if comm or not doc.session_context or state._unblocked(doc):
                 with unlocked():
                     self._apply_stream(ref, m, stream, rollover)
@@ -1553,9 +1554,10 @@ class SyncableData(Reactive):
     @updating
     def _patch(self, patch: Patches) -> None:
         for ref, (m, _) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
+            view = self._get_live_view(ref)
+            if view is None or ref in state._fake_roots:
                 continue
-            viewable, root, doc, comm = state._views[ref]
+            _, root, doc, comm = view
             if comm or not doc.session_context or state._unblocked(doc):
                 with unlocked():
                     self._apply_patch(ref, m, patch)
