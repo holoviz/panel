@@ -569,6 +569,33 @@ def test_back_and_forward_restore_unchanged_query_after_path_reset(page):
     verify_document_location({'pathname': '/app/beta', 'search': '?item=3'}, page)
 
 
+def test_back_query_redirect_is_app_navigation(page):
+    seen = []
+
+    def app():
+        state = _Route()
+        location = pn.state.location
+        location.sync_path(state, '/{project}')
+        location.sync(state, ['item'])
+
+        def guard(event):
+            if event.new == 'admin' and location.navigating:
+                location.navigate(query='item=9', replace=True)
+
+        state.param.watch(guard, 'project')
+        state.param.watch(lambda e: seen.append((e.new, location.navigating)), 'item')
+        button = pn.widgets.Button(label='Next')
+        button.on_click(lambda event: location.navigate('/public'))
+        return button
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app/admin?item=3')
+    page.get_by_role('button', name='Next').click()
+    verify_document_location({'pathname': '/app/public'}, page)
+    page.go_back()
+    verify_document_location({'pathname': '/app/admin', 'search': '?item=9'}, page)
+    assert seen == [(9, False)]
+
+
 def test_back_redirect_preserves_forward_entry(page):
     def app():
         state = _Route()

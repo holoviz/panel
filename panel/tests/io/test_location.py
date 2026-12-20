@@ -157,14 +157,28 @@ async def test_location_initial_query_keeps_construction_changes(location_docume
     assert obj.integer == 1
 
 
-def test_location_first_report_without_search_ends_startup():
-    location = Location.from_request(_request_proxy('/app?q=1'))
+def test_location_first_query_after_load_can_restore_request_value(location_document):
+    """An exact match at startup sends no initial patch from the browser."""
+    location_document.session_context.request = _request_proxy('/app?q=1')
+    location = state.location
     obj = SyncParameterized()
     location.sync(obj, {'integer': 'q'})
-    location._process_events({'href': 'http://localhost/app?q=1'})
+    state._on_load(location_document)
     obj.integer = 2
     location._process_events({'search': '?q=1'})
     assert (obj.integer, location.search) == (1, '?q=1')
+
+
+@pytest.mark.parametrize(('reported', 'expected'), [(True, 1), (False, 2)])
+def test_location_first_report_without_search_ends_startup(reported, expected):
+    location = Location.from_request(_request_proxy('/app?q=1'))
+    obj = SyncParameterized()
+    location.sync(obj, {'integer': 'q'})
+    if reported:
+        location._process_events({'href': 'http://localhost/app?q=1'})
+    obj.integer = 2
+    location._process_events({'search': '?q=1'})
+    assert (obj.integer, location.search) == (expected, f'?q={expected}')
 
 
 def test_location_first_client_query_applies_without_request(location):
@@ -963,16 +977,41 @@ def test_location_navigate_from_synced_watcher(initial):
 
     obj.param.watch(guard, 'project')
     location.sync(obj, ['item'])
-    model = location.get_root(Document())
-    location.sync_path(obj, '/{project}')
-    if not initial:
-        location.navigate('/admin')
+    doc = Document()
+    model = location.get_root(doc)
+    with set_curdoc(doc):
+        location.sync_path(obj, '/{project}')
+        if not initial:
+            location.navigate('/admin')
     assert (obj.project, obj.item) == ('login', 3)
     assert model.pathname == location.pathname == '/app/login'
     assert model.search == location.search == '?item=3'
-    assert model.replace is True
+    # A standalone view writes the push and redirect in one microtask.
+    assert model.replace is initial
     obj.project = 'public'
     assert model.replace is False
+
+
+@pytest.mark.parametrize('replace', [True, False])
+def test_location_back_redirect_keeps_destination_query_reset(replace):
+    obj = RouteParameterized(item=3)
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{project}')
+    location.sync(obj, ['item'])
+    model = location.get_root(Document())
+
+    def guard(event):
+        if event.new == 'admin':
+            location.navigate('/login', replace=replace)
+        elif event.new == 'login':
+            obj.item = 1
+
+    obj.param.watch(guard, 'project')
+    location._process_events({'pathname': '/app/admin', 'navigation': 1})
+    assert (obj.project, obj.item) == ('login', 1)
+    assert (location.pathname, location.search) == ('/app/login', '?item=1')
+    assert location.root == '/app'
+    assert model.replace is replace
 
 
 def test_location_navigate_from_path_error():
