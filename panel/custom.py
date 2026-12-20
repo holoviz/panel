@@ -558,9 +558,10 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
     def _update_esm(self):
         for ref, (model, _) in self._models.copy().items():
-            if ref not in state._views:
+            view = self._get_live_view(ref)
+            if view is None:
                 continue
-            doc = state._views[ref][2]
+            doc = view[2]
             is_session = doc.session_context and doc.session_context.server_context
             esm = self._render_esm(not config.autoreload, server=is_session)
             esm = self._bundle_esm(doc, model.bundle, esm)
@@ -792,23 +793,16 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
         root: Model, model: Model, doc: Document, comm: Comm | None
     ) -> None:
-        model_msg, data_msg, data_resets  = {}, {}, {}
-        curdoc_events = self._in_process__events.get(doc, {})
+        ref = root.ref['id']
+        self._filter_model_echoes(msg, ref, doc)
+        model_msg, data_msg, data_resets = {}, {}, {}
         spec = type(self)._esm_spec()
-        for prop, value in list(msg.items()):
+        for prop, value in msg.items():
             if prop in _ESM_MODEL_PROPERTIES:
                 model_msg[prop] = value
                 continue
             elif prop in model.children:
                 continue
-
-            if prop in curdoc_events:
-                try:
-                    is_boomerang = bool(value == curdoc_events[prop])
-                except Exception:
-                    is_boomerang = value is curdoc_events[prop]
-                if is_boomerang:
-                    continue
 
             data_msg[prop] = value
             if prop in spec.events and value:
@@ -836,7 +830,6 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             data_msg.update(children)
             model_msg['children'] = list(children)
 
-        ref = root.ref['id']
         prev_changing = self._changing.get(ref, [])
         try:
             with _batch_update() as outermost, hold(doc):
@@ -853,8 +846,8 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                         changing += self._set_on_model(model_msg, root, model)
                     if data_msg:
                         changing += self._set_on_model(data_msg, root, model.data)
-                    if outermost and update_children and ref in state._views:
-                        state._views[ref][0]._preprocess(root, self, old_children)
+                    if outermost and update_children and (view := self._get_live_view(ref)):
+                        view[0]._preprocess(root, self, old_children)
                 self._changing[ref] = changing
         finally:
             if prev_changing:

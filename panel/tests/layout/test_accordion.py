@@ -215,6 +215,22 @@ def test_accordion_labels():
     assert accordion.labels == ('C', 'B')
 
 
+def test_accordion_relabel_bound_objects(document):
+    toggle = pn.widgets.Checkbox()
+    items = pn.bind(lambda checked: [('B', 'b'), ('C', 'c')] if checked else [('A', 'a')], toggle)
+    accordion = Accordion(objects=items)
+    model = accordion.get_root(document)
+    card = model.children[0]
+    accordion.labels = ['X']
+    assert model.children[0] is card
+    assert 'X' in card.children[0].children[0].text
+    toggle.value = True
+    assert accordion.labels == ('B', 'C')
+    assert len(model.children) == 2
+    for title, card in zip(accordion.labels, model.children, strict=True):
+        assert title in card.children[0].children[0].text
+
+
 def test_accordion_set_labels(document, comm):
     accordion = Accordion(('A', Div()), ('B', Div()))
     model = accordion.get_root(document, comm=comm)
