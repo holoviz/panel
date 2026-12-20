@@ -66,7 +66,8 @@ _HASH_MAP: dict[Hashable, str] = {}
 # every distinct combination of arguments seen in the process.
 _HASH_MAP_MAX_ITEMS = 4096
 
-_HASH_MAP_LOCK = threading.Lock()
+# Replacing the registry can run finalizers that call cached functions.
+_HASH_MAP_LOCK = threading.RLock()
 
 _INDETERMINATE = type('INDETERMINATE', (object,), {})()
 
@@ -726,7 +727,10 @@ _DEFAULT_TABLES: _HashTables
 
 def _rebuild_hash_tables():
     global _DEFAULT_TABLES
-    _DEFAULT_TABLES = _HashTables(dict(_hash_funcs), track_derived=True)
+    tables = _HashTables(dict(_hash_funcs), track_derived=True)
+    with _HASH_MAP_LOCK:
+        _HASH_MAP.clear()
+        _DEFAULT_TABLES = tables
 
 def _custom_tables(hash_funcs) -> _HashTables:
     return _HashTables({**_DEFAULT_TABLES.funcs, **hash_funcs})
@@ -1107,9 +1111,16 @@ def _hash_context(hash_funcs, approximate=True, _keepalive=None):
         tables = None
     scope = _HashTablesScope(tables, approximate)
     tables_token = _HASH_TABLES.set(scope)
+    # A nested cache call can hash an ancestor without forming a cycle.
+    stack = state._current_stack
+    outer = stack._stack
+    if outer:
+        stack._stack = {}
     try:
         yield
     finally:
+        if outer:
+            stack._stack = outer
         scope.tables = None
         scope.active = False
         _HASH_TABLES.reset(tables_token)

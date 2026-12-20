@@ -242,6 +242,29 @@ def test_hash_funcs_of_outer_call_do_not_apply_to_nested_call():
         assert compute_hash(function_with_args, {}, ('a',), {}) != compute_hash(function_with_args, {}, ('b',), {})
 
 
+def test_nested_cache_hashes_same_container_independently():
+    """An outer hasher's argument is not a cycle in a nested cache lookup."""
+    _HASH_MAP.clear()
+
+    @cache
+    def total(items):
+        return sum(items)
+
+    @cache
+    def largest(items):
+        return max(items)
+
+    def hash_list(items):
+        return str(total(items)).encode()
+
+    rules = {list: hash_list, int: lambda n: b'same'}
+    first = compute_hash(len, rules, ([1, 2],), {})
+    second = compute_hash(len, rules, ([3, 4],), {})
+    assert largest([1, 2]) == 2
+    assert largest([3, 4]) == 4
+    assert first != second
+
+
 def test_nested_cache_uses_distinct_function_keys():
     class Item:
         pass
@@ -1085,6 +1108,7 @@ def test_hash_memo_registry_snapshot(monkeypatch, finish_first):
         finally:
             blocking.release.set()
         assert future.result() == old
+    assert not _HASH_MAP
     assert compute_hash(len, {}, args, {}) == new
 
 
