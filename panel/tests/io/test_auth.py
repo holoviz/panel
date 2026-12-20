@@ -9,6 +9,7 @@ import time
 import typing as t
 import weakref
 
+from concurrent.futures import ThreadPoolExecutor, wait
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -522,6 +523,51 @@ def test_user_is_active_until_last_session_is_destroyed():
         assert state._active_users == {}
     finally:
         state._active_users.clear()
+
+
+def test_session_without_request_has_no_user():
+    session = _session_context('s1', 'alice')
+    session.request = None
+    assert BasicAuthProvider._session_user(session) is None
+
+
+def test_removing_last_session_keeps_concurrent_session(monkeypatch):
+    provider = BasicAuthProvider.__new__(BasicAuthProvider)
+    first, second = _session_context('s1', 'alice'), _session_context('s2', 'alice')
+
+    class Sessions(set):
+        def __bool__(self):
+            if len(self):
+                return True
+            # Another loop may add a session between the empty check and deletion.
+            self.adding = pool.submit(provider._add_user, second)
+            wait([self.adding], timeout=0.1)
+            return False
+
+    sessions = Sessions({first.id})
+    monkeypatch.setattr(state, '_active_users', {'alice': sessions})
+    with config.set(cookie_secret=COOKIE_SECRET), ThreadPoolExecutor(max_workers=1) as pool:
+        provider._remove_user(first)
+        sessions.adding.result(timeout=5)
+    assert state._active_users == {'alice': {'s2'}}
+
+
+def test_oauth_keeps_overrides_when_user_reconnects_before_cleanup(monkeypatch):
+    provider = OAuthProvider.__new__(OAuthProvider)
+    first, second = _session_context('s1', 'alice'), _session_context('s2', 'alice')
+    remove_user = BasicAuthProvider._remove_user
+
+    def remove_then_reconnect(self, session):
+        user = remove_user(self, session)
+        self._add_user(second)
+        return user
+
+    monkeypatch.setattr(BasicAuthProvider, '_remove_user', remove_then_reconnect)
+    monkeypatch.setattr(state, '_active_users', {'alice': {first.id}})
+    monkeypatch.setattr(state, '_oauth_user_overrides', {'alice': {'access_token': 'token'}})
+    with config.set(cookie_secret=COOKIE_SECRET):
+        provider._remove_user(first)
+    assert state._oauth_user_overrides['alice']['access_token'] == 'token'
 
 
 def _context_app(contexts):
@@ -1135,6 +1181,24 @@ def test_oauth_refreshes_expired_access_token_on_websocket(oauth_client, refresh
         assert state._oauth_user_overrides[OAUTH_USER]['access_token'] == (
             'refreshed-access-token'
         )
+
+
+def test_oauth_uses_matching_tokens_during_concurrent_refresh(oauth_client, monkeypatch):
+    def start_refresh(token):
+        state._oauth_user_overrides[OAUTH_USER] = {}
+        return {'exp': time.time() + 3600}
+
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        state._oauth_user_overrides[OAUTH_USER] = {
+            'access_token': 'new-access', 'refresh_token': 'new-refresh', 'expiry': None,
+        }
+        monkeypatch.setattr('panel.auth.decode_token', start_refresh)
+        response = client.get('/app', follow_redirects=False)
+        assert response.status_code == 200
+        assert decode_signed_value(
+            COOKIE_SECRET, 'refresh_token', response.cookies['refresh_token'].strip('"')
+        ) == b'new-refresh'
 
 
 def test_oauth_failed_refresh_does_not_block_later_requests(oauth_client, monkeypatch):

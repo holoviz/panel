@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import threading
 import typing as t
 import urllib.parse as urlparse
 import uuid
@@ -1065,6 +1066,8 @@ class BasicAuthProvider(AuthProvider):
     An AuthProvider which serves a simple login and logout page.
     """
 
+    _active_users_lock = threading.Lock()
+
     def __init__(
         self, login_endpoint=None, logout_endpoint=None,
         login_template=None, logout_template=None, error_template=None,
@@ -1102,11 +1105,14 @@ class BasicAuthProvider(AuthProvider):
     @staticmethod
     def _session_user(session_context) -> str | None:
         request = session_context.request
+        if request is None:
+            return None
         return 'guest' if state._is_guest(request) else state._signed_user(request.cookies)
 
     def _add_user(self, session_context) -> None:
         if user := self._session_user(session_context):
-            state._active_users.setdefault(user, set()).add(session_context.id)
+            with self._active_users_lock:
+                state._active_users.setdefault(user, set()).add(session_context.id)
 
     def _remove_user(self, session_context) -> str | None:
         """
@@ -1114,13 +1120,16 @@ class BasicAuthProvider(AuthProvider):
         the user if it was their last one.
         """
         user = self._session_user(session_context)
-        if not user or not (sessions := state._active_users.get(user)):
+        if not user:
             return None
-        sessions.discard(session_context.id)
-        if sessions:
-            return None
-        del state._active_users[user]
-        return user
+        with self._active_users_lock:
+            if not (sessions := state._active_users.get(user)):
+                return None
+            sessions.discard(session_context.id)
+            if sessions:
+                return None
+            del state._active_users[user]
+            return user
 
     def _allow_guest(self, uri):
         if config.oauth_optional and not (uri == self._login_endpoint or '?code=' in uri):
@@ -1215,13 +1224,14 @@ class OAuthProvider(BasicAuthProvider):
 
             now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
             expiry = None
-            if user in state._oauth_user_overrides:
-                while state._oauth_user_overrides.get(user) == {}:
+            user_state = state._oauth_user_overrides.get(user)
+            if user_state is not None:
+                while user_state == {}:
                     await asyncio.sleep(0.1)
-                if user not in state._oauth_user_overrides:
+                    user_state = state._oauth_user_overrides.get(user)
+                if user_state is None:
                     log.debug("Token refresh failed, forcing user to reauthenticate.")
                     return
-                user_state = state._oauth_user_overrides[user]
                 access_token = user_state['access_token']
                 if user_state['expiry']:
                     expiry = user_state['expiry']
@@ -1258,8 +1268,8 @@ class OAuthProvider(BasicAuthProvider):
                     log.debug("oauth_expiry cookie could not be parsed as a number.")
                     return user
 
-            if user in state._oauth_user_overrides:
-                refresh_token = state._oauth_user_overrides[user]['refresh_token']
+            if user_state is not None:
+                refresh_token = user_state['refresh_token']
             else:
                 refresh_cookie = handler.get_secure_cookie('refresh_token', max_age_days=config.oauth_expiry)
                 if refresh_cookie:
@@ -1321,11 +1331,18 @@ class OAuthProvider(BasicAuthProvider):
 
     def _remove_user(self, session_context):
         user = super()._remove_user(session_context)
-        # Don't remove the user override when it is empty
-        # as this means it is being refreshed.
-        if user and state._oauth_user_overrides.get(user, False):
-            del state._oauth_user_overrides[user]
+        if user:
+            self._cleanup_inactive_user(user)
         return user
+
+    def _cleanup_inactive_user(self, user: str) -> bool:
+        with self._active_users_lock:
+            if state._active_users.get(user):
+                return False
+            # An empty override means a refresh is in progress.
+            if state._oauth_user_overrides.get(user):
+                state._oauth_user_overrides.pop(user, None)
+            return True
 
     def _schedule_refresh(self, expiry_ts, user, refresh_token, application, request):
         # A websocket that creates its session authenticates before the
@@ -1338,9 +1355,7 @@ class OAuthProvider(BasicAuthProvider):
             # The task may have been scheduled while the user had an active
             # session but only fire after they have since disconnected, so
             # re-check liveness at execution time rather than schedule time.
-            if not state._active_users.get(user):
-                if state._oauth_user_overrides.get(user, False):
-                    del state._oauth_user_overrides[user]
+            if self._cleanup_inactive_user(user):
                 return
             await self._scheduled_refresh(user, refresh_token, application, request)
 
