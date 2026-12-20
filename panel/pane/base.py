@@ -63,9 +63,12 @@ def panel(obj: t.Any, **kwargs) -> Viewable | ServableMixin:
     Setting `loading_indicator=True` will display a loading indicator while the function is being
     evaluated.
 
-    To lazily render components when the application loads, you may also provide a Python
-    function, with or without bound parameter dependencies and set
-    `defer_load=True`.
+    For a reactive function (for example, one created with `pn.bind`), set
+    `lazy=True` to evaluate it only when its output is first rendered, rather
+    than when the pane is created. It still updates when its dependencies change.
+
+    For a plain function, use `defer_load=True` to defer evaluation until after
+    the page loads. `defer_load=True` also works with reactive functions.
 
     Reference: https://panel.holoviz.org/explanation/components/components_overview.html#panes
 
