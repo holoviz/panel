@@ -441,7 +441,8 @@ class BaseTable(ReactiveData, Widget):
         state['_param__private'] = self._copy_param_private(state['_param__private'], copied)
         copied.__setstate__(state)
         copied._rewatch_refs()
-        copied._rewatch_filters()
+        deps = copied._filter_deps(copied._filters)
+        copied._watch_filter_deps(deps)
         return copied
 
     def __deepcopy__(self, memo):
@@ -450,17 +451,13 @@ class BaseTable(ReactiveData, Widget):
         memo[id(self)] = copied
 
         state = self.__getstate__()
-        orig_filters = list(self._filters)
-        orig_filter_watchers = state.pop('_filter_watchers', {})
+        state.pop('_filter_watchers')
         state = copy.deepcopy(state, memo)
         state['_filter_watchers'] = {}
         copied.__setstate__(state)
 
-        watcher_queues = {
-            fid: list(watchers) for fid, watchers in orig_filter_watchers.items()
-        }
         rebound_filters = []
-        for (_, orig_filt), (col, copied_filt) in zip(orig_filters, copied._filters):
+        for col, copied_filt in copied._filters:
             if (
                 isinstance(copied_filt, param.Parameter)
                 and isinstance(copied_filt.owner, type)
@@ -475,29 +472,20 @@ class BaseTable(ReactiveData, Widget):
                 copied_filt = _rebind_bound_filter(copied_filt, memo)
             rebound_filters.append((col, copied_filt))
 
-            queue = watcher_queues.get(id(orig_filt), [])
-            for dep in copied._filter_deps(copied_filt):
-                orig_watcher = queue.pop(0) if queue else None
-                if (
-                    orig_watcher is not None
-                    and orig_watcher.inst is not None
-                    and memo.get(id(orig_watcher.inst)) is dep.owner
-                    and dep.owner is not orig_watcher.inst
-                    and isinstance(orig_watcher.fn, _WeakFilterCallback)
-                ):
-                    # Reuse the copied callback handle without touching owners
-                    # whose __setstate__ may not have finished yet.
-                    copied_cb = memo.get(id(orig_watcher.fn))
-                    if copied_cb is None:
-                        copied_cb = _WeakFilterCallback()
-                        memo[id(orig_watcher.fn)] = copied_cb
-                    copied_watcher = orig_watcher._replace(inst=dep.owner, fn=copied_cb)
-                    copied_cb._watchers.append(copied_watcher)
-                    copied_cb._bind(copied._update_cds)
-                    copied._filter_watchers.setdefault(id(copied_filt), []).append(copied_watcher)
-                else:
-                    copied._watch_filter(copied_filt, [dep])
         copied._filters = rebound_filters
+        deps = copied._filter_deps(rebound_filters)
+        for (owner_id, name), watcher in self._filter_watchers.items():
+            owner = memo.get(owner_id)
+            key = (id(owner), name)
+            if owner is None or owner is watcher.inst or key not in deps:
+                continue
+            # The copied owner may still be restoring its own watchers.
+            callback = copy.deepcopy(watcher.fn, memo)
+            copied_watcher = watcher._replace(inst=owner, fn=callback)
+            callback._watchers.append(copied_watcher)
+            callback._bind(copied._update_cds)
+            copied._filter_watchers[key] = copied_watcher
+        copied._watch_filter_deps(deps)
         for names, watcher in copied._param__private.ref_watchers:
             relay = get_method_owner(watcher.fn)
             if isinstance(relay, _WeakTableRefs):
@@ -1079,26 +1067,24 @@ class BaseTable(ReactiveData, Widget):
         return filters
 
     @staticmethod
-    def _filter_deps(filter: t.Any) -> list[param.Parameter]:
-        if isinstance(filter, (tuple, list, set)) or np.isscalar(filter):
-            return []
-        elif isinstance(filter, (FunctionType, MethodType, partial)):
-            return list(filter._dinfo['kw'].values()) if hasattr(filter, '_dinfo') else []
-        elif isinstance(filter, param.Parameter):
-            return [filter]
-        return []
+    def _filter_deps(filters: list[tuple[str | None, t.Any]]) -> dict[tuple[int, str | None], param.Parameter]:
+        deps = {}
+        for _, filt in filters:
+            if isinstance(filt, param.Parameter):
+                deps[id(filt.owner), filt.name] = filt
+            elif isinstance(filt, (FunctionType, MethodType, partial)) and hasattr(filt, '_dinfo'):
+                for dep in filt._dinfo['kw'].values():
+                    deps[id(dep.owner), dep.name] = dep
+        return deps
 
-    def _watch_filter(self, filter: t.Any, deps: list[param.Parameter]) -> None:
-        for dep in deps:
+    def _watch_filter_deps(self, deps: dict[tuple[int, str | None], param.Parameter]) -> None:
+        for key, dep in deps.items():
+            if key in self._filter_watchers:
+                continue
             callback = _WeakFilterCallback(self._update_cds)
             watcher = dep.owner.param.watch(callback, dep.name)
             callback._watchers.append(watcher)
-            self._filter_watchers.setdefault(id(filter), []).append(watcher)
-
-    def _rewatch_filters(self) -> None:
-        self._filter_watchers = {}
-        for _, filt in self._filters:
-            self._watch_filter(filt, self._filter_deps(filt))
+            self._filter_watchers[key] = watcher
 
     def add_filter(self, filter: t.Any, column: str | None = None):
         """
@@ -1134,11 +1120,10 @@ class BaseTable(ReactiveData, Widget):
         ValueError: If the filter type is not supported or no column
                     was declared.
         """
-        if isinstance(filter, (tuple, list, set)) or np.isscalar(filter):
-            deps = []
-        elif isinstance(filter, (FunctionType, MethodType, partial)):
-            deps = list(filter._dinfo['kw'].values()) if hasattr(filter, '_dinfo') else []
-        else:
+        if not (
+            isinstance(filter, (tuple, list, set, FunctionType, MethodType, partial))
+            or np.isscalar(filter)
+        ):
             filter = transform_reference(filter)
             if not isinstance(filter, param.Parameter):
                 raise ValueError(f'{type(self).__name__} filter must be '
@@ -1148,9 +1133,9 @@ class BaseTable(ReactiveData, Widget):
                 raise ValueError('When filtering with a parameter or '
                                  'widget, a column to filter on must be '
                                  'declared.')
-            deps = [filter]
-        self._watch_filter(filter, deps)
-        self._filters.append((column, filter))
+        entry = (column, filter)
+        self._watch_filter_deps(self._filter_deps([entry]))
+        self._filters.append(entry)
         self._update_cds()
 
     @staticmethod
@@ -1169,20 +1154,15 @@ class BaseTable(ReactiveData, Widget):
             or np.isscalar(filter)
         ):
             filter = transform_reference(filter)
-        removed_ids = {id(filter)}
-        remaining = []
-        for column, filt in self._filters:
-            if self._matches_filter(filt, filter):
-                removed_ids.add(id(filt))
-            else:
-                remaining.append((column, filt))
-        self._filters = remaining
-        for fid in removed_ids:
-            for watcher in self._filter_watchers.pop(fid, []):
-                owner = watcher.cls if watcher.inst is None else watcher.inst
-                owner.param.unwatch(watcher)
-                if isinstance(watcher.fn, _WeakFilterCallback):
-                    watcher.fn._watchers.clear()
+        self._filters = [
+            (column, filt) for column, filt in self._filters
+            if not self._matches_filter(filt, filter)
+        ]
+        deps = self._filter_deps(self._filters)
+        for key in self._filter_watchers.keys() - deps.keys():
+            watcher = self._filter_watchers.pop(key)
+            watcher.remove()
+            watcher.fn._watchers.clear()
         self._update_cds()
 
     def _process_column(self, values: TDataColumn, col: str, df: pd.DataFrame | None = None):

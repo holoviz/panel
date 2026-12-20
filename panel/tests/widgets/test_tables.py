@@ -2908,13 +2908,64 @@ def test_filter_widget_releases_discarded_table():
     widget = TextInput(value='foo3')
     watchers = list(widget.param.watchers['value']['value'])
     table = Tabulator(makeMixedDataFrame())
+    table.add_filter(bind(lambda df, value: df[df.C == value], value=widget))
     table.add_filter(widget, 'C')
+    assert len(widget.param.watchers['value']['value']) == len(watchers) + 1
     table_ref = weakref.ref(table)
     del table
     gc.collect()
 
     assert table_ref() is None
     assert widget.param.watchers['value']['value'] == watchers
+
+
+@pytest.mark.parametrize('table_type', [DataFrame, Tabulator])
+def test_table_filter_repeated_binding(table_type):
+    slider = IntSlider(value=1)
+    table = table_type(makeMixedDataFrame())
+    calls = []
+
+    def select(df, a, b):
+        calls.append((a, b))
+        return df[(df.A >= a) & (df.B == b)]
+
+    table.add_filter(bind(select, a=slider, b=slider.param.value))
+    model = table.get_root(Document())
+    calls.clear()
+    slider.value = 0
+
+    assert calls == [(0, 0)]
+    assert list(model.source.data['A']) == [0, 2, 4]
+
+
+def test_table_filter_distinct_dependencies():
+    class Limits(param.Parameterized):
+        low = param.Integer(0)
+        high = param.Integer(4)
+
+    limits = Limits()
+    other = Limits()
+    table = Tabulator(makeMixedDataFrame())
+    calls = []
+
+    def select(df, low, high, floor):
+        calls.append((low, high, floor))
+        return df[df.A.between(max(low, floor), high)]
+
+    filt = bind(select, low=limits.param.low, high=limits.param.high, floor=other.param.low)
+    table.add_filter(filt)
+    table.add_filter(limits.param.low, 'A')
+    calls.clear()
+    limits.low = 1
+    assert calls == [(1, 4, 0)]
+
+    table.remove_filter(limits.param.low)
+    calls.clear()
+    limits.high = 3
+    other.low = 2
+    limits.low = 3
+
+    assert calls == [(1, 3, 0), (1, 3, 2), (3, 3, 2)]
 
 
 def test_table_remove_filter_preserves_shared_dependency(document, comm):
@@ -2939,9 +2990,12 @@ def test_table_remove_filter_repeated_registration():
 
     def make_table():
         table = Tabulator(makeMixedDataFrame())
+        watchers = list(widget.param.watchers['value']['value'])
         table.add_filter(widget, 'C')
         table.add_filter(widget, 'C')
+        assert len(widget.param.watchers['value']['value']) == len(watchers) + 1
         table.remove_filter(widget)
+        assert widget.param.watchers['value']['value'] == watchers
         assert len(table.current_view) == 5
         return weakref.ref(table)
 
@@ -3024,6 +3078,7 @@ def test_table_deepcopy_releases_discarded_copy():
     source = TextInput(value='foo1')
     baseline_watchers = len(source.param.watchers['value']['value'])
     table = Tabulator(makeMixedDataFrame())
+    table.add_filter(bind(lambda df, value: df[df.C == value], value=source))
     table.add_filter(source, 'C')
 
     copied_source, copied_table = copy.deepcopy((source, table))
@@ -3047,7 +3102,9 @@ def test_table_deepcopy_class_parameter_filter():
     df = makeMixedDataFrame()
     table = Tabulator(df)
     table.add_filter(Filter.param.value, 'C')
+    table.add_filter(Filter.param.value, 'C')
     copied_table = copy.deepcopy(table)
+    assert len(Filter.param.value.watchers['value']) == 2
 
     Filter.value = 'foo2'
     assert list(table.current_view.C) == ['foo2']
@@ -3068,6 +3125,7 @@ def test_table_deepcopy_rebinds_bound_filter(order):
     filt = bind(lambda data, value: data[data.C == value], value=widget)
     bound_table = Tabulator(df)
     bound_table.add_filter(filt)
+    bound_table.add_filter(widget, 'C')
 
     if order == 'widget_first':
         copied_widget, copied_bound = copy.deepcopy((widget, bound_table))
@@ -3075,6 +3133,7 @@ def test_table_deepcopy_rebinds_bound_filter(order):
         copied_bound, copied_widget = copy.deepcopy((bound_table, widget))
 
     assert len(copied_widget.param.watchers['value']['value']) == baseline_watchers + 1
+    copied_bound.remove_filter(copied_widget)
 
     copied_widget.value = 'foo5'
     assert list(bound_table.current_view.C) == ['foo1']
@@ -3245,8 +3304,12 @@ def test_table_shallow_copy_independent_filter_removal(remove_from):
     df = makeMixedDataFrame()
     widget = TextInput(value='foo1')
     ta = Tabulator(df)
+    baseline = len(widget.param.watchers['value']['value'])
+    filt = bind(lambda df, value: df[df.C == value], value=widget)
+    ta.add_filter(filt)
     ta.add_filter(widget, 'C')
     tb = copy.copy(ta)
+    assert len(widget.param.watchers['value']['value']) == baseline + 2
 
     model_a = ta.get_root(Document())
     model_b = tb.get_root(Document())
@@ -3260,7 +3323,10 @@ def test_table_shallow_copy_independent_filter_removal(remove_from):
     target, survivor = (tb, ta) if remove_from == 'copy' else (ta, tb)
     target_model, survivor_model = (model_b, model_a) if remove_from == 'copy' else (model_a, model_b)
 
+    target.remove_filter(filt)
+    assert len(widget.param.watchers['value']['value']) == baseline + 2
     target.remove_filter(widget)
+    assert len(widget.param.watchers['value']['value']) == baseline + 1
     widget.value = 'foo3'
     assert len(target.current_view) == 5
     assert len(target_model.source.data['C']) == 5
