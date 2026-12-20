@@ -19,9 +19,11 @@ import time of Panel.
 from __future__ import annotations
 
 import datetime as dt
+import math
 import typing as t
 
 from collections.abc import Iterable, Mapping, Sequence
+from decimal import Decimal, InvalidOperation
 
 import numpy as np
 
@@ -384,13 +386,54 @@ def concat_rows(obj: t.Any, other: t.Any, rollover: int | None = None) -> t.Any:
     return df.to_native()
 
 
-def _filter_value(value: t.Any, dtype: nw.dtypes.DType) -> t.Any:
-    kind = dtype_kind(dtype)
+def numeric_header_filter(kind: str, op: str, value: t.Any) -> tuple[str, t.Any]:
+    """Normalize header operands without rounding integer IDs or truncating fractions."""
+    if op != 'in' and (value is None or op not in ('=', '!=', '<', '<=', '>', '>=')):
+        return op, value
+    values = value if isinstance(value, (list, np.ndarray)) else [value]
+    if op == 'in':
+        values = [v for v in values if v is not None]
+    converted: list[t.Any]
+    if kind == 'b':
+        converted = [
+            v.strip().lower() not in ('false', '0', '') if isinstance(v, str) else bool(v)
+            for v in values
+        ]
+    elif kind == 'f':
+        converted = [float(v) for v in values]
+    else:
+        # Arrow needs unsigned scalars to compare the full uint64 range.
+        integer = np.uint64 if kind == 'u' else int
+        bounds = np.iinfo('uint64' if kind == 'u' else 'int64')
+        converted = []
+        for v in values:
+            if isinstance(v, str):
+                try:
+                    v = Decimal(v)
+                except InvalidOperation:
+                    raise ValueError(f'Invalid numeric filter value: {v!r}') from None
+            # Compare against a representable endpoint so nulls stay excluded.
+            if v != v:  # NaN is unordered, including Decimal('NaN').
+                if op == 'in':
+                    continue
+                return ('>=' if op == '!=' else '<'), integer(bounds.min)
+            if v < bounds.min or v > bounds.max:
+                if op == 'in':
+                    continue
+                matches = op == '!=' or (op in ('>', '>=') if v < bounds.min else op in ('<', '<='))
+                return ('>=' if matches else '<'), integer(bounds.min)
+            if v != int(v):
+                if op == 'in':
+                    continue
+                if op in ('=', '!='):
+                    return ('<' if op == '=' else '>='), integer(bounds.min)
+                v = math.ceil(v) if op in ('<', '>=') else math.floor(v)
+            converted.append(integer(v))
+    return op, converted if op == 'in' else converted[0]
+
+
+def _date_filter_value(value: t.Any, dtype: nw.dtypes.DType) -> t.Any:
     if isinstance(value, (list, tuple, set, np.ndarray)) or value is None:
-        return value
-    elif kind in 'iufb':
-        return {'i': int, 'u': int, 'f': float, 'b': bool}[kind](value)
-    elif kind != 'M':
         return value
     if isinstance(value, str):
         value = dt.datetime.fromisoformat(value)
@@ -440,7 +483,8 @@ def header_filter_exprs(
     The frame is only used to look up the column dtypes.
     """
     import narwhals.stable.v2 as nw
-    schema = nw.from_native(obj).collect_schema()
+    frame = nw.from_native(obj)
+    schema = frame.collect_schema()
     filter_defs = filter_defs or {}
     exprs = []
     for filt in filters:
@@ -459,7 +503,11 @@ def header_filter_exprs(
 
         col = nw.col(col_name)
         if op not in ('like', 'starts', 'ends', 'keywords', 'regex'):
-            val = _filter_value(val, schema[col_name])
+            kind = dtype_kind(schema[col_name])
+            if kind in 'iufb':
+                op, val = numeric_header_filter(kind, op, val)
+            elif kind == 'M':
+                val = _date_filter_value(val, schema[col_name])
         text = col.cast(nw.String).str.to_lowercase()
         if op == '=':
             expr = col == val
@@ -476,7 +524,10 @@ def header_filter_exprs(
         elif op == 'in':
             if not isinstance(val, (list, np.ndarray)):
                 val = [val]
-            expr = col.is_in(list(val))
+            if schema[col_name].is_unsigned_integer():
+                # Polars infers signed integers from the first small ID.
+                val = nw.new_series(col_name, val, nw.UInt64, backend=frame.implementation)
+            expr = col.is_in(val)
         elif op == 'like':
             expr = text.str.contains(str(val).lower(), literal=True)
         elif op == 'starts':
@@ -577,6 +628,7 @@ __all__ = (
     "is_dataframe",
     "is_date",
     "is_indexless",
+    "numeric_header_filter",
     "row_dict",
     "row_positions",
     "set_values",

@@ -17,6 +17,7 @@ import typing as t
 from collections import defaultdict
 from collections.abc import (
     Callable, Coroutine, Hashable, Iterator, Iterator as TIterator,
+    MutableMapping,
 )
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext, suppress
@@ -88,6 +89,37 @@ def curdoc_locked() -> Document | None:
     if isinstance(doc, UnlockedDocumentProxy):
         doc = doc._doc
     return doc
+
+def _invalidate_comm_misses(mutate):
+    def wrapper(self, *args, **kwargs):
+        result = mutate(self, *args, **kwargs)
+        self.generation = object()
+        return result
+    return wrapper
+
+
+class _ViewRegistry(dict):
+    """A miss in the notebook comm lookup is valid only for one generation."""
+
+    def __init__(self, *args, **kwargs):
+        self.generation = object()
+        self.update(*args, **kwargs)
+
+    __setitem__ = _invalidate_comm_misses(dict.__setitem__)
+    __delitem__ = _invalidate_comm_misses(dict.__delitem__)
+    pop = _invalidate_comm_misses(dict.pop)
+    popitem = _invalidate_comm_misses(dict.popitem)
+    clear = _invalidate_comm_misses(dict.clear)
+    setdefault = _invalidate_comm_misses(dict.setdefault)
+
+    def update(self, *args, **kwargs):
+        # Invalidate per insertion even if an iterator pauses or raises partway through.
+        MutableMapping.update(self, *args, **kwargs)
+
+    def __ior__(self, other):  # type: ignore[misc]
+        self.update(other)
+        return self
+
 
 class _Undefined: pass
 
@@ -225,7 +257,7 @@ class _state(param.Parameterized):
     _templates: t.ClassVar[WeakKeyDictionary[Document, BaseTemplate]] = WeakKeyDictionary() # Server templates indexed by document
 
     # An index of all currently active views
-    _views: t.ClassVar[dict[str, tuple[Renderable, Model, Document, Comm | None]]] = {}
+    _views: t.ClassVar[dict[str, tuple[Renderable, Model, Document, Comm | None]]] = _ViewRegistry()
 
     # For templates to keep reference to their main root
     _fake_roots: t.ClassVar[list[str]] = []

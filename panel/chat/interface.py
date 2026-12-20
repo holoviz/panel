@@ -219,6 +219,7 @@ class ChatInterface(ChatFeed):
         """
         Creates the list of queued messages shown above the input.
         """
+        self._queued_rows: dict[str, Row] = {}
         self._queued_display = Column(
             css_classes=["chat-interface-queued"],
             stylesheets=self._stylesheets,
@@ -233,20 +234,30 @@ class ChatInterface(ChatFeed):
         self.remove_queued(id)
 
     def _update_queued_display(self, event: param.parameterized.Event):
-        rows = []
+        rows = {}
         for entry in self.queued:
+            preview = entry.value.file_name if isinstance(entry.value, _FileInputMessage) else entry.text
+            label = f"<b>Queued</b>&nbsp; {escape(str(preview or ''))}"
+            row = self._queued_rows.get(entry.id)
+            if row is not None:
+                text = row.objects[0]
+                if text.object != label:
+                    text.object = label
+                rows[entry.id] = row
+                continue
+
             remove = ButtonIcon(
                 icon="x", description="Remove queued message", size="1em",
                 margin=(0, 5), align="center",
             )
             remove.on_click(partial(self._remove_queued_on_click, entry.id))
-            preview = entry.value.file_name if isinstance(entry.value, _FileInputMessage) else entry.text
             text = HTML(
-                f"<b>Queued</b>&nbsp; {escape(str(preview or ''))}", sizing_mode="stretch_width",
-                margin=(0, 5), styles={"opacity": "0.65", "font-size": "0.9em"},
+                label, sizing_mode="stretch_width", margin=(0, 5),
+                styles={"opacity": "0.65", "font-size": "0.9em"},
             )
-            rows.append(Row(text, remove, sizing_mode="stretch_width", margin=0))
-        self._queued_display.param.update(objects=rows, visible=bool(rows))
+            rows[entry.id] = Row(text, remove, sizing_mode="stretch_width", margin=0)
+        self._queued_rows = rows
+        self._queued_display.param.update(objects=list(rows.values()), visible=bool(rows))
 
     def _link_disabled_loading(self, obj: Viewable):
         """
