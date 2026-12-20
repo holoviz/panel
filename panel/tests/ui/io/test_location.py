@@ -487,6 +487,32 @@ def test_sync_path_follows_values_the_app_changes_while_loading(page):
     assert (states[0].project, states[0].view) == ('alpha', 'tasks')
 
 
+def test_navigate_redirect_replaces_history_entry(page):
+    def app():
+        state = _Route()
+        location = pn.state.location
+
+        def guard(event):
+            if event.new == 'admin':
+                location.navigate('/login', replace=True)
+
+        state.param.watch(guard, 'project')
+        location.sync_path(state, '/{project}')
+        button = pn.widgets.Button(label='Admin')
+        button.on_click(lambda event: location.navigate('/admin'))
+        return pn.Column(button, TextInput.from_param(state.param.project))
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app')
+    loaded = page.evaluate('history.length')
+    page.get_by_role('button', name='Admin').click()
+    verify_document_location({'pathname': '/app/login'}, page)
+    expect(page.get_by_role('textbox')).to_have_value('login')
+    assert page.evaluate('history.length') == loaded + 1
+    page.go_back()
+    expect(page.get_by_role('textbox')).to_have_value('alpha')
+    verify_document_location({'pathname': '/app'}, page)
+
+
 def test_navigating_tells_back_from_app_changes_and_can_undo_it(page):
     states, seen = [], []
 

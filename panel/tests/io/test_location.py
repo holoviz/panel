@@ -798,6 +798,56 @@ def test_location_sync_does_not_write_back_applied_url(location):
     assert model.replace is False
 
 
+@pytest.mark.parametrize('initial', [True, False])
+def test_location_navigate_from_synced_watcher(initial):
+    obj = RouteParameterized()
+    location = Location(pathname='/app')
+    location._anchor_path()
+    if initial:
+        location.pathname = '/app/admin'
+
+    def guard(event):
+        if event.new == 'admin':
+            obj.item = 1
+            location.navigate('/login', query='item=3', replace=True)
+
+    obj.param.watch(guard, 'project')
+    location.sync(obj, ['item'])
+    model = location.get_root(Document())
+    location.sync_path(obj, '/{project}')
+    if not initial:
+        location.navigate('/admin')
+    assert (obj.project, obj.item) == ('login', 3)
+    assert model.pathname == location.pathname == '/app/login'
+    assert model.search == location.search == '?item=3'
+    assert model.replace is True
+    obj.project = 'public'
+    assert model.replace is False
+
+
+def test_location_navigate_from_path_error():
+    obj = RouteParameterized()
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{item}', on_error=lambda values: location.navigate('/8', replace=True))
+    location.navigate('/bad')
+    assert (obj.item, location.pathname) == (8, '/app/8')
+
+
+def test_location_navigate_bounds_cyclic_redirects(monkeypatch):
+    warnings = []
+    monkeypatch.setattr('panel.io.location.log.warning', warnings.append)
+    obj = RouteParameterized()
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{project}')
+    watcher = obj.param.watch(lambda e: location.navigate('/b' if e.new == 'a' else '/a'), 'project')
+    location.navigate('/a')
+    assert len(warnings) == 1 and 'redirect' in warnings[0]
+    assert location.path == f'/{obj.project}'
+    obj.param.unwatch(watcher)
+    location.navigate('/done')
+    assert obj.project == 'done'
+
+
 def test_location_url_path_and_navigate():
     location = Location(pathname='/app')
     with edit_readonly(location):

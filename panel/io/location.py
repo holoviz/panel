@@ -326,6 +326,7 @@ class Location(Syncable):
         super().__init__(**params)
         self._synced: list[_QuerySync] = []
         self._query_watchers: dict[int, param.parameterized.Watcher] = {}
+        self._redirects: list[Callable[[], None]] | None = None
         self._syncing = False
         # Whether the URL update being sent replaces the history entry
         self._replace = False
@@ -453,6 +454,23 @@ class Location(Syncable):
     def _apply_url(self, pathname: str | None = None, search: str | None = None) -> None:
         if self._syncing:
             return
+        if self._redirects is not None:
+            self._apply_url_values(pathname, search)
+            return
+        self._redirects = []
+        try:
+            self._apply_url_values(pathname, search)
+            for _ in range(10):
+                if not self._redirects:
+                    break
+                redirect = self._redirects.pop(0)
+                redirect()
+            if self._redirects:
+                log.warning("Stopped after 10 consecutive URL redirects.")
+        finally:
+            self._redirects = None
+
+    def _apply_url_values(self, pathname: str | None, search: str | None) -> None:
         applied: dict[int, dict[str, t.Any]] = {}
         touched = None
         with ExitStack() as stack:
@@ -896,12 +914,19 @@ class Location(Syncable):
         if hash is not None:
             changes['hash'] = '#' + hash.lstrip('#') if hash.lstrip('#') else ''
 
+        if self._syncing and self._redirects is not None:
+            self._redirects.append(partial(self._navigate, changes, replace))
+            return
+        self._navigate(changes, replace)
+
+    def _navigate(self, changes: dict[str, str], replace: bool) -> None:
         def update():
+            previous = self._replace
             self._replace = replace
             try:
                 self.param.update(**changes)
             finally:
-                self._replace = False
+                self._replace = previous
 
         doc = state.curdoc
         syncing = self._param__private.syncing
