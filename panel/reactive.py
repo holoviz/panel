@@ -635,16 +635,13 @@ class Syncable(Renderable):
                 state.execute(cb, schedule=True)
             return False
 
-    def _update_model(
-        self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
-        root: Model, model: Model, doc: Document, comm: Comm | None
-    ) -> None:
-        ref = root.ref['id']
-        self._changing[ref] = attrs = []
+    def _filter_model_echoes(self, msg: dict[str, t.Any], ref: str, doc: Document) -> None:
         frames = _IN_PROCESS_EVENTS.get()
         curdoc_events = frames.get((id(self), doc), _NO_EVENTS) if frames else _NO_EVENTS
         pending = self._events.get(doc) if self._events else None
         python_changed = self._python_changed.get(ref)
+        if not curdoc_events and not pending:
+            return
         for attr, value in msg.copy().items():
             if (attr in curdoc_events and value is curdoc_events[attr] and
                 not (python_changed and attr in python_changed)):
@@ -671,8 +668,15 @@ class Syncable(Renderable):
                     is_boomerang = value is frontend_value
                 if is_boomerang:
                     del msg[attr]
-                    continue
 
+    def _update_model(
+        self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
+        root: Model, model: Model, doc: Document, comm: Comm | None
+    ) -> None:
+        ref = root.ref['id']
+        self._changing[ref] = attrs = []
+        self._filter_model_echoes(msg, ref, doc)
+        for attr, value in msg.items():
             # Bokeh raises UnsetValueError if the value is Undefined.
             try:
                 model_val = getattr(model, attr)
@@ -2210,6 +2214,8 @@ class ReactiveCustomBase(Reactive):
             if not matches:
                 transformed[attr] = value
                 changing.append(attr)
+        if changing:
+            self._python_changed.setdefault(root.ref['id'], set()).update(changing)
         self._changing[root.ref['id']] = changing
         try:
             model.update(**transformed)
