@@ -1,0 +1,14 @@
+{
+    "version": 1,
+    "project": "panel",
+    "project_url": "https://panel.holoviz.org/",
+    "repo": ".",
+    "branches": ["main"],
+    "show_commit_url": "https://github.com/holoviz/panel/commit/",
+    "environment_type": "virtualenv",
+    "env_dir": ".asv/env",
+    "results_dir": ".asv/results",
+    "html_dir": ".asv/html",
+    "build_command": ["PANEL_LITE=1 python -m pip wheel --no-deps -w {build_cache_dir} ."],
+    "install_command": ["in-dir={env_dir} python -m pip install {wheel_file} diskcache matplotlib pandas plotly"]
+}

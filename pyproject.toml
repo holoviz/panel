@@ -221,7 +221,7 @@ write-changes = true
 [tool.pytest.ini_options]
 # addopts = "-v --pyargs --doctest-ignore-import-errors --color=yes"
 addopts = "--pyargs --doctest-ignore-import-errors --color=yes"
-norecursedirs = "doc .git dist build _build .ipynb_checkpoints panel/examples"
+norecursedirs = "doc .git dist build _build .ipynb_checkpoints panel/examples benchmarks .asv"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 xfail_strict = true
