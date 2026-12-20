@@ -19,6 +19,8 @@ Depending on the OAuth provider you are using the `access_token` may eventually 
 1. When a user accesses the application with an expired `access_token` it will automatically fetch a new `access_token` using the available `refresh_token`, or if no `refresh_token` is available it will force the user to re-authenticate.
 2. While a user session is running Panel will automatically schedule the `access_token` to be refreshed 10 seconds before it expires.
 
+Panel reads the expiry from the `access_token` itself when it is a JWT with an `exp` claim. Otherwise it uses the `expires_in` the provider returned with the token, recorded in a signed cookie tied to that token; if the provider returned no `expires_in`, the token is treated as expiring after `oauth_expiry` days. If that cookie is missing or doesn't belong to the current `access_token`, Panel treats the token as expired.
+
 ```{note}
 Some OAuth providers require you to explicitly request a `refresh_token` either in the settings or by requesting `offline_access` in the list of scopes.
 ```

@@ -3,6 +3,7 @@ import base64
 import codecs
 import datetime as dt
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -122,6 +123,43 @@ def _deserialize_state(b64_state):
     except ValueError:
         log.error("Failed to json-decode state: %r", json_state)
         return {}
+
+
+def _token_expiry(expires_in: float | None, now_ts: float) -> float:
+    """
+    Returns when an access token issued now expires. A token without
+    expires_in is given the lifetime of the auth cookies.
+    """
+    if expires_in:
+        return now_ts + expires_in
+    return now_ts + config.oauth_expiry * 86400
+
+
+def _encode_expiry(expiry: float, access_token: str) -> str:
+    """
+    Binds the expiry to the access token it was issued for, so an
+    oauth_expiry cookie can't be paired with another access token.
+    """
+    digest = hashlib.sha256(access_token.encode('utf-8')).hexdigest()
+    return f'{int(expiry)}:{digest}'
+
+
+def _decode_expiry(value: bytes | None, access_token: str) -> float | None:
+    """
+    Returns the expiry encoded by _encode_expiry, or None if the value is
+    missing, malformed or was issued for a different access token.
+    """
+    if not value:
+        return None
+    try:
+        expiry, digest = value.decode('utf-8').split(':', 1)
+        expiry = float(expiry)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    expected = hashlib.sha256(access_token.encode('utf-8')).hexdigest()
+    if not hmac.compare_digest(digest, expected):
+        return None
+    return expiry
 
 
 def _encode_user_data(user: str, user_data: dict[str, t.Any]) -> str | None:
@@ -560,6 +598,8 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
         else:
             user = None
 
+        now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
+        expiry = _encode_expiry(_token_expiry(expires_in, now_ts), access_token)
         if state.encryption:
             access_token = state.encryption.encrypt(access_token.encode('utf-8'))
             if id_token:
@@ -569,9 +609,7 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
         handler.set_secure_cookie('access_token', access_token, expires_days=config.oauth_expiry, **cookie_options(handler))
         if id_token:
             handler.set_secure_cookie('id_token', id_token, expires_days=config.oauth_expiry, **cookie_options(handler))
-        if expires_in:
-            now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
-            handler.set_secure_cookie('oauth_expiry', str(int(now_ts + expires_in)), expires_days=config.oauth_expiry, **cookie_options(handler))
+        handler.set_secure_cookie('oauth_expiry', expiry, expires_days=config.oauth_expiry, **cookie_options(handler))
         if refresh_token:
             handler.set_secure_cookie('refresh_token', refresh_token, expires_days=config.oauth_expiry, **cookie_options(handler))
         if user:
@@ -1255,15 +1293,12 @@ class OAuthProvider(BasicAuthProvider):
 
             if expiry is None:
                 expiry_cookie = handler.get_secure_cookie('oauth_expiry', max_age_days=config.oauth_expiry)
-                if expiry_cookie is None:
-                    # Token does not have content and therefore does not expire
-                    log.debug("access_token is not a valid JWT token. Expiry cannot be determined.")
-                    return user
-                try:
-                    expiry = float(expiry_cookie.decode('utf-8'))
-                except (ValueError, UnicodeDecodeError):
-                    log.debug("oauth_expiry cookie could not be parsed as a number.")
-                    return user
+                expiry = _decode_expiry(expiry_cookie, access_token)
+                if expiry is None:
+                    # Login always records an expiry, so a missing or
+                    # mismatched one must not keep the session alive.
+                    log.debug("access_token expiry cannot be determined, treating it as expired.")
+                    expiry = 0
 
             if user_state is not None:
                 refresh_token = user_state['refresh_token']
@@ -1274,9 +1309,9 @@ class OAuthProvider(BasicAuthProvider):
                 else:
                     refresh_token = None
 
-            if expiry > now_ts and refresh_token:
+            if expiry > now_ts:
                 log.debug("Fully authenticated and tokens still valid.")
-                if is_ws:
+                if is_ws and refresh_token:
                     self._schedule_refresh(expiry, user, refresh_token, handler.application, handler.request)
                 expires_in = expiry - now_ts
                 OAuthLoginHandler.set_auth_cookies(
@@ -1413,10 +1448,16 @@ class OAuthProvider(BasicAuthProvider):
                 return None
             log.debug("%s successfully refreshed access_token", type(self).__name__)
             now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
+            expiry = None
+            if not expires_in:
+                try:
+                    expiry = float(decode_token(access_token)['exp'])
+                except Exception:
+                    pass
             result = {
                 'access_token': access_token,
                 'refresh_token': refresh_token,
-                'expiry': now_ts + expires_in if expires_in else None
+                'expiry': expiry or _token_expiry(expires_in, now_ts)
             }
         finally:
             with _active_users_lock:
