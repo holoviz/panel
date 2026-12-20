@@ -198,8 +198,6 @@ class GridBox(ListPanel):
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
         root: Model, model: Model, doc: Document, comm: Comm | None
     ) -> None:
-        from ..io import state
-
         msg = dict(msg)
         preprocess = any(self._rename.get(k, k) in self._preprocess_params for k in msg)
         update_children = self._rename['objects'] in msg
@@ -220,8 +218,8 @@ class GridBox(ListPanel):
             with freeze_doc(doc, model, msg, force=update_children):
                 super(Panel, self)._update_model(events, msg, root, model, doc, comm)
                 ref = root.ref['id']
-                if outermost and preprocess and ref in state._views:
-                    state._views[ref][0]._preprocess(root, self, old_models)
+                if outermost and preprocess and (view := self._get_live_view(ref)):
+                    view[0]._preprocess(root, self, old_models)
 
 
 class GridSpec(Panel):
@@ -304,11 +302,13 @@ class GridSpec(Panel):
         self._updating = True
         try:
             if not self._cols_fixed:
-                max_xidx = [x1 for (_, _, _, x1) in self.objects if x1 is not None]
-                self.ncols = max(max_xidx) if max_xidx else (1 if len(self.objects) else 0)
+                self.ncols = max((
+                    x1 if x1 is not None else (x0 or 0) + 1 for _, x0, _, x1 in self.objects
+                ), default=0)
             if not self._rows_fixed:
-                max_yidx = [y1 for (_, _, y1, _) in self.objects if y1 is not None]
-                self.nrows = max(max_yidx) if max_yidx else (1 if len(self.objects) else 0)
+                self.nrows = max((
+                    y1 if y1 is not None else (y0 or 0) + 1 for y0, _, y1, _ in self.objects
+                ), default=0)
         finally:
             self._updating = False
 
@@ -534,9 +534,7 @@ class GridSpec(Panel):
                 'Assigned object to negative row or column index '
                 f'({t}, {l}); GridSpec indices must be non-negative.'
             )
-        if (x0 is not None and x1 is not None and x1 <= x0) or (
-            y0 is not None and y1 is not None and y1 <= y0
-        ):
+        if (x1 is not None and x1 <= l) or (y1 is not None and y1 <= t):
             raise IndexError(
                 'Assigned object to an empty or reversed slice '
                 f'({y0}:{y1}, {x0}:{x1}); slice start must be smaller '

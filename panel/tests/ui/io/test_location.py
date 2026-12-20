@@ -1,6 +1,9 @@
 import os
 import time
 
+from threading import Event
+from unittest.mock import patch
+
 import param
 import pytest
 
@@ -415,6 +418,25 @@ def test_sync_query_on_load(page, query, project):
     expect(page.get_by_role('textbox')).to_have_value(project)
 
 
+def test_sync_query_does_not_reload_for_defaults(page):
+    loads = []
+
+    def app():
+        location = pn.state.location
+        loads.append(location)
+        location.reload = True
+        location.sync(_Route(item=1), ['item'])
+        button = pn.widgets.Button(label='Check')
+        button.on_click(lambda event: setattr(button, 'label', 'Done'))
+        return button
+
+    serve_component(page, app)
+    page.get_by_role('button', name='Check').click()
+    expect(page.get_by_role('button', name='Done')).to_be_visible()
+    assert len(loads) == 1
+    assert page.evaluate('location.search') == loads[0].search == ''
+
+
 def test_sync_query_keeps_construction_changes(page):
     def app():
         state = _Route()
@@ -545,6 +567,39 @@ def test_sync_path_follows_values_the_app_changes_while_loading(page):
     assert (states[0].project, states[0].view) == ('alpha', 'tasks')
 
 
+@pytest.mark.parametrize(('search', 'item'), [('', 1), ('?item=3', 3)])
+def test_sync_query_before_path_on_load(page, search, item):
+    def app():
+        state = _Route(item=5)
+        location = pn.state.location
+        state.param.watch(lambda event: setattr(state, 'item', 1), 'project')
+        location.sync(state, ['item'])
+        location.sync_path(state, '/{project}')
+        return pn.pane.Markdown(pn.bind(lambda p, i: f'{p} {i}', state.param.project, state.param.item))
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix=f'/app/beta{search}')
+    expect(page.locator('.markdown')).to_have_text(f'beta {item}')
+    verify_document_location({'pathname': '/app/beta', 'search': f'?item={item}'}, page)
+
+
+def test_startup_redirect_keeps_unsynced_query(page):
+    def app():
+        state = _Route()
+        location = pn.state.location
+
+        def guard(event):
+            if event.new == 'admin':
+                location.navigate('/login', query='reason=auth', replace=True)
+
+        state.param.watch(guard, 'project')
+        location.sync_path(state, '/{project}')
+        return TextInput.from_param(state.param.project)
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app/admin')
+    expect(page.get_by_role('textbox')).to_have_value('login')
+    verify_document_location({'pathname': '/app/login', 'search': '?reason=auth'}, page)
+
+
 def test_back_and_forward_restore_unchanged_query_after_path_reset(page):
     def app():
         state = _Route()
@@ -567,6 +622,44 @@ def test_back_and_forward_restore_unchanged_query_after_path_reset(page):
     page.go_forward()
     expect(page.locator('.markdown')).to_have_text('beta 3')
     verify_document_location({'pathname': '/app/beta', 'search': '?item=3'}, page)
+
+
+@pytest.mark.parametrize('trigger', ['navigate', 'update_query', 'back'])
+def test_location_shows_progress_during_synced_watcher(page, trigger):
+    resume = Event()
+    target = 'alpha' if trigger == 'back' else 'beta'
+
+    def app():
+        state = _Route()
+        location = pn.state.location
+        status = pn.pane.Markdown('Ready')
+        button = pn.widgets.Button(label='Next')
+        if trigger == 'navigate':
+            location.sync_path(state, '/{project}')
+            button.on_click(lambda event: location.navigate('/beta'))
+        else:
+            location.sync(state, ['project'])
+            button.on_click(lambda event: location.update_query(project='beta'))
+
+        def load(event):
+            if event.new == target:
+                status.object = f'Loading {target}'
+                resume.wait(timeout=15)
+            status.object = f'Loaded {event.new}'
+
+        state.param.watch(load, 'project')
+        return pn.Column(button, status)
+
+    serve_component(page, {'/app/{subpath:path}': app}, suffix='/app?project=alpha')
+    try:
+        page.get_by_role('button', name='Next').click()
+        if trigger == 'back':
+            verify_document_location({'search': '?project=beta'}, page)
+            page.go_back()
+        expect(page.get_by_text(f'Loading {target}', exact=True)).to_be_visible()
+    finally:
+        resume.set()
+    expect(page.locator('.markdown')).to_have_text(f'Loaded {target}')
 
 
 def test_back_query_redirect_is_app_navigation(page):
@@ -621,9 +714,9 @@ def test_back_redirect_preserves_forward_entry(page):
     expect(page.get_by_role('textbox')).to_have_value('public')
 
 
-@pytest.mark.parametrize('held', [False, True])
+@pytest.mark.parametrize('trigger', ['click', 'held', 'onload', 'queued', 'assignment'])
 @pytest.mark.parametrize(('redirect', 'project', 'item'), [(False, 'admin', 1), (True, 'login', 3)])
-def test_navigate_corrections_push_once(page, redirect, project, item, held):
+def test_navigate_corrections_push_once(page, redirect, project, item, trigger):
     def app():
         state = _Route()
         location = pn.state.location
@@ -634,8 +727,15 @@ def test_navigate_corrections_push_once(page, redirect, project, item, held):
                 if redirect:
                     location.navigate('/login', query='item=3', replace=True)
 
-        def navigate(event):
-            if held:
+        async def queued(event):
+            with patch('panel.io.document._is_write_locked', return_value=True):
+                location.navigate('/admin')
+
+        def navigate(event=None):
+            if trigger == 'assignment':
+                with pn.io.hold():
+                    location.pathname = '/app/admin'
+            elif trigger == 'held':
                 with pn.io.hold():
                     location.navigate('/admin')
             else:
@@ -645,12 +745,16 @@ def test_navigate_corrections_push_once(page, redirect, project, item, held):
         location.sync_path(state, '/{project}')
         location.sync(state, ['item'])
         button = pn.widgets.Button(label='Admin')
-        button.on_click(navigate)
+        button.on_click(queued if trigger == 'queued' else navigate)
+        if trigger == 'onload':
+            pn.state.onload(navigate)
         return pn.Column(button, TextInput.from_param(state.param.project))
 
+    page.add_init_script('window.initialHistoryLength = history.length')
     serve_component(page, {'/app/{subpath:path}': app}, suffix='/app?item=5')
-    loaded = page.evaluate('history.length')
-    page.get_by_role('button', name='Admin').click()
+    loaded = page.evaluate('window.initialHistoryLength')
+    if trigger != 'onload':
+        page.get_by_role('button', name='Admin').click()
     verify_document_location({'pathname': f'/app/{project}', 'search': f'?item={item}'}, page)
     expect(page.get_by_role('textbox')).to_have_value(project)
     assert page.evaluate('history.length') == loaded + 1

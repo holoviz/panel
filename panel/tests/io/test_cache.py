@@ -242,6 +242,29 @@ def test_hash_funcs_of_outer_call_do_not_apply_to_nested_call():
         assert compute_hash(function_with_args, {}, ('a',), {}) != compute_hash(function_with_args, {}, ('b',), {})
 
 
+def test_nested_cache_hashes_same_container_independently():
+    """An outer hasher's argument is not a cycle in a nested cache lookup."""
+    _HASH_MAP.clear()
+
+    @cache
+    def total(items):
+        return sum(items)
+
+    @cache
+    def largest(items):
+        return max(items)
+
+    def hash_list(items):
+        return str(total(items)).encode()
+
+    rules = {list: hash_list, int: lambda n: b'same'}
+    first = compute_hash(len, rules, ([1, 2],), {})
+    second = compute_hash(len, rules, ([3, 4],), {})
+    assert largest([1, 2]) == 2
+    assert largest([3, 4]) == 4
+    assert first != second
+
+
 def test_nested_cache_uses_distinct_function_keys():
     class Item:
         pass
@@ -1030,7 +1053,66 @@ def test_hash_memo_distinguishes_equal_values_of_different_types():
     assert compute_hash(f, {}, ((1,),), {}) != compute_hash(f, {}, ([1],), {})
     assert compute_hash(f, {}, ((1,),), {}) != compute_hash(f, {}, (Point(1),), {})
 
-def test_hash_memo_distinguishes_functions():
+def test_hash_memo_skips_native_subclasses():
+    class Name(str):
+        pass
+
+    _HASH_MAP.clear()
+    name = Name('x')
+    ref = weakref.ref(name)
+    compute_hash(len, {}, (name,), {})
+    del name
+    gc.collect()
+    assert ref() is None
+
+
+def test_hash_memo_releases_session_function():
+    def run():
+        doc = Document()
+        doc._session_context = lambda: MockSessionContext(doc)
+
+        @cache(per_session=True)
+        def count(n):
+            return n + len(doc.roots)
+
+        with set_curdoc(doc):
+            assert count(1) == 1
+        for callback in doc.session_destroyed_callbacks:
+            callback(MockSessionContext(doc))
+        return weakref.ref(doc), weakref.ref(count.__wrapped__)
+
+    refs = run()
+    state.clear_caches()
+    gc.collect()
+    assert all(ref() is None for ref in refs)
+
+
+@pytest.mark.parametrize('finish_first', [False, True])
+def test_hash_memo_registry_snapshot(monkeypatch, finish_first):
+    """An in-flight hash must use a single registry and cannot refill its replacement."""
+    _HASH_MAP.clear()
+    blocking = _Blocking()
+    args = (1, [2])
+    old = compute_hash(len, {int: lambda obj: b'blocking'}, args, {})
+    new = compute_hash(len, {int: lambda obj: b'new'}, args, {})
+    assert old != new
+    monkeypatch.setitem(cache_module._hash_funcs, int, blocking.hash)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(compute_hash, len, {}, args, {})
+        try:
+            assert blocking.entered.wait(5)
+            if finish_first:
+                blocking.release.set()
+                assert future.result() == old
+            monkeypatch.setitem(cache_module._hash_funcs, int, lambda obj: b'new')
+        finally:
+            blocking.release.set()
+        assert future.result() == old
+    assert not _HASH_MAP
+    assert compute_hash(len, {}, args, {}) == new
+
+
+def test_hash_memo_shared_across_functions():
     _HASH_MAP.clear()
 
     def f(a):
@@ -1040,7 +1122,8 @@ def test_hash_memo_distinguishes_functions():
         return a
 
     assert compute_hash(f, {}, (1,), {}) == compute_hash(g, {}, (1,), {})
-    assert len(_HASH_MAP) == 2
+    assert len(_HASH_MAP) == 1
+    assert compute_hash(f, {}, (1,), {}) != compute_hash(g, {}, (True,), {})
 
 def test_hash_memo_skipped_for_custom_hash_funcs():
     _HASH_MAP.clear()
@@ -1307,6 +1390,88 @@ def test_disk_cache_clear_during_miss(tmp_path):
     assert not state._memoize_cache
 
 
+def test_cache_clear_during_hit():
+    """A hit before clear must not affect which replacement entry LFU evicts."""
+    calls = []
+
+    @cache(max_items=2, policy='LFU')
+    def value(x):
+        calls.append(x)
+        return x
+
+    class Store(dict):
+        def get(self, key):
+            entry = super().get(key)
+            self.get = super().get
+            value.clear()
+            value(1)
+            value(2)
+            return entry
+
+    value(1)
+    key, = state._memoize_cache
+    state._memoize_cache[key] = Store(state._memoize_cache[key])
+    value(1)
+    value(3)
+    value(2)
+    assert calls == [1, 1, 2, 3]
+
+
+@pytest.mark.parametrize('to_disk', [False, pytest.param(True, marks=diskcache_available)])
+def test_cache_clear_during_sync_miss(tmp_path, to_disk):
+    calls = 0
+
+    @cache(to_disk=to_disk, cache_path=tmp_path)
+    def value():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            value.clear()
+        return calls
+
+    assert value() == 1
+    assert value() == value() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('to_disk', [False, pytest.param(True, marks=diskcache_available)])
+@pytest.mark.parametrize('refill_first', [False, True])
+async def test_per_session_clear_during_shared_miss(tmp_path, to_disk, refill_first):
+    """Clearing either wrapper invalidates older writes only in that session."""
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    version = 1
+
+    async def read(key):
+        result = version
+        if key == 'pending' and result == 1:
+            started.set()
+            await resume.wait()
+        return result
+
+    decorate = cache(per_session=True, to_disk=to_disk, cache_path=tmp_path)
+    first, second = decorate(read), decorate(read)
+    other = Document()
+    with set_curdoc(other):
+        assert await first('ready') == 1
+    with set_curdoc(Document()):
+        assert await second('ready') == 1
+        pending = asyncio.create_task(first('pending'))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            version = 2
+            second.clear()
+            if refill_first:
+                assert await second('pending') == 2
+        finally:
+            resume.set()
+        assert await pending == 1
+        assert await first('pending') == 2
+        assert await second('ready') == 2
+    with set_curdoc(other):
+        assert await second('ready') == 1
+
+
 def test_cache_concurrent_misses_respect_max_items(monkeypatch):
     monkeypatch.setattr(state, '_memoize_cache', {})
     barrier = threading.Barrier(2)
@@ -1433,6 +1598,74 @@ def test_per_session_cache_reused_document_id(monkeypatch, tmp_path, clear_first
         assert b != a
         value.clear()
         assert value() != b
+
+
+@pytest.mark.parametrize('when', ['registered', 'before_store', 'after_store'])
+@pytest.mark.parametrize(('to_disk', 'ttl'), [
+    (False, None), (False, 60), pytest.param(True, 60, marks=diskcache_available),
+])
+def test_per_session_cache_destroyed_during_lookup(monkeypatch, tmp_path, to_disk, ttl, when):
+    """A lookup crossing teardown must not recreate a retired session's store."""
+    monkeypatch.setattr(cache_module, 'id', lambda obj: 42 if isinstance(obj, Document) else id(obj), raising=False)
+    first = Document()
+    first._session_context = lambda: MockSessionContext(first)
+    calls = 0
+
+    @cache(per_session=True, to_disk=to_disk, cache_path=tmp_path, ttl=ttl)
+    def value():
+        nonlocal calls
+        calls += 1
+        return calls
+
+    lock = cache_module._STORES_LOCK
+    memo_store = cache_module._memo_store
+
+    def destroy():
+        monkeypatch.setattr(cache_module, '_STORES_LOCK', lock)
+        monkeypatch.setattr(cache_module, '_memo_store', memo_store)
+        callback, = first.session_destroyed_callbacks
+        callback(MockSessionContext(first))
+
+    class StoresLock:
+        def __enter__(self):
+            lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+            if first.session_destroyed_callbacks:
+                destroy()
+
+    def select(*args, **kwargs):
+        if when == 'before_store':
+            destroy()
+        pair = memo_store(*args, **kwargs)
+        if when == 'after_store':
+            destroy()
+        return pair
+
+    if when == 'registered':
+        monkeypatch.setattr(cache_module, '_STORES_LOCK', StoresLock())
+    else:
+        monkeypatch.setattr(cache_module, '_memo_store', select)
+    with set_curdoc(first):
+        assert value() == 1
+    ref = weakref.ref(first)
+    first = None
+    gc.collect()
+    assert ref() is None
+    assert not state._memoize_cache
+    assert not cache_module._STORE_LOCKS
+
+    second = Document()
+    second._session_context = lambda: MockSessionContext(second)
+    with set_curdoc(second):
+        assert value() == value() == 2
+        value.clear()
+        assert value() == 3
+    callback, = second.session_destroyed_callbacks
+    callback(MockSessionContext(second))
+    assert not state._memoize_cache
+    assert not cache_module._STORE_LOCKS
 
 
 def test_per_session_cache_cleared_for_destroyed_session_only(monkeypatch):

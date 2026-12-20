@@ -89,13 +89,13 @@ function extension_tail(url: string): string | null {
  * asks for carry their package version.
  */
 /**
- * Resolves an import map key the way es-module-shims stores it: bare
+ * Resolves an import map key or target the way es-module-shims stores it: bare
  * specifiers stay as they are, url-like keys are made absolute.
  */
-function map_key(key: string): string {
+function map_key(key: string, base: string): string {
   if (/^(\.{0,2}\/|[a-z][a-z0-9+.-]*:)/i.test(key)) {
     try {
-      return new URL(key, document.baseURI).href
+      return new URL(key, base).href
     } catch {
       return key
     }
@@ -460,6 +460,8 @@ export class ResourceRegistry {
   readonly exports: Map<string, any> = new Map()
 
   protected _shim: Promise<void> | null = null
+  // The shim fixes its base at load time, and resolve("./") can itself be remapped.
+  protected _shim_base = LOADED_URL
 
   /**
    * Records resources that are already on the page, without fetching.
@@ -676,6 +678,7 @@ export class ResourceRegistry {
     }
     const key = url_key(url)
     const scripts = existing_urls("script[src]", "src")
+    this._shim_base = document.baseURI
     const promise = on_page(scripts, url) ? Promise.resolve() : inject_script(url)
     this.urls.set(key, promise)
     this._shim = promise.catch((e) => {
@@ -718,22 +721,23 @@ export class ResourceRegistry {
   add_import_map(map: any): void {
     const shim = (globalThis as any).importShim
     const current = shim.getImportMap?.() ?? {imports: {}, scopes: {}}
+    const base = this._shim_base ?? document.baseURI
     const conflicts: string[] = []
     const keep = (entries: {[key: string]: string} | undefined, existing: {[key: string]: string} = {}) => {
       const kept: {[key: string]: string} = {}
       for (const [key, value] of Object.entries(entries ?? {})) {
-        const resolved = map_key(key)
-        if (resolved in existing && existing[resolved] !== value) {
-          conflicts.push(`"${key}" (${value}, already mapped to ${existing[resolved]})`)
-        } else {
+        const resolved = map_key(key, base)
+        if (!(resolved in existing)) {
           kept[key] = value
+        } else if (existing[resolved] !== value && existing[resolved] !== map_key(value, base)) {
+          conflicts.push(`"${key}" (${value}, already mapped to ${existing[resolved]})`)
         }
       }
       return kept
     }
     const scopes: {[scope: string]: {[key: string]: string}} = {}
     for (const [scope, entries] of Object.entries<{[key: string]: string}>(map.scopes ?? {})) {
-      scopes[scope] = keep(entries, current.scopes?.[map_key(scope)])
+      scopes[scope] = keep(entries, current.scopes?.[map_key(scope, base)])
     }
     const filtered = {...map, imports: keep(map.imports, current.imports), scopes}
     if (conflicts.length > 0) {
