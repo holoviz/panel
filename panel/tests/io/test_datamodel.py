@@ -175,7 +175,9 @@ def test_linked_datamodel_held_array_edit(document):
     np.testing.assert_array_equal(owner.array, [1, 2])
 
 
-def test_linked_datamodel_nested_edit_during_delivery(document):
+@pytest.mark.parametrize('held', [False, True])
+@pytest.mark.parametrize('edit_first', [False, True])
+def test_linked_datamodel_nested_edit_during_delivery(document, held, edit_first):
     owner = Linked()
     model = create_linked_datamodel(owner)
     document.add_root(model)
@@ -189,9 +191,13 @@ def test_linked_datamodel_nested_edit_during_delivery(document):
             model.value = 3
 
     model.on_change('value', edit)
+    if edit_first:
+        model._callbacks['value'].reverse()
     owner.param.watch(validate, 'value')
-    document.hold()
+    if held:
+        document.hold()
     owner.value = 1
-    document.unhold()
+    if held:
+        document.unhold()
 
     assert model.value == owner.value == 3

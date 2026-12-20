@@ -249,24 +249,28 @@ def create_linked_datamodel(obj, root=None):
         props['name'] = f"{root_id}-{id(obj)}"
     model = model(**props)
     changing = []
-    outgoing = set()
+    outgoing = {}
+    missing = object()
 
     def cb_bokeh(attr, old, new):
         if attr in outgoing:
-            outgoing.remove(attr)
-            return
+            expected_old, expected_new = outgoing[attr]
+            if old is expected_old or new is expected_new:
+                del outgoing[attr]
+                return
         try:
             changing.append(attr)
             obj.param.update(**{attr: new})
         finally:
             changing.remove(attr)
 
-    def dispatch(attr, callback, *args):
-        outgoing.add(attr)
+    def dispatch(attr, callback, *args, old=missing, new=missing):
+        # Bokeh may convert the new value during setattr. Held events only expose new.
+        outgoing[attr] = (old, new)
         try:
             callback(*args)
         finally:
-            outgoing.discard(attr)
+            outgoing.pop(attr, None)
 
     def guard_held_events(events, model, update):
         # A Python write supersedes earlier edits even if Bokeh emits no new event.
@@ -276,7 +280,7 @@ def create_linked_datamodel(obj, root=None):
             invoker = event.callback_invoker
             if invoker is None or (isinstance(invoker, partial) and invoker.func is dispatch):
                 continue
-            event.callback_invoker = partial(dispatch, event.attr, invoker)
+            event.callback_invoker = partial(dispatch, event.attr, invoker, new=event.new)
 
     def update_model(update):
         model = model_ref()
@@ -296,7 +300,7 @@ def create_linked_datamodel(obj, root=None):
                         guard_held_events(entry.suspended, model, update)
                     return
         for attr, value in update.items():
-            dispatch(attr, setattr, model, attr, value)
+            dispatch(attr, setattr, model, attr, value, old=getattr(model, attr))
 
     def cb_param(*events):
         update = {
