@@ -791,6 +791,23 @@ def test_reactive_html_children():
     assert len(test._models) == 0
     assert len(widget_new._models) == 0
 
+def test_reactive_html_child_not_resolved_as_reference(document, comm):
+
+    class TestChild(ReactiveHTML):
+
+        child = param.Parameter()
+
+        _template = '<div id="child">${child}</div>'
+
+    button = Button(label='Click')
+    component = TestChild(child=button)
+
+    assert component.child is button
+    assert component.param.child.allow_refs is False
+
+    model = component.get_root(document, comm)
+    assert model.children == {'child': [button._models[model.ref['id']][0]]}
+
 def test_reactive_html_templated_children():
 
     class TestTemplatedChildren(ReactiveHTML):
