@@ -513,6 +513,9 @@ export class DataTabulatorView extends HTMLBoxView {
     }, 20, false))
 
     this.on_change(columns, () => {
+      if (this.tabulator == null) {
+        return
+      }
       this.tabulator.setColumns(this.getColumns())
       this.setHidden()
     })
@@ -525,10 +528,7 @@ export class DataTabulatorView extends HTMLBoxView {
     this.on_change(children, () => this.renderChildren())
 
     this.on_change(expanded, () => {
-      // A view whose render() has not run, or which has been torn down, has no Tabulator
-      // instance. It can still be subscribed to the model, and throwing here aborts the whole
-      // emit chain, so a sibling view that *is* rendered never gets to draw the row content and
-      // the expand click appears to do nothing. Every other handler in this file guards this way.
+      // Throwing before render would prevent sibling views from drawing row content.
       if (this.tabulator == null) {
         return
       }
@@ -556,6 +556,9 @@ export class DataTabulatorView extends HTMLBoxView {
       this.setStyles()
     })
     this.on_change(hidden_columns, () => {
+      if (this.tabulator == null) {
+        return
+      }
       this.setHidden()
       this.tabulator.columnManager.redraw(false)
     })
@@ -570,6 +573,9 @@ export class DataTabulatorView extends HTMLBoxView {
     this.on_change(frozen_rows, () => this.setFrozen())
     this.on_change(sorters, () => this.setSorters())
     this.on_change(theme_classes, () => {
+      if (this.tabulator == null) {
+        return
+      }
       this.setCSSClasses(this.tabulator.element)
       // Row heights are cached, so a density class only applies after a full redraw.
       this.record_scroll()

@@ -5940,6 +5940,45 @@ def test_tabulator_page_size_options_list_only_the_current_size(page, pagination
     expect(options).to_have_text(['10', '25'])
 
 
+def test_tabulator_updates_before_render(page):
+    widget = Tabulator(
+        pd.DataFrame({'a': [1], 'b': [2]}), show_index=False,
+        stylesheets=['.tall .tabulator-row .tabulator-cell { padding: 20px 4px; }'],
+    )
+    serve_component(page, widget)
+    expect(page.locator('.tabulator-row')).to_be_visible()
+    views = page.evaluate_handle("""async () => {
+        const {build_view} = Bokeh.require('core/build_views')
+        const model = Object.values(Bokeh.index)[0].model.clone()
+        const pending = await build_view(model)
+        const live = await build_view(model)
+        live.el.id = 'live'
+        pending.el.id = 'pending'
+        live.render_to(document.body)
+        return {live, pending}
+    }""")
+    row = page.locator('#live .tabulator-row')
+    expect(row).to_be_visible()
+    before = row.bounding_box()['height']
+    views.evaluate("({live}) => { live.model.theme_classes = ['tall'] }")
+    wait_until(lambda: row.bounding_box()['height'] >= before + 20, page)
+
+    views.evaluate("""({live, pending}) => {
+        const model = live.model
+        const [a, b] = model.columns
+        const column = a.clone()
+        column.title = 'Updated'
+        model.columns = [column, b]
+        model.hidden_columns = ['b']
+        pending.render_to(document.body)
+    }""")
+    for view in ['#live', '#pending']:
+        table = page.locator(f'{view} .tabulator.tall')
+        expect(table.get_by_text('Updated')).to_be_visible()
+        expect(table.locator(".tabulator-cell[tabulator-field='b']")).to_be_hidden()
+    views.evaluate("views => Object.values(views).forEach(view => view.remove())")
+
+
 def test_tabulator_theme_classes_redraw_rows(page):
     df = pd.DataFrame({'a': range(3)})
     widget = Tabulator(df, stylesheets=['.tall .tabulator-row .tabulator-cell { padding: 20px 4px; }'])
