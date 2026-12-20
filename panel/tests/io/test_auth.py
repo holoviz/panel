@@ -1180,8 +1180,8 @@ def _jwt(payload):
 
 
 @pytest.mark.parametrize('expiry_cookie', [
-    None, 'garbage', 'legacy-timestamp', 'other-token',
-], ids=['missing', 'malformed', 'unbound', 'other-token'])
+    None, 'garbage', '123:é', 'legacy-timestamp', 'other-token',
+], ids=['missing', 'malformed', 'invalid-digest', 'unbound', 'other-token'])
 def test_oauth_unknown_expiry_refreshes_opaque_access_token(oauth_client, refreshes, expiry_cookie):
     """
     An opaque access token carries no expiry of its own, so a missing or
@@ -1205,6 +1205,28 @@ def test_oauth_unknown_expiry_refreshes_opaque_access_token(oauth_client, refres
         assert refreshes == ['refresh-token']
         assert _cookie_access_token(r.cookies) == 'refreshed-access-token'
         assert cookie_expiry(r) is not None
+
+
+def test_oauth_encrypted_token_expiry_requires_cookie_secret(oauth_client):
+    from cryptography.fernet import Fernet
+
+    with oauth_client(oauth_refresh_tokens=True, oauth_encryption_key=Fernet.generate_key()) as client:
+        response = oauth_login(client)
+        assert cookie_expiry(response) is not None
+        signed = response.cookies['oauth_expiry'].strip('"')
+        value = decode_signed_value(COOKIE_SECRET, 'oauth_expiry', signed)
+        with config.set(cookie_secret='different-secret'):
+            assert _decode_expiry(value, 'access-token') is None
+
+
+@pytest.mark.parametrize('refresh', [None, 'refresh-token'])
+def test_oauth_valid_token_does_not_renew_cookies(oauth_client, monkeypatch, refresh):
+    _stub_tokens(monkeypatch, refresh=refresh)
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        response = client.get('/app', follow_redirects=False)
+        assert response.status_code == 200
+        assert {'access_token', 'refresh_token', 'oauth_expiry'}.isdisjoint(set_cookies(response))
 
 
 def test_oauth_missing_expiry_without_refresh_token_reauthenticates(oauth_client, monkeypatch):
@@ -1345,6 +1367,30 @@ def test_oauth_login_records_provider_lifetime(oauth_client, token_endpoint, clo
     with oauth_client(oauth_refresh_tokens=True) as client:
         r = oauth_login(client)
     assert cookie_expiry(r) == int(clock.ts + lifetime)
+
+
+@pytest.mark.parametrize('token_data', [
+    {'expires_in': 'invalid'}, {'expires_in': -1}, {'expires_in': 0}, {'expires_in': '0'},
+    {'access_token': _jwt({'exp': 'Infinity'})}, {'access_token': _jwt({'exp': 'NaN'})},
+], ids=['invalid', 'negative', 'zero', 'zero-str', 'jwt-infinite', 'jwt-nan'])
+def test_oauth_login_rejects_expired_token_without_refresh(oauth_client, token_endpoint, token_data):
+    """Redirecting to the app with an unusable token would restart login indefinitely."""
+    token_endpoint.login = {'refresh_token': None, **token_data}
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        response = oauth_login(client)
+        assert response.status_code == 401
+        assert 'access_token' not in client.cookies
+        assert 'user' not in client.cookies
+
+
+def test_oauth_websocket_accepts_long_provider_lifetime(oauth_client, token_endpoint):
+    token_endpoint.login = {'expires_in': 10**20}
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        token = _token(client)
+        with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+            assert 'ACK' in ws.receive_text()
+        assert not token_endpoint.refreshes
 
 
 @pytest.mark.parametrize('expires_in, lifetime', [

@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -144,7 +145,8 @@ def _jwt_expiry(token: str) -> float | None:
     Returns the exp claim of a JWT, or None if the token has no readable one.
     """
     try:
-        return float(decode_token(token)['exp'])
+        expiry = float(decode_token(token)['exp'])
+        return expiry if math.isfinite(expiry) else 0
     except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError):
         return None
 
@@ -167,11 +169,13 @@ def _encode_expiry(expiry: float, access_token: str) -> str:
     Binds the expiry to the access token it was issued for, so an
     oauth_expiry cookie can't be paired with another access token.
     """
-    digest = hashlib.sha256(access_token.encode('utf-8')).hexdigest()
-    return f'{int(expiry)}:{digest}'
+    deadline = int(expiry)
+    message = f'oauth_expiry:{deadline}:{access_token}'.encode()
+    digest = hmac.new(config.cookie_secret.encode(), message, hashlib.sha256).hexdigest()
+    return f'{deadline}:{digest}'
 
 
-def _decode_expiry(value: bytes | None, access_token: str) -> float | None:
+def _decode_expiry(value: bytes | None, access_token: str) -> int | None:
     """
     Returns the expiry encoded by _encode_expiry, or None if the value is
     missing, malformed or was issued for a different access token.
@@ -179,12 +183,11 @@ def _decode_expiry(value: bytes | None, access_token: str) -> float | None:
     if not value:
         return None
     try:
-        expiry_text, digest = value.decode('utf-8').split(':', 1)
-        expiry = float(expiry_text)
-    except (ValueError, UnicodeDecodeError):
+        expiry = int(value.partition(b':')[0])
+    except ValueError:
         return None
-    expected = hashlib.sha256(access_token.encode('utf-8')).hexdigest()
-    if not hmac.compare_digest(digest, expected):
+    expected = _encode_expiry(expiry, access_token).encode()
+    if not hmac.compare_digest(value, expected):
         return None
     return expiry
 
@@ -461,9 +464,16 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
         if refreshing:
             # When refreshing the tokens we do not need to re-fetch the id_token or user info
             return None, access_token, refresh_token, expires_in
-        elif id_token:= body.get('id_token'):
+
+        now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
+        expiry = _token_expiry(access_token, expires_in, now_ts)
+        if config.oauth_refresh_tokens and not refresh_token and expiry <= now_ts:
+            log.warning("OAuth login returned an expired access token and no refresh token.")
+            raise HTTPError(401, "The OAuth provider returned an expired access token.")
+
+        if id_token := body.get('id_token'):
             try:
-                user = OAuthLoginHandler.set_auth_cookies(self, id_token, access_token, refresh_token, expires_in)
+                user = OAuthLoginHandler.set_auth_cookies(self, id_token, access_token, refresh_token, expiry=expiry)
             except HTTPError:
                 pass
             else:
@@ -501,7 +511,7 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
                 self._raise_error(response, body, status=401)
 
         log.debug("%s successfully obtained access_token and userinfo.", type(self).__name__)
-        user = OAuthLoginHandler.set_auth_cookies(self, id_token, access_token, refresh_token, expires_in)
+        user = OAuthLoginHandler.set_auth_cookies(self, id_token, access_token, refresh_token, expiry=expiry)
         return user, access_token, refresh_token, expires_in
 
     def get_state_cookie(self):
@@ -1301,8 +1311,8 @@ class OAuthProvider(BasicAuthProvider):
                     return
                 access_token = state._decrypt_cookie(access_cookie)
 
-            # A JWT exp claim is the real source of truth
             expiry = _jwt_expiry(access_token)
+            # Server state and signed websocket handoffs carry the token and expiry together.
             if expiry is None and user_state is not None and user_state.get('expiry') is not None:
                 try:
                     expiry = float(user_state['expiry'])
@@ -1331,9 +1341,10 @@ class OAuthProvider(BasicAuthProvider):
                 log.debug("Fully authenticated and tokens still valid.")
                 if is_ws and refresh_token:
                     self._schedule_refresh(expiry, user, refresh_token, handler.application, handler.request)
-                OAuthLoginHandler.set_auth_cookies(
-                    handler, None, access_token, refresh_token, expiry=expiry
-                )
+                if user_state is not None:
+                    OAuthLoginHandler.set_auth_cookies(
+                        handler, None, access_token, refresh_token, expiry=expiry
+                    )
                 return user
 
             # A refresh token that is not a JWT does not expire
@@ -1388,7 +1399,11 @@ class OAuthProvider(BasicAuthProvider):
         # session exists, so liveness is only checked when the refresh runs.
         now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
         expiry_seconds = expiry_ts - now_ts - 60
-        expiry_date = dt.datetime.now() + dt.timedelta(seconds=expiry_seconds) # schedule_task is in local TZ
+        try:
+            expiry_date = dt.datetime.now() + dt.timedelta(seconds=expiry_seconds) # schedule_task is in local TZ
+        except OverflowError:
+            log.warning("OAuth token expiry is too far in the future to schedule a refresh.")
+            return
 
         async def refresh_cb():
             # The task may have been scheduled while the user had an active
