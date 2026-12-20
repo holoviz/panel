@@ -11,13 +11,21 @@ import pytest
 
 from bokeh.document import Document
 from bokeh.server.contexts import _RequestProxy
-from tornado.httputil import HTTPServerRequest
+from tornado.httputil import HTTPHeaders, HTTPServerRequest, RequestStartLine
 
 from panel._param import Margin
 from panel.io.location import Location, _deserialize, _get_location_params
 from panel.io.state import set_curdoc, state
 from panel.tests.util import serve_and_request, wait_until
 from panel.util import edit_readonly, parse_query
+
+
+def _request_proxy(uri, host='localhost'):
+    request = HTTPServerRequest(
+        start_line=RequestStartLine('GET', uri, 'HTTP/1.1'),
+        headers=HTTPHeaders({'Host': host}),
+    )
+    return _RequestProxy(request)
 
 
 @pytest.fixture
@@ -91,7 +99,7 @@ async def test_location_initial_query_does_not_overwrite_onload(server_document,
     context.session._subscribed_connections = set()
     context.session._pending_writes = []
     if from_request:
-        context.request = _RequestProxy(HTTPServerRequest(uri='/app', host='localhost'))
+        context.request = _request_proxy('/app')
         location = state.location
     obj = SyncParameterized(integer=1)
     location.sync(obj, ['integer'])
@@ -121,7 +129,7 @@ async def test_location_initial_query_does_not_overwrite_onload(server_document,
 @pytest.mark.parametrize('onload', [False, True])
 async def test_location_initial_query_keeps_construction_changes(server_document, onload):
     context = server_document.session_context
-    context.request = _RequestProxy(HTTPServerRequest(uri='/app?q=1&other=03', host='localhost'))
+    context.request = _request_proxy('/app?q=1&other=03')
     context.server_context = None
     context.session._subscribed_connections = set()
     context.session._pending_writes = []
@@ -146,8 +154,7 @@ async def test_location_initial_query_keeps_construction_changes(server_document
 
 
 def test_location_first_report_without_search_ends_startup():
-    request = _RequestProxy(HTTPServerRequest(uri='/app?q=1', host='localhost'))
-    location = Location.from_request(request)
+    location = Location.from_request(_request_proxy('/app?q=1'))
     obj = SyncParameterized()
     location.sync(obj, {'integer': 'q'})
     location._process_events({'href': 'http://localhost/app?q=1'})
@@ -426,7 +433,7 @@ def test_location_sync_param_update(location):
     ('::1', 'localhost', ''),
 ])
 def test_location_request_host(host, hostname, port):
-    location = Location.from_request(_RequestProxy(HTTPServerRequest(uri='/app', host=host)))
+    location = Location.from_request(_request_proxy('/app', host=host))
     assert (location.hostname, location.port) == (hostname, port)
     authority = f'{hostname}:{port}' if port else hostname
     assert location.href == location.url(absolute=True) == f'http://{authority}/app'
