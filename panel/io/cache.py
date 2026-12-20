@@ -28,6 +28,7 @@ import unittest.mock
 import uuid
 import weakref
 
+from _thread import RLock
 from collections import deque
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
@@ -98,7 +99,7 @@ _SESSION_CACHES: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 # The lock guarding each memoization store, by bucket hash. A store is
 # shared by every decoration of a function, e.g. one per session when
 # it is defined in the app, so their own locks cannot guard it.
-_STORE_LOCKS: dict[str, threading.RLock] = {}
+_STORE_LOCKS: dict[str, _StoreLock] = {}
 
 _ARRAY_SIZE_LARGE = 100_000
 
@@ -984,6 +985,10 @@ def _cleanup_cache(cache, policy, max_items, time):
             key = min(cache.items(), key=lambda o: o[1][2])[0]
         del cache[key]
 
+class _StoreLock(RLock):
+    generation = 0
+
+
 class _SessionCache:
     def __init__(self):
         self.token = uuid.uuid4().hex
@@ -1062,7 +1067,7 @@ def _memo_store(func_hash, to_disk, cache_path, *, create=True, session=None):
             state._memoize_cache[func_hash] = store
         store_lock = _STORE_LOCKS.get(func_hash)
         if store_lock is None:
-            store_lock = _STORE_LOCKS[func_hash] = threading.RLock()
+            store_lock = _STORE_LOCKS[func_hash] = _StoreLock()
     return store, store_lock
 
 def _cleanup_ttl(cache, ttl, time):
@@ -1355,6 +1360,7 @@ def cache(
             if func_cache is None:
                 return None
             if ttl is None and not to_disk:
+                generation = store_lock.generation
                 entry = func_cache.get(hash_value)
                 break
 
@@ -1362,6 +1368,7 @@ def cache(
                 # A clear may have removed the disk directory while we waited.
                 if _STORE_LOCKS.get(func_hash) is not store_lock:
                     continue
+                generation = store_lock.generation
                 entry = func_cache.get(hash_value)
                 if ttl is not None:
                     if entry is not None and (time - entry[1]) > ttl:
@@ -1375,12 +1382,12 @@ def cache(
                         _cleanup_ttl(func_cache, ttl, time)
                 break
 
-        return func_hash, func_cache, store_lock, hash_value, time, entry
+        return func_hash, func_cache, store_lock, hash_value, time, generation, entry
 
-    def record_miss(func_hash, func_cache, store_lock, hash_value, time, ret):
-        # Other misses can finish while the function runs outside the lock.
+    def record_miss(func_hash, func_cache, store_lock, hash_value, time, generation, ret):
+        # A scoped clear keeps the store and lock but invalidates outstanding misses.
         with store_lock:
-            if _STORE_LOCKS.get(func_hash) is not store_lock:
+            if _STORE_LOCKS.get(func_hash) is not store_lock or store_lock.generation != generation:
                 return
             if track_usage and len(func_cache) >= max_items and hash_value not in func_cache:
                 if ttl is not None:
@@ -1407,13 +1414,13 @@ def cache(
             result = lookup(args, kwargs)
             if result is None:
                 return await t.cast("Awaitable[t.Any]", func(*args, **kwargs))
-            func_hash, func_cache, store_lock, hash_value, time, entry = result
+            func_hash, func_cache, store_lock, hash_value, time, generation, entry = result
             if entry is not None:
                 if track_usage:
                     record_hit(func_hash, func_cache, store_lock, hash_value, time)
                 return entry[0]
             ret = await t.cast("Awaitable[t.Any]", func(*args, **kwargs))
-            record_miss(func_hash, func_cache, store_lock, hash_value, time, ret)
+            record_miss(func_hash, func_cache, store_lock, hash_value, time, generation, ret)
             return ret
     else:
         @functools.wraps(func)
@@ -1421,13 +1428,13 @@ def cache(
             result = lookup(args, kwargs)
             if result is None:
                 return func(*args, **kwargs)
-            func_hash, func_cache, store_lock, hash_value, time, entry = result
+            func_hash, func_cache, store_lock, hash_value, time, generation, entry = result
             if entry is not None:
                 if track_usage:
                     record_hit(func_hash, func_cache, store_lock, hash_value, time)
                 return entry[0]
             ret = func(*args, **kwargs)
-            record_miss(func_hash, func_cache, store_lock, hash_value, time, ret)
+            record_miss(func_hash, func_cache, store_lock, hash_value, time, generation, ret)
             return ret
 
     def clear(func_hashes=func_hashes):
@@ -1445,6 +1452,7 @@ def cache(
             if store is not None:
                 with lock:
                     if _STORE_LOCKS.get(func_hash) is lock:
+                        lock.generation += 1
                         store.clear()
 
     wrapped_func.clear = clear  # type: ignore[attr-defined]

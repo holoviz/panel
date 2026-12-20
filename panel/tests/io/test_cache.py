@@ -1366,6 +1366,61 @@ def test_disk_cache_clear_during_miss(tmp_path):
     assert not state._memoize_cache
 
 
+@pytest.mark.parametrize('to_disk', [False, pytest.param(True, marks=diskcache_available)])
+def test_cache_clear_during_sync_miss(tmp_path, to_disk):
+    calls = 0
+
+    @cache(to_disk=to_disk, cache_path=tmp_path)
+    def value():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            value.clear()
+        return calls
+
+    assert value() == 1
+    assert value() == value() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('to_disk', [False, pytest.param(True, marks=diskcache_available)])
+@pytest.mark.parametrize('refill_first', [False, True])
+async def test_per_session_clear_during_shared_miss(tmp_path, to_disk, refill_first):
+    """Clearing either wrapper invalidates older writes only in that session."""
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    version = 1
+
+    async def read(key):
+        result = version
+        if key == 'pending' and result == 1:
+            started.set()
+            await resume.wait()
+        return result
+
+    decorate = cache(per_session=True, to_disk=to_disk, cache_path=tmp_path)
+    first, second = decorate(read), decorate(read)
+    other = Document()
+    with set_curdoc(other):
+        assert await first('ready') == 1
+    with set_curdoc(Document()):
+        assert await second('ready') == 1
+        pending = asyncio.create_task(first('pending'))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            version = 2
+            second.clear()
+            if refill_first:
+                assert await second('pending') == 2
+        finally:
+            resume.set()
+        assert await pending == 1
+        assert await first('pending') == 2
+        assert await second('ready') == 2
+    with set_curdoc(other):
+        assert await second('ready') == 1
+
+
 def test_cache_concurrent_misses_respect_max_items(monkeypatch):
     monkeypatch.setattr(state, '_memoize_cache', {})
     barrier = threading.Barrier(2)
