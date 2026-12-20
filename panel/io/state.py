@@ -809,15 +809,23 @@ class _state(param.Parameterized):
                 self.param.trigger('_profiles')
 
     def _run_onload_callbacks(self, doc: Document) -> None:
+        errors = []
         while True:
             # A late registration must either join the queue or see loaded=True.
             with self._onload_lock:
                 callbacks = self._onload.pop(doc, None)
                 if callbacks is None:
                     self._loaded[doc] = True
-                    return
+                    break
             for cb, threaded in callbacks:
-                self.execute(cb, schedule='thread' if threaded else False)
+                try:
+                    self.execute(cb, schedule='thread' if threaded else False)
+                except Exception as exc:
+                    errors.append(exc)
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            raise ExceptionGroup('Errors in onload callbacks', errors)
 
     def _server_loop(self) -> IOLoop | None:
         """
@@ -864,17 +872,19 @@ class _state(param.Parameterized):
             _tasks.add(task)
             task.add_done_callback(_tasks.discard)
 
-        if not isinstance(loop, asyncio.AbstractEventLoop):
-            if running is getattr(loop, 'asyncio_loop', None):
+        def _schedule() -> None:
+            if running is not None and running is getattr(loop, 'asyncio_loop', loop):
                 loop.call_at(deadline, _run)
+            elif isinstance(loop, asyncio.AbstractEventLoop):
+                loop.call_soon_threadsafe(loop.call_at, deadline, _run)
             else:
                 loop.add_callback(loop.call_at, deadline, _run)
-            return
 
-        if running is loop:
-            loop.call_at(deadline, _run)
+        # Both the timer and any cross-thread handoff capture the current context.
+        if context is None:
+            _schedule()
         else:
-            loop.call_soon_threadsafe(loop.call_at, deadline, _run)
+            context.copy().run(_schedule)
 
     async def _scheduled_cb(self, name: str, token: object) -> None:
         with self._scheduled_lock:
@@ -990,7 +1000,6 @@ class _state(param.Parameterized):
         the cache.
         """
         cache_key = (key, args, tuple(sorted(kwargs.items())))
-        new_expiry = time.monotonic() + ttl if ttl else None
         main = self._cache_locks['main']
         with main:
             lock = self._cache_locks.get(cache_key)
@@ -1005,7 +1014,9 @@ class _state(param.Parameterized):
                 else:
                     ret, expiry = _Undefined, None
                 if ret is _Undefined or (expiry is not None and expiry < time.monotonic()):
-                    ret, _ = self.cache[cache_key] = (fn(*args, **kwargs), new_expiry)
+                    ret = fn(*args, **kwargs)
+                    expiry = time.monotonic() + ttl if ttl else None
+                    self.cache[cache_key] = (ret, expiry)
         finally:
             # Only the last user may drop the lock, otherwise a caller
             # waiting on it and a new caller would hold different locks.
@@ -1487,18 +1498,18 @@ class _state(param.Parameterized):
                     )
                 def dgen():
                     if isinstance(at, Iterator):
-                        while True:
-                            new = next(at)
+                        for new in at:
                             yield new.timestamp()
+                        return
                     elif callable(at):
                         while True:
                             new = at(dt.datetime.now(dt.timezone.utc).replace(tzinfo=None))
                             if new is None:
-                                raise StopIteration
+                                return
                             yield new.replace(tzinfo=dt.timezone.utc).astimezone().timestamp()
                     elif period is None:
                         yield at.timestamp()
-                        raise StopIteration
+                        return
                     new_time = at or dt.datetime.now()
                     while True:
                         yield new_time.timestamp()
@@ -1831,20 +1842,26 @@ class _state(param.Parameterized):
         area_type = self._notification_area_type()
         if isinstance(notifications, area_type):
             return notifications
-        from panel.io.notifications import NotificationAreaBase
+        from panel.io.notifications import Notification, NotificationAreaBase
         params = {
             k: v for k, v in notifications.param.values().items()
             if k in NotificationAreaBase.param and k not in ('name', 'notifications')
         }
         resolved = area_type(**params)
-        for notification in notifications.notifications:
+        for notification in list(notifications.notifications):
             values = notification if isinstance(notification, dict) else notification.param.values()
-            if not values.get('_destroyed'):
-                resolved.send(
-                    values.get('message', ''), values.get('duration', 3000),
-                    values.get('notification_type'), values.get('background'),
-                    values.get('icon')
-                )
+            if values.get('_destroyed'):
+                continue
+            replacement = resolved.send(
+                values.get('message', ''), values.get('duration', 3000),
+                values.get('notification_type'), values.get('background'),
+                values.get('icon')
+            )
+            if (
+                isinstance(notification, Notification) and isinstance(replacement, Notification)
+                and replacement is not notification
+            ):
+                notification._replace(replacement)
         self._notifications[self.curdoc] = resolved
         return resolved
 

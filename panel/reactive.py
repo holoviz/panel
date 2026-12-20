@@ -635,16 +635,13 @@ class Syncable(Renderable):
                 state.execute(cb, schedule=True)
             return False
 
-    def _update_model(
-        self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
-        root: Model, model: Model, doc: Document, comm: Comm | None
-    ) -> None:
-        ref = root.ref['id']
-        self._changing[ref] = attrs = []
+    def _filter_model_echoes(self, msg: dict[str, t.Any], ref: str, doc: Document) -> None:
         frames = _IN_PROCESS_EVENTS.get()
         curdoc_events = frames.get((id(self), doc), _NO_EVENTS) if frames else _NO_EVENTS
         pending = self._events.get(doc) if self._events else None
         python_changed = self._python_changed.get(ref)
+        if not curdoc_events and not pending:
+            return
         for attr, value in msg.copy().items():
             if (attr in curdoc_events and value is curdoc_events[attr] and
                 not (python_changed and attr in python_changed)):
@@ -671,8 +668,15 @@ class Syncable(Renderable):
                     is_boomerang = value is frontend_value
                 if is_boomerang:
                     del msg[attr]
-                    continue
 
+    def _update_model(
+        self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
+        root: Model, model: Model, doc: Document, comm: Comm | None
+    ) -> None:
+        ref = root.ref['id']
+        self._changing[ref] = attrs = []
+        self._filter_model_echoes(msg, ref, doc)
+        for attr, value in msg.items():
             # Bokeh raises UnsetValueError if the value is Undefined.
             try:
                 model_val = getattr(model, attr)
@@ -1519,7 +1523,9 @@ class SyncableData(Reactive):
         for ref, (m, _) in self._models.copy().items():
             self._apply_update(named_events, msg, m.source.selected, ref)
 
-    def _apply_stream(self, ref: str, model: Model, stream: DataDict, rollover: int | None) -> None:
+    def _apply_stream(
+        self, ref: str, model: Model, stream: DataDict, rollover: int | None, data: DataDict
+    ) -> None:
         self._changing[ref] = ['data']
         try:
             model.source.stream(stream, rollover)
@@ -1535,11 +1541,11 @@ class SyncableData(Reactive):
             viewable, root, doc, comm = state._views[ref]
             if comm or not doc.session_context or state._unblocked(doc):
                 with unlocked():
-                    self._apply_stream(ref, m, stream, rollover)
+                    self._apply_stream(ref, m, stream, rollover, self._data)
                 if comm and 'embedded' not in root.tags:
                     push(doc, comm)
             else:
-                cb = partial(self._apply_stream, ref, m, stream, rollover)
+                cb = partial(self._apply_stream, ref, m, stream, rollover, self._data)
                 with set_curdoc(doc):
                     state.execute(cb, schedule=True)
 
@@ -1651,6 +1657,7 @@ class SyncableData(Reactive):
                 value_index_start = self._processed.index.max() + 1 if len(self._processed) else 0
                 stream_value = stream_value.reset_index(drop=True)
                 stream_value.index += value_index_start
+                stream_value.index.name = self._processed.index.name
             combined = pd.concat([self._processed, stream_value])
             if rollover is not None:
                 combined = combined.iloc[-rollover:]
@@ -1668,9 +1675,12 @@ class SyncableData(Reactive):
                 return
             value_index_start = self._processed.index.max() + 1 if len(self._processed) else 0
             self._processed.loc[value_index_start] = stream_value
+            combined = self._processed
+            if rollover is not None:
+                combined = combined.iloc[-rollover:]
             with param.discard_events(self):
-                self._update_data(self._processed)
-            self._stream(self._processed.iloc[-1:], rollover)
+                self._update_data(combined)
+            self._stream(combined.iloc[-1:], rollover)
         elif isinstance(stream_value, dict):
             if isinstance(self._processed, dict):
                 if not all(col in stream_value for col in self._data):
@@ -2204,6 +2214,8 @@ class ReactiveCustomBase(Reactive):
             if not matches:
                 transformed[attr] = value
                 changing.append(attr)
+        if changing:
+            self._python_changed.setdefault(root.ref['id'], set()).update(changing)
         self._changing[root.ref['id']] = changing
         try:
             model.update(**transformed)

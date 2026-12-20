@@ -1,5 +1,6 @@
 import asyncio
 import datetime as dt
+import gc
 import os
 import sys
 import threading
@@ -77,6 +78,29 @@ def test_as_cached_keeps_lock_for_concurrent_waiter(monkeypatch):
 
     assert len(calls) == 1
     assert len(state._cache_locks) == 1
+
+
+@pytest.mark.parametrize('ttl', [1, 0, None])
+def test_as_cached_ttl_starts_after_computation(monkeypatch, ttl):
+    clock = Mock()
+    clock.monotonic.return_value = 0
+    monkeypatch.setattr(sys.modules['panel.io.state'], 'time', clock)
+    calls = []
+
+    def compute():
+        calls.append(1)
+        if len(calls) == 1:
+            wait_until(lambda: state._cache_lock_users[('slow', (), ())] == 2)
+        clock.monotonic.return_value += 2
+        return len(calls)
+
+    with ThreadPoolExecutor(2) as pool:
+        readers = [pool.submit(state.as_cached, 'slow', compute, ttl=ttl) for _ in range(2)]
+        assert [reader.result(timeout=5) for reader in readers] == [1, 1]
+    clock.monotonic.return_value += 0.5
+    assert state.as_cached('slow', compute, ttl=ttl) == 1
+    clock.monotonic.return_value += 1
+    assert state.as_cached('slow', compute, ttl=ttl) == (2 if ttl else 1)
 
 
 def test_as_cached_key_only():
@@ -572,6 +596,77 @@ def test_schedule_task_from_concurrent_threads_schedules_once(monkeypatch):
     assert len(scheduled) == 1
 
 
+@pytest.mark.parametrize('worker', [False, True])
+@pytest.mark.parametrize('tornado', [False, True])
+async def test_cancelled_timer_releases_scheduling_session(monkeypatch, worker, tornado):
+    from tornado.ioloop import IOLoop
+
+    loop = IOLoop.current() if tornado else asyncio.get_running_loop()
+    monkeypatch.setattr(state, '_document_loop', lambda doc: loop)
+
+    def schedule():
+        doc = Document()
+        with set_curdoc(doc):
+            state.schedule_task('tomorrow', lambda: None, at=dt.datetime.now() + dt.timedelta(days=1))
+            state.cancel_task('tomorrow')
+        return weakref.ref(doc)
+
+    if worker:
+        with ThreadPoolExecutor(1) as pool:
+            ref = pool.submit(schedule).result(timeout=5)
+    else:
+        ref = schedule()
+    gc.collect()
+    assert ref() is None
+
+
+def test_call_later_hands_off_to_loop_without_asyncio_loop(monkeypatch):
+    loop = Mock(asyncio_loop=None)
+    loop.time.return_value = 10
+    monkeypatch.setattr(state, '_document_loop', lambda doc: loop)
+    state._call_later(1, Mock())
+    loop.add_callback.assert_called_once()
+    loop.call_at.assert_not_called()
+
+
+async def test_call_later_inherits_context_by_default():
+    seen = asyncio.get_running_loop().create_future()
+    doc = Document()
+
+    async def callback():
+        seen.set_result(state.curdoc)
+
+    with set_curdoc(doc):
+        state._call_later(0, callback)
+    assert await asyncio.wait_for(seen, 5) is doc
+
+
+@pytest.mark.parametrize('at', [iter(()), lambda now: None])
+async def test_empty_schedule_releases_name(at):
+    callback = Mock()
+    state.schedule_task('empty', callback, at=at)
+    state.schedule_task('empty', callback, at=dt.datetime.now())
+    await async_wait_until(lambda: callback.called)
+    callback.assert_called_once_with()
+    assert f'{os.getpid()}_empty' not in state._scheduled
+
+
+async def test_finite_schedule_stops_after_last_time():
+    callback = Mock()
+    state.schedule_task('finite', callback, at=iter([dt.datetime.now()] * 2))
+    await async_wait_until(lambda: callback.call_count == 2)
+    assert f'{os.getpid()}_finite' not in state._scheduled
+
+
+def test_schedule_propagates_time_error():
+    def fail(now):
+        raise ValueError('invalid time')
+
+    with pytest.raises(ValueError, match='invalid time'):
+        state.schedule_task('failed', lambda: None, at=fail)
+    assert f'{os.getpid()}_failed' not in state._scheduled
+
+
 async def test_cancelled_timer_does_not_run_replacement(monkeypatch):
     """A queued timer belongs to the original task even if its name is reused."""
     timers = []
@@ -868,6 +963,46 @@ async def test_onload_waits_for_in_flight_browser_info(threads, monkeypatch):
         future.result(timeout=5)
 
     assert languages == ['en']
+
+
+@pytest.mark.parametrize('with_handler', [False, True])
+def test_onload_drains_queue_after_error(with_handler):
+    doc = _session_doc()
+    calls = []
+    errors = []
+
+    def fail():
+        state.onload(lambda: calls.append('nested'))
+        raise ValueError('failed')
+
+    handler = errors.append if with_handler else None
+    with set_curdoc(doc), config.set(exception_handler=handler):
+        state.onload(fail)
+        state.onload(lambda: calls.append('sibling'))
+        if with_handler:
+            state._on_load(doc)
+            assert list(map(str, errors)) == ['failed']
+        else:
+            with pytest.raises(ValueError, match='failed'):
+                state._on_load(doc)
+        assert state.loaded
+        state.onload(lambda: calls.append('late'))
+    assert calls == ['sibling', 'nested', 'late']
+
+
+def test_onload_reports_multiple_errors_after_loading():
+    doc = _session_doc()
+
+    def fail():
+        raise ValueError('failed')
+
+    with set_curdoc(doc):
+        state.onload(fail)
+        state.onload(fail)
+        with pytest.raises(ExceptionGroup) as exc:
+            state._on_load(doc)
+        assert list(map(str, exc.value.exceptions)) == ['failed', 'failed']
+        assert state.loaded
 
 
 def test_second_onload_does_not_mark_document_loaded_early():

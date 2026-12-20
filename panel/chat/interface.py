@@ -190,6 +190,7 @@ class ChatInterface(ChatFeed):
         elif not isinstance(widgets, list):
             params["widgets"] = [widgets]
         active = params.pop("active", None)
+        self._auto_send_watchers: list[param.parameterized.Watcher] = []
         self._blocked_enter: dict[WidgetBase, bool] = {}
         self._disabled_enter_watchers: dict[WidgetBase, param.parameterized.Watcher] = {}
 
@@ -239,8 +240,9 @@ class ChatInterface(ChatFeed):
                 margin=(0, 5), align="center",
             )
             remove.on_click(partial(self._remove_queued_on_click, entry.id))
+            preview = entry.value.file_name if isinstance(entry.value, _FileInputMessage) else entry.text
             text = HTML(
-                f"<b>Queued</b>&nbsp; {escape(entry.text)}", sizing_mode="stretch_width",
+                f"<b>Queued</b>&nbsp; {escape(str(preview or ''))}", sizing_mode="stretch_width",
                 margin=(0, 5), styles={"opacity": "0.65", "font-size": "0.9em"},
             )
             rows.append(Row(text, remove, sizing_mode="stretch_width", margin=0))
@@ -336,6 +338,9 @@ class ChatInterface(ChatFeed):
         The input widgets.
         """
         self._init_button_data()
+        for watcher in self._auto_send_watchers:
+            watcher.remove()
+        self._auto_send_watchers.clear()
         for watcher in self._disabled_enter_watchers.values():
             watcher.remove()
         self._disabled_enter_watchers.clear()
@@ -344,15 +349,12 @@ class ChatInterface(ChatFeed):
             widgets = [self.widgets]
 
         self._widgets = {}
-        new_widgets = []
         for widget in widgets:
             if isinstance(widget, type):  # check if instantiated
                 widget = widget()
             label = getattr(widget, "label", "") or ""
             key = label or widget.__class__.__name__
-            if self._widgets.get(key) is not widget:
-                self._widgets[key] = widget
-                new_widgets.append(widget)
+            self._widgets[key] = widget
 
         for widget in list(self._blocked_enter):
             if widget not in self._widgets.values():
@@ -379,10 +381,9 @@ class ChatInterface(ChatFeed):
             # the send button
             # note, explicitly not isinstance because
             # TextAreaInput will trigger auto send!
-            auto_send = self._is_auto_send(widget)
-            if auto_send and widget in new_widgets:
+            if self._is_auto_send(widget):
                 callback = partial(self._button_data["send"].callback, self)
-                widget.param.watch(callback, "value")
+                self._auto_send_watchers.append(widget.param.watch(callback, "value"))
             widget.param.update(
                 sizing_mode="stretch_width",
                 css_classes=["chat-interface-input-widget"]

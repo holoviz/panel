@@ -1,6 +1,8 @@
 import builtins
+import gc
 import os
 import sys
+import weakref
 
 import numpy as np
 import pandas as pd
@@ -14,6 +16,7 @@ from bokeh.protocol import Protocol
 
 from panel.config import config
 from panel.custom import PyComponent, ReactComponent, ReactiveESM
+from panel.io.document import _cleanup_doc
 from panel.io.state import set_curdoc, state
 from panel.layout import Row
 from panel.pane import Bokeh, Markdown
@@ -410,6 +413,46 @@ class ESMWithValue(ReactiveESM):
     value = param.String(default='A', doc="Test value")
 
 
+def test_esm_watcher_restores_frontend_value_across_documents(document):
+    esm = ESMWithValue(value='initial')
+    first = esm.get_root(document)
+    second = esm.get_root(Document())
+
+    def validate(event):
+        if event.old == 'initial':
+            esm.value = 'B'
+            esm.value = event.new
+
+    esm.param.watch(validate, 'value')
+    first.data.value = 'A'
+
+    assert esm.value == first.data.value == second.data.value == 'A'
+    second.data.value = 'next'
+    assert esm.value == first.data.value == second.data.value == 'next'
+
+
+def test_esm_python_update_supersedes_pending_edit(document):
+    esm = ESMWithValue(value='initial')
+    model = esm.get_root(document)
+    esm._events[document] = {'value': 'A'}
+
+    esm.value = 'B'
+    esm._change_event(document)
+
+    assert esm.value == model.data.value == 'B'
+
+
+def test_esm_matching_pending_edit_is_not_sent_back(document):
+    esm = ESMWithValue(value='initial')
+    model = esm.get_root(document)
+    esm._events[document] = {'value': 'A'}
+
+    esm.value = 'A'
+
+    assert not esm._events.get(document)
+    assert model.data.value == 'initial'
+
+
 def test_esm_python_update_not_suppressed_by_stale_frontend_event(document, comm):
     esm = ESMWithValue(value='A')
 
@@ -489,6 +532,11 @@ def test_esm_event_reset_does_not_retrigger_watchers(document, comm):
     assert values == [True]
     assert model.data.value is False
 
+    model.data.value = True
+
+    assert values == [True, True]
+    assert esm.value is False
+
 
 def test_reactive_esm_children_preprocess_jslink(document, comm):
     from panel.widgets import IntSlider
@@ -519,6 +567,37 @@ class ESMWithNested(ReactiveESM):
     child = param.ClassSelector(class_=Inner)
 
     children = param.List(item_type=Inner)
+
+
+def test_esm_releases_nested_models_with_shared_owner(document):
+    owner = Inner()
+    live = ESMWithNested(child=owner).get_root(document)
+    document.add_root(live)
+    other = Document()
+    esm = ESMWithNested(child=owner, children=[owner])
+    root = esm.get_root(other)
+    other.add_root(root)
+    other.models.flush_synced()
+    replaced = weakref.ref(root.data.child)
+    removed = weakref.ref(root.data.children[0])
+    assert len(owner.param.watchers['text']['value']) == 3
+
+    esm.child = Inner()
+    gc.collect()
+    assert replaced() is None
+    assert len(owner.param.watchers['text']['value']) == 2
+    owner.text = 'b'
+    assert root.data.children[0].text == live.data.child.text == 'b'
+
+    _cleanup_doc(other)
+    del other, root, esm
+    gc.collect()
+    assert removed() is None
+    assert len(owner.param.watchers['text']['value']) == 1
+    owner.text = 'c'
+    assert live.data.child.text == 'c'
+    live.data.child.text = 'd'
+    assert owner.text == 'd'
 
 
 def test_reactive_esm_tags_nested_datamodels(document, comm):

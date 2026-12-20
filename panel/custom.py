@@ -792,23 +792,16 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
         root: Model, model: Model, doc: Document, comm: Comm | None
     ) -> None:
-        model_msg, data_msg, data_resets  = {}, {}, {}
-        curdoc_events = self._in_process__events.get(doc, {})
+        ref = root.ref['id']
+        self._filter_model_echoes(msg, ref, doc)
+        model_msg, data_msg, data_resets = {}, {}, {}
         spec = type(self)._esm_spec()
-        for prop, value in list(msg.items()):
+        for prop, value in msg.items():
             if prop in _ESM_MODEL_PROPERTIES:
                 model_msg[prop] = value
                 continue
             elif prop in model.children:
                 continue
-
-            if prop in curdoc_events:
-                try:
-                    is_boomerang = bool(value == curdoc_events[prop])
-                except Exception:
-                    is_boomerang = value is curdoc_events[prop]
-                if is_boomerang:
-                    continue
 
             data_msg[prop] = value
             if prop in spec.events and value:
@@ -836,7 +829,6 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             data_msg.update(children)
             model_msg['children'] = list(children)
 
-        ref = root.ref['id']
         prev_changing = self._changing.get(ref, [])
         try:
             with _batch_update() as outermost, hold(doc):

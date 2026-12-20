@@ -167,6 +167,11 @@ class _FileInputMessage:
     mime_type: str
 
 
+@dataclass
+class _MessageParts:
+    parts: list[t.Any]
+
+
 class ChatMessage(Pane):
     """
     Renders another component as a chat message with an associated user
@@ -292,6 +297,12 @@ class ChatMessage(Pane):
             params["reaction_icons"] = ChatReactionIcons(options=reaction_icons, default_layout=Row, sizing_mode=None)
         self._internal = True
         super().__init__(object=object, **params)
+        if isinstance(object, _MessageParts):
+            # The final message must own the streams opened by the file renderers.
+            self.object = Column(*(
+                self._create_panel(part) if isinstance(part, _FileInputMessage) else part
+                for part in object.parts
+            ))
         self.edit_icon = ToggleIcon(
             icon="edit", active_icon="x", width=15, height=15,
             stylesheets=self._stylesheets + self.param.stylesheets.rx(), css_classes=["edit-icon"],
@@ -524,7 +535,10 @@ class ChatMessage(Pane):
             return value
 
         renderer = None
+        renderers = self.renderers.copy()
         if isinstance(value, _FileInputMessage):
+            # A caption's text renderer must not claim an audio file's temporary path.
+            renderers = [r for r in renderers if r is not _render_text]
             contents = value.contents
             mime_type = value.mime_type
             value, renderer = self._select_renderer(contents, mime_type)
@@ -537,7 +551,6 @@ class ChatMessage(Pane):
             except Exception:
                 pass
 
-        renderers = self.renderers.copy() or []
         if renderer is not None:
             renderers.append(renderer)
         for renderer in renderers:
