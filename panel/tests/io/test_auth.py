@@ -2,6 +2,7 @@
 Tests for authentication on ASGI transports, i.e. Panel's Tornado auth
 handlers run headlessly by panel.io.auth.PanelAuthPolicy.
 """
+import asyncio
 import datetime as dt
 import gc
 import json
@@ -10,6 +11,8 @@ import typing as t
 import weakref
 
 from concurrent.futures import ThreadPoolExecutor, wait
+from threading import Event
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -566,7 +569,7 @@ def test_oauth_keeps_overrides_when_user_reconnects_before_cleanup(monkeypatch):
     monkeypatch.setattr(state, '_active_users', {'alice': {first.id}})
     monkeypatch.setattr(state, '_oauth_user_overrides', {'alice': {'access_token': 'token'}})
     with config.set(cookie_secret=COOKIE_SECRET):
-        provider._remove_user(first)
+        assert provider._remove_user(first) is None
     assert state._oauth_user_overrides['alice']['access_token'] == 'token'
 
 
@@ -1223,9 +1226,92 @@ def test_oauth_failed_refresh_does_not_block_later_requests(oauth_client, monkey
         assert OAUTH_USER not in state._oauth_user_overrides
 
 
-async def test_oauth_refresh_waiting_on_failed_refresh_gives_up():
-    import asyncio
+async def test_oauth_concurrent_refresh_during_cleanup(monkeypatch):
+    """A reconnect and a second request must share one refresh even as the last session closes."""
+    provider = OAuthProvider.__new__(OAuthProvider)
+    started, release = Event(), Event()
+    calls = []
 
+    async def fetch(**kwargs):
+        calls.append(kwargs['refresh_token'])
+        started.set()
+        assert release.wait(5)
+        return OAUTH_USER, 'access', 'rotated', 3600
+
+    def refresh():
+        return asyncio.run(provider._refresh_access_token(OAUTH_USER, 'refresh', None, None))
+
+    class Overrides(dict):
+        def pop(self, *args):
+            # Start the reconnect between cleanup's check and deletion.
+            self.reconnect = pool.submit(refresh)
+            started.wait(0.1)
+            return super().pop(*args)
+
+        __delitem__ = pop
+
+    session = _session_context('s1', OAUTH_USER)
+    overrides = Overrides({OAUTH_USER: {'refresh_token': 'refresh'}})
+    monkeypatch.setattr(state, '_oauth_user_overrides', overrides)
+    monkeypatch.setattr(state, '_active_users', {OAUTH_USER: {session.id}})
+    monkeypatch.setattr(OAuthProvider, 'login_handler', Mock(return_value=Mock(_fetch_access_token=fetch)))
+    with config.set(cookie_secret=COOKIE_SECRET), ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            provider._remove_user(session)
+            assert started.wait(5)
+            assert overrides[OAUTH_USER] == {}
+            asyncio.get_running_loop().call_soon(release.set)
+            result = await provider._refresh_access_token(OAUTH_USER, 'refresh', None, None)
+        finally:
+            release.set()
+        assert result == overrides.reconnect.result(timeout=5) == overrides[OAUTH_USER]
+    assert calls == ['refresh']
+    assert result['refresh_token'] == 'rotated'
+
+
+@pytest.mark.parametrize('overrides', [{}, {OAUTH_USER: {}}], ids=['removed', 'refreshing'])
+async def test_oauth_scheduled_refresh_uses_its_result(monkeypatch, overrides):
+    provider = OAuthProvider.__new__(OAuthProvider)
+    monkeypatch.setattr(state, '_oauth_user_overrides', overrides)
+
+    async def refresh(*args):
+        return {'access_token': 'access', 'refresh_token': 'rotated', 'expiry': 123}
+
+    monkeypatch.setattr(provider, '_refresh_access_token', refresh)
+    assert await provider._scheduled_refresh(OAUTH_USER, 'refresh', None, None, reschedule=False) == (
+        'access', 'rotated', 123
+    )
+
+
+@pytest.mark.parametrize('outcome', ['success', 'missing_token', 'cancelled'])
+async def test_oauth_superseded_refresh_preserves_newer_refresh(monkeypatch, outcome):
+    provider = OAuthProvider.__new__(OAuthProvider)
+    monkeypatch.setattr(state, '_oauth_user_overrides', {})
+    newer = {}
+
+    async def fetch(request):
+        state._oauth_user_overrides[OAUTH_USER] = newer
+        if outcome == 'cancelled':
+            raise asyncio.CancelledError
+        if outcome == 'missing_token':
+            return Mock(body=b'{"error": "invalid_grant"}')
+        return Mock(body=b'{"access_token": "access", "refresh_token": "rotated"}')
+
+    handler = OAuthLoginHandler.__new__(OAuthLoginHandler)
+    handler._OAUTH_ACCESS_TOKEN_URL = StubLoginHandler._OAUTH_ACCESS_TOKEN_URL
+    handler.get_auth_http_client = Mock(return_value=Mock(fetch=fetch))
+    monkeypatch.setattr(OAuthProvider, 'login_handler', Mock(return_value=handler))
+    config.oauth_secret = 'client-secret'
+    refresh = provider._refresh_access_token(OAUTH_USER, 'refresh', None, None)
+    if outcome == 'cancelled':
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
+    else:
+        assert await refresh is None
+    assert state._oauth_user_overrides[OAUTH_USER] is newer
+
+
+async def test_oauth_refresh_waiting_on_failed_refresh_gives_up():
     provider = OAuthProvider.__new__(OAuthProvider)
     state._oauth_user_overrides[OAUTH_USER] = {}
 
@@ -1273,6 +1359,28 @@ def test_oauth_websocket_adopts_tokens_refreshed_over_http(oauth_client, refresh
             'refresh_token': 'refreshed-refresh-token',
             'expiry': state._oauth_user_overrides[OAUTH_USER]['expiry'],
         }
+
+
+async def test_oauth_websocket_waits_for_newer_refresh(monkeypatch):
+    from panel.auth import _encode_user_data
+
+    provider = OAuthProvider.__new__(OAuthProvider)
+    handler = Mock(_is_websocket=True)
+    handler.get_secure_cookie.return_value = OAUTH_USER.encode()
+    handler.request.headers = {'Sec-Websocket-Protocol': 'bokeh, token'}
+    expiry = time.time() + 3600
+    older = {'access_token': 'old', 'refresh_token': 'old-refresh', 'expiry': expiry}
+    newer = {'access_token': 'new', 'refresh_token': 'new-refresh', 'expiry': expiry}
+    monkeypatch.setattr(state, '_oauth_user_overrides', {OAUTH_USER: {}})
+    monkeypatch.setattr(provider, '_schedule_refresh', Mock())
+    with config.set(cookie_secret=COOKIE_SECRET, oauth_refresh_tokens=True):
+        payload = {'oauth_user_data': _encode_user_data(OAUTH_USER, older)}
+        monkeypatch.setattr('panel.auth.get_token_payload', lambda token: payload)
+        asyncio.get_running_loop().call_soon(state._oauth_user_overrides.update, {OAUTH_USER: newer})
+        assert await provider.get_user_async(handler) == OAUTH_USER
+    provider._schedule_refresh.assert_called_once_with(
+        expiry, OAUTH_USER, 'new-refresh', handler.application, handler.request
+    )
 
 
 def _replace_user_data(token, user_data, key='oauth_user_data'):
