@@ -154,7 +154,7 @@ export class PerspectiveView extends HTMLBoxView {
   table: any
   worker: any
   _updating: boolean = false
-  _config_listener: any = null
+  _listeners = new AbortController()
   _current_config: any = null
   _current_plugin: string | null = null
   _loaded: boolean = false
@@ -214,19 +214,28 @@ export class PerspectiveView extends HTMLBoxView {
   // they reference, have to reach the viewer in a single restore.
   queue_restore(update: any): void {
     if (this._pending == null) {
-      this._pending = {}
+      const viewer = this.perspective_element
+      const pending: any = this._pending = {}
       queueMicrotask(() => {
-        const pending = this._pending
+        if (viewer !== this.perspective_element) {
+          return
+        }
         this._pending = null
         void this.enqueue(async () => {
           let migrated = false
           if (STYLES in pending) {
             delete pending[STYLES]
             const styles = await this.styles()
+            if (viewer !== this.perspective_element) {
+              return
+            }
             migrated = styles.migrated
             // The viewer merges columns_config by column, an empty config
             // clears the columns that were dropped.
-            const {columns_config} = await this.perspective_element.save()
+            const {columns_config} = await viewer.save()
+            if (viewer !== this.perspective_element) {
+              return
+            }
             for (const col of Object.keys(columns_config ?? {})) {
               if (!(col in styles.columns_config)) {
                 styles.columns_config[col] = {}
@@ -235,8 +244,8 @@ export class PerspectiveView extends HTMLBoxView {
             pending.plugin_config = styles.plugin_config
             pending.columns_config = styles.columns_config
           }
-          await this.perspective_element.restore(pending)
-          if (migrated) {
+          await viewer.restore(pending)
+          if (migrated && viewer === this.perspective_element) {
             await this.sync_styles()
           }
         })
@@ -246,7 +255,10 @@ export class PerspectiveView extends HTMLBoxView {
   }
 
   enqueue(fn: () => Promise<void> | undefined): Promise<void> {
-    this._restoring = this._restoring.then(fn).catch((e: any) => console.warn(e))
+    const viewer = this.perspective_element
+    this._restoring = this._restoring.then(() => {
+      return viewer === this.perspective_element ? fn() : undefined
+    }).catch((e: any) => console.warn(e))
     return this._restoring
   }
 
@@ -259,17 +271,17 @@ export class PerspectiveView extends HTMLBoxView {
   teardown(): void {
     const viewer = this.perspective_element
     const table = this.table
+    this._listeners.abort()
+    this._listeners = new AbortController()
+    this._pending = null
+    this._restoring = Promise.resolve()
     this._loaded = false
     this._missed = {data: false, schema: false, config: {}}
     this.perspective_element = null
     this.table = null
     if (viewer != null) {
-      if (this._config_listener != null) {
-        viewer.removeEventListener("perspective-config-update", this._config_listener)
-      }
       viewer.delete().catch(() => {}).then(() => table?.delete()).catch(() => {})
     }
-    this._config_listener = null
   }
 
   get columns(): (string | null)[] {
@@ -305,7 +317,11 @@ export class PerspectiveView extends HTMLBoxView {
 
   // Reflects an upgraded plugin and column config back onto the model.
   async sync_styles(): Promise<void> {
-    const {plugin_config, columns_config} = await this.perspective_element.save()
+    const viewer = this.perspective_element
+    const {plugin_config, columns_config} = await viewer.save()
+    if (viewer !== this.perspective_element) {
+      return
+    }
     this._updating = true
     try {
       this.model.setv({plugin_config, columns_config})
@@ -360,8 +376,16 @@ export class PerspectiveView extends HTMLBoxView {
   async _initialize(viewer: any): Promise<void> {
     // The resource registry has already resolved perspective by the time the
     // view renders, so there is nothing left to wait for here.
-    this.worker = await shared_worker()
-    const table = await this.worker.table(this.model.schema)
+    const worker = await shared_worker()
+    if (viewer !== this.perspective_element) {
+      return
+    }
+    this.worker = worker
+    const table = await worker.table(this.model.schema)
+    if (viewer !== this.perspective_element) {
+      await table.delete()
+      return
+    }
     await table.update(this.data)
     if (viewer !== this.perspective_element) {
       await table.delete()
@@ -373,11 +397,24 @@ export class PerspectiveView extends HTMLBoxView {
     const themes = [theme, ...Object.values(THEMES).filter(t => t !== theme)]
     await viewer.resetThemes(themes).catch(() => {})
 
-    await viewer.load(this.worker)
+    if (viewer !== this.perspective_element) {
+      return
+    }
+    await viewer.load(worker)
+    if (viewer !== this.perspective_element) {
+      return
+    }
     try {
       const {migrated, ...styles} = await this.styles()
-      await viewer.restore({table: await table.get_name(), ...this.viewer_config, ...styles})
-      if (migrated) {
+      if (viewer !== this.perspective_element) {
+        return
+      }
+      const name = await table.get_name()
+      if (viewer !== this.perspective_element) {
+        return
+      }
+      await viewer.restore({table: name, ...this.viewer_config, ...styles})
+      if (migrated && viewer === this.perspective_element) {
         await this.sync_styles()
       }
     } catch (e) {
@@ -386,14 +423,18 @@ export class PerspectiveView extends HTMLBoxView {
     if (viewer !== this.perspective_element) {
       return
     }
-    this._current_config = await viewer.save()
-    this._current_plugin = this._current_config.plugin
-    this._config_listener = () => this.sync_config()
-    viewer.addEventListener("perspective-config-update", this._config_listener)
+    const config = await viewer.save()
+    if (viewer !== this.perspective_element) {
+      return
+    }
+    this._current_config = config
+    this._current_plugin = config.plugin
+    const {signal} = this._listeners
+    viewer.addEventListener("perspective-config-update", () => this.sync_config(), {signal})
     viewer.addEventListener("perspective-click", (event: any) => {
       const {config, column_names, row} = event.detail
       this.model.trigger_event(new PerspectiveClickEvent(config, column_names, row))
-    })
+    }, {signal})
     this._loaded = true
     const missed = this._missed
     this._missed = {data: false, schema: false, config: {}}
@@ -436,9 +477,11 @@ export class PerspectiveView extends HTMLBoxView {
     this.table = table
     try {
       const {migrated: _, ...styles} = await this.styles()
-      const name = await table.get_name()
       if (viewer === this.perspective_element) {
-        await viewer.restore({table: name, ...this.valid_config(), ...styles})
+        const name = await table.get_name()
+        if (viewer === this.perspective_element) {
+          await viewer.restore({table: name, ...this.valid_config(), ...styles})
+        }
       }
     } catch (e) {
       if (viewer === this.perspective_element) {
@@ -468,7 +511,11 @@ export class PerspectiveView extends HTMLBoxView {
     if (this._updating) {
       return true
     }
-    this.perspective_element.save().then((config: any) => {
+    const viewer = this.perspective_element
+    viewer.save().then((config: any) => {
+      if (viewer !== this.perspective_element) {
+        return
+      }
       if (config.plugin !== this._current_plugin) {
         this._plugin_configs.set(this._current_plugin, {
           columns: this._current_config.columns,
@@ -477,7 +524,7 @@ export class PerspectiveView extends HTMLBoxView {
         })
         if (this._plugin_configs.has(config.plugin)) {
           const overrides = this._plugin_configs.get(config.plugin)
-          this.perspective_element.restore(overrides).catch(() => {})
+          viewer.restore(overrides).catch(() => {})
           config = {...config, ...overrides}
         }
       }

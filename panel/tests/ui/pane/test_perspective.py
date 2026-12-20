@@ -563,6 +563,110 @@ def test_perspective_columns_config(page, perspective_data):
     wait_until(updated, page)
 
 
+@pytest.fixture
+def perspective_view(page, perspective_data):
+    pane = Perspective(perspective_data)
+    serve_component(page, pane)
+    wait_for_viewer(page)
+    model, _ = next(iter(pane._models.values()))
+    view = page.evaluate_handle('id => Bokeh.index.find_one_by_id(id)', model.id)
+    wait_until(lambda: view.evaluate('v => v._loaded'), page)
+    return view
+
+
+def test_perspective_queued_work_after_teardown(perspective_view):
+    calls = perspective_view.evaluate("""async view => {
+      let release
+      const gate = new Promise(resolve => { release = resolve })
+      view.enqueue(() => gate)
+      view.replace()
+      view.queue_restore({title: 'old'})
+      await Promise.resolve()
+      const queued = view._restoring
+      view.queue_restore({settings: true})
+      view.teardown()
+
+      const calls = []
+      view.perspective_element = {restore: async config => calls.push(config)}
+      view.table = {replace: async () => calls.push('replace')}
+      view.queue_restore({title: 'new'})
+      release()
+      await queued
+      await view._restoring
+      return calls
+    }""")
+    assert calls == [{'title': 'new'}]
+
+
+def test_perspective_remove_during_initial_save(perspective_view):
+    loaded = perspective_view.evaluate("""async view => {
+      view.teardown()
+      const viewer = view.perspective_element = Object.assign(new EventTarget(), {
+        resetThemes: async () => {}, load: async () => {}, restore: async () => {},
+        delete: async () => {}, save: async () => {
+          view.remove()
+          return {plugin: 'Datagrid'}
+        },
+      })
+      await view._initialize(viewer)
+      return view._loaded
+    }""")
+    assert not loaded
+
+
+def test_perspective_stale_config_and_click(perspective_view):
+    result = perspective_view.evaluate("""async view => {
+      const viewer = view.perspective_element
+      let clicks = 0
+      view.model.trigger_event = () => clicks++
+      view.teardown()
+      viewer.dispatchEvent(new CustomEvent('perspective-click', {detail: {}}))
+      view.perspective_element = {save: async () => ({...view._current_config, title: 'old'})}
+      view.sync_config()
+      view.perspective_element = null
+      await Promise.resolve()
+      return [view.model.title, clicks]
+    }""")
+    assert result == [None, 0]
+
+
+def test_perspective_teardown_during_restore(perspective_view):
+    calls = perspective_view.evaluate("""async view => {
+      view.teardown()
+      const calls = []
+      view.styles = async () => ({migrated: true, columns_config: {}, plugin_config: {}})
+      view.perspective_element = {
+        save: async () => ({}), delete: async () => {},
+        restore: async () => {
+          calls.push('restore')
+          view.teardown()
+          view.perspective_element = {save: async () => { calls.push('save'); return {} }}
+        },
+      }
+      view.queue_restore({__styles__: true})
+      await Promise.resolve()
+      await view._restoring
+      return calls
+    }""")
+    assert calls == ['restore']
+
+
+def test_perspective_patch_during_schema_change(page, perspective_data):
+    pane = Perspective(perspective_data)
+    change = Button(label='Change')
+
+    def update(event):
+        pane.object = pd.DataFrame({'X': [1, 2]})
+        pane.patch({'X': [(1, 10)]})
+
+    change.on_click(update)
+    serve_component(page, Column(change, pane))
+    wait_for_viewer(page)
+    page.get_by_role('button', name='Change').click()
+    wait_until(lambda: _save(page)['columns'] == ['index', 'X'], page)
+    wait_until(lambda: _view_data(page)['X'] == [1, 10], page)
+
+
 def test_perspective_remove_frees_table(page, perspective_data):
     p1 = Perspective(perspective_data, height=300)
     p2 = Perspective(perspective_data, height=300)
