@@ -490,32 +490,52 @@ def test_password_input_typed_value_not_logged(prop, document, comm, panel_debug
     assert f"{{'{prop}': '<redacted>'}}" in panel_debug_log.text
     assert f"{{'{prop}': 'visible'}}" in panel_debug_log.text
 
-def test_password_input_value_not_logged_when_callback_fails(document, comm, panel_debug_log):
+@pytest.mark.parametrize('events', [
+    {'value': 'hunter2'},
+    {'value': 'hunter2', 'value_input': 'hunter2', 'placeholder': 'PIN'},
+], ids=['single', 'batch'])
+def test_password_input_value_not_logged_when_callback_fails(events, document, comm, panel_debug_log):
     password = PasswordInput()
     password.get_root(document, comm=comm)
+    password.param.watch(lambda event: int(event.new), 'value')
 
-    def fail(event):
-        raise ValueError('callback failed')
+    with pytest.raises(ValueError, match='hunter2'):
+        password._process_events(events)
 
-    password.param.watch(fail, 'value')
-    with pytest.raises(ValueError):
-        password._process_events({'value': 'hunter2'})
-
-    assert 'Callback failed' in panel_debug_log.text
+    records = [r for r in panel_debug_log.records if 'Callback failed' in r.getMessage()]
+    assert len(records) == 1
+    assert records[0].exc_info is None
+    assert 'ValueError' in records[0].getMessage()
+    formatter = logging.Formatter()
+    assert all('hunter2' not in formatter.format(r) for r in panel_debug_log.records)
     assert 'hunter2' not in panel_debug_log.text
+
+def test_text_input_callback_failure_keeps_traceback(document, comm, panel_debug_log):
+    text = TextInput()
+    text.get_root(document, comm=comm)
+    text.param.watch(lambda event: int(event.new), 'value')
+
+    with pytest.raises(ValueError):
+        text._process_events({'value': 'visible'})
+
+    records = [r for r in panel_debug_log.records if 'Callback failed' in r.getMessage()]
+    assert len(records) == 1
+    assert records[0].exc_info is not None
+    assert "invalid literal for int() with base 10: 'visible'" in panel_debug_log.text
 
 def test_log_redacted_applies_to_renamed_properties(panel_debug_log):
     class Secret(PasswordInput):
 
-        _log_redacted = ('value_input',)
-
         _rename = {'value_input': 'typed'}
 
     secret = Secret()
-    secret._process_events({'typed': 'hunter2', 'placeholder': 'shown'})
+    secret._process_events({'value': 'hunter2', 'typed': 'hunter3', 'placeholder': 'shown'})
 
-    assert secret.value_input == 'hunter2'
+    assert secret.value == 'hunter2'
+    assert secret.value_input == 'hunter3'
     assert 'hunter2' not in panel_debug_log.text
+    assert 'hunter3' not in panel_debug_log.text
+    assert "'value': '<redacted>'" in panel_debug_log.text
     assert "'typed': '<redacted>'" in panel_debug_log.text
     assert "'placeholder': 'shown'" in panel_debug_log.text
 

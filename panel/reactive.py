@@ -812,7 +812,13 @@ class Syncable(Renderable):
                 msg_end = f"changing property {pformat(self._redact(params))} \n"
             else:
                 msg_end = "\n"
-            log.exception(f'Callback failed for object named {self.name!r} {msg_end}')
+            msg = f'Callback failed for object named {self.name!r} {msg_end}'
+            if self._redacted_keys(events) or self._redacted_keys(params):
+                # Exception messages often echo the offending value, e.g.
+                # int('hunter2'), so only the exception type is logged.
+                log.error(f'{msg}{type(e).__name__} (details withheld, the update contains redacted values)')
+            else:
+                log.exception(msg)
             raise e
         finally:
             if token is not None:
