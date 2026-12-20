@@ -254,6 +254,44 @@ def test_navigate_history(page, replace, reload, start, target, end):
     assert page.evaluate('window.__marker === undefined') == (reload and 'query' in target)
 
 
+@pytest.mark.parametrize(('search', 'replace', 'added'), [('', False, 0), ('?q=1', True, 0), ('?q=1', False, 1)])
+def test_runtime_reload_history(page, search, replace, added):
+    serve_component(page, pn.pane.Markdown('Reload'))
+    before = page.evaluate('history.length')
+    with page.expect_event('load'):
+        page.evaluate("""([search, replace]) => {
+            const model = Bokeh.documents[0].get_model_by_name('location')
+            model.setv({search, replace, reload: true})
+        }""", [search, replace])
+    expect(page.locator('.markdown')).to_have_text('Reload')
+    assert page.evaluate('location.search') == search
+    assert page.evaluate('history.length') == before + added
+    if added:
+        page.go_back()
+        assert page.evaluate('location.search') == ''
+
+
+@pytest.mark.parametrize('idle', [False, True])
+def test_removed_location_cancels_pending_write(page, idle):
+    serve_component(page, pn.pane.Markdown('Location'))
+    page.evaluate("""idle => {
+        const live = Bokeh.documents[0]
+        const model = live.get_model_by_name('location').clone()
+        const doc = new live.constructor()
+        Object.defineProperty(doc, 'is_idle', {value: idle})
+        model.attach_document(doc)
+        const view = new model.default_view({model, parent: null})
+        view.initialize()
+        view.connect_signals()
+        model.search = '?removed=1'
+        view.remove()
+        doc.idle.emit()
+    }""", idle)
+    assert page.evaluate('location.search') == ''
+    page.evaluate("Bokeh.documents[0].get_model_by_name('location').search = '?live=1'")
+    verify_document_location({'search': '?live=1'}, page)
+
+
 def test_default_location_pathname_change_does_not_reload(page):
     def app():
         button = pn.widgets.Button(label='Navigate')
