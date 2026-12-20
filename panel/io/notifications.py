@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import typing as t
+import weakref
 
 import param
 
@@ -38,8 +39,28 @@ class Notification(param.Parameterized):
 
     _destroyed = param.Boolean(default=False)
 
+    _replacement: weakref.ReferenceType[Notification] | None = None
+    _previous: weakref.WeakSet[Notification] | None = None
+
+    def _replace(self, replacement: Notification) -> None:
+        # Point every outstanding handle directly at the latest design.
+        previous = self._previous or weakref.WeakSet()
+        previous.add(self)
+        self._previous = None
+        replacement._previous = previous
+        for handle in previous:
+            handle._replacement = weakref.ref(replacement)
+        self._destroyed = True
+        with param.edit_constant(self):
+            self.notification_area = None
+
     def destroy(self) -> None:
         from .notebook import push_on_root
+        if self._replacement is not None:
+            replacement = self._replacement()
+            if replacement is not None and not replacement._destroyed:
+                replacement.destroy()
+            return
         self._destroyed = True
         for ref in self.notification_area._models:
             push_on_root(ref)
@@ -300,7 +321,12 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
     def _remove_notification(self, event):
         if event.obj in self.notifications:
             self.notifications.remove(event.obj)
-        event.obj.param.unwatch(self._notification_watchers.pop(event.obj))
+        self._unwatch_notification(event.obj)
+
+    def _unwatch_notification(self, notification):
+        watcher = self._notification_watchers.pop(notification, None)
+        if watcher is not None:
+            notification.param.unwatch(watcher)
 
     def get_root(
         self, doc: Document | None = None, comm: Comm | None = None,
@@ -378,6 +404,8 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
 
     def clear(self):
         self._clear += 1
+        for notification in list(self._notification_watchers):
+            self._unwatch_notification(notification)
         self.notifications[:] = []
 
     def send(self, message, duration=3000, type=None, background=None, icon=None):

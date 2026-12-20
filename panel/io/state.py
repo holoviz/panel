@@ -1809,20 +1809,26 @@ class _state(param.Parameterized):
         area_type = self._notification_area_type()
         if isinstance(notifications, area_type):
             return notifications
-        from panel.io.notifications import NotificationAreaBase
+        from panel.io.notifications import Notification, NotificationAreaBase
         params = {
             k: v for k, v in notifications.param.values().items()
             if k in NotificationAreaBase.param and k not in ('name', 'notifications')
         }
         resolved = area_type(**params)
-        for notification in notifications.notifications:
+        for notification in list(notifications.notifications):
             values = notification if isinstance(notification, dict) else notification.param.values()
-            if not values.get('_destroyed'):
-                resolved.send(
-                    values.get('message', ''), values.get('duration', 3000),
-                    values.get('notification_type'), values.get('background'),
-                    values.get('icon')
-                )
+            if values.get('_destroyed'):
+                continue
+            replacement = resolved.send(
+                values.get('message', ''), values.get('duration', 3000),
+                values.get('notification_type'), values.get('background'),
+                values.get('icon')
+            )
+            if (
+                isinstance(notification, Notification) and isinstance(replacement, Notification)
+                and replacement is not notification
+            ):
+                notification._replace(replacement)
         self._notifications[self.curdoc] = resolved
         return resolved
 
