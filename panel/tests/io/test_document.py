@@ -44,7 +44,9 @@ from panel.io.document import (
     schedule_write_events, unlocked, write_events,
 )
 from panel.io.model import apply_changes_without_dispatch
-from panel.io.state import _state, set_curdoc, state
+from panel.io.state import (
+    _state, _ViewRegistry, set_curdoc, state,
+)
 from panel.tests.util import serve_and_request, wait_until
 from panel.widgets import IntSlider
 
@@ -3426,6 +3428,88 @@ def test_threaded_hold_keeps_changes_held_after_other_context_releases_it(monkey
     finally:
         state._connected.pop(doc, None)
         session.destroy()
+
+
+def test_comm_view_miss_expires_on_registry_changes(monkeypatch):
+    doc = Document()
+    root, other = Div(), Div()
+    doc.add_root(root)
+    doc.add_root(other)
+    doc.models.flush_synced()
+    copies = []
+
+    class Views(_ViewRegistry):
+        def copy(self):
+            copies.append(True)
+            return super().copy()
+
+    views = Views()
+    monkeypatch.setattr(_state, '_views', views)
+    views[root.id] = (None, root, doc, None)
+    assert not _client_has_document(doc)
+    assert not _client_has_document(doc)
+    assert len(copies) == 1
+
+    views[root.id] = (None, root, doc, object())
+    assert _client_has_document(doc)
+    views[other.id] = (None, other, doc, object())
+    _in_thread(lambda: views.pop(root.id))
+    assert _client_has_document(doc)
+    del views[other.id]
+    assert not _client_has_document(doc)
+
+    views.setdefault(root.id, (None, root, doc, object()))
+    assert _client_has_document(doc)
+    views.popitem()
+    assert not _client_has_document(doc)
+    views |= {other.id: (None, other, doc, object())}
+    assert _client_has_document(doc)
+    views.clear()
+    assert not _client_has_document(doc)
+
+    def partial_update():
+        yield root.id, (None, root, doc, object())
+        assert _client_has_document(doc)
+        raise ValueError('incomplete')
+
+    with pytest.raises(ValueError, match='incomplete'):
+        views.update(partial_update())
+    assert _client_has_document(doc)
+
+
+def test_comm_miss_during_view_change_does_not_hide_late_comm(monkeypatch):
+    doc = Document()
+    root = Div()
+    doc.add_root(root)
+    doc.models.flush_synced()
+
+    class Views(_ViewRegistry):
+        def copy(self):
+            snapshot = super().copy()
+            if 'old' in self:
+                _in_thread(lambda: self.pop('old'))
+                _in_thread(lambda: self.update({root.id: (None, root, doc, object())}))
+            return snapshot
+
+    views = Views(old=(None, None, Document(), None))
+    monkeypatch.setattr(_state, '_views', views)
+    assert not _client_has_document(doc)
+    assert _client_has_document(doc)
+
+
+def test_comm_lookup_releases_document_and_comm(monkeypatch):
+    doc, comm = Document(), Mock()
+    refs = weakref.ref(doc), weakref.ref(comm)
+    views = _ViewRegistry()
+    monkeypatch.setattr(_state, '_views', views)
+    assert not document_module._has_comm(doc)
+    views['root'] = (None, None, doc, comm)
+    assert document_module._has_comm(doc)
+    views.clear()
+    assert not document_module._has_comm(doc)
+    del doc, comm
+    gc.collect()
+    assert all(ref() is None for ref in refs)
 
 
 def test_comm_view_lookup_rechecks_cached_view(monkeypatch):
