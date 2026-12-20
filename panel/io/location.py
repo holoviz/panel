@@ -357,7 +357,20 @@ class Location(Syncable):
         if not state._connected.get(doc):
             reported = self._in_process__events.get(doc, {})
             events = tuple(e for e in events if e.name not in reported or e.new is not reported[e.name])
-        return super()._update_properties(*events, doc=doc)
+        msg = super()._update_properties(*events, doc=doc)
+        if self._replace and len(events) == 1 and events[0].name == 'search' and events[0].type == 'triggered':
+            msg['_restore_version'] = self._sync_versions['search']
+        return msg
+
+    def _update_model(
+        self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
+        root: Model, model: Model, doc: Document, comm: Comm | None
+    ) -> None:
+        # Onload can push a newer query before the queued startup replacement runs.
+        version = msg.pop('_restore_version', None)
+        if version is not None and version != self._sync_versions['search']:
+            return
+        super()._update_model(events, msg, root, model, doc, comm)
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         msg = super()._process_param_change(params)

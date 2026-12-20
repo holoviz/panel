@@ -83,24 +83,39 @@ def test_location_query_params_omits_blank_values(location):
     assert location.query_params == {'integer': 1}
 
 
-async def test_location_initial_query_does_not_overwrite_onload(server_document, location):
-    server_document.session_context.server_context = None
-    server_document.session_context.session._subscribed_connections = set()
-    server_document.session_context.session._pending_writes = []
+@pytest.mark.parametrize('from_request, values', [(False, [2]), (True, [2]), (True, [2, 1])])
+async def test_location_initial_query_does_not_overwrite_onload(server_document, location, from_request, values):
+    """A delayed startup restore must not replace an onload push, even to the same URL."""
+    context = server_document.session_context
+    context.server_context = None
+    context.session._subscribed_connections = set()
+    context.session._pending_writes = []
+    if from_request:
+        context.request = _RequestProxy(HTTPServerRequest(uri='/app', host='localhost'))
+        location = state.location
     obj = SyncParameterized(integer=1)
     location.sync(obj, ['integer'])
     model = location.get_root(server_document)
-    state.onload(lambda: obj.param.update(integer=2))
 
+    def onload():
+        for value in values:
+            obj.integer = value
+
+    state.onload(onload)
     model.search = ''
     timeout, = server_document.session_callbacks
     await timeout.callback()
+    pending = server_document.session_callbacks
+    if from_request:
+        assert pending
     state._on_load(server_document)
-    assert model.search == '?integer=2'
-    for callback in server_document.session_callbacks:
+    expected = f'?integer={values[-1]}'
+    assert model.search == expected
+    for callback in pending:
         callback.callback()
 
-    assert model.search == location.search == '?integer=2'
+    assert model.search == location.search == expected
+    assert model.replace is False
 
 
 @pytest.mark.parametrize('onload', [False, True])
