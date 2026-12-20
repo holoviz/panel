@@ -264,6 +264,38 @@ def test_perspective_stream(page, perspective_data):
     wait_until(lambda: _view_data(page)['C'] == ['foo5', 'foo6', 'foo7'], page)
 
 
+@pytest.mark.parametrize('mixed', [False, True])
+def test_perspective_shrinking_rollover(page, mixed):
+    def data(rows):
+        columns = {'A': list(map(float, rows))}
+        if mixed:
+            columns['B'] = list(map(str, rows))
+        return columns
+
+    perspective = Perspective(pd.DataFrame(data(range(5))))
+    stream = Button(label='Stream')
+    stream.on_click(lambda event: perspective.stream(data([4 + stream.clicks]), rollover=3))
+    patch = Button(label='Patch')
+    patch.on_click(lambda event: perspective.patch({'A': [(0, 10.0)]}))
+    serve_component(page, Column(stream, patch, perspective))
+    wait_for_viewer(page)
+
+    def check(expected):
+        wait_until(lambda: _view_data(page)['A'][0] == expected['A'][0], page)
+        assert _view_data(page) == expected
+        assert page.evaluate("""() => {
+          const source = [...Bokeh.documents[0]._all_models.values()].find(m => m.type === 'ColumnDataSource')
+          return Object.fromEntries(source.columns().map(col => [col, Array.from(source.get_array(col))]))
+        }""") == expected
+
+    for start in [3, 4]:
+        page.get_by_role('button', name='Stream').click()
+        rows = list(range(start, start+3))
+        check({'index': rows, **data(rows)})
+    page.get_by_role('button', name='Patch').click()
+    check({'index': rows, **data(rows), 'A': [10, 5, 6]})
+
+
 def test_perspective_patch(page, perspective_data):
     perspective = Perspective(perspective_data)
 
