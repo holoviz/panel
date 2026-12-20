@@ -858,6 +858,24 @@ def test_sync_path_round_trips_leading_slash_on_root(page, server_implementation
     wait_until(lambda: page.evaluate('() => location.pathname') == '/%2Fsrv/data', page)
 
 
+@pytest.mark.parametrize(('value', 'encoded'), [('docs//', 'docs%2F%2F'), ('//', '%2F%2F')])
+def test_sync_path_reload_preserves_boundary_slashes(page, value, encoded):
+    def app():
+        state = _FileRoute()
+        location = pn.state.location
+        location.sync_path(state, '/{path:path}')
+        button = pn.widgets.Button(label='Open')
+        button.on_click(lambda event: setattr(state, 'path', value))
+        return pn.Column(button, TextInput.from_param(state.param.path), pn.pane.Markdown(location.root))
+
+    serve_component(page, {'/app': app}, suffix='/app', subpaths=True)
+    page.get_by_role('button', name='Open').click()
+    verify_document_location({'pathname': f'/app/{encoded}'}, page)
+    page.reload()
+    expect(page.get_by_role('textbox')).to_have_value(value)
+    expect(page.locator('.markdown')).to_have_text('/app')
+
+
 @pytest.mark.parametrize('reload', [False, True])
 def test_location_does_not_leave_the_origin(page, reload):
     page.route('http://evil.example/**', lambda route: route.fulfill(body='phished'))

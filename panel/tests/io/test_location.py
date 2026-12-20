@@ -948,6 +948,11 @@ def test_location_url_keeps_double_slash_under_root():
 
 @pytest.mark.parametrize('pathname,subpath,depth', [
     ('/app/p%2Fq', 'p/q', 1),
+    ('/app/%2F', '/', 1),
+    ('/app/%2F%2F', '//', 1),
+    ('/app/%2F/foo', '//foo', 2),
+    ('/app/foo/%2F', 'foo//', 2),
+    ('/app/foo/', 'foo/', 1),
     ('/app/p/q%2Fr', 'p/q/r', 2),
     ('/app/p/q', 'p/q', 2),
 ])
@@ -1221,6 +1226,10 @@ def test_location_sync_path_does_not_render_dot_segments_within_segment(monkeypa
     ('//host/x', '%2F%2Fhost/x'),
     ('/', '%2F'),
     ('a//b', 'a//b'),
+    ('docs/', 'docs%2F'),
+    ('docs//', 'docs%2F%2F'),
+    ('//docs//', '%2F%2Fdocs%2F%2F'),
+    ('//', '%2F%2F'),
 ])
 def test_location_sync_path_on_root_encodes_leading_slashes(value, encoded):
     location = Location(pathname='/')
@@ -1234,6 +1243,35 @@ def test_location_sync_path_on_root_encodes_leading_slashes(value, encoded):
     obj.path = 'other'
     location.pathname = f'/{encoded}'
     assert obj.path == value
+
+
+def test_location_sync_path_array_round_trip():
+    class Settings(param.Parameterized):
+        data = param.Array()
+
+    obj = Settings()
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{data}')
+    location.navigate('/%5B4%2C5%5D')
+    np.testing.assert_array_equal(obj.data, [4, 5])
+    obj.data = np.array([5, 6])
+    encoded = location.pathname
+    obj.data = None
+    assert location.pathname == '/app'
+    location.pathname = encoded
+    np.testing.assert_array_equal(obj.data, [5, 6])
+
+
+@pytest.mark.parametrize(('value', 'path'), [(0, '/0'), (False, '/false'), ('', '/'), (None, '/')])
+def test_location_sync_path_omits_only_empty_values(value, path):
+    class Settings(param.Parameterized):
+        field = param.Parameter(default='initial', allow_None=True)
+
+    obj = Settings()
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{field}')
+    obj.field = value
+    assert location.path == path
 
 
 def test_location_sync_path_round_trips_leading_slash_on_reload(monkeypatch):

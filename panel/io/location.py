@@ -980,13 +980,23 @@ class Location(Syncable):
         if app_route is None or name is None:
             return 0
         value = state.route_params.get(name, '')
+        if not value:
+            return 0
+        parts = [urlparse.unquote(part) for part in pathname.split('/')]
+        # Match before dropping empty pieces: a segment can decode entirely to slashes.
+        if len(value) < _MAX_ROUTE_PARAM_VALUE_CHARS:
+            remaining = len(value)
+            for i in reversed(range(len(parts))):
+                remaining -= len(parts[i])
+                if remaining <= 0:
+                    if '/'.join(parts[i:]) == value:
+                        return sum(bool(part) for part in parts[i:])
+                    break
+                remaining -= 1
         decoded = [part for part in value.split('/') if part]
         if not decoded:
             return 0
-        pieces = [
-            [piece for piece in urlparse.unquote(part).split('/') if piece]
-            for part in pathname.split('/') if part
-        ]
+        pieces = [[piece for piece in part.split('/') if piece] for part in parts if part]
 
         def tail(depth: int) -> list[str]:
             return [piece for part in pieces[len(pieces)-depth:] for piece in part]
@@ -1058,7 +1068,7 @@ class Location(Syncable):
                 literals.append(urlparse.quote(name, safe=''))
                 continue
             value = getattr(obj, name)
-            if value is None or value == '':
+            if value is None or (isinstance(value, str) and value == ''):
                 break
             segment = _path_segment(obj.param[name], value)
             if _has_dot_segment(segment):
@@ -1076,6 +1086,8 @@ class Location(Syncable):
                 # origin. An encoded slash is decoded to the same value.
                 stripped = encoded.lstrip('/')
                 encoded = '%2F' * (len(encoded) - len(stripped)) + stripped
+                stripped = encoded.rstrip('/')
+                encoded = stripped + '%2F' * (len(encoded) - len(stripped))
             parts += literals + [encoded]
             literals = []
         else:
@@ -1189,8 +1201,8 @@ class Location(Syncable):
         for the value of a parameter and other segments are literal, e.g.
         ``'/{project}/{view}'`` or ``'/user/{user}'``. A final segment
         ``{name:path}`` takes the remainder of the path, slashes included,
-        where leading slashes of its value are written encoded as ``%2F``
-        so that the path cannot start with ``//``.
+        where leading and trailing slashes are encoded as ``%2F`` so the
+        path cannot start with ``//`` or lose trailing slashes on reload.
         The path ends before the first parameter that is None or empty,
         and literal segments after the last parameter are only included
         when every parameter is set. Parameters a path omits take the
