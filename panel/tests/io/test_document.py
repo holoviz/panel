@@ -1781,6 +1781,60 @@ def test_freeze_doc_recomputes_when_graph_changed_while_frozen(recompute_count):
     _assert_graph_matches_recompute(doc)
 
 
+def _overlap_contexts(first, second, first_out):
+    both_inside = threading.Barrier(2, timeout=5)
+    released = threading.Event()
+
+    def worker():
+        with second:
+            both_inside.wait()
+            if first_out:
+                assert released.wait(5)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            with first:
+                future = pool.submit(worker)
+                both_inside.wait()
+                if not first_out:
+                    future.result(timeout=5)
+        finally:
+            released.set()
+        future.result(timeout=5)
+
+
+@pytest.mark.parametrize('first_out', [True, False])
+@pytest.mark.parametrize('outer_freeze', [True, False])
+def test_overlapping_freezes_restore_model_index(recompute_count, first_out, outer_freeze):
+    from panel.io.document import freeze_doc
+
+    doc = Document()
+    left, right = BkColumn(), BkColumn()
+    root = BkColumn(children=[left, right])
+    doc.add_root(root)
+    recompute_count.clear()
+
+    @contextmanager
+    def update(column):
+        children = [Div()]
+        with hold(doc), freeze_doc(doc, column, {'children': children}):
+            column.children = children
+            yield
+
+    with doc.models.freeze() if outer_freeze else nullcontext():
+        _overlap_contexts(update(left), update(right), first_out)
+        if outer_freeze:
+            assert not recompute_count
+
+    assert len(recompute_count) == 1
+    assert set(doc.models) == root.references()
+    assert all(model.document is doc for model in root.references())
+    later = Div()
+    left.children = [later]
+    assert later.document is doc
+    assert set(doc.models) == root.references()
+
+
 def test_freeze_doc_nested_freezes_recompute_once(recompute_count):
     from panel.io.document import freeze_doc
 

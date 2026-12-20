@@ -1887,6 +1887,19 @@ def _same_refs(old: list[Model], new: list[Model]) -> bool:
     return len(old) == len(new) and all(o is n for o, n in zip(old, new, strict=True))
 
 
+@dataclasses.dataclass
+class _Freeze:
+    outer: Callable[[], None] | None
+    count: int = 1
+    overlap: bool = False
+    invalidations: int = 0
+
+    def __call__(self) -> None:
+        self.invalidations += 1
+        if self.outer is not None:
+            self.outer()
+
+
 @contextmanager
 def freeze_doc(doc: Document, model: HasProps, properties: dict[str, t.Any], force: bool = False):
     """
@@ -1929,44 +1942,46 @@ def freeze_doc(doc: Document, model: HasProps, properties: dict[str, t.Any], for
         return
 
     manager = doc.models
-    roots = doc.roots
-    invalidations = 0
-    # Shadow invalidate on the instance while frozen so we learn whether
-    # anything but the properties above changed the graph. Nested
-    # freezes forward their count since their changes are not ours.
-    outer = manager.__dict__.get('invalidate')
-    def invalidate() -> None:
-        nonlocal invalidations
-        invalidations += 1
-        if outer is not None:
-            outer()
-    manager._push_freeze()
-    manager.invalidate = invalidate  # type: ignore[method-assign]
+    lock = _document_hold(doc).lock
+    with lock:
+        roots = doc.roots
+        hook = manager.__dict__.get('invalidate')
+        if isinstance(hook, _Freeze):
+            # Overlapping scopes can exit in either order. Neither knows the full delta.
+            hook.count += 1
+            hook.overlap = True
+        else:
+            hook = _Freeze(hook)
+            manager.invalidate = hook  # type: ignore[method-assign]
+        manager._push_freeze()
     failed = True
     try:
         yield
         failed = False
     finally:
-        if outer is None:
-            del manager.invalidate
-        else:
-            manager.invalidate = outer  # type: ignore[method-assign]
-        if _is_destroyed(doc):
-            # Recomputing would read the deleted roots
-            manager._freeze_count -= 1
-        elif (failed or manager._freeze_count != 1 or
-              getattr(model, 'document', None) is not doc or doc.roots != roots):
-            manager._pop_freeze()
-        else:
-            try:
-                _unfreeze_doc(doc, model, old_refs, invalidations, removed)
-            except BaseException:
-                # E.g. a new model owned by another Document. The counts
-                # may be partially updated, so drop them and let the next
-                # update recompute the index.
-                if isinstance(manager._models, _CountedModels):
-                    manager._models = dict(manager._models)
-                raise
+        with lock:
+            hook.count -= 1
+            if not hook.count:
+                if hook.outer is None:
+                    del manager.invalidate
+                else:
+                    manager.invalidate = hook.outer  # type: ignore[method-assign]
+            if _is_destroyed(doc):
+                # Recomputing would read the deleted roots
+                manager._freeze_count -= 1
+            elif (hook.overlap or failed or manager._freeze_count != 1 or
+                  getattr(model, 'document', None) is not doc or doc.roots != roots):
+                manager._pop_freeze()
+            else:
+                try:
+                    _unfreeze_doc(doc, model, old_refs, hook.invalidations, removed)
+                except BaseException:
+                    # E.g. a new model owned by another Document. The counts
+                    # may be partially updated, so drop them and let the next
+                    # update recompute the index.
+                    if isinstance(manager._models, _CountedModels):
+                        manager._models = dict(manager._models)
+                    raise
 
 
 def _unfreeze_doc(
