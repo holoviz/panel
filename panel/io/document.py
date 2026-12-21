@@ -567,19 +567,28 @@ def _untrack_unwritten(doc: Document, record: _Unwritten) -> None:
     if release:
         _release_deferred_events(doc)
 
-async def _send_pending_patches_tracked(send_pending_patches, session: ServerSession, pending) -> None:
+def _send_pending_patches_tracked(send_pending_patches, session: ServerSession, pending) -> asyncio.Task:
     """
     Tracks the changes a lock holder writes once its callback returned.
     Bokeh serializes them in a worker thread, so any model not yet sent
     when it starts may be defined by them.
+
+    They are tracked when bokeh hands them over rather than when the
+    write starts, which bokeh schedules for a later iteration of the
+    event loop, so that a change an unlocked context makes in between
+    waits for them instead of reaching the client first.
     """
     doc = session.document
     unsent = [model.id for model in _unsent_models(doc)]
     record = _track_unwritten(doc, unsent, (patch.event for patch in pending))
     try:
-        await send_pending_patches(session, pending)
-    finally:
+        task = asyncio.ensure_future(send_pending_patches(session, pending))
+    except BaseException:
         _untrack_unwritten(doc, record)
+        raise
+    # A task cancelled before it started never runs a finally clause
+    task.add_done_callback(lambda _: _untrack_unwritten(doc, record))
+    return task
 
 def _is_unwritten(model: Model, records: list[_Unwritten]) -> bool:
     return any(model.id in record.models for record in records)
