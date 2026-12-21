@@ -2114,9 +2114,15 @@ class ReactiveHTMLMetaclass(ReactiveMetaBase):
 
         ignored = list(Reactive.param)
         types = {}
+        no_refs = mcs._param__private.explicit_no_refs
         for child in mcs._parser.children.values():
             cparam = mcs.param[child]
-            if mcs._child_config.get(child) == 'literal':
+            mode = mcs._child_config.get(child, 'model')
+            # Keep widgets as model children unless the parameter opts into refs.
+            if (mode == 'model' and type(cparam) is param.Parameter and
+                not cparam.allow_refs and child not in no_refs):
+                no_refs.append(child)
+            if mode == 'literal':
                 types[child] = param.String
             elif (type(cparam) not in PARAM_MAPPING or
                   isinstance(cparam, (param.List, param.Dict, param.Tuple)) or

@@ -792,6 +792,48 @@ def test_reactive_html_children():
     assert len(test._models) == 0
     assert len(widget_new._models) == 0
 
+def test_reactive_html_child_not_resolved_as_reference(document, comm):
+
+    class TestChild(ReactiveHTML):
+
+        child = param.Parameter()
+
+        _template = '<div id="child">${child}</div>'
+
+    button = Button(label='Click')
+    component = TestChild(child=button)
+
+    assert component.child is button
+    assert component.param.child.allow_refs is False
+
+    model = component.get_root(document, comm)
+    ref = model.ref['id']
+    assert model.children == {'child': [button._models[ref][0]]}
+
+    replacement = TextInput(value='Replacement')
+    component.child = replacement
+
+    assert component.child is replacement
+    assert model.children == {'child': [replacement._models[ref][0]]}
+    assert ref not in button._models
+
+@pytest.mark.parametrize('mode', ['model', 'literal', 'template'])
+def test_reactive_html_child_resolves_reference(mode):
+
+    class TestChild(ReactiveHTML):
+
+        child = param.Parameter(allow_refs=True) if mode == 'model' else param.Parameter()
+
+        _child_config = {'child': mode}
+        _template = '<div id="child">${child}</div>'
+
+    source = TextInput(value='Initial')
+    component = TestChild(child=source)
+
+    assert component.child == 'Initial'
+    source.value = 'Updated'
+    assert component.child == 'Updated'
+
 def test_reactive_html_templated_children():
 
     class TestTemplatedChildren(ReactiveHTML):
