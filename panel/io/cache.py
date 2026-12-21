@@ -983,7 +983,11 @@ def _cleanup_cache(cache, policy, max_items, time):
             # is the oldest and the least recently used one
             key = next(iter(cache))
         elif policy == 'lru':
-            key = min(reversed(list(cache.items())), key=lambda o: o[1][3])[0]
+            oldest = float('inf')
+            for candidate, entry in cache.items():
+                # Keep the existing last-entry-wins behavior for tied timestamps.
+                if entry[3] <= oldest:
+                    key, oldest = candidate, entry[3]
         else:
             key = min(cache.items(), key=lambda o: o[1][2])[0]
         del cache[key]
