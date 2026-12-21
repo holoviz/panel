@@ -316,15 +316,13 @@ class Acceptor:
             conn.close()
             return True
         try:
-            head = parse_request_head(data)
+            head = parse_request_head(data, parse_cookies=False)
             if head is None:
                 if data and len(data) < MAX_HEAD_BYTES:
                     return False
                 conn.close()
                 return True
-            request = data.partition(b'\r\n')[0].split()
-            path = request[1].partition(b'?')[0] if len(request) >= 2 else b''
-            worker = self.group.route(path, head.session_id, now)
+            worker = self.group.route(head.path, head.session_id, now)
             if worker.finished.done():
                 conn.close()
                 return True

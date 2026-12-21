@@ -690,6 +690,42 @@ def test_pass_objects_param_ref_named_tuples(layout, document, comm):
     assert obj._names == ['Three', 'One', 'Two']
     assert [o.object for o in obj.objects] == ['C', 'A', 'B']
 
+@pytest.mark.parametrize('layout', [Accordion, Tabs])
+def test_named_list_bulk_replacement(layout):
+    class CountingList(list):
+        searches = 0
+
+        def index(self, *args):
+            self.searches += 1
+            return super().index(*args)
+
+    children = CountingList(Spacer() for _ in range(100))
+    view = layout()
+    view.objects = children
+    view.labels = [str(i) for i in range(len(children))]
+
+    view.objects = children[:0:-1]
+
+    assert view.labels == tuple(str(i) for i in range(99, 0, -1))
+    assert children.searches == 0
+
+@pytest.mark.parametrize('layout', [Accordion, Tabs])
+def test_named_list_replacement_uses_first_equal_child(layout):
+    class EqualSpacer(Spacer):
+        def __eq__(self, other):
+            return isinstance(other, Spacer)
+
+    first, second = Spacer(), Spacer()
+    others = [Spacer() for _ in range(50)]
+    view = layout(('First', first), ('Second', second), *others)
+    view.objects = [second, EqualSpacer(), first, *others]
+    assert view.labels[:3] == ('Second', 'First', 'First')
+
+    view.labels = ['Second', 'Equal', 'First', *view.labels[3:]]
+    view.objects = [first, second, *others]
+    assert view.labels[:2] == ('Equal', 'Second')
+
+
 def test_named_list_with_names_parameter():
     class ParameterizedNames(Tabs):
         _names = param.List(default=[])

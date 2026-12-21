@@ -15,7 +15,7 @@ import urllib.parse as urlparse
 from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import wraps
+from functools import partial, wraps
 
 import bokeh.command.util
 
@@ -49,12 +49,18 @@ log = logging.getLogger('panel.io.handlers')
 _ANSI_ESCAPE = re.compile(r'\033\[[0-9;]*m')
 
 CELL_DISPLAY: list = []
-_CELL_DISPLAY_RUN: ContextVar[list | None] = ContextVar('cell_display', default=None)
+_CELL_DISPLAY_RUN: ContextVar[_CellDisplay | None] = ContextVar('cell_display', default=None)
 _DISPLAY_LOCK = threading.Lock()
 _display_users = 0
 _original_display: Callable[..., t.Any]
 _FIGURE_LOCK = threading.Lock()
 _FIGURE_MANAGERS: ContextVar[_FigureManagers] = ContextVar('figure_managers')
+_IO_LOCK = threading.Lock()
+_IO_LOGGERS: ContextVar[dict[str, Callable[..., None]] | None] = ContextVar('io_loggers', default=None)
+_io_users = 0
+_original_io: dict[str, t.Any] = {}
+_ENV_LOCK = threading.Lock()
+_env_overrides: dict[str, tuple[str | None, dict[object, str]]] = {}
 
 
 def _cell_display() -> list:
@@ -79,7 +85,8 @@ def _patch_ipython_display():
 
             @wraps(original)
             def dispatch(*args, **kwargs):
-                if _CELL_DISPLAY_RUN.get() is None:
+                run = _CELL_DISPLAY_RUN.get()
+                if run is None or not run.active:
                     return original(*args, **kwargs)
                 return display(*args, **kwargs)
 
@@ -95,30 +102,70 @@ def _patch_ipython_display():
                 del _original_display
 
 
+def _dispatch_io(name, original, /, *args, **kwargs):
+    loggers = _IO_LOGGERS.get()
+    if loggers is None:
+        return original(*args, **kwargs)
+    return loggers.get(name, original)(*args, **kwargs)
+
+
 @contextmanager
 def _monkeypatch_io(loggers: dict[str, Callable[..., None]] | None) -> Iterator[None]:
+    global _io_users
     if loggers is None:
         yield
         return
     import bokeh.io as io
-    old: dict[str, t.Any] = {}
-    for f in CodeHandler._io_functions:
-        old[f] = getattr(io, f)
-        setattr(io, f, loggers[f])
-    yield
-    for f in old:
-        setattr(io, f, old[f])
+    with _IO_LOCK:
+        if not _io_users:
+            for name in CodeHandler._io_functions:
+                original = _original_io[name] = getattr(io, name)
+                setattr(io, name, partial(_dispatch_io, name, original))
+        _io_users += 1
+    run = loggers.copy()
+    token = _IO_LOGGERS.set(run)
+    try:
+        yield
+    finally:
+        # Scheduled callbacks retain the run's context after the token is reset.
+        run.clear()
+        _IO_LOGGERS.reset(token)
+        with _IO_LOCK:
+            _io_users -= 1
+            if not _io_users:
+                for name, original in _original_io.items():
+                    setattr(io, name, original)
+                _original_io.clear()
+
 
 @contextmanager
 def set_env_vars(**env_vars):
-    old = {var: os.environ.get(var) for var in env_vars}
-    os.environ.update(env_vars)
-    yield
-    for var, value in old.items():
-        if value is None:
-            del os.environ[var]
-        else:
-            os.environ[var] = value
+    run = object()
+    with _ENV_LOCK:
+        for var, value in env_vars.items():
+            current = os.environ.get(var)
+            if current != value:
+                os.environ[var] = value
+            _, overrides = _env_overrides.setdefault(var, (current, {}))
+            overrides[run] = value
+    try:
+        yield
+    finally:
+        with _ENV_LOCK:
+            for var in env_vars:
+                original, overrides = _env_overrides[var]
+                del overrides[run]
+                if not overrides:
+                    del _env_overrides[var]
+                value = next(reversed(overrides.values()), original)
+                if value is None:
+                    os.environ.pop(var, None)
+                elif os.environ.get(var) != value:
+                    os.environ[var] = value
+
+
+class _CellDisplay(list):
+    active = True
 
 
 class _FigureManagers(OrderedDict):
@@ -194,6 +241,10 @@ def get_figure():
 
 def display(*args, **kwargs):
     cell_display = _cell_display()
+    if isinstance(cell_display, _CellDisplay) and not cell_display.active:
+        if 'IPython.display' in sys.modules:
+            return sys.modules['IPython.display'].display(*args, **kwargs)
+        return
     if kwargs.get('raw'):
         for arg in args:
             for mime_type in arg:
@@ -861,14 +912,9 @@ class NotebookHandler(PanelCodeHandler):
                 continue
             obj_id = cells[cell_id]
             ordered[obj_id] = layouts[obj_id]
-            for cell_id in self._layout.get('order', []):
-                if cell_id not in cells:
-                    continue
-                obj_id = cells[cell_id]
-                ordered[obj_id] = layouts[obj_id]
+        if ordered:
             for obj_id, spec in layouts.items():
-                if obj_id not in ordered:
-                    ordered[obj_id] = spec
+                ordered.setdefault(obj_id, spec)
 
         # Set up state
         state.template.param.update(
@@ -921,12 +967,15 @@ class NotebookHandler(PanelCodeHandler):
             state._cell_outputs.clear()
 
         outputs_token = state._cell_outputs_run.set(defaultdict(list))
-        display_token = _CELL_DISPLAY_RUN.set([])
+        capture = _CellDisplay()
+        display_token = _CELL_DISPLAY_RUN.set(capture)
         try:
             with _patch_ipython_display():
                 with set_env_vars(MPLBACKEND='agg'), _isolate_pyplot():
                     run_app(self, module, doc, post_run, allow_empty=True)
         finally:
+            capture.active = False
+            capture.clear()
             _CELL_DISPLAY_RUN.reset(display_token)
             state._cell_outputs_run.reset(outputs_token)
 
