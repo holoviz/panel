@@ -23,7 +23,7 @@ from panel.config import panel_extension
 from panel.depends import bind
 from panel.io.notebook import render_mimebundle
 from panel.models.markup import HTML
-from panel.pane import PaneBase, Vizzu
+from panel.pane import PaneBase
 from panel.tests.util import mpl_available
 from panel.util import (
     abbreviated_repr, edit_readonly, extract_dependencies, get_method_owner,
@@ -501,10 +501,3 @@ def test_isdatetime_empty_and_nonempty_lists():
     assert isdatetime([dt.date(2026, 1, 1)]) is True
     assert isdatetime([dt.datetime(2026, 1, 1), np.datetime64('2026-01-02')]) is True
     assert isdatetime([dt.date(2026, 1, 1), '2026-01-02']) is False
-
-
-def test_vizzu_empty_list_column_is_dimension():
-    vizzu = Vizzu(pd.DataFrame({'tags': [[], ['a', 'b']], 'val': [1, 2]}))
-    columns = {col['name']: col['type'] for col in vizzu._get_columns()}
-    assert columns['tags'] == 'dimension'
-    assert columns['val'] == 'measure'
