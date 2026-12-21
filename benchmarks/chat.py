@@ -2,9 +2,11 @@ from unittest.mock import patch
 
 import panel as pn
 
+from panel.io.state import set_curdoc
+
 from ._util import (
-    DocumentRun, SingleRun, chat_message, document_cleanup, queued_chat,
-    render, require,
+    DocumentRun, SingleRun, chat_message, document_cleanup, mock_document,
+    queued_chat, render, require,
 )
 
 
@@ -82,11 +84,13 @@ class Feed(DocumentRun):
         self.cleanup = document_cleanup()
         self.feed = pn.chat.ChatFeed()
         self.message = self.feed.send('start', respond=False)
-        self.doc = render(self.feed)
+        self.doc = render(self.feed, mock_document())
 
     def time_stream(self):
-        self.feed.stream(' more', message=self.message)
+        with set_curdoc(self.doc):
+            self.feed.stream(' more', message=self.message)
 
     def time_stream_200_tokens(self):
-        for _ in range(200):
-            self.feed.stream('x', message=self.message)
+        with set_curdoc(self.doc):
+            for _ in range(200):
+                self.feed.stream('x', message=self.message)

@@ -217,9 +217,9 @@ If you haven't set the environment flag in the command, a menu will help you sel
 
 ### Performance benchmarks
 
-Run `pixi run benchmark` from the repository root to try each [ASV](https://asv.readthedocs.io/) benchmark once. The task initializes ASV's machine file if needed. The suite measures Python work from a cold import through session cleanup, including the first WebSocket document response. Interaction benchmarks apply patches under the document lock and run scheduled callbacks without waiting for debounce timers. They don't measure browser rendering.
+Run `pixi run benchmark` from the repository root to try each [ASV](https://asv.readthedocs.io/) benchmark once. The task initializes ASV's machine file if needed. The suite measures Python work from a cold import through session cleanup, including the first WebSocket document response. Interaction benchmarks apply patches under the document lock, run scheduled callbacks and serialize the reply. For example, a slider change can replace a HoloViews plot in a rendered pane. These benchmarks exclude browser rendering and debounce delays.
 
-In an environment with Panel installed from this checkout, install `asv`, `virtualenv`, `diskcache`, `hvplot`, `matplotlib`, `pandas` and `plotly`, then run:
+In an environment with Panel installed from this checkout, install `asv`, `virtualenv`, `diskcache`, `hvplot`, `matplotlib`, `pandas` and `plotly`. The Material UI cases also need `panel-material-ui`. Then run:
 
 ```bash
 asv machine --yes  # once per machine
@@ -238,11 +238,11 @@ asv publish
 asv preview
 ```
 
-ASV runs the current benchmarks against both wheels. When changing Panel's dependency bounds, check that the versions pinned in the `matrix` in `asv.conf.json` still install with both revisions. Cases that need an API missing from an older release (such as the chat queue in 1.11.2) show up as `n/a`. Pass `--show-stderr` to see why ASV skipped a case.
+ASV runs the current benchmarks against both wheels. When changing Panel's dependency bounds, check that the versions pinned in the `matrix` in `asv.conf.json` still install with both revisions. Cases that need an API missing from an older release (such as the chat queue in 1.11.2) show up as `n/a`. A change to a private API's signature or return value can cause an error instead. Pass `--show-stderr` to see the details.
 
 Omit `-b` for a full comparison. Use `--quick` to check that benchmarks work, not to compare timings. `asv publish` graphs saved results for commits on `main`.
 
-Some timings cover a batch of operations to reduce noise. For example, each `state.Execute` sample runs 100 callbacks. The first page and autoload requests use a fresh server per sample, so even repeated measurements can vary considerably. Check the spread before interpreting a small difference.
+Some timings cover a batch of operations to reduce noise. For example, each `state.Execute` sample runs 100 callbacks. Expect more noise from first page and autoload requests, which use a fresh server per sample, and from the cold-start benchmark `timeraw_first_root`. Check the spread before interpreting a small difference.
 
 `interaction.Updates` counts extra Bokeh models still alive after 100 bound output replacements and garbage collection. `document.Cleanup` counts surviving models after destroying five documents with 500 sliders each. These counts don't measure total process memory.
 

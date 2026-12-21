@@ -14,13 +14,15 @@ import panel as pn
 from panel.io.state import set_curdoc
 
 from ._util import (
-    DocumentRun, SingleRun, document_cleanup, locked_session, mock_document,
-    render, require, runner, synced,
+    DocumentRun, document_cleanup, locked_session, mock_document, render,
+    require, runner, synced,
 )
 from .components import (
-    AnyWidget, Javascript, Markup, React,
+    PANES, AnyWidget, Javascript, Markup, React, factory, pane_input,
 )
 from .tabulator import data
+
+SLIDER_ACTIONS = ('slider', 'bind', 'depends', 'rx', 'pmui:IntSlider', *PANES)
 
 
 def change(model, attr, new):
@@ -41,19 +43,23 @@ class Label(param.Parameterized):
         return pn.Spacer() if self.slider.value else 'empty'
 
 
-class Browser(SingleRun):
+class Browser(DocumentRun):
     params = [
         'slider', 'click', 'edit', 'select', 'page', 'send', 'bind', 'depends', 'rx',
-        'javascript', 'react', 'anywidget', 'reactive_html',
+        'javascript', 'react', 'anywidget', 'reactive_html', 'pmui:IntSlider', *PANES,
     ]
     param_names = ['action']
 
     def setup(self, action):
         self.cleanup = document_cleanup()
         output = pn.pane.Str('')
-        if action in ('slider', 'bind', 'depends', 'rx'):
-            widget = pn.widgets.IntSlider()
-            if action == 'bind':
+        if action in SLIDER_ACTIONS:
+            widget = factory(action)() if action == 'pmui:IntSlider' else pn.widgets.IntSlider()
+            if action in PANES:
+                output = factory(action)()
+                _, replacement = pane_input(action, offset=1)
+                widget.param.watch(lambda e: output.param.update(object=replacement), 'value')
+            elif action == 'bind':
                 output = pn.bind(lambda v: pn.Spacer() if v else 'empty', widget)
             elif action == 'depends':
                 output = Label(slider=widget).render
@@ -86,8 +92,8 @@ class Browser(SingleRun):
         with set_curdoc(self.doc):
             render(pn.Column(widget, output), self.doc)
         model = self.doc.roots[0].children[0]
-        if action in ('slider', 'bind', 'depends', 'rx'):
-            events = [change(model, 'value', 1)]
+        if action in SLIDER_ACTIONS:
+            events = [change(model.data if action == 'pmui:IntSlider' else model, 'value', 1)]
         elif action == 'reactive_html':
             events = [event(model, 'dom_event', node='label', data={'type': 'click'})]
         elif action in ('javascript', 'react', 'anywidget'):
@@ -138,17 +144,20 @@ class Browser(SingleRun):
         return len(message.content_json.encode()) + sum(len(b.to_bytes()) for b in message.buffers)
 
     def teardown(self, action):
+        if hasattr(self, 'runner'):
+            self.runner.close()
+        super().teardown(action)
         if not hasattr(self, 'changes'):
             return
-        self.runner.close()
         assert self.changes
-        if action == 'send':
+        if action in SLIDER_ACTIONS:
+            assert self.widget.value == 1
+        elif action == 'send':
             assert len(self.widget.objects) == 1
         elif action == 'edit':
             assert self.widget.value.a[0] == 123
         elif action == 'select':
             assert self.widget.selection == [1, 2]
-        self.cleanup(self.doc)
 
 
 class Updates(DocumentRun):
@@ -156,17 +165,18 @@ class Updates(DocumentRun):
         self.cleanup = document_cleanup()
         self.widget = pn.widgets.IntSlider(end=100)
         output = pn.bind(lambda v: pn.Spacer() if v % 2 else str(v), self.widget)
-        self.doc = render(pn.Column(self.widget, output))
+        self.doc = render(pn.Column(self.widget, output), mock_document())
 
     def track_retained_models(self):
         models = WeakSet(self.doc.models)
         initial = len(models)
-        for i in range(1, 101):
-            # Bokeh retains new models until the client has received them.
-            synced(self.doc)
-            self.widget.value = i
-            assert any(model not in models for model in self.doc.models)
-            models.update(self.doc.models)
+        with set_curdoc(self.doc):
+            for i in range(1, 101):
+                # Bokeh retains new models until the client has received them.
+                synced(self.doc)
+                self.widget.value = i
+                assert any(model not in models for model in self.doc.models)
+                models.update(self.doc.models)
         gc.collect()
         return len(models) - initial
 

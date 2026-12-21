@@ -17,5 +17,5 @@
         "tornado": ["6.6.2"]
     },
     "build_command": ["PANEL_LITE=1 python -m pip wheel --no-deps -w {build_cache_dir} ."],
-    "install_command": ["in-dir={env_dir} python -m pip install {wheel_file} diskcache matplotlib plotly hvplot"]
+    "install_command": ["in-dir={env_dir} python -m pip install {wheel_file} diskcache matplotlib plotly hvplot panel-material-ui"]
 }

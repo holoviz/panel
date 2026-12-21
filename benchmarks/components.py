@@ -12,18 +12,20 @@ from panel.custom import (
 )
 
 from ._util import (
-    DocumentRun, SingleRun, document_cleanup, render,
+    DocumentRun, SingleRun, document_cleanup, render, require,
 )
+
+PANES = ['markdown', 'dataframe', 'bokeh', 'matplotlib', 'plotly', 'holoviews', 'hvplot', 'vega']
 
 RENDERABLE = [
     'slider', 'select', 'text', 'button', 'datetime',
-    'markdown', 'html', 'str', 'json', 'dataframe',
-    'bokeh', 'matplotlib', 'plotly', 'holoviews', 'hvplot',
+    'pmui:Button', 'pmui:IntSlider', 'pmui:Select', 'pmui:TextInput', 'pmui:Column', 'pmui:Card',
+    *PANES, 'html', 'str', 'json',
     'row', 'column', 'tabs', 'accordion', 'grid', 'flex', 'card',
     'deep:5', 'deep:20', 'wide:10', 'wide:100',
     'bootstrap', 'vanilla',
     'reactive_html', 'javascript', 'react', 'anywidget',
-    'bind', 'rx', 'depends', 'param:10', 'param:50',
+    'bind', 'rx', 'depends', 'param:10', 'param:50', 'linked',
     'tabulator:10', 'tabulator:1000', 'tabulator:100000', 'mixed_table',
     'ChatFeed:1', 'ChatFeed:10', 'ChatInterface:1', 'ChatInterface:10',
 ]
@@ -50,6 +52,49 @@ def chat(cls, size):
     return feed
 
 
+def linked():
+    source = pn.widgets.IntSlider()
+    targets = [pn.widgets.IntSlider() for _ in range(50)]
+    for target in targets:
+        source.jslink(target, value='value')
+    return pn.Column(source, *targets)
+
+
+def pane_input(component, offset=0):
+    if component == 'markdown':
+        return pn.pane.Markdown, f'**Value:** {offset}'
+    if component == 'dataframe':
+        return pn.pane.DataFrame, pd.DataFrame({'x': range(offset, offset + 20)})
+    if component == 'bokeh':
+        plot = figure()
+        plot.line([0, 1], [1 + offset, offset])
+        return pn.pane.Bokeh, plot
+    if component == 'matplotlib':
+        from matplotlib.figure import Figure
+        plot = Figure(figsize=(2, 2))
+        plot.subplots().plot([0, 1 + offset])
+        return pn.pane.Matplotlib, plot
+    if component == 'plotly':
+        from plotly.graph_objects import Figure
+        return pn.pane.Plotly, Figure(data=[{'y': [0, 1 + offset]}])
+    if component == 'holoviews':
+        import holoviews as hv
+        hv.extension('bokeh')
+        return pn.pane.HoloViews, hv.Curve([1, 2 + offset, 1])
+    if component == 'hvplot':
+        from hvplot import hvPlotTabular
+        frame = pd.DataFrame({'x': range(100), 'y': range(offset, offset + 100)})
+        return pn.pane.HoloViews, hvPlotTabular(frame).scatter('x', 'y')
+    if component == 'vega':
+        return pn.pane.Vega, {
+            '$schema': 'https://vega.github.io/schema/vega-lite/v5.json',
+            'data': {'values': [{'x': i, 'y': i + offset} for i in range(100)]},
+            'mark': 'point',
+            'encoding': {k: {'field': k, 'type': 'quantitative'} for k in ('x', 'y')},
+        }
+    raise ValueError(component)
+
+
 def factory(component):
     if component in FACTORIES:
         return FACTORIES[component]
@@ -57,14 +102,16 @@ def factory(component):
         return lambda: pn.Card('hello', title='Details')
     if component == 'fast_list':
         return lambda: pn.template.FastListTemplate(main=['hello'])
-    if component == 'holoviews':
-        import holoviews as hv
-        hv.extension('bokeh')
-        return partial(pn.pane.HoloViews, hv.Curve([1, 2, 1]))
-    if component == 'hvplot':
-        from hvplot import hvPlotTabular
-        plot = hvPlotTabular(pd.DataFrame({'x': range(100), 'y': range(100)})).scatter('x', 'y')
-        return partial(pn.pane.HoloViews, plot)
+    if component in PANES:
+        pane, obj = pane_input(component)
+        return partial(pane, obj)
+    if component.startswith('pmui:'):
+        cls = require('panel_material_ui', component.split(':')[1])
+        if component == 'pmui:Select':
+            return partial(cls, options=list('abcd'))
+        if component in ('pmui:Column', 'pmui:Card'):
+            return lambda: cls('A', 'B')
+        return cls
     if component == 'mixed_table':
         frame = pd.DataFrame({
             'name': ['A', 'B'] * 500, 'active': [True, False] * 500,
@@ -74,20 +121,6 @@ def factory(component):
             pn.widgets.Tabulator, frame, formatters={'price': {'type': 'money', 'precision': 2}},
             editors={'name': {'type': 'list', 'values': ['A', 'B']}, 'active': 'tickCross'},
         )
-    if component == 'bokeh':
-        plot = figure()
-        plot.line([0, 1], [1, 0])
-        return partial(pn.pane.Bokeh, plot)
-    if component == 'matplotlib':
-        from matplotlib.figure import Figure
-        plot = Figure(figsize=(2, 2))
-        plot.subplots().plot([0, 1])
-        return partial(pn.pane.Matplotlib, plot)
-    if component == 'plotly':
-        from plotly.graph_objects import Figure
-        return partial(pn.pane.Plotly, Figure(data=[{'y': [0, 1]}]))
-    if component == 'dataframe':
-        return partial(pn.pane.DataFrame, pd.DataFrame({'x': range(20)}))
     kind, size = component.split(':')
     n = int(size)
     if kind == 'tabulator':
@@ -134,7 +167,7 @@ FACTORIES = {
     'text': pn.widgets.TextInput,
     'button': pn.widgets.Button,
     'datetime': pn.widgets.DatetimeRangePicker,
-    'markdown': partial(pn.pane.Markdown, '**hello**'),
+    'linked': linked,
     'html': partial(pn.pane.HTML, '<b>hello</b>'),
     'str': partial(pn.pane.Str, 'hello'),
     'json': partial(pn.pane.JSON, {'x': [1, 2]}),

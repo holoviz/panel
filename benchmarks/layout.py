@@ -2,8 +2,10 @@ from bokeh.protocol import Protocol
 
 import panel as pn
 
+from panel.io.state import set_curdoc
+
 from ._util import (
-    SingleRun, document_cleanup, render, synced,
+    SingleRun, document_cleanup, mock_document, render, synced,
 )
 
 
@@ -30,21 +32,22 @@ class Rendered(SingleRun):
         layout = pn.Tabs if operation == 'active' else pn.Column
         self.view = layout(*(pn.Spacer() for _ in range(50)))
         self.child = pn.widgets.IntSlider()
-        self.doc = render(self.view)
+        self.doc = render(self.view, mock_document())
         synced(self.doc)
         self.changes = []
         self.doc.on_change(self.changes.append)
         self.protocol = Protocol()
 
     def time_patch(self, operation):
-        if operation == 'active':
-            self.view.active = 1
-        elif operation == 'append':
-            self.view.append(self.child)
-        elif operation == 'insert':
-            self.view.insert(25, self.child)
-        else:
-            self.view[25] = self.child
+        with set_curdoc(self.doc):
+            if operation == 'active':
+                self.view.active = 1
+            elif operation == 'append':
+                self.view.append(self.child)
+            elif operation == 'insert':
+                self.view.insert(25, self.child)
+            else:
+                self.view[25] = self.child
         return self.protocol.create('PATCH-DOC', self.changes).content_json
 
     def teardown(self, operation):

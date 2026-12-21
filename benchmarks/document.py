@@ -8,9 +8,11 @@ from bokeh.models import Column, Div
 
 import panel as pn
 
+from panel.io.state import set_curdoc
+
 from ._util import (
-    DocumentRun, SingleRun, document_cleanup, register_views, render, require,
-    synced,
+    DocumentRun, SingleRun, document_cleanup, mock_document, register_views,
+    render, require, synced,
 )
 
 
@@ -46,6 +48,7 @@ class Notebook(SingleRun):
         self.hold = require('panel.io.document', 'hold')
         self.registry, self.views = register_views(other_views)
         self.pane = pn.pane.Str('test')
+        # Notebook comms use a document without a server session.
         self.doc = render(self.pane)
         synced(self.doc)
         self.changes = []
@@ -100,7 +103,9 @@ class Cleanup(SingleRun):
         self.doc = self.render()
 
     def render(self):
-        return render(pn.Column(*(pn.widgets.IntSlider() for _ in range(500))))
+        doc = mock_document()
+        with set_curdoc(doc):
+            return render(pn.Column(*(pn.widgets.IntSlider() for _ in range(500))), doc)
 
     def time_cleanup(self):
         self.destroy(self.doc)
@@ -122,6 +127,12 @@ class HTML(DocumentRun):
         self.cleanup = document_cleanup()
         self.save = require('panel.io.save', 'save')
         self.doc = render(pn.Column('# Title', pn.widgets.IntSlider()))
+        self.output = StringIO()
 
     def time_save(self):
-        self.save(self.doc, StringIO(), resources='cdn')
+        self.save(self.doc, self.output, resources='cdn', title='Benchmark')
+
+    def teardown(self):
+        super().teardown()
+        if hasattr(self, 'output'):
+            assert '<title>Benchmark</title>' in self.output.getvalue()
