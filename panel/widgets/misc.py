@@ -268,6 +268,7 @@ class FileDownload(IconMixin):
             if not fileobj.exists():
                 raise FileNotFoundError(f'File "{fileobj}" not found.')
             with open(fileobj, 'rb') as f:
+                # Exact type check: subclasses such as pn.ui.FileDownload rely on the data URI
                 if (
                     type(self) is FileDownload
                     and state._is_pyodide
