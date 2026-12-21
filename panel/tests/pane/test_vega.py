@@ -310,6 +310,32 @@ def test_vega_lite_5_selection_spec(document, comm):
     vega = Vega(vega5_selection_example)
     assert vega._selections == {'brush': 'interval'}
 
+def _point_selection_spec(values):
+    return {
+        '$schema': 'https://vega.github.io/schema/vega-lite/v5.json',
+        'data': {'values': values},
+        'params': [
+            {'name': 'pick', 'select': {'type': 'point', 'fields': ['x']}},
+            {'name': 'brush', 'select': {'type': 'interval'}},
+        ],
+        'mark': 'bar',
+        'encoding': {
+            'x': {'field': 'x', 'type': 'nominal'},
+            'y': {'field': 'y', 'type': 'quantitative'},
+        },
+    }
+
+def test_vega_selection_reset_on_spec_change(document, comm):
+    vega = Vega(_point_selection_spec([{'x': 'a', 'y': 1}]))
+    selection = vega.selection
+    selection.param.update(pick=[{'x': 'a'}], brush={'x': [0, 1]})
+
+    vega.object = _point_selection_spec([{'x': 'b', 'y': 2}])
+
+    assert vega.selection is selection
+    assert vega.selection.pick == []
+    assert vega.selection.brush is None
+
 def altair_example():
     import altair as alt
     data = alt.Data(values=[{'x': 'A', 'y': 5},
@@ -322,6 +348,82 @@ def altair_example():
         y='y:Q',  # specify quantitative data
     )
     return chart
+
+COMPILED_VEGA = {
+    '$schema': 'https://vega.github.io/schema/vega/v5.json',
+    'width': 200,
+    'height': 100,
+    'data': [{'name': 'source_0', 'values': [{'x': 'A', 'y': 5}]}],
+    'marks': [{
+        'type': 'rect',
+        'from': {'data': 'source_0'},
+        'encode': {'enter': {
+            'x': {'value': 0}, 'width': {'value': 10},
+            'y': {'value': 0}, 'height': {'value': 10},
+        }},
+    }],
+}
+
+@pytest.fixture
+def vegafusion_transformer(monkeypatch):
+    """
+    Emulates Altair with the vegafusion transformer active without
+    requiring vegafusion: to_dict only succeeds when format='vega' is
+    requested, otherwise it raises like Altair does.
+    """
+    calls = []
+
+    def to_dict(self, *args, **kwargs):
+        calls.append(kwargs.get('format'))
+        if kwargs.get('format') != 'vega':
+            raise ValueError(
+                'When the "vegafusion" data transformer is enabled, the '
+                'to_dict() and to_json() chart methods must be called with '
+                'format="vega"'
+            )
+        return dict(COMPILED_VEGA)
+
+    monkeypatch.setattr(alt.Chart, 'to_dict', to_dict)
+    with alt.data_transformers.enable('vegafusion'):
+        yield calls
+
+@altair_available
+def test_altair_pane_vegafusion_transformer(document, comm, vegafusion_transformer):
+    chart = altair_example().add_params(alt.selection_interval(name='brush'))
+    pane = Vega(chart)
+    assert pane._selections == {'brush': 'interval'}
+    model = pane.get_root(document, comm=comm)
+    assert model.data['$schema'] == COMPILED_VEGA['$schema']
+    assert model.events == ['brush']
+    assert set(vegafusion_transformer) == {'vega'}
+
+@altair_available
+def test_altair_pane_vegafusion_transformer_update(document, comm, vegafusion_transformer):
+    pane = Vega(altair_example())
+    model = pane.get_root(document, comm=comm)
+    pane.object = altair_example().add_params(alt.selection_interval(name='brush'))
+    assert pane._selections == {'brush': 'interval'}
+    assert model.data['$schema'] == COMPILED_VEGA['$schema']
+    assert model.events == ['brush']
+    assert set(vegafusion_transformer) == {'vega'}
+
+@altair_available
+@pytest.mark.skipif(vlc is None, reason="requires vl_convert")
+def test_altair_pane_vegafusion_transformer_export(vegafusion_transformer):
+    pane = Vega(altair_example())
+    assert '<svg' in pane.export('svg')
+    assert set(vegafusion_transformer) == {'vega'}
+
+@altair_available
+def test_altair_pane_real_vegafusion_transformer(document, comm):
+    pytest.importorskip('vegafusion')
+    chart = altair_example().add_params(alt.selection_interval(name='brush'))
+    with alt.data_transformers.enable('vegafusion'):
+        pane = Vega(chart)
+        assert pane._selections == {'brush': 'interval'}
+        model = pane.get_root(document, comm=comm)
+    assert 'vega/' in model.data['$schema']
+    assert any(s['name'] == 'brush' for s in model.data['signals'])
 
 @altair_available
 def test_get_vega_pane_type_from_altair():

@@ -1,16 +1,22 @@
+import asyncio
 import datetime as dt
 import decimal
 import enum
 import fractions
+import functools
+import gc
 import io
 import ipaddress
 import math
 import pathlib
 import sys
+import threading
 import time
 import uuid
+import weakref
 
 from collections import Counter, namedtuple
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -18,6 +24,8 @@ import pandas as pd
 import param
 import pytest
 import requests
+
+from bokeh.document import Document
 
 try:
     import diskcache
@@ -29,6 +37,7 @@ from panel.config import config
 from panel.io.cache import (
     _HASH_MAP, _generate_hash, _get_fqn, cache, compute_hash, is_equal,
 )
+from panel.io.document import MockSessionContext
 from panel.io.state import set_curdoc, state
 from panel.tests.util import serve_and_wait
 
@@ -111,6 +120,191 @@ def test_list_hash():
     assert hashes_equal(['a', ['b']], ['a', ['b']])
     assert not hashes_equal([0], [1])
     assert not hashes_equal(['a', ['b']], ['a', ['c']])
+
+def test_flat_container_hash_distinguishes_types():
+    assert not hashes_equal([1], [True])
+    assert not hashes_equal([1], [1.0])
+    assert not hashes_equal(['1'], [b'1'])
+    assert not hashes_equal([0.0], [-0.0])
+    assert not hashes_equal([None], [0])
+    assert not hashes_equal([1], (1,))
+    assert not hashes_equal({'a': 1}, {'a': True})
+    assert not hashes_equal({1: 'a'}, {True: 'a'})
+    assert not hashes_equal([1, 2], [1, [2]])
+    assert hashes_equal({'a': 1, 'b': 2}, {'a': 1, 'b': 2})
+    assert not hashes_equal({'a': 1, 'b': 2}, {'b': 2, 'a': 1})
+
+def test_flat_container_hash_subclasses_not_treated_as_natives():
+    class Name(str):
+        pass
+
+    Point = namedtuple('Point', ['x'])
+    assert not hashes_equal(['a'], [Name('a')])
+    assert not hashes_equal((1,), Point(1))
+
+def test_custom_scalar_hash_func_applies_inside_containers():
+    def f(a):
+        return a
+
+    same = {int: lambda obj: b'int'}
+    assert compute_hash(f, same, ([1, 2],), {}) == compute_hash(f, same, ([3, 4],), {})
+    assert compute_hash(f, same, ({'a': 1},), {}) == compute_hash(f, same, ({'a': 2},), {})
+    assert compute_hash(f, {}, ([1, 2],), {}) != compute_hash(f, {}, ([3, 4],), {})
+
+def test_hash_funcs_exact_type_overrides_named_default():
+    # The docs recommend hashing frames by a version, which must take
+    # precedence over the default registered under the type's name
+    df = pd.DataFrame({'a': [1]})
+    df.attrs['version'] = 1
+    other = pd.DataFrame({'a': [2]})
+    other.attrs['version'] = 1
+    calls = []
+
+    @cache(hash_funcs={pd.DataFrame: lambda df: str(df.attrs['version']).encode()})
+    def process(df):
+        calls.append(1)
+        return len(df)
+
+    assert process(df) == 1
+    assert process(other) == 1
+    assert len(calls) == 1
+
+def test_hash_funcs_registered_directly_apply_immediately():
+    class Versioned:
+        def __init__(self, version):
+            self.version = version
+
+    a, b = Versioned(1), Versioned(1)
+    assert not hashes_equal(a, b)
+    cache_module._hash_funcs[Versioned] = lambda obj: str(obj.version).encode()
+    try:
+        assert hashes_equal(a, b)
+        assert not hashes_equal(a, Versioned(2))
+    finally:
+        del cache_module._hash_funcs[Versioned]
+    assert not hashes_equal(a, b)
+
+class _Blocking:
+
+    def __init__(self):
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def hash(self, obj):
+        self.entered.set()
+        assert self.release.wait(5)
+        return b'blocking'
+
+
+def _hash_in_thread(blocking, hash_funcs):
+    thread = threading.Thread(
+        target=compute_hash, args=(function_with_args, {**hash_funcs, _Blocking: blocking.hash}, (blocking,), {})
+    )
+    thread.start()
+    assert blocking.entered.wait(5)
+    return thread
+
+
+def test_hash_funcs_do_not_apply_to_other_threads():
+    blocking = _Blocking()
+    thread = _hash_in_thread(blocking, {str: lambda obj: b'same'})
+    try:
+        # Hashed in another thread while the custom hash functions are in use
+        assert not hashes_equal('a', 'b')
+    finally:
+        blocking.release.set()
+        thread.join(5)
+
+
+def test_hash_funcs_of_overlapping_calls_are_not_left_installed():
+    registry = dict(cache_module._hash_funcs)
+    first, second = _Blocking(), _Blocking()
+    try:
+        first_thread = _hash_in_thread(first, {str: lambda obj: b'first'})
+        second_thread = _hash_in_thread(second, {str: lambda obj: b'second'})
+        first.release.set()
+        first_thread.join(5)
+        second.release.set()
+        second_thread.join(5)
+
+        assert cache_module._hash_funcs == registry
+        assert not hashes_equal('a', 'b')
+    finally:
+        first.release.set()
+        second.release.set()
+        cache_module._hash_funcs.replace(registry)
+
+
+def test_hash_funcs_of_outer_call_do_not_apply_to_nested_call():
+    hash_funcs = {str: lambda obj: b'same'}
+    with cache_module._hash_context(hash_funcs):
+        assert hashes_equal('a', 'b')
+        assert compute_hash(function_with_args, {}, ('a',), {}) != compute_hash(function_with_args, {}, ('b',), {})
+
+
+def test_nested_cache_hashes_same_container_independently():
+    """An outer hasher's argument is not a cycle in a nested cache lookup."""
+    _HASH_MAP.clear()
+
+    @cache
+    def total(items):
+        return sum(items)
+
+    @cache
+    def largest(items):
+        return max(items)
+
+    def hash_list(items):
+        return str(total(items)).encode()
+
+    rules = {list: hash_list, int: lambda n: b'same'}
+    first = compute_hash(len, rules, ([1, 2],), {})
+    second = compute_hash(len, rules, ([3, 4],), {})
+    assert largest([1, 2]) == 2
+    assert largest([3, 4]) == 4
+    assert first != second
+
+
+def test_nested_cache_uses_distinct_function_keys():
+    class Item:
+        pass
+
+    calls = []
+
+    @cache
+    def alpha(x):
+        calls.append('a')
+        return 'a'
+
+    @cache
+    def beta(x):
+        calls.append('b')
+        return 'b'
+
+    results = []
+
+    def hash_item(item):
+        results.append((alpha(1), beta(1)))
+        return b'item'
+
+    @cache(hash_funcs={str: lambda s: b'same', Item: hash_item})
+    def outer(item):
+        return item
+
+    outer(Item())
+    assert results == [('a', 'b')]
+    assert (alpha(1), beta(1)) == ('a', 'b')
+    assert calls == ['a', 'b']
+
+
+def test_hash_func_lookup_not_memoized_for_instance_dependent_matches():
+    # Dataclass instances are matched by a predicate, which may depend
+    # on the instance rather than its type
+    assert hashes_equal(_Point(1), _Point(1))
+    assert not hashes_equal(_Point(1), _Point(2))
+    assert _Point not in cache_module._DEFAULT_TABLES.func_cache
+    _generate_hash([1])
+    assert cache_module._DEFAULT_TABLES.func_cache[list] is cache_module._container_hash
 
 def test_list_hash_recursive():
     # Recursion
@@ -398,11 +592,14 @@ def test_cache_with_kwargs():
     assert fn(a=0, b=0) == 0
     assert fn(a=0, b=0) == 0
 
-def test_cache_clear():
+@pytest.mark.parametrize('missing_lock', [False, True])
+def test_cache_clear(missing_lock):
     global OFFSET
     OFFSET.clear()
     fn = cache(function_with_args)
     assert fn(0, 0) == 0
+    if missing_lock:
+        cache_module._STORE_LOCKS.clear()
     fn.clear()
     assert fn(0, 0) == 1
 
@@ -522,6 +719,121 @@ def test_cache_ttl(to_disk, tmp_path):
     assert fn(0, 0) == 0
     time.sleep(0.2)
     assert fn(0, 0) == 1
+
+def test_cache_ttl_expired_entries_never_returned(monkeypatch):
+    # The sweep that frees expired entries runs once per ttl, an
+    # expired entry must still never be returned in between
+    clock = [0.0]
+    monkeypatch.setattr(cache_module, '_TIME_FN', lambda: clock[0])
+    calls = []
+
+    @cache(ttl=10)
+    def identity(value):
+        calls.append(value)
+        return value
+
+    buckets = set(state._memoize_cache)
+    identity(0)
+    bucket, = (state._memoize_cache[k] for k in set(state._memoize_cache) - buckets)
+    for value in range(1, 5):
+        clock[0] = value
+        identity(value)
+    assert len(bucket) == 5
+
+    clock[0] = 10
+    assert identity(0) == 0
+    assert len(calls) == 5
+
+    clock[0] = 10.5
+    assert identity(0) == 0
+    assert len(calls) == 6
+    # The sweep that ran found nothing else expired
+    assert len(bucket) == 5
+
+    clock[0] = 15
+    assert identity(1) == 1
+    assert len(calls) == 7
+    # 2-4 have expired but linger until the next sweep
+    assert len(bucket) == 5
+
+    clock[0] = 21
+    assert identity(0) == 0
+    assert len(calls) == 8
+    # Swept, only 0 and 1 remain
+    assert len(bucket) == 2
+
+def test_cache_ttl_with_max_items_evicts_expired_first(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(cache_module, '_TIME_FN', lambda: clock[0])
+    calls = []
+
+    @cache(ttl=10, max_items=3, policy='lru')
+    def identity(value):
+        calls.append(value)
+        return value
+
+    identity(0)
+    clock[0] = 5
+    identity(1)
+    clock[0] = 6
+    identity(2)
+    clock[0] = 10.5
+    # Sweeps 0 and makes 1 the most recently used
+    assert identity(1) == 1
+    clock[0] = 11
+    identity(3)
+    clock[0] = 16
+    # The cache is full, 1 has expired and 2 is the least recently
+    # used: 1 must go rather than 2
+    identity(4)
+    assert identity(2) == 2
+    assert calls == [0, 1, 2, 3, 4]
+    assert identity(1) == 1
+    assert calls == [0, 1, 2, 3, 4, 1]
+
+def test_cache_lru_tracks_hits():
+    global OFFSET
+    OFFSET.clear()
+    fn = cache(function_with_args, max_items=3, policy='lru')
+    assert fn(0, 0) == 0
+    assert fn(0, 1) == 1
+    assert fn(0, 2) == 2
+    assert fn(0, 1) == 1
+    assert fn(0, 0) == 0
+    assert fn(0, 3) == 3 # (0, 2) should be evicted
+    assert fn(0, 0) == 0
+    assert fn(0, 1) == 1
+    assert fn(0, 2) == 3
+
+def test_cache_decorations_with_different_settings_do_not_share(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(cache_module, '_TIME_FN', lambda: clock[0])
+    calls = []
+
+    def identity(value):
+        calls.append(value)
+        return value
+
+    plain = cache(identity)
+    expiring = cache(identity, ttl=1)
+    assert plain(1) == 1
+    clock[0] = 2
+    # A separate bucket, so this neither hits the plain entry nor
+    # expires it
+    assert expiring(1) == 1
+    assert plain(1) == 1
+    assert len(calls) == 2
+
+@diskcache_available
+def test_cache_to_disk_not_shadowed_by_memory_cache(tmp_path):
+    def identity(value):
+        return value
+
+    in_memory = cache(identity)
+    on_disk = cache(identity, to_disk=True, cache_path=tmp_path)
+    in_memory(1)
+    on_disk(1)
+    assert list(tmp_path.glob('*'))
 
 def test_cache_on_undecorated_parameterized_method():
     class Model(param.Parameterized):
@@ -741,7 +1053,66 @@ def test_hash_memo_distinguishes_equal_values_of_different_types():
     assert compute_hash(f, {}, ((1,),), {}) != compute_hash(f, {}, ([1],), {})
     assert compute_hash(f, {}, ((1,),), {}) != compute_hash(f, {}, (Point(1),), {})
 
-def test_hash_memo_distinguishes_functions():
+def test_hash_memo_skips_native_subclasses():
+    class Name(str):
+        pass
+
+    _HASH_MAP.clear()
+    name = Name('x')
+    ref = weakref.ref(name)
+    compute_hash(len, {}, (name,), {})
+    del name
+    gc.collect()
+    assert ref() is None
+
+
+def test_hash_memo_releases_session_function():
+    def run():
+        doc = Document()
+        doc._session_context = lambda: MockSessionContext(doc)
+
+        @cache(per_session=True)
+        def count(n):
+            return n + len(doc.roots)
+
+        with set_curdoc(doc):
+            assert count(1) == 1
+        for callback in doc.session_destroyed_callbacks:
+            callback(MockSessionContext(doc))
+        return weakref.ref(doc), weakref.ref(count.__wrapped__)
+
+    refs = run()
+    state.clear_caches()
+    gc.collect()
+    assert all(ref() is None for ref in refs)
+
+
+@pytest.mark.parametrize('finish_first', [False, True])
+def test_hash_memo_registry_snapshot(monkeypatch, finish_first):
+    """An in-flight hash must use a single registry and cannot refill its replacement."""
+    _HASH_MAP.clear()
+    blocking = _Blocking()
+    args = (1, [2])
+    old = compute_hash(len, {int: lambda obj: b'blocking'}, args, {})
+    new = compute_hash(len, {int: lambda obj: b'new'}, args, {})
+    assert old != new
+    monkeypatch.setitem(cache_module._hash_funcs, int, blocking.hash)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(compute_hash, len, {}, args, {})
+        try:
+            assert blocking.entered.wait(5)
+            if finish_first:
+                blocking.release.set()
+                assert future.result() == old
+            monkeypatch.setitem(cache_module._hash_funcs, int, lambda obj: b'new')
+        finally:
+            blocking.release.set()
+        assert future.result() == old
+    assert not _HASH_MAP
+    assert compute_hash(len, {}, args, {}) == new
+
+
+def test_hash_memo_shared_across_functions():
     _HASH_MAP.clear()
 
     def f(a):
@@ -751,7 +1122,8 @@ def test_hash_memo_distinguishes_functions():
         return a
 
     assert compute_hash(f, {}, (1,), {}) == compute_hash(g, {}, (1,), {})
-    assert len(_HASH_MAP) == 2
+    assert len(_HASH_MAP) == 1
+    assert compute_hash(f, {}, (1,), {}) != compute_hash(g, {}, (True,), {})
 
 def test_hash_memo_skipped_for_custom_hash_funcs():
     _HASH_MAP.clear()
@@ -815,6 +1187,15 @@ def test_hash_enum_members_as_enum(member):
     assert _generate_hash(member) == f'enum:{_get_fqn(member)}.{member.name}'.encode()
     assert not hashes_equal(member, member.value)
 
+def test_hash_time_and_timedelta_by_value():
+    assert hashes_equal(dt.time(12, 30), dt.time(12, 30))
+    assert not hashes_equal(dt.time(12, 30), dt.time(12, 31))
+    assert not hashes_equal(dt.time(12), dt.time(12, tzinfo=dt.timezone.utc))
+    assert hashes_equal(dt.timedelta(days=1), dt.timedelta(hours=24))
+    assert not hashes_equal(dt.timedelta(days=1), dt.timedelta(days=2))
+    assert not hashes_equal(pd.Timedelta(1, 'ns'), pd.Timedelta(2, 'ns'))
+    assert not hashes_equal(dt.time(1), dt.timedelta(hours=1))
+
 def test_hash_identity_types_by_identity():
     a, b = object(), object()
     assert not hashes_equal(a, b)
@@ -833,3 +1214,1149 @@ def test_cache_temporary_value_arguments():
     assert double(decimal.Decimal('1.5')) == decimal.Decimal('3.0')
     assert double(decimal.Decimal('7')) == decimal.Decimal('14')
     assert [as_str(uuid.UUID(int=i))[-1] for i in range(1, 6)] == ['1', '2', '3', '4', '5']
+    assert [as_str(dt.timedelta(days=i)) for i in range(1, 4)] == ['1 day, 0:00:00', '2 days, 0:00:00', '3 days, 0:00:00']
+    assert [as_str(dt.time(i)) for i in range(1, 4)] == ['01:00:00', '02:00:00', '03:00:00']
+
+
+def _run_concurrently(fn, n_threads=8, iterations=1000):
+    barrier = threading.Barrier(n_threads)
+    errors = []
+
+    def work(i):
+        barrier.wait(5)
+        for j in range(iterations):
+            try:
+                fn(i * iterations + j)
+            except Exception as e:
+                errors.append(e)
+
+    threads = [threading.Thread(target=work, args=(i,)) for i in range(n_threads)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    return errors
+
+
+@pytest.mark.parametrize('settings', [
+    {'max_items': 4, 'policy': 'FIFO'},
+    {'max_items': 4, 'policy': 'LRU'},
+    {'max_items': 4, 'policy': 'LFU'},
+    {'ttl': 0.0001},
+], ids=['fifo', 'lru', 'lfu', 'ttl'])
+def test_cache_eviction_from_concurrent_threads(settings):
+    """Exercise overlapping eviction and TTL sweeps on free-threaded builds."""
+    @cache(**settings)
+    def identity(value):
+        return value
+
+    # Hits on a few keys interleaved with misses that evict
+    errors = _run_concurrently(lambda i: identity(i % 6 if i % 2 else i))
+
+    assert errors == []
+
+
+def test_clear_caches_during_concurrent_calls():
+    """Clearing a busy store must not clear its replacement or drop its lock."""
+    clearing = threading.Event()
+    resume = threading.Event()
+
+    class Store(dict):
+        def clear(self):
+            clearing.set()
+            assert resume.wait(5)
+            super().clear()
+
+    @cache(max_items=2, policy='LFU')
+    def identity(value):
+        return value
+
+    identity(0)
+    key, = state._memoize_cache
+    store = state._memoize_cache[key] = Store(state._memoize_cache[key])
+    lock = cache_module._STORE_LOCKS[key]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(state.clear_caches)
+        try:
+            assert clearing.wait(5)
+            assert not lock.acquire(blocking=False)
+            for i in range(4):
+                assert identity(i) == i
+            replacement = cache_module._STORE_LOCKS[key]
+            assert replacement is not lock
+        finally:
+            resume.set()
+        future.result()
+
+    assert not store
+    assert len(state._memoize_cache[key]) == 2
+    assert cache_module._STORE_LOCKS[key] is replacement
+
+
+@diskcache_available
+def test_clear_disk_cache_during_concurrent_call(tmp_path, monkeypatch):
+    """Clearing a disk store must not delete its replacement's database."""
+    clearing = threading.Event()
+    resume = threading.Event()
+    lock = cache_module._STORES_LOCK
+
+    class StoresLock:
+        def __enter__(self):
+            if not lock.acquire(blocking=False):
+                resume.set()
+                lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    @cache(to_disk=True, cache_path=tmp_path)
+    def caller(key):
+        return threading.get_ident()
+
+    def lookup(key):
+        result = caller(key)
+        store, = state._memoize_cache.values()
+        store.cache.close()
+        return result
+
+    lookup(0)
+    store, = state._memoize_cache.values()
+    clear = store.clear
+
+    def blocked_clear():
+        clearing.set()
+        assert resume.wait(5)
+        clear()
+
+    monkeypatch.setattr(store, 'clear', blocked_clear)
+    monkeypatch.setattr(cache_module, '_STORES_LOCK', StoresLock())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        teardown = pool.submit(state.clear_caches)
+        assert clearing.wait(5)
+        call = pool.submit(lookup, 1)
+        # Resume once the caller either blocks on the lock or finishes.
+        call.add_done_callback(lambda _: resume.set())
+        teardown.result()
+        replacement = call.result()
+
+    assert lookup(1) == replacement
+
+
+@diskcache_available
+@pytest.mark.parametrize('operation', ['lookup', 'clear'])
+def test_disk_cache_clear_before_lock(tmp_path, monkeypatch, operation):
+    """A caller can lose its disk store between selection and locking."""
+    calls = 0
+
+    @cache(to_disk=True, cache_path=tmp_path)
+    def count():
+        nonlocal calls
+        calls += 1
+        return calls
+
+    assert count() == 1
+    store, = state._memoize_cache.values()
+    store.cache.close()
+    memo_store = cache_module._memo_store
+
+    def select_then_clear(*args, **kwargs):
+        pair = memo_store(*args, **kwargs)
+        monkeypatch.setattr(cache_module, '_memo_store', memo_store)
+        state.clear_caches()
+        return pair
+
+    monkeypatch.setattr(cache_module, '_memo_store', select_then_clear)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        if operation == 'lookup':
+            assert pool.submit(count).result() == 2
+            replacement, = state._memoize_cache.values()
+            pool.submit(replacement.cache.close).result()
+        else:
+            pool.submit(count.clear).result()
+            assert not state._memoize_cache
+    assert count() == 2
+    state.clear_caches()
+
+
+@diskcache_available
+def test_disk_cache_clear_during_miss(tmp_path):
+    """A result computed across a clear must not repopulate the disk cache."""
+    @cache(to_disk=True, cache_path=tmp_path)
+    def compute():
+        state.clear_caches()
+        return 42
+
+    assert compute() == 42
+    assert not state._memoize_cache
+
+
+def test_cache_clear_during_hit():
+    """A hit before clear must not affect which replacement entry LFU evicts."""
+    calls = []
+
+    @cache(max_items=2, policy='LFU')
+    def value(x):
+        calls.append(x)
+        return x
+
+    class Store(dict):
+        def get(self, key):
+            entry = super().get(key)
+            self.get = super().get
+            value.clear()
+            value(1)
+            value(2)
+            return entry
+
+    value(1)
+    key, = state._memoize_cache
+    state._memoize_cache[key] = Store(state._memoize_cache[key])
+    value(1)
+    value(3)
+    value(2)
+    assert calls == [1, 1, 2, 3]
+
+
+@pytest.mark.parametrize('to_disk', [False, pytest.param(True, marks=diskcache_available)])
+def test_cache_clear_during_sync_miss(tmp_path, to_disk):
+    calls = 0
+
+    @cache(to_disk=to_disk, cache_path=tmp_path)
+    def value():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            value.clear()
+        return calls
+
+    assert value() == 1
+    assert value() == value() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('to_disk', [False, pytest.param(True, marks=diskcache_available)])
+@pytest.mark.parametrize('refill_first', [False, True])
+async def test_per_session_clear_during_shared_miss(tmp_path, to_disk, refill_first):
+    """Clearing either wrapper invalidates older writes only in that session."""
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    version = 1
+
+    async def read(key):
+        result = version
+        if key == 'pending' and result == 1:
+            started.set()
+            await resume.wait()
+        return result
+
+    decorate = cache(per_session=True, to_disk=to_disk, cache_path=tmp_path)
+    first, second = decorate(read), decorate(read)
+    other = Document()
+    with set_curdoc(other):
+        assert await first('ready') == 1
+    with set_curdoc(Document()):
+        assert await second('ready') == 1
+        pending = asyncio.create_task(first('pending'))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            version = 2
+            second.clear()
+            if refill_first:
+                assert await second('pending') == 2
+        finally:
+            resume.set()
+        assert await pending == 1
+        assert await first('pending') == 2
+        assert await second('ready') == 2
+    with set_curdoc(other):
+        assert await second('ready') == 1
+
+
+def test_cache_concurrent_misses_respect_max_items(monkeypatch):
+    monkeypatch.setattr(state, '_memoize_cache', {})
+    barrier = threading.Barrier(2)
+
+    @cache(max_items=1)
+    def identity(value):
+        barrier.wait(timeout=5)
+        return value
+
+    assert not _run_concurrently(identity, n_threads=2, iterations=1)
+    store, = state._memoize_cache.values()
+    assert len(store) == 1
+
+
+def test_cache_store_created_once_for_concurrent_first_calls(monkeypatch):
+    barrier = threading.Barrier(2)
+
+    class Stores(dict):
+        def get(self, key, default=None):
+            store = super().get(key, default)
+            if store is None and barrier.n_waiting < 2 and not barrier.broken:
+                # Both first calls look the store up before either creates it
+                try:
+                    barrier.wait(1)
+                except threading.BrokenBarrierError:
+                    pass
+            return store
+
+    monkeypatch.setattr(state, '_memoize_cache', Stores())
+
+    @cache
+    def identity(value):
+        return value
+
+    threads = [threading.Thread(target=identity, args=(i,)) for i in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+
+    store, = state._memoize_cache.values()
+    assert len(store) == 2
+
+
+@pytest.mark.parametrize('scope', ['session', 'document', 'no_document'])
+def test_per_session_cache_clear_only_current_scope(monkeypatch, scope):
+    monkeypatch.setattr(cache_module, '_MAX_BUCKETS', 1)
+    first = Document() if scope != 'no_document' else None
+    if scope == 'session':
+        first._session_context = lambda: MockSessionContext(first)
+    second = Document()
+    second._session_context = lambda: MockSessionContext(second)
+
+    @cache(per_session=True)
+    def value():
+        return object()
+
+    with set_curdoc(first):
+        a = value()
+    with set_curdoc(second):
+        b = value()
+    with set_curdoc(first):
+        value.clear()
+        assert value() is not a
+    with set_curdoc(second):
+        assert value() is b
+
+
+def test_clear_caches_during_document_collection(monkeypatch):
+    """Collecting a document must not mutate the registry during a global clear."""
+    doc = Document()
+    doc._session_context = lambda doc=doc: MockSessionContext(doc)
+    ref = weakref.ref(doc)
+
+    class Stores(dict):
+        def items(self):
+            nonlocal doc
+            for item in super().items():
+                yield item
+                doc = None
+                gc.collect()
+
+    monkeypatch.setattr(state, '_memoize_cache', Stores())
+
+    @cache(per_session=True)
+    def value():
+        return object()
+
+    with set_curdoc(doc):
+        value()
+    state.clear_caches()
+    assert ref() is None
+    assert not state._memoize_cache
+    assert not cache_module._STORE_LOCKS
+
+
+@pytest.mark.parametrize('clear_first', [False, True])
+@pytest.mark.parametrize('to_disk', [False, pytest.param(True, marks=diskcache_available)])
+def test_per_session_cache_reused_document_id(monkeypatch, tmp_path, clear_first, to_disk):
+    monkeypatch.setattr(cache_module, 'id', lambda obj: 42 if isinstance(obj, Document) else id(obj), raising=False)
+
+    calls = 0
+
+    @cache(per_session=True, to_disk=to_disk, cache_path=tmp_path)
+    def value():
+        nonlocal calls
+        calls += 1
+        return calls
+
+    first = Document()
+    ref = weakref.ref(first)
+    with set_curdoc(first):
+        a = value()
+    del first
+    gc.collect()
+    assert ref() is None
+    if clear_first:
+        value.clear()
+        assert not state._memoize_cache
+        assert not cache_module._STORE_LOCKS
+
+    with set_curdoc(Document()):
+        b = value()
+        assert b != a
+        value.clear()
+        assert value() != b
+
+
+@pytest.mark.parametrize('when', ['registered', 'before_store', 'after_store'])
+@pytest.mark.parametrize(('to_disk', 'ttl'), [
+    (False, None), (False, 60), pytest.param(True, 60, marks=diskcache_available),
+])
+def test_per_session_cache_destroyed_during_lookup(monkeypatch, tmp_path, to_disk, ttl, when):
+    """A lookup crossing teardown must not recreate a retired session's store."""
+    monkeypatch.setattr(cache_module, 'id', lambda obj: 42 if isinstance(obj, Document) else id(obj), raising=False)
+    first = Document()
+    first._session_context = lambda: MockSessionContext(first)
+    calls = 0
+
+    @cache(per_session=True, to_disk=to_disk, cache_path=tmp_path, ttl=ttl)
+    def value():
+        nonlocal calls
+        calls += 1
+        return calls
+
+    lock = cache_module._STORES_LOCK
+    memo_store = cache_module._memo_store
+
+    def destroy():
+        monkeypatch.setattr(cache_module, '_STORES_LOCK', lock)
+        monkeypatch.setattr(cache_module, '_memo_store', memo_store)
+        callback, = first.session_destroyed_callbacks
+        callback(MockSessionContext(first))
+
+    class StoresLock:
+        def __enter__(self):
+            lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+            if first.session_destroyed_callbacks:
+                destroy()
+
+    def select(*args, **kwargs):
+        if when == 'before_store':
+            destroy()
+        pair = memo_store(*args, **kwargs)
+        if when == 'after_store':
+            destroy()
+        return pair
+
+    if when == 'registered':
+        monkeypatch.setattr(cache_module, '_STORES_LOCK', StoresLock())
+    else:
+        monkeypatch.setattr(cache_module, '_memo_store', select)
+    with set_curdoc(first):
+        assert value() == 1
+    ref = weakref.ref(first)
+    first = None
+    gc.collect()
+    assert ref() is None
+    assert not state._memoize_cache
+    assert not cache_module._STORE_LOCKS
+
+    second = Document()
+    second._session_context = lambda: MockSessionContext(second)
+    with set_curdoc(second):
+        assert value() == value() == 2
+        value.clear()
+        assert value() == 3
+    callback, = second.session_destroyed_callbacks
+    callback(MockSessionContext(second))
+    assert not state._memoize_cache
+    assert not cache_module._STORE_LOCKS
+
+
+def test_per_session_cache_cleared_for_destroyed_session_only(monkeypatch):
+    """Session cleanup must survive eviction from the decorator's bucket memo."""
+    monkeypatch.setattr(cache_module, '_MAX_BUCKETS', 1)
+    docs = [Document(), Document()]
+    for doc in docs:
+        doc._session_context = lambda doc=doc: MockSessionContext(doc)
+    calls = []
+
+    with set_curdoc(docs[0]):
+        @cache(per_session=True)
+        def identity(value):
+            calls.append(value)
+            return value
+
+        identity(0)
+    with set_curdoc(docs[1]):
+        identity(0)
+    assert len(calls) == 2
+
+    for callback in docs[0].session_destroyed_callbacks:
+        callback(MockSessionContext(docs[0]))
+
+    with set_curdoc(docs[1]):
+        identity(0)
+    assert len(calls) == 2
+    with set_curdoc(docs[0]):
+        identity(0)
+    assert len(calls) == 3
+
+    for callback in docs[1].session_destroyed_callbacks:
+        callback(MockSessionContext(docs[1]))
+    assert len(state._memoize_cache) == len(cache_module._STORE_LOCKS) == 1
+
+
+@pytest.mark.parametrize('clear_caches', [False, True], ids=['no_clear', 'clear_caches'])
+@pytest.mark.parametrize('with_session', [False, True], ids=['plain_doc', 'session_doc'])
+def test_custom_hash_funcs_released_with_discarded_document(clear_caches, with_session):
+    """Discarded per-session decorators with custom hashers must not pin documents."""
+    def run():
+        doc = Document()
+        if with_session:
+            doc._session_context = lambda doc=doc: MockSessionContext(doc)
+        hasher = lambda i: str(i + len(doc.roots)).encode()
+        with set_curdoc(doc):
+            @cache(per_session=True, hash_funcs={int: hasher})
+            def identity(i):
+                return i
+
+            assert identity(1) == 1
+        if with_session:
+            for callback in list(doc.session_destroyed_callbacks):
+                callback(MockSessionContext(doc))
+        return weakref.ref(doc), weakref.ref(identity), weakref.ref(hasher)
+
+    refs = [run() for _ in range(10)]
+    if clear_caches:
+        state.clear_caches()
+    gc.collect()
+    assert sum(doc_ref() is not None for doc_ref, _, _ in refs) == 0
+    assert sum(fn_ref() is not None for _, fn_ref, _ in refs) == 0
+    assert sum(h_ref() is not None for _, _, h_ref in refs) == 0
+
+
+def test_compute_hash_custom_hasher_not_retained():
+    """Direct compute_hash calls with custom hashers must not retain closures."""
+    def run():
+        doc = Document()
+        hasher = lambda i: str(i + len(doc.roots)).encode()
+        assert compute_hash(function_with_args, {int: hasher}, (1,), {})
+        return weakref.ref(doc), weakref.ref(hasher)
+
+    doc_ref, hasher_ref = run()
+    gc.collect()
+    assert doc_ref() is None
+    assert hasher_ref() is None
+
+
+@pytest.mark.parametrize('form', ['decorator', 'direct'])
+def test_custom_hash_funcs_reuse_and_invalidation(monkeypatch, form):
+    """Per-wrapper custom tables must reuse on repeated hits and invalidate on registry or mapping changes."""
+    class Tagged:
+        def __init__(self, tag):
+            self.tag = tag
+
+    builds = 0
+    orig_init = cache_module._HashTables.__init__
+
+    def count_init(self, *args, **kwargs):
+        nonlocal builds
+        builds += 1
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(cache_module._HashTables, '__init__', count_init)
+
+    first_hasher = lambda i: b'same'
+    first_ref = weakref.ref(first_hasher)
+    custom = {int: first_hasher}
+    calls = []
+
+    def raw_combine(i, tagged):
+        calls.append((i, tagged.tag))
+        return (i, tagged.tag)
+
+    if form == 'decorator':
+        combine = cache(hash_funcs=custom)(raw_combine)
+    else:
+        combine = cache(raw_combine, hash_funcs=custom)
+
+    # Decoration builds the custom table once and repeated calls reuse it.
+    assert builds == 1
+    t1 = Tagged('a')
+    assert combine(1, t1) == (1, 'a')
+    assert combine(2, t1) == (1, 'a')
+    assert combine(3, t1) == (1, 'a')
+    assert calls == [(1, 'a')]
+    assert builds == 1
+
+    # Registry mutation invalidates the wrapper's cached custom table.
+    cache_module._hash_funcs[Tagged] = lambda obj: obj.tag.encode()
+    try:
+        builds_after_registry = builds
+        assert combine(4, Tagged('a')) == (4, 'a')
+        assert combine(5, Tagged('a')) == (4, 'a')
+        assert calls == [(1, 'a'), (4, 'a')]
+        assert builds == builds_after_registry + 1
+    finally:
+        del cache_module._hash_funcs[Tagged]
+
+    builds_after_delete = builds
+    t3 = Tagged('a')
+    assert combine(6, t3) == (6, 'a')
+    assert combine(7, t3) == (6, 'a')
+    assert builds == builds_after_delete + 1
+
+    # Replacing a custom entry releases the old hasher before any further call.
+    second_hasher = lambda i: str(i).encode()
+    second_ref = weakref.ref(second_hasher)
+    custom[int] = second_hasher
+    del first_hasher
+    gc.collect()
+    assert first_ref() is None
+    builds_before_swap = builds
+    assert combine(8, t3) == (8, 'a')
+    assert combine(9, t3) == (9, 'a')
+    assert builds == builds_before_swap + 1
+
+    # Clearing the mapping releases the hasher before any further call and reverts to defaults.
+    custom.clear()
+    del second_hasher
+    gc.collect()
+    assert second_ref() is None
+    assert combine(10, t3) == (10, 'a')
+
+
+@pytest.mark.parametrize(
+    'kind',
+    ['unhashable_dataclass', 'closure', 'bound_method', 'partial', 'slotted_dataclass'],
+)
+def test_live_wrapper_releases_removed_session_hasher_before_next_call(kind):
+    """A live wrapper must release a removed session hasher and its Document before any further call."""
+    @dataclass
+    class ByDoc:
+        doc: Document
+
+        def __call__(self, value):
+            return f'{value}:{len(self.doc.roots)}'.encode()
+
+        def hash_value(self, value):
+            return f'{value}:{len(self.doc.roots)}'.encode()
+
+    @dataclass(slots=True)
+    class SlottedByDoc:
+        doc: Document
+
+        def __call__(self, value):
+            return f'{value}:{len(self.doc.roots)}'.encode()
+
+    def hash_with_doc(doc, value):
+        return f'{value}:{len(doc.roots)}'.encode()
+
+    rules: dict = {str: str.encode}
+
+    @cache(per_session=True, hash_funcs=rules)
+    def identity(value):
+        return value
+
+    def run_session():
+        doc = Document()
+        if kind == 'unhashable_dataclass':
+            hasher = ByDoc(doc)
+        elif kind == 'closure':
+            hasher = lambda value: f'{value}:{len(doc.roots)}'.encode()
+        elif kind == 'bound_method':
+            hasher = ByDoc(doc).hash_value
+        elif kind == 'partial':
+            hasher = functools.partial(hash_with_doc, doc)
+        else:
+            hasher = SlottedByDoc(doc)
+        hasher_ref = weakref.ref(hasher) if kind != 'slotted_dataclass' else None
+        with set_curdoc(doc):
+            rules[int] = hasher
+            assert identity(1) == 1
+            del rules[int]
+            identity.clear()
+        return weakref.ref(doc), hasher_ref
+
+    doc_ref, hasher_ref = run_session()
+    state.clear_caches()
+    gc.collect()
+    assert doc_ref() is None
+    if hasher_ref is not None:
+        assert hasher_ref() is None
+    # Wrapper remains live and functional on subsequent calls.
+    assert identity(2) == 2
+    assert identity('a') == 'a'
+
+
+@pytest.mark.parametrize('key_kind', ['type', 'type_tuple', 'predicate'])
+def test_live_wrapper_releases_removed_custom_key_and_reuses_table(monkeypatch, key_kind):
+    """Custom type, tuple, and predicate keys must reuse cached tables and collect before the next call."""
+    builds = 0
+    orig_init = cache_module._HashTables.__init__
+
+    def count_init(self, *args, **kwargs):
+        nonlocal builds
+        builds += 1
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(cache_module._HashTables, '__init__', count_init)
+
+    rules: dict = {str: str.encode}
+
+    @cache(per_session=True, hash_funcs=rules)
+    def identity(value):
+        return value
+
+    def run_session():
+        doc = Document()
+
+        class Local:
+            owner = doc
+
+            def __init__(self, tag):
+                self.tag = tag
+
+        class SubLocal(Local):
+            pass
+
+        hasher = lambda obj: b'same'
+        if key_kind == 'type':
+            key = Local
+        elif key_kind == 'type_tuple':
+            key = (Local,)
+        else:
+            key = lambda obj: isinstance(obj, Local) and len(doc.roots) >= 0
+
+        with set_curdoc(doc):
+            rules[key] = hasher
+            builds_before = builds
+            first = SubLocal('a')
+            second = SubLocal('b')
+            assert identity(first) is first
+            assert identity(second) is first
+            assert builds == builds_before + 1
+            del rules[key]
+            identity.clear()
+        return weakref.ref(doc), weakref.ref(Local), weakref.ref(SubLocal), weakref.ref(hasher)
+
+    doc_ref, local_ref, sublocal_ref, hasher_ref = run_session()
+    state.clear_caches()
+    gc.collect()
+    assert doc_ref() is None
+    assert local_ref() is None
+    assert sublocal_ref() is None
+    assert hasher_ref() is None
+    assert identity('ok') == 'ok'
+
+
+def test_live_wrapper_custom_hash_funcs_edge_cases():
+    """Custom tables must handle default-type overrides, mid-hash mutation, and None replacement."""
+    # Overriding a non-builtin default type applies to subclasses and releases before next call.
+    rules: dict = {str: str.encode}
+
+    @cache(hash_funcs=rules)
+    def echo(value):
+        return value
+
+    def run_path_override():
+        doc = Document()
+        path_hasher = lambda p: f'path:{len(doc.roots)}'.encode()
+        rules[pathlib.Path] = path_hasher
+        p1 = pathlib.Path('alpha')
+        p2 = pathlib.Path('beta')
+        assert echo(p1) == p1
+        assert echo(p2) == p1
+        del rules[pathlib.Path]
+        echo.clear()
+        return weakref.ref(doc), weakref.ref(path_hasher)
+
+    doc_ref, hasher_ref = run_path_override()
+    gc.collect()
+    assert doc_ref() is None
+    assert hasher_ref() is None
+
+    # Replacing a collected weak hasher with None must not match the dead weakref.
+    def add_and_drop_int_hasher():
+        doc = Document()
+        int_hasher = lambda i: f'int:{len(doc.roots)}'.encode()
+        rules[int] = int_hasher
+        assert echo(1) == 1
+        assert echo(2) == 1
+        del rules[int]
+        echo.clear()
+        return weakref.ref(doc), weakref.ref(int_hasher)
+
+    doc_ref, hasher_ref = add_and_drop_int_hasher()
+    gc.collect()
+    assert doc_ref() is None
+    assert hasher_ref() is None
+
+    rules[int] = None
+    assert echo(10) == 10
+    assert echo(20) == 20
+    del rules[int]
+    echo.clear()
+
+    # Mutating rules and collecting mid-hash must keep the active snapshot alive until hashing completes.
+    mutating_rules: dict = {str: str.encode}
+
+    @cache(hash_funcs=mutating_rules)
+    def keep_list(items):
+        return items
+
+    seen = []
+
+    def install_mid_hash_deleter():
+        doc = Document()
+
+        def self_deleting_hasher(value):
+            seen.append(value)
+            mutating_rules.pop(int, None)
+            gc.collect()
+            return f'{value}:{len(doc.roots)}'.encode()
+
+        mutating_rules[int] = self_deleting_hasher
+        return weakref.ref(doc), weakref.ref(self_deleting_hasher)
+
+    doc_ref, hasher_ref = install_mid_hash_deleter()
+    assert keep_list([1, 2, 3]) == [1, 2, 3]
+    assert seen == [1, 2, 3]
+    gc.collect()
+    assert doc_ref() is None
+    assert hasher_ref() is None
+
+
+@pytest.mark.parametrize('form', ['decorator', 'deferred_decorator', 'direct'])
+def test_empty_hash_funcs_detached_from_later_mutation(form):
+    """Empty hash_funcs mappings must be detached at decoration time without pinning later values."""
+    class UnhashableDocHasher:
+        __hash__ = None  # type: ignore[assignment]
+
+        def __init__(self, doc):
+            self.doc = doc
+
+        def __call__(self, value):
+            return f'{value // 10}:{len(self.doc.roots)}'.encode()
+
+    def setup():
+        rules = {}
+        if form == 'decorator':
+            @cache(hash_funcs=rules)
+            def identity(i):
+                return i
+        elif form == 'deferred_decorator':
+            decorator = cache(hash_funcs=rules)
+        else:
+            identity = cache(lambda i: i, hash_funcs=rules)
+
+        doc = Document()
+        rules[int] = UnhashableDocHasher(doc)
+        if form == 'deferred_decorator':
+            identity = decorator(lambda i: i)
+        with set_curdoc(doc):
+            if form == 'direct':
+                session_fn = cache(lambda i: i, per_session=True, hash_funcs=rules)
+            else:
+                @cache(per_session=True, hash_funcs=rules)
+                def session_fn(i):
+                    return i
+
+            assert session_fn(1) == 1
+            assert session_fn(2) == 1
+        return identity, weakref.ref(doc)
+
+    identity, doc_ref = setup()
+    state.clear_caches()
+    gc.collect()
+    assert doc_ref() is None
+    assert (identity(1), identity(2)) == (1, 2)
+
+
+def test_custom_hash_funcs_unhashable_callable(monkeypatch):
+    """Unhashable custom hashers must work, reuse cached tables, and collect with the wrapper."""
+    class UnhashableHasher:
+        __hash__ = None  # type: ignore[assignment]
+
+        def __init__(self, doc):
+            self.doc = doc
+
+        def __call__(self, value):
+            return f'custom:{len(self.doc.roots)}'.encode()
+
+    builds = 0
+    orig_init = cache_module._HashTables.__init__
+
+    def count_init(self, *args, **kwargs):
+        nonlocal builds
+        builds += 1
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(cache_module._HashTables, '__init__', count_init)
+
+    def make_and_run():
+        doc = Document()
+        hasher = UnhashableHasher(doc)
+        partial_hasher = functools.partial(lambda prefix, s: prefix[0] + s.encode(), [b'p:'])
+        calls = []
+
+        @cache(hash_funcs={int: hasher, str: partial_hasher})
+        def f(i, s):
+            calls.append((i, s))
+            return (i, s)
+
+        assert f(1, 'a') == (1, 'a')
+        assert f(2, 'a') == (1, 'a')
+        assert f(3, 'b') == (3, 'b')
+        assert calls == [(1, 'a'), (3, 'b')]
+        assert builds == 1
+        return weakref.ref(doc), weakref.ref(f), weakref.ref(hasher)
+
+    doc_ref, fn_ref, hasher_ref = make_and_run()
+    gc.collect()
+    assert doc_ref() is None
+    assert fn_ref() is None
+    assert hasher_ref() is None
+
+
+def test_custom_hash_funcs_nested_and_concurrent_isolation():
+    """Nested and concurrent custom-hasher calls must stay isolated across wrappers and registry updates."""
+    class Inner:
+        pass
+
+    class Transient:
+        pass
+
+    @cache(hash_funcs={str: lambda s: b'inner'})
+    def inner_cached(s):
+        return s
+
+    @cache
+    def default_cached(s):
+        return s
+
+    seen = []
+
+    def outer_inner_hasher(obj):
+        # Inner calls must not inherit outer's int/str hashers.
+        seen.append((inner_cached('x'), inner_cached('y'), default_cached('x'), default_cached('y')))
+        # After inner calls return, outer's custom hashers remain active.
+        assert hashes_equal('a', 'b')
+        return b'obj'
+
+    @cache(hash_funcs={str: lambda s: b'outer', Inner: outer_inner_hasher})
+    def outer_cached(obj, s):
+        return s
+
+    assert outer_cached(Inner(), 'first') == 'first'
+    assert outer_cached(Inner(), 'second') == 'first'
+    assert seen == [('x', 'x', 'x', 'y'), ('x', 'x', 'x', 'y')]
+
+    @cache(hash_funcs={int: lambda i: b'collapsed'})
+    def collapsed(i):
+        return i
+
+    @cache(hash_funcs={int: lambda i: str(i).encode()})
+    def distinct(i):
+        return i
+
+    @cache
+    def plain(i):
+        return i
+
+    # Prime the collapsed cache before concurrent threads contend on it.
+    assert collapsed(0) == 0
+
+    barrier = threading.Barrier(5)
+    errors = []
+
+    def run_collapsed():
+        try:
+            barrier.wait(5)
+            for i in range(1, 200):
+                assert collapsed(i) == 0
+        except Exception as e:
+            errors.append(e)
+
+    def run_distinct():
+        try:
+            barrier.wait(5)
+            for i in range(200):
+                assert distinct(i) == i
+        except Exception as e:
+            errors.append(e)
+
+    def run_plain():
+        try:
+            barrier.wait(5)
+            for i in range(200):
+                assert plain(i) == i
+        except Exception as e:
+            errors.append(e)
+
+    def mutate_registry():
+        try:
+            barrier.wait(5)
+            for i in range(50):
+                cache_module._hash_funcs[Transient] = lambda obj, n=i: str(n).encode()
+                cache_module._hash_funcs.pop(Transient, None)
+        except Exception as e:
+            errors.append(e)
+
+    threads = [
+        threading.Thread(target=run_collapsed),
+        threading.Thread(target=run_distinct),
+        threading.Thread(target=run_plain),
+        threading.Thread(target=run_distinct),
+        threading.Thread(target=mutate_registry),
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        for thread in threads:
+            thread.join(10)
+    finally:
+        cache_module._hash_funcs.pop(Transient, None)
+
+    assert all(not thread.is_alive() for thread in threads)
+    assert errors == []
+
+
+@pytest.mark.parametrize('hasher_kind', ['unhashable_dataclass', 'closure'])
+def test_live_wrapper_releases_removed_registry_entry_before_next_call(hasher_kind):
+    """Deleting a registry entry must release it from live wrappers' derived tables before another call."""
+    @dataclass
+    class IntHasher:
+        tag: str
+
+        def __call__(self, value):
+            return f'{self.tag}:{value}'.encode()
+
+    int_hasher = IntHasher('custom') if hasher_kind == 'unhashable_dataclass' else (lambda value: f'c:{value}'.encode())
+
+    @cache(hash_funcs={int: int_hasher})
+    def identity(value):
+        return value
+
+    def register_call_and_delete(fn):
+        doc = Document()
+
+        class Local:
+            owner = doc
+
+        reg_hasher = lambda obj: b'x'
+        cache_module._hash_funcs[Local] = reg_hasher
+        try:
+            assert fn(1) == 1
+        finally:
+            del cache_module._hash_funcs[Local]
+        return weakref.ref(doc), weakref.ref(Local), weakref.ref(reg_hasher)
+
+    doc_ref, local_ref, reg_hasher_ref = register_call_and_delete(identity)
+    state.clear_caches()
+    gc.collect()
+    assert doc_ref() is None
+    assert local_ref() is None
+    assert reg_hasher_ref() is None
+    assert identity(2) == 2
+
+    # Discarding the wrapper evicts its derived table from _DEFAULT_TABLES._derived.
+    derived_before = len(cache_module._DEFAULT_TABLES._derived)
+    fn_ref = weakref.ref(identity)
+    del identity
+    gc.collect()
+    assert fn_ref() is None
+    assert len(cache_module._DEFAULT_TABLES._derived) == derived_before - 1
+
+
+def test_inherited_asyncio_task_falls_back_to_default_hashers_after_exit():
+    """Tasks inheriting contextvars during hashing must not keep or use exited custom hash tables."""
+    from panel.widgets import IntInput
+
+    async def run():
+        async def check_after_gc():
+            return (
+                is_equal(1, 2),
+                is_equal(1, 1),
+                is_equal(object(), object()),
+                compute_hash(lambda x: x, None, (object(),), {}),
+                cache_module._current_approximate(),
+            )
+
+        def schedule_and_discard():
+            doc = Document()
+
+            class Local:
+                owner = doc
+
+            tasks = []
+
+            def int_hasher(value):
+                tasks.append(asyncio.create_task(check_after_gc()))
+                return f'same:{len(doc.roots)}'.encode()
+
+            predicate = lambda obj: isinstance(obj, Local) and len(doc.roots) >= 0
+            local_hasher = lambda obj: b'local'
+
+            @cache(
+                approximate=False,
+                hash_funcs={
+                    int: int_hasher,
+                    Local: local_hasher,
+                    (Local,): local_hasher,
+                    predicate: local_hasher,
+                },
+            )
+            def f(value):
+                return value
+
+            assert f(1) == 1
+            return (
+                tasks[0],
+                weakref.ref(doc),
+                weakref.ref(f),
+                weakref.ref(Local),
+                weakref.ref(predicate),
+                weakref.ref(int_hasher),
+            )
+
+        task, doc_ref, fn_ref, local_ref, pred_ref, hasher_ref = schedule_and_discard()
+        state.clear_caches()
+        gc.collect()
+        assert doc_ref() is None
+        assert fn_ref() is None
+        assert local_ref() is None
+        assert pred_ref() is None
+        assert hasher_ref() is None
+
+        eq_diff, eq_same, eq_objs, obj_hash, approx = await task
+        assert eq_diff is False
+        assert eq_same is True
+        assert eq_objs is False
+        assert isinstance(obj_hash, str)
+        assert approx is True
+
+        # Even while the wrapper stays alive, a scheduled task must not inherit its custom int hasher
+        # and suppress linked widget updates when a watcher clamps a parameter value.
+        class Clamped(param.Parameterized):
+            value = param.Integer(default=5)
+
+            @param.depends('value', watch=True)
+            def _clamp(self):
+                if self.value > 10:
+                    self.value = 10
+
+        model = Clamped()
+        widget = IntInput.from_param(model.param.value)
+        widget_tasks = []
+
+        async def set_over_limit():
+            widget.value = 12
+            return model.value, widget.value
+
+        @cache(hash_funcs={int: lambda value: (widget_tasks.append(asyncio.create_task(set_over_limit())), b'same')[1]})
+        def trigger(value):
+            return value
+
+        assert trigger(1) == 1
+        model_val, widget_val = await widget_tasks[0]
+        assert model_val == 10
+        assert widget_val == 10
+
+    asyncio.run(run())

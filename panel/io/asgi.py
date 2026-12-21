@@ -11,21 +11,33 @@ core behind :mod:`panel.io.fastapi`, :mod:`panel.io.django` and
 from __future__ import annotations
 
 import asyncio
+import gzip
+import inspect
 import json
 import logging
+import mimetypes
+import os
 import pathlib
 import re
+import stat
+import time
 import typing as t
 
-from functools import partial
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from functools import lru_cache, partial
+from hashlib import file_digest
 from urllib.parse import parse_qs, urljoin, urlparse
 
+from bokeh.embed.bundle import extension_dirs
 from bokeh.server.asgi import BokehASGI, _ASGIWebSocketTransport
 from bokeh.server.core import SessionError
+from bokeh.settings import settings
 from bokeh.util.token import (
-    generate_jwt_token, generate_session_id, get_token_payload,
+    generate_jwt_token, generate_session_id, get_session_id, get_token_payload,
 )
-from tornado.web import HTTPError
+from tornado.httputil import format_timestamp
+from tornado.web import GZipContentEncoding, HTTPError, StaticFileHandler
 
 from ..config import config
 from .admin_auth import (
@@ -41,21 +53,25 @@ from .auth import (
 )
 from .document import _cleanup_doc, extra_socket_handlers
 from .logging import LOG_SESSION_CREATED
+from .proxy import forwarded_prefix, forwarded_proto
 from .reload import record_modules
 from .resources import COMPONENT_PATH, DIST_DIR, Resources
 from .server import (
-    INDEX_HTML, _sanitize_route_context, authorize_request, autoload_js_script,
-    compile_route_template, index_redirect, render_auth_error,
-    render_index_page, resolve_component_resource, resolve_session,
-    server_html_page_for_session, token_payload_for_request,
-    validate_static_dirs,
+    _VERSIONED_PATH_RE, COMPONENT_RESOURCE_PATH, INDEX_HTML, _app_route_path,
+    _resolve_session, _sanitize_route_context, app_route_order,
+    authorize_app_request, authorize_request, autoload_cors_headers,
+    autoload_js_script, bind_request_user, client_token,
+    compile_route_template, credential_allowlist, credentials_allowed,
+    display_route, index_redirect, public_session_info, register_issued_token,
+    render_auth_error, render_index_page, resolve_component_resource,
+    sanitize_token_argument, server_html_page_for_session,
+    session_user_allowed, strip_request_credentials, subpath_param,
+    token_payload_for_request, validate_static_dirs,
 )
 from .session import generate_session
 from .state import set_curdoc, state
 
 if t.TYPE_CHECKING:
-    import os
-
     from collections.abc import (
         Awaitable, Callable, Mapping, Sequence,
     )
@@ -68,6 +84,7 @@ if t.TYPE_CHECKING:
     from bokeh.server.auth_provider import AuthProvider
     from bokeh.server.contexts import ApplicationContext
     from bokeh.server.request import ServerRequest
+    from bokeh.server.session import ServerSession
 
     from .application import TViewableFuncOrPath
     from .location import Location
@@ -86,18 +103,139 @@ if t.TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_BOKEH_STATIC_REQUEST = 'request' in inspect.signature(BokehASGI._serve_static).parameters
+_BOKEH_JS_RE = re.compile(r'js/bokeh(?:-api|-gl|-mathjax|-tables|-widgets)?(?:\.min)?\.js')
+_MAX_BUFFERED_STATIC_SIZE = 4 * 1024 * 1024
+_WS_SCHEMES = {'http': 'ws', 'https': 'wss'}
+
 __all__ = ("PanelASGI", "build_asgi_app", "dispatch_asgi")
 
-# Application sub-routes, in the order Tornado registers them so that
-# ambiguous wildcard routes (e.g. /files/{path:path}) resolve identically
-# on both transports.
+# Application sub-routes, ordered so that ambiguous wildcard routes (e.g.
+# /files/{path:path}) resolve as on Tornado, which matches the static
+# files of an app handling its subpaths before the app itself.
 _APP_SUFFIXES: tuple[str, ...] = (
     r'(?P<__suffix__>/ws)',
     r'(?P<__suffix__>/metadata)',
     r'(?P<__suffix__>/autoload\.js)',
-    r'(?P<__suffix__>/?)',
     r'(?P<__suffix__>/static/.*)',
+    r'(?P<__suffix__>/?)',
 )
+
+
+@lru_cache(maxsize=256)
+def _content_version(path: pathlib.Path, mtime_ns: int, size: int) -> str:
+    with path.open('rb') as stream:
+        return file_digest(stream, 'sha512').hexdigest()
+
+
+@lru_cache(maxsize=32)
+def _gzip_static(path: pathlib.Path, mtime_ns: int, size: int) -> bytes:
+    return gzip.compress(path.read_bytes(), compresslevel=GZipContentEncoding.GZIP_LEVEL, mtime=0)
+
+
+def _accepts_gzip(request: ServerRequest) -> bool:
+    if 'Range' in request.headers:
+        return False
+    for item in request.headers.get('Accept-Encoding', '').lower().split(','):
+        coding, _, params = item.partition(';')
+        if coding.strip() != 'gzip':
+            continue
+        if not params:
+            return True
+        key, _, quality = params.partition('=')
+        try:
+            return key.strip() == 'q' and 0 < float(quality) <= 1
+        except ValueError:
+            return False
+    return False
+
+
+def _static_file_info(
+    root: str | pathlib.Path | None, relative: str, component: bool,
+) -> tuple[pathlib.Path, os.stat_result, str, bool, str | None] | None:
+    if root is None or not relative:
+        return None
+    root_path = pathlib.Path(root).resolve()
+    path = (root_path / relative).resolve()
+    if not path.is_relative_to(root_path):
+        return None
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    content_type = mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
+    compressible = (
+        GZipContentEncoding.MIN_LENGTH <= info.st_size <= _MAX_BUFFERED_STATIC_SIZE and
+        (content_type.startswith('text/') or content_type in GZipContentEncoding.CONTENT_TYPES)
+    )
+    # Request-aware Bokeh uses content hashes for all files it serves.
+    content_hash = compressible if _BOKEH_STATIC_REQUEST else root == settings.bokehjs_path()
+    version = _content_version(path, info.st_mtime_ns, info.st_size) if component or content_hash else None
+    return path, info, content_type, compressible, version
+
+
+def _versioned_headers() -> Headers:
+    max_age = StaticFileHandler.CACHE_MAX_AGE
+    return [
+        (b'cache-control', f'max-age={max_age}'.encode()),
+        (b'expires', format_timestamp(time.time() + max_age).encode()),
+    ]
+
+
+def _send_with_cache(send: Send, headers: Headers) -> Send:
+    async def send_with_cache(event: Event) -> None:
+        if event['type'] == 'http.response.start' and event['status'] in (200, 304):
+            merged = list(event.get('headers', ()))
+            existing = {name.lower() for name, _ in merged}
+            if b'cache-control' in existing:
+                existing.add(b'expires')
+            merged.extend((name, value) for name, value in headers if name.lower() not in existing)
+            event = {**event, 'headers': merged}
+        await send(event)
+
+    return send_with_cache
+
+
+def _static_headers(
+    request: ServerRequest, info: os.stat_result, version: str | None = None, *,
+    compressed: bool = False,
+) -> tuple[Headers, bool]:
+    if version is None:
+        version = f'{info.st_mtime_ns:x}-{info.st_size:x}'
+    if compressed:
+        version += '-gzip'
+    etag = f'"{version}"'
+    modified = int(info.st_mtime)
+    headers = [(b'etag', etag.encode()), (b'last-modified', format_timestamp(modified).encode())]
+    if compressed:
+        headers.append((b'content-encoding', b'gzip'))
+    if 'v' in request.arguments:
+        headers.extend(_versioned_headers())
+
+    if tags := request.headers.get('If-None-Match'):
+        matched = tags.strip() == '*' or any(tag.strip().removeprefix('W/') == etag for tag in tags.split(','))
+        return headers, matched
+    if since := request.headers.get('If-Modified-Since'):
+        try:
+            date = parsedate_to_datetime(since)
+        except (ValueError, OverflowError):
+            return headers, False
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=UTC)
+        return headers, date >= datetime.fromtimestamp(modified, UTC)
+    return headers, False
+
+
+async def _write_unlocked(socket: _ASGIWebSocketTransport, msg: Message) -> None:
+    try:
+        await socket.write_message(msg.header_json, locked=False)
+        await socket.write_message(msg.metadata_json, locked=False)
+        await socket.write_message(msg.content_json, locked=False)
+        for buffer in msg._buffers:
+            await socket.write_message(json.dumps(buffer.ref), locked=False)
+            await socket.write_message(buffer.to_bytes(), binary=True, locked=False)
+    except OSError:
+        # ASGI servers raise OSError when the peer has disconnected
+        socket.closed = True
 
 
 def dispatch_asgi(
@@ -105,10 +243,15 @@ def dispatch_asgi(
 ):
     """
     Dispatches a message or set of events to an ASGI websocket transport.
+
+    Like ``dispatch_tornado`` the frames are written without acquiring the
+    socket's write lock, which callers that serialize writes already hold.
+    ``Message.send`` acquires the lock itself and since the lock wraps a
+    non reentrant ``asyncio.Lock`` it would wait forever.
     """
     if msg is None:
         msg = conn.protocol.create("PATCH-DOC", events)
-    return [conn._socket.send_message(msg)]
+    return [_write_unlocked(conn._socket, msg)]
 
 extra_socket_handlers[_ASGIWebSocketTransport] = dispatch_asgi
 
@@ -156,6 +299,13 @@ class PanelASGI(BokehASGI):
     server_config: dict[str, Any] | None
         Per-server configuration, e.g. the ``basic_auth`` credentials,
         looked up by the authentication handlers.
+    use_xheaders: bool
+        Whether to trust the ``X-Forwarded-Prefix`` and ``X-Forwarded-Host``
+        headers of a reverse proxy to determine the external URL of the
+        server. Only enable this behind a proxy which sets them.
+    use_forwarded_uri: bool
+        With use_xheaders, trust X-Forwarded-Uri for login redirects when
+        a proxy renames the app.
     """
 
     def __init__(
@@ -175,10 +325,16 @@ class PanelASGI(BokehASGI):
         auth_provider: AuthProvider | None = None,
         auth_policy: AuthPolicy | None = None,
         server_config: dict[str, t.Any] | None = None,
+        use_xheaders: bool = False,
+        use_forwarded_uri: bool = False,
         **kwargs
     ) -> None:
         if auth_policy is None and auth_provider is not None:
-            auth_policy = PanelAuthPolicy(auth_provider, server_config, prefix=prefix)
+            auth_policy = PanelAuthPolicy(
+                auth_provider, server_config, prefix=prefix, use_xheaders=use_xheaders,
+                use_forwarded_uri=use_forwarded_uri,
+            )
+        self._use_xheaders = use_xheaders
         super().__init__(applications, prefix=prefix, auth_policy=auth_policy, **kwargs)
         if isinstance(auth_policy, PanelAuthPolicy):
             # Ensure the login redirects apply the normalized prefix
@@ -188,6 +344,11 @@ class PanelASGI(BokehASGI):
         self._icon = self._load_icon(ico_path)
         self._static_dirs = validate_static_dirs(static_dirs or {})
         self._app_routes = self._compile_app_routes()
+        contexts = self._core.applications
+        self._root_context = contexts.get('/') or next(
+            (context for path, context in contexts.items() if display_route(path) == '/'), None
+        )
+        self._handles_subpaths = any(subpath_param(path) for path in contexts)
         self._extra_routes: list[tuple[re.Pattern[str], RouteHandler]] = []
         self._panel_started = False
         self._autoreload_stop_event: asyncio.Event | None = None
@@ -205,7 +366,7 @@ class PanelASGI(BokehASGI):
             if not endpoint.startswith('/'):
                 endpoint = f'/{endpoint}'
             self._add_route(rf'{re.escape(endpoint)}/?$', self._liveness)
-        self._add_route(rf'/{COMPONENT_PATH}(?P<path>.*)$', self._component_resource)
+        self._add_route(rf'/{COMPONENT_PATH}(?P<path>{COMPONENT_RESOURCE_PATH})$', self._component_resource)
         for slug, path in self._static_dirs.items():
             self._add_route(
                 rf'{re.escape(slug)}(?:/(?P<path>.*))?$', partial(self._static_dir, path)
@@ -229,13 +390,13 @@ class PanelASGI(BokehASGI):
     #-----------------------------------------------------------------
 
     @staticmethod
-    def _load_icon(ico_path: str | os.PathLike | None) -> bytes | None:
+    def _load_icon(ico_path: str | os.PathLike | None) -> tuple[bytes, os.stat_result] | None:
         if ico_path is None:
             ico_path = DIST_DIR / 'images' / 'favicon.ico'
         elif ico_path == 'none':
             return None
         with open(ico_path, 'rb') as f:
-            return f.read()
+            return f.read(), os.fstat(f.fileno())
 
     def _compile_app_routes(self) -> list[tuple[re.Pattern[str], str]]:
         """
@@ -244,11 +405,16 @@ class PanelASGI(BokehASGI):
         application sub-route.
         """
         routes = []
-        for app_path in self._core.applications:
+        for app_path in sorted(self._core.applications, key=app_route_order):
             pattern, _ = compile_route_template(app_path)
             base = '' if app_path == '/' else pattern
+            # The static files of an app handling its subpaths are served
+            # below its route, not below each of its subpaths.
+            static_pattern, _ = compile_route_template(display_route(app_path))
+            static_base = '' if static_pattern == '/' else static_pattern
             for suffix in _APP_SUFFIXES:
-                routes.append((re.compile(f'^{base}{suffix}$'), app_path))
+                prefix = static_base if 'static' in suffix else base
+                routes.append((re.compile(f'^{prefix}{suffix}$'), app_path))
         return routes
 
     def _add_route(self, pattern: str, handler: RouteHandler) -> None:
@@ -391,15 +557,28 @@ class PanelASGI(BokehASGI):
 
     def _request(self, scope: Scope) -> ServerRequest:
         request = super()._request(scope)
+        if self._use_xheaders and (proto := forwarded_proto(request.headers)):
+            # Matches Tornado, which takes the protocol from the proxy headers
+            # when serving with xheaders.
+            request.protocol = proto if scope['type'] == 'http' else _WS_SCHEMES[proto]
+        if self._use_xheaders and not request.root_path.strip('/'):
+            if root_path := forwarded_prefix(request.headers):
+                # Matches a root path set on the ASGI server, which also
+                # reports paths that include it.
+                request.root_path = root_path
+                request.path = root_path + request.path
+                request.uri = root_path + request.uri
         params: dict[str, str] = {}
         app_path: str | None = None
         if route := self._route_path(scope):
             if (resolved := self._resolve_route(route)) is not None:
                 _, suffix, params = resolved
-                app_path = (route[:len(route)-len(suffix)] if suffix else route) or '/'
+                app_path = route if suffix in ('', '/') else _app_route_path(route, suffix)
         # ServerRequest is a plain dataclass, so the route context can be
         # attached to it directly for RequestProxy and Application to pick up.
         request.route_params, request.app_path = _sanitize_route_context(params, app_path)  # type: ignore[attr-defined]
+        subprotocols = scope.get('subprotocols') or []
+        request.websocket_token = subprotocols[1] if len(subprotocols) == 2 else None  # type: ignore[attr-defined]
         request.response_headers = []  # type: ignore[attr-defined]
         return request
 
@@ -421,10 +600,18 @@ class PanelASGI(BokehASGI):
             await self._favicon(request, send)
             return
         if route.startswith('/static/'):
-            await self._global_static(route, request, send)
+            await self._static_route(route, request, send)
             return
 
-        if (resolved := self._resolve_route(route)) is not None:
+        resolved = self._resolve_route(route)
+        if resolved is not None and self._handles_subpaths:
+            # As on Tornado, other endpoints, e.g. the liveness check, take
+            # precedence over the apps when an app handles its subpaths.
+            for pattern, handler in self._extra_routes:
+                if (match := pattern.match(route)) is not None:
+                    await handler(request, t.cast('Receive', receive), send, match.groupdict())
+                    return
+        if resolved is not None:
             context, suffix, _ = resolved
             if suffix in ('', '/'):
                 await self._document(context, request, send)
@@ -433,7 +620,7 @@ class PanelASGI(BokehASGI):
             elif suffix == '/autoload.js':
                 await self._autoload(context, request, send)
             elif suffix.startswith('/static/'):
-                await self._application_static(context, suffix, request, send)
+                await self._static_route(suffix, request, send, context)
             elif suffix == '/ws':
                 # Match Tornado's response to a plain GET on the websocket URL.
                 await self._respond(
@@ -495,6 +682,77 @@ class PanelASGI(BokehASGI):
     # Panel routes
     #-----------------------------------------------------------------
 
+    async def _static_route(
+        self, route: str, request: ServerRequest, send: Send, context: ApplicationContext | None = None,
+    ) -> None:
+        relative = route.removeprefix('/static/')
+        extension = relative.startswith('extensions/')
+        versioned = extension and 'v' not in request.arguments and bool(_VERSIONED_PATH_RE.search(relative))
+        bokeh_static = getattr(self, '_is_bokeh_static', _BOKEH_JS_RE.fullmatch)(relative)
+        if context is None and not extension and not bokeh_static:
+            if self._root_context is not None and self._root_context.application.static_path:
+                context = self._root_context
+        if _BOKEH_STATIC_REQUEST:
+            if versioned:
+                send = _send_with_cache(send, _versioned_headers())
+            if context is None:
+                await self._global_static(route, request, send)
+            else:
+                await self._application_static(context, route, request, send)
+            return
+
+        if not await self._check_method(request, send):
+            return
+        if extension:
+            name, _, artifact = relative.removeprefix('extensions/').partition('/')
+            await self._serve_static(send, extension_dirs.get(name), artifact, request, versioned=versioned)
+        elif bokeh_static or context is None:
+            await self._serve_static(send, settings.bokehjs_path(), relative, request)
+        else:
+            await self._serve_static(send, context.application.static_path, relative, request)
+
+    async def _serve_static(
+        self, send: Send, root: str | pathlib.Path | None, relative: str,
+        request: ServerRequest | None = None, *, head: bool | None = None,
+        component: bool = False, versioned: bool = False,
+    ) -> None:
+        if request is None:
+            await super()._serve_static(send, root, relative, head=bool(head))
+            return
+        if head is None:
+            head = request.method.upper() == 'HEAD'
+        try:
+            result = await asyncio.to_thread(_static_file_info, root, relative, component)
+        except OSError:
+            result = None
+        if result is None:
+            await self._not_found(request, send)
+            return
+        path, info, content_type, compressible, version = result
+        if not compressible and _BOKEH_STATIC_REQUEST and not component:
+            await super()._serve_static(send, root, relative, request=request, head=head)  # type: ignore[call-arg]
+            return
+        compressed = compressible and _accepts_gzip(request)
+        headers, cached = _static_headers(request, info, version, compressed=compressed)
+        if compressible:
+            headers.append((b'vary', b'Accept-Encoding'))
+        if versioned:
+            headers.extend(_versioned_headers())
+        if cached:
+            await self._respond(request, send, 304, b'', '', extra_headers=headers)
+            return
+        if info.st_size > _MAX_BUFFERED_STATIC_SIZE or (_BOKEH_STATIC_REQUEST and not compressible):
+            await super()._serve_static(_send_with_cache(send, headers), root, relative, head=head)
+            return
+        if compressed:
+            body = await asyncio.to_thread(_gzip_static, path, info.st_mtime_ns, info.st_size)
+        else:
+            body = b'' if head else await asyncio.to_thread(path.read_bytes)
+        size = info.st_size if head and not compressed else len(body)
+        headers.extend([(b'content-type', content_type.encode()), (b'content-length', str(size).encode())])
+        await send({'type': 'http.response.start', 'status': 200, 'headers': headers})
+        await send({'type': 'http.response.body', 'body': b'' if head else body})
+
     async def _favicon(self, request: ServerRequest, send: Send) -> None:
         if not await self._check_method(request, send):
             return
@@ -502,7 +760,12 @@ class PanelASGI(BokehASGI):
         if self._icon is None:
             await self._respond(request, send, 404, b'Not found', 'text/plain', head=head)
             return
-        await self._respond(request, send, 200, self._icon, 'image/x-icon', head=head)
+        icon, info = self._icon
+        headers, cached = _static_headers(request, info)
+        await self._respond(
+            request, send, 304 if cached else 200, b'' if cached else icon,
+            'image/x-icon', head=head, extra_headers=headers,
+        )
 
     async def _liveness(
         self, request: ServerRequest, receive: Receive, send: Send, params: dict[str, str]
@@ -539,7 +802,13 @@ class PanelASGI(BokehASGI):
         if not await self._check_method(request, send):
             return
         head = request.method.upper() == 'HEAD'
-        body = json.dumps(state.session_info).encode()
+        if not await self._authenticate_http(request, send, head=head):
+            return
+        token = request.cookies.get(ADMIN_COOKIE)
+        if not check_admin_access(request.user, token.value if token else None).allowed:
+            await self._respond(request, send, 403, b'Forbidden', 'text/plain', head=head)
+            return
+        body = json.dumps(public_session_info()).encode()
         await self._respond(request, send, 200, body, 'application/json', head=head)
 
     async def _component_resource(
@@ -555,7 +824,7 @@ class PanelASGI(BokehASGI):
             await self._respond(request, send, e.status_code, reason.encode(), 'text/plain', head=head)
             return
         path = pathlib.Path(resolved)
-        await self._serve_static(send, path.parent, path.name, head=head)
+        await self._serve_static(send, path.parent, path.name, request, component=True)
 
     async def _static_dir(
         self, root: str, request: ServerRequest, receive: Receive, send: Send,
@@ -571,7 +840,7 @@ class PanelASGI(BokehASGI):
             relative += 'index.html'
         elif (pathlib.Path(root) / relative).is_dir():
             relative = f'{relative}/index.html'
-        await self._serve_static(send, root, relative, head=head)
+        await self._serve_static(send, root, relative, request)
 
     async def _admin_login(
         self, request: ServerRequest, receive: Receive, send: Send, params: dict[str, str]
@@ -624,13 +893,46 @@ class PanelASGI(BokehASGI):
     async def _authenticate(self, request: ServerRequest) -> bool:
         if not await super()._authenticate(request):
             return False
+        if self._auth_policy is not None:
+            bind_request_user(request, request.user)
         # HTTP routes check admin access themselves, so that they can
         # redirect to the admin login page.
         if not _is_websocket(request) or not (route := self._route_path_of(request)):
             return True
         if (resolved := self._resolve_route(route)) is None:
             return True
-        return self._admin_access(resolved[0], request).allowed
+        context = resolved[0]
+        if not self._admin_access(context, request).allowed:
+            return False
+        return await self._authorize_websocket(context, request)
+
+    async def _authorize_websocket(self, context: ApplicationContext, request: ServerRequest) -> bool:
+        # Session tokens are not bound to an application, so the
+        # authorization callback must also run when the websocket connects.
+        payload = t.cast('dict[str, t.Any]', token_payload_for_request(self._core, request))
+        if not authorize_app_request(context.application, request, payload, '/ws').authorized:
+            return False
+        token = getattr(request, 'websocket_token', None)
+        if token is None:
+            return True
+        token = client_token(self._core, context, request, token)
+        session = await self._core.create_session_if_needed(
+            context, get_session_id(token), request, token
+        )
+        if not session_user_allowed(session, request):
+            return False
+        with set_curdoc(session.document):
+            result = authorize_request(_app_route_path(request.path, '/ws'), session=True)
+        return bool(result.authorized)
+
+    async def _create_session(
+        self, context: ApplicationContext, request: ServerRequest
+    ) -> ServerSession:
+        sanitize_token_argument(self._core, context, request)
+        session = await self._core.create_session(context, request)
+        if not session_user_allowed(session, request):
+            raise SessionError(403, 'Not authorized to access this session')
+        return session
 
     def _route_path_of(self, request: ServerRequest) -> str | None:
         return self._route_path({'path': request.path, 'root_path': request.root_path})
@@ -697,11 +999,10 @@ class PanelASGI(BokehASGI):
                 )
                 return
 
-        key_func = state._session_key_funcs.get(request.path, lambda r: r.path)
-        old_request = key_func(request) in state._sessions
         try:
-            session = await resolve_session(
-                request, partial(core.create_session, context, request)
+            session, reused = await _resolve_session(
+                request, partial(self._create_session, context, request),
+                app_route=context.url
             )
         except SessionError as error:
             await self._respond(
@@ -709,11 +1010,12 @@ class PanelASGI(BokehASGI):
             )
             return
 
-        if old_request and state._sessions.get(key_func(request)) is session:
+        if reused:
             session_id = generate_session_id(
                 secret_key=core.secret_key, signed=core.sign_sessions
             )
             extra_payload = dict(get_token_payload(session.token))
+            extra_payload.pop('oauth_user_data', None)
             extra_payload.update(payload)
             extra_payload.pop('session_expiry', None)
             token = generate_jwt_token(
@@ -730,10 +1032,13 @@ class PanelASGI(BokehASGI):
                         context, t.cast('ID', session_id), request, token
                     )
                 )
+            elif not core.sign_sessions:
+                register_issued_token(token, core.session_token_expiration)
         else:
             token = session.token
 
         logger.info(LOG_SESSION_CREATED, id(session.document))
+        status = state._response_status.get(session.document, 200)
         with set_curdoc(session.document):
             resources = Resources.from_bokeh(core.resources(root_path=request.root_path))
             authorized, auth_error, redirect = self._authorize(request, session=True)
@@ -743,7 +1048,6 @@ class PanelASGI(BokehASGI):
                     token=token, template=session.document.template,
                     template_variables=session.document.template_variables,
                 )
-                status = 200
             elif redirect is not None:
                 await self._redirect(request, send, redirect)
                 return
@@ -755,6 +1059,21 @@ class PanelASGI(BokehASGI):
             request, send, status, page.encode(), 'text/html; charset=UTF-8', head=head
         )
 
+    async def _metadata(
+        self, context: ApplicationContext, request: ServerRequest, send: Send
+    ) -> None:
+        if not await self._check_method(request, send):
+            return
+        head = request.method.upper() == 'HEAD'
+        if not await self._authenticate_http(request, send, head=head):
+            return
+        data = context.application.metadata
+        if callable(data):
+            data = data()
+        url = None if context.url is None else display_route(context.url)
+        body = json.dumps({'url': url, 'data': data or {}}).encode()
+        await self._respond(request, send, 200, body, 'application/json', head=head)
+
     async def _autoload(
         self, context: ApplicationContext, request: ServerRequest, send: Send
     ) -> None:
@@ -762,7 +1081,10 @@ class PanelASGI(BokehASGI):
         if method == 'OPTIONS':
             await self._respond(
                 request, send, 204, b'', 'text/plain',
-                extra_headers=self._cors_headers(request)
+                extra_headers=[
+                    *self._cors_headers(request, preflight=True),
+                    (b'cache-control', b'no-store'),
+                ]
             )
             return
         if not await self._check_method(request, send, ('GET', 'HEAD', 'OPTIONS')):
@@ -776,6 +1098,9 @@ class PanelASGI(BokehASGI):
                 'text/plain', head=head
             )
             return
+        allowlist = credential_allowlist(self._core.websocket_origins)
+        if not credentials_allowed(request, allowlist):
+            strip_request_credentials(request)
 
         element_id = self._argument(request, 'bokeh-autoload-element')
         if not element_id:
@@ -784,6 +1109,15 @@ class PanelASGI(BokehASGI):
                 'text/plain', head=head
             )
             return
+        payload = t.cast('dict[str, t.Any]', token_payload_for_request(self._core, request))
+        payload.update(await context.application.process_request_async(request))
+        if not authorize_app_request(context.application, request, payload, '/autoload.js').authorized:
+            await self._respond(
+                request, send, 403, b'Not authorized to access this application',
+                'text/plain', head=head
+            )
+            return
+
         app_path = self._argument(request, 'bokeh-app-path') or '/'
         absolute_url = self._argument(request, 'bokeh-absolute-url')
         server_url = None
@@ -792,13 +1126,21 @@ class PanelASGI(BokehASGI):
             server_url = f'{uri.scheme}://{uri.netloc}'
 
         try:
-            session = await self._core.create_session(context, request)
+            session = await self._create_session(context, request)
         except SessionError as error:
             await self._respond(
                 request, send, error.status, error.reason.encode(), 'text/plain', head=head
             )
             return
 
+        with set_curdoc(session.document):
+            result = authorize_request(_app_route_path(request.path, '/autoload.js'), session=True)
+        if not result.authorized:
+            await self._respond(
+                request, send, 403, b'Not authorized to access this application',
+                'text/plain', head=head
+            )
+            return
         with set_curdoc(session.document):
             resources = Resources.from_bokeh(
                 self._core.resources(server_url, root_path=request.root_path), absolute=True
@@ -809,8 +1151,18 @@ class PanelASGI(BokehASGI):
             )
         await self._respond(
             request, send, 200, js.encode(), 'application/javascript',
-            head=head, extra_headers=self._cors_headers(request)
+            head=head, extra_headers=[
+                *self._cors_headers(request), (b'cache-control', b'no-store')
+            ]
         )
+
+    def _cors_headers(  # type: ignore[override]
+        self, request: ServerRequest, preflight: bool = False
+    ) -> list[tuple[bytes, bytes]]:
+        allowlist = credential_allowlist(self._core.websocket_origins)
+        headers = autoload_cors_headers(request, allowlist, preflight=preflight)
+        headers['Access-Control-Allow-Methods'] = 'GET, HEAD, OPTIONS'
+        return [(name.lower().encode(), value.encode()) for name, value in headers.items()]
 
     async def _root(self, request: ServerRequest, send: Send) -> None:
         if not await self._check_method(request, send):
@@ -836,6 +1188,7 @@ def build_asgi_app(
     admin: bool = False,
     warm: bool = False,
     websocket_origin: str | list[str] | None = None,
+    subpaths: bool | list[str] = False,
     **kwargs
 ) -> PanelASGI:
     """
@@ -859,6 +1212,9 @@ def build_asgi_app(
         all imports and caches are fully warmed up.
     websocket_origin: str or list(str)
         A list of hosts that can connect to the websocket.
+    subpaths: bool or list(str)
+        Whether the applications, or the applications with the given
+        slugs, also handle every path below their route.
     kwargs: dict
         Additional keyword arguments to pass to ``PanelASGI``, including
         the authentication arguments applied by
@@ -867,7 +1223,7 @@ def build_asgi_app(
     """
     auth_provider, server_config = configure_auth(**pop_auth_kwargs(kwargs))
     apps: dict[str, BkApplication] = build_applications(
-        panel, title=title, location=location, admin=admin
+        panel, title=title, location=location, admin=admin, subpaths=subpaths
     )
     if websocket_origin:
         if not isinstance(websocket_origin, list):

@@ -10,6 +10,9 @@ import param
 from panel_material_ui.layout import Dialog
 from panel_material_ui.widgets import Button
 
+if t.TYPE_CHECKING:
+    from collections.abc import Mapping
+
 
 class Modal(Dialog):
     """
@@ -32,14 +35,27 @@ class Modal(Dialog):
     show_close_button = param.Boolean(default=True, doc="""
         Whether to show a close button in the modal.""")
 
-    _rename = {'background_close': None}
+    # panel-material-ui leaves _rename unannotated, narrowing it to dict[str, str].
+    _rename: t.ClassVar[Mapping[str, str | None]] = {'background_close': None}  # type: ignore[assignment]
 
     def __init__(self, *objects, **params):
+        params.setdefault('width_option', False)
         if 'background_close' in params:
             params.setdefault('close_on_click', params['background_close'])
         elif 'close_on_click' in params:
             params['background_close'] = params['close_on_click']
         super().__init__(*objects, **params)
+
+    def _process_param_change(self, params):
+        if 'width' in params or 'sx' in params:
+            width = params.get('width', self.width)
+            sx = dict(params.get('sx', self.sx) or {})
+            if width is not None:
+                paper_sx = dict(sx.get('& .MuiDialog-paper', {}))
+                paper_sx.setdefault('width', f'{width}px')
+                sx['& .MuiDialog-paper'] = paper_sx
+            params['sx'] = sx
+        return super()._process_param_change(params)
 
     @param.depends('background_close', watch=True)
     def _sync_close_on_click(self):

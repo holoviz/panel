@@ -38,8 +38,9 @@ def _set_global_design(design):
 
 
 # Captured before panel-material-ui is imported below, since it assigns
-# config.design unconditionally at import time.
+# config.design and the notification area type unconditionally at import time.
 _prior_design = _global_design()
+_prior_notification_type = type(state)._notification_type
 
 from . import (  # noqa
     base, chat, indicators, layout, notifications, pane, template, theme,
@@ -59,10 +60,11 @@ from .layout import (
 from .notifications import NotificationArea
 from .pane import (
     AVIF, GIF, HTML, ICO, JPG, JSON, PDF, PNG, SVG, VTK, YT, Audio, Bokeh,
-    DataFrame, DeckGL, ECharts, HoloViews, Image, Interactive, IPyLeaflet,
-    IPyWidget, LaTeX, Markdown, Matplotlib, Param, ParamFunction, ParamMethod,
-    ParamRef, Perspective, Placeholder, Plotly, ReactiveExpr, Reacton, RGGPlot,
-    Str, Streamz, Textual, Typography, Vega, Video, Vizzu, VTKVolume, panel,
+    DataFrame, DeckGL, ECharts, Folium, HoloViews, Image, Interactive,
+    IPyLeaflet, IPyWidget, LaTeX, Markdown, Matplotlib, Param, ParamFunction,
+    ParamMethod, ParamRef, Perspective, Placeholder, Plotly, ReactiveExpr,
+    Reacton, RGGPlot, Str, Streamz, Textual, Typography, Vega, Video, Vizzu,
+    VTKVolume, WebP, panel,
 )
 from .template import (
     AppBar, BreakpointSwitcher, Page, ThemeToggle,
@@ -95,7 +97,7 @@ from .wrappers import (
     Badge, Clickable, Skeleton, Tooltip, Transition, Wrapper,
 )
 
-__all__ = (
+__all__: tuple[str, ...] = (
     "Accordion",
     "Alert",
     "AppBar",
@@ -167,6 +169,7 @@ __all__ = (
     "FloatInput",
     "FloatPanel",
     "FloatSlider",
+    "Folium",
     "Gauge",
     "GIF",
     "Grid",
@@ -282,10 +285,31 @@ __all__ = (
     "VSpacer",
     "VTK",
     "VTKVolume",
+    "WebP",
     "WidgetBox",
     "Wrapper",
     "YT",
 )
+
+if hasattr(wrappers, 'Fullscreen'):
+    from .wrappers import Fullscreen  # noqa: F401
+    __all__ = tuple(sorted((*__all__, "Fullscreen"), key=str.lower))
+
+if hasattr(pane, 'Table'):
+    from .pane import Table  # noqa: F401
+    __all__ = tuple(sorted((*__all__, "Table"), key=str.lower))
+
+if hasattr(pane, 'Traceback'):
+    from .pane import Traceback  # noqa: F401
+    __all__ = tuple(sorted((*__all__, "Traceback"), key=str.lower))
+
+if hasattr(widgets, 'CommandPalette'):
+    from .widgets import CommandPalette  # noqa: F401
+    __all__ = tuple(sorted((*__all__, "CommandPalette"), key=str.lower))
+
+if hasattr(widgets, 'NavigationRail'):
+    from .widgets import NavigationRail  # noqa: F401
+    __all__ = tuple(sorted((*__all__, "NavigationRail"), key=str.lower))
 
 
 def _select_design():
@@ -315,6 +339,10 @@ class _DesignSelectingModule(types.ModuleType):
 
 if _global_design() is not _prior_design:
     _set_global_design(_prior_design)
+
+# The notification area follows each session's design instead, see
+# panel.ui.notifications.
+type(state)._notification_type = _prior_notification_type
 
 if _prior_design is MaterialDesign:
     # panel-material-ui was imported first and selected its design globally.

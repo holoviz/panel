@@ -1,3 +1,5 @@
+import asyncio
+import threading
 import time
 
 import pytest
@@ -6,10 +8,69 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
+from panel import Column, Row, bind
 from panel.pane import panel
+from panel.param import ParamFunction
 from panel.tests.util import serve_component
+from panel.widgets import Button
+from panel.widgets.indicators import Progress
 
 pytestmark = pytest.mark.ui
+
+
+@pytest.mark.parametrize('generator_type', ['sync', 'async'])
+def test_param_generator_progress_is_not_loading(page, panel_ui, generator_type):
+    first, finish = threading.Event(), threading.Event()
+    show_progress = Button(label='Show progress')
+    complete = Button(label='Finish')
+    show_progress.on_click(lambda event: first.set())
+    complete.on_click(lambda event: finish.set())
+
+    def sync_function():
+        first.wait()
+        yield panel_ui.Column('Processing: 50%', Progress(value=50))
+        finish.wait()
+        yield 'Done'
+
+    async def async_function():
+        await asyncio.to_thread(first.wait)
+        yield panel_ui.Column('Processing: 50%', Progress(value=50))
+        await asyncio.to_thread(finish.wait)
+        yield 'Done'
+
+    function = sync_function if generator_type == 'sync' else async_function
+    pane = ParamFunction(function, loading_indicator=True)
+
+    try:
+        serve_component(page, Column(Row(show_progress, complete), pane))
+        expect(page.locator('.pn-loading')).to_have_count(1)
+        show_progress_button = page.get_by_role('button', name='Show progress', exact=True)
+        show_progress_button.click()
+        expect(page.get_by_text('Processing: 50%', exact=True)).to_be_visible()
+        expect(page.locator('.pn-loading')).to_have_count(0)
+        assert pane._async_task is not None
+
+        page.get_by_role('button', name='Finish', exact=True).click()
+        expect(page.get_by_text('Done', exact=True)).to_be_visible()
+        expect(page.locator('.pn-loading')).to_have_count(0)
+    finally:
+        first.set()
+        finish.set()
+
+
+def test_param_function_displays_svg_after_text(page):
+    button = Button(label='Next')
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8"/></svg>'
+    values = ['Ready', svg, 42]
+    pane = ParamFunction(bind(values.__getitem__, button.param.clicks))
+    serve_component(page, Column(button, pane))
+
+    expect(page.get_by_text('Ready', exact=True)).to_be_visible()
+    next_button = page.get_by_role('button', name='Next', exact=True)
+    next_button.click()
+    expect(page.locator('img[src^="data:image/svg+xml"]')).to_be_visible()
+    next_button.click()
+    expect(page.locator('pre')).to_have_text('42')
 
 
 def test_param_defer_load(page):
@@ -49,3 +110,31 @@ def test_param_throttled_slider_repeated_exclusive_boundary(page):
         wait_until(lambda: controls._widgets['value'].value == 1, page)
         assert obj.value == 1
         wait_until(lambda: float(handle.get_attribute('aria-valuenow')) == 1, page)
+
+
+@pytest.mark.parametrize('parameter_type', ['DateRange', 'CalendarDateRange'])
+def test_param_date_range_without_default(page, parameter_type):
+    from datetime import date, datetime
+
+    import param
+
+    from panel import Param
+    from panel.tests.util import wait_until
+
+    class Test(param.Parameterized):
+        value = getattr(param, parameter_type)(bounds=(date(2020, 1, 1), date(2020, 1, 5)))
+
+    obj = Test()
+    controls = Param(obj)
+    serve_component(page, controls)
+    handles = page.locator('.noUi-handle')
+    expect(handles).to_have_count(2)
+    expect(handles.first).to_be_visible()
+    expect(handles.last).to_be_visible()
+    assert obj.value is None
+    expect(page.locator('.noUi-connect')).to_be_visible()
+    handles.first.focus()
+    page.keyboard.press('ArrowRight')
+    selected = ((datetime(2020, 1, 1, 0, 1), datetime(2020, 1, 5))
+                if parameter_type == 'DateRange' else (date(2020, 1, 2), date(2020, 1, 5)))
+    wait_until(lambda: obj.value == selected, page)

@@ -6,6 +6,7 @@ from __future__ import annotations
 import difflib
 import json
 import sys
+import threading
 import typing as t
 import weakref
 
@@ -94,6 +95,10 @@ def assert_target_syncable(
                 "It requires a live Python kernel to have an effect."
             )
 
+# Guards registering and unregistering links in Callback.registry
+_REGISTRY_LOCK = threading.Lock()
+
+
 class Callback(param.Parameterized):
     """
     A Callback defines some callback to be triggered when a property
@@ -159,29 +164,33 @@ class Callback(param.Parameterized):
         """
         Registers the Callback
         """
-        if Callback._process_callbacks not in Viewable._preprocessing_hooks:
-            Viewable._preprocessing_hooks.append(Callback._process_callbacks)
+        with _REGISTRY_LOCK:
+            if Callback._process_callbacks not in Viewable._preprocessing_hooks:
+                Viewable._preprocessing_hooks.append(Callback._process_callbacks)
+        self._register()
 
+    def _register(self) -> None:
         source = self.source
         if source is None:
             return
-        if source in self.registry:
-            links = self.registry[source]
-            params = {
-                k: v for k, v in self.param.values().items() if k != 'name'
-            }
+        params = None
+        with _REGISTRY_LOCK:
+            links = self.registry.get(source, [])
             for link in links:
-                link_params = {
-                    k: v for k, v in link.param.values().items() if k != 'name'
-                }
-                if not hasattr(link, 'target'):
-                    pass
-                elif (type(link) is type(self) and link.source is source
-                    and link.target is self.target and params == link_params):
+                if type(link) is not type(self) or link.source is not source:
+                    continue
+                if not hasattr(link, 'target') or link.target is not self.target:
+                    continue
+                if params is None:
+                    params = self.param.values()
+                    del params['name']
+                link_params = link.param.values()
+                del link_params['name']
+                if params == link_params:
                     return
-            self.registry[source].append(self)
-        else:
-            self.registry[source] = [self]
+            # Replaced rather than appended to, so that readers can
+            # iterate a list without holding the lock
+            self.registry[source] = [*links, self]
 
     def unwatch(self) -> None:
         """
@@ -190,12 +199,16 @@ class Callback(param.Parameterized):
         applied to a rendered model, it will not be removed from that
         model automatically.
         """
+        self._unregister()
+
+    def _unregister(self) -> None:
         source = self.source
         if source is None:
             return
-        callbacks = self.registry.get(source, [])
-        if self in callbacks:
-            callbacks.remove(self)
+        with _REGISTRY_LOCK:
+            links = self.registry.get(source, [])
+            if self in links:
+                self.registry[source] = [link for link in links if link is not self]
 
     @classmethod
     def register_callback(cls, callback: type[CallbackGenerator]) -> None:
@@ -210,6 +223,50 @@ class Callback(param.Parameterized):
         return self._source() if self._source else None
 
     @classmethod
+    def _registry_items(cls) -> list[tuple[Reactive | BkModel, list[Callback]]]:
+        # Iterating the WeakKeyDictionary itself fails when another
+        # session registers a link or a source is collected meanwhile
+        return [
+            (src, links) for ref, links in cls.registry.data.copy().items()
+            if (src := ref()) is not None
+        ]
+
+    @classmethod
+    def _links_new_objects(cls, changed: Viewable, ref: str, old_models) -> bool:
+        """
+        Whether a registered link involves an object added to the changed
+        layout. Layout updates only add links for new children, so this
+        avoids walking every object and model in the document when it is
+        cheap to tell which children are new; True whenever it cannot be.
+        """
+        objects = getattr(changed, 'objects', None)
+        if old_models is None or not isinstance(objects, list) or not cls.registry:
+            return bool(cls.registry)
+        old = {id(model) for model in old_models}
+        added: set[int] = set()
+        hv_pane: type | None = None
+        if 'panel.pane.holoviews' in sys.modules:
+            from .pane.holoviews import HoloViews
+            hv_pane = HoloViews
+        for obj in objects:
+            model = getattr(obj, '_models', {}).get(ref, (None,))[0]
+            if model is not None and id(model) in old:
+                continue
+            for view in obj.select(Viewable):
+                # HoloViews links are registered on elements, not panes
+                if hv_pane is not None and isinstance(view, hv_pane):
+                    return True
+                added.add(id(view))
+            if model is not None:
+                added.update(id(m) for m in model.select({'type': BkModel}))
+        if not added:
+            return False
+        return any(
+            id(src) in added or id(getattr(link, 'target', None)) in added
+            for src, links in cls._registry_items() for link in links
+        )
+
+    @classmethod
     def _process_callbacks(
         cls, root_view: Viewable, root_model: BkModel, changed: Viewable | None = None, old_models=None
     ):
@@ -217,12 +274,17 @@ class Callback(param.Parameterized):
             return
 
         ref = root_model.ref['id']
+        if changed is not None and not cls._links_new_objects(changed, ref, old_models):
+            return
         if changed is not None:
             inspect = root_view.select(Viewable)
             if ref in changed._models:
                 inspect += changed._models[ref][0].select({'type' : BkModel})
-            targets = [link.target for links in cls.registry.values() for link in links if isinstance(link, Link)]
-            if not any(m in cls.registry or m in targets for m in inspect):
+            target_ids = {
+                id(target) for _, links in cls._registry_items() for link in links
+                if isinstance(link, Link) and (target := link.target) is not None
+            }
+            if not any(m in cls.registry or id(m) in target_ids for m in inspect):
                 return
 
         if root_view is changed:
@@ -303,6 +365,10 @@ class Link(Callback):
         A dictionary mapping between source specification to target
         specification.""")
 
+    # Whether a missing property on the target model raises or warns;
+    # Panel-generated links (e.g. Reactive.controls) opt out of raising
+    _strict = True
+
     # Whether the link requires a target
     _requires_target = True
 
@@ -322,36 +388,12 @@ class Link(Callback):
         Registers the Link
         """
         self.init()
-        source = self.source
-        if source is None:
-            return
-
-        if source in self.registry:
-            links = self.registry[source]
-            params = {
-                k: v for k, v in self.param.values().items() if k != 'name'
-            }
-            for link in links:
-                link_params = {
-                    k: v for k, v in link.param.values().items() if k != 'name'
-                }
-                if (type(link) is type(self) and link.source is source
-                    and link.target is self.target and params == link_params):
-                    return
-            self.registry[source].append(self)
-        else:
-            self.registry[source] = [self]
 
     def unlink(self) -> None:
         """
         Unregisters the Link
         """
-        source = self.source
-        if source is None:
-            return
-        links = self.registry.get(source, [])
-        if self in links:
-            links.remove(self)
+        self._unregister()
 
 
 
@@ -540,10 +582,10 @@ class CallbackGenerator:
         for ch in changes:
             if ch not in properties:
                 msg = f"Could not link non-existent property '{ch}' on {tgt_model} model"
-                if self.error:
+                if self.error and getattr(link, '_strict', True):
                     raise ValueError(msg)
-                else:
-                    warn(msg)
+                warn(msg, PanelUserWarning)
+                continue
             tgt_model.js_on_change(ch, tgt_cb)
         for ev in events:
             tgt_model.js_on_event(ev, tgt_cb)
@@ -615,7 +657,16 @@ class JSCallbackGenerator(CallbackGenerator):
             else:
                 src_prop = src_specs[0]
                 if isinstance(source, Reactive):
+                    event = getattr(source, '_js_events', {}).get(src_prop)
                     src_prop = source._rename.get(src_prop, src_prop)
+                    if event:
+                        src_prop = f'event:{event}'
+                    elif src_prop is None:
+                        raise ValueError(
+                            f"Cannot register a JS callback on parameter {spec!r} of "
+                            f"{type(source).__name__} because it is only available "
+                            "in Python and has no corresponding client-side property."
+                        )
                 src_spec = (None, t.cast("str", src_prop))
         return [(src_spec, (None, None), link.code[spec])]
 

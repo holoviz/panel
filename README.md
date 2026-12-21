@@ -102,9 +102,9 @@ drawer = pn.ui.Drawer(assistant, anchor="right", variant="docked")
 page.main.append(drawer)
 ```
 
-<a href="https://github.com/holoviz/lumen/blob/main/examples/ai/penguin_copilot.py"><img src="https://raw.githubusercontent.com/holoviz/panel/main/doc/homepage/src/assets/ai/penguin_copilot.webp" alt="A chat assistant beside a penguin dashboard, showing updated filters and chart settings"/></a>
+<a href="https://github.com/holoviz/lumen/tree/main/examples"><img src="https://raw.githubusercontent.com/holoviz/panel/main/doc/homepage/src/assets/ai/penguin_copilot.webp" alt="A chat assistant beside a penguin dashboard, showing updated filters and chart settings"/></a>
 
-One request updates the species filter, x-axis and color setting in Lumen's [penguin copilot](https://github.com/holoviz/lumen/blob/main/examples/ai/penguin_copilot.py).
+One request updates the species filter, x-axis and color setting in Lumen's [penguin copilot](https://github.com/holoviz/lumen/tree/main/examples).
 
 ## Organize your app as it grows
 

@@ -168,7 +168,7 @@ curl -X PUT -d '{"threshold": 0.8}' http://localhost:5006/api/settings
 
 Every open session updates to the new threshold. With `--server fastapi` the FastAPI route takes `threshold` as a query parameter, i.e. `curl -X PUT "http://localhost:5006/api/settings?threshold=0.8"`.
 
-This replaces `pn.state.publish` and `--rest-provider`, which are deprecated and will be removed in Panel 2.0. Unlike those, the endpoint decides which parameters are exposed, which HTTP methods modify them and how the response looks.
+This replaces `pn.state.publish` and `--rest-provider`, which are deprecated and will be removed in Panel 2.0. Unlike those, the endpoint decides which parameters are exposed, which HTTP methods modify them and how the response looks. [Serve a REST API](rest_api) walks through a session-scoped dataframe, a function argument and the OpenAPI page.
 
 Custom endpoints are not covered by Panel's authentication. On Tornado, subclass `bokeh.server.views.auth_request_handler.AuthRequestHandler` instead of `RequestHandler` and decorate the methods with `tornado.web.authenticated`, which rejects requests that Panel's configured authentication does not resolve to a user. On FastAPI, protect the routes with a [dependency](https://fastapi.tiangolo.com/tutorial/security/).
 
@@ -179,6 +179,8 @@ Panel can also serve information about the sessions it has created, i.e. the con
 ```bash
 panel serve app.py --rest-session-info --session-history 100
 ```
+
+The sessions are keyed by a digest of their session id rather than the id itself. When authentication is configured the endpoint requires it, and it applies the same `--admin-users` and `--admin-password` restrictions as the admin panel. The cookie the admin login page sets is scoped to the admin panel, so with `--admin-password` a client has to log in by posting the `password` to `/admin/login` and send the `panel_admin` cookie it receives along with its `/session_info` requests.
 
 The Tornado server also serves this on `/rest/session_info`, nested under a `session_info` key. That route is deprecated and will be removed in Panel 2.0.
 

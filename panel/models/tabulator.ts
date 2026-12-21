@@ -10,13 +10,15 @@ import type * as p from "@bokehjs/core/properties"
 import {Model} from "@bokehjs/model"
 import type {LayoutDOM} from "@bokehjs/models/layouts/layout_dom"
 import {ColumnDataSource} from "@bokehjs/models/sources/column_data_source"
-import type {Attrs} from "@bokehjs/core/types"
+import type {Attrs, Data} from "@bokehjs/core/types"
+import {ColumnsStreamedEvent} from "@bokehjs/document/events"
+import type {DocumentChangedEvent} from "@bokehjs/document/events"
 
 import {debounce} from "debounce"
 
 import {cell_formatter} from "./cell_formatters"
 import {comm_settings} from "./comm_manager"
-import {transform_cds_to_records} from "./data"
+import {transform_cds_rows_to_records, transform_cds_to_records} from "./data"
 import {HTMLBox, HTMLBoxView} from "./layout"
 import {schedule_when, transformJsPlaceholders} from "./util"
 
@@ -156,6 +158,8 @@ function group_data(records: any[], columns: any[], indexes: string[], aggregato
     for (const column of columns.slice(1)) {
       subgroup[column.field] = record[column.field]
     }
+    // Leaf rows keep the row index so cell styles can be looked up
+    subgroup._index = record._index
   }
   const aggs = []
   for (const index of indexes) {
@@ -382,6 +386,15 @@ const nestedEditor = function(cell: any, editorParams: any) {
   return values ? values : []
 }
 
+function page_counter(page_size: number, current_row: number, _page: number, total_rows: number | null): string {
+  const total = total_rows ?? 0
+  if (total === 0 || current_row === 0) {
+    return `0–0 of ${total}`
+  }
+  const last = Math.min(current_row + page_size - 1, total)
+  return `${current_row}–${last} of ${total}`
+}
+
 function find_column(group: any, field: string): any {
   if (group.columns != null) {
     for (const col of group.columns) {
@@ -404,6 +417,34 @@ function clone_column(group: any): any {
     group_columns.push(clone_column(col))
   }
   return {...group, columns: group_columns}
+}
+
+const set_cache = new WeakMap<readonly number[], Set<number>>()
+
+/** Tabulator queries membership once per row, so index arrays are looked up as sets. */
+function as_set(indices: readonly number[]): Set<number> {
+  let indices_set = set_cache.get(indices)
+  if (indices_set === undefined) {
+    indices_set = new Set(indices)
+    set_cache.set(indices, indices_set)
+  }
+  return indices_set
+}
+
+/** Dicts with numeric keys deserialize as Maps, empty ones as plain objects. */
+function lookup(mapping: any, key: any): any | null {
+  if (mapping == null) {
+    return null
+  }
+  return mapping instanceof Map ? (mapping.get(key) ?? null) : (mapping[key] ?? null)
+}
+
+function stream_length(data: Data): number | null {
+  const columns: any[] = data instanceof Map ? [...data.values()] : Object.values(data)
+  for (const column of columns) {
+    return column.shape != null ? column.shape[0] : column.length
+  }
+  return null
 }
 
 /** Ignore Tabulator redraw after `after_resize` when `this.el` client size changes by at most this many pixels per axis. */
@@ -435,10 +476,15 @@ export class DataTabulatorView extends HTMLBoxView {
   _initializing: boolean = true
   _lastVerticalScrollbarTopPosition: number = 0
   _lastHorizontalScrollbarLeftPosition: number = 0
-  _applied_styles: boolean = false
+  /** Bumped when `cell_styles` changes; cells styled with an older version are restyled when visible. */
+  _styles_version: number = 0
+  _styled_cells: WeakMap<HTMLElement, {version: number, props: string[]}> = new WeakMap()
   _building: boolean = false
   _pending_data: boolean = false
+  /** A data update in flight; its `renderComplete` must not run `postUpdate` a second time. */
+  _updating_data: boolean = false
   _redrawing: boolean = false
+  _resized_columns: Map<string, number> = new Map()
   /** Coalesced resize redraw; waits for `this.root.ready` (Bokeh view async chain) before redrawing. */
   _resize_pending: boolean = false
   _resize_flush: Promise<void> | null = null
@@ -448,6 +494,7 @@ export class DataTabulatorView extends HTMLBoxView {
   _restored_scroll: {top: number, left: number} = {top: NaN, left: NaN}
   _is_scrolling: boolean = false
   _automatic_page_size: boolean = false
+  _scrolled_x: boolean = false
   _last_after_resize_el_width: number | null = null
   _last_after_resize_el_height: number | null = null
   _fonts_loaded: (() => void) | null = null
@@ -458,45 +505,42 @@ export class DataTabulatorView extends HTMLBoxView {
       configuration, layout, columns, groupby, visible, download,
       children, expanded, cell_styles, hidden_columns, page_size,
       page, max_page, frozen_rows, movable_columns, sorters, theme_classes,
+      page_size_options, placeholder, row_count,
     } = this.model.properties
 
-    this.on_change([configuration, layout, groupby, movable_columns], debounce(() => {
+    this.on_change([configuration, layout, groupby, movable_columns, page_size_options, placeholder], debounce(() => {
       this.invalidate_render()
     }, 20, false))
 
     this.on_change(columns, () => {
+      if (this.tabulator == null) {
+        return
+      }
       this.tabulator.setColumns(this.getColumns())
       this.setHidden()
     })
 
     this.on_change(download, () => {
       const ftype = this.model.filename.endsWith(".json") ? "json" : "csv"
-      this.tabulator.download(ftype, this.model.filename)
+      this.tabulator?.download(ftype, this.model.filename)
     })
 
     this.on_change(children, () => this.renderChildren())
 
     this.on_change(expanded, () => {
-      // A view whose render() has not run, or which has been torn down, has no Tabulator
-      // instance. It can still be subscribed to the model, and throwing here aborts the whole
-      // emit chain, so a sibling view that *is* rendered never gets to draw the row content and
-      // the expand click appears to do nothing. Every other handler in this file guards this way.
+      // Throwing before render would prevent sibling views from drawing row content.
       if (this.tabulator == null) {
         return
       }
-      // The first cell is the cell of the frozen _index column.
+      const expanded = as_set(this.model.expanded)
+      // The first cell is the cell of the frozen _index column, the second
+      // holds the expand icon, which must follow changes made from Python.
       for (const row of this.tabulator.rowManager.getRows()) {
-        if (row.cells.length > 0) {
+        if (row.cells.length > 1) {
           row.cells[0].layoutElement()
-        }
-      }
-      // Make sure the expand icon is changed when expanded is
-      // changed from Python.
-      for (const row of this.tabulator.rowManager.getRows()) {
-        if (row.cells.length > 0) {
-          const index = row.data._index
-          const icon = this.model.expanded.includes(index) ? "▼" : "►"
-          row.cells[1].element.innerText = icon
+          const is_expanded = expanded.has(row.data._index)
+          row.cells[1].element.innerText = is_expanded ? "▼" : "►"
+          row.cells[1].element.setAttribute("aria-expanded", String(is_expanded))
         }
       }
       // If content is embedded, views may not have been
@@ -508,18 +552,15 @@ export class DataTabulatorView extends HTMLBoxView {
     })
 
     this.on_change(cell_styles, () => {
-      if (this._applied_styles) {
-        this.record_scroll()
-        this._updating_scroll = true
-        this.tabulator.redraw(true)
-        this._updating_scroll = false
-      }
-      this.restore_scroll()
+      this._styles_version += 1
       this.setStyles()
     })
     this.on_change(hidden_columns, () => {
+      if (this.tabulator == null) {
+        return
+      }
       this.setHidden()
-      this.tabulator.redraw(true)
+      this.tabulator.columnManager.redraw(false)
     })
     this.on_change(page_size, () => this.setPageSize())
     this.on_change(page, () => {
@@ -531,10 +572,22 @@ export class DataTabulatorView extends HTMLBoxView {
     this.on_change(max_page, () => this.setMaxPage())
     this.on_change(frozen_rows, () => this.setFrozen())
     this.on_change(sorters, () => this.setSorters())
-    this.on_change(theme_classes, () => this.setCSSClasses(this.tabulator.element))
+    this.on_change(theme_classes, () => {
+      if (this.tabulator == null) {
+        return
+      }
+      this.setCSSClasses(this.tabulator.element)
+      // Row heights are cached, so a density class only applies after a full redraw.
+      this.record_scroll()
+      this._updating_scroll = true
+      this.redraw()
+      this._updating_scroll = false
+      this.restore_scroll()
+    })
+    this.on_change(row_count, () => this.setRowCount())
 
     this.on_change(this.model.source.properties.data, () => {
-      if (this.tabulator === undefined) {
+      if (this.tabulator == null) {
         return
       }
       this._restore_scroll = "horizontal"
@@ -542,25 +595,41 @@ export class DataTabulatorView extends HTMLBoxView {
       // The scroll event of a scroll just before may not have been handled yet.
       this.record_scroll()
       this._updating_scroll = true
-      void this.setData().then(() => {
+      this._updating_data = true
+      void this.setData().finally(() => {
+        this._updating_data = false
+      }).then(() => {
         this._selection_updating = false
+        this.refitColumns()
         this.postUpdate()
         this.restore_scroll()
+        if (this.model.pagination === "remote" && this.model.page_size == null) {
+          this._request_resize_redraw()
+        }
       })
     })
-    this.connect(this.model.source.streaming, () => this.addData())
-    this.connect(this.model.source.patching, () => {
-      const inds = this.model.source.selected.indices
-      this.record_scroll()
-      this._updating_scroll = true
-      this.updateOrAddData()
-      this._updating_scroll = false
-      // Restore indices since updating data may have reset checkbox column
-      this.model.source.selected.indices = inds
-      this.restore_scroll()
-    })
+    // The streaming signal carries no payload; the document event also tells how
+    // many rows were streamed and the rollover, which decide whether rows can be appended.
+    const doc = this.model.document
+    if (doc != null) {
+      doc.on_change(this._on_document_change)
+    } else {
+      this.connect(this.model.source.streaming, () => this.addData(null, null))
+    }
+    this.connect(this.model.source.patching, (indices: unknown) => this.updateOrAddData(indices))
     this.connect(this.model.source.selected.change, () => this.setSelection())
     this.connect(this.model.source.selected.properties.indices.change, () => this.setSelection())
+  }
+
+  override disconnect_signals(): void {
+    this.model.document?.remove_on_change(this._on_document_change)
+    super.disconnect_signals()
+  }
+
+  private _on_document_change = (event: DocumentChangedEvent): void => {
+    if (event instanceof ColumnsStreamedEvent && event.model === this.model.source && event.attr === "data") {
+      this.addData(event.data, event.rollover ?? null)
+    }
   }
 
   get groupBy(): boolean | ((data: any) => string) {
@@ -580,11 +649,9 @@ export class DataTabulatorView extends HTMLBoxView {
     if (this.model.sorters.length > 0) {
       sorters.push({column: "_index", dir: "asc"})
     }
-    for (const sort of this.model.sorters.reverse()) {
-      if (sort.column === undefined) {
-        sort.column = sort.field
-      }
-      sorters.push(sort)
+    // Copy, the model array must not be reversed in place.
+    for (const sort of [...this.model.sorters].reverse()) {
+      sorters.push(sort.column === undefined ? {...sort, column: sort.field} : sort)
     }
     return sorters
   }
@@ -592,7 +659,27 @@ export class DataTabulatorView extends HTMLBoxView {
   override invalidate_render(): void {
     this.tabulator?.destroy()
     this.tabulator = null
+    this._resized_columns.clear()
     this.rerender_()
+  }
+
+  refitColumns(field?: string): void {
+    if (this._building || this.tabulator == null || !this.model.layout.startsWith("fit_data")) {
+      return
+    }
+    if (field != null && this.model.layout !== "fit_data_stretch") {
+      // Measuring a single column costs a fraction of re-measuring them all.
+      const column = this.tabulator.getColumn(field)
+      if (column != null && !this._resized_columns.has(field) && column.getDefinition().width == null) {
+        column.setWidth(true)
+      }
+      return
+    }
+    this.tabulator.columnManager.layoutRefresh(true)
+    // The refit discards the widths of columns the user has dragged.
+    for (const [name, width] of this._resized_columns) {
+      this.tabulator.getColumn(name)?.setWidth(width)
+    }
   }
 
   redraw(columns: boolean = true, rows: boolean = true): void {
@@ -747,6 +834,7 @@ export class DataTabulatorView extends HTMLBoxView {
     for (const cls of this.model.theme_classes) {
       el.classList.add(cls)
     }
+    el.classList.toggle("pnx-scrolled-x", this._scrolled_x)
   }
 
   override remove(): void {
@@ -755,6 +843,7 @@ export class DataTabulatorView extends HTMLBoxView {
     this._last_after_resize_el_width = null
     this._last_after_resize_el_height = null
     this.tabulator?.destroy()
+    this.tabulator = null
     super.remove()
   }
 
@@ -838,14 +927,13 @@ export class DataTabulatorView extends HTMLBoxView {
     // Rendering callbacks
     this.tabulator.on("selectableRowsCheck", (row: any) => {
       const selectable = this.model.selectable_rows
-      return (selectable == null) || selectable.includes(row._row.data._index)
+      return (selectable == null) || as_set(selectable).has(row._row.data._index)
     })
     this.tabulator.on("tooltips", (cell: any) => {
       return `${cell.getColumn().getField()}: ${cell.getValue()}`
     })
-    this.tabulator.on("scrollVertical", debounce(() => {
-      this.setStyles()
-    }, 50, false))
+    // Rows scrolled back into view reuse their elements, so restyle them when `cell_styles` changed since.
+    this.tabulator.on("scrollVertical", () => this.setStyles())
 
     // Sync state with model
     this.tabulator.on("rowSelectionChanged", (data: any, rows: any, selected: any, deselected: any) => {
@@ -853,6 +941,7 @@ export class DataTabulatorView extends HTMLBoxView {
     })
     this.tabulator.on("rowClick", (e: any, row: any) => this.rowClicked(e, row))
     this.tabulator.on("cellEdited", (cell: any) => this.cellEdited(cell))
+    this.tabulator.on("columnResized", (column: any) => this._resized_columns.set(column.getField(), column.getWidth()))
     this.tabulator.on("dataFiltering", (filters: any) => {
       this.record_scroll()
       this.model.filters = filters
@@ -873,8 +962,17 @@ export class DataTabulatorView extends HTMLBoxView {
     this.tabulator.on("pageLoaded", (pageno: number) => {
       this.updatePage(pageno)
     })
+    this.tabulator.on("pageSizeChanged", (size: number) => {
+      // Fired just before Tabulator rebuilds the selector from this list.
+      this.setPageSizeSelector(size)
+      if (this._initializing || this.model.page_size_options.length === 0 || size === this.page_size) {
+        return
+      }
+      this._automatic_page_size = false
+      this.model.page_size = size
+    })
     this.tabulator.on("renderComplete", () => {
-      if (this._building) {
+      if (this._building || this._updating_data) {
         return
       }
       this.postUpdate()
@@ -904,6 +1002,11 @@ export class DataTabulatorView extends HTMLBoxView {
     let scroll_timeout: ReturnType<typeof setTimeout> | undefined
     if (holder) {
       holder.addEventListener("scroll", () => {
+        const scrolled_x = holder.scrollLeft > 0
+        if (scrolled_x !== this._scrolled_x) {
+          this._scrolled_x = scrolled_x
+          this.tabulator.element.classList.toggle("pnx-scrolled-x", scrolled_x)
+        }
         this.record_scroll()
         this._is_scrolling = true
         clearTimeout(scroll_timeout)
@@ -913,21 +1016,37 @@ export class DataTabulatorView extends HTMLBoxView {
       })
     }
 
-    if (this.model.pagination) {
+    if (this.model.pagination === "remote") {
+      this.setRemotePage()
+    } else if (this.model.pagination === "local") {
       this.setMaxPage()
       this.tabulator.setPage(this.model.page)
     }
     this._initializing = this._building = false
     this.setVisibility()
     if (this._pending_data) {
-      void this.setData().then(() => this.postUpdate())
+      this._updating_data = true
+      void this.setData().finally(() => {
+        this._updating_data = false
+      }).then(() => this.postUpdate())
     }
     this._request_resize_redraw()
+  }
+
+  get page_size(): number {
+    return this.model.page_size ?? this.model.initial_page_size
   }
 
   recompute_page_size(): void {
     if (!this.model.pagination || (this.model.page_size !== null && !this._automatic_page_size) || this._initializing || !this.tabulator) {
       return
+    }
+    if (this.model.pagination === "remote" && this.model.page_size == null) {
+      // A resize between the size reset and the data update would measure the old page.
+      const remaining = this.model.row_count - (this.model.page - 1) * this.page_size
+      if (this.model.source.get_length() !== Math.min(this.page_size, remaining)) {
+        return
+      }
     }
     const holder = this.shadow_el.querySelector(".tabulator-tableholder")
     const table = this.shadow_el.querySelector(".tabulator-table")
@@ -1038,14 +1157,17 @@ export class DataTabulatorView extends HTMLBoxView {
       layout: this.getLayout(),
       pagination: this.model.pagination != null,
       paginationMode: this.model.pagination,
-      paginationSize: this.model.page_size || 20,
+      paginationSize: this.page_size,
       paginationInitialPage: 1,
       popupContainer: this.model.container_popup && this.container,
       groupBy: this.groupBy,
       frozenRows: (row: any) => {
-        return (this.model.frozen_rows.length > 0) ? this.model.frozen_rows.includes(row._row.data._index) : false
+        return (this.model.frozen_rows.length > 0) ? as_set(this.model.frozen_rows).has(row._row.data._index) : false
       },
-      rowFormatter: (row: any) => this._render_row(row, false),
+      rowFormatter: (row: any) => {
+        this._style_row(row)
+        this._render_row(row, false)
+      },
     }
     if (this.model.max_height != null) {
       configuration.maxHeight = this.model.max_height
@@ -1053,6 +1175,19 @@ export class DataTabulatorView extends HTMLBoxView {
     if (this.model.pagination === "remote") {
       configuration.ajaxURL = "http://panel.pyviz.org"
       configuration.sortMode = "remote"
+    }
+    if (this.model.pagination != null) {
+      configuration.paginationCounter ??= page_counter
+      if (this.model.page_size_options.length > 0) {
+        configuration.paginationSizeSelector = this.pageSizeSelector(configuration.paginationSize)
+      }
+    }
+    if (this.model.placeholder) {
+      // Tabulator inserts string placeholders as HTML, so pass an element holding the text.
+      const placeholder = document.createElement("div")
+      placeholder.classList.add("tabulator-placeholder-contents")
+      placeholder.textContent = this.model.placeholder
+      configuration.placeholder = placeholder
     }
     const data = this.getData()
     return {
@@ -1080,9 +1215,8 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   get row_index(): Map<number, any> {
-    const rows = this.tabulator.getRows()
     const lookup = new Map()
-    for (const row of rows) {
+    for (const row of this.tabulator?.getRows() ?? []) {
       const index = row._row?.data._index
       if (index != null) {
         lookup.set(index, row)
@@ -1091,25 +1225,28 @@ export class DataTabulatorView extends HTMLBoxView {
     return lookup
   }
 
-  renderChildren(): void {
-    void new Promise(async () => {
-      await this.build_child_views()
-      const lookup = this.row_index
-      const expanded = this.model.expanded
-      for (const index of expanded) {
-        const model = this.get_child(index)
-        const row = lookup.get(index)
-        const view = model == null ? null : this._child_views.get(model)
-        if (view != null) {
-          this._render_row(row, index === expanded[expanded.length-1])
-        }
+  async renderChildren(): Promise<void> {
+    const table = this.tabulator
+    if (table == null) {
+      return
+    }
+    await this.build_child_views()
+    if (table !== this.tabulator) {
+      return
+    }
+    const lookup = this.row_index
+    const expanded = this.model.expanded
+    for (const index of expanded) {
+      const row = lookup.get(index)
+      if (row != null) {
+        this._render_row(row, index === expanded[expanded.length-1])
       }
-    })
+    }
   }
 
   _render_row(row: any, resize: boolean = true): void {
     const index = row._row?.data._index
-    if (!this.model.expanded.includes(index)) {
+    if (!as_set(this.model.expanded).has(index)) {
       return
     }
     const model = this.get_child(index)
@@ -1117,10 +1254,12 @@ export class DataTabulatorView extends HTMLBoxView {
     if (view == null) {
       return
     }
+    const table = this.tabulator
     schedule_when(() => {
+      if (table !== this.tabulator) {
+        return
+      }
       const rowEl = row.getElement()
-      const style = getComputedStyle(this.tabulator.element.children[1].children[0])
-      const bg = style.backgroundColor
       const neg_margin = rowEl.style.paddingLeft ? `-${rowEl.style.paddingLeft}` : "0"
       const prev_child = rowEl.children[rowEl.children.length-1]
       let viewEl
@@ -1130,6 +1269,7 @@ export class DataTabulatorView extends HTMLBoxView {
           return
         }
       } else {
+        const bg = getComputedStyle(this.tabulator.element.children[1].children[0]).backgroundColor
         viewEl = div({class: "row-content", style: {background_color: bg, margin_left: neg_margin, max_width: "100%", overflow_x: "hidden"}})
         rowEl.appendChild(viewEl)
       }
@@ -1156,8 +1296,9 @@ export class DataTabulatorView extends HTMLBoxView {
 
   _expand_render(cell: any): string {
     const index = cell._cell.row.data._index
-    const icon = this.model.expanded.indexOf(index) < 0 ? "►" : "▼"
-    return icon
+    const expanded = as_set(this.model.expanded).has(index)
+    cell.getElement().setAttribute("aria-expanded", String(expanded))
+    return expanded ? "▼" : "►"
   }
 
   _update_expand(cell: any): void {
@@ -1219,6 +1360,8 @@ export class DataTabulatorView extends HTMLBoxView {
         if (column.formatter === "expand") {
           const expand = {
             hozAlign: "center",
+            cssClass: "pnx-expand",
+            headerSort: false,
             cellClick: (_: any, cell: any) => {
               this._update_expand(cell)
             },
@@ -1327,6 +1470,8 @@ export class DataTabulatorView extends HTMLBoxView {
       const button_column = {
         formatter: button_formatter,
         hozAlign: "center",
+        cssClass: "pnx-button",
+        headerSort: false,
         cellClick: (_: any, cell: any) => {
           const index = cell.getData()._index
           const event = new CellClickEvent(col, index)
@@ -1404,22 +1549,106 @@ export class DataTabulatorView extends HTMLBoxView {
     }
   }
 
-  addData(): void {
+  /** Whether rows can be added or updated in place rather than rebuilding the whole table. */
+  get can_update_in_place(): boolean {
+    return (
+      this.tabulator != null &&
+      this.tabulator.initialized &&
+      !this._initializing &&
+      !this._building &&
+      !this._pending_data &&
+      !this.model.configuration.dataTree
+    )
+  }
+
+  /**
+   * Appends the streamed rows. Rolling over drops leading rows and shifts every
+   * `_index`, so that case (and anything out of sync) rebuilds the table.
+   */
+  addData(streamed: Data | null, rollover: number | null): void {
+    const table = this.tabulator
+    if (table == null) {
+      return
+    }
     const rows = this.tabulator.rowManager.getRows()
     const last_row = rows[rows.length-1]
     const start = ((last_row?.data._index) || 0)
+    const total = this.model.source.get_length() ?? 0
+    const n_streamed = streamed == null ? null : stream_length(streamed)
+    const append = (
+      n_streamed != null &&
+      this.can_update_in_place &&
+      rows.length + n_streamed === total &&
+      (rollover == null || total <= rollover)
+    )
     this._updating_page = true
-    void this.setData().then(() => {
-      if (this.model.follow) {
-        if (this.model.pagination) {
-          this.tabulator.setPage(Math.ceil(this.tabulator.rowManager.getDataCount() / (this.model.page_size || 20)))
+    let update: Promise<unknown>
+    if (append) {
+      this._updating_data = true
+      try {
+        this._append_rows(transform_cds_to_records(this.model.source, true, rows.length))
+      } finally {
+        this._updating_data = false
+      }
+      update = Promise.resolve()
+    } else {
+      update = this.setData()
+    }
+    void update.then(async () => {
+      try {
+        if (!this.model.follow || table !== this.tabulator) {
+          return
         }
-        if (last_row) {
-          this.tabulator.scrollToRow(start, "top", false)
+        if (this.model.pagination) {
+          await table.setPage(Math.max(1, Math.ceil(table.rowManager.getDataCount() / this.page_size)))
+          if (table !== this.tabulator) {
+            return
+          }
+        }
+        // With pagination the previous last row is often on an earlier page than
+        // the one now shown, and Tabulator rejects scrolling to a row not displayed.
+        const row = last_row ? this.tabulator.rowManager.findRow(start) : false
+        if (row && this.tabulator.rowManager.getDisplayRows().includes(row)) {
+          await this.tabulator.scrollToRow(start, "top", false)
+        }
+      } finally {
+        this._updating_page = false
+      }
+    })
+  }
+
+  /**
+   * Tabulator's `addData` copies the active rows array and, with pagination,
+   * refreshes the whole data pipeline once per added row, which makes appending
+   * a batch slower than rebuilding the table. This appends rows the way
+   * `RowManager.addRows` does but refreshes once.
+   */
+  _append_rows(records: any[]): void {
+    const manager = this.tabulator.rowManager
+    // With pagination Tabulator places new rows on the current page unless the
+    // preceding row is given explicitly.
+    let after = this.model.pagination == null ? undefined : manager.rows[manager.rows.length - 1]
+    const {setActiveRows, refreshActiveData} = manager
+    manager.setActiveRows = () => {}
+    manager.refreshActiveData = () => {}
+    try {
+      for (const record of records) {
+        const row = manager.addRow(record, false, after, true)
+        manager.dispatch("row-added", row, record, false, after)
+        if (after !== undefined) {
+          after = row
         }
       }
-      this._updating_page = false
-    })
+    } finally {
+      manager.setActiveRows = setActiveRows
+      manager.refreshActiveData = refreshActiveData
+    }
+    manager.setActiveRows(manager.activeRows)
+    manager.refreshActiveData(false, false, true)
+    manager.regenerateRowPositions()
+    if (manager.displayRowsCount) {
+      manager._clearPlaceholder()
+    }
   }
 
   postUpdate(): void {
@@ -1431,25 +1660,69 @@ export class DataTabulatorView extends HTMLBoxView {
     this._restore_scroll = false
   }
 
-  updateOrAddData(): void {
+  /** Updates the patched rows in place; patches touching most rows rebuild the table instead. */
+  updateOrAddData(indices: unknown): void {
     // To avoid double updating the tabulator data
-    if (this._tabulator_cell_updating) {
+    if (this._tabulator_cell_updating || this.tabulator == null) {
       return
     }
+    const rows = this.tabulator.rowManager.getRows().length
+    if (
+      this.can_update_in_place &&
+      // Tabulator does not regroup rows whose data is updated in place.
+      !this.tabulator.options.groupBy &&
+      isArray(indices) &&
+      indices.length > 0 &&
+      indices.length * 2 < rows &&
+      indices.every(isNumber)
+    ) {
+      const records = transform_cds_rows_to_records(this.model.source, indices, true)
+      if (records.length === indices.length) {
+        // Rows updated in place are not re-sorted or re-filtered, refreshing
+        // the filter re-runs the filter and sort stages of the data pipeline.
+        const refresh = this.tabulator.getSorters().length > 0 || this.tabulator.getFilters(true).length > 0
+        const table = this.tabulator
+        table.updateData(records).then(() => {
+          if (refresh && table === this.tabulator) {
+            table.refreshFilter()
+          }
+        }).catch(() => {
+          if (table === this.tabulator) {
+            this.replaceData()
+          }
+        })
+        return
+      }
+    }
+    this.replaceData()
+  }
+
+  replaceData(): void {
+    const inds = this.model.source.selected.indices
+    this.record_scroll()
+    this._updating_scroll = true
 
     // Temporarily set minHeight to avoid "scroll-to-top" issues caused
     // by Tabulator JS entirely destroying the table when .setData is called.
     // Inspired by https://github.com/olifolkerd/tabulator/issues/4155
-    const prev_minheight = this.tabulator.element.style.minHeight
-    this.tabulator.element.style.minHeight = `${this.tabulator.element.offsetHeight}px`
+    const {element} = this.tabulator
+    const prev_minheight = element.style.minHeight
+    element.style.minHeight = `${element.offsetHeight}px`
 
-    const data = transform_cds_to_records(this.model.source, true)
+    const data = this.getData()
     this.tabulator.setData(data).then(() => {
-      this.tabulator.element.style.minHeight = prev_minheight
+      element.style.minHeight = prev_minheight
     })
+    this._updating_scroll = false
+    // Restore indices since updating data may have reset checkbox column
+    this.model.source.selected.indices = inds
+    this.restore_scroll()
   }
 
   setFrozen(): void {
+    if (this.tabulator == null) {
+      return
+    }
     for (const row of this.model.frozen_rows) {
       this.tabulator.getRow(row).freeze()
     }
@@ -1469,44 +1742,59 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   setSorters(): void {
-    if (this._updating_sort) {
+    if (this.tabulator == null || this._updating_sort) {
       return
     }
     this.tabulator.setSort(this.sorters)
   }
 
+  /** Styles the rendered rows; rows rendered later are styled by the `rowFormatter`. */
   setStyles(): void {
-    const style_data = this.model.cell_styles.data
-    if (this.tabulator == null || this.tabulator.getDataCount() == 0 || style_data == null || !style_data.size) {
+    if (this.tabulator == null || this.tabulator.rowManager.renderer == null) {
       return
     }
-    this._applied_styles = false
-    for (const r of style_data.keys()) {
-      const row_style = style_data.get(r)
-      const row = this.tabulator.getRow(r)
-      if (!row) {
+    // Chained so frozen rows, which sit outside the scrolled rows, are included.
+    for (const row of this.tabulator.rowManager.getVisibleRows(true, true)) {
+      if (row.type === "row") {
+        this._style_row(row.getComponent())
+      }
+    }
+  }
+
+  _style_row(row: any): void {
+    const version = this._styles_version
+    const index = row._row?.data._index
+    const row_style = index == null ? null : lookup(this.model.cell_styles.data, index)
+    for (const cell of row._row?.cells ?? []) {
+      const element: HTMLElement | undefined = cell.element
+      if (element == null) {
         continue
       }
-      const cells = new Map<string, any>(row._row.cells.map((cell: any) => [cell.column.field, cell]))
-      for (const [field, style] of Object.entries<any[]>(row_style)) {
-        const cell = cells.get(field)
-        if (cell == null || !style.length) {
-          continue
-        }
-        const element = cell.element
-        for (const s of style) {
-          let prop, value
-          if (isArray(s)) {
-            [prop, value] = s
-          } else if (!s.includes(":")) {
-            continue
-          } else {
-            [prop, value] = s.split(":")
-          }
-          element.style.setProperty(prop, value.trimLeft())
-          this._applied_styles = true
-        }
+      const styled = this._styled_cells.get(element)
+      if (styled != null && styled.version === version) {
+        continue
       }
+      if (styled != null) {
+        for (const prop of styled.props) {
+          element.style.removeProperty(prop)
+        }
+        this._styled_cells.delete(element)
+      }
+      const style: any[] | null = lookup(row_style, cell.column.field)
+      const props: string[] = []
+      for (const s of style ?? []) {
+        let prop, value
+        if (isArray(s)) {
+          [prop, value] = s
+        } else if (!s.includes(":")) {
+          continue
+        } else {
+          [prop, value] = s.split(":")
+        }
+        element.style.setProperty(prop, value.trimLeft())
+        props.push(prop)
+      }
+      this._styled_cells.set(element, {version, props})
     }
   }
 
@@ -1521,7 +1809,37 @@ export class DataTabulatorView extends HTMLBoxView {
     }
   }
 
+  setRowCount(): void {
+    const page = this.tabulator?.modules.page
+    if (page == null || this.model.pagination !== "remote") {
+      return
+    }
+    // Remote pages are fetched by Panel, so Tabulator never learns the row count.
+    page.remoteRowCountEstimate = this.model.row_count
+    if (page.pageCounterElement != null) {
+      page._setPageCounter(this.model.row_count)
+    }
+  }
+
+  setRemotePage(): void {
+    // Tabulator's public setters can request an intermediate page back from Python.
+    const page = this.tabulator.modules.page
+    page.max = Math.max(1, this.model.max_page)
+    page.page = Math.max(1, Math.min(page.max, this.model.page))
+    if (page.pagesElement) {
+      page._setPageButtons()
+    }
+    this.setRowCount()
+  }
+
   setMaxPage(): void {
+    if (this.tabulator == null) {
+      return
+    }
+    if (this.model.pagination === "remote") {
+      this.setRemotePage()
+      return
+    }
     this.tabulator.setMaxPage(this.model.max_page)
     if (this.tabulator.modules.page.pagesElement) {
       this.tabulator.modules.page._setPageButtons()
@@ -1529,18 +1847,51 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   setPage(): void {
+    if (this.tabulator == null) {
+      return
+    }
+    if (this.model.pagination === "remote") {
+      this.setRemotePage()
+      return
+    }
     this.tabulator.setPage(Math.min(this.model.max_page, this.model.page))
     if (this.model.pagination === "local") {
       this.setStyles()
     }
   }
 
-  setPageSize(): void {
-    if (!this._updating_page_size) {
-      this._automatic_page_size = false
+  pageSizeSelector(size: number): number[] {
+    // Tabulator prepends a missing current size to the list in place, so build a
+    // new list each time, holding the options plus only the current size.
+    const sizes = [...this.model.page_size_options]
+    if (!sizes.includes(size)) {
+      sizes.push(size)
     }
-    this.tabulator.setPageSize(this.model.page_size)
-    if (this.model.pagination === "local") {
+    return sizes.sort((a, b) => a - b)
+  }
+
+  setPageSizeSelector(size: number): void {
+    if (this.model.pagination != null && this.model.page_size_options.length > 0) {
+      this.tabulator.options.paginationSizeSelector = this.pageSizeSelector(size)
+    }
+  }
+
+  setPageSize(): void {
+    if (this.tabulator == null) {
+      return
+    }
+    if (!this._updating_page_size) {
+      this._automatic_page_size = this.model.page_size == null
+    }
+    if (this.model.pagination === "remote") {
+      // The public setter also requests page 1, overriding the page clamped by Python.
+      this.tabulator.modules.page.setPageSize(this.page_size)
+      this.setRowCount()
+      if (this.model.page_size == null) {
+        this._request_resize_redraw()
+      }
+    } else if (this.model.pagination === "local") {
+      this.tabulator.setPageSize(this.model.page_size)
       this.setStyles()
     }
   }
@@ -1563,10 +1914,13 @@ export class DataTabulatorView extends HTMLBoxView {
     this._selection_updating = true
     this.tabulator.deselectRow()
     this.tabulator.selectRow(indices)
-    for (const index of indices) {
-      const row = this.tabulator.rowManager.findRow(index)
-      if (row) {
-        this.tabulator.scrollToRow(index, "center", false).catch(() => {})
+    // Scroll once, to the last selected row that is displayed (e.g. on the current page).
+    const displayed = new Set(this.tabulator.rowManager.getDisplayRows())
+    for (let i = indices.length - 1; i >= 0; i--) {
+      const row = this.tabulator.rowManager.findRow(indices[i])
+      if (row && displayed.has(row)) {
+        this.tabulator.scrollToRow(indices[i], "center", false).catch(() => {})
+        break
       }
     }
     this._selection_updating = false
@@ -1694,14 +2048,12 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   _filter_selected(indices: number[]): number[] {
-    const filtered = []
-    for (const ind of indices) {
-      if (this.model.selectable_rows == null ||
-          this.model.selectable_rows.indexOf(ind) >= 0) {
-        filtered.push(ind)
-      }
+    const selectable = this.model.selectable_rows
+    if (selectable == null) {
+      return [...indices]
     }
-    return filtered
+    const selectable_set = as_set(selectable)
+    return indices.filter((ind) => selectable_set.has(ind))
   }
 
   rowSelectionChanged(data: any, _row: any, selected: any, deselected: any): void {
@@ -1740,7 +2092,9 @@ export class DataTabulatorView extends HTMLBoxView {
     const index = cell.getData()._index
     const value = cell._cell.value
     const key = `${field}:${index}`
-    if (column_def.validator === "numeric" && value === "") {
+    const column = this.model.source.get_column(field)
+    const nullable = Array.isArray(column) || column instanceof Float64Array || column instanceof Float32Array
+    if (nullable && (column_def.validator === "numeric" || column_def.validator === "integer") && value === "") {
       // setValue below re-triggers cellEdited recursively for the actual
       // (NaN) edit. By then cell._cell.oldValue has already been overwritten
       // with this now-discarded "" attempt, so the true pre-edit value is
@@ -1763,6 +2117,7 @@ export class DataTabulatorView extends HTMLBoxView {
       comm_settings.debounce = true
       this._tabulator_cell_updating = false
     }
+    this.refitColumns(field)
     this.tabulator.scrollToRow(index, "top", false)
   }
 }
@@ -1821,12 +2176,16 @@ export namespace DataTabulator {
     groupby: p.Property<string[]>
     hidden_columns: p.Property<string[]>
     indexes: p.Property<string[]>
+    initial_page_size: p.Property<number>
     layout: p.Property<typeof TableLayout["__type__"]>
     max_page: p.Property<number>
     movable_columns: p.Property<boolean>
     page: p.Property<number>
     page_size: p.Property<number | null>
+    page_size_options: p.Property<number[]>
     pagination: p.Property<string | null>
+    placeholder: p.Property<string | null>
+    row_count: p.Property<number>
     select_mode: p.Property<any>
     selectable_rows: p.Property<number[] | null>
     source: p.Property<ColumnDataSource>
@@ -1869,12 +2228,16 @@ export class DataTabulator extends HTMLBox {
       groupby:        [ List(Str),           [] ],
       hidden_columns: [ List(Str),           [] ],
       indexes:        [ List(Str),           [] ],
+      initial_page_size: [ Float,             20 ],
       layout:         [ TableLayout,     "fit_data" ],
       max_page:       [ Float,                   0 ],
       movable_columns: [ Bool,               false ],
       pagination:     [ Nullable(Str),      null ],
       page:           [ Float,                   0 ],
       page_size:      [ Nullable(Float),       null ],
+      page_size_options: [ List(Float),        [] ],
+      placeholder:    [ Nullable(Str),      null ],
+      row_count:      [ Float,                   0 ],
       select_mode:    [ Any,                   true ],
       selectable_rows: [ Nullable(List(Float)), null ],
       source:         [ Ref(ColumnDataSource)       ],

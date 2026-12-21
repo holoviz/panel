@@ -153,6 +153,13 @@ img.app-logo {
   padding: 15px 10px 5px 5px;
 }
 
+#sidebar > ul {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  height: 100%;
+}
+
 #sidebar.hidden {
   border: 0px;
   margin: 0px;

@@ -300,7 +300,7 @@ class Terminal(Widget):
     _output = param.String(default="")
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
-        'clear': None, 'label': None, 'output': None, '_output': 'output',
+        'clear': None, 'label': None, 'output': 'history', '_output': 'output',
         'value': None, 'write_to_console': None,
     }
 
@@ -333,7 +333,7 @@ class Terminal(Widget):
         return len(self.output)
 
     def _has_held_output(self) -> bool:
-        for model, _ in self._models.values():
+        for model, _ in self._models.copy().values():
             doc = model.document
             if doc is None or doc.callbacks.hold_value != 'combine':
                 continue

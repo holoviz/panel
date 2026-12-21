@@ -85,9 +85,16 @@ Discover how to apply your theme, logo and title to the index, login and error p
 Discover how to add custom endpoints to your Panel server.
 :::
 
+:::{grid-item-card} {octicon}`broadcast;2.5em;sd-mr-1` Serve a REST API
+:link: rest_api
+:link-type: doc
+
+Serve session data and functions over HTTP, and read the OpenAPI docs.
+:::
+
 :::{grid-item-card} {octicon}`package;2.5em;sd-mr-1` Configure the Websocket
-:link: endpoints
-:link-type: websockets
+:link: websockets
+:link-type: doc
 
 Discover how configure the web socket settings to enable larger data transfers
 :::
@@ -109,5 +116,6 @@ proxy
 static_files
 page_config
 endpoints
+rest_api
 websockets
 ```

@@ -12,6 +12,13 @@ Whenever a Panel application is being served the `panel.state` object will provi
 How to access and manipulate the URL.
 :::
 
+:::{grid-item-card} {octicon}`stack;2.5em;sd-mr-1  sd-animate-grow50` Build a Multi-Page App with URL Routing
+:link: multipage
+:link-type: doc
+
+How to give every page of an app its own URL with `pn.state.location.sync_path`.
+:::
+
 :::{grid-item-card} {octicon}`globe;2.5em;sd-mr-1  sd-animate-grow50` Access HTTP Request State
 :link: request
 :link-type: doc
@@ -48,6 +55,7 @@ Sync the widget state with the URL to allow deep linking your application state 
 :maxdepth: 2
 
 url
+multipage
 request
 busy
 ```

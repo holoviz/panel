@@ -26,7 +26,7 @@ from panel.viewable import Layoutable
 
 from ..io.resources import CDN_DIST
 from ..io.state import state
-from ..layout.base import Column, ListPanel, NamedListPanel
+from ..layout.base import Column, ListLike, NamedListLike
 from ..models import (
     CheckboxButtonGroup as _BkCheckboxButtonGroup,
     CustomMultiSelect as _BkMultiSelect, CustomSelect,
@@ -47,7 +47,6 @@ if t.TYPE_CHECKING:
     from bokeh.model import Model
     from pyviz_comms import Comm
 
-    from ..layout.base import ListLike
     from ..models.widgets import DoubleClickEvent
 
 
@@ -153,7 +152,7 @@ class SingleSelectBase(SelectBase):
                     idx = indexOf(params['value'], self.unicode_values)
                 else:
                     idx = indexOf(params['value'], self.labels)
-                params['value'] = self._items[self.labels[idx]]
+                params['value'] = self.values[idx]
         params.pop('options', None)
         return params
 
@@ -236,6 +235,12 @@ class Select(SingleSelectBase):
         ])
         self._validate_options_groups()
         self._validate_disabled_options()
+
+    def _init_params(self) -> dict[str, t.Any]:
+        params = super()._init_params()
+        if self.value is None and isIn(None, self.values):
+            params['value'] = None
+        return params
 
     def _validate_disabled_options(self, *events):
         if self.disabled_options and self.disabled_options == self.values:
@@ -523,7 +528,7 @@ class NestedSelect(CompositeWidget):
         if isinstance(self.layout, dict):
             layout_type = self.layout.pop("type", Column)
             layout_kwargs.update(self.layout.copy())
-        elif issubclass(self.layout, (ListPanel, NamedListPanel)):
+        elif issubclass(self.layout, (ListLike, NamedListLike)):
             layout_type = self.layout
         else:
             raise ValueError(
@@ -969,6 +974,10 @@ class AutocompleteInput(SingleSelectBase):
     case_sensitive = param.Boolean(default=True, doc="""
         Enable or disable case sensitivity.""")
 
+    max_completions = param.Integer(default=None, bounds=(1, None), allow_None=True, doc="""
+        Maximum number of completions to display. If None, all matching
+        options are displayed.""")
+
     min_characters = param.Integer(default=2, doc="""
         The number of characters a user must type before
         completions are presented.""")
@@ -1025,7 +1034,8 @@ class AutocompleteInput(SingleSelectBase):
         if 'value' in params and not self.restrict and not isIn(params['value'], self.values):
             with param.parameterized.discard_events(self):
                 props = super()._process_param_change(params)
-                self.value = props['value'] = params['value']
+                self.value = params['value']
+                props['value'] = '' if self.value is None else str(self.value)
         else:
             props = super()._process_param_change(params)
         return props
@@ -1039,7 +1049,7 @@ class _RadioGroupBase(SingleSelectBase):
         'label': None, 'options': 'labels', 'value': 'active'
     }
 
-    _source_transforms = {'value': "source.labels[value]"}
+    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {'value': "source.labels[value]"}
 
     _target_transforms = {'value': "target.labels.indexOf(value)"}
 
@@ -1111,7 +1121,7 @@ class RadioButtonGroup(_RadioGroupBase, _ButtonBase, TooltipMixin):
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {**_RadioGroupBase._rename, **TooltipMixin._rename}
 
-    _source_transforms = {
+    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {
         'value': "source.labels[value]", 'button_style': None, 'color': None,
         'variant': None, 'description': None,
     }
@@ -1156,7 +1166,7 @@ class _CheckGroupBase(SingleSelectBase):
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {'label': None, 'options': 'labels', 'value': 'active'}
 
-    _source_transforms = {'value': "value.map((index) => source.labels[index])"}
+    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {'value': "value.map((index) => source.labels[index])"}
 
     _target_transforms = {'value': "value.map((label) => target.labels.indexOf(label))"}
 
@@ -1214,7 +1224,7 @@ class CheckButtonGroup(_CheckGroupBase, _ButtonBase, TooltipMixin):
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {**_CheckGroupBase._rename, **TooltipMixin._rename}
 
-    _source_transforms = {
+    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {
         'value': "value.map((index) => source.labels[index])", 'button_style': None,
         'color': None, 'variant': None,
         'description': None

@@ -3,6 +3,7 @@ Tests for the transport neutral helpers in ``panel.io.server`` which the
 Tornado handlers and ``panel.io.asgi`` share, so that both transports
 behave identically.
 """
+import asyncio
 import re
 
 from http.cookies import SimpleCookie
@@ -13,9 +14,10 @@ from bokeh.document import Document
 
 from panel.config import config
 from panel.io.server import (
-    _sanitize_route_context, authorize_request, compile_route_template,
-    index_page_items, index_redirect, is_concrete_route, render_auth_error,
-    resolve_session, token_payload_for_request, validate_static_dirs,
+    _resolve_session, _sanitize_route_context, authorize_request,
+    compile_route_template, index_page_items, index_redirect,
+    is_concrete_route, render_auth_error, resolve_session,
+    token_payload_for_request, validate_static_dirs,
 )
 from panel.io.state import set_curdoc, state
 
@@ -110,6 +112,16 @@ def test_render_auth_error_sanitizes_message():
     page = render_auth_error('<script>alert("xss")</script> denied')
     assert '<script>alert' not in page
     assert 'denied' in page
+
+
+def test_render_auth_error_reads_custom_template_as_utf8(tmp_path):
+    template = tmp_path / 'auth_error.html'
+    template.write_text('<p>{{ error_type }}: 접근 거부 ✅</p>', encoding='utf-8')
+
+    with config.set(auth_template=str(template)):
+        page = render_auth_error('denied')
+
+    assert page == '<p>Authorization Error: 접근 거부 ✅</p>'
 
 
 #---------------------------------------------------------------------
@@ -345,6 +357,28 @@ def test_index_page_items_applies_index_titles():
     assert items == [('/b', 'Alpha'), ('/a', 'Zulu')]
 
 
+def test_index_page_items_ignores_query_string():
+    assert index_page_items(
+        ['/app'], '/prefix', index='index.html', uri='/prefix/?search=app'
+    ) == [('/app', 'app')]
+    assert index_page_items(
+        ['/app'], '/prefix', index='index.html', uri='/prefix?search=app'
+    ) == [('/prefix/app', 'app')]
+
+
+def test_index_page_items_applies_index_titles_with_prefix():
+    config.index_titles = {'/a': 'Zulu', '/b': 'Alpha'}
+    try:
+        assert index_page_items(
+            ['/a', '/b'], '/prefix', index='index.html', uri='/prefix'
+        ) == [('/prefix/b', 'Alpha'), ('/prefix/a', 'Zulu')]
+        assert index_page_items(
+            ['/a', '/b'], '/prefix', index='index.html', uri='/prefix/?search=a'
+        ) == [('/b', 'Alpha'), ('/a', 'Zulu')]
+    finally:
+        config.index_titles = {}
+
+
 def test_sanitize_route_context_truncates():
     params, app_path = _sanitize_route_context(
         {'name': 'a' * 2000, 'k' * 200: 'v'}, '/app'
@@ -378,3 +412,96 @@ def test_validate_static_dirs_reserved_slug(tmp_path):
 def test_validate_static_dirs_missing_path(tmp_path):
     with pytest.raises(ValueError, match='non-existent path'):
         validate_static_dirs({'assets': str(tmp_path / 'nope')})
+
+
+@pytest.mark.asyncio
+async def test_resolve_session_reuse_creates_one_session_for_concurrent_requests(sessions):
+    created, create = sessions
+    config.reuse_sessions = True
+    request = _Request(arguments={})
+
+    async def slow_create():
+        await asyncio.sleep(0.05)
+        return await create()
+
+    first, second = await asyncio.gather(
+        resolve_session(request, slow_create), resolve_session(request, slow_create)
+    )
+
+    assert len(created) == 1
+    assert first is second is created[0]
+
+
+@pytest.mark.asyncio
+async def test_resolve_session_reuse_retries_after_failed_creation(sessions):
+    created, create = sessions
+    config.reuse_sessions = True
+    request = _Request(arguments={})
+
+    async def failing_create():
+        await asyncio.sleep(0.05)
+        raise RuntimeError('failed')
+
+    results = await asyncio.gather(
+        resolve_session(request, failing_create), resolve_session(request, create),
+        return_exceptions=True
+    )
+
+    assert isinstance(results[0], RuntimeError)
+    assert results[1] is created[0]
+
+
+@pytest.mark.asyncio
+async def test_resolve_session_reuses_app_key_across_initial_themes(sessions):
+    created, create = sessions
+    config.reuse_sessions = True
+    both_started = asyncio.Event()
+
+    async def create_app():
+        session = await create()
+        if len(created) == 2:
+            both_started.set()
+        await both_started.wait()
+        with set_curdoc(session.document):
+            config.session_key_func = lambda request: request.arguments['city']
+        return session
+
+    default, dark = await asyncio.gather(*(
+        _resolve_session(_Request(arguments={'city': 'Paris', 'theme': [theme]}), create_app)
+        for theme in (b'default', b'dark')
+    ))
+    assert default[0] is dark[0] is state._sessions['Paris']
+    assert default[1] != dark[1]
+    assert default[0].expiration_blocked
+    assert [s for s in created if s.expiration_blocked] == [default[0]]
+
+
+@pytest.mark.asyncio
+async def test_resolve_session_reuse_honors_key_func_set_by_app_on_concurrent_requests(sessions):
+    created, create = sessions
+    config.reuse_sessions = True
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def create_app():
+        session = await create()
+        started.set()
+        await release.wait()
+        # The app sets its key function while its first session is created
+        with set_curdoc(session.document):
+            config.session_key_func = lambda request: request.arguments['city']
+        return session
+
+    async def resolve(city):
+        return await resolve_session(_Request(arguments={'city': city}), create_app)
+
+    paris = asyncio.create_task(resolve('Paris'))
+    await started.wait()
+    rome = asyncio.create_task(resolve('Rome'))
+    paris_again = asyncio.create_task(resolve('Paris'))
+    asyncio.get_running_loop().call_soon(release.set)
+
+    sessions_ = await asyncio.gather(paris, rome, paris_again)
+    assert len(created) == 2
+    assert sessions_[0] is sessions_[2] is created[0]
+    assert sessions_[1] is created[1]

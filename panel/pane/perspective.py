@@ -10,12 +10,18 @@ from functools import partial
 import numpy as np
 import param
 
-from bokeh.models import ColumnDataSource, ImportedStyleSheet
+from bokeh.document.events import ColumnDataChangedEvent
+from bokeh.models import ColumnDataSource
 from pyviz_comms import JupyterComm
 
+from ..config import config
+from ..io.resources import imported_stylesheet
 from ..io.state import state
 from ..reactive import ReactiveData
 from ..util import datetime_types, lazy_load
+from ..util.dataframe import (
+    column_names, is_dataframe, is_indexless, to_column_data, to_narwhals,
+)
 from ..viewable import Viewable
 from .base import ModelPane
 
@@ -33,8 +39,9 @@ if t.TYPE_CHECKING:
 DEFAULT_THEME = "pro"
 
 THEMES = [
-    'material', 'material-dark', 'monokai', 'solarized', 'solarized-dark',
-    'vaporwave', 'pro', 'pro-dark'
+    'blueprint', 'botanical', 'dracula', 'eggplant', 'gruvbox', 'gruvbox-dark',
+    'ledger', 'material', 'material-dark', 'monokai', 'nord', 'phosphor', 'pro',
+    'pro-dark', 'solarized', 'solarized-dark', 'vaporwave', 'velvet',
 ]
 
 class Plugin(Enum):
@@ -42,22 +49,29 @@ class Plugin(Enum):
     the `plugin` arg in `PerspectiveWidget` or `PerspectiveViewer`.
     """
 
-    HYPERGRID = "hypergrid"  # hypergrid
-    GRID = "datagrid"  # hypergrid
-    YBAR_D3 = "d3_y_bar"  # d3fc
-    XBAR_D3 = "d3_x_bar"  # d3fc
-    XYLINE_D3 = "d3_xy_line"  # d3fc
-    YLINE_D3 = "d3_y_line"  # d3fc
-    YAREA_D3 = "d3_y_area"  # d3fc
-    YSCATTER_D3 = "d3_y_scatter"  # d3fc
-    XYSCATTER_D3 = "d3_xy_scatter"  # d3fc
-    TREEMAP_D3 = "d3_treemap"  # d3fc
-    SUNBURST_D3 = "d3_sunburst"  # d3fc
-    HEATMAP_D3 = "d3_heatmap"  # d3fc
-    CANDLESTICK = "d3_candlestick"  # d3fc
-    CANDLESTICK_D3 = "d3_candlestick"  # noqa: PIE796, d3fc
-    OHLC = "d3_ohlc"  # d3fc
-    OHLC_D3 = "d3_ohlc"  # noqa: PIE796, d3fc
+    HYPERGRID = "hypergrid"
+    GRID = "datagrid"
+    # The d3_ names predate the WebGL charts that replaced d3fc upstream and
+    # are kept so existing code keeps working.
+    YBAR_D3 = "d3_y_bar"
+    XBAR_D3 = "d3_x_bar"
+    XYLINE_D3 = "d3_xy_line"
+    YLINE_D3 = "d3_y_line"
+    YAREA_D3 = "d3_y_area"
+    YSCATTER_D3 = "d3_y_scatter"
+    XYSCATTER_D3 = "d3_xy_scatter"
+    TREEMAP_D3 = "d3_treemap"
+    SUNBURST_D3 = "d3_sunburst"
+    HEATMAP_D3 = "d3_heatmap"
+    CANDLESTICK = "d3_candlestick"
+    CANDLESTICK_D3 = "d3_candlestick"  # noqa: PIE796
+    OHLC = "d3_ohlc"
+    OHLC_D3 = "d3_ohlc"  # noqa: PIE796
+    BOX = "box"
+    DENSITY = "density"
+    MAP_SCATTER = "map_scatter"
+    MAP_LINE = "map_line"
+    MAP_DENSITY = "map_density"
 
     @staticmethod
     def options():
@@ -266,7 +280,7 @@ class Perspective(ModelPane, ReactiveData):
 
     :Example:
 
-    >>> Perspective(df, plugin='hypergrid', theme='pro-dark')
+    >>> Perspective(df, plugin='datagrid', theme='pro-dark')
     """
 
     aggregates = param.Dict(default=None, nested_refs=True, doc="""
@@ -280,7 +294,8 @@ class Perspective(ModelPane, ReactiveData):
       and a variety of other attributes for each column.""")
 
     editable = param.Boolean(default=True, allow_None=True, doc="""
-      Whether items are editable.""")
+      Whether the cells of the datagrid can be edited. Edits are applied
+      to the data in the browser and are not synced back to Python.""")
 
     expressions = param.ClassSelector(class_=(dict, list), default=None, nested_refs=True, doc="""
       A list of expressions computing new columns from existing columns.
@@ -303,7 +318,7 @@ class Perspective(ModelPane, ReactiveData):
       A list of source columns to group by. For example ["x", "y"]""")  # type: ignore[assignment, ty:invalid-assignment]
 
     selectable = param.Boolean(default=True, allow_None=True, doc="""
-      Whether items are selectable.""")
+      Whether rows of the datagrid can be selected, when it is not editable.""")
 
     sort: list[str | int | tuple[str, SortLiteral] | list[str]] | None = param.List(
         default=None, item_type=(str, int, tuple, list), doc="""
@@ -312,7 +327,8 @@ class Perspective(ModelPane, ReactiveData):
     plugin: t.Literal[
         'hypergrid', 'datagrid', 'd3_y_bar', 'd3_x_bar', 'd3_xy_line', 'd3_y_line',
         'd3_y_area', 'd3_y_scatter', 'd3_xy_scatter', 'd3_treemap', 'd3_sunburst',
-        'd3_heatmap', 'd3_candlestick', 'd3_ohlc',
+        'd3_heatmap', 'd3_candlestick', 'd3_ohlc', 'box', 'density',
+        'map_scatter', 'map_line', 'map_density',
     ] = param.Selector(default=Plugin.GRID.value, objects=Plugin.options(), doc="""
       The name of a plugin to display the data. For example hypergrid or d3_xy_scatter.""")  # type: ignore[assignment, ty:invalid-assignment]
 
@@ -323,10 +339,13 @@ class Perspective(ModelPane, ReactiveData):
       Whether to show the settings menu.""")
 
     theme: t.Literal[
-        'material', 'material-dark', 'monokai', 'solarized', 'solarized-dark',
-        'vaporwave', 'pro', 'pro-dark',
-    ] = param.Selector(default='pro', objects=THEMES, doc="""
-      The style of the PerspectiveViewer. For example pro-dark""")  # type: ignore[assignment, ty:invalid-assignment]
+        'blueprint', 'botanical', 'dracula', 'eggplant', 'gruvbox', 'gruvbox-dark',
+        'ledger', 'material', 'material-dark', 'monokai', 'nord', 'phosphor', 'pro',
+        'pro-dark', 'solarized', 'solarized-dark', 'vaporwave', 'velvet',
+    ] = param.Selector(default=DEFAULT_THEME, objects=THEMES, doc="""
+      The style of the PerspectiveViewer. For example pro-dark. If not
+      provided it follows pn.config.theme, as specified in the
+      Perspective.THEME_CONFIGURATION dictionary.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     title = param.String(default=None, doc="""
       Title for the Perspective viewer.""")
@@ -343,6 +362,8 @@ class Perspective(ModelPane, ReactiveData):
 
     _updates: t.ClassVar[bool] = True
 
+    THEME_CONFIGURATION: t.ClassVar[dict[str, str]] = {"default": "pro", "dark": "pro-dark"}
+
     @classmethod
     def applies(cls, object):
         if isinstance(object, dict) and all(isinstance(v, (list, np.ndarray)) for v in object.values()):
@@ -351,11 +372,15 @@ class Perspective(ModelPane, ReactiveData):
             import pandas as pd
             if isinstance(object, pd.DataFrame):
                 return 0
+        if is_dataframe(object):
+            return 0
         return False
 
     def __init__(self, object=None, **params):
         click_handler = params.pop('on_click', None)
         self._on_click_callbacks = []
+        if 'theme' not in params:
+            params['theme'] = self.THEME_CONFIGURATION.get(config.theme, DEFAULT_THEME)
         super().__init__(object, **params)
         if click_handler:
             self.on_click(click_handler)
@@ -368,10 +393,18 @@ class Perspective(ModelPane, ReactiveData):
         # cover both construction and later assignment to .object.
         if self.applies(self.object) is False:
             self._type_error(self.object)
+        processed = self.object
         if isinstance(self.object, dict):
             ncols = len(self.object)
             df = data = self.object
+        elif is_indexless(self.object):
+            df = self.object
+            data = self._indexless_data(df)
+            ncols = len(data)
         else:
+            # stream() and patch() address the original frame, and keeping a
+            # reference makes pandas copy the shared columns before writing.
+            processed = self.object.copy(deep=False)
             df, kwargs = deconstruct_pandas(self.object)
             ncols = len(df.columns)
             data = {col: df[col].values for col in df.columns}
@@ -380,19 +413,43 @@ class Perspective(ModelPane, ReactiveData):
                     k: v for k, v in kwargs.items()
                     if getattr(self, k) is None
                 })
-        cols = {self._as_digit(c) for c in df}
+        cols = {self._as_digit(c) for c in column_names(df)}
         if len(cols) != ncols:
             raise ValueError("Integer columns must be unique when "
                              "converted to strings.")
-        return df, {str(k): self._cow(v) for k, v in data.items()}
+        return processed, {str(k): v for k, v in data.items()}
 
     @staticmethod
-    def _cow(v):
-        # Makes a copy if an numpy array is set to not writeable
-        # this is done by Pandas 3.0 Copy-On-Write
-        if isinstance(v, np.ndarray) and not v.flags.writeable:
-            return v.copy()
-        return v
+    def _indexless_data(df) -> dict[str, np.ndarray]:
+        import narwhals.stable.v2 as nw
+        nw_df = to_narwhals(df)
+        # Perspective does not support categoricals, cast them to strings
+        nw_df = nw_df.with_columns([
+            nw.col(col).cast(nw.String) for col, dtype in nw_df.schema.items()
+            if dtype in (nw.Categorical, nw.Enum)
+        ])
+        return to_column_data(nw_df.to_native())
+
+    def _apply_stream(self, ref, model, stream, rollover, data):
+        # BokehJS leaves stale rows in numeric columns when the window shrinks.
+        source = model.source
+        if rollover is not None and len(next(iter(source.data.values()), ())) > rollover:
+            # A held event must not serialize the result of a later stream.
+            hint = ColumnDataChangedEvent(source.document, source, 'data', data=data)
+            old = dict(source.data)
+            dict.update(source.data, data)
+            source.trigger('data', old, source.data, hint=hint)
+            return
+        super()._apply_stream(ref, model, stream, rollover, data)
+        # Bokeh concatenates onto its own copy of each column, share ours instead
+        dict.update(model.source.data, data)
+
+    def _apply_patch(self, ref, model, patch):
+        data = model.source.data
+        # Bokeh patches in place, which must not write into the shared columns
+        dict.update(data, {col: np.array(data[col]) for col in patch})
+        super()._apply_patch(ref, model, patch)
+        dict.update(data, self._data)
 
     def _filter_properties(self, properties):
         ignored = list(Viewable.param)
@@ -400,8 +457,6 @@ class Perspective(ModelPane, ReactiveData):
 
     def _get_properties(self, doc, source=None):
         props = super()._get_properties(doc)
-        if 'theme' in props and 'material' in props['theme']:
-            props['theme'] = props['theme'].replace('material', 'pro')
         del props['object']
         if source is None:
             source = ColumnDataSource(data=self._data)
@@ -442,20 +497,11 @@ class Perspective(ModelPane, ReactiveData):
                     schema[col] = 'string'
         return props
 
-    def _get_theme(self, theme, resources=None):
-        from ..models.perspective import THEME_URL
-        theme = theme.replace('material', 'pro')
-        theme_url = f'{THEME_URL}{theme}.css'
-        if self._bokeh_model is not None:
-            self._bokeh_model.__css_raw__ = self._bokeh_model.__css_raw__[:5] + [theme_url]
-        return theme_url
-
     def _process_param_change(self, params):
-        if 'stylesheets' in params or 'theme' in params:
-            self._get_theme(params.get('theme', self.theme))
+        if 'stylesheets' in params:
             css = getattr(self._bokeh_model, '__css__', [])
             params['stylesheets'] = [
-                ImportedStyleSheet(url=ss) for ss in css
+                imported_stylesheet(ss) for ss in css
             ] + params.get('stylesheets', self.stylesheets)
         if 'theme' in params and 'material' in params['theme']:
             params['theme'] = params['theme'].replace('material', 'pro')
@@ -478,9 +524,12 @@ class Perspective(ModelPane, ReactiveData):
         return props
 
     def _as_digit(self, col):
-        if self._processed is None or col in self._processed or col is None:
+        if self._processed is None or col is None:
             return col
-        elif col.isdigit() and int(col) in self._processed:
+        columns = column_names(self._processed)
+        if col in columns:
+            return col
+        elif col.isdigit() and int(col) in columns:
             return int(col)
         return col
 
@@ -508,6 +557,15 @@ class Perspective(ModelPane, ReactiveData):
         model = super()._get_model(doc, root, parent, comm)
         self._register_events('perspective-click', model=model, doc=doc, comm=comm)
         return model
+
+    def _update_cds(self, *events) -> None:
+        # The pane updates the source together with the schema. A second
+        # replacement can leave duplicate rows in Perspective.
+        self._processed, self._data = self._get_data()
+
+    def _update_pane(self, *events) -> None:
+        if not self._sent_by_stream(events):
+            super()._update_pane(*events)
 
     def _update(self, ref: str, model: Model) -> None:
         model.update(**self._get_properties(model.document, source=model.source))

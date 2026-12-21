@@ -1,19 +1,98 @@
-from html import escape
+import re
 
+from html import escape
+from pathlib import Path
+
+import pandas as pd
 import pytest
 
 pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
+from panel.config import config
+from panel.custom import Child, JSComponent
 from panel.layout import Column, Row
 from panel.models import HTML
 from panel.models.markup import HTMLStreamEvent
-from panel.pane import HTML as HTMLPane, Markdown
+from panel.pane import (
+    HTML as HTMLPane, JSON, Alert, DataFrame, Markdown, Str,
+)
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import Button
 
 pytestmark = pytest.mark.ui
+
+
+@pytest.mark.parametrize(('justify', 'alignment'), [
+    (None, 'right'), ('left', 'left'), ('center', 'center'), ('right', 'right'),
+])
+def test_dataframe_header_justify(page, justify, alignment):
+    pane = DataFrame(
+        pd.DataFrame({'A': [100000000000000000], 'B': [2]}), justify=justify, width=400
+    )
+    serve_component(page, pane)
+
+    expect(page.locator('.panel-df thead th').nth(1)).to_have_css('text-align', alignment)
+    expect(page.locator('.panel-df tbody td').first).to_have_css('text-align', 'right')
+
+    pane.text_align = 'center'
+    expect(page.locator('.panel-df tbody td').first).to_have_css('text-align', 'center')
+    expect(page.locator('.panel-df thead th').nth(1)).to_have_css('text-align', alignment)
+
+
+def test_json_links_open_in_new_tab(page):
+    url = 'https://example.com/download'
+    page.context.route(url, lambda route: route.fulfill(body='Download'))
+    pane = JSON({'url': 'https://example.com/', 'nested': {'url': url}}, depth=1)
+    button = Button(label='Check connection')
+    serve_component(page, Column(pane, button))
+    app_url = page.url
+
+    links = page.get_by_role('link')
+    expect(links).to_have_count(1)
+    page.get_by_text('nested:', exact=True).click()
+    expect(links).to_have_count(2)
+    for link in links.all():
+        expect(link).to_have_attribute('target', '_blank')
+        expect(link).to_have_attribute('rel', 'noopener noreferrer')
+
+    with page.expect_popup() as popup:
+        page.locator(f'a[href="{url}"]').click()
+    expect(popup.value).to_have_url(url)
+    expect(page).to_have_url(app_url)
+    page.get_by_role('button', name='Check connection').click()
+    wait_until(lambda: button.clicks == 1, page)
+
+
+@pytest.mark.parametrize('remove', [False, True], ids=['rerender', 'remove'])
+def test_json_links_stop_updating_detached_rows(page, remove):
+    url = 'https://example.com/updated'
+    pane = JSON({'old': {'url': 'https://example.com/old'}}, depth=1)
+    button = Button(label='Update')
+    layout = Column(pane, button)
+
+    def update(event):
+        if remove:
+            layout.remove(pane)
+        else:
+            pane.object = {'new': {'url': url}}
+
+    button.on_click(update)
+    serve_component(page, layout)
+    old = page.get_by_text('old:', exact=True).element_handle()
+    page.get_by_role('button', name='Update').click()
+    expect(page.get_by_text('old:', exact=True)).to_have_count(0)
+
+    old.evaluate('key => key.click()')
+    link = page.wait_for_function('key => key.getRootNode().querySelector("a[href]")', arg=old)
+    assert link.evaluate('a => a.target') == ''
+
+    if not remove:
+        page.get_by_text('new:', exact=True).click()
+        updated = page.locator(f'a[href="{url}"]')
+        expect(updated).to_have_attribute('target', '_blank')
+        expect(updated).to_have_attribute('rel', 'noopener noreferrer')
 
 
 def test_update_markdown_pane(page):
@@ -91,6 +170,34 @@ def test_markdown_pane_visible_toggle(page):
     md.visible = True
 
     expect(page.locator(".markdown").locator("div")).to_be_visible()
+
+
+class UnrenderedChild(JSComponent):
+
+    child = Child()
+
+    _esm = """
+    export function render() {
+      const div = document.createElement("div")
+      div.className = "unrendered-parent"
+      return div
+    }
+    """
+
+
+def test_markdown_pane_visible_toggle_before_render(page):
+    md = Markdown('Initial', visible=False)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(error))
+
+    serve_component(page, UnrenderedChild(child=md))
+
+    expect(page.locator(".unrendered-parent")).to_be_attached()
+
+    md.visible = True
+
+    page.wait_for_timeout(500)
+    assert errors == []
 
 
 def test_markdown_pane_stream(page):
@@ -287,3 +394,226 @@ def test_markdown_pane_math_with_asterisks(page, renderer):
     expect(page.locator(".markdown mjx-container")).to_have_count(2)
     # 0x3C is the "<" of a stray <em> tag typeset as math
     expect(page.locator(".markdown mjx-container [data-c='3C']")).to_have_count(0)
+
+
+def test_markdown_pane_stream_math_keeps_completed_blocks(page):
+    md = Markdown('Intro $$a^2$$', enable_streaming=True)
+
+    serve_component(page, md)
+
+    expect(page.locator('.markdown mjx-container')).to_have_count(1)
+
+    # The first streamed update re-renders the initial (non-streamed) DOM
+    md.object += '\n\nSecond $$b^2$$'
+    expect(page.locator('.markdown mjx-container')).to_have_count(2)
+    page.locator('.markdown mjx-container').first.evaluate("el => { el.dataset.marker = 'kept' }")
+
+    for i in range(10):
+        md.object += f' word{i}'
+    md.object += ' and $$c^2$$'
+
+    expect(page.locator('.markdown mjx-container')).to_have_count(3)
+    expect(page.locator('.markdown mjx-container').first).to_have_attribute('data-marker', 'kept')
+    expect(page.locator('.markdown p').nth(1)).to_contain_text('word9 and')
+
+
+def test_markdown_pane_stream_math_matches_full_render(page):
+    src = (
+        "## Heading\n\nInline $$x^2$$ math *and* text.\n\n$$\ny = mx + b\n$$\n\n"
+        "- item $$a_1$$\n- item two\n\nAfter **bold** $$z$$ done.\n"
+    )
+    md = Markdown(src)
+
+    serve_component(page, md)
+
+    # MathJax numbers the ids of the glyphs it emits per typeset call
+    inner_html = """el => [...el.shadowRoot.children].filter(c => c.tagName === 'DIV').pop()
+      .innerHTML.replace(/ (id|xlink:href)="[^"]*"/g, '')"""
+    expect(page.locator('.markdown mjx-container')).to_have_count(4)
+    reference = page.locator('.markdown').evaluate(inner_html)
+
+    md.object = ''
+    expect(page.locator('.markdown mjx-container')).to_have_count(0)
+
+    md.enable_streaming = True
+    for i in range(0, len(src), 3):
+        md.object = src[:i+3]
+
+    expect(page.locator('.markdown mjx-container')).to_have_count(4)
+    wait_until(lambda: page.locator('.markdown').evaluate(inner_html) == reference, page)
+
+
+HAS_MATHJAX_SCRIPT = "[...document.scripts].some((s) => s.src.includes('bokeh-mathjax'))"
+
+def test_markdown_pane_loads_mathjax_lazily(page):
+    md = Markdown('No math yet')
+
+    serve_component(page, md)
+
+    expect(page.locator('.markdown')).to_have_text('No math yet')
+    # Nothing contained math when the page was served
+    assert not page.evaluate(HAS_MATHJAX_SCRIPT)
+
+    md.object = 'Euler $$e^{i\\pi}+1=0$$'
+
+    expect(page.locator('.markdown mjx-container')).to_have_count(1)
+    assert page.evaluate(HAS_MATHJAX_SCRIPT)
+
+
+def test_markdown_pane_stream_loads_mathjax_lazily(page):
+    md = Markdown('Streaming', enable_streaming=True)
+
+    serve_component(page, md)
+
+    expect(page.locator('.markdown')).to_have_text('Streaming')
+    assert not page.evaluate(HAS_MATHJAX_SCRIPT)
+
+    md.object += ' $$e^{i\\pi}+1=0$$'
+
+    expect(page.locator('.markdown mjx-container')).to_have_count(1)
+
+
+@pytest.mark.parametrize('enable_streaming', [False, True])
+def test_str_pane_renders_markup_as_text(page, enable_streaming):
+    payload = '<img src=x onerror="document.title=\'XSS\'">'
+    pane = Str('', css_classes=['str-pane'], enable_streaming=enable_streaming)
+
+    serve_component(page, pane)
+    title = page.title()
+
+    pane.object = payload
+
+    expect(page.locator('.str-pane pre')).to_have_text(payload)
+    expect(page.locator('.str-pane img')).to_have_count(0)
+    assert page.title() == title
+
+
+@pytest.mark.parametrize('initial', [False, True])
+@pytest.mark.parametrize('enable_streaming', [False, True])
+def test_alert_escape_renders_text(page, enable_streaming, initial):
+    text = (
+        "Traceback (most recent call last):\n"
+        "# not a heading\n"
+        "    indented()\n"
+        "KeyError: '`<img src=x onerror=\"document.title=\\'XSS\\'\">` *not em* __not bold__'\n"
+        "re.error: $$\\href{javascript:document.title='XSS'}{x}$$ \\(a\\) \\[b\\]"
+    )
+    alert = Alert(text if initial else '', escape=True, enable_streaming=enable_streaming)
+
+    serve_component(page, alert)
+    title = page.title()
+
+    alert.object = text
+
+    pre = page.locator('.alert pre.alert-text')
+    expect(pre).to_have_text(text)
+    expect(page.locator('.alert img')).to_have_count(0)
+    expect(page.locator('.alert h1, .alert em, .alert strong, .alert code')).to_have_count(0)
+    expect(page.locator('.alert mjx-container, .alert a')).to_have_count(0)
+    assert pre.evaluate("el => getComputedStyle(el).whiteSpace") == 'pre-wrap'
+    assert page.title() == title
+
+
+def _rgb(color):
+    color = color.lstrip('#')
+    return f'rgb({int(color[0:2], 16)}, {int(color[2:4], 16)}, {int(color[4:6], 16)})'
+
+
+def _code_block_colors(locator):
+    return locator.evaluate("""block => Object.fromEntries(
+        [...block.querySelectorAll('span[class]')].map(span => [span.className, getComputedStyle(span).color])
+    )""")
+
+
+@pytest.mark.parametrize('theme', ['default', 'dark'])
+def test_markdown_code_block_default_palette(page, theme):
+    pytest.importorskip('pygments')
+    from pygments.token import STANDARD_TYPES
+
+    css = Path(__file__).parents[3] / 'dist' / 'css' / 'markdown.css'
+    literals = {
+        cls: _rgb(color) for cls, color in re.findall(
+            r'\.codehilite \.(\w+) \{\s*color: (?:var\([^#;]*)?(#\w{6})', css.read_text()
+        )
+    }
+    classes = [cls for cls in STANDARD_TYPES.values() if cls in literals]
+    code = '<div class="codehilite"><pre><code>' + ''.join(
+        f'<span class="{cls}">{cls}</span>' for cls in classes
+    ) + '</code></pre></div>'
+    with config.set(theme=theme):
+        serve_component(page, Markdown(code))
+
+        block = page.locator('.codehilite')
+        expect(block).to_have_css('background-color', 'rgb(38, 50, 56)')
+        expect(block).to_have_css('color-scheme', 'normal')
+        assert _code_block_colors(block) == {cls: literals[cls] for cls in classes}
+
+
+def test_markdown_code_block_theme(page):
+    pytest.importorskip('pygments')
+    from panel.theme.code import pygments_palette
+
+    code = '```python\nimport numpy as np\n```'
+    default, themed = Markdown(code), Markdown(code, code_theme='monokai')
+    serve_component(page, Column(default, themed))
+
+    blocks = page.locator('.codehilite')
+    expect(blocks).to_have_count(2)
+    expect(blocks.nth(0)).to_have_css('background-color', 'rgb(38, 50, 56)')
+    expect(blocks.nth(1)).to_have_css('background-color', 'rgb(39, 40, 34)')
+    keyword = page.locator('.codehilite .kn')
+    expect(keyword.nth(0)).to_have_css('color', 'rgb(137, 221, 255)')
+    expect(keyword.nth(0)).to_have_css('font-weight', '700')
+    expect(keyword.nth(1)).to_have_css('color', _rgb(pygments_palette('monokai')['keyword-namespace']))
+    expect(keyword.nth(1)).to_have_css('font-weight', '400')
+
+    themed.code_theme = None
+    expect(blocks.nth(1)).to_have_css('background-color', 'rgb(38, 50, 56)')
+    expect(keyword.nth(1)).to_have_css('font-weight', '700')
+
+
+def test_markdown_code_theme_github_light_palette(page):
+    pytest.importorskip('pygments')
+    serve_component(page, Markdown('```python\nimport numpy as np\n```', code_theme='github'))
+
+    expect(page.locator('.codehilite')).to_have_css('background-color', 'rgb(246, 248, 250)')
+    expect(page.locator('.codehilite .kn')).to_have_css('color', 'rgb(207, 34, 46)')
+    expect(page.locator('.codehilite code')).to_have_css('color', 'rgb(36, 41, 47)')
+
+
+def test_markdown_code_theme_preset_follows_color_scheme(page):
+    pytest.importorskip('pygments')
+    code = '```python\nimport numpy as np\n```'
+    pane = Markdown(code, code_theme='solarized')
+    serve_component(page, pane)
+
+    block = page.locator('.codehilite')
+    expect(block).to_have_css('background-color', 'rgb(253, 246, 227)')
+    pane.styles = {'color-scheme': 'dark'}
+    expect(block).to_have_css('background-color', 'rgb(0, 43, 54)')
+
+
+def test_markdown_code_theme_preset_follows_dark_theme(page):
+    pytest.importorskip('pygments')
+    code = '```python\nimport numpy as np\n```\n\n`inline`'
+    with config.set(theme='dark'):
+        plain, preset = Markdown(code), Markdown(code, code_theme='solarized')
+        serve_component(page, Column(plain, preset))
+
+        blocks = page.locator('.codehilite')
+        expect(blocks.nth(0)).to_have_css('background-color', 'rgb(38, 50, 56)')
+        expect(blocks.nth(0)).to_have_css('color-scheme', 'normal')
+        expect(blocks.nth(1)).to_have_css('background-color', 'rgb(0, 43, 54)')
+        expect(blocks.nth(1)).to_have_css('color-scheme', 'dark')
+        inline = page.locator('p code')
+        expect(inline.nth(0)).to_have_css('color', 'rgb(130, 170, 255)')
+        expect(inline.nth(1)).to_have_css('color', 'rgb(130, 170, 255)')
+        assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == 'normal'
+
+
+def test_markdown_code_block_bg_follows_code_bg_color(page):
+    code = '```python\nimport numpy as np\n```'
+    pane = Markdown(code, stylesheets=[':host { --code-bg-color: rgb(255, 0, 0); }'])
+    serve_component(page, pane)
+
+    expect(page.locator('.codehilite')).to_have_css('background-color', 'rgb(255, 0, 0)')

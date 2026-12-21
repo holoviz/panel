@@ -6,6 +6,8 @@ import type {EventCallback} from "@bokehjs/model"
 import {Column as BkColumn, ColumnView as BkColumnView} from "@bokehjs/models/layouts/column"
 import {LayoutDOMView} from "@bokehjs/models/layouts/layout_dom"
 
+import {discard_if_removed} from "./layout"
+
 export class ScrollButtonClick extends ModelEvent {
   static {
     this.prototype.event_name = "scroll_button_click"
@@ -195,6 +197,9 @@ export class ColumnView extends BkColumnView {
 
   override async update_children(): Promise<void> {
     const created = await this.build_child_views()
+    if (discard_if_removed(this, created)) {
+      return
+    }
     const created_views = new Set(created)
 
     // Find index up to which the order of the existing views

@@ -134,7 +134,9 @@ class FloatPanel(ListLike, ReactiveHTML):
         }
         config = {...config, ...data.config}
         state.panel = jsPanel.create(config);
-        if (model.height == null) {
+        const size = config.panelSize
+        const sets_height = typeof size === 'object' ? (size != null && size.height != null) : size != null
+        if (model.height == null && !sets_height) {
           state.panel.style.height = ''
           state.panel.currentData.height = 'auto'
         }
@@ -238,7 +240,7 @@ class FloatPanel(ListLike, ReactiveHTML):
         return bundled_files(cls, 'css')
 
     def __init__(self, *objects, name='', **params):
-        super().__init__(objects=list(objects), name=name, **params)
+        super().__init__(*objects, name=name, **params)
 
     def clone(self, *objects: t.Any, **params: t.Any) -> Self:
         return super().clone(*objects, **params)

@@ -7,7 +7,6 @@ import re
 import sys
 import typing as t
 
-from contextlib import contextmanager
 from functools import partial
 from html import escape
 from io import BytesIO
@@ -18,9 +17,11 @@ from bokeh.models import (
     CustomJS, LayoutDOM, Model, Spacer as BkSpacer,
 )
 from bokeh.themes import Theme
+from bokeh.util.callback_manager import _nargs
 
 from ..io import remove_root, state
 from ..io.notebook import push
+from ..util import thread_local_flag
 from ..viewable import Layoutable
 from .base import Pane
 from .image import (
@@ -38,25 +39,46 @@ if t.TYPE_CHECKING:
 FOLIUM_BEFORE = '<div style="width:100%;"><div style="position:relative;width:100%;height:0;padding-bottom:60%;">'
 FOLIUM_AFTER = '<div style="width:100%;height:100%"><div style="position:relative;width:100%;height:100%;padding-bottom:0%;">'
 
-@contextmanager
-def _wrap_callback(cb, wrapped, doc, comm, callbacks):
-    """
-    Wraps a bokeh callback ensuring that any events triggered by it
-    appropriately dispatch events in the notebook. Also temporarily
-    replaces the wrapped callback with the real one while the callback
-    is executed to ensure the callback can be removed as usual.
-    """
-    hold = doc.callbacks.hold_value
-    doc.hold('combine')
-    if wrapped in callbacks:
-        index = callbacks.index(wrapped)
-        callbacks[index] = cb
-    yield
-    if cb in callbacks:
-        index = callbacks.index(cb)
-        callbacks[index] = wrapped
-    push(doc, comm)
-    doc.hold(hold)
+
+class _BokehNotebookCallback:
+
+    def __init__(self, callback, callbacks, doc: Document, comm: Comm):
+        self.callback = callback
+        self.callbacks = callbacks
+        self.doc = doc
+        self.comm = comm
+        self.owners = 0
+
+    def _replace(self, old, new) -> None:
+        if old in self.callbacks:
+            self.callbacks[self.callbacks.index(old)] = new
+
+    def __call__(self, arg, *args) -> None:
+        hold = self.doc.callbacks.hold_value
+        self.doc.hold('combine')
+        # The user must be able to unregister the original callback while it runs.
+        self._replace(self, self.callback)
+        try:
+            if args or _nargs(self.callback):
+                self.callback(arg, *args)
+            else:
+                self.callback()
+        finally:
+            if self.owners:
+                self._replace(self.callback, self)
+            # push consumes the held patch events, so it must precede unhold.
+            try:
+                push(self.doc, self.comm)
+            finally:
+                if hold is None:
+                    self.doc.unhold()
+                else:
+                    self.doc.hold(hold)
+
+    def release(self) -> None:
+        self.owners -= 1
+        if not self.owners:
+            self._replace(self, self.callback)
 
 
 class Bokeh(Pane):
@@ -76,7 +98,9 @@ class Bokeh(Pane):
         and on_event callbacks in the notebook.""")
 
     theme = param.ClassSelector(default=None, class_=(Theme, str), doc="""
-        Bokeh theme to apply to the plot.""")
+        Bokeh theme to apply to the plot. The theme is set on the Bokeh
+        Document, so it applies to all Bokeh and HoloViews plots rendered
+        in the same Document and the theme set last takes effect.""")
 
     priority: t.ClassVar[float | bool | None] = 0.8
 
@@ -84,51 +108,54 @@ class Bokeh(Pane):
         'autodispatch': None, 'theme': None
     }
 
+    # The design styles the Panel wrapper and has no Bokeh model property.
+    _synced_layout_params: t.ClassVar[tuple[str, ...]] = tuple(
+        p for p in Layoutable.param if p != 'design'
+    )
+
+    # Whether layout properties are being synced from the Bokeh model
+    # rather than set by the user
+    _syncing_props = thread_local_flag()
+
     def __init__(self, object=None, **params):
         super().__init__(object, **params)
-        self._syncing_props = False
+        self._callback_wrappers: dict[str, list[_BokehNotebookCallback]] = {}
         self._overrides = [
             p for p, v in params.items()
-            if p in Layoutable.param and v != self.param[p].default
+            if p in self._synced_layout_params and v != self.param[p].default
         ]
 
     def _param_change(self, *events: param.parameterized.Event) -> None:
-        self._track_overrides(*(e for e in events if e.name in Layoutable.param))
+        self._track_overrides(*(e for e in events if e.name in self._synced_layout_params))
         super()._param_change(*(e for e in events if e.name in self._overrides+['css_classes', 'visible']))
 
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
         return isinstance(object, LayoutDOM)
 
-    @classmethod
-    def _property_callback_wrapper(cls, cb, doc, comm, callbacks):
-        def wrapped_callback(attr, old, new):
-            with _wrap_callback(cb, wrapped_callback, doc, comm, callbacks):
-                cb(attr, old, new)
-        return wrapped_callback
-
-    @classmethod
-    def _event_callback_wrapper(cls, cb, doc, comm, callbacks):
-        def wrapped_callback(event):
-            with _wrap_callback(cb, wrapped_callback, doc, comm, callbacks):
-                cb(event)
-        return wrapped_callback
-
-    @classmethod
-    def _wrap_bokeh_callbacks(cls, root, bokeh_model, doc, comm):
+    def _wrap_bokeh_callbacks(self, ref, bokeh_model, doc, comm):
+        wrappers = []
         for model in bokeh_model.select({'type': Model}):
-            for key, cbs in model._callbacks.items():
-                callbacks = model._callbacks[key]
-                callbacks[:] = [
-                    cls._property_callback_wrapper(cb, doc, comm, callbacks)
-                    for cb in cbs
-                ]
-            for key, cbs in model._event_callbacks.items():
-                callbacks = model._event_callbacks[key]
-                callbacks[:] = [
-                    cls._event_callback_wrapper(cb, doc, comm, callbacks)
-                    for cb in cbs
-                ]
+            for registry in (model._callbacks, model._event_callbacks):
+                for callbacks in registry.values():
+                    for i, cb in enumerate(callbacks):
+                        # A shared model may already be wrapped by another pane.
+                        if isinstance(cb, _BokehNotebookCallback) and cb.doc is doc and cb.comm is comm:
+                            wrapper = cb
+                        else:
+                            original = cb.callback if isinstance(cb, _BokehNotebookCallback) else cb
+                            wrapper = callbacks[i] = _BokehNotebookCallback(original, callbacks, doc, comm)
+                        wrapper.owners += 1
+                        wrappers.append(wrapper)
+        if wrappers:
+            self._callback_wrappers[ref] = wrappers
+
+    def _release_callback_wrappers(self, ref: str) -> None:
+        for wrapper in self._callback_wrappers.pop(ref, ()):
+            wrapper.release()
+
+    def _cleanup_model_callbacks(self, model: Model, ref: str) -> None:
+        self._release_callback_wrappers(ref)
 
     def _track_overrides(self, *events):
         if self._syncing_props:
@@ -150,7 +177,7 @@ class Bokeh(Pane):
         try:
             self.param.update({
                 p: v for p, v in self.object.properties_with_values().items()
-                if p not in self._overrides and p in Layoutable.param and
+                if p not in self._overrides and p in self._synced_layout_params and
                 p not in ('css_classes', 'name')
             })
             props = {
@@ -173,10 +200,11 @@ class Bokeh(Pane):
         else:
             model = self.object
 
-        if comm and self.autodispatch:
-            self._wrap_bokeh_callbacks(root, model, doc, comm)
-
         ref = root.ref['id']
+        self._release_callback_wrappers(ref)
+        if comm and self.autodispatch:
+            self._wrap_bokeh_callbacks(ref, model, doc, comm)
+
         for js in model.select({'type': CustomJS}):
             js.code = js.code.replace(model.ref['id'], ref)
 
@@ -185,10 +213,21 @@ class Bokeh(Pane):
 
         self._models[ref] = (model, parent)
 
-        # Apply theme
+        # Bokeh re-applies the document theme to every model when it is
+        # attached, which discards themes applied per model.
         self._design.apply_bokeh_theme_to_model(model, self.theme)
+        if self.theme:
+            doc.theme = self.theme
 
         return model
+
+    @param.depends('theme', watch=True)
+    def _update_theme(self):
+        if not self.theme:
+            return
+        for (model, _) in self._models.copy().values():
+            if (doc := model.document):
+                self._update_document(doc, partial(setattr, doc, 'theme', self.theme))
 
 _width_regex = re.compile(rb'width="[\d\.]+pt"')
 _height_regex = re.compile(rb'height="[\d\.]+pt"')
@@ -230,7 +269,11 @@ class Matplotlib(Image, IPyWidget):
         The format to render the plot as if the plot is not interactive.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     high_dpi = param.Boolean(default=True, doc="""
-        Whether to optimize output for high-dpi displays.""")
+        Whether to optimize output for high-dpi displays. PNG output
+        is rendered at twice the dpi and displayed at the size given
+        by dpi, so it is sharp on displays with a device pixel ratio
+        of up to 2. An interactive plot is always drawn at the
+        browser's device pixel ratio.""")
 
     interactive = param.Boolean(default=False, constant=True, doc="""
         Whether to render interactive matplotlib plot with ipympl.""")
@@ -269,6 +312,11 @@ class Matplotlib(Image, IPyWidget):
         super().__init__(object, **params)
         self._managers = {}
 
+    def _cleanup(self, root: Model | None = None) -> None:
+        super()._cleanup(root)
+        if root is not None:
+            self._managers.pop(root.ref['id'], None)
+
     def _get_widget(self, fig):
         import matplotlib.backends
         old_backend = getattr(matplotlib.backends, 'backend', 'agg')
@@ -305,9 +353,16 @@ class Matplotlib(Image, IPyWidget):
 
     def _imgshape(self, data):
         try:
-            return self._img_type._imgshape(data)
+            width, height = self._img_type._imgshape(data)
         except TypeError:
-            return self._img_type._imgshape(self, data)
+            width, height = self._img_type._imgshape(self, data)
+        if self._render_high_dpi:
+            return width // 2, height // 2
+        return width, height
+
+    @property
+    def _render_high_dpi(self) -> bool:
+        return self.high_dpi and self.format == 'png'
 
     def _format_html(
         self, src: str, width: str | None = None, height: str | None = None
@@ -338,7 +393,15 @@ class Matplotlib(Image, IPyWidget):
         return model
 
     def _initialize_canvas(self, canvas):
-        canvas._device_pixel_ratio = 2 if self.high_dpi else 1
+        # ipympl's frontend sizes the canvas by the browser's device pixel
+        # ratio, so the figure must be drawn at that ratio times the dpi.
+        # The frontend's own ratio message does not reach the server, so
+        # take the ratio from the browser info. Matplotlib scales the
+        # figure dpi from _original_dpi.
+        canvas.figure._original_dpi = self.dpi
+        browser = state.browser_info
+        ratio = browser.device_pixel_ratio if browser else None
+        canvas._handle_set_device_pixel_ratio(ratio or 1)
         canvas._handle_message(None, {'type': 'initialized'}, None)
 
     def _update(self, ref: str, model: Model) -> None:
@@ -348,7 +411,8 @@ class Matplotlib(Image, IPyWidget):
             return
         manager = self._managers[ref]
         if self.object is not manager.canvas.figure:
-            self.object.set_dpi(self.dpi)
+            self.object._original_dpi = self.dpi
+            self.object.set_dpi(self.dpi * manager.canvas.device_pixel_ratio)
             self.object.patch.set_alpha(0)
             manager.canvas.figure = self.object
             self.object.set_canvas(manager.canvas)
@@ -380,7 +444,7 @@ class Matplotlib(Image, IPyWidget):
             format=self.format,
             facecolor=obj.get_facecolor(),
             edgecolor=obj.get_edgecolor(),
-            dpi=self.dpi,
+            dpi=self.dpi * 2 if self._render_high_dpi else self.dpi,
             bbox_inches=bbox_inches
         )
         value = b.getvalue()

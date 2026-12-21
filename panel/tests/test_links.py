@@ -4,17 +4,21 @@ try:
 except ImportError:
     hv = None
 
+import threading
 import typing as t
 
 import param
 import pytest
 
+from bokeh.models import Div
 from bokeh.plotting import figure
 
 from panel.custom import JSComponent
+from panel.io.state import set_curdoc
 from panel.layout import Row
-from panel.links import Callback, Link
+from panel.links import Callback, CallbackGenerator, Link
 from panel.pane import Bokeh, HoloViews
+from panel.reactive import Reactive
 from panel.tests.util import hv_available
 from panel.util.warnings import PanelUserWarning
 from panel.widgets import (
@@ -494,3 +498,162 @@ def test_tabulator_jslink_skips_missing_value(dataframe, document, comm):
     table_model = table._models[root.ref['id']][0]
     assert 'change:value' not in table_model.js_property_callbacks
     assert 'value' not in table_model.js_property_callbacks
+
+
+def test_tabulator_jscallback_selection_registers_selection_event(dataframe, document, comm):
+    table = Tabulator(value=dataframe)
+    table.jscallback(selection="console.log('selected')")
+
+    root = table.get_root(document, comm)
+
+    model = table._models[root.ref['id']][0]
+    assert 'selection-change' in model.js_event_callbacks
+
+
+def test_jscallback_python_only_parameter_raises(dataframe, document, comm):
+    table = Tabulator(value=dataframe)
+    table.jscallback(row_height="console.log('height')")
+
+    with pytest.raises(ValueError, match="only available in Python"):
+        table.get_root(document, comm)
+
+
+class RenamedPane(Reactive):
+
+    selection = param.List(default=[])
+
+    _rename = {'selection': 'indices'}
+
+    def _get_model(self, doc, root=None, parent=None, comm=None):
+        model = Div()
+        root = root or model
+        self._models[root.ref['id']] = (model, parent)
+        return model
+
+
+def test_controls_jslink_tolerates_missing_renamed_property():
+    pane = RenamedPane()
+    controls = pane.controls(['selection'])
+
+    with pytest.warns(PanelUserWarning, match="non-existent property 'indices'"):
+        Row(controls, pane).get_root()
+
+
+def test_user_jslink_raises_on_missing_renamed_property(monkeypatch):
+    monkeypatch.setattr(CallbackGenerator, 'error', True)
+    pane = RenamedPane()
+    widget = TextInput()
+    widget.jslink(pane, value='selection', bidirectional=True)
+
+    with pytest.raises(ValueError, match="non-existent property 'indices'"):
+        Row(widget, pane).get_root()
+
+
+def test_jslink_deduplicates_only_matching_targets_and_parameters():
+    source, target, other = TextInput(), TextInput(), TextInput()
+    first = source.jslink(target, value='value')
+    snapshot = Callback.registry[source]
+    source.jslink(target, value='value')
+    second = source.jslink(other, value='value')
+    third = source.jslink(target, value='value', bidirectional=True)
+
+    assert snapshot == [first]
+    assert Callback.registry[source] == [first, second, third]
+
+
+def test_targetless_callbacks_register_independently():
+    source, target = TextInput(), TextInput()
+    first = source.jscallback(value='console.log(cb_obj.value)')
+    link = source.jslink(target, value='value')
+    second = source.jscallback(value='console.log(cb_obj.value)')
+
+    assert Callback.registry[source] == [first, link, second]
+
+
+def test_unrelated_views_do_not_compare_link_targets(document, comm):
+    comparisons = []
+
+    class Target(TextInput):
+        def __eq__(self, other):
+            comparisons.append(other)
+            return self is other
+
+        __hash__ = object.__hash__
+
+    source, target = TextInput(), Target()
+    source.jslink(target, value='value')
+    row = Row(TextInput())
+    root = row.get_root(document, comm)
+    comparisons.clear()
+    Callback._process_callbacks(row, root, changed=row)
+
+    assert not comparisons
+
+
+def test_link_to_child_appended_to_layout(document, comm):
+    from panel.widgets import IntSlider
+
+    source, target = IntSlider(), IntSlider()
+    source.jslink(target, value='value')
+    row = Row(source)
+    model = row.get_root(document, comm)
+    with set_curdoc(document):
+        row.append(target)
+
+    ref = model.ref['id']
+    assert 'change:value' in source._models[ref][0].js_property_callbacks
+
+
+def test_appending_unlinked_children_skips_link_processing(document, comm, monkeypatch):
+    from panel.widgets import IntSlider
+
+    source, target = IntSlider(), IntSlider()
+    source.jslink(target, value='value')
+    row = Row(source, target)
+    row.get_root(document, comm)
+    processed = []
+    monkeypatch.setattr(Callback, '_callbacks', {
+        k: (lambda *args, cb=cb, **kwargs: processed.append(1) or cb(*args, **kwargs))
+        for k, cb in Callback._callbacks.items()
+    })
+    with set_curdoc(document):
+        row.append(Div(text='unlinked'))
+
+    assert not processed
+
+
+def test_process_callbacks_while_other_session_links(document, comm, monkeypatch):
+    source, target, other = TextInput(), TextInput(), TextInput()
+    row = Row(source, target)
+    root = row.get_root(document, comm)
+    link = source.jslink(target, value='value')
+
+    def register_during_lookup():
+        other.jslink(target, value='value')
+        return target
+
+    monkeypatch.setattr(link, '_target', register_during_lookup)
+    Callback._process_callbacks(row, root, changed=row)
+
+    assert other in Callback.registry
+    callbacks = root.children[0].js_property_callbacks['change:value']
+    assert callbacks[0].args['target'] is root.children[1]
+
+
+def test_concurrent_jslink_on_shared_source_keeps_all_links():
+    n_threads = 8
+    for _ in range(50):
+        source = TextInput()
+        targets = [TextInput() for _ in range(n_threads)]
+        barrier = threading.Barrier(n_threads, timeout=5)
+
+        def link(target, source=source, barrier=barrier):
+            barrier.wait()
+            source.jslink(target, value='value')
+
+        threads = [threading.Thread(target=link, args=(t,)) for t in targets]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        assert len(Callback.registry[source]) == n_threads

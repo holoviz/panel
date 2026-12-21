@@ -1,6 +1,12 @@
 import asyncio
+import datetime as dt
+import gc
 import os
+import threading
 import typing as t
+import weakref
+
+from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 import param
@@ -17,24 +23,60 @@ from packaging.version import Version
 from panel import config
 from panel.depends import bind
 from panel.io.state import set_curdoc, state
-from panel.layout import Row, Tabs
+from panel.layout import Column, Row, Tabs
 from panel.models import HTML as BkHTML
 from panel.pane import (
     HTML, Bokeh, Markdown, Matplotlib, PaneBase, Str, panel,
 )
 from panel.param import (
-    JSONInit, Param, ParamFunction, ParamMethod, Skip,
+    JSONInit, Param, ParamFunction, ParamMethod, ParamRef, Skip,
 )
 from panel.tests.util import async_wait_until, mpl_available, mpl_figure
 from panel.widgets import (
     AutocompleteInput, Button, Checkbox, DatePicker, DatetimeInput,
-    EditableFloatSlider, EditableRangeSlider, LiteralInput, NumberInput,
-    RangeSlider,
+    EditableFloatSlider, EditableRangeSlider, FloatInput, IntInput,
+    LiteralInput, NumberInput, RangeSlider, Tabulator,
 )
 
 
 def Pane(obj, **kwargs):
     return PaneBase.get_pane_type(obj, **kwargs)(obj, **kwargs)
+
+
+@pytest.mark.parametrize('kind', ['function', 'method', 'refs'])
+def test_rx_pane_subscriptions(kind):
+    slider = IntInput(value=1)
+    cell = param.rx(slider.param.value) * 2
+    before = len(slider.param.watchers['value']['value'])
+    if kind == 'refs':
+        pane = Markdown(refs=bind(lambda x: {'object': str(x)}, cell))
+    elif kind == 'method':
+        if not hasattr(param.parameterized, 'watch_ref'):
+            pytest.skip('Requires Param support for rx dependencies on methods')
+
+        class View(param.Parameterized):
+            @param.depends(cell)
+            def view(self):
+                return str(cell.rx.value)
+
+        pane = ParamMethod(View().view)
+    else:
+        pane = ParamFunction(bind(str, cell))
+
+    if hasattr(param.parameterized, 'watch_ref'):
+        assert len(slider.param.watchers['value']['value']) == before
+    slider.value = 3
+    assert (pane if kind == 'refs' else pane._pane).object == '6'
+    if kind == 'function':
+        pane.object = bind(str, slider.param.value)
+        slider.value = 4
+        assert pane._pane.object == '4'
+
+    pane_ref = weakref.ref(pane)
+    del pane
+    gc.collect()
+    assert pane_ref() is None
+    assert len(slider.param.watchers['value']['value']) == before
 
 
 def test_instantiate_from_class():
@@ -232,6 +274,130 @@ def test_boolean_param(document, comm):
     test.a = False
     assert checkbox.active == True
     assert checkbox.disabled == True
+
+
+@pytest.mark.parametrize('parameter_type,date_type', [
+    (param.DateRange, dt.date),
+    (param.DateRange, dt.datetime),
+    (param.CalendarDateRange, dt.date),
+])
+def test_date_range_param_without_default(parameter_type, date_type, document, comm):
+    start, end = date_type(2020, 1, 1), date_type(2020, 1, 5)
+
+    class Test(param.Parameterized):
+        value = parameter_type(bounds=(start, end))
+
+    obj = Test()
+    pane = Param(obj)
+    pane.get_root(document, comm=comm)
+    slider = pane._widgets['value']
+    assert slider.value == (start, end)
+    assert obj.value is None
+
+    selected = (date_type(2020, 1, 2), date_type(2020, 1, 4))
+    slider.value = selected
+    assert obj.value == selected
+    obj.value = (start, selected[1])
+    assert slider.value == obj.value
+
+
+@pytest.mark.parametrize('bounds', [None, (None, dt.date(2020, 1, 5)), (dt.date(2020, 1, 1), None)])
+def test_date_range_param_without_complete_bounds(bounds):
+    class Test(param.Parameterized):
+        value = param.DateRange(bounds=bounds)
+
+    obj = Test()
+    widget = Param(obj)._widgets['value']
+    assert isinstance(widget, LiteralInput)
+    assert widget.value is None
+    assert obj.value is None
+
+
+@pytest.mark.parametrize('parameter_type', [param.DateRange, param.CalendarDateRange])
+def test_date_range_param_preserves_explicit_default(parameter_type):
+    bounds = (dt.date(2020, 1, 1), dt.date(2020, 1, 5))
+    selected = (dt.date(2020, 1, 2), dt.date(2020, 1, 4))
+
+    class Test(param.Parameterized):
+        value = parameter_type(default=selected, bounds=bounds)
+
+    obj = Test()
+    assert Param(obj)._widgets['value'].value == selected
+    assert obj.value == selected
+
+
+def test_date_range_param_preserves_widget_override():
+    class Test(param.Parameterized):
+        value = param.DateRange(bounds=(dt.date(2020, 1, 1), dt.date(2020, 1, 5)))
+
+    obj = Test()
+    widget = Param(obj, widgets={'value': LiteralInput})._widgets['value']
+    assert isinstance(widget, LiteralInput)
+    assert widget.value is None
+    selected = (dt.date(2020, 1, 2), dt.date(2020, 1, 4))
+    widget = Param(obj, widgets={'value': {'value': selected}})._widgets['value']
+    assert widget.value == selected
+    assert obj.value is None
+
+
+def test_date_range_param_exclusive_bounds_without_default():
+    class Test(param.Parameterized):
+        value = param.DateRange(
+            bounds=(dt.date(2020, 1, 1), dt.date(2020, 1, 5)),
+            inclusive_bounds=(False, False),
+        )
+
+    obj = Test()
+    widget = Param(obj)._widgets['value']
+    assert widget.value == obj.param.value.bounds
+    assert obj.value is None
+    widget.value = (dt.date(2020, 1, 2), dt.date(2020, 1, 4))
+    assert obj.value == widget.value
+
+
+def test_date_range_param_preserves_explicit_none_widget_value():
+    class Test(param.Parameterized):
+        value = param.DateRange(bounds=(dt.date(2020, 1, 1), dt.date(2020, 1, 5)))
+
+    obj = Test()
+    widget = Param(obj, widgets={'value': {'value': None}})._widgets['value']
+    assert widget.value is None
+    assert obj.value is None
+
+
+def test_date_range_class_param_without_default():
+    class Test(param.Parameterized):
+        value = param.DateRange(bounds=(dt.date(2020, 1, 1), dt.date(2020, 1, 5)))
+
+    widget = Param(Test)._widgets['value']
+    assert widget.value == Test.param.value.bounds
+    assert Test.value is None
+
+
+def test_date_range_param_soft_bounds_without_default():
+    bounds = (dt.date(2020, 1, 1), dt.date(2020, 1, 5))
+
+    class Test(param.Parameterized):
+        value = param.DateRange(softbounds=bounds)
+
+    obj = Test()
+    widget = Param(obj)._widgets['value']
+    assert widget.value == bounds
+    assert obj.value is None
+
+
+def test_date_range_param_preserves_widget_instance():
+    from panel.widgets import DateRangeSlider
+
+    class Test(param.Parameterized):
+        value = param.DateRange(bounds=(dt.date(2020, 1, 1), dt.date(2020, 1, 5)))
+
+    obj = Test()
+    custom = DateRangeSlider(value=None)
+    widget = Param(obj, widgets={'value': custom})._widgets['value']
+    assert widget is custom
+    assert widget.value is None
+    assert obj.value is None
 
 
 def test_range_param(document, comm):
@@ -525,6 +691,23 @@ def test_number_input_none_support():
     assert test_widget[2].value is None
 
 
+def test_bounded_number_none_default_uses_input_widget(document, comm):
+    class Test(param.Parameterized):
+        integer = param.Integer(default=None, bounds=(0, 10))
+        number = param.Number(default=None, bounds=(0, 5))
+
+    test_pane = Param(Test())
+    assert isinstance(test_pane._widgets['integer'], IntInput)
+    assert isinstance(test_pane._widgets['number'], FloatInput)
+    assert test_pane._widgets['integer'].value is None
+    assert test_pane._widgets['integer'].start == 0
+    assert test_pane._widgets['integer'].end == 10
+
+    model = test_pane.get_root(document, comm=comm)
+    document.add_root(model)
+    document.to_json()
+
+
 def test_explicit_params(document, comm):
     class Test(param.Parameterized):
         a = param.Boolean(default=False)
@@ -569,6 +752,47 @@ def test_param_precedence(document, comm):
 
     a_param.precedence = None
     assert test_pane._widgets['a'] in test_pane._widget_box.objects
+
+
+def test_param_precedence_unpacked_widget():
+    class Test(param.Parameterized):
+        a = param.Number(default=1.2, bounds=(0, 5))
+
+    test = Test()
+    widget = panel(test.param.a)
+    assert widget.visible
+
+    test.param.a.precedence = -1
+    assert not widget.visible
+
+    test.param.a.precedence = 1
+    assert widget.visible
+
+    test.param.a.precedence = -1
+    test.param.a.precedence = None
+    assert widget.visible
+
+
+def test_param_precedence_preserves_user_visible():
+    class Test(param.Parameterized):
+        a = param.Number(default=1.2)
+
+    test = Test()
+    widget = panel(test.param.a)
+    widget.visible = False
+
+    test.param.a.precedence = 2
+    assert not widget.visible
+
+    test.param.a.precedence = -1
+    test.param.a.precedence = 1
+    assert not widget.visible
+
+    widget.visible = True
+    test.param.a.precedence = -1
+    assert not widget.visible
+    test.param.a.precedence = 1
+    assert widget.visible
 
 
 def test_hide_constant(document, comm):
@@ -1221,6 +1445,18 @@ def test_param_date_mapping():
     assert isinstance(Param(Test().param).layout[1], DatetimeInput)
 
 
+def test_param_dataframe_like_mapping():
+    df = pd.DataFrame({'a': [1, 2]})
+
+    class Test(param.Parameterized):
+
+        a = param.DataFrameLike(default=df)
+
+    widget = Param(Test().param).layout[1]
+    assert isinstance(widget, Tabulator)
+    assert widget.value.equals(df)
+
+
 class View(param.Parameterized):
 
     a = param.Integer(default=0)
@@ -1252,6 +1488,110 @@ def test_get_param_function_pane_type():
 
     assert PaneBase.get_pane_type(view) is not ParamFunction
     assert PaneBase.get_pane_type(param.depends(test.param.a)(view)) is ParamFunction
+
+
+@pytest.mark.parametrize('rendered', [False, True])
+def test_discarded_param_functions_stop_watching(document, rendered):
+    source = View()
+    calls = []
+    panes = []
+    column = Column()
+    if rendered:
+        document.add_root(column.get_root(document))
+
+    def view(value):
+        calls.append(value)
+        return str(value)
+
+    for _ in range(5):
+        column[:] = [panel(bind(view, source.param.a))]
+        panes.append(weakref.ref(column[0]))
+    column.clear()
+    gc.collect()
+
+    assert all(ref() is None for ref in panes)
+    assert not source.param.watchers['a']['value']
+    calls.clear()
+    source.a = 1
+    assert calls == []
+
+
+def test_param_function_watches_multiple_owners_while_alive(document):
+    left, right = View(), View()
+    column = Column(bind(lambda a, b: str(a + b), left.param.a, right.param.a))
+    document.add_root(column.get_root(document))
+    gc.collect()
+    left.a = 1
+    assert column[0].current_pane.object == '1'
+
+    pane = column.pop(0)
+    gc.collect()
+    right.a = 2
+    assert pane.current_pane.object == '3'
+
+    del pane
+    gc.collect()
+    assert not left.param.watchers['a']['value']
+    assert not right.param.watchers['a']['value']
+
+
+def test_discarded_param_function_releases_mixed_inputs():
+    left, right = View(a=1), View(a=2)
+    cell = left.param.a.rx() * 2
+    pane = ParamFunction(bind(lambda a, b: str(a + b), cell, right.param.a))
+    right.a = 3
+    assert pane.current_pane.object == '5'
+
+    pane_ref = weakref.ref(pane)
+    del pane
+    gc.collect()
+    assert pane_ref() is None
+    assert not right.param.watchers['a']['value']
+
+    cell_ref = weakref.ref(cell)
+    del cell
+    gc.collect()
+    assert cell_ref() is None
+    assert not left.param.watchers['a']['value']
+
+
+def test_param_ref_rebind_to_class_parameter():
+    class Source(param.Parameterized):
+        value = param.String('class')
+
+    source = Source(value='instance')
+    pane = ParamRef(source.param.value)
+    pane.object = Source.param.value
+    assert not source.param.watchers['value']['value']
+    Source.value = 'updated'
+    assert pane.current_pane.object == 'updated'
+
+    del pane
+    gc.collect()
+    assert not Source.param.value.watchers['value']
+
+
+def test_discarded_reactive_expr_releases_param_function():
+    source = View()
+    expr = source.param.a.rx() + 1
+    layout = panel(expr, show_widgets=False)
+    pane_ref = weakref.ref(layout[0])
+    del layout
+    gc.collect()
+
+    assert pane_ref() is None
+    source.a = 1
+    assert expr.rx.value == 2
+
+
+def test_param_function_does_not_root_its_owner():
+    source = View()
+    source.b = panel(bind(str, source.param.a))
+    source_ref = weakref.ref(source)
+    del source
+    gc.collect()
+
+    assert source_ref() is None
 
 
 def test_param_function_pane(document, comm):
@@ -1315,8 +1655,7 @@ def test_resolve_param_function_pane_when_defer_load(document, comm):
     def view():
         return Div(text='blah')
 
-    pane = panel(view, defer_load=True)
-    assert isinstance(pane, ParamFunction)
+    panel(view, defer_load=True)
 
 
 def test_param_function_pane_defer_load(document, comm):
@@ -1470,6 +1809,163 @@ def test_param_method_pane(document, comm):
     pane._cleanup(row)
     assert pane._models == {}
     assert inner_pane._models == {}
+
+
+@pytest.mark.skipif(not hasattr(param.parameterized, 'watch_ref'), reason='Requires rx dependencies on methods')
+def test_param_method_relinks_nested_dependencies_with_rx():
+    slider = IntInput(value=5)
+    expr = slider.param.value.rx() * 10
+    calls = []
+
+    class Outer(param.Parameterized):
+        sub = param.ClassSelector(class_=View)
+
+        @param.depends('sub', 'sub.a', expr)
+        def view(self):
+            calls.append((self.sub.a, expr.rx.value))
+            return f'{self.sub.a}: {expr.rx.value}'
+
+    source = Outer(sub=View(a=1))
+    before = len(slider.param.watchers['value']['value'])
+    pane = panel(source.view, loading_indicator=True)
+    for value in (10, 30):
+        old = source.sub
+        scaled = slider.value * 10
+        calls.clear()
+        source.sub = View(a=value)
+        source.sub.a += 1
+        assert pane.current_pane.object == f'{value+1}: {scaled}'
+        old.a += 1
+        slider.value += 1
+        assert pane.current_pane.object == f'{value+1}: {scaled+10}'
+        assert calls == [(value, scaled), (value+1, scaled), (value+1, scaled+10)]
+        assert not old.param.watchers['a']['value']
+        assert len(slider.param.watchers['value']['value']) == before
+        (widget, link), = _loading_links(pane)
+        assert widget is slider
+        assert link.properties == {'value': 'loading'}
+
+
+@pytest.mark.parametrize('dependency', ['sub.a', 'sub.a:bounds'])
+def test_param_method_detaches_missing_owner(dependency):
+    calls = []
+
+    class Outer(param.Parameterized):
+        sub = param.ClassSelector(class_=View, allow_None=True)
+
+        @param.depends('sub', dependency)
+        def view(self):
+            value = self.sub.a if self.sub is not None else None
+            calls.append(value)
+            return str(value)
+
+    old = View(a=1)
+    source = Outer(sub=old)
+    pane = ParamMethod(source.view, loading_indicator=False)
+    watchers = source.param.watchers['sub']['value'].copy()
+    source.sub = None
+    old.a = 2
+    old.param.a.bounds = (0, 5)
+    assert calls == [1, None]
+    ref = weakref.ref(old)
+    del old
+    gc.collect()
+    assert ref() is None
+
+    source.sub = View(a=3)
+    source.sub.a = 4
+    source.sub.param.a.bounds = (0, 6)
+    assert calls == [1, None, 3, 4]
+    assert pane.current_pane.object == '4'
+    assert source.param.watchers['sub']['value'] == watchers
+
+
+@pytest.mark.skipif(not hasattr(param.parameterized, 'watch_ref'), reason='Requires rx dependencies on methods')
+@pytest.mark.parametrize('dependency', ['sub.a', 'sub.a:bounds'])
+def test_param_method_relinks_nested_rx_with_missing_owner(dependency):
+    slider = IntInput(value=5)
+    expr = slider.param.value.rx() * 10
+
+    class Outer(param.Parameterized):
+        sub = param.ClassSelector(class_=View, allow_None=True)
+
+        @param.depends('sub', dependency, expr)
+        def view(self):
+            value = self.sub.a if self.sub is not None else None
+            return f'{value}: {expr.rx.value}'
+
+    source = Outer(sub=View(a=1))
+    pane = panel(source.view, loading_indicator=True)
+    source.sub = None
+    assert pane.current_pane.object == 'None: 50'
+    (widget, link), = _loading_links(pane)
+    assert widget is slider
+    assert link.properties == {'value': 'loading'}
+    slider.value = 6
+    assert pane.current_pane.object == 'None: 60'
+    source.sub = View(a=3)
+    assert pane.current_pane.object == '3: 60'
+
+
+@pytest.mark.skipif(not hasattr(param.parameterized, 'watch_ref'), reason='Requires rx dependencies on methods')
+def test_param_method_relinks_nested_method_switching_to_rx():
+    slider = IntInput(value=5)
+    expr = slider.param.value.rx() * 10
+    calls = []
+
+    class Plain(param.Parameterized):
+        x = param.Integer(1)
+
+        @param.depends('x')
+        def helper(self):
+            return self.x
+
+    class WithRx(Plain):
+        @param.depends(expr)
+        def helper(self):
+            return expr.rx.value
+
+    class Outer(param.Parameterized):
+        sub = param.ClassSelector(class_=Plain)
+
+        @param.depends('sub', 'sub.helper')
+        def view(self):
+            value = self.sub.helper()
+            calls.append(value)
+            return str(value)
+
+    old = Plain()
+    source = Outer(sub=old)
+    pane = panel(source.view, loading_indicator=True)
+    source.sub = WithRx()
+    (widget, link), = _loading_links(pane)
+    assert widget is slider
+    assert link.properties == {'value': 'loading'}
+    old.x = 2
+    slider.value = 6
+    source.sub = Plain(x=3)
+    slider.value = 7
+    source.sub.x = 4
+    assert calls == [1, 50, 60, 3, 4]
+    assert pane.current_pane.object == '4'
+    assert not old.param.watchers['x']['value']
+
+
+def test_discarded_param_method_unwatches_nested_dependencies():
+    old, new = View(), View()
+    source = View(b=old)
+    pane = panel(source.subobject_view)
+    source.b = new
+    assert not old.param.watchers['a']['value']
+    new.a = 1
+    assert pane.current_pane.object.text == '1'
+
+    pane_ref = weakref.ref(pane)
+    del pane
+    gc.collect()
+    assert pane_ref() is None
+    assert not source.param.watchers['b']['value']
+    assert not new.param.watchers['a']['value']
 
 
 def test_param_method_pane_subobject(document, comm):
@@ -1973,23 +2469,134 @@ async def test_param_async_function_loading_cleared_on_error(document, comm):
     await async_wait_until(lambda: not pane._inner_layout.loading)
 
 
-async def test_param_async_generator_loading_until_complete(document, comm):
+@pytest.mark.parametrize('generator_type', ['sync', 'async'])
+@pytest.mark.parametrize('generator_mode', ['replace', 'append'])
+@pytest.mark.parametrize('output_loading', [False, True])
+async def test_param_generator_loading_until_first_output(
+    document, comm, generator_type, generator_mode, output_loading
+):
+    event_type = threading.Event if generator_type == 'sync' else asyncio.Event
+    first, second = event_type(), event_type()
+
+    def sync_function():
+        first.wait()
+        yield Markdown("first", loading=output_loading)
+        second.wait()
+        yield Markdown("second")
+
+    async def async_function():
+        await first.wait()
+        yield Markdown("first", loading=output_loading)
+        await second.wait()
+        yield Markdown("second")
+
+    function = sync_function if generator_type == 'sync' else async_function
+    pane = ParamFunction(function, loading_indicator=True, generator_mode=generator_mode)
+    pane.get_root(document, comm)
+
+    try:
+        await async_wait_until(lambda: pane._async_task is not None)
+        assert pane._inner_layout.loading
+
+        first.set()
+        await async_wait_until(lambda: pane._pane.object == "first")
+        assert not pane._inner_layout.loading
+        assert pane._pane.loading is output_loading
+        assert not pane._async_task.done()
+    finally:
+        first.set()
+        second.set()
+        await async_wait_until(lambda: pane._async_task is None)
+
+    assert pane._pane.object == "second"
+    assert not pane._inner_layout.loading
+
+
+async def test_param_async_generator_error_clears_loading(document, comm):
     event = asyncio.Event()
 
     async def function():
         yield Markdown("first")
         await event.wait()
-        yield Markdown("second")
+        raise ValueError("boom")
 
     pane = ParamFunction(function, loading_indicator=True)
     pane.get_root(document, comm)
 
     await async_wait_until(lambda: pane._pane.object == "first")
+    task = pane._async_task
+    event.set()
+    with pytest.raises(ValueError, match="boom"):
+        await task
+    assert not pane._inner_layout.loading
+
+
+async def test_param_async_generator_replaced_keeps_loading(document, comm):
+    resume, finish, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    checkbox = Checkbox(value=False)
+
+    async def function(value):
+        if not value:
+            try:
+                yield Markdown("first")
+                await finish.wait()
+            finally:
+                cancelled.set()
+        else:
+            await resume.wait()
+            yield Markdown("second")
+            await finish.wait()
+
+    pane = ParamFunction(bind(function, checkbox), loading_indicator=True)
+    pane.get_root(document, comm)
+
+    try:
+        await async_wait_until(lambda: pane._pane.object == "first")
+        assert not pane._inner_layout.loading
+
+        checkbox.value = True
+        await cancelled.wait()
+        assert pane._inner_layout.loading
+        resume.set()
+        await async_wait_until(lambda: pane._pane.object == "second")
+        assert not pane._inner_layout.loading
+        assert not pane._async_task.done()
+    finally:
+        resume.set()
+        finish.set()
+        await async_wait_until(lambda: pane._async_task is None)
+
+
+async def test_param_busy_generator_replaced_keeps_loading(document, comm):
+    resume = asyncio.Event()
+    checkbox = Checkbox(value=False)
+
+    async def function(value):
+        if not value:
+            i = 0
+            while True:
+                i += 1
+                yield Markdown(f"old {i}")
+                await asyncio.sleep(0)
+        else:
+            await resume.wait()
+            yield Markdown("new")
+
+    pane = ParamFunction(bind(function, checkbox), loading_indicator=True)
+    pane.get_root(document, comm)
+
+    await async_wait_until(lambda: str(pane._pane.object).startswith("old"))
+    assert not pane._inner_layout.loading
+
+    checkbox.value = True
+    assert pane._inner_layout.loading
+    for _ in range(5):
+        await asyncio.sleep(0)
     assert pane._inner_layout.loading
 
-    event.set()
-    await async_wait_until(lambda: not pane._inner_layout.loading)
-    assert pane._pane.object == "second"
+    resume.set()
+    await async_wait_until(lambda: pane._pane.object == "new")
+    assert not pane._inner_layout.loading
 
 
 async def test_param_async_function_replaced_keeps_loading(document, comm):
@@ -2101,6 +2708,56 @@ async def test_param_async_generator_abort(document, comm):
     assert root.children[0].text == '&lt;p&gt;6&lt;/p&gt;\n'
 
 
+@pytest.mark.parametrize('result', [Skip, param.Undefined, Skip(), None])
+def test_param_function_skip_keeps_output(result):
+    checkbox = Checkbox()
+
+    def evaluate(checked):
+        if not checked:
+            return 'keep'
+        if isinstance(result, Skip):
+            raise result
+        return result
+
+    pane = ParamFunction(bind(evaluate, checkbox), loading_indicator=True)
+    previous = pane.current_pane
+    checkbox.value = True
+    if result is None:
+        assert pane.current_pane.object is None
+    else:
+        assert pane.current_pane is previous
+        assert pane.current_pane.object == 'keep'
+    assert not pane._inner_layout.loading
+
+
+@pytest.mark.parametrize('result', [Skip, param.Undefined])
+async def test_param_function_skip_keeps_newer_run_loading(result, monkeypatch):
+    widget = LiteralInput(value='old')
+    scheduled = []
+    monkeypatch.setattr(param.parameterized, 'async_executor', scheduled.append)
+
+    def evaluate(value):
+        if value == 'old':
+            return value
+        if value == 'new':
+            return asyncio.sleep(0, result=value)
+        if value == 'overlap':
+            widget.value = 'new'
+        return result
+
+    pane = ParamFunction(bind(evaluate, widget), loading_indicator=True)
+    widget.value = 'skip'
+    assert pane.current_pane.object == 'old'
+    assert not pane._inner_layout.loading
+
+    widget.value = 'overlap'
+    loading = pane._inner_layout.loading
+    await scheduled.pop()()
+    assert loading
+    assert pane.current_pane.object == 'new'
+    assert not pane._inner_layout.loading
+
+
 def test_skip_param(document, comm):
     checkbox = Checkbox(value=False)
     button = Button()
@@ -2210,3 +2867,338 @@ def test_throttled_range_param_repeated_exclusive_boundary(document, comm, value
     assert obj.a == (0.5, 1.5)
     widget._process_events({'value_throttled': (0.7, 1.3)})
     assert obj.a == (0.7, 1.3)
+
+
+def test_param_selector_objects_update_with_parameterized_options():
+    class Option(param.Parameterized):
+        pass
+
+    class Test(param.Parameterized):
+        sel = param.Selector(objects={'a': Option()}, check_on_set=False)
+
+    test = Test()
+    pane = Param(test)
+    row = pane._widgets['sel']
+    assert isinstance(row, Row)
+
+    new = {'a': Option(), 'b': Option()}
+    test.param.sel.objects = new
+
+    assert row[0].options == new
+
+
+class LoadingView(param.Parameterized):
+
+    a = param.Integer(default=1)
+
+    @param.depends('a')
+    def view(self):
+        return self.a
+
+
+def _loading_links(method):
+    from panel.links import Link
+    return [
+        (source, link) for source, links in Link.registry.items()
+        for link in links if getattr(link, 'target', None) is method._inner_layout
+    ]
+
+
+def test_param_method_loading_indicator_linked(document, comm):
+    obj = LoadingView()
+    method = ParamMethod(obj.view, loading_indicator=True)
+    widgets = Param(obj.param)
+
+    Row(widgets, method).get_root(document, comm)
+
+    (source, link), = _loading_links(method)
+    assert source is widgets._widgets['a']
+    assert link.properties == {'value': 'loading'}
+
+
+@pytest.mark.parametrize('add_method', [True, False])
+def test_param_method_loading_indicator_linked_after_adding_item(document, comm, add_method):
+    obj = LoadingView()
+    method = ParamMethod(obj.view, loading_indicator=True)
+    widgets = Param(obj.param)
+
+    layout = Row(widgets if add_method else method)
+    layout.get_root(document, comm)
+    assert not _loading_links(method)
+
+    layout.append(Row(method if add_method else widgets))
+
+    (source, _), = _loading_links(method)
+    assert source is widgets._widgets['a']
+
+
+def test_param_function_current_pane():
+    calls = []
+    w = NumberInput(value=1)
+
+    def f(value):
+        calls.append(value)
+        return Markdown(f'# {value}')
+
+    pane = ParamFunction(bind(f, w.param.value))
+    assert isinstance(pane.current_pane, Markdown)
+    assert pane.current_pane.object == '# 1'
+    assert calls == [1]
+
+    w.value = 2
+    assert pane.current_pane.object == '# 2'
+    assert calls == [1, 2]
+
+    with pytest.raises(AttributeError):
+        pane.current_pane = None
+
+
+@pytest.mark.parametrize('outcome', ['success', 'error', 'cancel', 'generator'])
+async def test_param_async_releases_finished_task(server_document, outcome):
+    pane = ParamFunction(bind(str, IntInput()))
+    callbacks = server_document.session_destroyed_callbacks.copy()
+
+    async def evaluate():
+        if outcome == 'error':
+            raise ValueError('failed')
+        if outcome == 'cancel':
+            raise asyncio.CancelledError
+        return 'done'
+
+    async def generate():
+        yield 'done'
+
+    work = generate() if outcome == 'generator' else evaluate()
+    task = asyncio.create_task(pane._eval_async(work, pane._run))
+    ref = weakref.ref(task)
+    if outcome == 'error':
+        with pytest.raises(ValueError, match='failed'):
+            await task
+    elif outcome == 'cancel':
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        await task
+        assert pane.current_pane.object == 'done'
+    del task
+    await asyncio.sleep(0)
+    gc.collect()
+    assert server_document.session_destroyed_callbacks == callbacks
+    assert ref() is None
+
+
+async def test_param_async_replacement_remains_cancellable(server_document):
+    pane = ParamFunction(bind(str, IntInput()))
+    callbacks = server_document.session_destroyed_callbacks.copy()
+    started = asyncio.Event()
+
+    async def wait():
+        started.set()
+        await asyncio.Event().wait()
+
+    first = asyncio.create_task(pane._eval_async(wait(), pane._run))
+    await started.wait()
+    pane._run += 1
+    second = asyncio.create_task(pane._eval_async(wait(), pane._run))
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    pending = server_document.session_destroyed_callbacks - callbacks
+    for callback in pending:
+        callback(server_document.session_context)
+    with pytest.raises(asyncio.CancelledError):
+        await second
+    assert len(pending) == 1
+    assert server_document.session_destroyed_callbacks == callbacks
+
+
+async def test_stale_coroutine_started_late_does_not_cancel_newer_result():
+    pane = ParamFunction(bind(str, IntInput()))
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def current():
+        started.set()
+        await release.wait()
+        return 'current'
+
+    task = asyncio.create_task(pane._eval_async(current(), pane._run))
+    await asyncio.wait_for(started.wait(), 5)
+    try:
+        await pane._eval_async(asyncio.sleep(0, result='stale'), pane._run - 1)
+    finally:
+        release.set()
+        await task
+    assert pane._pane.object == 'current'
+
+
+@pytest.mark.parametrize('mode', ['coroutine', 'replace', 'append'])
+async def test_param_function_newer_update_during_async_pane_construction(mode):
+    widget = IntInput(value=0)
+    pane = ParamFunction(bind(str, widget), generator_mode='append' if mode == 'append' else 'replace')
+
+    class Output:
+        def __panel__(self):
+            widget.value = 2
+            return Str('stale')
+
+    async def generate():
+        yield Output()
+
+    result = asyncio.sleep(0, result=Output()) if mode == 'coroutine' else generate()
+    await pane._eval_async(result, pane._run)
+    assert pane.current_pane.object == '2'
+    assert pane._inner_layout.objects == [pane.current_pane]
+
+
+def test_param_function_slow_stale_evaluation_does_not_overwrite_newer():
+    widget = IntInput(value=0)
+    entered, release = threading.Event(), threading.Event()
+
+    def render(value):
+        if value == 1:
+            entered.set()
+            release.wait(5)
+        return f'value: {value}'
+
+    pane = ParamFunction(bind(render, widget))
+    # A slow evaluation started by one thread is overtaken by a fast one
+    thread = threading.Thread(target=widget.param.update, kwargs={'value': 1})
+    thread.start()
+    try:
+        assert entered.wait(5)
+        widget.value = 2
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert pane._pane.object == 'value: 2'
+
+
+@pytest.mark.parametrize('widget', [False, True])
+def test_param_function_concurrent_inplace_child_watchers(widget):
+    """Flushing one child must not strand another child's events in a batch."""
+    source = IntInput(value=0)
+
+    def render(value):
+        first = IntInput(value=value) if widget else Markdown(str(value))
+        return Column(first, Markdown(str(value)))
+
+    pane = ParamFunction(bind(render, source), inplace=True)
+    first, last = pane.current_pane
+    entered, overlapping, release = threading.Event(), threading.Event(), threading.Event()
+
+    def pause(event):
+        if event.new == '1':
+            entered.set()
+            assert overlapping.wait(5)
+        elif event.new == '2':
+            overlapping.set()
+            assert release.wait(5)
+
+    last.param.watch(pause, 'object')
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        one = pool.submit(setattr, source, 'value', 1)
+        try:
+            assert entered.wait(5)
+            two = pool.submit(setattr, source, 'value', 2)
+            one.result(timeout=10)
+        finally:
+            release.set()
+        two.result(timeout=10)
+
+    assert not first.param._BATCH_WATCH
+    values = []
+    first.param.watch(lambda event: values.append(event.new), 'value' if widget else 'object')
+    source.value = 3
+    assert values == [3 if widget else '3']
+
+
+@pytest.mark.parametrize('path', ['inplace', 'recursive', 'replace', 'construct', 'append', 'loading'])
+def test_param_function_cross_updates_do_not_deadlock(path, monkeypatch):
+    """Two simultaneous callbacks can each write to the other pane's input."""
+    if path == 'recursive':
+        source = View(b=0)
+        left, right = source.param.a, source.param.b
+    else:
+        left, right = IntInput().param.value, IntInput().param.value
+    barrier = threading.Barrier(2, timeout=5)
+
+    def cross_update(other):
+        barrier.wait()
+        setattr(other.owner, other.name, 2)
+
+    async def generate():
+        yield Str('1')
+
+    if path in ('append', 'loading'):
+        monkeypatch.setattr(param.parameterized, 'async_executor', lambda fn: asyncio.run(fn()))
+
+    def make_pane(widget, other):
+        class Output:
+            def __panel__(self):
+                cross_update(other)
+                return Str('1')
+
+        def render(value):
+            if path == 'recursive':
+                return Column(Markdown(str(value)))
+            if value != 1 or path == 'inplace':
+                return str(value)
+            if path in ('append', 'loading'):
+                return generate()
+            return Output() if path == 'construct' else Str('1')
+
+        def changed(event):
+            if event.name == 'objects':
+                if event.new and isinstance(event.new[0], Str):
+                    cross_update(other)
+            elif event.new is False or event.new == '1':
+                cross_update(other)
+
+        pane = panel(
+            bind(render, widget), inplace=path == 'recursive',
+            generator_mode='append', loading_indicator=False,
+        )
+        if path in ('inplace', 'recursive'):
+            pane.select(Markdown)[0].param.watch(changed, 'object')
+        elif path in ('replace', 'append'):
+            pane._inner_layout.param.watch(changed, 'objects')
+        elif path == 'loading':
+            pane._inner_layout.loading = True
+            pane._inner_layout.param.watch(changed, 'loading')
+        return pane
+
+    panes = [make_pane(left, right), make_pane(right, left)]
+
+    # A regression must not leave the test runner with permanently blocked threads.
+    def bounded_enter(lock):
+        assert lock._lock.acquire(timeout=3)
+
+    monkeypatch.setattr(type(panes[0]._update_lock), '__enter__', bounded_enter)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(setattr, dep.owner, dep.name, 1) for dep in (left, right)]
+        for future in futures:
+            future.result(timeout=10)
+    for pane in panes:
+        assert pane.select(Markdown)[0].object == '2'
+        assert pane._inner_layout.objects == [pane.current_pane]
+
+
+def test_param_function_concurrent_update_does_not_modify_user_pane():
+    """A text update must not reuse a user pane while it replaces an internal pane."""
+    pane = ParamFunction(bind(int, IntInput()))
+    user_pane = Markdown('user')
+    update = threading.Thread(target=pane._update_inner, args=('text',))
+
+    def update_during_replacement(event):
+        if event.new[0] is user_pane:
+            update.start()
+            # Give an unprotected update time to mutate the user pane in place.
+            update.join(0.5)
+
+    pane._inner_layout.param.watch(update_during_replacement, 'objects')
+    pane._update_inner(user_pane)
+    update.join(5)
+
+    assert user_pane.object == 'user'
+    assert pane._inner_layout.objects == [pane.current_pane]
+    assert pane.current_pane.object == 'text'

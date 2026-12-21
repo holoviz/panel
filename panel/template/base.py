@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import typing as t
 import uuid
 
@@ -67,6 +68,9 @@ _server_info: str = (
 )
 
 FAVICON_URL: str = "/static/extensions/panel/images/favicon.ico"
+
+# Guards adding the design hook to render items shared between sessions
+_HOOKS_LOCK = threading.Lock()
 
 
 class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, ResourceComponent):
@@ -174,7 +178,7 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         spacer = '\n    '
         objs = spacer.join([
             f'[{name}] {obj.__repr__(1)}'  # type: ignore
-            for name, (obj, _) in self._render_items.items()
+            for name, (obj, _) in self._render_items.copy().items()
             if not name.startswith('_')
         ])
         return f'{type(self).__name__}{spacer}{objs}'
@@ -223,45 +227,50 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         objs, models = [], []
         stylesheets, sizing_modes = {}, {}
         tracked_models: set[Model] = set()
-        for name, (obj, tags) in self._render_items.items():
-            # Render root without pre-processing
-            with config.set(design=self.design):
+        # A single design override for every render item; config.set is
+        # expensive enough that entering it per item dominated this loop.
+        with config.set(design=self.design):
+            # The template may be shared with sessions whose callbacks
+            # change the render items while this one renders
+            for name, (obj, tags) in self._render_items.copy().items():
+                # Render root without pre-processing
                 model = obj.get_root(document, comm, preprocess=False)
-            model.name = name
-            model.tags = model.tags + [tag for tag in tags if tag not in model.tags]
-            mref = model.ref['id']
-            if isinstance(model, LayoutDOM):
-                sizing_modes[mref] = model.sizing_mode
-                if self._design._apply_hooks not in obj._hooks:
-                    obj._hooks.append(self._design._apply_hooks)
+                model.name = name
+                model.tags = model.tags + [tag for tag in tags if tag not in model.tags]
+                mref = model.ref['id']
+                if isinstance(model, LayoutDOM):
+                    sizing_modes[mref] = model.sizing_mode
+                    with _HOOKS_LOCK:
+                        if self._design._apply_hooks not in obj._hooks:
+                            obj._hooks.append(self._design._apply_hooks)
 
-                # Alias model ref with the fake root ref to ensure that
-                # pre-processor correctly operates on fake root
-                for sub in obj.select(Viewable):
-                    submodel = sub._models.get(mref)
-                    for stylesheet in getattr(sub, '_stylesheets', []):
-                        if isinstance(stylesheet, PurePath):
-                            stylesheet = str(stylesheet)
-                        if not stylesheet.endswith('.css'):
+                    # Alias model ref with the fake root ref to ensure that
+                    # pre-processor correctly operates on fake root
+                    for sub in obj.select(Viewable):
+                        submodel = sub._models.get(mref)
+                        for stylesheet in getattr(sub, '_stylesheets', []):
+                            if isinstance(stylesheet, PurePath):
+                                stylesheet = str(stylesheet)
+                            if not stylesheet.endswith('.css'):
+                                continue
+                            sts_name = f'extra_{os.path.basename(stylesheet)}'
+                            stylesheets[sts_name] = stylesheet
+                        if submodel is None:
                             continue
-                        sts_name = f'extra_{os.path.basename(stylesheet)}'
-                        stylesheets[sts_name] = stylesheet
-                    if submodel is None:
-                        continue
-                    sub._models[ref] = submodel
-                    if isinstance(sub, HoloViews) and mref in sub._plots:
-                        sub._plots[ref] = sub._plots.get(mref)
+                        sub._models[ref] = submodel
+                        if isinstance(sub, HoloViews) and mref in sub._plots:
+                            sub._plots[ref] = sub._plots.get(mref)
 
-                # Apply any template specific hooks to root
-                self._apply_root(name, model, tags)
+                    # Apply any template specific hooks to root
+                    self._apply_root(name, model, tags)
 
-                # Add document
-                obj._documents[document] = model
-                objs.append(obj)
-                models.append(model)
+                    # Add document
+                    obj._documents[document] = model
+                    objs.append(obj)
+                    models.append(model)
 
-            tracked_models |= add_to_doc(model, document, hold=bool(comm), skip=tracked_models)
-            document.on_session_destroyed(obj._server_destroy) # type: ignore
+                tracked_models |= add_to_doc(model, document, hold=bool(comm), skip=tracked_models)
+                document.on_session_destroyed(obj._server_destroy) # type: ignore
 
         # Here we ensure that the preprocessor is run across all roots
         # and set up session cleanup hooks for the fake root.
@@ -270,7 +279,13 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         col.objects = objs
         preprocess_root.children[:] = models
         preprocess_root.document = document
-        self._design.apply(col, preprocess_root, isolated=False)
+        # The design hook appended to the fake root applies the design to
+        # every render item when the root is preprocessed, so applying it
+        # explicitly as well walked the whole tree twice. Only the document
+        # theme, which the hook does not set, is applied here.
+        theme = self._design.theme
+        if theme and theme.bokeh_theme:
+            document.theme = theme.bokeh_theme
         col._preprocess(preprocess_root)
         col._documents[document] = preprocess_root
         document.on_session_destroyed(col._server_destroy) # type: ignore
@@ -285,7 +300,7 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         resources = self.resolve_resources(extras={'css': stylesheets})
         document._template_variables['template_resources'] = resources
         document._template_variables['sizing_modes'] = sizing_modes
-        document._template_variables.update(self._render_variables)
+        document._template_variables.update(self._render_variables.copy())
         return document
 
     def _repr_mimebundle_(
@@ -439,7 +454,7 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
                     tmpl_name = cls.__name__.lower()
             js_name = os.path.basename(js)
             if (BUNDLE_DIR / tmpl_name / js_name).is_file():
-                js_files[f'base_{js_name}'] = dist_path + f'bundled/{tmpl_name}/{js_name}'
+                js_files[f'base_{js_name}'] = f'{dist_path}bundled/{tmpl_name}/{js_name}{version_suffix}'
             elif isurl(js):
                 js_files[f'base_{js_name}'] = t.cast("str", js)
             elif resolve_custom_path(self, js):
@@ -567,7 +582,7 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         viewables: list(Viewable)
         """
         objects = []
-        for obj, _ in self._render_items.values():
+        for obj, _ in self._render_items.copy().values():
             objects += obj.select(selector)
         return objects
 
@@ -741,7 +756,7 @@ class BasicTemplate(BaseTemplate):
         if 'favicon' in params and isinstance(params['favicon'], PurePath):
             params['favicon'] = str(params['favicon'])
         if 'notifications' not in params and config.notifications:
-            params['notifications'] = state.notifications if state.curdoc else NotificationArea()
+            params['notifications'] = state.notifications if state.curdoc else NotificationArea(js_events=state._notification_js_events())
 
         super().__init__(template=template, **params)
         self._js_area = HTML(margin=0, width=0, height=0)
@@ -836,8 +851,8 @@ class BasicTemplate(BaseTemplate):
     def _update_busy(self) -> None:
         if self.busy_indicator:
             self._render_items['busy_indicator'] = (self.busy_indicator, [])
-        elif 'busy_indicator' in self._render_items:
-            del self._render_items['busy_indicator']
+        else:
+            self._render_items.pop('busy_indicator', None)
         self._render_variables['busy'] = self.busy_indicator is not None
 
     def _update_render_items(self, event: param.parameterized.Event) -> None:
@@ -855,8 +870,7 @@ class BasicTemplate(BaseTemplate):
         old = event.old if isinstance(event.old, list) else list(event.old.values())
         for obj in old:
             ref = f'{tag}-{str(id(obj))}'
-            if ref in self._render_items:
-                del self._render_items[ref]
+            self._render_items.pop(ref, None)
 
         new = event.new if isinstance(event.new, list) else event.new.values()
         if self._design.theme.bokeh_theme:
@@ -874,7 +888,7 @@ class BasicTemplate(BaseTemplate):
             else:
                 labels[ref] = obj.name
             self._render_items[ref] = (obj, [tag])
-        tags = [tags for _, tags in self._render_items.values()]
+        tags = [tags for _, tags in self._render_items.copy().values()]
         self._render_variables['nav'] = any('nav' in ts for ts in tags)
         self._render_variables['header'] = any('header' in ts for ts in tags)
         self._render_variables['root_labels'] = labels
@@ -966,6 +980,10 @@ class Template(BaseTemplate):
     amount of screen space a Template may given separate template
     and nb_template objects. This allows for different layouts when
     served as a standalone server and when used in the notebook.
+
+    A template is code, not data: it is rendered with the full Jinja2
+    language, can run Python on the server and is inserted into the
+    page without escaping. Never build a template from user input.
     """
 
     def __init__(
@@ -1008,6 +1026,9 @@ class Template(BaseTemplate):
         """
         Add parameters to the template, which may then be referenced
         by the given name in the Jinja2 template.
+
+        Values are inserted into the page without HTML escaping, so
+        escape untrusted strings in the template, e.g. ``{{ name | e }}``.
 
         Parameters
         ----------

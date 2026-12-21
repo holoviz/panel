@@ -44,7 +44,7 @@ options:
   --show                Open server app(s) in a browser
   --allow-websocket-origin HOST[:PORT]
                         Public hostnames which may connect to the Bokeh websocket With unix socket, the websocket origin restrictions should be enforced by the proxy.
-  --prefix PREFIX       URL prefix for Bokeh server URLs
+  --prefix PREFIX       URL prefix to serve all applications and endpoints under. Use this if a reverse proxy forwards the prefix, and --root-path if it strips it.
   --ico-path ICO_PATH   Path to a .ico file to use as the favicon.ico, or 'none' to disable favicon.ico support. If unset, a default Bokeh .ico file will be used
   --keep-alive MILLISECONDS
                         How often to send a keep-alive ping to clients, 0 to disable.
@@ -56,7 +56,8 @@ options:
                         How often to log stats
   --mem-log-frequency MILLISECONDS
                         How often to log memory usage information
-  --use-xheaders        Prefer X-headers for IP/protocol information
+  --use-xheaders        Trust the X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host and X-Forwarded-Prefix (or X-Script-Name) headers set by a reverse proxy to determine the client IP and the public URL of the server.
+  --use-forwarded-uri   With --use-xheaders, trust X-Forwarded-Uri for login redirects when a reverse proxy renames the app.
   --ssl-certfile CERTFILE
                         Absolute path to a certificate file for SSL termination
   --ssl-keyfile KEYFILE
@@ -92,6 +93,7 @@ options:
   --websocket-compression-mem-level LEVEL
                         Set the Tornado WebSocket compression mem_level
   --glob                Process all filename arguments as globs
+  --subpaths [APP ...]  Serve the applications, or the named applications, on every path below their route as well, e.g. /app/projects/alpha as well as /app, so that an app can reflect the page it shows in the URL path with pn.state.location.sync_path. Combined with --index the index application handles every path of the server that nothing else does.
   --static-dirs KEY=VALUE [KEY=VALUE ...]
                         Static directories to serve specified as key=value pairs mapping from URL route to static file directory.
   --basic-auth BASIC_AUTH
@@ -103,7 +105,7 @@ options:
   --oauth-secret OAUTH_SECRET
                         The OAuth2 secret to use
   --oauth-redirect-uri OAUTH_REDIRECT_URI
-                        The OAuth2 redirect URI
+                        The OAuth2 redirect URI. Defaults to the public URL of the server, including the --root-path and --prefix.
   --oauth-extra-params OAUTH_EXTRA_PARAMS
                         Additional parameters to use.
   --oauth-jwt-user OAUTH_JWT_USER
@@ -116,6 +118,8 @@ options:
                         Expiry off the OAuth cookie in number of days.
   --oauth-refresh-tokens OAUTH_REFRESH_TOKENS
                         Whether to automatically refresh OAuth access tokens when they expire.
+  --root-path ROOT_PATH
+                        The path a reverse proxy serves Panel on if it strips that path from the requests it forwards. Overrides the X-Forwarded-Prefix header read with --use-xheaders.
   --auth-template AUTH_TEMPLATE
                         Template to serve when user is unauthenticated.
   --basic-login-template BASIC_LOGIN_TEMPLATE
@@ -143,6 +147,15 @@ options:
   --autoreload          Whether to autoreload source when script changes.
   --num-threads NUM_THREADS
                         Whether to start a thread pool which events are dispatched to.
+  --num-loops NUM_LOOPS
+                        Experimental: serve sessions on N Tornado event loops in one process
+                        (default: 1). Each session stays on one loop. Combine with --num-threads
+                        for blocking callbacks. Terminate TLS at a reverse proxy.
+  --num-procs-mode {sticky,shared}
+                        How connections reach the --num-procs workers. 'sticky' (default) keeps
+                        the listening socket in a dispatcher process that hands each connection to
+                        a worker chosen by a worker cookie or the Bokeh session. 'shared' lets all
+                        workers accept from the shared socket.
   --setup SETUP         Path to a setup script to run before server starts.
   --liveness            Whether to add a liveness endpoint.
   --liveness-endpoint LIVENESS_ENDPOINT
@@ -172,9 +185,11 @@ Both ASGI implementations require `uvicorn` to be installed (and `fastapi` addit
 pip install uvicorn fastapi
 ```
 
+When the server runs behind a reverse proxy, `--prefix`, `--root-path`, `--use-xheaders`, `--use-forwarded-uri` and `--oauth-redirect-uri` determine the public URL Panel redirects to. See [Configuring a reverse proxy](proxy) for how they fit together.
+
 The ASGI implementations support the same options as the Tornado server, with the exception of a few options that are implemented as Tornado request handlers or rely on Tornado specific functionality, and will error out if you supply them:
 
-- `--rest-provider`, which is deprecated, see [Add custom endpoints](endpoints) for the replacement
+- `--rest-provider`, which is deprecated, see [Add custom endpoints](endpoints) for the replacement and [Serve a REST API](rest_api) for what the providers still do
 - `--enable-xsrf-cookies`
 - `--num-procs` (run multiple uvicorn processes behind a load balancer instead)
 - `--plugins` on `--server asgi`. On `--server fastapi` the plugin module must declare a FastAPI `APIRouter` instead of Tornado request handlers, see [Add custom endpoints](endpoints).

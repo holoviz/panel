@@ -45,7 +45,7 @@ function toggleLightDarkTheme(theme) {
   }
 
   href = updateURLParameter(href, 'theme', theme)
-  window.location.href = href
+  window.location.replace(href)
 }
 
 function changeLocation(href) {

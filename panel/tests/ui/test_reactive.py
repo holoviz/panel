@@ -5,8 +5,10 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
+from panel.layout import Row
 from panel.reactive import ReactiveHTML
 from panel.tests.util import serve_component, wait_until
+from panel.widgets import TextInput
 
 pytestmark = pytest.mark.ui
 
@@ -51,6 +53,23 @@ def test_reactive_html_literal_child_config_renders(page):
     serve_component(page, ReactiveLiteralChild())
 
     expect(page.locator(".reactive span")).to_have_text('icon')
+
+
+def test_reactive_html_child_tracks_widget_value(page):
+
+    class TestChild(ReactiveHTML):
+
+        child = param.Parameter(allow_refs=True)
+
+        _template = '<div id="child">${child}</div>'
+
+    source = TextInput(value='Initial')
+    serve_component(page, Row(source, TestChild(child=source)))
+
+    expect(page.get_by_text('Initial', exact=True)).to_be_visible()
+    page.get_by_role('textbox').fill('Updated')
+    page.get_by_role('textbox').press('Enter')
+    expect(page.get_by_text('Updated', exact=True)).to_be_visible()
 
 
 def test_reactive_html_click_js_event(page):
@@ -223,10 +242,8 @@ def test_reactive_html_shared_callback_reports_event_name(page):
     page.locator("[id^=i1-]").fill("y")
     page.locator("[id^=i2-]").click()
 
-    wait_until(lambda: ('i2', 'onchange') in component.events, page)
-    assert ('i2', 'onclick') in component.events
-    assert ('i1', 'onclick') in component.events
-    assert ('i1', 'onchange') in component.events
+    expected = {('i2', 'onclick'), ('i2', 'onchange'), ('i1', 'onclick'), ('i1', 'onchange')}
+    wait_until(lambda: expected <= set(component.events), page)
 
 
 def test_reactive_html_shared_callback_nested_nodes(page):

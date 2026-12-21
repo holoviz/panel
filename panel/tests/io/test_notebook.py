@@ -9,6 +9,7 @@ from bokeh.models import ImportedStyleSheet, InlineStyleSheet
 
 from panel.config import config, panel_extension
 from panel.io import resources as resources_module
+from panel.io.loading import loading_css
 from panel.io.notebook import (
     LOAD_MIME, _autoload_js, _bundled_require_path, _cdn_url_key, ipywidget,
     load_notebook, replace_inline_css, require_components,
@@ -20,7 +21,7 @@ from panel.io.resources import (
 from panel.layout import Column
 from panel.models.echarts import ECharts
 from panel.models.perspective import Perspective
-from panel.models.tabulator import DataTabulator
+from panel.models.tabulator import TABULATOR_VERSION, DataTabulator
 from panel.pane import DataFrame, Str
 from panel.widgets import TextEditor
 
@@ -135,7 +136,9 @@ def test_notebook_cdn_css_stylesheets_not_inlined_on_update(nb_loaded):
 
     pane.object = pd.DataFrame({'a': [3, 4]})
 
-    assert not any(isinstance(sts, InlineStyleSheet) for sts in model.stylesheets)
+    # Only the shared loading indicator CSS is inlined, never a CDN stylesheet
+    inlined = [sts for sts in model.stylesheets if isinstance(sts, InlineStyleSheet)]
+    assert [sts.css for sts in inlined] == [loading_css()]
 
 
 def test_notebook_inline_resources_shadow_amd_globals(monkeypatch, notebook_bootstrap):
@@ -209,7 +212,7 @@ def test_require_components_load_bundled_copies(monkeypatch, jupyter_endpoint, n
     paths = next(config['paths'] for config in configs if 'tabulator' in config['paths'])
     bundled, original = paths['tabulator']
     dist = '/panel-preview/static/extensions/panel/' if notebook else CDN_DIST
-    assert bundled == f'{dist}bundled/datatabulator/tabulator-tables@6.4.0/dist/js/tabulator.min'
+    assert bundled == f'{dist}bundled/datatabulator/tabulator-tables@{TABULATOR_VERSION}/dist/js/tabulator.min'
     assert original == DataTabulator.__js_require__['paths']['tabulator']
     assert f'{bundled}.js' in require_skip
     assert 'tabulator' in requirements
@@ -566,10 +569,13 @@ def test_notebook_esm_bundle_uses_jupyter_extension_endpoint(
 
     class BundledComponent(JSComponent):
         _bundle = bundle
+        _esm_externals = ['external']
+        _importmap = {'imports': {'external': '/external.js'}}
 
     with config.set(inline=False):
         model = BundledComponent().get_root(document, comm)
 
+    assert model.importmap == BundledComponent._importmap
     url = '/panel-preview/static/extensions/panel-test-ext/test.bundle'
     assert model.bundle == 'url'
     assert model.esm == f'{url}.js'
@@ -613,7 +619,7 @@ def test_notebook_esm_bundle_respects_render_esm_override(
     assert url_model.bundle == 'url'
     assert url_model.esm == '/panel-preview/static/extensions/panel-test-ext/test.bundle.js?abc'
     assert source_model.bundle not in (None, 'url')
-    assert source_model.esm == 'export function render() {}'
+    assert source_model.esm.source == 'export function render() {}'
     assert source_model.css_bundle is None
 
 

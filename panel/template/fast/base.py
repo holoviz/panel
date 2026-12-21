@@ -89,8 +89,18 @@ class FastBaseTemplate(BasicTemplate):
         theme_arg = state.session_args.get("theme", None)
         if not theme_arg:
             return
-        theme_arg = theme_arg[0].decode("utf-8")
-        return theme_arg.strip("'").strip('"')
+        theme_arg = theme_arg[0].decode("utf-8", "replace").strip("'").strip('"')
+        return theme_arg if theme_arg in THEMES else None
+
+    def resolve_resources(
+        self,
+        cdn: bool | t.Literal['auto'] = 'auto',
+        extras: dict[str, dict[str, str]] | None = None
+    ):
+        resources = super().resolve_resources(cdn=cdn, extras=extras)
+        if self.font_url:
+            resources['css']['font_url'] = self.font_url
+        return resources
 
     def _update_vars(self):
         super()._update_vars()

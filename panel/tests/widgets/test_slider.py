@@ -12,9 +12,20 @@ from panel import config
 from panel.widgets import (
     DateRangeSlider, DateSlider, DatetimeRangeSlider, DatetimeSlider,
     DiscretePlayer, DiscreteSlider, EditableFloatSlider, EditableIntSlider,
-    EditableRangeSlider, FloatInput, FloatSlider, IntInput, IntSlider, Player,
-    RangeSlider, StaticText,
+    EditableRangeSlider, FloatInput, FloatSlider, IntInput, IntRangeSlider,
+    IntSlider, Player, RangeSlider, StaticText,
 )
+
+
+@pytest.mark.parametrize('widget', [
+    FloatSlider, IntSlider, RangeSlider, IntRangeSlider, DateRangeSlider,
+    DatetimeRangeSlider, EditableFloatSlider, EditableIntSlider,
+    EditableRangeSlider, FloatInput, IntInput, Player,
+])
+@pytest.mark.parametrize('step', [0, -1])
+def test_widget_step_must_be_positive(widget, step):
+    with pytest.raises(ValueError, match='step'):
+        widget(step=step)
 
 
 def test_float_slider_from_list():
@@ -901,6 +912,17 @@ def test_editable_slider_fixed_novalue(editableslider, fixed_start, fixed_end):
 
     slider = editableslider(fixed_end=fixed_end)
     assert slider.value == fixed_end - 1
+
+
+@pytest.mark.parametrize(
+    "editableslider", [EditableFloatSlider, EditableIntSlider, EditableRangeSlider]
+)
+@pytest.mark.parametrize("bound", ["fixed_start", "fixed_end"])
+def test_editable_slider_fixed_bound_none(editableslider, bound):
+    slider = editableslider(**{bound: None})
+    default = editableslider()
+    assert getattr(slider, bound) is None
+    assert (slider.start, slider.end, slider.value) == (default.start, default.end, default.value)
 
 
 def test_editable_rangeslider_fixed_novalue():

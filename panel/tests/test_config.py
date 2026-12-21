@@ -1,12 +1,29 @@
 """
 Tests pn.config variables
 """
+import builtins
+import copy
+import inspect
+import sys
+import threading
+
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+
 import pytest
 
+from bokeh.core.has_props import _default_resolver
+from bokeh.document import Document
+from bokeh.settings import settings as bk_settings
+
 from panel import config, state
+from panel.config import panel_extension
+from panel.io.state import set_curdoc
 from panel.pane import HTML, panel
 from panel.param import ParamFunction
+from panel.reactive import ReactiveHTML, ReactiveHTMLMetaclass
 from panel.tests.conftest import set_env_var
+from panel.util import _descendents
 
 
 def test_env_var_console_output():
@@ -175,3 +192,151 @@ def test_config_set_npm_cdn():
         assert config.npm_cdn == "https://cdn.jsdelivr.net/npm"
     with config.set(npm_cdn = "https://unpkg.com"):
         assert config.npm_cdn == "https://unpkg.com"
+
+
+def test_config_set_restores_notifications_with_notification_messages():
+    assert not config.notifications
+    with config.set(ready_notification='Ready', disconnect_notification='Lost'):
+        assert config.notifications
+    assert not config.notifications
+
+
+@pytest.mark.parametrize('query, theme', [
+    (b'dark', 'dark'), (b'unknown', 'default'), (b'\xff', 'default')
+])
+def test_config_theme_from_query_arg(monkeypatch, query, theme):
+    monkeypatch.setattr(type(state), 'session_args', property(lambda self: {'theme': [query]}))
+    assert config.theme == theme
+
+
+def test_validating_global_config_does_not_expose_value():
+    events = []
+    watcher = config.param.watch(lambda event: events.append(event.new), '_console_output')
+    try:
+        with config.set(console_output='disable'):
+            assert config.console_output == 'disable'
+            assert events == []
+    finally:
+        config.param.unwatch(watcher)
+
+
+def test_session_config_first_access_from_concurrent_threads(monkeypatch):
+    doc = Document()
+    barrier = threading.Barrier(2)
+    original = copy.copy
+    css = config.raw_css
+    copying = threading.local()
+
+    def copy_css(value):
+        if value is css and not getattr(copying, 'started', False):
+            copying.started = True
+            barrier.wait(timeout=5)
+        return original(value)
+
+    def access():
+        with set_curdoc(doc):
+            return config.raw_css
+
+    monkeypatch.setattr(copy, 'copy', copy_css)
+    with ThreadPoolExecutor(2) as pool:
+        first, second = [pool.submit(access) for _ in range(2)]
+    assert first.result() is second.result()
+    assert first.result() is not css
+
+
+@pytest.fixture
+def extension(monkeypatch):
+    monkeypatch.setattr(panel_extension, '_loaded', False)
+    monkeypatch.setattr(panel_extension, '_loaded_extensions', [])
+    # Keep the HoloViews backend setup out of these tests; they only cover
+    # Panel's own extension bookkeeping.
+    monkeypatch.delitem(sys.modules, 'holoviews', raising=False)
+    with config.set(apply_signatures=False, load_entry_points=False, browser_info=False):
+        yield panel_extension
+
+
+def test_extension_repeated_across_documents(extension, monkeypatch):
+    applied = []
+    monkeypatch.setattr(extension, '_apply_signatures', lambda self: applied.append(True))
+    with patch('panel.config._descendents', wraps=_descendents) as scan:
+        for _ in range(3):
+            with set_curdoc(Document()):
+                extension('gridstack', 'tabulator', 'gridstack', apply_signatures=True)
+                extension('tabulator', 'gridstack')
+                assert state._extensions == ['gridstack', 'tabulator']
+        scan.assert_called_once_with(ReactiveHTML, concrete=True)
+    assert extension._loaded_extensions == ['gridstack', 'tabulator']
+    assert applied == [True] * 6
+
+
+def test_extension_notebook_repeats(extension, monkeypatch, caplog):
+    monkeypatch.setattr(builtins, '__IPYTHON__', True, raising=False)
+    monkeypatch.setattr(builtins, 'get_ipython', object, raising=False)
+    monkeypatch.setattr(bk_settings.simple_ids, 'set_value', lambda value: None)
+    extension('gridstack', 'gridstack')
+    extension('tabulator', 'gridstack', 'unknown')
+    extension('tabulator')
+    assert extension._loaded_extensions == ['gridstack', 'tabulator']
+    assert 'unknown extension not recognized' in caplog.text
+
+
+def test_extension_restores_registration(extension, monkeypatch):
+    from panel.models.tabulator import DataTabulator
+
+    extension('tabulator', 'gridstack')
+    name = DataTabulator.__qualified_model__
+    monkeypatch.delitem(_default_resolver._known_models, name)
+    ReactiveHTMLMetaclass._loaded_extensions.clear()
+    extension('tabulator', 'gridstack')
+    assert _default_resolver.known_models[name] is DataTabulator
+    assert 'gridstack' in ReactiveHTMLMetaclass._loaded_extensions
+    assert extension._loaded_extensions == ['tabulator', 'gridstack']
+
+
+def test_extension_enables_signatures_after_loading(extension, monkeypatch):
+    applied = []
+    monkeypatch.setattr(extension, '_apply_signatures', lambda self: applied.append(True))
+    extension('tabulator', apply_signatures=False)
+    assert not applied
+    extension('tabulator', apply_signatures=True)
+    assert applied == [True]
+    extension()
+    assert applied == [True, True]
+
+
+def test_extension_applies_signatures_to_entry_points(extension, monkeypatch):
+    classes = []
+
+    def load_hook(self):
+        class HookPane(HTML):
+            def __init__(self, **params):
+                super().__init__(**params)
+
+        classes.append(HookPane)
+
+    monkeypatch.setattr(extension, '_load_entry_points', load_hook)
+    with patch('panel.config._descendents', return_value=classes):
+        extension(apply_signatures=True, load_entry_points=True)
+    assert 'width' in inspect.signature(classes[0].__init__).parameters
+
+
+def test_extension_applies_signatures_to_classes_defined_between_calls(extension):
+    # The sweep mutates constructors, so keep it local to this test.
+    panes = []
+    with patch('panel.config._descendents', return_value=panes):
+        extension(apply_signatures=True)
+
+        class LatePane(HTML):
+            def __init__(self, **params):
+                super().__init__(**params)
+
+        panes.append(LatePane)
+        extension(apply_signatures=True)
+        signature = inspect.signature(LatePane.__init__)
+        assert 'width' in signature.parameters
+        assert signature.parameters['params'] == inspect.Parameter(
+            'params', inspect.Parameter.VAR_KEYWORD, annotation='t.Any'
+        )
+
+        extension(apply_signatures=True)
+        assert inspect.signature(LatePane.__init__) is signature
