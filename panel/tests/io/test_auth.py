@@ -5,6 +5,7 @@ handlers run headlessly by panel.io.auth.PanelAuthPolicy.
 import asyncio
 import datetime as dt
 import gc
+import io
 import json
 import time
 import typing as t
@@ -26,7 +27,7 @@ from tornado.web import create_signed_value, decode_signed_value
 
 from panel.auth import (
     AUTH_PROVIDERS, BasicAuthProvider, CodeChallengeLoginHandler,
-    OAuthLoginHandler, OAuthProvider,
+    OAuthLoginHandler, OAuthProvider, _decode_expiry, _encode_expiry,
 )
 from panel.config import config
 from panel.io.application import build_applications
@@ -997,15 +998,29 @@ def refreshes(monkeypatch):
     return calls
 
 
-def expire_access_token(client):
-    expired = dt.datetime.now(dt.timezone.utc).timestamp() - 10
+def _cookie_access_token(cookies):
+    signed = cookies['access_token'].strip('"')
+    return state._decrypt_cookie(decode_signed_value(COOKIE_SECRET, 'access_token', signed))
+
+
+def set_expiry_cookie(client, value):
     # Setting the cookie alongside the one issued at login would send both,
     # and which one the server reads depends on the client's cookie order.
     client.cookies.delete('oauth_expiry')
     client.cookies.set(
-        'oauth_expiry',
-        create_signed_value(COOKIE_SECRET, 'oauth_expiry', str(expired)).decode()
+        'oauth_expiry', create_signed_value(COOKIE_SECRET, 'oauth_expiry', value).decode()
     )
+
+
+def expire_access_token(client):
+    expired = dt.datetime.now(dt.timezone.utc).timestamp() - 10
+    set_expiry_cookie(client, _encode_expiry(expired, _cookie_access_token(client.cookies)))
+
+
+def cookie_expiry(response):
+    signed = response.cookies['oauth_expiry'].strip('"')
+    value = decode_signed_value(COOKIE_SECRET, 'oauth_expiry', signed)
+    return _decode_expiry(value, _cookie_access_token(response.cookies))
 
 
 def oauth_login(client, next='%2Fapp'):
@@ -1137,6 +1152,311 @@ def test_oauth_refreshes_expired_access_token(oauth_client):
     assert decode_signed_value(
         COOKIE_SECRET, 'access_token', access_token.strip('"')
     ) == b'refreshed-access-token'
+
+
+def _stub_tokens(monkeypatch, access='access-token', refresh='refresh-token', expires_in=3600, refreshed=None):
+    """
+    Makes the stub provider issue the given tokens at login and on refresh,
+    returning the refresh tokens it is asked to exchange.
+    """
+    calls = []
+
+    async def fetch(self, *args, refresh_token=None, user=None, **kwargs):
+        if refresh_token:
+            calls.append(refresh_token)
+            return user, refreshed or f'refreshed-{access}', refresh, expires_in
+        user = OAuthLoginHandler.set_auth_cookies(
+            self, {'email': OAUTH_USER}, access, refresh, expires_in
+        )
+        return user, access, refresh, expires_in
+
+    monkeypatch.setattr(StubLoginHandler, '_fetch_access_token', fetch)
+    return calls
+
+
+def _jwt(payload):
+    header = base64url_encode(json.dumps({'alg': 'none'}))
+    return f'{header}.{base64url_encode(json.dumps(payload))}.'
+
+
+@pytest.mark.parametrize('expiry_cookie', [
+    None, 'garbage', '123:é', 'legacy-timestamp', 'other-token',
+], ids=['missing', 'malformed', 'invalid-digest', 'unbound', 'other-token'])
+def test_oauth_unknown_expiry_refreshes_opaque_access_token(oauth_client, refreshes, expiry_cookie):
+    """
+    An opaque access token carries no expiry of its own, so a missing or
+    unverifiable oauth_expiry cookie must not extend the login.
+    """
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        state._oauth_user_overrides.clear()
+        if expiry_cookie is None:
+            client.cookies.delete('oauth_expiry')
+        elif expiry_cookie == 'legacy-timestamp':
+            later = dt.datetime.now(dt.timezone.utc).timestamp() + 7 * 86400
+            set_expiry_cookie(client, str(int(later)))
+        elif expiry_cookie == 'other-token':
+            later = dt.datetime.now(dt.timezone.utc).timestamp() + 7 * 86400
+            set_expiry_cookie(client, _encode_expiry(later, 'another-access-token'))
+        else:
+            set_expiry_cookie(client, expiry_cookie)
+        r = client.get('/app')
+        assert r.status_code == 200
+        assert refreshes == ['refresh-token']
+        assert _cookie_access_token(r.cookies) == 'refreshed-access-token'
+        assert cookie_expiry(r) is not None
+
+
+def test_oauth_encrypted_token_expiry_requires_cookie_secret(oauth_client):
+    from cryptography.fernet import Fernet
+
+    with oauth_client(oauth_refresh_tokens=True, oauth_encryption_key=Fernet.generate_key()) as client:
+        response = oauth_login(client)
+        assert cookie_expiry(response) is not None
+        signed = response.cookies['oauth_expiry'].strip('"')
+        value = decode_signed_value(COOKIE_SECRET, 'oauth_expiry', signed)
+        with config.set(cookie_secret='different-secret'):
+            assert _decode_expiry(value, 'access-token') is None
+
+
+@pytest.mark.parametrize('refresh', [None, 'refresh-token'])
+def test_oauth_valid_token_does_not_renew_cookies(oauth_client, monkeypatch, refresh):
+    _stub_tokens(monkeypatch, refresh=refresh)
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        response = client.get('/app', follow_redirects=False)
+        assert response.status_code == 200
+        assert {'access_token', 'refresh_token', 'oauth_expiry'}.isdisjoint(set_cookies(response))
+
+
+def test_oauth_missing_expiry_without_refresh_token_reauthenticates(oauth_client, monkeypatch):
+    _stub_tokens(monkeypatch, refresh=None)
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        assert client.get('/app').status_code == 200
+        client.cookies.delete('oauth_expiry')
+        r = client.get('/app', follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers['location'].startswith('/login')
+
+
+def test_oauth_login_without_expires_in_lasts_oauth_expiry(oauth_client, monkeypatch):
+    refreshes = _stub_tokens(monkeypatch, expires_in=None)
+    config.oauth_expiry = 2
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        now = dt.datetime.now(dt.timezone.utc).timestamp()
+        assert cookie_expiry(oauth_login(client)) == pytest.approx(now + 2 * 86400, abs=5)
+        assert client.get('/app').status_code == 200
+        assert client.get('/app').status_code == 200
+    assert refreshes == []
+
+
+def test_oauth_refresh_without_expires_in_records_expiry(oauth_client, monkeypatch):
+    _stub_tokens(monkeypatch, expires_in=None)
+    config.oauth_expiry = 2
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        now = dt.datetime.now(dt.timezone.utc).timestamp()
+        expire_access_token(client)
+        r = client.get('/app')
+        assert r.status_code == 200
+        deadline = state._oauth_user_overrides[OAUTH_USER]['expiry']
+        assert deadline == pytest.approx(now + 2 * 86400, abs=5)
+        assert cookie_expiry(r) == int(deadline)
+
+
+@pytest.mark.parametrize('expired', [False, True])
+def test_oauth_jwt_access_token_expiry_ignores_cookie(oauth_client, monkeypatch, expired):
+    now = dt.datetime.now(dt.timezone.utc).timestamp()
+    exp = now - 10 if expired else now + 3600
+    refreshes = _stub_tokens(
+        monkeypatch, access=_jwt({'email': OAUTH_USER, 'exp': exp}),
+        refreshed=_jwt({'email': OAUTH_USER, 'exp': now + 3600}),
+    )
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        state._oauth_user_overrides.clear()
+        client.cookies.delete('oauth_expiry')
+        assert client.get('/app').status_code == 200
+    assert refreshes == (['refresh-token'] if expired else [])
+
+
+@pytest.mark.parametrize('expired', [False, True])
+def test_oauth_jwt_access_token_without_refresh_token(oauth_client, monkeypatch, expired):
+    """
+    A valid JWT access token is accepted without a refresh token, while
+    an expired one sends the user back to login.
+    """
+    now = dt.datetime.now(dt.timezone.utc).timestamp()
+    exp = now - 10 if expired else now + 3600
+    _stub_tokens(monkeypatch, access=_jwt({'email': OAUTH_USER, 'exp': exp}), refresh=None)
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        r = client.get('/app', follow_redirects=False)
+    if expired:
+        assert r.status_code == 302
+        assert r.headers['location'].startswith('/login')
+    else:
+        assert r.status_code == 200
+
+
+class _Clock(dt.datetime):
+    """
+    Replaces datetime in panel.auth so tests control the time Panel sees.
+    """
+
+    ts = 0.0
+
+    @classmethod
+    def now(cls, tz=None):
+        return dt.datetime.fromtimestamp(cls.ts, tz)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    import panel.auth
+    _Clock.ts = dt.datetime.now(dt.timezone.utc).timestamp()
+    monkeypatch.setattr(panel.auth, 'dt', Mock(
+        datetime=_Clock, timezone=dt.timezone, timedelta=dt.timedelta
+    ))
+    return _Clock
+
+
+@pytest.fixture
+def token_endpoint(monkeypatch):
+    """
+    Serves token endpoint responses over the provider's HTTP client, so the
+    real _fetch_access_token parses them. Each response is a dict merged
+    into a default login or refresh body; a value of None omits the key.
+    The refresh tokens exchanged are recorded in ``refreshes``.
+    """
+    from tornado.httpclient import HTTPResponse
+
+    endpoint = Mock(refreshes=[], refresh_responses=[], login={}, on_refresh=None)
+
+    class Client:
+        async def fetch(self, request, **kwargs):
+            params = parse_qs(request.body.decode())
+            if 'refresh_token' in params:
+                endpoint.refreshes.append(params['refresh_token'][0])
+                if endpoint.on_refresh:
+                    endpoint.on_refresh()
+                n = len(endpoint.refreshes)
+                body = {'access_token': f'access-token-{n}', 'expires_in': 3600}
+                body.update(endpoint.refresh_responses.pop(0))
+            else:
+                body = {
+                    'access_token': 'access-token', 'refresh_token': 'refresh-token',
+                    'expires_in': 3600, 'id_token': _jwt({'email': OAUTH_USER}),
+                }
+                body.update(endpoint.login)
+            body = {k: v for k, v in body.items() if v is not None}
+            return HTTPResponse(request, 200, buffer=io.BytesIO(json.dumps(body).encode()))
+
+    monkeypatch.setattr(StubLoginHandler, '_fetch_access_token', OAuthLoginHandler._fetch_access_token)
+    monkeypatch.setattr(StubLoginHandler, 'get_auth_http_client', lambda self: Client())
+    return endpoint
+
+
+@pytest.mark.parametrize('expires_in, lifetime', [
+    (None, 2 * 86400), ('0', 0), (0, 0), ('60', 60), (60, 60),
+], ids=['omitted', 'zero-str', 'zero', 'sixty-str', 'sixty'])
+def test_oauth_login_records_provider_lifetime(oauth_client, token_endpoint, clock, expires_in, lifetime):
+    config.oauth_expiry = 2
+    token_endpoint.login = {'expires_in': expires_in}
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        r = oauth_login(client)
+    assert cookie_expiry(r) == int(clock.ts + lifetime)
+
+
+@pytest.mark.parametrize('token_data', [
+    {'expires_in': 'invalid'}, {'expires_in': -1}, {'expires_in': 0}, {'expires_in': '0'},
+    {'access_token': _jwt({'exp': 'Infinity'})}, {'access_token': _jwt({'exp': 'NaN'})},
+], ids=['invalid', 'negative', 'zero', 'zero-str', 'jwt-infinite', 'jwt-nan'])
+def test_oauth_login_rejects_expired_token_without_refresh(oauth_client, token_endpoint, token_data):
+    """Redirecting to the app with an unusable token would restart login indefinitely."""
+    token_endpoint.login = {'refresh_token': None, **token_data}
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        response = oauth_login(client)
+        assert response.status_code == 401
+        assert 'access_token' not in client.cookies
+        assert 'user' not in client.cookies
+
+
+def test_oauth_websocket_accepts_long_provider_lifetime(oauth_client, token_endpoint):
+    token_endpoint.login = {'expires_in': 10**20}
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        token = _token(client)
+        with client.websocket_connect('/app/ws', subprotocols=['bokeh', token]) as ws:
+            assert 'ACK' in ws.receive_text()
+        assert not token_endpoint.refreshes
+
+
+@pytest.mark.parametrize('expires_in, lifetime', [
+    (None, 2 * 86400), ('0', None), (0, None), ('60', 60),
+], ids=['omitted', 'zero-str', 'zero', 'sixty-str'])
+def test_oauth_refresh_records_provider_lifetime(oauth_client, token_endpoint, clock, expires_in, lifetime):
+    """
+    An explicit zero lifetime is already expired, so the refreshed token is
+    rejected rather than cached, while an omitted one lasts oauth_expiry days.
+    """
+    config.oauth_expiry = 2
+    token_endpoint.refresh_responses = [{'expires_in': expires_in}]
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        clock.ts += 3601
+        r = client.get('/app', follow_redirects=False)
+        assert token_endpoint.refreshes == ['refresh-token']
+        if lifetime is None:
+            assert r.status_code == 302
+            assert r.headers['location'].startswith('/login')
+            assert OAUTH_USER not in state._oauth_user_overrides
+        else:
+            assert r.status_code == 200
+            assert state._oauth_user_overrides[OAUTH_USER]['expiry'] == clock.ts + lifetime
+            assert cookie_expiry(r) == int(clock.ts + lifetime)
+
+
+def test_oauth_refresh_cookie_keeps_stored_deadline(oauth_client, token_endpoint, clock):
+    """
+    A slow token exchange must not push the cookie's deadline past the one
+    cached for the refreshed token.
+    """
+    def slow_exchange():
+        clock.ts += 3
+
+    token_endpoint.on_refresh = slow_exchange
+    token_endpoint.refresh_responses = [{}]
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        clock.ts += 3601
+        r = client.get('/app')
+        assert r.status_code == 200
+        deadline = state._oauth_user_overrides[OAUTH_USER]['expiry']
+    assert deadline == clock.ts + 3600
+    assert cookie_expiry(r) == int(deadline)
+
+
+@pytest.mark.parametrize('rotate', [False, True])
+def test_oauth_consecutive_refreshes(oauth_client, token_endpoint, clock, rotate):
+    """
+    Providers that don't rotate refresh tokens omit one from the refresh
+    response, so the original must be kept for the next exchange.
+    """
+    token_endpoint.refresh_responses = [
+        {'refresh_token': 'refresh-token-1' if rotate else None},
+        {'refresh_token': 'refresh-token-2' if rotate else None},
+    ]
+    with oauth_client(oauth_refresh_tokens=True) as client:
+        oauth_login(client)
+        for _ in range(2):
+            clock.ts += 3601
+            assert client.get('/app').status_code == 200
+        user_state = state._oauth_user_overrides[OAUTH_USER]
+    expected = ['refresh-token', 'refresh-token-1'] if rotate else ['refresh-token'] * 2
+    assert token_endpoint.refreshes == expected
+    assert user_state['refresh_token'] == ('refresh-token-2' if rotate else 'refresh-token')
 
 
 def test_oauth_state_mismatch_is_rejected(oauth_client):
@@ -1535,7 +1855,8 @@ def _signed_cookies(user='bob@example.com'):
     future = dt.datetime.now(dt.timezone.utc).timestamp() + 3600
     values = {
         'user': user, 'access_token': 'bob-access-token',
-        'refresh_token': 'bob-refresh-token', 'oauth_expiry': str(future),
+        'refresh_token': 'bob-refresh-token',
+        'oauth_expiry': _encode_expiry(future, 'bob-access-token'),
     }
     return {
         name: create_signed_value(COOKIE_SECRET, name, value).decode()

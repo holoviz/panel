@@ -1125,7 +1125,9 @@ class BaseTable(ReactiveData, Widget):
 
         On datetime columns, a date means the start of that day in the
         column's time zone. A range ending on a date includes the start
-        of that day but excludes later times that day.
+        of that day but excludes later times that day. Datetimes are
+        compared as supplied, so use timezone-aware datetimes for
+        timezone-aware columns.
 
         Parameters
         ----------
