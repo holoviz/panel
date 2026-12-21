@@ -217,6 +217,14 @@ def test_tqdm_keeps_user_file():
     assert out.getvalue()
 
 
+def test_tqdm_pandas():
+    pd = pytest.importorskip('pandas')
+    tqdm = Tqdm()
+    tqdm.pandas()
+    pd.Series(range(3)).progress_apply(lambda x: x)
+    assert tqdm.value == 3
+
+
 @pytest.mark.parametrize(('theme', 'text', 'unfilled'), [
     ('default', 'black', '#e8e8e8'), ('dark', 'white', '#424242')
 ])
