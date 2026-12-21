@@ -1,4 +1,7 @@
+import gc
+
 from io import StringIO
+from weakref import WeakSet
 
 from bokeh.document import Document
 from bokeh.models import Column, Div
@@ -56,8 +59,10 @@ class Notebook(SingleRun):
                 pass
 
     def time_live_update(self, other_views):
-        with self.hold(self.doc):
-            self.pane.object = 'changed'
+        for i in range(100):
+            with self.hold(self.doc):
+                self.pane.object = str(i)
+        assert self.changes
 
     def teardown(self, other_views):
         if not hasattr(self, 'views'):
@@ -92,10 +97,24 @@ class Embed(SingleRun):
 class Cleanup(SingleRun):
     def setup(self):
         self.destroy = document_cleanup()
-        self.doc = render(pn.Column(*(pn.widgets.IntSlider() for _ in range(500))))
+        self.doc = self.render()
+
+    def render(self):
+        return render(pn.Column(*(pn.widgets.IntSlider() for _ in range(500))))
 
     def time_cleanup(self):
         self.destroy(self.doc)
+
+    def track_retained_models(self):
+        models = WeakSet()
+        for i in range(5):
+            if i:
+                self.doc = self.render()
+            models.update(self.doc.models)
+            self.destroy(self.doc)
+        del self.doc
+        gc.collect()
+        return len(models)
 
 
 class HTML(DocumentRun):

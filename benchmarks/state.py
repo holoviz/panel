@@ -77,7 +77,7 @@ class State:
 
     def teardown(self):
         self.stack.close()
-        pn.state.cache.pop(('bench', (), ()))
+        pn.state.cache.pop(('bench', (), ()), None)
 
 
 class Periodic(SingleRun):
@@ -133,8 +133,12 @@ class Execute(SingleRun):
             pn.state.execute(callback)
         await done
 
+    async def execute_many(self, mode):
+        for _ in range(100):
+            await self.execute(mode)
+
     def time_execute(self, mode):
-        self.runner.run(self.execute(mode))
+        self.runner.run(self.execute_many(mode))
 
     def teardown(self, mode):
         self.stack.close()

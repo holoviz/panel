@@ -238,9 +238,13 @@ asv publish
 asv preview
 ```
 
-ASV runs the current benchmarks against both wheels. Cases that need an API missing from an older release (such as the chat queue in 1.11.2) show up as `n/a`. Pass `--show-stderr` to see why ASV skipped a case.
+ASV runs the current benchmarks against both wheels. When changing Panel's dependency bounds, check that the versions pinned in the `matrix` in `asv.conf.json` still install with both revisions. Cases that need an API missing from an older release (such as the chat queue in 1.11.2) show up as `n/a`. Pass `--show-stderr` to see why ASV skipped a case.
 
 Omit `-b` for a full comparison. Use `--quick` to check that benchmarks work, not to compare timings. `asv publish` graphs saved results for commits on `main`.
+
+Some timings cover a batch of operations to reduce noise. For example, each `state.Execute` sample runs 100 callbacks. The first page and autoload requests use a fresh server per sample, so even repeated measurements can vary considerably. Check the spread before interpreting a small difference.
+
+`interaction.Updates` counts extra Bokeh models still alive after 100 bound output replacements and garbage collection. `document.Cleanup` counts surviving models after destroying five documents with 500 sliders each. These counts don't measure total process memory.
 
 To add a benchmark, put a class in the relevant module under `benchmarks/`. Prepare inputs in `setup`, measure one operation in `time_*`, and release resources in `teardown`. Use `params` and `param_names` to vary input sizes, or `track_*` for counts and sizes. Run `asv check` and a quick run filtered to the new class.
 

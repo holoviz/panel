@@ -15,6 +15,19 @@ from ._util import (
     DocumentRun, SingleRun, document_cleanup, render,
 )
 
+RENDERABLE = [
+    'slider', 'select', 'text', 'button', 'datetime',
+    'markdown', 'html', 'str', 'json', 'dataframe',
+    'bokeh', 'matplotlib', 'plotly', 'holoviews', 'hvplot',
+    'row', 'column', 'tabs', 'accordion', 'grid', 'flex', 'card',
+    'deep:5', 'deep:20', 'wide:10', 'wide:100',
+    'bootstrap', 'vanilla',
+    'reactive_html', 'javascript', 'react', 'anywidget',
+    'bind', 'rx', 'depends', 'param:10', 'param:50',
+    'tabulator:10', 'tabulator:1000', 'tabulator:100000', 'mixed_table',
+    'ChatFeed:1', 'ChatFeed:10', 'ChatInterface:1', 'ChatInterface:10',
+]
+
 
 def grid():
     layout = pn.GridSpec()
@@ -144,15 +157,8 @@ FACTORIES = {
 
 
 class Components(SingleRun):
-    params = [
-        'slider', 'select', 'text', 'button', 'datetime', 'markdown', 'html', 'str', 'json',
-        'row', 'column', 'tabs', 'accordion', 'grid', 'flex', 'reactive_html', 'javascript',
-        'react', 'anywidget', 'bootstrap', 'vanilla', 'bind', 'rx', 'depends', 'dataframe', 'bokeh', 'matplotlib', 'plotly',
-        'deep:5', 'deep:20', 'wide:10', 'wide:100', 'param:10', 'param:50',
-        'tabulator:10', 'tabulator:1000', 'tabulator:100000',
-        'ChatFeed:1', 'ChatFeed:10', 'ChatInterface:1', 'ChatInterface:10',
-        'card', 'fast_list', 'holoviews', 'hvplot', 'mixed_table',
-    ]
+    # FastListTemplate.server_doc requires compiled assets missing from PANEL_LITE wheels.
+    params = [*RENDERABLE, 'fast_list']
     param_names = ['component']
 
     def setup(self, component):
@@ -163,8 +169,7 @@ class Components(SingleRun):
 
 
 class Rendering(DocumentRun):
-    # FastListTemplate.server_doc requires compiled assets missing from PANEL_LITE wheels.
-    params = [name for name in Components.params if name != 'fast_list']
+    params = RENDERABLE
     param_names = Components.param_names
 
     def setup(self, component):
@@ -176,7 +181,7 @@ class Rendering(DocumentRun):
 
 
 class Serialization(DocumentRun):
-    params = Rendering.params
+    params = RENDERABLE
     param_names = Components.param_names
 
     def setup(self, component):

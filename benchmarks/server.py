@@ -17,7 +17,7 @@ import panel as pn
 from panel.io.state import set_curdoc
 
 from ._util import (
-    SingleRun, release_server, require, server_registry, session_hooks,
+    SingleRun, release_server, require, runner, server_registry, session_hooks,
 )
 
 
@@ -100,7 +100,8 @@ class Tornado(SingleRun):
         self.registry = server_registry()
         self.apps = {f'/app{i}': app for i in range(apps)}
         self.stack = ExitStack()
-        self.runner = self.stack.enter_context(asyncio.Runner())
+        self.runner = runner()
+        self.stack.callback(self.runner.close)
 
     async def start(self):
         self.server = pn.serve(
@@ -163,6 +164,7 @@ class Websocket(Tornado):
 
 
 class Page(Tornado):
+    repeat = 10
     params = ['first', 'reuse', 'autoload']
     param_names = ['request']
 
@@ -170,6 +172,8 @@ class Page(Tornado):
         super().setup(1)
         self.stack.enter_context(pn.config.set(reuse_sessions=request == 'reuse'))
         self.runner.run(self.start())
+        self.client = AsyncHTTPClient()
+        self.stack.callback(self.client.close)
         self.url = f'http://127.0.0.1:{self.server.port}/app0'
         if request == 'autoload':
             self.url += '/autoload.js?bokeh-autoload-element=target&bokeh-app-path=/app0'
@@ -177,7 +181,7 @@ class Page(Tornado):
             self.runner.run(self.fetch())
 
     async def fetch(self):
-        return await AsyncHTTPClient().fetch(self.url)
+        return await self.client.fetch(self.url)
 
     def time_request(self, request):
         self.response = self.runner.run(self.fetch())

@@ -36,7 +36,9 @@ class Queue(SingleRun):
             self.chat.queue(str(i))
 
     def track_rows(self, messages):
-        return count_constructions(pn.Row, self.time_append, messages)
+        rows = count_constructions(pn.Row, self.time_append, messages)
+        assert rows > 0
+        return rows
 
 
 class EditQueue(SingleRun):
@@ -46,7 +48,10 @@ class EditQueue(SingleRun):
     def setup(self, messages):
         self.chat = queued_chat()
         require(self.chat, 'update_queued')
-        for i in range(messages):
+        # Edits can reuse all rows, so check the counter on an insertion.
+        rows = count_constructions(pn.Row, self.chat.queue, '0')
+        assert rows > 0
+        for i in range(1, messages):
             self.chat.queue(str(i))
         self.last = self.chat.queued[-1].id
 

@@ -1,9 +1,10 @@
+import asyncio
 import gzip
-import json
 
 from pathlib import Path
 
 from bokeh.protocol import Protocol
+from bokeh.protocol.receiver import Receiver
 from bokeh.settings import settings
 from bokeh.util.token import generate_jwt_token, generate_session_id
 
@@ -28,32 +29,46 @@ class Websocket(SingleRun):
             headers=[(b'host', b'localhost')], server=('localhost', 80),
             subprotocols=['bokeh', generate_jwt_token(generate_session_id())],
         )
-        request = Protocol().create('PULL-DOC-REQ')
+        protocol = Protocol()
+        self.receiver = Receiver(protocol)
+        request = protocol.create('PULL-DOC-REQ')
         frames = (request.header_json, request.metadata_json, request.content_json)
         self.events = iter([
             {'type': 'websocket.connect'},
             *({'type': 'websocket.receive', 'text': frame} for frame in frames),
-            {'type': 'websocket.disconnect'},
         ])
-        self.replies = []
+        self.accepted = False
+        self.received = asyncio.Event()
+        self.reply = None
 
     async def receive(self):
-        return next(self.events)
+        event = next(self.events, None)
+        if event is not None:
+            return event
+        await asyncio.wait_for(self.received.wait(), timeout=10)
+        return {'type': 'websocket.disconnect'}
 
     async def send(self, event):
-        self.replies.append(event)
+        if event['type'] == 'websocket.accept':
+            self.accepted = event['subprotocol'] == 'bokeh'
+            return
+        assert event['type'] == 'websocket.send'
+        message = await self.receiver.consume(event.get('text') or event['bytes'])
+        if message is not None and message.header['msgtype'] == 'PULL-DOC-REPLY':
+            self.reply = message
+            self.received.set()
 
     def time_pull(self):
         self.runner.run(self.app(self.scope, self.receive, self.send))
 
     def teardown(self):
-        if not hasattr(self, 'replies'):
+        if not hasattr(self, 'received'):
             return
         self.runner.run(self.close())
         self.runner.close()
-        assert self.replies[0]['type'] == 'websocket.accept'
-        assert json.loads(self.replies[-3]['text'])['msgtype'] == 'PULL-DOC-REPLY'
-        roots = json.loads(self.replies[-1]['text'])['doc']['roots']
+        assert self.accepted
+        assert self.reply is not None
+        roots = self.reply.content['doc']['roots']
         assert roots[0]['attributes']['value'] == 42
 
 

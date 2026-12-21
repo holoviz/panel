@@ -66,3 +66,8 @@ class Stream(DocumentRun):
     def time_stream(self, rows):
         with set_curdoc(self.doc):
             self.table.stream(self.batch)
+
+    def teardown(self, rows):
+        if self.doc is not None:
+            assert len(self.table.value) == rows + len(self.batch)
+        super().teardown(rows)

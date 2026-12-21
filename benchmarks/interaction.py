@@ -1,4 +1,7 @@
+import gc
+
 from contextlib import nullcontext
+from weakref import WeakSet
 
 import param
 
@@ -117,8 +120,11 @@ class Browser(SingleRun):
     async def apply(self):
         with set_curdoc(self.doc):
             await self.session.with_document_locked(self.doc.apply_json_patch, self.patch, setter=self)
-            while self.doc.session_callbacks:
+            for _ in range(100):
+                if not self.doc.session_callbacks:
+                    return
                 await self.session.with_document_locked(self.doc.session_callbacks[0].callback)
+            assert not self.doc.session_callbacks
 
     def dispatch(self):
         self.runner.run(self.apply())
@@ -152,9 +158,17 @@ class Updates(DocumentRun):
         output = pn.bind(lambda v: pn.Spacer() if v % 2 else str(v), self.widget)
         self.doc = render(pn.Column(self.widget, output))
 
-    def peakmem_replace(self):
+    def track_retained_models(self):
+        models = WeakSet(self.doc.models)
+        initial = len(models)
         for i in range(1, 101):
+            # Bokeh retains new models until the client has received them.
+            synced(self.doc)
             self.widget.value = i
+            assert any(model not in models for model in self.doc.models)
+            models.update(self.doc.models)
+        gc.collect()
+        return len(models) - initial
 
 
 class FanOut(DocumentRun):
@@ -177,7 +191,7 @@ class FanOut(DocumentRun):
 
     def time_update(self, targets, mode):
         with set_curdoc(self.doc), self.hold(self.doc) if self.hold else nullcontext():
-            for i in range(100 if targets == 1 else 1):
+            for i in range(100 if targets == 1 else 10):
                 value = 1 - i % 2
                 if mode == 'batch':
                     self.source.param.update(value=value, disabled=bool(value))

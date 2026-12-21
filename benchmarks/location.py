@@ -5,6 +5,13 @@ from panel.io.location import Location
 from ._util import SingleRun, location_destroy, mock_document
 
 
+def synced_location(owners):
+    location = Location()
+    for i in range(owners):
+        location.sync(Owner(), {'value': f'v{i}'})
+    return location
+
+
 class Owner(param.Parameterized):
     value = param.Integer()
 
@@ -22,20 +29,12 @@ class Query(SingleRun):
             self.location.sync(owner, mapping)
 
 
-class Synced(SingleRun):
+class SyncedQuery(SingleRun):
     params = Query.params
     param_names = Query.param_names
 
     def setup(self, owners):
-        self.location = Location()
-        self.owners = [Owner() for _ in range(owners)]
-        for i, owner in enumerate(self.owners):
-            self.location.sync(owner, {'value': f'v{i}'})
-
-
-class SyncedQuery(Synced):
-    def setup(self, owners):
-        super().setup(owners)
+        self.location = synced_location(owners)
         self.original = self.location.search
         self.search = self.original.replace('v0=0', 'v0=1')
         assert self.search != self.original
@@ -46,11 +45,14 @@ class SyncedQuery(Synced):
             self.location.search = self.original
 
 
-class Destroy(Synced):
+class Destroy(SingleRun):
+    params = Query.params
+    param_names = Query.param_names
+
     def setup(self, owners):
-        super().setup(owners)
-        self.destroy = location_destroy(self.location)
+        self.destroy = [location_destroy(synced_location(owners)) for _ in range(20)]
         self.session = mock_document().session_context
 
     def time_destroy(self, owners):
-        self.destroy(self.session)
+        for destroy in self.destroy:
+            destroy(self.session)
