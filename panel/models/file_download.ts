@@ -112,6 +112,7 @@ export class FileDownloadView extends InputWidgetView {
     if (this.model.disabled) {
       this.anchor_el.setAttribute("disabled", "")
       this._downloadable = false
+      this._awaiting_transfer = false
     } else {
       this.anchor_el.removeAttribute("disabled")
       // auto=False + toggle Disabled ==> Needs to reset the link as it was.
