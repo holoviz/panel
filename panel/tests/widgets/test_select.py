@@ -1130,6 +1130,38 @@ def test_multi_select_change_options(document, comm):
     assert model.value == []
     assert model.options == ['D', 'E']
 
+def test_multi_select_duplicate_values_preserve_selected_label(document, comm):
+    select = MultiSelect(options={'a': 1, 'b': 2, 'c': 1}, label='Select')
+
+    widget = select.get_root(document, comm=comm)
+
+    widget.value = ['c']
+    select._process_events({'value': ['c']})
+    assert select.value == [1]
+    assert widget.value == ['c']
+
+    widget.value = ['a']
+    select._process_events({'value': ['a']})
+    assert select.value == [1]
+    assert widget.value == ['a']
+
+
+def test_single_select_duplicate_values_preserve_selected_label(document, comm):
+    select = Select(options={'a': 1, 'b': 2, 'c': 1}, label='Select')
+
+    widget = select.get_root(document, comm=comm)
+
+    widget.value = 'c'
+    select._process_events({'value': 'c'})
+    assert select.value == 1
+    assert widget.value == 'c'
+
+    widget.value = 'a'
+    select._process_events({'value': 'a'})
+    assert select.value == 1
+    assert widget.value == 'a'
+
+
 
 def test_toggle_group_error_init(document, comm):
     with pytest.raises(ValueError):
