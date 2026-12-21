@@ -24,6 +24,7 @@ from panel.io.handlers import (
     _isolate_pyplot, _monkeypatch_io, _patch_ipython_display,
     capture_code_cell, extract_code, parse_notebook, set_env_vars,
 )
+from panel.io.logging import panel_logger
 from panel.io.state import state
 from panel.layout import Column
 from panel.pane import Alert, Markdown
@@ -570,7 +571,8 @@ def test_function_handler_error_renders_escaped_text(served):
     assert XSS_PAYLOAD not in unescape(alert._transform_object(alert.object)['object'])
 
 
-def test_function_handler_error_hides_traceback_in_production(served, caplog):
+def test_function_handler_error_hides_traceback_in_production(served, caplog, monkeypatch):
+    monkeypatch.setattr(panel_logger, 'propagate', True)
     detail = 'Private startup details'
 
     def app(doc):
@@ -578,14 +580,13 @@ def test_function_handler_error_hides_traceback_in_production(served, caplog):
 
     FunctionHandler(app).modify_document(Document())
 
+    assert 'Traceback (most recent call last):' in caplog.text
+    assert f'RuntimeError: {detail}' in caplog.text
     assert len(served) == 1
     alert = served[0]
     assert isinstance(alert, Alert)
     assert alert.escape
     assert alert.object == 'An error occurred while loading the application.'
-    assert detail not in alert.object
-    assert 'Traceback (most recent call last):' in caplog.text
-    assert f'RuntimeError: {detail}' in caplog.text
 
 
 def test_autoreload_error_renders_escaped_text(served, tmp_path):

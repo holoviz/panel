@@ -77,4 +77,6 @@ The ``pn.serve`` accepts a number of arguments:
       Additional keyword arguments to pass to Server instance
 ```
 
-If an app factory passed to `pn.serve` raises an exception during startup, the browser shows a generic error message and the server logs the full traceback. During development, run with `--dev` or set `pn.config.autoreload = True` to also see the traceback in the browser.
+If an app factory passed to `pn.serve` raises an exception during startup, the browser shows a generic error message and the server logs the full traceback. To see the traceback in the browser during development, set `pn.config.autoreload = True` before calling `pn.serve`.
+
+The generic message applies only to app factories. For scripts and notebooks, use `panel serve --dev` or `panel serve --autoreload` to see startup tracebacks in the browser.
