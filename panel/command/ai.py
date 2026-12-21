@@ -4,7 +4,7 @@ from bokeh.command.subcommand import Subcommand
 
 from .. import __version__
 
-_DOCS_RE = re.match(r"\d+\.\d+\.\d+", __version__)
+_DOCS_RE = re.fullmatch(r"\d+\.\d+\.\d+", __version__)
 _DOCS_VERSION = _DOCS_RE.group(0) if _DOCS_RE else "latest"
 _DOCS_BASE = f"https://panel.holoviz.org/en/docs/{_DOCS_VERSION}"
 _TXT = f"""\
