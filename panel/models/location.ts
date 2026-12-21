@@ -11,6 +11,7 @@ export class LocationView extends View {
   private _idle_connected = false
   private _from_history = false
   private _flush_scheduled = false
+  private _reload_pending = false
   private _pending = false
 
   override initialize(): void {
@@ -74,7 +75,7 @@ export class LocationView extends View {
       return
     }
 
-    doc.idle.connect(() => {
+    this.connect(doc.idle, () => {
       this._idle_ready = true
       if (this._pending) {
         this._pending = false
@@ -127,11 +128,33 @@ export class LocationView extends View {
 
   private _write_url(replace: boolean): void {
     const url = this.url
-    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`
-    if (url === current) {
+    const path_and_search = `${window.location.pathname}${window.location.search}`
+    const current = url === path_and_search + window.location.hash
+    if (this._reload_pending) {
+      this._reload_pending = false
+      if (current || this._push_url(url, replace)) {
+        window.location.reload()
+      }
       return
     }
-    this._push_url(url, replace)
+    if (current) {
+      return
+    }
+    if (!this.model.reload) {
+      this._push_url(url, replace)
+      return
+    }
+
+    // Clearing the fragment needs a trailing # to stay in the same document.
+    const resolved = this._resolve(url === path_and_search ? `${url}#` : url)
+    if (resolved == null) {
+      return
+    }
+    if (replace) {
+      window.location.replace(resolved)
+    } else {
+      window.location.href = resolved
+    }
   }
 
   private _schedule_write(): void {
@@ -139,20 +162,23 @@ export class LocationView extends View {
     // resource urls resolve against it. The state an app applies while
     // the page loads describes the page that was requested, so it then
     // replaces that page's history entry.
-    this._ensure_idle_gate()
-    if (!this._idle_ready) {
-      this._pending = true
-      return
+    if (!this.model.reload) {
+      this._ensure_idle_gate()
+      if (!this._idle_ready) {
+        this._pending = true
+        return
+      }
     }
-    // A single update may change the pathname, search and hash together,
-    // which should make a single history entry.
+    // The URL fields and replace flag may arrive separately in one patch.
     if (this._flush_scheduled) {
       return
     }
     this._flush_scheduled = true
     queueMicrotask(() => {
       this._flush_scheduled = false
-      this._write_url(this.model.replace)
+      if (!this.is_destroyed) {
+        this._write_url(this.model.replace)
+      }
     })
   }
 
@@ -162,29 +188,13 @@ export class LocationView extends View {
     }
 
     if (change === "reload") {
+      this._reload_pending = this.model.reload
       if (!this.model.reload) {
         return
       }
-      if (this._push_url(this.url, false)) {
-        window.location.reload()
-      }
-      return
     }
 
-    if (!this.model.reload) {
-      this._schedule_write()
-      return
-    }
-
-    if (change === "hash") {
-      window.location.hash = this.model.hash
-      return
-    }
-
-    const resolved = this._resolve(this.url)
-    if (resolved != null) {
-      window.location.href = resolved
-    }
+    this._schedule_write()
   }
 }
 

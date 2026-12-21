@@ -81,7 +81,7 @@ nomkl = "*"
 pip = "*"
 # Required
 nh3 = "*"
-bokeh = ">=3.10.0,<3.11.0a0"
+bokeh = ">=3.10.0,<3.12.0a0"
 panel-material-ui = ">=0.16.6,<0.19"
 linkify-it-py = "*"
 markdown = "*"

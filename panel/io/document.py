@@ -16,6 +16,7 @@ import weakref
 
 from collections import deque
 from contextlib import ExitStack, contextmanager, nullcontext
+from copy import copy
 from functools import partial, wraps
 from weakref import WeakKeyDictionary
 
@@ -37,9 +38,10 @@ from bokeh.server.session import _needs_document_lock_on_loop
 from bokeh.util.datatypes import MultiValuedDict
 
 from ..config import config
+from ..util import cancel_task
 from .loading import _loading_css_classes
-from .model import monkeypatch_events  # noqa: F401 API import
-from .state import set_curdoc, state
+from .model import diff, monkeypatch_events  # noqa: F401 API import
+from .state import _ViewRegistry, set_curdoc, state
 
 if t.TYPE_CHECKING:
     from asyncio.futures import Future
@@ -64,15 +66,22 @@ logger = logging.getLogger(__name__)
 #---------------------------------------------------------------------
 
 GC_DEBOUNCE = 5
+_DOC_STATE_REGISTRIES = tuple(
+    name for name, registry in vars(type(state)).items()
+    if isinstance(registry, WeakKeyDictionary) and name not in (
+        '_document_lock_owners', '_server_config', '_stacks', '_startup_locks'
+    )
+)
 _MODEL_CHANGE_EVENTS = (ModelChangedEvent, ColumnDataChangedEvent, ColumnsStreamedEvent, ColumnsPatchedEvent)
 _HOLD_POLICY: WeakKeyDictionary[Document, HoldPolicyType] = WeakKeyDictionary()
-_COMM_VIEWS: WeakKeyDictionary[Document, str] = WeakKeyDictionary()
+_COMM_VIEWS: WeakKeyDictionary[Document, object] = WeakKeyDictionary()
 
 @dataclasses.dataclass
 class _Hold:
     lock: threading.RLock = dataclasses.field(default_factory=threading.RLock)
     count: int = 0
     owned: bool = False
+    comms: tuple[Comm, ...] = ()
     policy: HoldPolicyType = 'combine'
     suspended: list[DocumentChangedEvent] | None = None
 
@@ -293,15 +302,21 @@ def _take_held_events(doc: Document, unhold: bool = False) -> list[DocumentChang
     return events
 
 def _has_comm(doc: Document) -> bool:
-    # Cache only the view id so removing a view cannot keep its comm alive.
-    ref = _COMM_VIEWS.get(doc)
-    if ref is not None and (view := state._views.get(ref)) is not None:
+    views = state._views
+    # Capture the generation before copying so a concurrent insertion expires the miss.
+    generation = views.generation if isinstance(views, _ViewRegistry) else None
+    cached = _COMM_VIEWS.get(doc)
+    if generation is not None and cached is generation:
+        return False
+    if isinstance(cached, str) and (view := views.get(cached)) is not None:
         if view[2] is doc and view[3] is not None:
             return True
-    for ref, (_, _, view_doc, comm) in state._views.copy().items():
+    for ref, (_, _, view_doc, comm) in views.copy().items():
         if view_doc is doc and comm is not None:
             _COMM_VIEWS[doc] = ref
             return True
+    if generation is not None:
+        _COMM_VIEWS[doc] = generation
     return False
 
 def _client_has_document(doc: Document) -> bool:
@@ -393,15 +408,10 @@ def _clear_document_state(doc: Document, *, keep_notifications: bool = False) ->
     stylesheet model attached to it) keeps its own key alive, so the
     entries have to be removed explicitly.
     """
-    for attr in dir(state):
-        # _param_watchers is deprecated in Param 2.0 and will raise a warning
-        if not attr.startswith('_') or attr == "_param_watchers":
-            continue
+    for attr in _DOC_STATE_REGISTRIES:
         if keep_notifications and attr == '_notifications':
             continue
-        state_obj = getattr(state, attr)
-        if isinstance(state_obj, weakref.WeakKeyDictionary) and doc in state_obj:
-            del state_obj[doc]
+        getattr(state, attr).pop(doc, None)
 
 def _cleanup_doc(doc, destroy=True):
     from ..viewable import Viewable
@@ -898,11 +908,36 @@ async def _dispatch_msgs(doc):
                         batches.popleft()
 
 def _garbage_collect():
-    if (new_time:= time.monotonic()-_panel_last_cleanup) < GC_DEBOUNCE:
-        at = dt.datetime.now() + dt.timedelta(seconds=new_time)
+    remaining = GC_DEBOUNCE - (time.monotonic() - _panel_last_cleanup)
+    if remaining > 0:
+        at = dt.datetime.now() + dt.timedelta(seconds=remaining)
         state.schedule_task('gc.collect', _garbage_collect, at=at)
         return
     gc.collect()
+
+def _schedule_gc(document_loop):
+    global _panel_last_cleanup
+    _panel_last_cleanup = time.monotonic()
+    at = dt.datetime.now() + dt.timedelta(seconds=GC_DEBOUNCE)
+    schedule = partial(state.schedule_task, 'gc.collect', _garbage_collect, at=at)
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        # Claim the task only on a live loop. A worker's current IOLoop may never run.
+        loop = getattr(document_loop, 'asyncio_loop', document_loop)
+        if loop is None or not loop.is_running():
+            server_loop = state._server_loop()
+            if server_loop is None:
+                return
+            loop = getattr(server_loop, 'asyncio_loop', server_loop)
+        try:
+            loop.call_soon_threadsafe(schedule, context=contextvars.Context())
+        except RuntimeError:
+            # The server closed the loop during teardown.
+            if not loop.is_closed():
+                raise
+    else:
+        contextvars.Context().run(schedule)
 
 def _destroy_document(self, session):
     """
@@ -914,6 +949,7 @@ def _destroy_document(self, session):
     if session is not None:
         self.remove_on_change(session)
 
+    document_loop = state._document_loop(self)
     del self._roots
     del self._theme
     del self._template
@@ -956,10 +992,14 @@ def _destroy_document(self, session):
     _HOLDS.pop(self, None)
     with _SCHEDULED_UPDATES_LOCK:
         _SCHEDULED_UPDATES.pop(self, None)
-    for future in _WRITE_FUTURES.pop(self, []):
-        future.cancel()
-    for task in _write_tasks.pop(self, []):
-        task.cancel()
+    # A completion callback may still hold and mutate the popped list.
+    for future in tuple(_WRITE_FUTURES.pop(self, ())):
+        if isinstance(future, asyncio.Future):
+            cancel_task(future)  # type: ignore[arg-type]
+        else:
+            future.cancel()
+    for task in tuple(_write_tasks.pop(self, ())):
+        cancel_task(task)
 
     # Clean up pn.state to avoid tasks getting executed on dead session
     # The session-destroyed callback still needs the notification lookup.
@@ -970,11 +1010,7 @@ def _destroy_document(self, session):
         ),
     )
 
-    # Schedule GC
-    global _panel_last_cleanup
-    _panel_last_cleanup = time.monotonic()
-    at = dt.datetime.now() + dt.timedelta(seconds=GC_DEBOUNCE)
-    state.schedule_task('gc.collect', _garbage_collect, at=at)
+    _schedule_gc(document_loop)
 
     if 'destroy' in self.__dict__:
         del self.destroy
@@ -1516,7 +1552,7 @@ def dispatch_events(events, doc: Document | None = None):
     with immediate_dispatch(doc):
         doc.callbacks._held_events = events
 
-def _enter_hold(doc: Document, entry: _Hold, policy: HoldPolicyType) -> None:
+def _enter_hold(doc: Document, entry: _Hold, policy: HoldPolicyType, comm: Comm | None) -> None:
     with entry.lock:
         # A pending release still belongs to the same batch, even at count zero.
         if policy == 'collect' or not (entry.count or entry.owned):
@@ -1526,21 +1562,30 @@ def _enter_hold(doc: Document, entry: _Hold, policy: HoldPolicyType) -> None:
             entry.owned = True
         elif policy == 'collect':
             _HOLD_POLICY[doc] = 'collect'
+        if comm is not None and all(comm is not other for other in entry.comms):
+            entry.comms += (comm,)
         entry.count += 1
 
-def _exit_hold(doc: Document, entry: _Hold, threaded: bool, comm: Comm | None) -> None:
+def _exit_hold(doc: Document, entry: _Hold, threaded: bool) -> None:
     """Only the last participant can release a hold that Panel established."""
     with entry.lock:
         entry.count -= 1
-        if entry.count or not entry.owned:
+        if entry.count:
+            return
+        comms, entry.comms = entry.comms, ()
+        if not entry.owned:
             return
         entry.owned = False
         session = None if threaded else getattr(doc.session_context, 'session', None)
         if session is not None and (not state.loaded or state._jupyter_kernel_context):
             session = None
-        events = None
-        if comm is not None:
+        events = msg = None
+        if comms:
+            # diff consumes held events, so finish the patch before another hold starts.
             doc.callbacks._held_events = _take_held_events(doc, unhold=True)
+            msg = diff(doc)
+            if msg is None:
+                return
         elif session is None:
             if not _client_has_document(doc):
                 events = _drain_unconnected_events(doc)
@@ -1550,9 +1595,17 @@ def _exit_hold(doc: Document, entry: _Hold, threaded: bool, comm: Comm | None) -
                 events = _suppress_property_callbacks(_take_held_events(doc, unhold=True))
 
     # A change callback can itself enter hold, including from another thread.
-    if comm is not None:
+    if msg is not None:
         from .notebook import push
-        push(doc, comm)
+        first_error = None
+        for comm in comms:
+            try:
+                push(doc, comm, msg=msg)
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
     elif session is not None:
         _flush_events(doc, session)
     elif events is not None:
@@ -1594,6 +1647,15 @@ def _trigger_on_change(self: DocumentCallbackManager, event: DocumentChangedEven
     _invoke_change_callbacks(doc, event)
 
 def _invoke_change_callbacks(doc: Document, event: DocumentChangedEvent) -> None:
+    notebook = getattr(doc, '_panel_notebook_patches', None)
+    if notebook is not None and isinstance(event, DocumentPatchedEvent):
+        comm_id, patches = notebook
+        if event.setter != comm_id:
+            # Queue before user callbacks can make further changes or push the document.
+            patch = copy(event)
+            patch.callback_invoker = None
+            with _document_hold(doc).lock:
+                _combine_document_events(patch, patches)
     if event.callback_invoker is not None:
         invoke_with_curdoc(doc, event.callback_invoker)
 
@@ -1634,7 +1696,8 @@ def hold(
         setting the same property are combined or accumulated to be
         dispatched when the context manager exits.
     comm: Comm
-        The Comm to dispatch events on when the context manager exits.
+        When Panel releases overlapping holds, each distinct Comm receives
+        the batch once, regardless of which hold exits last.
     freeze: bool
         **Experimental.** Whether to freeze the Document model
         references for the duration of the hold. When True, defers
@@ -1660,7 +1723,7 @@ def hold(
             stack.enter_context(set_curdoc(doc))
         threaded = not state._on_loop_thread
         entry = _document_hold(doc)
-        _enter_hold(doc, entry, policy)
+        _enter_hold(doc, entry, policy, comm)
         if threaded:
             token = _IN_THREADED_HOLD.set((*_IN_THREADED_HOLD.get(), doc))
         try:
@@ -1668,7 +1731,7 @@ def hold(
         finally:
             if threaded:
                 _IN_THREADED_HOLD.reset(token)
-            _exit_hold(doc, entry, threaded, comm)
+            _exit_hold(doc, entry, threaded)
 
 @contextmanager
 def immediate_dispatch(doc: Document | None = None):
@@ -1887,6 +1950,19 @@ def _same_refs(old: list[Model], new: list[Model]) -> bool:
     return len(old) == len(new) and all(o is n for o, n in zip(old, new, strict=True))
 
 
+@dataclasses.dataclass
+class _Freeze:
+    outer: Callable[[], None] | None
+    count: int = 1
+    overlap: bool = False
+    invalidations: int = 0
+
+    def __call__(self) -> None:
+        self.invalidations += 1
+        if self.outer is not None:
+            self.outer()
+
+
 @contextmanager
 def freeze_doc(doc: Document, model: HasProps, properties: dict[str, t.Any], force: bool = False):
     """
@@ -1929,44 +2005,46 @@ def freeze_doc(doc: Document, model: HasProps, properties: dict[str, t.Any], for
         return
 
     manager = doc.models
-    roots = doc.roots
-    invalidations = 0
-    # Shadow invalidate on the instance while frozen so we learn whether
-    # anything but the properties above changed the graph. Nested
-    # freezes forward their count since their changes are not ours.
-    outer = manager.__dict__.get('invalidate')
-    def invalidate() -> None:
-        nonlocal invalidations
-        invalidations += 1
-        if outer is not None:
-            outer()
-    manager._push_freeze()
-    manager.invalidate = invalidate  # type: ignore[method-assign]
+    lock = _document_hold(doc).lock
+    with lock:
+        roots = doc.roots
+        hook = manager.__dict__.get('invalidate')
+        if isinstance(hook, _Freeze):
+            # Overlapping scopes can exit in either order. Neither knows the full delta.
+            hook.count += 1
+            hook.overlap = True
+        else:
+            hook = _Freeze(hook)
+            manager.invalidate = hook  # type: ignore[method-assign]
+        manager._push_freeze()
     failed = True
     try:
         yield
         failed = False
     finally:
-        if outer is None:
-            del manager.invalidate
-        else:
-            manager.invalidate = outer  # type: ignore[method-assign]
-        if _is_destroyed(doc):
-            # Recomputing would read the deleted roots
-            manager._freeze_count -= 1
-        elif (failed or manager._freeze_count != 1 or
-              getattr(model, 'document', None) is not doc or doc.roots != roots):
-            manager._pop_freeze()
-        else:
-            try:
-                _unfreeze_doc(doc, model, old_refs, invalidations, removed)
-            except BaseException:
-                # E.g. a new model owned by another Document. The counts
-                # may be partially updated, so drop them and let the next
-                # update recompute the index.
-                if isinstance(manager._models, _CountedModels):
-                    manager._models = dict(manager._models)
-                raise
+        with lock:
+            hook.count -= 1
+            if not hook.count:
+                if hook.outer is None:
+                    del manager.invalidate
+                else:
+                    manager.invalidate = hook.outer  # type: ignore[method-assign]
+            if _is_destroyed(doc):
+                # Recomputing would read the deleted roots
+                manager._freeze_count -= 1
+            elif (hook.overlap or failed or manager._freeze_count != 1 or
+                  getattr(model, 'document', None) is not doc or doc.roots != roots):
+                manager._pop_freeze()
+            else:
+                try:
+                    _unfreeze_doc(doc, model, old_refs, hook.invalidations, removed)
+                except BaseException:
+                    # E.g. a new model owned by another Document. The counts
+                    # may be partially updated, so drop them and let the next
+                    # update recompute the index.
+                    if isinstance(manager._models, _CountedModels):
+                        manager._models = dict(manager._models)
+                    raise
 
 
 def _unfreeze_doc(
@@ -2006,6 +2084,12 @@ def _unfreeze_doc(
     gone = [ref for ref in old if id(ref) not in new_ids]
     models = manager._models
     if isinstance(models, _CountedModels):
+        # Only build a second set for a large overlap. Duplicates need every occurrence counted.
+        if len(old) - len(gone) >= 100 and len(new_ids) == len(new):
+            old_ids = {id(ref) for ref in old}
+            if len(old_ids) == len(old):
+                old = gone
+                new = [ref for ref in new if id(ref) not in old_ids]
         if not _update_counted_models(doc, models, old, new, gone):
             _recompute_with_refcounts(doc)
     elif gone:

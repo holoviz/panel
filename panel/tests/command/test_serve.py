@@ -5,6 +5,7 @@ import sys
 import tempfile
 
 from textwrap import dedent
+from urllib.parse import urljoin
 
 import pytest
 import requests
@@ -85,6 +86,30 @@ def test_serve_admin(server, py_file):
         r = requests.get(f"http://localhost:{port}/admin")
         assert r.status_code == 200
         assert "Admin" in r.content.decode('utf-8')
+
+@linux_only
+def test_serve_num_loops(tmp_path):
+    app = tmp_path / 'app.py'
+    app.write_text('''
+import threading
+import panel as pn
+
+pn.Row('Example').servable(title=threading.current_thread().name)
+''')
+    with run_panel_serve([
+        '--address', 'localhost', '--port', '0', '--num-loops', '2', '--num-threads', '4',
+        '--admin', '--admin-endpoint', 'manage', '--prefix', 'prefix', app,
+    ]) as p:
+        port = wait_for_port(p.stdout)
+        url = f'http://localhost:{port}/prefix'
+        pages = [requests.get(f'{url}/app', timeout=10) for _ in range(2)]
+        assert all(page.headers['Connection'] == 'close' for page in pages)
+        assert any('panel-loop-1' in page.text for page in pages)
+        assert any('MainThread' in page.text for page in pages)
+        admin = requests.get(f'{url}/manage', timeout=10)
+        assert admin.status_code == 200
+        assert 'Admin' in admin.text
+
 
 @linux_only
 def test_serve_admin_custom_endpoint(server, py_file):
@@ -562,14 +587,31 @@ def test_serve_customize_applications_subpaths(server, root, app_route, cli, sel
 
 
 def test_serve_subpaths_logs_display_route(server, tmp_path):
-    py = tmp_path / "app.py"
+    py = tmp_path / "sales-q4.py"
     py.write_text("import panel as pn; pn.Row('# Example').servable()")
 
     args = ["--port", "0", "--server", server, py, "--subpaths"]
     with run_panel_serve(args, cwd=tmp_path) as p:
         url = wait_for_regex(p.stdout, re.compile(r'Bokeh app running at: (\S+)'))[0]
-        assert re.fullmatch(r'http://localhost:\d+/app', url)
-        assert requests.get(f"{url}/x/metadata").json()['url'] == '/app'
+        assert re.fullmatch(r'http://localhost:\d+/sales-q4', url)
+        assert requests.get(f"{url}/x/metadata", timeout=10).json()['url'] == '/sales-q4'
+        root = requests.get(urljoin(url, '/'), allow_redirects=False, timeout=10)
+        assert urljoin(root.url, root.headers['Location']) == url
+
+
+def test_serve_subpaths_index_links(tmp_path):
+    apps = [tmp_path / 'sales-q4.py', tmp_path / 'sales.q4.py']
+    for app in apps:
+        app.write_text("import panel as pn; pn.Row('# Example').servable()")
+    args = ['--port', '0', *apps, '--subpaths', '--index-titles', '/sales.q4=Quarterly sales']
+    with run_panel_serve(args, cwd=tmp_path) as p:
+        urls = wait_for_regex(p.stdout, re.compile(r'Bokeh app running at: (\S+)'), count=2)
+        base = urljoin(urls[0], '/')
+        assert set(urls) == {f'{base}sales-q4', f'{base}sales.q4'}
+        response = requests.get(base, timeout=10)
+        assert 'href="./sales-q4"' in response.text
+        assert 'href="./sales.q4"' in response.text
+        assert '<h2 class="pn-card-title">Quarterly sales</h2>' in response.text
 
 
 @pytest.mark.parametrize('server', ['tornado', 'fastapi'])

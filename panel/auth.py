@@ -3,10 +3,13 @@ import base64
 import codecs
 import datetime as dt
 import hashlib
+import hmac
 import json
 import logging
+import math
 import os
 import re
+import threading
 import typing as t
 import urllib.parse as urlparse
 import uuid
@@ -36,6 +39,8 @@ from .io.state import state
 from .util import HTML_SANITIZER, base64url_encode, decode_token
 
 log = logging.getLogger(__name__)
+
+_active_users_lock = threading.Lock()
 
 STATE_COOKIE_NAME = 'panel-oauth-state'
 CODE_COOKIE_NAME = 'panel-oauth-code'
@@ -119,6 +124,72 @@ def _deserialize_state(b64_state):
     except ValueError:
         log.error("Failed to json-decode state: %r", json_state)
         return {}
+
+
+def _parse_expires_in(value: t.Any) -> int | None:
+    """
+    Parses the expires_in a token endpoint returned. An omitted lifetime
+    is None, while an invalid or negative one is treated as already expired.
+    """
+    if value is None:
+        return None
+    try:
+        return max(int(float(value)), 0)
+    except (TypeError, ValueError, OverflowError):
+        log.warning("OAuth token endpoint returned an invalid expires_in, treating the token as expired.")
+        return 0
+
+
+def _jwt_expiry(token: str) -> float | None:
+    """
+    Returns the exp claim of a JWT, or None if the token has no readable one.
+    """
+    try:
+        expiry = float(decode_token(token)['exp'])
+        return expiry if math.isfinite(expiry) else 0
+    except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError):
+        return None
+
+
+def _token_expiry(access_token: str, expires_in: float | None, now_ts: float) -> float:
+    """
+    Returns when an access token issued at now_ts expires. A JWT exp claim
+    takes precedence, and a token without expires_in is given the lifetime
+    of the auth cookies.
+    """
+    if (expiry := _jwt_expiry(access_token)) is not None:
+        return expiry
+    if expires_in is not None:
+        return now_ts + expires_in
+    return now_ts + config.oauth_expiry * 86400
+
+
+def _encode_expiry(expiry: float, access_token: str) -> str:
+    """
+    Binds the expiry to the access token it was issued for, so an
+    oauth_expiry cookie can't be paired with another access token.
+    """
+    deadline = int(expiry)
+    message = f'oauth_expiry:{deadline}:{access_token}'.encode()
+    digest = hmac.new(config.cookie_secret.encode(), message, hashlib.sha256).hexdigest()
+    return f'{deadline}:{digest}'
+
+
+def _decode_expiry(value: bytes | None, access_token: str) -> int | None:
+    """
+    Returns the expiry encoded by _encode_expiry, or None if the value is
+    missing, malformed or was issued for a different access token.
+    """
+    if not value:
+        return None
+    try:
+        expiry = int(value.partition(b':')[0])
+    except ValueError:
+        return None
+    expected = _encode_expiry(expiry, access_token).encode()
+    if not hmac.compare_digest(value, expected):
+        return None
+    return expiry
 
 
 def _encode_user_data(user: str, user_data: dict[str, t.Any]) -> str | None:
@@ -374,36 +445,35 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
         try:
             response = await http.fetch(req)
         except HTTPClientError as e:
-            # Clear partially initialized user state
-            if user and not state._oauth_user_overrides.get(user, True):
-                del state._oauth_user_overrides[user]
             log.debug("%s access token request failed.", type(self).__name__)
             self._raise_error(e.response, status=401)
 
         if not response.body or not (body:= decode_response_body(response)):
-            # Clear partially initialized user state
-            if user and not state._oauth_user_overrides.get(user, True):
-                del state._oauth_user_overrides[user]
             log.debug("%s token endpoint did not return a valid access token.", type(self).__name__)
             self._raise_error(response)
 
         if 'access_token' not in body:
             if refresh_token:
                 log.debug("%s token endpoint did not reissue an access token.", type(self).__name__)
-                return None, None, None
+                return None, None, None, None
             self._raise_error(response, body, status=401)
 
-        expires_in = body.get('expires_in')
-        if expires_in:
-            expires_in = int(expires_in)
+        expires_in = _parse_expires_in(body.get('expires_in'))
 
         access_token, refresh_token = body['access_token'], body.get('refresh_token')
         if refreshing:
             # When refreshing the tokens we do not need to re-fetch the id_token or user info
             return None, access_token, refresh_token, expires_in
-        elif id_token:= body.get('id_token'):
+
+        now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
+        expiry = _token_expiry(access_token, expires_in, now_ts)
+        if config.oauth_refresh_tokens and not refresh_token and expiry <= now_ts:
+            log.warning("OAuth login returned an expired access token and no refresh token.")
+            raise HTTPError(401, "The OAuth provider returned an expired access token.")
+
+        if id_token := body.get('id_token'):
             try:
-                user = OAuthLoginHandler.set_auth_cookies(self, id_token, access_token, refresh_token, expires_in)
+                user = OAuthLoginHandler.set_auth_cookies(self, id_token, access_token, refresh_token, expiry=expiry)
             except HTTPError:
                 pass
             else:
@@ -441,7 +511,7 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
                 self._raise_error(response, body, status=401)
 
         log.debug("%s successfully obtained access_token and userinfo.", type(self).__name__)
-        user = OAuthLoginHandler.set_auth_cookies(self, id_token, access_token, refresh_token, expires_in)
+        user = OAuthLoginHandler.set_auth_cookies(self, id_token, access_token, refresh_token, expiry=expiry)
         return user, access_token, refresh_token, expires_in
 
     def get_state_cookie(self):
@@ -544,7 +614,7 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
             await self.get_authenticated_user(**params)
 
     @staticmethod
-    def set_auth_cookies(handler, id_token, access_token, refresh_token=None, expires_in=None):
+    def set_auth_cookies(handler, id_token, access_token, refresh_token=None, expires_in=None, expiry=None):
         if id_token:
             if isinstance(id_token, str):
                 decoded = decode_token(id_token)
@@ -563,6 +633,10 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
         else:
             user = None
 
+        if expiry is None:
+            now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
+            expiry = _token_expiry(access_token, expires_in, now_ts)
+        expiry_value = _encode_expiry(expiry, access_token)
         if state.encryption:
             access_token = state.encryption.encrypt(access_token.encode('utf-8'))
             if id_token:
@@ -572,13 +646,12 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
         handler.set_secure_cookie('access_token', access_token, expires_days=config.oauth_expiry, **cookie_options(handler))
         if id_token:
             handler.set_secure_cookie('id_token', id_token, expires_days=config.oauth_expiry, **cookie_options(handler))
-        if expires_in:
-            now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
-            handler.set_secure_cookie('oauth_expiry', str(int(now_ts + expires_in)), expires_days=config.oauth_expiry, **cookie_options(handler))
+        handler.set_secure_cookie('oauth_expiry', expiry_value, expires_days=config.oauth_expiry, **cookie_options(handler))
         if refresh_token:
             handler.set_secure_cookie('refresh_token', refresh_token, expires_days=config.oauth_expiry, **cookie_options(handler))
-        if user and user in state._oauth_user_overrides:
-            state._oauth_user_overrides.pop(user, None)
+        if user:
+            with _active_users_lock:
+                state._oauth_user_overrides.pop(user, None)
         return user
 
     def _raise_error(self, response, body=None, status=400):
@@ -1102,11 +1175,14 @@ class BasicAuthProvider(AuthProvider):
     @staticmethod
     def _session_user(session_context) -> str | None:
         request = session_context.request
+        if request is None:
+            return None
         return 'guest' if state._is_guest(request) else state._signed_user(request.cookies)
 
     def _add_user(self, session_context) -> None:
         if user := self._session_user(session_context):
-            state._active_users.setdefault(user, set()).add(session_context.id)
+            with _active_users_lock:
+                state._active_users.setdefault(user, set()).add(session_context.id)
 
     def _remove_user(self, session_context) -> str | None:
         """
@@ -1114,13 +1190,16 @@ class BasicAuthProvider(AuthProvider):
         the user if it was their last one.
         """
         user = self._session_user(session_context)
-        if not user or not (sessions := state._active_users.get(user)):
+        if not user:
             return None
-        sessions.discard(session_context.id)
-        if sessions:
-            return None
-        del state._active_users[user]
-        return user
+        with _active_users_lock:
+            if not (sessions := state._active_users.get(user)):
+                return None
+            sessions.discard(session_context.id)
+            if sessions:
+                return None
+            del state._active_users[user]
+            return user
 
     def _allow_guest(self, uri):
         if config.oauth_optional and not (uri == self._login_endpoint or '?code=' in uri):
@@ -1205,26 +1284,26 @@ class OAuthProvider(BasicAuthProvider):
             # Try to obtain user oauth overrides from WS headers
             # in case the HTTP handler refreshed tokens
             is_ws = is_websocket(handler)
+            user_data = None
             if is_ws and 'Sec-Websocket-Protocol' in handler.request.headers:
                 protocol_header = handler.request.headers['Sec-Websocket-Protocol']
                 _, token = protocol_header.split(', ')
                 payload = get_token_payload(token)
                 user_data = _decode_user_data(payload.get('oauth_user_data'), user)
-                if user_data is not None:
-                    state._oauth_user_overrides[user] = user_data
+
+            with _active_users_lock:
+                user_state = state._oauth_user_overrides.get(user)
+                if user_data is not None and user_state != {}:
+                    state._oauth_user_overrides[user] = user_state = user_data
 
             now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
-            expiry = None
-            if user in state._oauth_user_overrides:
-                while state._oauth_user_overrides.get(user) == {}:
-                    await asyncio.sleep(0.1)
-                if user not in state._oauth_user_overrides:
+            if user_state is not None:
+                if user_state == {}:
+                    user_state = await self._wait_for_refresh(user)
+                if user_state is None:
                     log.debug("Token refresh failed, forcing user to reauthenticate.")
                     return
-                user_state = state._oauth_user_overrides[user]
                 access_token = user_state['access_token']
-                if user_state['expiry']:
-                    expiry = user_state['expiry']
             else:
                 access_cookie = handler.get_secure_cookie('access_token', max_age_days=config.oauth_expiry)
                 if not access_cookie:
@@ -1232,34 +1311,25 @@ class OAuthProvider(BasicAuthProvider):
                     return
                 access_token = state._decrypt_cookie(access_cookie)
 
-            # Try to get expiry directly from the token since that is
-            # the real source of truth
-            try:
-                access_json = decode_token(access_token)
-                expiry = access_json['exp']
-            except Exception:
-                pass
-
-            # Try casting expiry to float as it may be stored as bytes
-            try:
-                expiry = float(expiry)
-            except Exception:
-                expiry = None
+            expiry = _jwt_expiry(access_token)
+            # Server state and signed websocket handoffs carry the token and expiry together.
+            if expiry is None and user_state is not None and user_state.get('expiry') is not None:
+                try:
+                    expiry = float(user_state['expiry'])
+                except (TypeError, ValueError, OverflowError):
+                    expiry = None
 
             if expiry is None:
                 expiry_cookie = handler.get_secure_cookie('oauth_expiry', max_age_days=config.oauth_expiry)
-                if expiry_cookie is None:
-                    # Token does not have content and therefore does not expire
-                    log.debug("access_token is not a valid JWT token. Expiry cannot be determined.")
-                    return user
-                try:
-                    expiry = float(expiry_cookie.decode('utf-8'))
-                except (ValueError, UnicodeDecodeError):
-                    log.debug("oauth_expiry cookie could not be parsed as a number.")
-                    return user
+                expiry = _decode_expiry(expiry_cookie, access_token)
+                if expiry is None:
+                    # Login always records an expiry, so a missing or
+                    # mismatched one must not keep the session alive.
+                    log.debug("access_token expiry cannot be determined, treating it as expired.")
+                    expiry = 0
 
-            if user in state._oauth_user_overrides:
-                refresh_token = state._oauth_user_overrides[user]['refresh_token']
+            if user_state is not None:
+                refresh_token = user_state['refresh_token']
             else:
                 refresh_cookie = handler.get_secure_cookie('refresh_token', max_age_days=config.oauth_expiry)
                 if refresh_cookie:
@@ -1267,24 +1337,20 @@ class OAuthProvider(BasicAuthProvider):
                 else:
                     refresh_token = None
 
-            if expiry > now_ts and refresh_token:
+            if expiry > now_ts:
                 log.debug("Fully authenticated and tokens still valid.")
-                if is_ws:
+                if is_ws and refresh_token:
                     self._schedule_refresh(expiry, user, refresh_token, handler.application, handler.request)
-                expires_in = expiry - now_ts
-                OAuthLoginHandler.set_auth_cookies(
-                    handler, None, access_token, refresh_token, expires_in
-                )
+                if user_state is not None:
+                    OAuthLoginHandler.set_auth_cookies(
+                        handler, None, access_token, refresh_token, expiry=expiry
+                    )
                 return user
 
-            if refresh_token:
-                try:
-                    refresh_json = decode_token(refresh_token)
-                    if refresh_json['exp'] < now_ts:
-                        refresh_token = None
-                except Exception:
-                    # If refresh token is not a valid JWT token then it does not expire
-                    pass
+            # A refresh token that is not a JWT does not expire
+            if refresh_token and (refresh_expiry := _jwt_expiry(refresh_token)) is not None:
+                if refresh_expiry < now_ts:
+                    refresh_token = None
 
             if refresh_token is None:
                 handler.clear_cookie('state')
@@ -1300,12 +1366,8 @@ class OAuthProvider(BasicAuthProvider):
                 # Refresh failed, user needs to fully reauthenticate
                 return
 
-            if expiry is not None:
-                expires_in = expiry - now_ts
-            else:
-                expires_in = None
             OAuthLoginHandler.set_auth_cookies(
-                handler, None, access_token, refresh_token, expires_in
+                handler, None, access_token, refresh_token, expiry=expiry
             )
             return user
         return get_user
@@ -1321,26 +1383,33 @@ class OAuthProvider(BasicAuthProvider):
 
     def _remove_user(self, session_context):
         user = super()._remove_user(session_context)
-        # Don't remove the user override when it is empty
-        # as this means it is being refreshed.
-        if user and state._oauth_user_overrides.get(user, False):
-            del state._oauth_user_overrides[user]
-        return user
+        return user if user and self._cleanup_inactive_user(user) else None
+
+    def _cleanup_inactive_user(self, user: str) -> bool:
+        with _active_users_lock:
+            if state._active_users.get(user):
+                return False
+            # An empty override means a refresh is in progress.
+            if state._oauth_user_overrides.get(user):
+                state._oauth_user_overrides.pop(user, None)
+            return True
 
     def _schedule_refresh(self, expiry_ts, user, refresh_token, application, request):
         # A websocket that creates its session authenticates before the
         # session exists, so liveness is only checked when the refresh runs.
         now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
         expiry_seconds = expiry_ts - now_ts - 60
-        expiry_date = dt.datetime.now() + dt.timedelta(seconds=expiry_seconds) # schedule_task is in local TZ
+        try:
+            expiry_date = dt.datetime.now() + dt.timedelta(seconds=expiry_seconds) # schedule_task is in local TZ
+        except OverflowError:
+            log.warning("OAuth token expiry is too far in the future to schedule a refresh.")
+            return
 
         async def refresh_cb():
             # The task may have been scheduled while the user had an active
             # session but only fire after they have since disconnected, so
             # re-check liveness at execution time rather than schedule time.
-            if not state._active_users.get(user):
-                if state._oauth_user_overrides.get(user, False):
-                    del state._oauth_user_overrides[user]
+            if self._cleanup_inactive_user(user):
                 return
             await self._scheduled_refresh(user, refresh_token, application, request)
 
@@ -1358,53 +1427,71 @@ class OAuthProvider(BasicAuthProvider):
             state.schedule_task(task, refresh_cb, at=expiry_date)
 
     async def _scheduled_refresh(self, user, refresh_token, application, request, reschedule=True):
-        await self._refresh_access_token(user, refresh_token, application, request)
-        if user not in state._oauth_user_overrides:
+        user_state = await self._refresh_access_token(user, refresh_token, application, request)
+        if not user_state:
             return None, None, None
-        user_state = state._oauth_user_overrides[user]
         access_token, refresh_token = user_state['access_token'], user_state['refresh_token']
-        if user_state['expiry']:
-            expiry = user_state['expiry']
-        else:
-            expiry = decode_token(access_token)['exp']
+        expiry = user_state.get('expiry')
+        if expiry is None:
+            now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
+            expiry = _token_expiry(access_token, None, now_ts)
         if reschedule:
             self._schedule_refresh(expiry, user, refresh_token, application, request)
         return access_token, refresh_token, expiry
 
+    @staticmethod
+    async def _wait_for_refresh(user):
+        while (user_state := state._oauth_user_overrides.get(user)) == {}:
+            await asyncio.sleep(0.1)
+        return user_state
+
     async def _refresh_access_token(self, user, refresh_token, application, request):
-        if user in state._oauth_user_overrides:
-            if not state._oauth_user_overrides[user]:
-                # Token is already being refreshed await it
-                while state._oauth_user_overrides.get(user) == {}:
-                    await asyncio.sleep(0.1)
-                return
-            else:
-                refresh_token = state._oauth_user_overrides[user]['refresh_token']
-        log.debug("%s refreshing tokens", type(self).__name__)
-        state._oauth_user_overrides[user] = {}
-        auth_handler = self.login_handler(application=application, request=request)
+        pending: dict[str, t.Any] = {}
+        with _active_users_lock:
+            user_state = state._oauth_user_overrides.get(user)
+            if user_state:
+                refresh_token = user_state['refresh_token']
+            refreshing = user_state == {}
+            if not refreshing:
+                state._oauth_user_overrides[user] = pending
+        if refreshing:
+            return await self._wait_for_refresh(user)
+
+        result = None
         try:
-            _, access_token, refresh_token, expires_in = await auth_handler._fetch_access_token(
+            log.debug("%s refreshing tokens", type(self).__name__)
+            auth_handler = self.login_handler(application=application, request=request)
+            _, access_token, new_refresh_token, expires_in = await auth_handler._fetch_access_token(
                 client_id=config.oauth_key,
                 client_secret=config.oauth_secret,
                 refresh_token=refresh_token,
                 user=user
             )
-        except BaseException:
-            # Other requests wait for the empty placeholder to be filled
-            state._oauth_user_overrides.pop(user, None)
-            raise
-        if access_token:
+            if not access_token:
+                log.debug("%s failed to refresh access_token", type(self).__name__)
+                return None
             log.debug("%s successfully refreshed access_token", type(self).__name__)
             now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
-            state._oauth_user_overrides[user] = {
+            expiry = _token_expiry(access_token, expires_in, now_ts)
+            if expiry <= now_ts:
+                log.debug("%s refreshed access_token is already expired", type(self).__name__)
+                return None
+            result = {
                 'access_token': access_token,
-                'refresh_token': refresh_token,
-                'expiry': now_ts+expires_in if expires_in else None
+                # Providers that don't rotate refresh tokens omit a new one
+                'refresh_token': new_refresh_token or refresh_token,
+                'expiry': expiry
             }
-        else:
-            log.debug("%s failed to refresh access_token", type(self).__name__)
-            del state._oauth_user_overrides[user]
+        finally:
+            with _active_users_lock:
+                # A fresh login may have superseded this refresh.
+                if state._oauth_user_overrides.get(user) is not pending:
+                    result = None
+                elif result is None:
+                    state._oauth_user_overrides.pop(user, None)
+                else:
+                    state._oauth_user_overrides[user] = result
+        return result
 
 
 class PAMLoginHandler(BasicLoginHandler):

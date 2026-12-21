@@ -12,6 +12,7 @@ import pytest
 pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
+from tornado.ioloop import IOLoop
 
 from panel import config, state
 from panel.layout import Column
@@ -179,17 +180,60 @@ def test_server_dynamic_layout_with_bokeh_model_mutation(page):
     assert not errors
 
 
-def test_server_function_app_error_renders_as_text(page):
+@pytest.mark.parametrize('threaded', [False, True])
+def test_server_session_owned_loops(context, threaded, request):
+    builds = {}
+
+    def app():
+        doc = state.curdoc
+        session = doc.session_context
+        owner = session.server_context.application_context.io_loop
+        builds[session.id] = owner
+        button = Button(label='Click')
+
+        async def clicked(event):
+            if state.curdoc is doc and IOLoop.current() is owner:
+                button.label = 'Same loop'
+
+        button.on_click(clicked)
+        return button
+
+    if threaded:
+        request.getfixturevalue('threads')
+    assert (state._thread_pool is not None) is threaded
+    port = serve_and_wait(app, num_loops=4)
+    pages = [context.new_page() for _ in range(16)]
+    try:
+        for page in pages:
+            # Start every navigation before waiting for any page to render.
+            page.evaluate('url => location.assign(url)', f'http://localhost:{port}/')
+        for page in pages:
+            page.get_by_role('button', name='Click').click()
+        for page in pages:
+            expect(page.get_by_role('button', name='Same loop')).to_be_visible(timeout=15000)
+        assert len(builds) == 16
+        assert len(set(builds.values())) == 4
+    finally:
+        for page in pages:
+            page.close()
+
+
+@pytest.mark.parametrize('autoreload', [False, True])
+def test_server_function_app_error_renders_as_text(page, autoreload):
     payload = '<img src=x onerror="document.title=\'XSS\'">'
 
     def app():
         key = state.session_args.get('item', [b''])[0].decode()
         return Markdown({}[key])
 
-    serve_component(page, app, suffix=f'/?item={quote(payload)}')
+    with config.set(autoreload=autoreload):
+        serve_component(page, app, suffix=f'/?item={quote(payload)}')
 
     alert = page.locator('.alert-danger pre')
-    expect(alert).to_contain_text(f'KeyError: {payload!r}')
+    if autoreload:
+        expect(alert).to_contain_text(f'KeyError: {payload!r}')
+    else:
+        expect(alert).to_have_text('An error occurred while loading the application.')
     expect(page.locator('.alert-danger img')).to_have_count(0)
     assert page.title() != 'XSS'
 

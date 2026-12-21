@@ -1,8 +1,11 @@
+import asyncio
 import datetime as dt
 import gc
 import pathlib
 import pickle
 import urllib.parse as urlparse
+
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -10,12 +13,22 @@ import param
 import pytest
 
 from bokeh.document import Document
+from bokeh.server.contexts import _RequestProxy
+from tornado.httputil import HTTPHeaders, HTTPServerRequest, RequestStartLine
 
 from panel._param import Margin
 from panel.io.location import Location, _deserialize, _get_location_params
 from panel.io.state import set_curdoc, state
 from panel.tests.util import serve_and_request, wait_until
 from panel.util import edit_readonly, parse_query
+
+
+def _request_proxy(uri, host='localhost'):
+    request = HTTPServerRequest(
+        start_line=RequestStartLine('GET', uri, 'HTTP/1.1'),
+        headers=HTTPHeaders({'Host': host}),
+    )
+    return _RequestProxy(request)
 
 
 @pytest.fixture
@@ -29,6 +42,17 @@ def location():
         loc.search = ""
         loc.hash = ""
     return loc
+
+
+@pytest.fixture
+def location_document(server_document):
+    context = server_document.session_context
+    context.server_context = None
+    # Mock's own RLock lacks locked() before Python 3.14, unlike Bokeh's session lock.
+    context.session._lock = asyncio.Lock()
+    context.session._subscribed_connections = set()
+    context.session._pending_writes = []
+    return server_document
 
 
 class SyncParameterized(param.Parameterized):
@@ -81,24 +105,139 @@ def test_location_query_params_omits_blank_values(location):
     assert location.query_params == {'integer': 1}
 
 
-async def test_location_initial_query_does_not_overwrite_onload(server_document, location):
-    server_document.session_context.server_context = None
-    server_document.session_context.session._subscribed_connections = set()
-    server_document.session_context.session._pending_writes = []
-    obj = SyncParameterized(integer=1)
+@pytest.mark.parametrize('from_request, values', [(False, [2]), (True, [2]), (True, [2, 1])])
+async def test_location_initial_query_does_not_overwrite_onload(location_document, location, from_request, values):
+    """A delayed startup restore must not replace an onload push, even to the same URL."""
+    if from_request:
+        location_document.session_context.request = _request_proxy('/app')
+        location = state.location
+    obj = SyncParameterized()
     location.sync(obj, ['integer'])
-    model = location.get_root(server_document)
-    state.onload(lambda: obj.param.update(integer=2))
+    obj.integer = 1
+    model = location.get_root(location_document)
 
+    def onload():
+        for value in values:
+            obj.integer = value
+
+    state.onload(onload)
     model.search = ''
-    timeout, = server_document.session_callbacks
+    timeout, = location_document.session_callbacks
     await timeout.callback()
-    state._on_load(server_document)
-    assert model.search == '?integer=2'
-    for callback in server_document.session_callbacks:
+    pending = location_document.session_callbacks
+    if from_request:
+        assert pending
+    state._on_load(location_document)
+    expected = f'?integer={values[-1]}'
+    assert model.search == expected
+    for callback in pending:
         callback.callback()
 
-    assert model.search == location.search == '?integer=2'
+    assert model.search == location.search == expected
+    assert model.replace is False
+
+
+@pytest.mark.parametrize('search', ['', '?integer=01'])
+def test_location_initial_query_does_not_publish_defaults(search):
+    location = Location.from_request(_request_proxy('/app' + search))
+    obj = SyncParameterized(integer=1, string='abc')
+    location.sync(obj)
+    writes = []
+    location.param.watch(lambda e: writes.append(e.new), 'search', onlychanged=False)
+    location._process_events({'search': search})
+    assert location.search == search
+    assert writes == []
+
+
+def test_location_initial_query_only_publishes_app_changes():
+    location = Location.from_request(_request_proxy('/app?integer=01'))
+    obj = SyncParameterized(integer=1, string='abc')
+    location.sync(obj, ['string'])
+    obj.string = 'changed'
+    location.sync(obj, ['integer'])
+    location._process_events({'search': '?integer=01'})
+    assert location.search == '?integer=01&string=changed'
+
+
+def test_location_initial_query_does_not_reload_construction_changes():
+    location = Location.from_request(_request_proxy('/app?integer=1'))
+    location.reload = True
+    obj = SyncParameterized()
+    location.sync(obj, ['integer'])
+    obj.integer = 2
+    location._process_events({'search': '?integer=1'})
+    assert (location.search, obj.integer) == ('?integer=1', 1)
+
+
+@pytest.mark.parametrize('onload', [False, True])
+async def test_location_initial_query_keeps_construction_changes(location_document, onload):
+    location_document.session_context.request = _request_proxy('/app?q=1&other=03')
+    location = state.location
+    obj = SyncParameterized()
+    location.sync(obj, {'integer': 'q'})
+    assert obj.integer == 1
+    obj.integer = 2
+    model = location.get_root(location_document)
+    model.search = '?q=1&other=03'
+    timeout, = location_document.session_callbacks
+    if onload:
+        state._on_load(location_document)
+    await timeout.callback()
+    for callback in location_document.session_callbacks:
+        callback.callback()
+    assert obj.integer == 2
+    assert model.search == location.search == '?q=2&other=03'
+    assert model.replace is True
+    location._process_events({'search': '?q=1&other=03', 'navigation': 1})
+    assert obj.integer == 1
+
+
+def test_location_initial_query_keeps_unsynced_redirect():
+    location = Location.from_request(_request_proxy('/app'))
+    location.navigate('/login', query='reason=auth', replace=True)
+    location._process_events({'search': ''})
+    assert location.search == '?reason=auth'
+    location._process_events({'search': '', 'navigation': 1})
+    assert location.search == ''
+
+
+def test_location_first_query_after_load_can_restore_request_value(location_document):
+    """An exact match at startup sends no initial patch from the browser."""
+    location_document.session_context.request = _request_proxy('/app?q=1')
+    location = state.location
+    obj = SyncParameterized()
+    location.sync(obj, {'integer': 'q'})
+    state._on_load(location_document)
+    obj.integer = 2
+    location._process_events({'search': '?q=1'})
+    assert (obj.integer, location.search) == (1, '?q=1')
+
+
+@pytest.mark.parametrize(('reported', 'expected'), [(True, 1), (False, 2)])
+def test_location_first_report_without_search_ends_startup(reported, expected):
+    location = Location.from_request(_request_proxy('/app?q=1'))
+    obj = SyncParameterized()
+    location.sync(obj, {'integer': 'q'})
+    if reported:
+        location._process_events({'href': 'http://localhost/app?q=1'})
+    obj.integer = 2
+    location._process_events({'search': '?q=1'})
+    assert (obj.integer, location.search) == (expected, f'?q={expected}')
+
+
+def test_location_first_client_query_applies_without_request(location):
+    obj = SyncParameterized(integer=2)
+    location.sync(obj, ['integer'])
+    location._process_events({'search': '?integer=1'})
+    assert obj.integer == 1
+
+
+def test_location_sync_no_initial_values(location):
+    obj = SyncParameterized()
+    location.sync(obj, ['integer'])
+    assert location.search == ''
+    obj.integer = 1
+    assert location.search == '?integer=1'
 
 
 def test_location_sync_query_init(location):
@@ -135,6 +274,23 @@ def test_location_unsync_partial(location):
     p.string = "ghi"
     assert location.search == "?integer=3&string=def"
 
+def test_location_unsync_keeps_pending_search_changes(location):
+    obj = SyncParameterized(integer=1, string='abc')
+    location.sync(obj, ['integer', 'string'])
+    with param.parameterized.batch_call_watchers(location):
+        location.search = '?integer=2&string=abc'
+        location.unsync(obj, ['string'])
+    assert (location.search, obj.integer) == ('?integer=2', 2)
+
+
+def test_location_unsync_keeps_updates_from_search_watchers(location):
+    obj = SyncParameterized(integer=1, string='abc')
+    location.sync(obj, ['integer', 'string'])
+    location.param.watch(lambda e: setattr(obj, 'integer', 2), 'search')
+    location.unsync(obj, ['string'])
+    assert location.search == '?integer=2'
+
+
 def test_location_sync_query_init_partial(location):
     p = SyncParameterized(integer=1, string='abc')
     location.sync(p, ['integer'])
@@ -165,6 +321,51 @@ def test_location_sync_param_init_string_not_parsed(location, value):
     location.sync(p, ['string'])
     assert p.string == value
     assert location.search == search
+
+@pytest.mark.parametrize(('value', 'expected'), [('03', '03'), ('3', '3'), ('2', 2), ('[draft', '[draft')])
+def test_location_sync_raw_strings_and_selector_options(value, expected):
+    class Settings(param.Parameterized):
+        view = param.Selector(default='01', objects=['01', '03', 3, '3', 2, '[draft'])
+        q = param.String('a')
+
+    obj = Settings()
+    location = Location(search='?' + urlparse.urlencode({'q': '[draft', 'view': value}))
+    location.sync(obj)
+    assert (obj.q, obj.view) == ('[draft', expected)
+    obj.q = '{notes'
+    target = Settings()
+    Location(search=location.search).sync(target)
+    assert (target.q, target.view) == ('{notes', expected)
+
+
+@pytest.mark.parametrize('path', [False, True])
+def test_location_sync_selector_with_cleared_options(location, path):
+    class Settings(param.Parameterized):
+        view = param.Selector(default=1, objects=[1, 2])
+
+    obj = Settings()
+    obj.param.view.objects = None
+    errors = []
+    if path:
+        location.sync_path(obj, '/{view}', on_error=errors.append)
+        location.navigate('/2')
+    else:
+        location.sync(obj, ['view'], on_error=errors.append)
+        location.navigate(query='view=2')
+    assert errors == [{'view': 2}]
+    assert obj.view == 1
+
+
+def test_location_sync_string_is_not_a_collection_of_options(location):
+    class Settings(param.Parameterized):
+        value = param.Integer(default=1)
+        values = '03'
+
+    obj = Settings()
+    location.search = '?value=0'
+    location.sync(obj, ['value'])
+    assert obj.value == 0
+
 
 def test_location_sync_query(location):
     p = SyncParameterized()
@@ -199,6 +400,51 @@ def test_location_sync_param_init(location):
     assert location._synced == []
     assert location.search == ""
 
+@pytest.mark.parametrize('query', ['x=b&kind=bad', 'kind=bad&x=b'])
+@pytest.mark.parametrize('flag', ['constant', 'readonly'])
+def test_location_sync_skips_implicit_constants(location, query, flag):
+    class Settings(param.Parameterized):
+        x = param.String('a')
+        kind = param.String('fixed', **{flag: True})
+
+    obj = Settings()
+    changes = []
+    obj.param.watch(changes.append, 'x')
+    location.search = f'?{query}&other=1'
+    location.sync(obj)
+    assert (obj.x, obj.kind) == ('b', 'fixed')
+    assert [e.new for e in changes] == ['b']
+    assert location.query_params == {'x': 'b', 'kind': 'bad', 'other': 1}
+    location.unsync(obj)
+    assert location.query_params == {'kind': 'bad', 'other': 1}
+
+
+@pytest.mark.parametrize('flag', ['constant', 'readonly'])
+def test_location_sync_rejects_batch_when_parameter_becomes_constant(location, flag):
+    obj = SyncParameterized(integer=1, string='a')
+    errors, changes = [], []
+    obj.param.watch(changes.append, 'integer')
+    location.sync(obj, ['integer', 'string'], on_error=errors.append)
+    setattr(obj.param.string, flag, True)
+    location.search = '?integer=2&string=b'
+    assert (obj.integer, obj.string) == (1, 'a')
+    assert changes == []
+    assert errors == [{'integer': 2, 'string': 'b'}]
+
+
+def test_location_sync_readonly_set_before_registration(location):
+    obj = SyncParameterized(integer=1, string='fixed')
+    obj.param.string.readonly = True
+    with pytest.raises(ValueError, match='string'):
+        location.sync(obj, ['string'])
+    with pytest.raises(ValueError, match='string'):
+        location.sync_path(obj, '/{string}')
+    location.search = '?integer=2&string=bad'
+    location.sync(obj)
+    assert (obj.integer, obj.string) == (2, 'fixed')
+    assert location.search == '?integer=2&string=bad'
+
+
 def test_location_sync_constant_parameter_raises(location):
     class Constant(param.Parameterized):
         fixed = param.Integer(default=1, constant=True)
@@ -211,6 +457,44 @@ def test_location_sync_unknown_parameter_keeps_param_error(location):
     p = SyncParameterized()
     with pytest.raises(ValueError, match="nope"):
         location.sync(p, {'nope': 'x'})
+
+def test_location_noop_search_does_not_repeat_error(location):
+    errors = []
+    other = SyncParameterized()
+    location.sync(other, ['string'])
+    location.sync(SyncParameterized(), ['integer'], on_error=errors.append)
+    location.search = '?integer=bad'
+    location.update_query()
+    location.unsync(other)
+    assert errors == [{'integer': 'bad'}]
+
+
+def test_location_registration_changes_do_not_retry_invalid_query(location):
+    location.search = '?integer=bad'
+    errors = []
+    obj = SyncParameterized()
+    location.sync(obj, ['integer'], on_error=errors.append)
+    other = SyncParameterized(string='abc')
+    model = location.get_root(Document())
+    location.sync(other, {'string': 'q'})
+    assert (model.search, model.replace) == ('?integer=bad&q=abc', True)
+    location.unsync(other)
+    assert (model.search, model.replace) == ('?integer=bad', False)
+    assert errors == [{'integer': 'bad'}]
+    location.search = '?integer=2'
+    assert obj.integer == 2
+
+
+def test_location_sync_new_registration_can_correct_existing_owner(location):
+    location.search = '?string=beta'
+    other = SyncParameterized(integer=1)
+    location.sync(other, ['integer'])
+    obj = SyncParameterized()
+    obj.param.watch(lambda e: setattr(other, 'integer', 2), 'string')
+    location.sync(obj, ['string'])
+    assert (obj.string, other.integer) == ('beta', 2)
+    assert location.search == '?string=beta&integer=2'
+
 
 def test_location_sync_on_error(location):
     p = SyncParameterized(string='abc')
@@ -253,6 +537,21 @@ def test_location_sync_param_update(location):
     location.unsync(p)
     assert location._synced == []
     assert location.search == ""
+
+@pytest.mark.parametrize(('host', 'hostname', 'port'), [
+    ('[::1]', '[::1]', ''),
+    ('[::1]:5006', '[::1]', '5006'),
+    ('[2001:db8::1]:8080', '[2001:db8::1]', '8080'),
+    ('localhost:5006', 'localhost', '5006'),
+    ('::ffff:127.0.0.1', '127.0.0.1', ''),
+    ('::1', 'localhost', ''),
+])
+def test_location_request_host(host, hostname, port):
+    location = Location.from_request(_request_proxy('/app', host=host))
+    assert (location.hostname, location.port) == (hostname, port)
+    authority = f'{hostname}:{port}' if port else hostname
+    assert location.href == location.url(absolute=True) == f'http://{authority}/app'
+
 
 def test_server_location_populate_from_request():
     locs = []
@@ -594,6 +893,57 @@ def test_location_sync_path_validates_route(location):
         location.sync_path(obj, '/{view}')
 
 
+@pytest.mark.parametrize('path_replace, query_replace', [(False, True), (True, False), (True, True), (False, False)])
+@pytest.mark.parametrize('path_first', [True, False])
+def test_location_sync_mixed_path_query_batch(path_replace, query_replace, path_first):
+    obj = RouteParameterized(item=1)
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{project}', replace=path_replace)
+    location.sync(obj, ['item'], replace=query_replace)
+    model = location.get_root(Document())
+    updates = []
+    location.param.watch(lambda *events: updates.append({e.name for e in events}), ['pathname', 'search'])
+    values = {'project': 'beta', 'item': 3}
+    obj.param.update(**(values if path_first else dict(reversed(values.items()))))
+    assert (model.pathname, model.search) == ('/app/beta', '?item=3')
+    assert model.replace is (path_replace and query_replace)
+    assert updates == [{'pathname', 'search'}]
+    if path_first:
+        location.unsync_path()
+        obj.param.update(project='gamma', item=4)
+        assert (model.pathname, model.search, model.replace) == ('/app/beta', '?item=4', query_replace)
+    else:
+        location.unsync(obj)
+        obj.param.update(project='gamma', item=4)
+        assert (model.pathname, model.search, model.replace) == ('/app/gamma', '', path_replace)
+
+
+def test_location_destroy_detaches_owners_without_url_writes():
+    class Settings(SyncParameterized):
+        pass
+
+    location = Location(pathname='/app')
+    obj = RouteParameterized(item=2)
+    location.sync_path(obj, '/{project}')
+    location.sync(obj, ['item', 'view'])
+    location.sync(Settings, {'string': 'q'})
+    Settings.string = 'abc'
+    location.unsync(obj, ['view'])
+    assert location.search == '?item=2&q=abc'
+    changes = []
+    location.param.watch(changes.append, ['search', 'pathname'])
+    context = SimpleNamespace(_document=Document())
+    for _ in range(2):
+        location._server_destroy(context)
+    obj.param.update(item=3, project='beta')
+    Settings.string = 'def'
+    assert changes == []
+    assert (location.pathname, location.search) == ('/app', '?item=2&q=abc')
+    assert not location._synced
+    assert not location._sync_watchers
+    assert location._path_route is None
+
+
 def test_location_sync_replace_flag(location):
     obj = SyncParameterized()
     location.sync(obj, ['string'], replace=True)
@@ -654,6 +1004,84 @@ def test_location_sync_mixed_batch_adds_one_history_entry(location, replace_firs
     assert model.replace is False
 
 
+@pytest.mark.parametrize('separate', [True, False])
+@pytest.mark.parametrize('query_first', [True, False])
+def test_location_sync_corrects_after_all_registrations(location, separate, query_first):
+    obj = RouteParameterized(item=5)
+    other = RouteParameterized(item=5) if separate else obj
+    obj.param.watch(lambda e: setattr(other, 'item', 1), 'project')
+    registrations = [(obj, 'project'), (other, 'item')]
+    for owner, name in reversed(registrations) if query_first else registrations:
+        location.sync(owner, [name])
+    model = location.get_root(Document())
+    location.navigate(query='project=beta&item=3')
+    assert obj.project == 'beta'
+    assert other.item == (1 if query_first else 3)
+    assert parse_query(model.search) == location.query_params == {'project': 'beta', 'item': other.item}
+
+
+@pytest.mark.parametrize(('search', 'expected'), [('', 1), ('?selected=', 1), ('?selected=3', 3)])
+def test_location_sync_query_before_path_on_load(served_location, search, expected):
+    location = served_location('/app/beta')
+    location.search = search
+    obj = RouteParameterized(item=5)
+    obj.param.watch(lambda e: setattr(obj, 'item', 1), 'project')
+    location.sync(obj, {'item': 'selected'})
+    location.sync_path(obj, '/{project}')
+    assert (obj.project, obj.item, location.search) == ('beta', expected, f'?selected={expected}')
+
+
+@pytest.mark.parametrize(('search', 'expected'), [('', 1), ('?item=3', 3)])
+def test_location_unsync_preserves_supplied_query_before_path(served_location, search, expected):
+    location = served_location('/app/beta')
+    location.search = search
+    obj = RouteParameterized(item=5)
+    obj.param.watch(lambda e: setattr(obj, 'item', 1), 'project')
+    location.sync(obj, ['item', 'view'])
+    location.unsync(obj, ['view'])
+    location.sync_path(obj, '/{project}')
+    assert (obj.item, location.search) == (expected, f'?item={expected}')
+
+
+def test_location_sync_path_does_not_retry_unrelated_query_error(served_location):
+    location = served_location('/app/beta')
+    location.search = '?item=invalid'
+    obj = RouteParameterized()
+    errors = []
+    location.sync(obj, ['item'], on_error=errors.append)
+    location.sync_path(obj, '/{project}')
+    assert errors == [{'item': 'invalid'}]
+
+
+@pytest.mark.parametrize('search_first', [False, True])
+@pytest.mark.parametrize('initial', [1, 3, 5])
+def test_location_sync_applies_supplied_query_after_path(search_first, initial):
+    obj = RouteParameterized(item=initial)
+    obj.param.watch(lambda e: setattr(obj, 'item', 1), 'project')
+    location = Location(pathname='/app')
+    location.sync(obj, ['item'])
+    location.sync_path(obj, '/{project}')
+    events = {'pathname': '/app/beta', 'search': '?item=3'}
+    if search_first:
+        events = dict(reversed(events.items()))
+    if initial == 3:
+        del events['search']
+    location._process_events(dict(events, navigation=1))
+    assert (obj.project, obj.item, location.search) == ('beta', 3, '?item=3')
+    location.navigate('/gamma', query='item=3')
+    assert (obj.item, location.search) == (3, '?item=3')
+    location.navigate('/alpha')
+    assert (obj.item, location.search) == (1, '?item=1')
+
+
+def test_location_sync_corrects_recovered_sibling_of_invalid_path():
+    location = Location(pathname='/app')
+    obj = RouteParameterized(item=2)
+    location.sync_path(obj, '/{item}/{project}', on_error=lambda values: setattr(obj, 'project', 'detail'))
+    location.navigate('/bad/detail')
+    assert location.pathname == '/app/2/detail'
+
+
 def test_location_sync_writes_back_values_corrected_while_applying_url(location):
     class Corrects(param.Parameterized):
         integer = param.Integer(default=None)
@@ -687,6 +1115,133 @@ def test_location_sync_does_not_write_back_applied_url(location):
     assert (obj.string, obj.integer) == ('a', 2)
     assert location.search == '?string=a&integer=2'
     assert model.replace is False
+
+
+@pytest.mark.parametrize('initial', [True, False])
+def test_location_navigate_from_synced_watcher(initial):
+    obj = RouteParameterized()
+    location = Location(pathname='/app')
+    location._anchor_path()
+    if initial:
+        location.pathname = '/app/admin'
+
+    def guard(event):
+        if event.new == 'admin':
+            obj.item = 1
+            location.navigate('/login', query='item=3', replace=True)
+
+    obj.param.watch(guard, 'project')
+    location.sync(obj, ['item'])
+    doc = Document()
+    model = location.get_root(doc)
+    paths = []
+    model.on_change('pathname', lambda attr, old, new: paths.append(new))
+    with set_curdoc(doc):
+        location.sync_path(obj, '/{project}')
+        if not initial:
+            location.navigate('/admin')
+    assert (obj.project, obj.item) == ('login', 3)
+    assert model.pathname == location.pathname == '/app/login'
+    assert model.search == location.search == '?item=3'
+    assert paths == ['/app/login']
+    assert model.replace is initial
+    obj.project = 'public'
+    assert model.replace is False
+
+
+@pytest.mark.parametrize('replace', [True, False])
+def test_location_back_redirect_keeps_destination_query_reset(replace):
+    obj = RouteParameterized(item=3)
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{project}')
+    location.sync(obj, ['item'])
+    model = location.get_root(Document())
+
+    def guard(event):
+        if event.new == 'admin':
+            location.navigate('/login', replace=replace)
+        elif event.new == 'login':
+            obj.item = 1
+
+    obj.param.watch(guard, 'project')
+    location._process_events({'pathname': '/app/admin', 'navigation': 1})
+    assert (obj.project, obj.item) == ('login', 1)
+    assert (location.pathname, location.search) == ('/app/login', '?item=1')
+    assert location.root == '/app'
+    assert model.replace is replace
+
+
+@pytest.mark.parametrize('source', ['pathname', 'parameter'])
+def test_location_redirect_from_url_write(source):
+    obj = RouteParameterized()
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{project}')
+    model = location.get_root(Document())
+
+    def guard(event):
+        if location.pathname == '/app/admin':
+            location.navigate('/login', replace=True)
+
+    if source == 'pathname':
+        obj.param.watch(guard, 'project')
+        location.pathname = '/app/admin'
+    else:
+        location.param.watch(guard, 'pathname')
+        obj.project = 'admin'
+    assert obj.project == 'login'
+    assert model.pathname == location.pathname == '/app/login'
+    assert model.replace is False
+
+
+def test_location_navigate_from_path_error():
+    obj = RouteParameterized()
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{item}', on_error=lambda values: location.navigate('/8', replace=True))
+    location.navigate('/bad')
+    assert (obj.item, location.pathname) == (8, '/app/8')
+
+
+def test_location_navigate_bounds_cyclic_redirects(monkeypatch):
+    warnings = []
+    monkeypatch.setattr('panel.io.location.log.warning', warnings.append)
+    obj = RouteParameterized()
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{project}')
+    watcher = obj.param.watch(lambda e: location.navigate('/b' if e.new == 'a' else '/a'), 'project')
+    location.navigate('/a')
+    assert len(warnings) == 1 and 'redirect' in warnings[0]
+    assert location.path == f'/{obj.project}'
+    obj.param.unwatch(watcher)
+    location.navigate('/done')
+    assert obj.project == 'done'
+
+
+@pytest.mark.parametrize('start', ['', '/', '/app.html'])
+def test_location_standalone_navigation_keeps_root(start):
+    location = Location(pathname=start)
+    root = start.rstrip('/')
+    location.navigate('/a')
+    location.navigate('/b')
+    assert (location.root, location.path, location.pathname) == (root, '/b', f'{root}/b')
+    assert location.url('/c') == f'{root}/c'
+
+
+def test_location_rejected_navigation_does_not_anchor_path():
+    location = Location()
+    with pytest.raises(ValueError, match='segment'):
+        location.navigate('..')
+    location.pathname = '/prefix/app'
+    location.navigate('/next')
+    assert location.pathname == '/prefix/app/next'
+
+
+def test_location_query_only_navigation_does_not_anchor_path():
+    location = Location()
+    location.navigate(query={'item': 1})
+    location.pathname = '/prefix/app'
+    location.navigate('/next')
+    assert location.url('/other') == '/prefix/app/other'
+    assert location.search == '?item=1'
 
 
 def test_location_url_path_and_navigate():
@@ -733,6 +1288,11 @@ def test_location_url_keeps_double_slash_under_root():
 
 @pytest.mark.parametrize('pathname,subpath,depth', [
     ('/app/p%2Fq', 'p/q', 1),
+    ('/app/%2F', '/', 1),
+    ('/app/%2F%2F', '//', 1),
+    ('/app/%2F/foo', '//foo', 2),
+    ('/app/foo/%2F', 'foo//', 2),
+    ('/app/foo/', 'foo/', 1),
     ('/app/p/q%2Fr', 'p/q/r', 2),
     ('/app/p/q', 'p/q', 2),
 ])
@@ -978,6 +1538,15 @@ def test_location_sync_path_rejects_incoming_dot_segments_in_segment(served_loca
     assert any('"." or ".."' in w for w in warnings)
 
 
+def test_location_dot_segment_warning_identifies_rejected_path(monkeypatch):
+    warnings = []
+    monkeypatch.setattr('panel.io.location.log.warning', lambda msg, *args: warnings.append(msg % args))
+    location = Location(pathname='/app')
+    location.sync_path(RouteParameterized(), '/{project}')
+    location._apply_url(pathname='/app/%2E')
+    assert any("'/app/%2E'" in warning for warning in warnings)
+
+
 def test_location_sync_path_rejects_dot_segments_set_by_frontend():
     location = Location(pathname='/app')
     location._anchor_path()
@@ -1006,6 +1575,10 @@ def test_location_sync_path_does_not_render_dot_segments_within_segment(monkeypa
     ('//host/x', '%2F%2Fhost/x'),
     ('/', '%2F'),
     ('a//b', 'a//b'),
+    ('docs/', 'docs%2F'),
+    ('docs//', 'docs%2F%2F'),
+    ('//docs//', '%2F%2Fdocs%2F%2F'),
+    ('//', '%2F%2F'),
 ])
 def test_location_sync_path_on_root_encodes_leading_slashes(value, encoded):
     location = Location(pathname='/')
@@ -1019,6 +1592,35 @@ def test_location_sync_path_on_root_encodes_leading_slashes(value, encoded):
     obj.path = 'other'
     location.pathname = f'/{encoded}'
     assert obj.path == value
+
+
+def test_location_sync_path_array_round_trip():
+    class Settings(param.Parameterized):
+        data = param.Array()
+
+    obj = Settings()
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{data}')
+    location.navigate('/%5B4%2C5%5D')
+    np.testing.assert_array_equal(obj.data, [4, 5])
+    obj.data = np.array([5, 6])
+    encoded = location.pathname
+    obj.data = None
+    assert location.pathname == '/app'
+    location.pathname = encoded
+    np.testing.assert_array_equal(obj.data, [5, 6])
+
+
+@pytest.mark.parametrize(('value', 'path'), [(0, '/0'), (False, '/false'), ('', '/'), (None, '/')])
+def test_location_sync_path_omits_only_empty_values(value, path):
+    class Settings(param.Parameterized):
+        field = param.Parameter(default='initial', allow_None=True)
+
+    obj = Settings()
+    location = Location(pathname='/app')
+    location.sync_path(obj, '/{field}')
+    obj.field = value
+    assert location.path == path
 
 
 def test_location_sync_path_round_trips_leading_slash_on_reload(monkeypatch):

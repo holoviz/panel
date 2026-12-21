@@ -523,20 +523,52 @@ def test_svg_accepts_valid_local_svg_content(content, tmp_path, document, comm):
     assert b64encode(content.encode('utf-8')).decode('utf-8') in model.text
 
 
+@pytest.mark.parametrize('encoding', ['iso-8859-1', 'utf-16', 'utf-16le', 'utf-16be', 'utf-32', 'utf-8'])
+@pytest.mark.parametrize('as_file', [False, True])
+def test_svg_preserves_encoding(encoding, as_file, tmp_path, document, comm):
+    def image_bytes(model):
+        payload = model.text.split('data:image/svg+xml;base64,')[1].split('&quot;')[0]
+        return b64decode(payload, validate=True)
+
+    text = (
+        f'<?xml version="1.0" encoding="{encoding}"?>'
+        '<svg xmlns="http://www.w3.org/2000/svg"><text>café</text></svg>'
+    )
+    content = text.encode(encoding)
+    path = tmp_path / 'label.svg'
+    path.write_bytes(content)
+    pane = SVG(path if as_file else content)
+    model = pane.get_root(document, comm=comm)
+    assert image_bytes(model) == content
+    pane.encode = False
+    assert model.text == escape(text)
+    pane.encode = True
+
+    replacement = '<svg xmlns="http://www.w3.org/2000/svg"><text>thé</text></svg>'.encode('utf-16')
+    other_path = tmp_path / 'other.svg'
+    other_path.write_bytes(replacement)
+    pane.object = other_path
+    assert image_bytes(model) == replacement
+
+
 @pytest.mark.parametrize('content', [
     b'plain text content',
     b'<?xml version="1.0"?><html><body>not svg</body></html>',
+    '<html><svg/></html>'.encode('utf-16'),
+    '<?xml version="1.0" encoding="iso-8859-1"?><html>café<svg/></html>'.encode('iso-8859-1'),
+    b'<?xml version="1.0" encoding="unknown"?><svg/>',
     b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR',
-], ids=['plain-text', 'non-svg-xml', 'binary-png'])
-def test_svg_rejects_invalid_local_file_content(content, tmp_path, document, comm):
+], ids=['plain-text', 'non-svg-xml', 'utf-16-html', 'latin-1-html', 'unknown-encoding', 'binary-png'])
+@pytest.mark.parametrize('encode', [False, True])
+def test_svg_rejects_invalid_local_file_content(content, encode, tmp_path, document, comm):
     bad_svg = tmp_path / 'invalid.svg'
     bad_svg.write_bytes(content)
 
-    pane = SVG(bad_svg)
+    pane = SVG(bad_svg, encode=encode)
     with pytest.raises(ValueError, match='data is not valid SVG'):
         pane.get_root(document, comm=comm)
 
-    buf_pane = SVG(BytesIO(content))
+    buf_pane = SVG(BytesIO(content), encode=encode)
     with pytest.raises(ValueError, match='data is not valid SVG'):
         buf_pane.get_root(document, comm=comm)
 

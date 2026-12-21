@@ -173,19 +173,20 @@ class Callback(param.Parameterized):
         source = self.source
         if source is None:
             return
-        params = {
-            k: v for k, v in self.param.values().items() if k != 'name'
-        }
+        params = None
         with _REGISTRY_LOCK:
             links = self.registry.get(source, [])
             for link in links:
-                link_params = {
-                    k: v for k, v in link.param.values().items() if k != 'name'
-                }
-                if not hasattr(link, 'target'):
-                    pass
-                elif (type(link) is type(self) and link.source is source
-                    and link.target is self.target and params == link_params):
+                if type(link) is not type(self) or link.source is not source:
+                    continue
+                if not hasattr(link, 'target') or link.target is not self.target:
+                    continue
+                if params is None:
+                    params = self.param.values()
+                    del params['name']
+                link_params = link.param.values()
+                del link_params['name']
+                if params == link_params:
                     return
             # Replaced rather than appended to, so that readers can
             # iterate a list without holding the lock
@@ -279,8 +280,11 @@ class Callback(param.Parameterized):
             inspect = root_view.select(Viewable)
             if ref in changed._models:
                 inspect += changed._models[ref][0].select({'type' : BkModel})
-            targets = [link.target for _, links in cls._registry_items() for link in links if isinstance(link, Link)]
-            if not any(m in cls.registry or m in targets for m in inspect):
+            target_ids = {
+                id(target) for _, links in cls._registry_items() for link in links
+                if isinstance(link, Link) and (target := link.target) is not None
+            }
+            if not any(m in cls.registry or id(m) in target_ids for m in inspect):
                 return
 
         if root_view is changed:
