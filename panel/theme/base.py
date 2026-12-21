@@ -6,6 +6,7 @@ import functools
 import importlib
 import os
 import pathlib
+import threading
 import typing as t
 import weakref
 
@@ -135,6 +136,13 @@ class DarkTheme(Theme):
 
 # Design and Theme stylesheets per Theme instance, see Design._theme_stylesheets
 _THEME_STYLESHEETS: weakref.WeakKeyDictionary[Theme, dict[tuple[type[Design], str], list[str]]] = weakref.WeakKeyDictionary()
+_THEME_STYLESHEETS_LOCK = threading.Lock()
+
+
+def _invalidate_theme_stylesheets(event, *_) -> None:
+    # In-flight lookups must only refill the old cache.
+    with _THEME_STYLESHEETS_LOCK:
+        _THEME_STYLESHEETS[event.obj] = {}
 
 
 def _stylesheet_cache(doc: Document) -> dict[str, ImportedStyleSheet]:
@@ -219,10 +227,14 @@ class Design(param.Parameterized, ResourceComponent):
                 if o.design and not isolated:
                     continue
                 elif not o.design and not isolated:
-                    o._design = self
+                    if document is None:
+                        o._design = self
+                    else:
+                        o._set_document_design(document, self)
 
-                if ref in o._models:
-                    model_id = id(o._models[ref][0])
+                entry = o._models.get(ref)
+                if entry is not None:
+                    model_id = id(entry[0])
                     if model_id in old or model_id in seen:
                         continue
                     seen.add(model_id)
@@ -238,13 +250,14 @@ class Design(param.Parameterized, ResourceComponent):
         Applies the child modifiers of the parent to newly added
         children, which is otherwise done when restyling the parent.
         """
-        if parent.design or self.theme is None or ref not in parent._models:
+        entry = parent._models.get(ref)
+        if parent.design or self.theme is None or entry is None:
             return
         _, child_modifiers = self._get_modifiers(parent, self.theme, False)
         if not child_modifiers:
             return
         child_modifiers = dict(child_modifiers)
-        doc = parent._models[ref][0].document or document
+        doc = entry[0].document or document
         self._patch_modifiers(doc, child_modifiers, cache)
         with set_curdoc(document) if document else contextlib.nullcontext():
             for child in children:
@@ -344,15 +357,14 @@ class Design(param.Parameterized, ResourceComponent):
         key = (cls, state.rel_path or '')
         cached = _THEME_STYLESHEETS.get(theme)
         if cached is None:
-            cached = _THEME_STYLESHEETS[theme] = {}
-            theme_ref = weakref.ref(theme)
-
-            def invalidate(*_):
-                if (owner := theme_ref()) is not None:
-                    _THEME_STYLESHEETS.pop(owner, None)
-
-            theme.param.watch(invalidate, ['base_css', 'css'])
-        elif key in cached:
+            with _THEME_STYLESHEETS_LOCK:
+                # Sessions rendering the same Theme for the first time must
+                # not each install a cache and an invalidation watcher
+                cached = _THEME_STYLESHEETS.get(theme)
+                if cached is None:
+                    theme.param.watch(_invalidate_theme_stylesheets, ['base_css', 'css'])
+                    cached = _THEME_STYLESHEETS[theme] = {}
+        if key in cached:
             return cached[key]
         stylesheets = list(cls._resources.get('css', {}).values())
         for p in ('base_css', 'css'):
@@ -406,9 +418,10 @@ class Design(param.Parameterized, ResourceComponent):
         cls, viewable: Viewable, mref: str, theme: Theme, isolated: bool,
         cache=None, document=None
     ) -> None:
-        if mref not in viewable._models:
+        entry = viewable._models.get(mref)
+        if entry is None:
             return
-        model, _ = viewable._models[mref]
+        model, _ = entry
         doc = model.document or document
         if cache is None:
             cache = {} if doc is None else _stylesheet_cache(doc)
@@ -429,9 +442,10 @@ class Design(param.Parameterized, ResourceComponent):
         # this may end up causing issues.
         from ..io.resources import stylesheet_scope, stylesheet_url
 
-        if mref not in viewable._models:
+        entry = viewable._models.get(mref)
+        if entry is None:
             return
-        model, _ = viewable._models[mref]
+        model, _ = entry
         params = {
             k: v for k, v in modifiers.items() if k != 'children' and
             getattr(viewable, k) == viewable.param[k].default

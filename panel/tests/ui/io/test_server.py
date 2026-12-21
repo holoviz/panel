@@ -1,3 +1,10 @@
+import errno
+import re
+import socket
+import threading
+import time
+
+from contextlib import contextmanager, suppress
 from urllib.parse import quote
 
 import pytest
@@ -5,12 +12,17 @@ import pytest
 pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
+from tornado.ioloop import IOLoop
 
 from panel import config, state
 from panel.layout import Column
 from panel.pane import Markdown
 from panel.template import BootstrapTemplate
-from panel.tests.util import serve_component
+from panel.tests.conftest import PROACTOR_SHUTDOWN_BUG
+from panel.tests.util import (
+    NBSR, run_panel_serve, serve_and_wait, serve_component, unix_only,
+    wait_until,
+)
 from panel.widgets import Button, IntSlider
 
 pytestmark = pytest.mark.ui
@@ -97,6 +109,35 @@ def test_fastapi_server(page, server_implementation):
     expect(page.locator(".noUi-target")).to_be_visible()
 
 
+@pytest.mark.skipif(not PROACTOR_SHUTDOWN_BUG, reason='Only affected Windows Proactor loops')
+@pytest.mark.parametrize('server_implementation', ['fastapi'], indirect=True)
+@pytest.mark.parametrize('error', [errno.ECONNRESET, errno.ENOTCONN])
+def test_proactor_server_shutdown_closes_disconnected_socket(server_implementation, monkeypatch, error):
+    """A failed shutdown must not leave the socket attached to the server (CPython #163645)."""
+    port = serve_and_wait(Markdown('# Title'), server_id='proactor')
+    server = state._servers['proactor'][0]
+    connections = server.server_state.connections
+    wait_until(lambda: not connections)
+    with socket.create_connection(('127.0.0.1', port)):
+        wait_until(lambda: len(connections) == 1)
+        transport = next(iter(connections)).transport
+        sock = transport._sock
+        shutdown = socket.socket.shutdown
+        attempts = []
+
+        def disconnect(self, how):
+            if self is sock:
+                attempts.append(how)
+                raise OSError(error, 'peer disconnected')
+            return shutdown(self, how)
+
+        monkeypatch.setattr(socket.socket, 'shutdown', disconnect)
+        state._threads['proactor'].stop()
+        assert attempts == [socket.SHUT_RDWR]
+        assert sock.fileno() == -1
+        assert transport._server is None
+
+
 def test_server_dynamic_layout_with_bokeh_model_mutation(page):
     """
     Regression test for models being referenced before they are defined.
@@ -139,6 +180,44 @@ def test_server_dynamic_layout_with_bokeh_model_mutation(page):
     assert not errors
 
 
+@pytest.mark.parametrize('threaded', [False, True])
+def test_server_session_owned_loops(context, threaded, request):
+    builds = {}
+
+    def app():
+        doc = state.curdoc
+        session = doc.session_context
+        owner = session.server_context.application_context.io_loop
+        builds[session.id] = owner
+        button = Button(label='Click')
+
+        async def clicked(event):
+            if state.curdoc is doc and IOLoop.current() is owner:
+                button.label = 'Same loop'
+
+        button.on_click(clicked)
+        return button
+
+    if threaded:
+        request.getfixturevalue('threads')
+    assert (state._thread_pool is not None) is threaded
+    port = serve_and_wait(app, num_loops=4)
+    pages = [context.new_page() for _ in range(16)]
+    try:
+        for page in pages:
+            # Start every navigation before waiting for any page to render.
+            page.evaluate('url => location.assign(url)', f'http://localhost:{port}/')
+        for page in pages:
+            page.get_by_role('button', name='Click').click()
+        for page in pages:
+            expect(page.get_by_role('button', name='Same loop')).to_be_visible(timeout=15000)
+        assert len(builds) == 16
+        assert len(set(builds.values())) == 4
+    finally:
+        for page in pages:
+            page.close()
+
+
 def test_server_function_app_error_renders_as_text(page):
     payload = '<img src=x onerror="document.title=\'XSS\'">'
 
@@ -152,3 +231,195 @@ def test_server_function_app_error_renders_as_text(page):
     expect(alert).to_contain_text(f'KeyError: {payload!r}')
     expect(page.locator('.alert-danger img')).to_have_count(0)
     assert page.title() != 'XSS'
+
+
+@pytest.mark.parametrize('path', ['/asset/abc/', '/components', '/components/'])
+def test_server_subpath_app_renders_and_connects(page, path):
+    clicks = []
+
+    def app():
+        button = Button(label='Click')
+        button.on_click(lambda e: clicks.append(e))
+        return Column(Markdown(f'Page {state.route_params.get("subpath")}'), button)
+
+    error_responses = []
+    page.on('response', lambda r: error_responses.append(r.url) if r.status >= 400 else None)
+    serve_component(page, {'/': app}, suffix=path, subpaths=True)
+
+    expect(page.locator('.markdown')).to_have_text(f'Page {path.lstrip("/")}')
+    page.locator('.bk-btn').click()
+    wait_until(lambda: len(clicks) == 1, page)
+    assert error_responses == []
+
+
+@contextmanager
+def _prefix_stripping_proxy(prefix: str):
+    """Minimal HTTP/WebSocket proxy that strips ``prefix`` and records Cookie headers on ``/app``."""
+    server = socket.create_server(('127.0.0.1', 0))
+    server.settimeout(0.2)
+    proxy_port = server.getsockname()[1]
+    stop = threading.Event()
+    lock = threading.Lock()
+    upstream_port: list[int] = []
+    app_cookies: list[str] = []
+    active: list[socket.socket] = []
+
+    def relay(src: socket.socket, dst: socket.socket):
+        try:
+            while chunk := src.recv(65536):
+                dst.sendall(chunk)
+        except OSError:
+            pass
+        finally:
+            with suppress(OSError):
+                dst.shutdown(socket.SHUT_WR)
+
+    def handle(client: socket.socket):
+        upstream = None
+        try:
+            client.settimeout(5.0)
+            data = bytearray()
+            while b'\r\n\r\n' not in data:
+                chunk = client.recv(65536)
+                if not chunk:
+                    return
+                data.extend(chunk)
+            head_end = data.index(b'\r\n\r\n')
+            lines = data[:head_end].decode('latin-1').split('\r\n')
+            rest = bytes(data[head_end + 4:])
+            method, target, version = lines[0].split(' ', 2)
+            if target == prefix or target.startswith((f'{prefix}/', f'{prefix}?')):
+                target = target[len(prefix):] or '/'
+            is_ws = any(
+                line.partition(':')[0].strip().lower() == 'upgrade'
+                and line.partition(':')[2].strip().lower() == 'websocket'
+                for line in lines[1:]
+                if ':' in line
+            )
+            cookie_val = ''
+            out_headers = []
+            for line in lines[1:]:
+                name, sep, value = line.partition(':')
+                if not sep:
+                    continue
+                lower = name.strip().lower()
+                if lower == 'cookie':
+                    cookie_val = value.strip()
+                if not is_ws and lower == 'connection':
+                    continue
+                out_headers.append(line)
+            if target == '/app':
+                with lock:
+                    app_cookies.append(cookie_val)
+            if not is_ws:
+                out_headers.append('Connection: close')
+            upstream = socket.create_connection(('127.0.0.1', upstream_port[0]), timeout=5.0)
+            with lock:
+                active.append(upstream)
+            client.settimeout(None)
+            upstream.settimeout(None)
+            rewritten = '\r\n'.join([f'{method} {target} {version}', *out_headers]).encode('latin-1') + b'\r\n\r\n' + rest
+            upstream.sendall(rewritten)
+            t = threading.Thread(target=relay, args=(client, upstream), daemon=True)
+            t.start()
+            relay(upstream, client)
+            t.join(timeout=2.0)
+        except OSError:
+            pass
+        finally:
+            for sock in (client, upstream):
+                if sock is not None:
+                    with suppress(OSError):
+                        sock.close()
+
+    def accept_loop():
+        while not stop.is_set():
+            try:
+                client, _ = server.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with lock:
+                active.append(client)
+            threading.Thread(target=handle, args=(client,), daemon=True).start()
+
+    thread = threading.Thread(target=accept_loop, daemon=True)
+    thread.start()
+    try:
+        yield proxy_port, upstream_port.append, app_cookies
+    finally:
+        stop.set()
+        with suppress(OSError):
+            server.close()
+        with lock:
+            sockets = list(active)
+        for sock in sockets:
+            with suppress(OSError):
+                sock.close()
+        thread.join(timeout=2.0)
+
+
+@unix_only
+@pytest.mark.parametrize(
+    ('root_path', 'encoded_prefix'),
+    [
+        ('/team{1}', '/team%7B1%7D'),
+        ('/team%7B1%7D', '/team%7B1%7D'),
+        ('/team^1', '/team%5E1'),
+        ('/team|1', '/team%7C1'),
+        ('/team%7C1', '/team%7C1'),
+    ],
+    ids=['raw-braces', 'encoded-braces', 'raw-caret', 'raw-pipe', 'encoded-pipe'],
+)
+def test_sticky_cookie_browser_reload_with_encoded_root_path(page, tmp_path, root_path, encoded_prefix):
+    """Browser sends the sticky worker cookie on reload when --root-path contains browser-escaped chars."""
+    app_file = tmp_path / 'app.py'
+    app_file.write_text(
+        "import os\nimport panel as pn\npn.pane.Markdown(f'PID {os.getpid()}').servable()\n"
+    )
+
+    with _prefix_stripping_proxy(encoded_prefix) as (proxy_port, set_upstream, app_cookies):
+        with run_panel_serve(
+            [
+                '--address', '127.0.0.1',
+                '--port', '0',
+                '--num-procs', '2',
+                '--root-path', root_path,
+                '--allow-websocket-origin', f'127.0.0.1:{proxy_port}',
+                app_file,
+            ],
+            cwd=tmp_path,
+        ) as proc:
+            reader = NBSR(proc.stdout)
+            lines: list[str] = []
+            pid_re = re.compile(r'Starting Bokeh server with process id: (\d+)')
+            port_re = re.compile(r'Bokeh app running at: http://127[.]0[.]0[.]1:(\d+)/')
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                while (line := reader.readline(0.2)) is not None:
+                    lines.append(line.decode('utf-8'))
+                ports = [int(m.group(1)) for l in lines if (m := port_re.search(l))]
+                if len([m for l in lines if (m := pid_re.search(l))]) >= 2 and ports:
+                    set_upstream(ports[0])
+                    break
+            else:
+                pytest.fail('Sticky server did not start:\n' + ''.join(lines))
+
+            page.goto(f'http://127.0.0.1:{proxy_port}{root_path}/app')
+            md = page.locator('.markdown p')
+            expect(md).to_have_text(re.compile(r'^PID \d+$'))
+            initial_pid = (md.text_content() or '').strip()
+
+            cookies = [c for c in page.context.cookies() if c['name'] == 'panel_worker']
+            assert len(cookies) == 1
+            worker_id = cookies[0]['value']
+
+            for _ in range(2):
+                page.reload()
+                expect(md).to_have_text(initial_pid)
+
+            assert len(app_cookies) >= 3
+            assert f'panel_worker={worker_id}' in app_cookies[-2]
+            assert f'panel_worker={worker_id}' in app_cookies[-1]
+            assert cookies[0]['path'] == encoded_prefix

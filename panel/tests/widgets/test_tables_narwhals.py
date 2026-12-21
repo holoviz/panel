@@ -4,6 +4,8 @@ e.g. Polars DataFrames and PyArrow Tables, via Narwhals.
 """
 import datetime as dt
 
+from zoneinfo import ZoneInfo
+
 import numpy as np
 import pandas as pd
 import param
@@ -246,6 +248,28 @@ def test_tabulator_constant_scalar_filter(frame, document, comm):
     assert _row_mapping(table) == {0: 1}
     assert_same_frame_type(table.current_view, frame)
     assert to_dict(table.current_view) == {'int': [2], 'float': [6.28], 'str': ['B']}
+
+
+@pytest.mark.parametrize('column, value, expected', [
+    ('date', dt.date(2024, 1, 2), [2]),
+    ('datetime', dt.datetime(2024, 1, 2, 12), [3]),
+    ('datetime', dt.date(2024, 1, 2), [2]),
+    ('local', [dt.date(2024, 1, 2)], [2]),
+    ('local', (None, dt.date(2024, 1, 2)), [2]),
+])
+def test_tabulator_date_filter(backend, column, value, expected):
+    times = [dt.datetime(2024, 1, 2, h) for h in (1, 0, 12)]
+    frame = backend({
+        'id': [1, 2, 3],
+        'date': [dt.date(2024, 1, i) for i in (1, 2, 3)],
+        'datetime': times,
+        'local': [t.replace(tzinfo=ZoneInfo('Asia/Karachi')) for t in times],
+    })
+    table = Tabulator(frame)
+
+    table.add_filter(value, column)
+
+    assert to_dict(table.current_view)['id'] == expected
 
 
 def test_tabulator_constant_list_filter(frame, document, comm):

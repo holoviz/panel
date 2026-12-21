@@ -5,7 +5,7 @@ import pandas as pd
 import param
 import pytest
 
-from panel.widgets import DatePicker, Tabulator
+from panel.widgets import DatePicker, DateRangePicker, Tabulator
 
 
 def test_tabulator_from_param_dataframe_update():
@@ -85,6 +85,17 @@ def test_tabulator_widget_date_filter():
 
     picker.value = dt.date(2009, 1, 7)
     assert list(table.current_view["A"]) == [4]
+
+
+def test_tabulator_date_range_picker_includes_only_start_of_end_date():
+    table = Tabulator(pd.DataFrame({
+        "D": pd.date_range("2024-01-01", periods=4, freq="12h"),
+    }))
+    picker = DateRangePicker(value=(dt.date(2024, 1, 1), dt.date(2024, 1, 2)))
+
+    table.add_filter(picker, "D")
+
+    assert list(table.current_view.index) == [0, 1, 2]
 
 
 def test_tabulator_remove_constant_date_filter():

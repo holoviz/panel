@@ -4,10 +4,12 @@ Various utilities for recording and embedding state in a rendered app.
 import json
 import os
 import sys
+import threading
 import uuid
 
 from collections import defaultdict
 from contextlib import contextmanager
+from contextvars import ContextVar
 from itertools import product
 
 import param
@@ -36,18 +38,39 @@ state.set_state(cb_obj, {js_getter})
 """
 
 
+_ALWAYS_CHANGED: ContextVar[bool] = ContextVar('always_changed', default=False)
+_PATCH_LOCK = threading.Lock()
+_patched = False
+
+def _patch_property_matches():
+    # Patching Property.matches only for the duration of an embed would
+    # make every Bokeh property assignment in the process count as changed
+    # meanwhile, and concurrent embeds could restore each other's patch.
+    # So it is patched once and consults a context-local switch instead.
+    global _patched
+    with _PATCH_LOCK:
+        if _patched:
+            return
+        original = Property.matches
+        def matches(self, new, old):
+            if _ALWAYS_CHANGED.get():
+                return False
+            return original(self, new, old)
+        Property.matches = matches
+        _patched = True
+
+
 @contextmanager
 def always_changed(enable):
-    def matches(self, new, old):
-        return False
-    if enable:
-        backup = Property.matches
-        Property.matches = matches
+    if not enable:
+        yield
+        return
+    _patch_property_matches()
+    token = _ALWAYS_CHANGED.set(True)
     try:
         yield
     finally:
-        if enable:
-            Property.matches = backup
+        _ALWAYS_CHANGED.reset(token)
 
 
 def record_events(doc):
