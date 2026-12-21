@@ -2688,7 +2688,7 @@ def test_unlocked_change_before_locked_callback_flush_starts_is_written_last(mon
 
     def holder():
         with set_curdoc(doc):
-            # Bokeh writes the callback's changes once it returns
+            # Makes the pending writes non-empty, so the change below joins them
             doc.roots[0].css_classes = ['pending']
             md.object = 'stale'
 
@@ -2699,6 +2699,29 @@ def test_unlocked_change_before_locked_callback_flush_starts_is_written_last(mon
 
     wait_until(lambda: _sends_text(messages, 'fresh') and _sends_text(messages, 'stale'))
     assert 'fresh' in _text_changes(messages)[-1]['new']
+
+
+def test_models_attached_before_the_write_starts_are_held_back():
+    doc = Document()
+    session = SimpleNamespace(document=doc)
+    pending = [SimpleNamespace(event=None)]
+    held = []
+
+    async def send_pending_patches(session, pending):
+        model = attached
+        held.append(document_module._is_unwritten(model, document_module._UNWRITTEN[doc]))
+
+    async def run():
+        nonlocal attached
+        task = _send_pending_patches_tracked(send_pending_patches, session, pending)
+        attached = BkColumn()
+        doc.add_root(attached)
+        await task
+
+    attached = None
+    asyncio.run(run())
+    assert held == [True]
+    assert doc not in document_module._UNWRITTEN
 
 
 def test_pending_patches_cancelled_before_writing_are_untracked():
