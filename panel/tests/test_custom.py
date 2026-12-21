@@ -1,14 +1,22 @@
+import builtins
+import gc
 import os
+import sys
+import weakref
 
 import numpy as np
 import pandas as pd
 import param
 
+from bokeh.core.json_encoder import serialize_json
 from bokeh.document import Document
 from bokeh.models import ImportedStyleSheet
 from bokeh.plotting import figure
+from bokeh.protocol import Protocol
 
+from panel.config import config
 from panel.custom import PyComponent, ReactComponent, ReactiveESM
+from panel.io.document import _cleanup_doc
 from panel.io.state import set_curdoc, state
 from panel.layout import Row
 from panel.pane import Bokeh, Markdown
@@ -73,6 +81,29 @@ def test_reactive_esm_sync_dataframe(document, comm):
         np.testing.assert_array_equal(values, expected.get(col))
 
 
+def test_reactive_esm_dataframe_default_without_polars(monkeypatch):
+    real_import = builtins.__import__
+
+    def import_without_polars(name, *args, **kwargs):
+        if name == 'polars':
+            raise ModuleNotFoundError("No module named 'polars'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.delitem(sys.modules, 'polars', raising=False)
+    monkeypatch.setattr(builtins, '__import__', import_without_polars)
+
+    class ESMDataFrameDefault(ReactiveESM):
+
+        df = param.DataFrame(default=pd.DataFrame({"1": [2]}))
+
+    default = ESMDataFrameDefault._data_model.lookup('df').property._default
+    assert isinstance(default, dict)
+    expected = {"index": np.array([0]), "1": np.array([2])}
+    assert set(default) == set(expected)
+    for col, values in default.items():
+        np.testing.assert_array_equal(values, expected[col])
+
+
 def test_reactive_esm_stylesheet_updates_across_documents(document, comm):
     """A reused ESM component does not attach stylesheets to another document."""
     other_doc = Document()
@@ -109,6 +140,57 @@ class ESMBundle(ReactiveESM):
     _bundle_path = "esm.js"  # type: ignore[assignment]
 
 
+def test_inline_bundle_serialized_once_per_document(tmp_path, monkeypatch):
+    from bokeh.embed.bundle import extension_dirs
+
+    bundle = tmp_path / 'shared.bundle.js'
+    source = 'export function render() { /* shared bundle */ }'
+    bundle.write_text(source)
+    # The temporary directory may be on a different drive from this module.
+    monkeypatch.setitem(extension_dirs, 'panel-test-ext', tmp_path)
+
+    class BundledComponent(ReactiveESM):
+        _bundle = bundle
+
+    with config.set(inline=True):
+        for doc in (Document(), Document()):
+            components = Row(BundledComponent(), BundledComponent())
+            doc.add_root(components.get_root(doc))
+            assert serialize_json(doc.to_json()).count(source) == 1
+            events = []
+            doc.on_change(events.append)
+            with set_curdoc(doc):
+                components.append(BundledComponent())
+            assert source not in Protocol().create('PATCH-DOC', events).content_json
+
+
+def test_esm_extension_can_select_bundle_url_after_model_creation(tmp_path, monkeypatch):
+    from bokeh.embed.bundle import extension_dirs
+
+    bundle = tmp_path / 'extension.bundle.js'
+    bundle.write_text('export function render() {}')
+    # The temporary directory may be on a different drive from this module.
+    monkeypatch.setitem(extension_dirs, 'panel-test-ext', tmp_path)
+    url = '/assets/extension.bundle.js'
+
+    class ExtensionComponent(ReactiveESM):
+        _bundle = bundle
+
+        @classmethod
+        def _render_esm(cls, compiled=True, server=False):
+            return url
+
+        def _get_model(self, *args, **kwargs):
+            model = super()._get_model(*args, **kwargs)
+            if model.esm is url:
+                model.bundle = 'url'
+            return model
+
+    model = ExtensionComponent().get_root(Document())
+    assert model.bundle == 'url'
+    assert model.esm == url
+
+
 def test_esm_bundle_resource_path():
     assert ESMBundle._render_esm(compiled=True, server=True) == "./components/panel.tests.test_custom/ESMBundle/_bundle_path/esm.js"
 
@@ -121,6 +203,34 @@ def test_esm_bundle_resource_rel_path():
     finally:
         with edit_readonly(state):
             state.rel_path = None
+
+
+def test_bundle_url_preserves_external_importmap(tmp_path, monkeypatch, server_document):
+    from bokeh.embed.bundle import extension_dirs
+
+    bundle = tmp_path / 'external.bundle.js'
+    bundle.write_text('import "lib"; import "lib/sub"; import "icons/edit"')
+    monkeypatch.setitem(extension_dirs, 'panel-test-ext', tmp_path)
+
+    class ExternalBundle(ReactiveESM):
+        _bundle = bundle
+        _esm_externals = ['lib', 'icons/']
+        _importmap = {
+            'imports': {'lib': '/lib.js', 'lib/': '/lib/', 'icons/': '/icons/', 'library': '/unused.js'},
+            'scopes': {'/': {'lib/sub': '/scoped.js', 'icons/edit': '/edit.js'}},
+        }
+
+    class OtherBundleComponent(ReactiveESM):
+        _bundle = bundle
+
+    assert OtherBundleComponent().get_root(server_document).importmap == {}
+    model = ExternalBundle().get_root(server_document)
+
+    assert model.bundle == 'url'
+    assert model.importmap == {
+        'imports': {'lib': '/lib.js', 'lib/': '/lib/', 'icons/': '/icons/'},
+        'scopes': {'/': {'lib/sub': '/scoped.js', 'icons/edit': '/edit.js'}},
+    }
 
 
 def test_react_bundle_url_omits_importmap(tmp_path, monkeypatch, server_document):
@@ -164,6 +274,49 @@ def test_react_component_initial_data_serialization(document, comm):
 
     data = document.to_json(deferred=False)["roots"][0]["attributes"]["data"]
     assert [item["id"] for item in data["attributes"]["items"]] == [model.data.items[0].id]
+
+
+def test_reactive_esm_select_calls_predicate_once_per_component():
+    leaf = ReactiveESM()
+    container = ESMWithChildren(child=leaf)
+    visited = []
+
+    def first(view):
+        visited.append(view)
+        return len(visited) == 1
+
+    assert container.select(first) == [container]
+    assert visited == [container, leaf]
+
+
+def test_reactive_esm_select_includes_hidden_children_in_parameter_order():
+    class Container(ReactiveESM):
+        header = Child()
+        items = Children()
+        footer = Child()
+
+        _rename = {'items': None}
+
+    header, first, second, footer = Row(), Markdown('first'), Markdown('second'), Markdown('footer')
+    container = Container(header=header, items=[first, second], footer=footer)
+
+    assert container.select() == [container, header, first, second, footer]
+    assert container.select(Markdown) == [first, second, footer]
+    assert Container().select(Markdown) == []
+
+
+def test_reactive_esm_select_finds_dynamically_added_child():
+    class Container(ReactiveESM):
+        pass
+
+    container = Container()
+    assert container.select() == [container]
+
+    Container.param.add_parameter('extra', Child())
+    child = Markdown('extra')
+    container.extra = child
+
+    assert container.select() == [container, child]
 
 
 def test_reactive_esm_model_cleanup(document, comm):
@@ -303,6 +456,46 @@ class ESMWithValue(ReactiveESM):
     value = param.String(default='A', doc="Test value")
 
 
+def test_esm_watcher_restores_frontend_value_across_documents(document):
+    esm = ESMWithValue(value='initial')
+    first = esm.get_root(document)
+    second = esm.get_root(Document())
+
+    def validate(event):
+        if event.old == 'initial':
+            esm.value = 'B'
+            esm.value = event.new
+
+    esm.param.watch(validate, 'value')
+    first.data.value = 'A'
+
+    assert esm.value == first.data.value == second.data.value == 'A'
+    second.data.value = 'next'
+    assert esm.value == first.data.value == second.data.value == 'next'
+
+
+def test_esm_python_update_supersedes_pending_edit(document):
+    esm = ESMWithValue(value='initial')
+    model = esm.get_root(document)
+    esm._events[document] = {'value': 'A'}
+
+    esm.value = 'B'
+    esm._change_event(document)
+
+    assert esm.value == model.data.value == 'B'
+
+
+def test_esm_matching_pending_edit_is_not_sent_back(document):
+    esm = ESMWithValue(value='initial')
+    model = esm.get_root(document)
+    esm._events[document] = {'value': 'A'}
+
+    esm.value = 'A'
+
+    assert not esm._events.get(document)
+    assert model.data.value == 'initial'
+
+
 def test_esm_python_update_not_suppressed_by_stale_frontend_event(document, comm):
     esm = ESMWithValue(value='A')
 
@@ -319,6 +512,16 @@ def test_esm_python_update_not_suppressed_by_stale_frontend_event(document, comm
 
     # The model must reflect the Python update
     assert model.data.value == 'C'
+
+
+def test_esm_model_only_update_does_not_read_data_model(document, comm):
+    esm = ESMWithValue()
+    model = esm.get_root(document, comm)
+    model.destroy()
+
+    esm.width = 300
+
+    assert model.width == 300
 
 
 def test_esm_boomerang_suppresses_model_update(document, comm):
@@ -372,6 +575,11 @@ def test_esm_event_reset_does_not_retrigger_watchers(document, comm):
     assert values == [True]
     assert model.data.value is False
 
+    model.data.value = True
+
+    assert values == [True, True]
+    assert esm.value is False
+
 
 def test_reactive_esm_children_preprocess_jslink(document, comm):
     from panel.widgets import IntSlider
@@ -404,6 +612,37 @@ class ESMWithNested(ReactiveESM):
     children = param.List(item_type=Inner)
 
 
+def test_esm_releases_nested_models_with_shared_owner(document):
+    owner = Inner()
+    live = ESMWithNested(child=owner).get_root(document)
+    document.add_root(live)
+    other = Document()
+    esm = ESMWithNested(child=owner, children=[owner])
+    root = esm.get_root(other)
+    other.add_root(root)
+    other.models.flush_synced()
+    replaced = weakref.ref(root.data.child)
+    removed = weakref.ref(root.data.children[0])
+    assert len(owner.param.watchers['text']['value']) == 3
+
+    esm.child = Inner()
+    gc.collect()
+    assert replaced() is None
+    assert len(owner.param.watchers['text']['value']) == 2
+    owner.text = 'b'
+    assert root.data.children[0].text == live.data.child.text == 'b'
+
+    _cleanup_doc(other)
+    del other, root, esm
+    gc.collect()
+    assert removed() is None
+    assert len(owner.param.watchers['text']['value']) == 1
+    owner.text = 'c'
+    assert live.data.child.text == 'c'
+    live.data.child.text = 'd'
+    assert owner.text == 'd'
+
+
 def test_reactive_esm_tags_nested_datamodels(document, comm):
     esm = ESMWithNested(child=Inner(), children=[Inner()])
 
@@ -421,6 +660,205 @@ def test_reactive_esm_tags_nested_datamodels(document, comm):
     assert ref in model.data.child.tags
     assert model.data.children[0].text == 'c'
     assert ref in model.data.children[0].tags
+
+
+def test_reactive_esm_tags_nested_datamodels_without_query(document, comm, monkeypatch):
+    from bokeh.model import DataModel
+
+    def query(*args, **kwargs):
+        raise AssertionError('DataModel properties should not be queried')
+
+    monkeypatch.setattr(DataModel, 'properties_with_values', query)
+    esm = ESMWithNested(child=Inner(), children=[Inner(), Inner()])
+
+    model = esm.get_root(document, comm)
+
+    ref = f"__ref:{model.ref['id']}"
+    assert ref in model.data.tags
+    assert ref in model.data.child.tags
+    assert all(ref in child.tags for child in model.data.children)
+
+
+def test_reactive_esm_ref_properties():
+    from panel.reactive import _ref_properties
+
+    class ESMWithScalars(ESMWithNested):
+
+        value = param.Integer(default=1)
+
+        label = param.String(default='a')
+
+    ref_props = _ref_properties(ESMWithScalars._data_model)
+    assert 'child' in ref_props
+    assert 'children' in ref_props
+    assert 'value' not in ref_props
+    assert 'label' not in ref_props
+
+
+class ESMWithDefaults(ReactiveESM):
+
+    value = param.Integer(default=1)
+
+    _esm = 'export function render() {}'
+
+
+def test_reactive_esm_get_model_drops_default_properties(document, comm, monkeypatch):
+    from panel.models import ReactiveESM as BkReactiveESM
+
+    kwargs = {}
+    init = BkReactiveESM.__init__
+
+    def spy(self, *args, **kw):
+        kwargs.update(kw)
+        init(self, *args, **kw)
+
+    monkeypatch.setattr(BkReactiveESM, '__init__', spy)
+    esm = ESMWithDefaults(value=2)
+    model = esm.get_root(document, comm)
+    monkeypatch.undo()
+
+    for prop in ('css_classes', 'dev', 'events', 'styles', 'tags', 'use_shadow_dom', 'visible'):
+        assert prop not in kwargs
+    # Even a None spec must be passed so the model does not resolve its own
+    assert 'external_resources' in kwargs
+    assert model.data.value == 2
+    assert model.class_name == 'ESMWithDefaults'
+    assert model.esm == esm._render_esm(not config.autoreload)
+
+    # Defaults are not filtered from updates, they must reach the frontend
+    esm.visible = False
+    assert model.visible is False
+    esm.visible = True
+    assert model.visible is True
+
+
+def test_reactive_esm_get_model_matches_unfiltered_model(document, comm):
+    from panel.io.resource_spec import resource_spec
+
+    esm = ESMWithDefaults(value=2, css_classes=['foo'])
+    model = esm.get_root(document, comm)
+
+    props = esm._get_properties(document)
+    props['external_resources'] = resource_spec(ESMWithDefaults)
+    full = type(model)(**props)
+    # Events are subscribed to after the model is constructed
+    values = {k: v for k, v in model._property_values.items() if k != 'subscribed_events'}
+    assert set(values) == set(full._property_values)
+    for name, value in values.items():
+        if name == 'data':
+            data = value.properties_with_values()
+            full_data = full.data.properties_with_values()
+            assert data.pop('tags') == [f"__ref:{model.ref['id']}"]
+            assert full_data.pop('tags') == []
+            assert data == full_data
+        else:
+            assert value == full._property_values[name]
+
+
+class ESMWithDataDefaults(ReactiveESM):
+
+    count = param.Integer(default=1)
+
+    direction: param.Selector[str] = param.Selector(default='ltr', objects=['ltr', 'rtl'])
+
+    disabled = param.Boolean(default=False)
+
+    label = param.String(default=None, allow_None=True)
+
+    items = param.List(default=[])
+
+    number = param.Number(default=0.5)
+
+    options = param.Dict(default={})
+
+    _esm = 'export function render() {}'
+
+
+class ESMWithDataDefaultsSubclass(ESMWithDataDefaults):
+
+    count = param.Integer(default=5)
+
+
+def _spy_data_model_kwargs(monkeypatch, cls):
+    kwargs = {}
+    init = cls._data_model.__init__
+
+    def spy(self, *args, **kw):
+        kwargs.update(kw)
+        init(self, *args, **kw)
+
+    monkeypatch.setattr(cls._data_model, '__init__', spy)
+    return kwargs
+
+
+def test_reactive_esm_data_model_drops_default_properties(document, comm, monkeypatch):
+    from bokeh.core.serialization import Serializer
+
+    kwargs = _spy_data_model_kwargs(monkeypatch, ESMWithDataDefaults)
+    esm = ESMWithDataDefaults(count=2, direction='ltr', disabled=False, number=0.5)
+    model = esm.get_root(document, comm)
+
+    assert set(kwargs) == {'count', 'esm_constants', 'name'}
+    assert model.data.count == 2
+
+    # The frontend DataModel is generated from the serialized definition,
+    # so omitted properties must resolve to the same defaults there.
+    serializer = Serializer()
+    modeldef = serializer.encode(ESMWithDataDefaults._data_model)
+    defaults = {prop['name']: prop.get('default') for prop in modeldef['properties']}
+    for name in ('direction', 'disabled', 'label', 'items', 'number', 'options'):
+        assert defaults[name] == serializer.encode(getattr(esm, name))
+        assert getattr(model.data, name) == getattr(esm, name)
+
+
+def test_reactive_esm_data_model_respects_subclass_defaults(document, comm, monkeypatch):
+    kwargs = _spy_data_model_kwargs(monkeypatch, ESMWithDataDefaultsSubclass)
+    esm = ESMWithDataDefaultsSubclass(count=1)
+    model = esm.get_root(document, comm)
+
+    assert kwargs['count'] == 1
+    assert model.data.count == 1
+
+    kwargs.clear()
+    model = ESMWithDataDefaultsSubclass().get_root(Document(), comm)
+
+    assert 'count' not in kwargs
+    assert model.data.count == 5
+
+
+def test_reactive_esm_data_model_matches_unfiltered_model(document, comm, monkeypatch):
+    from bokeh.model import DataModel
+
+    import panel.custom
+
+    esm = ESMWithDataDefaults(count=2, label='foo', items=[1], options={})
+    data = esm.get_root(document, comm).data
+
+    drop = panel.custom.drop_default_properties
+    monkeypatch.setattr(
+        panel.custom, 'drop_default_properties',
+        lambda model_type, props: props if issubclass(model_type, DataModel) else drop(model_type, props)
+    )
+    kwargs = _spy_data_model_kwargs(monkeypatch, ESMWithDataDefaults)
+    full = esm.get_root(Document(), comm).data
+
+    assert {'direction', 'disabled', 'number'} <= set(kwargs)
+    assert data.properties_with_values(include_defaults=False).keys() == full.properties_with_values(include_defaults=False).keys()
+    values, full_values = data.properties_with_values(), full.properties_with_values()
+    assert values.pop('tags') != full_values.pop('tags')
+    assert values == full_values
+
+
+def test_reactive_esm_data_model_syncs_reset_to_default(document, comm):
+    esm = ESMWithDataDefaults(count=2, disabled=True, label='foo')
+    model = esm.get_root(document, comm)
+
+    esm.param.update(count=1, disabled=False, label=None)
+
+    assert model.data.count == 1
+    assert model.data.disabled is False
+    assert model.data.label is None
+    assert {'count', 'disabled', 'label'} <= set(model.data._property_values)
 
 
 def test_reactive_esm_children_append_attaches_without_recompute(document, comm, monkeypatch):

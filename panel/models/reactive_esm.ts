@@ -15,10 +15,11 @@ import {LayoutDOMView} from "@bokehjs/models/layouts/layout_dom"
 import {isArray} from "@bokehjs/core/util/types"
 import {UIElementView} from "@bokehjs/models/ui/ui_element"
 import type {UIElement} from "@bokehjs/models/ui/ui_element"
+import {Model} from "@bokehjs/model"
 
 import {serializeEvent} from "./event-to-object"
 import {DOMEvent} from "./html"
-import {HTMLBox, HTMLBoxView, rerender_view, set_size} from "./layout"
+import {HTMLBox, HTMLBoxView, discard_if_removed, prepare_nested_layouts, rerender_view, reset_size, set_size} from "./layout"
 import {resource_url, resources} from "./resources"
 import {convertUndefined, formatError} from "./util"
 
@@ -294,11 +295,22 @@ export class ReactiveESMView extends HTMLBoxView {
   override connect_signals(): void {
     super.connect_signals()
     const {esm, importmap, class_name} = this.model.properties
+    const {width, height, min_width, max_width, min_height, max_height, sizing_mode} = this.model.properties
+    // render() applies the current size and class to a fresh container
+    this.on_change([width, height, min_width, max_width, min_height, max_height, sizing_mode], () => {
+      if (this.container == null) {
+        return
+      }
+      reset_size(this.container, this.model, false)
+    })
     this.on_change([esm, importmap], async () => {
       this.compiled_module = await this.model.compiled_module
       this.invalidate_render()
     })
     this.on_change(class_name, () => {
+      if (this.container == null) {
+        return
+      }
       this.container.className = this.model.class_name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase()
     })
     const child_props = this.model.children.map((child: string) => this.model.data.properties[child])
@@ -306,6 +318,14 @@ export class ReactiveESMView extends HTMLBoxView {
       this.connect(cp.change, () => this.update_children())
     }
     this.model._event_views.add(this)
+    // The child views were built from the children as they were when this
+    // view started to initialize; a change that arrived before now had no
+    // listener.
+    const built = this._child_views
+    const wanted = this.child_models
+    if (wanted.length !== built.size || wanted.some((model) => !built.has(model))) {
+      this.update_children()
+    }
   }
 
   override disconnect_signals(): void {
@@ -352,6 +372,36 @@ export class ReactiveESMView extends HTMLBoxView {
       return true
     }
     return child_view.el.isConnected
+  }
+
+  /**
+   * A child view is built, and so listed in `child_views`, as soon as its
+   * model is added, but it is only rendered once the component mounts it,
+   * which for a React component is a later commit. Bokeh assumes a child it
+   * measures has run `update_layout` (a figure reads the panels of the
+   * layout built there), so a layout pass in between, e.g. from a resize
+   * or from another child mounting, would throw on the unmounted child and
+   * abort the pass for every other view. Layout passes therefore only visit
+   * mounted children; `update_layout` still visits all of them.
+   */
+  override get layoutable_views(): LayoutDOMView[] {
+    return super.layoutable_views.filter((view) => this._is_mountable(view) && (view as unknown as {_was_built: boolean})._was_built)
+  }
+
+  override update_layout(): void {
+    this.update_style()
+    for (const child_view of this.child_views) {
+      child_view.parent_style.clear()
+    }
+    for (const child_view of this.child_views) {
+      if (child_view instanceof LayoutDOMView) {
+        if (!(child_view instanceof ReactiveESMView)) {
+          prepare_nested_layouts(child_view)
+        }
+        child_view.update_layout()
+      }
+    }
+    this._update_layout()
   }
 
   notify_mount(child: string, id: string, remove: boolean = false): void {
@@ -421,7 +471,7 @@ export class ReactiveESMView extends HTMLBoxView {
 
   render_error(error: SyntaxError): void {
     const error_div = div({class: "error"})
-    error_div.innerHTML = formatError(error, this.model.esm)
+    error_div.innerHTML = formatError(error, this.model.esm_source)
     this.container.appendChild(error_div)
   }
 
@@ -733,6 +783,9 @@ export class ReactiveESMView extends HTMLBoxView {
 
   protected async _update_children_pass(): Promise<void> {
     const created_children = new Set(await this.build_child_views())
+    if (discard_if_removed(this, created_children)) {
+      return
+    }
 
     const all_views = this.child_views
     if (this.model.render_policy !== "manual") {
@@ -790,6 +843,22 @@ export class ReactiveESMView extends HTMLBoxView {
 
 export const RenderPolicy = Enum("manual", "children")
 
+export namespace ESMBundle {
+  export type Props = Model.Props & {source: p.Property<string>}
+}
+
+export interface ESMBundle extends p.AttrsOf<ESMBundle.Props> {}
+
+export class ESMBundle extends Model {
+  declare properties: ESMBundle.Props
+
+  static override __module__ = "panel.models.esm"
+
+  static {
+    this.define<ESMBundle.Props>(({Str}) => ({source: [Str, ""]}))
+  }
+}
+
 export namespace ReactiveESM {
   export type Attrs = p.AttrsOf<Props>
 
@@ -801,7 +870,7 @@ export namespace ReactiveESM {
     class_name: p.Property<string>
     data: p.Property<any>
     dev: p.Property<boolean>
-    esm: p.Property<string>
+    esm: p.Property<string | ESMBundle>
     events: p.Property<string[]>
     importmap: p.Property<any>
     render_policy: p.Property<typeof RenderPolicy["__type__"]>
@@ -1044,14 +1113,18 @@ export class ReactiveESM extends HTMLBox {
     return module
   }
 
+  get esm_source(): string {
+    return typeof this.esm === "string" ? this.esm : this.esm.source
+  }
+
   compile(): string | null {
     if (this.bundle != null) {
-      return this.esm
+      return this.esm_source
     }
     let compiled
     try {
       compiled = transform(
-        this.esm, {
+        this.esm_source, {
           transforms: this.sucrase_transforms,
           filePath: "render.tsx",
         },
@@ -1073,6 +1146,10 @@ export class ReactiveESM extends HTMLBox {
   }
 
   get _module_cache_key(): string {
+    if (this.esm instanceof ESMBundle) {
+      // A rebuilt bundle can have the same path hash and different source.
+      return `${this.bundle}-${source_id(this.esm.source)}`
+    }
     if (this.bundle === "url") {
       return this.esm
     }
@@ -1112,7 +1189,7 @@ export class ReactiveESM extends HTMLBox {
         MODULE_CACHE.set(cache_key, new Promise((res) => { resolve = res }))
       }
       if (this.bundle === "url") {
-        esm_module = declared.then(() => resources.import_module(this.esm, this.external_resources?.shim))
+        esm_module = declared.then(() => resources.import_module(this.esm_source, this.external_resources?.shim))
       } else {
         esm_module = declared.then(() => this._import_source(compiled))
       }
@@ -1154,7 +1231,7 @@ export class ReactiveESM extends HTMLBox {
 
   static {
     this.prototype.default_view = ReactiveESMView
-    this.define<ReactiveESM.Props>(({Any, Array, Bool, Nullable, Str}) => ({
+    this.define<ReactiveESM.Props>(({Any, Array, Bool, Nullable, Or, Ref, Str}) => ({
       _defs:       [ Array(Any),          [] ],
       css_bundle:  [ Nullable(Str),     null ],
       bundle:      [ Nullable(Str),     null ],
@@ -1162,7 +1239,7 @@ export class ReactiveESM extends HTMLBox {
       class_name:  [ Str,                 "" ],
       data:        [ Any                     ],
       dev:         [ Bool,             false ],
-      esm:         [ Str,                 "" ],
+      esm:         [ Or(Str, Ref(ESMBundle)), "" ],
       events:      [ Array(Str),          [] ],
       importmap:   [ Any,                 {} ],
       render_policy: [ RenderPolicy, "children"],

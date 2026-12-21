@@ -17,6 +17,7 @@ import typing as t
 import uuid
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 
@@ -39,6 +40,7 @@ from markupsafe import Markup
 
 from ..config import config, panel_extension as extension
 from ..util import _descendents, isurl, url_path
+from .model import _discard_events
 from .pages import page_theme
 from .state import state
 
@@ -276,6 +278,20 @@ def set_default_resource_mode(mode: MODES, *, notebook: bool = False):
 def use_cdn() -> bool:
     return _settings.resources(default="server") != 'server' or state._is_pyodide
 
+def extension_cdn_map() -> list[tuple[str, str]]:
+    """
+    Pairs of server extension paths (``static/extensions/<name>/``) and
+    the CDN urls serving the same files, for Panel and every extension
+    with a CDN.
+    """
+    cdn_map = [(LOCAL_DIST, CDN_DIST)]
+    extension_cdns = {Path(path).resolve(): cdn for path, cdn in EXTENSION_CDN.items()}
+    for name, dist in extension_dirs.items():
+        cdn = extension_cdns.get(Path(dist).resolve())
+        if name != 'panel' and cdn:
+            cdn_map.append((f'static/extensions/{name}/', f"{cdn.rstrip('/')}/"))
+    return cdn_map
+
 def get_dist_path(cdn: bool | t.Literal['auto'] = 'auto') -> str:
     cdn = use_cdn() if cdn == 'auto' else cdn
     if cdn:
@@ -403,6 +419,44 @@ def stylesheet_url(stylesheet: ImportedStyleSheet) -> str | None:
     except UnsetValueError:
         return None
 
+_STYLESHEET_SCOPE: ContextVar[tuple[Document, dict[str, ImportedStyleSheet]] | None] = ContextVar(
+    '_STYLESHEET_SCOPE', default=None
+)
+
+@contextmanager
+def stylesheet_scope(doc: Document | None):
+    """
+    Makes the ImportedStyleSheets already shared by the models on a
+    Document available to imported_stylesheet while the properties of
+    a component rendered into that Document are computed.
+    """
+    if doc is None:
+        yield
+        return
+    cache = state._stylesheets.get(doc)
+    if cache is None:
+        cache = state._stylesheets[doc] = {}
+    token = _STYLESHEET_SCOPE.set((doc, cache))
+    try:
+        yield
+    finally:
+        _STYLESHEET_SCOPE.reset(token)
+
+def imported_stylesheet(url: str) -> ImportedStyleSheet:
+    """
+    Returns an ImportedStyleSheet for the url. Within a stylesheet_scope
+    the stylesheet shared on the Document is returned if there is one,
+    since every component would otherwise construct its own only for it
+    to be replaced by the shared one when the stylesheets are resolved.
+    """
+    scope = _STYLESHEET_SCOPE.get()
+    if scope is not None:
+        doc, cache = scope
+        cached = cache.get(url)
+        if cached is not None and stylesheet_url(cached) is not None and cached.document in (None, doc):
+            return cached
+    return ImportedStyleSheet(url=url)
+
 def shared_inline_stylesheet(
     css: str, cache: dict[str, InlineStyleSheet], doc: Document
 ) -> InlineStyleSheet:
@@ -506,24 +560,15 @@ def patch_model_css(root: Model, dist_url: str):
 
     ALERT: Should find better solution before official Bokeh 3.x compatible release
     """
-    # Patch model CSS properties
     doc = root.document
-    stylesheets: t.Iterable[Model]
-    if doc:
-        held = doc.callbacks.hold_value
-        events = list(doc.callbacks._held_events)
-        doc.hold()
-        stylesheets = [m for m in _document_models(doc) if isinstance(m, ImportedStyleSheet)]
-    else:
-        stylesheets = root.select({'type': ImportedStyleSheet})
-    for stylesheet in stylesheets:
-        patch_stylesheet(stylesheet, dist_url)
-    if doc:
-        doc.callbacks._held_events = events
-        if held or not state._loaded.get(doc):
-            doc.callbacks._hold = held
-        else:
-            doc.unhold()
+    if doc is None:
+        for stylesheet in root.select({'type': ImportedStyleSheet}):
+            patch_stylesheet(stylesheet, dist_url)
+        return
+    with _discard_events(doc):
+        for model in _document_models(doc):
+            if isinstance(model, ImportedStyleSheet):
+                patch_stylesheet(model, dist_url)
 
 def global_css(name: str) -> str:
     if RESOURCE_MODE == 'server':
@@ -764,7 +809,7 @@ def _extension_bundles(resources: BkResources) -> list:
 
 
 
-def _resource_key(url: str) -> str:
+def _resource_key(url: str | URL) -> str:
     """
     Normalizes a resource url for duplicate detection: the scheme, a leading
     ./ and the ?v= cache buster do not make it a different file.
@@ -1162,12 +1207,7 @@ class Resources(BkResources):
         Lets the notebook bootstrap load the files from the CDN when the
         endpoint cannot serve them, e.g. in an exported notebook.
         """
-        cdn_map = [(LOCAL_DIST, CDN_DIST)]
-        extension_cdns = {Path(path).resolve(): cdn for path, cdn in EXTENSION_CDN.items()}
-        for name, dist in extension_dirs.items():
-            cdn = extension_cdns.get(Path(dist).resolve())
-            if name != 'panel' and cdn:
-                cdn_map.append((f'static/extensions/{name}/', f"{cdn.rstrip('/')}/"))
+        cdn_map = extension_cdn_map()
         minified = False if self.dev else self.minified
         components = list(self.components)
         cdn_urls = super()._cdn_urls().urls(components, 'js')

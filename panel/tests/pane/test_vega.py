@@ -310,6 +310,32 @@ def test_vega_lite_5_selection_spec(document, comm):
     vega = Vega(vega5_selection_example)
     assert vega._selections == {'brush': 'interval'}
 
+def _point_selection_spec(values):
+    return {
+        '$schema': 'https://vega.github.io/schema/vega-lite/v5.json',
+        'data': {'values': values},
+        'params': [
+            {'name': 'pick', 'select': {'type': 'point', 'fields': ['x']}},
+            {'name': 'brush', 'select': {'type': 'interval'}},
+        ],
+        'mark': 'bar',
+        'encoding': {
+            'x': {'field': 'x', 'type': 'nominal'},
+            'y': {'field': 'y', 'type': 'quantitative'},
+        },
+    }
+
+def test_vega_selection_reset_on_spec_change(document, comm):
+    vega = Vega(_point_selection_spec([{'x': 'a', 'y': 1}]))
+    selection = vega.selection
+    selection.param.update(pick=[{'x': 'a'}], brush={'x': [0, 1]})
+
+    vega.object = _point_selection_spec([{'x': 'b', 'y': 2}])
+
+    assert vega.selection is selection
+    assert vega.selection.pick == []
+    assert vega.selection.brush is None
+
 def altair_example():
     import altair as alt
     data = alt.Data(values=[{'x': 'A', 'y': 5},

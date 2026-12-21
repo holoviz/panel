@@ -1,19 +1,26 @@
 import asyncio
 import time
 
+from html import unescape
+
+import param
 import pytest
 
-from panel.chat.feed import ChatFeed
+from panel.chat.feed import CallbackState, ChatFeed
 from panel.chat.icon import ChatReactionIcons
-from panel.chat.message import DEFAULT_AVATARS, ChatMessage
+from panel.chat.message import DEFAULT_AVATARS, ChatMessage, _FileInputMessage
 from panel.chat.step import ChatStep
 from panel.chat.utils import avatar_lookup
+from panel.config import config
 from panel.layout import Column, Row
+from panel.pane.alert import Alert
 from panel.pane.image import Image
-from panel.pane.markup import HTML
+from panel.pane.markup import HTML, Markdown
 from panel.tests.util import async_wait_until, wait_until
+from panel.theme.base import Design
 from panel.widgets.indicators import LinearGauge
-from panel.widgets.input import TextAreaInput, TextInput
+from panel.widgets.input import Checkbox, TextAreaInput, TextInput
+from panel.widgets.select import Select
 
 LAYOUT_PARAMETERS = {
     "sizing_mode": "stretch_height",
@@ -302,7 +309,8 @@ class TestChatFeed:
         with chat_feed.add_step("Object", title="Title") as step:
             assert step.callback_exception == "verbose"
             raise ValueError("Testing")
-        assert "Traceback" in step.objects[0].object
+        assert step.objects[0].object == "Object"
+        assert "Traceback" in step.objects[1].object
 
     async def test_add_step_last_messages(self, chat_feed):
         # create steps
@@ -439,6 +447,51 @@ class TestChatFeed:
             assert message_obj.value == "Some Text Added"
         else:
             assert message_obj.objects == "Some Text Added"
+
+    def test_stream_to_skips_multiple_trailing_images(self):
+        from panel.chat.utils import stream_to
+
+        md = HTML("hi")
+        img1 = Image("https://panel.holoviz.org/_static/logo_horizontal.png")
+        img2 = Image("https://panel.holoviz.org/_static/logo_horizontal.png")
+        layout = Row(md, img1, img2)
+
+        updated = stream_to(layout, " world")
+
+        assert updated is md
+        assert md.object == "hi world"
+
+    def test_stream_to_nested_trailing_images(self):
+        from panel.chat.utils import stream_to
+
+        md = HTML("hi")
+        img1 = Image("https://panel.holoviz.org/_static/logo_horizontal.png")
+        img2 = Image("https://panel.holoviz.org/_static/logo_horizontal.png")
+        layout = Row(Row(md, img1), img2)
+
+        updated = stream_to(layout, "!")
+
+        assert updated is md
+        assert md.object == "hi!"
+
+    @pytest.mark.parametrize(
+        "layout",
+        [
+            Row(),
+            Row(Image("https://panel.holoviz.org/_static/logo_horizontal.png")),
+            Row(
+                Image("https://panel.holoviz.org/_static/logo_horizontal.png"),
+                Image("https://panel.holoviz.org/_static/logo_horizontal.png"),
+            ),
+            123,
+        ],
+        ids=["empty", "single-image", "multiple-images", "unsupported-object"],
+    )
+    def test_stream_to_raises_when_no_text_target(self, layout):
+        from panel.chat.utils import stream_to
+
+        with pytest.raises(ValueError, match="Could not find a text-compatible object"):
+            stream_to(layout, " world")
 
     async def test_undo(self, chat_feed):
         chat_feed.send("Message 1")
@@ -1088,9 +1141,55 @@ class TestChatFeedCallback:
         chat_feed.callback_exception = callback_exception
         chat_feed.send("Message", respond=True)
         await async_wait_until(lambda: chat_feed.objects[-1].object.startswith(
-            "```python\nTraceback (most recent call last):"
+            "Traceback (most recent call last):"
         ))
         assert chat_feed.objects[-1].user == "Exception"
+
+    @pytest.mark.parametrize("callback_exception", ["summary", "verbose"])
+    async def test_callback_exception_uses_design_role(self, chat_feed, callback_exception):
+        calls = []
+
+        def traceback_role(*args, **kwargs):
+            calls.append(kwargs)
+            return Markdown("error")
+
+        class RoleDesign(Design):
+            component_roles = {"traceback": traceback_role}
+
+        def callback(msg, user, instance):
+            raise ValueError("bad")
+
+        chat_feed.callback = callback
+        chat_feed.callback_exception = callback_exception
+        with config.set(design=RoleDesign):
+            chat_feed.send("Message", respond=True)
+            await async_wait_until(lambda: chat_feed.objects[-1].user == "Exception")
+            message = chat_feed.objects[-1]
+            assert message._object_panel.object == "error"
+        kwargs, = calls
+        if callback_exception == "verbose":
+            assert kwargs["traceback"] == message.object
+            assert kwargs["traceback"].startswith("Traceback (most recent call last):")
+        else:
+            assert kwargs == {"message": message.object}
+
+    @pytest.mark.parametrize("callback_exception", ["summary", "verbose"])
+    async def test_callback_exception_renders_as_text(self, chat_feed, callback_exception):
+        payload = "`<img src=x onerror=alert(1)>`\n```\n<img src=x onerror=alert(1)>\n$$\\href{javascript:alert(1)}{x}$$"
+
+        def callback(msg, user, instance):
+            raise ValueError(payload)
+
+        chat_feed.callback = callback
+        chat_feed.callback_exception = callback_exception
+        chat_feed.send("Message", respond=True)
+        await async_wait_until(lambda: chat_feed.objects[-1].user == "Exception")
+        message = chat_feed.objects[-1]
+        assert isinstance(message._object_panel, Alert)
+        assert message._object_panel.escape
+        model = message._object_panel.get_root()
+        assert model.disable_math
+        assert "<img" not in unescape(model.text)
 
     async def test_callback_exception_ignore(self, chat_feed):
         def callback(msg, user, instance):
@@ -1208,6 +1307,67 @@ class TestChatFeedCallback:
         # the callback is timed and I want to confirm stop works
         await asyncio.sleep(1)
         assert chat_feed.objects[-1].object == "A"
+
+    async def test_interrupt_restores_disabled_when_callback_cleanup_raises(self, chat_feed):
+        started = asyncio.Event()
+
+        async def callback(msg, user, instance):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError as exc:
+                raise RuntimeError("cleanup failed") from exc
+
+        chat_feed.when_busy = "interrupt"
+        chat_feed.callback = callback
+        chat_feed.send("Message", respond=False)
+        first = asyncio.create_task(chat_feed._prepare_response())
+        await asyncio.wait_for(started.wait(), 5)
+        assert chat_feed.disabled
+        with pytest.raises(RuntimeError, match="cleanup failed"):
+            await chat_feed._prepare_response()
+        with pytest.raises(RuntimeError, match="cleanup failed"):
+            await first
+        assert not chat_feed.disabled
+
+    async def test_callback_stop_restores_disabled_state(self, chat_feed):
+        started = asyncio.Event()
+
+        async def callback(msg, user, instance):
+            started.set()
+            await asyncio.sleep(5)
+
+        chat_feed.callback = callback
+        chat_feed.disabled = True
+        chat_feed.send("Message", respond=True)
+        await asyncio.wait_for(started.wait(), 5)
+        assert chat_feed.stop()
+        await async_wait_until(lambda: chat_feed._callback_task.done())
+        await asyncio.sleep(0.1)
+        assert chat_feed.disabled
+
+    async def test_callback_stop_keeps_disabled_while_other_response_runs(self, chat_feed):
+        started, finish_first = [], asyncio.Event()
+
+        async def callback(msg, user, instance):
+            started.append(msg)
+            if len(started) == 1:
+                await finish_first.wait()
+            else:
+                await asyncio.sleep(5)
+
+        chat_feed.callback = callback
+        chat_feed.send("First", respond=True)
+        await async_wait_until(lambda: len(started) == 1)
+        chat_feed.send("Second", respond=True)
+        await async_wait_until(lambda: len(started) == 2)
+        assert chat_feed.stop()
+        await async_wait_until(lambda: chat_feed._callback_task.done())
+        await asyncio.sleep(0.1)
+        # The first response is still running
+        assert chat_feed.disabled
+        finish_first.set()
+        await async_wait_until(lambda: not chat_feed.disabled)
 
     async def test_callback_short_time(self, chat_feed):
         def callback(contents, user, instance):
@@ -1663,3 +1823,537 @@ class TestChatFeedEditCallback:
             assert chat_feed[0].show_edit_icon
         else:
             assert not chat_feed[0].show_edit_icon
+
+
+class _GatedCallback:
+
+    def __init__(self):
+        self.calls = []
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def respond(self, contents, user, instance):
+        self.calls.append(contents)
+        self.started.set()
+        await self.release.wait()
+        self.release.clear()
+        return f"Re: {contents}"
+
+    async def next_turn(self):
+        await asyncio.wait_for(self.started.wait(), 5)
+        self.started.clear()
+        self.release.set()
+
+
+@pytest.mark.xdist_group("chat")
+class TestChatFeedWhenBusy:
+
+    def test_adaptive_alias_init(self):
+        assert ChatFeed().when_busy == "block"
+        assert ChatFeed(adaptive=True).when_busy == "interrupt"
+        assert ChatFeed(adaptive=False).when_busy == "block"
+        assert ChatFeed(when_busy="interrupt").adaptive
+        assert not ChatFeed(when_busy="queue").adaptive
+
+    def test_adaptive_alias_update(self):
+        chat_feed = ChatFeed()
+        chat_feed.adaptive = True
+        assert chat_feed.when_busy == "interrupt"
+        chat_feed.adaptive = False
+        assert chat_feed.when_busy == "block"
+        chat_feed.when_busy = "interrupt"
+        assert chat_feed.adaptive
+        chat_feed.when_busy = "queue"
+        assert not chat_feed.adaptive
+        chat_feed.adaptive = False
+        assert chat_feed.when_busy == "queue"
+
+    def test_adaptive_bound_parameter_sync(self):
+        """Bound adaptive parameters initialize from the resolved value and stay connected."""
+        check_false = Checkbox(value=False)
+        feed_false = ChatFeed(adaptive=check_false.param.value)
+        assert feed_false.adaptive is False
+        assert feed_false.when_busy == "block"
+
+        feed_false.when_busy = "queue"
+        assert feed_false.when_busy == "queue"
+        assert feed_false.adaptive is False
+
+        check_false.value = True
+        assert feed_false.adaptive is True
+        assert feed_false.when_busy == "interrupt"
+
+        check_false.value = False
+        assert feed_false.adaptive is False
+        assert feed_false.when_busy == "block"
+
+        check_true = Checkbox(value=True)
+        feed_true = ChatFeed(adaptive=check_true.param.value)
+        assert feed_true.adaptive is True
+        assert feed_true.when_busy == "interrupt"
+
+        check_true.value = False
+        assert feed_true.adaptive is False
+        assert feed_true.when_busy == "block"
+
+        check_true.value = True
+        assert feed_true.adaptive is True
+        assert feed_true.when_busy == "interrupt"
+
+    def test_when_busy_bound_parameter_sync(self):
+        """Bound when_busy parameters initialize adaptive from the resolved value and stay connected."""
+        select = Select(options=["block", "interrupt", "queue"], value="interrupt")
+        feed = ChatFeed(when_busy=select.param.value)
+        assert feed.when_busy == "interrupt"
+        assert feed.adaptive is True
+
+        select.value = "queue"
+        assert feed.when_busy == "queue"
+        assert feed.adaptive is False
+
+        select.value = "block"
+        assert feed.when_busy == "block"
+        assert feed.adaptive is False
+
+        select.value = "interrupt"
+        assert feed.when_busy == "interrupt"
+        assert feed.adaptive is True
+
+        queue_select = Select(options=["block", "interrupt", "queue"], value="queue")
+        queue_feed = ChatFeed(when_busy=queue_select.param.value)
+        assert queue_feed.when_busy == "queue"
+        assert queue_feed.adaptive is False
+        queue_feed.adaptive = False
+        assert queue_feed.when_busy == "queue"
+        queue_select.value = "interrupt"
+        assert queue_feed.when_busy == "interrupt"
+        assert queue_feed.adaptive is True
+
+    def test_explicit_when_busy_overrides_adaptive_ref(self):
+        """Explicit when_busy takes precedence over adaptive while keeping its own reference."""
+        check = Checkbox(value=True)
+        feed = ChatFeed(when_busy="queue", adaptive=check.param.value)
+        assert feed.when_busy == "queue"
+        assert feed.adaptive is False
+        check.value = False
+        check.value = True
+        assert feed.when_busy == "queue"
+        assert feed.adaptive is False
+
+        select = Select(options=["block", "interrupt", "queue"], value="queue")
+        ref_feed = ChatFeed(when_busy=select.param.value, adaptive=True)
+        assert ref_feed.when_busy == "queue"
+        assert ref_feed.adaptive is False
+        select.value = "interrupt"
+        assert ref_feed.when_busy == "interrupt"
+        assert ref_feed.adaptive is True
+
+        interrupt_select = Select(options=["block", "interrupt", "queue"], value="interrupt")
+        interrupt_feed = ChatFeed(when_busy=interrupt_select.param.value, adaptive=False)
+        assert interrupt_feed.when_busy == "interrupt"
+        assert interrupt_feed.adaptive is True
+        interrupt_select.value = "queue"
+        assert interrupt_feed.when_busy == "queue"
+        assert interrupt_feed.adaptive is False
+
+    def test_alias_sync_preserves_bound_refs(self):
+        """Internal alias writes preserve reactive references in both directions."""
+        check = Checkbox(value=True)
+        feed = ChatFeed(adaptive=check.param.value)
+        assert feed.adaptive is True
+        assert feed.when_busy == "interrupt"
+
+        feed.when_busy = "queue"
+        assert feed.when_busy == "queue"
+        assert feed.adaptive is False
+
+        check.value = False
+        assert feed.when_busy == "queue"
+        assert feed.adaptive is False
+
+        check.value = True
+        assert feed.adaptive is True
+        assert feed.when_busy == "interrupt"
+
+        check.value = False
+        assert feed.adaptive is False
+        assert feed.when_busy == "block"
+
+        select = Select(options=["block", "interrupt", "queue"], value="interrupt")
+        busy_feed = ChatFeed(when_busy=select.param.value)
+        assert busy_feed.when_busy == "interrupt"
+        assert busy_feed.adaptive is True
+
+        busy_feed.adaptive = False
+        assert busy_feed.when_busy == "block"
+        assert busy_feed.adaptive is False
+
+        select.value = "queue"
+        assert busy_feed.when_busy == "queue"
+        assert busy_feed.adaptive is False
+
+        select.value = "interrupt"
+        assert busy_feed.when_busy == "interrupt"
+        assert busy_feed.adaptive is True
+
+    async def test_subclass_default_adaptive_cancels_in_flight(self):
+        """ChatFeed subclasses defaulting adaptive=True resolve to interrupt and honor explicit when_busy."""
+        class AdaptiveChatFeed(ChatFeed):
+            adaptive = param.Boolean(default=True)
+
+        class InterruptChatFeed(ChatFeed):
+            when_busy = param.Selector(default="interrupt", objects=["block", "interrupt", "queue"])
+
+        interrupt_feed = InterruptChatFeed()
+        assert interrupt_feed.when_busy == "interrupt"
+        assert interrupt_feed.adaptive is True
+
+        blocked = AdaptiveChatFeed(when_busy="block")
+        assert blocked.when_busy == "block"
+        assert blocked.adaptive is False
+
+        queued = AdaptiveChatFeed(when_busy="queue")
+        assert queued.when_busy == "queue"
+        assert queued.adaptive is False
+
+        first = asyncio.Event()
+        second = asyncio.Event()
+        cancelled_event = asyncio.Event()
+        release = asyncio.Event()
+        cancelled = []
+        pending_tasks = []
+
+        async def reply(contents, user, instance):
+            pending_tasks.append(asyncio.current_task())
+            if contents == "one":
+                first.set()
+            elif contents == "two":
+                second.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.append(contents)
+                cancelled_event.set()
+                raise
+
+        feed = AdaptiveChatFeed(callback=reply)
+        assert feed.adaptive is True
+        assert feed.when_busy == "interrupt"
+        try:
+            feed.send("one")
+            await asyncio.wait_for(first.wait(), 5)
+            feed.send("two")
+            await asyncio.wait_for(cancelled_event.wait(), 5)
+            await asyncio.wait_for(second.wait(), 5)
+            assert cancelled == ["one"]
+        finally:
+            release.set()
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+            await async_wait_until(lambda: feed._callback_state == CallbackState.IDLE)
+
+    async def test_adaptive_false_ref_does_not_interrupt(self):
+        """A False reactive adaptive flag must not cancel in-flight callbacks until enabled."""
+        first = asyncio.Event()
+        second = asyncio.Event()
+        third = asyncio.Event()
+        cancelled_event = asyncio.Event()
+        release = asyncio.Event()
+        cancelled = []
+        pending_tasks = []
+
+        async def reply(contents, user, instance):
+            pending_tasks.append(asyncio.current_task())
+            if contents == "one":
+                first.set()
+            elif contents == "two":
+                second.set()
+            elif contents == "three":
+                third.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.append(contents)
+                cancelled_event.set()
+                raise
+
+        check = Checkbox(value=False)
+        feed = ChatFeed(callback=reply, adaptive=check.param.value)
+        try:
+            feed.send("one")
+            await asyncio.wait_for(first.wait(), 5)
+            feed.send("two")
+            await asyncio.wait_for(second.wait(), 5)
+
+            assert feed.adaptive is False
+            assert feed.when_busy == "block"
+            assert cancelled == []
+
+            check.value = True
+            assert feed.when_busy == "interrupt"
+            feed.send("three")
+            await asyncio.wait_for(cancelled_event.wait(), 5)
+            await asyncio.wait_for(third.wait(), 5)
+            assert cancelled == ["two"]
+        finally:
+            release.set()
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+            await async_wait_until(lambda: feed._callback_state == CallbackState.IDLE)
+
+    async def test_queue_while_busy(self):
+        callback = _GatedCallback()
+        chat_feed = ChatFeed(callback=callback.respond, when_busy="queue")
+        chat_feed.send("A")
+        await asyncio.wait_for(callback.started.wait(), 5)
+
+        assert chat_feed.send("B") is None
+        assert chat_feed.send("C") is None
+        assert [m.object for m in chat_feed.objects] == ["A"]
+        assert [e.text for e in chat_feed.queued] == ["B", "C"]
+        assert [e.user for e in chat_feed.queued] == [None, None]
+        assert len({e.id for e in chat_feed.queued}) == 2
+
+        await callback.next_turn()
+        await callback.next_turn()
+        await async_wait_until(lambda: chat_feed.objects[-1].object == "Re: B\n\nC")
+        assert [m.object for m in chat_feed.objects] == ["A", "Re: A", "B\n\nC", "Re: B\n\nC"]
+        assert callback.calls == ["A", "B\n\nC"]
+        assert chat_feed.queued == []
+
+    async def test_queue_one_by_one(self):
+        callback = _GatedCallback()
+        chat_feed = ChatFeed(callback=callback.respond, when_busy="queue", merge_queued=False)
+        chat_feed.send("A")
+        await asyncio.wait_for(callback.started.wait(), 5)
+        chat_feed.send("B")
+        chat_feed.send("C")
+
+        await callback.next_turn()
+        await async_wait_until(lambda: callback.calls == ["A", "B"])
+        assert [e.text for e in chat_feed.queued] == ["C"]
+        await callback.next_turn()
+        await callback.next_turn()
+        await async_wait_until(lambda: chat_feed.objects[-1].object == "Re: C")
+        assert [m.object for m in chat_feed.objects] == ["A", "Re: A", "B", "Re: B", "C", "Re: C"]
+
+    async def test_queue_back_to_back_sends(self):
+        callback = _GatedCallback()
+        chat_feed = ChatFeed(callback=callback.respond, when_busy="queue")
+        chat_feed.send("A")
+        chat_feed.send("B")
+        assert [e.text for e in chat_feed.queued] == ["B"]
+        await callback.next_turn()
+        await callback.next_turn()
+        await async_wait_until(lambda: callback.calls == ["A", "B"])
+
+    async def test_update_and_remove_queued(self):
+        callback = _GatedCallback()
+        chat_feed = ChatFeed(callback=callback.respond, when_busy="queue")
+        chat_feed.send("A")
+        await asyncio.wait_for(callback.started.wait(), 5)
+        chat_feed.send("B")
+        chat_feed.send("C")
+        b, c = chat_feed.queued
+
+        updated = chat_feed.update_queued(b.id, "B2")
+        assert updated.id == b.id
+        assert [e.text for e in chat_feed.queued] == ["B2", "C"]
+        assert chat_feed.remove_queued(c.id) is c
+        assert chat_feed.remove_queued(c.id) is None
+        assert chat_feed.update_queued(c.id, "C2") is None
+        entry = chat_feed.queue("first", index=0)
+        assert [e.text for e in chat_feed.queued] == ["first", "B2"]
+
+        await callback.next_turn()
+        await callback.next_turn()
+        await async_wait_until(lambda: callback.calls == ["A", "first\n\nB2"])
+        assert chat_feed.remove_queued(entry.id) is None
+
+    def test_queued_is_read_only(self):
+        chat_feed = ChatFeed(when_busy="queue")
+        with pytest.raises(TypeError):
+            chat_feed.queued = []
+
+    async def test_stop_keeps_queue_until_next_send(self):
+        callback = _GatedCallback()
+        chat_feed = ChatFeed(callback=callback.respond, when_busy="queue")
+        chat_feed.send("A")
+        await asyncio.wait_for(callback.started.wait(), 5)
+        chat_feed.send("B")
+
+        assert chat_feed.stop()
+        await async_wait_until(lambda: chat_feed._callback_state == CallbackState.IDLE)
+        await asyncio.sleep(0.1)
+        assert [e.text for e in chat_feed.queued] == ["B"]
+        assert [m.object for m in chat_feed.objects] == ["A"]
+        assert not chat_feed.disabled
+
+        message = chat_feed.send("C")
+        assert message.object == "B\n\nC"
+        assert chat_feed.queued == []
+        await callback.next_turn()
+        await async_wait_until(lambda: len(chat_feed.objects) == 3)
+        assert callback.calls == ["A", "B\n\nC"]
+
+    @pytest.mark.parametrize("merge_queued", [True, False])
+    def test_dispatch_queued_invalid_message(self, merge_queued):
+        feed = ChatFeed(merge_queued=merge_queued)
+        first = feed.queue({"user": "Alice"})
+        second = feed.queue("B", user="Bob")
+
+        with pytest.raises(ValueError, match="it must contain an 'object' key"):
+            feed.dispatch_queued()
+
+        assert feed.objects == []
+        assert feed.queued == [first, second]
+        feed.update_queued(first.id, "A")
+        feed.dispatch_queued()
+        if not merge_queued:
+            assert feed.queued == [second]
+            feed.dispatch_queued()
+        assert [m.object for m in feed.objects] == ["A", "B"]
+        assert not feed.queued
+
+    async def test_dispatch_queued_post_hook_failure_after_stop(self):
+        def post_hook(message, feed):
+            if message.object == "A":
+                feed.queue("D", user="Dana")
+                feed.dispatch_queued()
+                raise RuntimeError("hook failed")
+
+        callback = _GatedCallback()
+        feed = ChatFeed(when_busy="queue", callback=callback.respond, post_hook=post_hook)
+        feed.send("start")
+        await asyncio.wait_for(callback.started.wait(), 5)
+        feed.send("A", user="Alice")
+        feed.send("B", user="Bob")
+        feed.send("C", user="Bob")
+        _, b, c = feed.queued
+        feed.stop()
+        await async_wait_until(lambda: not feed._is_busy())
+
+        with pytest.raises(RuntimeError, match="hook failed"):
+            feed.dispatch_queued()
+
+        assert [m.object for m in feed.objects] == ["start", "A"]
+        assert feed.queued[:2] == [b, c]
+        assert [e.text for e in feed.queued] == ["B", "C", "D"]
+        feed.dispatch_queued()
+        assert [m.object for m in feed.objects] == ["start", "A", "B\n\nC", "D"]
+        await callback.next_turn()
+        await async_wait_until(lambda: callback.calls == ["start", "D"])
+        assert not feed.queued
+
+    async def test_dispatch_queued_after_stop(self):
+        callback = _GatedCallback()
+        chat_feed = ChatFeed(callback=callback.respond, when_busy="queue")
+        chat_feed.send("A")
+        await asyncio.wait_for(callback.started.wait(), 5)
+        chat_feed.send("B")
+        assert chat_feed.dispatch_queued() is None
+        chat_feed.stop()
+        await async_wait_until(lambda: not chat_feed._is_busy())
+
+        assert chat_feed.dispatch_queued().object == "B"
+        await callback.next_turn()
+        await async_wait_until(lambda: callback.calls == ["A", "B"])
+
+    @pytest.mark.parametrize("callback_exception", ["summary", "ignore"])
+    async def test_exception_dispatches_queue(self, callback_exception):
+        calls = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def callback(contents, user, instance):
+            calls.append(contents)
+            if contents == "A":
+                started.set()
+                await release.wait()
+                raise ValueError("Failed")
+            return "ok"
+
+        chat_feed = ChatFeed(
+            callback=callback, when_busy="queue", callback_exception=callback_exception
+        )
+        chat_feed.send("A")
+        await asyncio.wait_for(started.wait(), 5)
+        chat_feed.send("B")
+        release.set()
+        await async_wait_until(lambda: calls == ["A", "B"])
+        await async_wait_until(lambda: chat_feed.objects[-1].object == "ok")
+        assert chat_feed.queued == []
+
+    async def test_queue_merges_attachments(self):
+        callback = _GatedCallback()
+        chat_feed = ChatFeed(callback=callback.respond, when_busy="queue")
+        chat_feed.send("A")
+        await asyncio.wait_for(callback.started.wait(), 5)
+        image = Image("https://panel.holoviz.org/_static/logo_horizontal.png")
+        chat_feed.send(Column(image, Markdown("Look")))
+        chat_feed.send(Markdown("And this"))
+        assert [e.text for e in chat_feed.queued] == ["Look", "And this"]
+
+        await callback.next_turn()
+        await async_wait_until(lambda: len(chat_feed.objects) == 3)
+        merged = chat_feed.objects[-1].object
+        assert isinstance(merged, Column)
+        assert merged.objects[0] is image
+        assert merged.objects[1].object == "Look\n\nAnd this"
+
+    @pytest.mark.parametrize("file_first", [True, False])
+    async def test_queue_passes_upload_and_caption_to_callback(self, file_first):
+        calls = []
+        feed = ChatFeed(callback=lambda contents: calls.append(contents))
+        upload = _FileInputMessage(b"Hello", "note.txt", "text/plain")
+        for part in ([upload, "Caption"] if file_first else ["Caption", upload]):
+            feed.queue(part)
+
+        message = feed.dispatch_queued()
+        await async_wait_until(lambda: not feed._is_busy())
+        assert len(feed.objects) == len(calls) == 1
+        assert isinstance(message.object, Column)
+        assert calls[0] == message.object.objects
+        assert all(isinstance(pane, Markdown) for pane in calls[0])
+        expected = ["Hello", "Caption"] if file_first else ["Caption", "Hello"]
+        assert [pane.object for pane in calls[0]] == expected
+
+    async def test_queue_keeps_users_apart(self):
+        callback = _GatedCallback()
+        chat_feed = ChatFeed(callback=callback.respond, when_busy="queue")
+        chat_feed.send("A")
+        await asyncio.wait_for(callback.started.wait(), 5)
+        chat_feed.send("B", user="Bob")
+        chat_feed.send("C", user="Carol")
+        chat_feed.send("D", user="Carol")
+
+        await callback.next_turn()
+        await async_wait_until(lambda: len(chat_feed.objects) == 4)
+        assert [(m.user, m.object) for m in chat_feed.objects[2:]] == [
+            ("Bob", "B"), ("Carol", "C\n\nD")
+        ]
+        await callback.next_turn()
+        await async_wait_until(lambda: len(chat_feed.objects) == 5)
+        assert callback.calls == ["A", "C\n\nD"]
+
+    async def test_queue_without_respond_is_sent(self):
+        callback = _GatedCallback()
+        chat_feed = ChatFeed(callback=callback.respond, when_busy="queue")
+        chat_feed.send("A")
+        await asyncio.wait_for(callback.started.wait(), 5)
+        chat_feed.send("Note", respond=False)
+        assert chat_feed.queued == []
+        assert chat_feed.objects[-1].object == "Note"
+        await callback.next_turn()
+
+    async def test_block_sends_while_busy(self):
+        callback = _GatedCallback()
+        chat_feed = ChatFeed(callback=callback.respond)
+        chat_feed.send("A")
+        await asyncio.wait_for(callback.started.wait(), 5)
+        assert chat_feed.disabled
+        chat_feed.send("B", respond=False)
+        assert chat_feed.queued == []
+        assert [m.object for m in chat_feed.objects] == ["A", "B"]
+        await callback.next_turn()
+        await async_wait_until(lambda: not chat_feed.disabled)

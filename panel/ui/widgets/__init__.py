@@ -29,7 +29,7 @@ from ...widgets import (
 from ..indicators import Tqdm
 from .debugger import Debugger
 
-__all__ = (
+__all__: tuple[str, ...] = (
     "ArrayInput",
     "AutocompleteInput",
     "Avatar",
@@ -135,3 +135,17 @@ __all__ = (
     "Widget",
     "WidgetBase",
 )
+
+try:
+    from panel_material_ui.widgets import CommandPalette  # noqa: F401
+except ImportError:  # panel-material-ui < 0.18.0rc7
+    pass
+else:
+    __all__ = tuple(sorted((*__all__, "CommandPalette"), key=str.lower))
+
+try:
+    from panel_material_ui.widgets import NavigationRail  # noqa: F401
+except ImportError:  # panel-material-ui < 0.18
+    pass
+else:
+    __all__ = tuple(sorted((*__all__, "NavigationRail"), key=str.lower))

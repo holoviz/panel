@@ -14,7 +14,8 @@ import pathlib
 import sys
 import typing as t
 
-from glob import glob
+from dataclasses import replace
+from glob import glob, has_magic
 from types import ModuleType
 
 from bokeh.application import Application
@@ -44,10 +45,10 @@ from ..io.document import _cleanup_doc
 from ..io.liveness import LivenessHandler
 from ..io.reload import record_modules, watch
 from ..io.resources import DIST_DIR
-from ..io.rest import REST_PROVIDERS
+from ..io.rest import get_rest_provider
 from ..io.server import (
-    INDEX_HTML, _quote_non_ascii, admin_auth_patterns, get_session_info_routes,
-    get_static_routes, set_curdoc,
+    INDEX_HTML, _tornado_applications, admin_auth_patterns, display_route,
+    get_session_info_routes, get_static_routes, set_curdoc, subpath_routes,
 )
 from ..io.state import state
 from ..util import edit_readonly, fullpath
@@ -125,6 +126,95 @@ def _bound_port(server) -> int | None:
     return None
 
 
+def _is_directory_app(path: str) -> bool:
+    return os.path.isdir(path) and any(
+        os.path.isfile(os.path.join(path, entry))
+        for entry in ('main.py', 'main.ipynb')
+    )
+
+
+def _is_app_target(path: str) -> bool:
+    return os.path.isfile(path) or _is_directory_app(path)
+
+
+def _has_path_sep(path: str) -> bool:
+    return os.sep in path or (os.altsep is not None and os.altsep in path)
+
+
+def _app_route_name(path: str, extensions: tuple[str, ...] | list[str]) -> str:
+    expanded = os.path.abspath(os.path.expanduser(path))
+    name = os.path.basename(expanded)
+    if os.path.isdir(expanded):
+        return name
+    stem, ext = os.path.splitext(name)
+    return stem if ext in extensions else name
+
+
+def _split_subpath_args(
+    subpaths: list[str],
+    existing_files: list[str],
+    extensions: tuple[str, ...] | list[str],
+    use_glob: bool = False,
+) -> tuple[list[str], list[str]]:
+    known_routes = {_app_route_name(path, extensions) for path in existing_files}
+    unambiguous: set[int] = set()
+    for i, name in enumerate(subpaths):
+        selector = name.strip('/')
+        if selector in known_routes:
+            continue
+        if use_glob and has_magic(name):
+            matches = [match for match in glob(name) if _is_app_target(match)]
+            if matches:
+                unambiguous.add(i)
+                known_routes.update(_app_route_name(match, extensions) for match in matches)
+            continue
+        expanded = os.path.expanduser(name)
+        is_file = os.path.isfile(expanded)
+        is_explicit_dir = (
+            (_has_path_sep(selector) or selector in (os.curdir, os.pardir))
+            and _is_directory_app(expanded)
+        )
+        if is_file or is_explicit_dir:
+            unambiguous.add(i)
+            known_routes.add(_app_route_name(name, extensions))
+
+    recovered: list[str] = []
+    remaining: list[str] = []
+    for i, name in enumerate(subpaths):
+        selector = name.strip('/')
+        expanded = os.path.expanduser(name)
+        if i in unambiguous or (
+            _is_directory_app(expanded) and selector not in known_routes
+        ):
+            recovered.append(name)
+            if i not in unambiguous:
+                known_routes.add(_app_route_name(name, extensions))
+        else:
+            remaining.append(name)
+    return recovered, remaining
+
+
+class _DisplayRouteFilter(logging.Filter):
+    """
+    Rewrites the URLs Bokeh logs for the applications it serves from the
+    regex a route compiles to into the route it is reached on.
+    """
+
+    def __init__(self, routes: dict[str, str]):
+        super().__init__()
+        self.routes = routes
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        if msg.startswith('Bokeh app running at: '):
+            # Longest first, since a route can end in another one
+            for route, display in sorted(self.routes.items(), key=lambda item: -len(item[0])):
+                if msg.endswith(route):
+                    record.msg, record.args = msg[:-len(route)] + display, ()
+                    break
+        return True
+
+
 class AdminApplicationContext(ApplicationContext):
 
     def __init__(self, application, unused_timeout=15000, **kwargs):
@@ -146,10 +236,27 @@ class AdminApplicationContext(ApplicationContext):
         super().run_unload_hook()
 
 
+_HELP_OVERRIDES = {
+    '--prefix': (
+        "URL prefix to serve all applications and endpoints under. Use this "
+        "if a reverse proxy forwards the prefix, and --root-path if it "
+        "strips it."
+    ),
+    '--use-xheaders': (
+        "Trust the X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host and "
+        "X-Forwarded-Prefix (or X-Script-Name) headers set by a reverse "
+        "proxy to determine the client IP and the public URL of the server."
+    ),
+}
+
+
 class Serve(_BkServe):
 
     args = (
-        tuple((arg, arg_obj) for arg, arg_obj in _BkServe.args if arg != '--dev') + (
+        tuple(
+            (arg, replace(arg_obj, help=_HELP_OVERRIDES[arg]) if arg in _HELP_OVERRIDES else arg_obj)
+            for arg, arg_obj in _BkServe.args if arg != '--dev'
+        ) + (
         ('--index-titles', Argument(
             metavar="KEY=VALUE",
             nargs='+',
@@ -166,6 +273,16 @@ class Serve(_BkServe):
                   "error pages, as a JSON string or the path to a JSON file "
                   "with the keys theme_config, dark_theme, logo, title, "
                   "favicon, site_url, css_files and raw_css."),
+        )),
+        ('--subpaths', Argument(
+            metavar="APP",
+            nargs='*',
+            help=("Serve the applications, or the named applications, on every "
+                  "path below their route as well, e.g. /app/projects/alpha as "
+                  "well as /app, so that an app can reflect the page it shows in "
+                  "the URL path with pn.state.location.sync_path. Combined with "
+                  "--index the index application handles every path of the "
+                  "server that nothing else does."),
         )),
         ('--static-dirs', Argument(
             metavar="KEY=VALUE",
@@ -201,7 +318,10 @@ class Serve(_BkServe):
         ('--oauth-redirect-uri', Argument(
             action  = 'store',
             type    = str,
-            help    = "The OAuth2 redirect URI",
+            help    = (
+                "The OAuth2 redirect URI. Defaults to the public URL of the "
+                "server, including the --root-path and --prefix."
+            ),
         )),
         ('--oauth-extra-params', Argument(
             action  = 'store',
@@ -236,7 +356,12 @@ class Serve(_BkServe):
         ('--oauth-guest-endpoints', Argument(
             action  = 'store',
             nargs   = '*',
-            help    = "List of endpoints that can be accessed as a guest without authenticating.",
+            help    = (
+                "List of endpoints that can be accessed as a guest without authenticating "
+                "(also applies to --basic-auth). End an endpoint with /* to also cover "
+                "the paths below it, so a directory served with --static-dirs can be listed "
+                "by its slug to make login page assets reachable before signing in."
+            ),
         )),
         ('--oauth-optional', Argument(
             action  = 'store_true',
@@ -245,10 +370,21 @@ class Serve(_BkServe):
                 "or if they can access all applications as a guest."
             )
         )),
+        ('--use-forwarded-uri', Argument(
+            action='store_true',
+            help=(
+                "With --use-xheaders, trust X-Forwarded-Uri for login redirects "
+                "when a reverse proxy renames the app."
+            ),
+        )),
         ('--root-path', Argument(
             action  = 'store',
             type    = str,
-            help    = "The root path can be used to handle cases where Panel is served behind a proxy."
+            help    = (
+                "The path a reverse proxy serves Panel on if it strips that "
+                "path from the requests it forwards. Overrides the "
+                "X-Forwarded-Prefix header read with --use-xheaders."
+            )
         )),
         ('--login-endpoint', Argument(
             action  = 'store',
@@ -348,6 +484,31 @@ class Serve(_BkServe):
             help    = "Whether to start a thread pool which events are dispatched to.",
             default = None
         )),
+        ('--num-loops', Argument(
+            action  = 'store',
+            type    = int,
+            default = 1,
+            help    = (
+                "Experimental: serve sessions on N Tornado event loops in one process "
+                "(default: 1). Each session stays on one loop. Combine with --num-threads "
+                "for blocking callbacks. Terminate TLS at a reverse proxy."
+            ),
+        )),
+        ('--num-procs-mode', Argument(
+            action  = 'store',
+            type    = str,
+            choices = ('sticky', 'shared'),
+            default = 'sticky',
+            help    = (
+                "How connections reach the --num-procs workers. 'sticky' "
+                "(default) keeps the listening socket in a dispatcher process "
+                "that hands each connection to a worker chosen by a worker "
+                "cookie or the Bokeh session, so a page, its websocket and "
+                "reconnects stay on one worker. 'shared' lets all workers "
+                "accept from the shared socket, as before. TLS (--ssl-certfile) "
+                "and --unix-socket always use 'shared'."
+            )
+        )),
         ('--setup', Argument(
             action  = 'store',
             type    = str,
@@ -386,6 +547,14 @@ class Serve(_BkServe):
             action  = 'store_true',
             help    = "Whether to add a global loading spinner to the application(s).",
         )),
+        ('--websocket-nodelay', Argument(
+            action  = 'store_true',
+            help    = (
+                "Enable TCP_NODELAY on server websocket connections to avoid "
+                "Nagle/delayed-ACK stalls on small messages, at the cost of "
+                "more TCP segments under sustained bulk transfers."
+            ),
+        )),
         ('--server', Argument(
             action  = 'store',
             type    = str,
@@ -403,6 +572,7 @@ class Serve(_BkServe):
     # therefore cannot be served by the ASGI implementations.
     _tornado_only_args: t.ClassVar[dict[str, str]] = {
         'enable_xsrf_cookies': '--enable-xsrf-cookies',
+        'websocket_nodelay': '--websocket-nodelay',
     }
 
     # The server arguments the ASGI implementations understand, i.e. those
@@ -414,7 +584,7 @@ class Serve(_BkServe):
         'mem_log_frequency_milliseconds', 'prefix', 'secret_key',
         'session_token_expiration', 'sign_sessions',
         'stats_log_frequency_milliseconds',
-        'unused_session_lifetime_milliseconds',
+        'unused_session_lifetime_milliseconds', 'use_forwarded_uri',
     )
 
     _rest_deprecation: t.ClassVar[str] = (
@@ -430,6 +600,11 @@ class Serve(_BkServe):
     _files: list[str] = []
     _static_dirs: dict[str, str] = {}
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # The routes the applications are reached on, by the regex each compiles to
+        self._display_routes: dict[str, str] = {}
+
     def customize_applications(self, args, applications):
         if args.index and not args.index.endswith('.html'):
             index = args.index.split(os.path.sep)[-1]
@@ -438,10 +613,30 @@ class Serve(_BkServe):
                     index = index[:-len(ext)]
             if f'/{index}' in applications:
                 applications['/'] = applications[f'/{index}']
+        if getattr(args, 'subpaths', None) is not None:
+            known = {display_route(route).strip('/') for route in applications}
+            for name in args.subpaths:
+                if name.strip('/') not in known:
+                    log.warning(
+                        "--subpaths %r does not match a served application, "
+                        "the applications are: %s", name,
+                        ', '.join(sorted(repr(r) for r in known)) or 'none'
+                    )
+            applications = subpath_routes(applications, args.subpaths or True)
         if getattr(args, 'server', 'tornado') == 'tornado':
             # Starlette matches the decoded path, so ASGI routes stay raw
-            applications = {_quote_non_ascii(route): app for route, app in applications.items()}
+            applications, display_routes = _tornado_applications(applications)
+            self._display_routes.update(display_routes)
         return super().customize_applications(args, applications)
+
+    def customize_server(self, server):
+        display_routes = self._display_routes
+        if display_routes:
+            show = server.show
+            server.show = lambda route, *args, **kwargs: show(
+                display_routes.get(route, route), *args, **kwargs
+            )
+        return super().customize_server(server)
 
     def warm_applications(self, applications, reuse_sessions, error=True, initialize_session=True, index=None):
         from ..io.session import generate_session
@@ -474,6 +669,10 @@ class Serve(_BkServe):
         '''
         kwargs = self._configure_panel(args, server_kwargs)
         self._tornado_routes(args, kwargs)
+        kwargs['num_procs_mode'] = getattr(args, 'num_procs_mode', None)
+        kwargs['num_loops'] = args.num_loops
+        kwargs['panel_display_routes'] = self._display_routes
+        kwargs['websocket_nodelay'] = bool(getattr(args, 'websocket_nodelay', False))
         return kwargs
 
     def _configure_panel(self, args, server_kwargs):
@@ -538,6 +737,7 @@ class Serve(_BkServe):
         config.global_loading_spinner = args.global_loading_spinner
         config.reuse_sessions = args.reuse_sessions
 
+        kwargs['use_forwarded_uri'] = args.use_forwarded_uri
         if args.root_path:
             root_path = args.root_path
             if not root_path.endswith('/'):
@@ -871,9 +1071,7 @@ class Serve(_BkServe):
             deprecated('2.0', '--rest-endpoint', extra=self._rest_deprecation)
         if args.rest_provider is not None:
             deprecated('2.0', '--rest-provider', extra=self._rest_deprecation)
-            if args.rest_provider not in REST_PROVIDERS:
-                raise ValueError(f"rest-provider {args.rest_provider!r} not recognized.")
-            patterns.extend(REST_PROVIDERS[args.rest_provider](
+            patterns.extend(get_rest_provider(args.rest_provider)(
                 self._files, args.rest_endpoint or 'rest'
             ))
 
@@ -1096,6 +1294,7 @@ class Serve(_BkServe):
 
         asgi = PanelASGI(
             applications,
+            use_xheaders=args.use_xheaders,
             index_enabled=not args.disable_index,
             redirect_root=not args.disable_index_redirect,
             static_dirs=self._static_dirs,
@@ -1149,7 +1348,7 @@ class Serve(_BkServe):
             urls = []
             if (bound := _bound_port(server)) is not None:
                 for route in sorted(applications):
-                    url = f"{protocol}://{address_string}:{bound}{prefix}{route}"
+                    url = f"{protocol}://{address_string}:{bound}{prefix}{display_route(route)}"
                     bk_serve_log.info(f"Bokeh app running at: {url}")
                     urls.append(url)
             bk_serve_log.info(f"Starting Bokeh server with process id: {os.getpid()}")
@@ -1162,6 +1361,13 @@ class Serve(_BkServe):
         _uvicorn_server(uv_config, on_started).run()
 
     def invoke(self, args: argparse.Namespace):
+        if args.num_loops != 1:
+            from ..io.loops import validate_options
+            validate_options(
+                args.num_loops, server=args.server, num_procs=args.num_procs,
+                ssl_certfile=args.ssl_certfile, unix_socket=args.unix_socket,
+                reuse_sessions=args.reuse_sessions, autoreload=args.autoreload or args.dev,
+            )
         # Autoreload must be enabled before the application(s) are executed
         # to avoid erroring out
         config.autoreload = args.autoreload or bool(args.dev)
@@ -1174,7 +1380,24 @@ class Serve(_BkServe):
         if "DASK_DISTRIBUTED__LOGGING__BOKEH" not in os.environ:
             os.environ["DASK_DISTRIBUTED__LOGGING__BOKEH"] = "info"
         args.dev = None
+        subpaths = getattr(args, 'subpaths', None)
+        if subpaths:
+            # nargs='*' makes --subpaths take the apps that follow it
+            use_glob = getattr(args, 'glob', False)
+            existing_files = [
+                match for f in args.files
+                for match in (glob(f) if use_glob else [f])
+            ]
+            files, args.subpaths = _split_subpath_args(
+                subpaths, existing_files, self._extensions, use_glob=use_glob
+            )
+            args.files = [*args.files, *files]
         if getattr(args, 'server', 'tornado') == 'tornado':
-            super().invoke(args)
+            route_filter = _DisplayRouteFilter(self._display_routes)
+            bk_serve_log.addFilter(route_filter)
+            try:
+                super().invoke(args)
+            finally:
+                bk_serve_log.removeFilter(route_filter)
         else:
             self._invoke_asgi(args)

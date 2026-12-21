@@ -13,6 +13,8 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
+from panel.tests.util import open_jupyter_preview
+
 pytestmark = [pytest.mark.ui, pytest.mark.jupyter]
 
 
@@ -24,7 +26,7 @@ def _script_count(page, fragment):
 
 
 def test_notebook_components_load_resources_on_demand(page, jupyter_preview):
-    page.goto(f"{jupyter_preview}/lazy.ipynb")
+    open_jupyter_preview(page, f"{jupyter_preview}/lazy.ipynb")
     page.wait_for_load_state('networkidle')
 
     expect(page.locator('.pnx-tabulator.tabulator')).to_have_count(1, timeout=30000)
@@ -47,7 +49,7 @@ def test_notebook_declared_extensions_load_each_module_once(page, jupyter_previe
     libraries up front. A module that is imported for its exported global must
     not get a bare module tag as well.
     """
-    page.goto(f"{jupyter_preview}/eager.ipynb")
+    open_jupyter_preview(page, f"{jupyter_preview}/eager.ipynb")
     page.wait_for_load_state('networkidle')
 
     expect(page.locator('perspective-viewer')).to_have_count(1, timeout=30000)

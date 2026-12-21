@@ -64,7 +64,12 @@ application. The callback may also contain a second parameter,
 which is the requested path the user is making. If the user
 is authenticated and has explicit access to the path, then
 the callback should return True otherwise it should return
-False.
+False. The path is the full path of the request, including any
+prefix, any subpath below an app served with --subpaths or on a
+{name:path} route, and any trailing slash, e.g. '/admin/users/'
+for an app served on '/admin', so compare it with the route of
+the app by prefix, e.g. path == '/admin' or
+path.startswith('/admin/'), rather than for equality.
 
 Default: None | Type: Callable
 
@@ -316,7 +321,7 @@ Default: {} | Type: Dict
 
 ### `oauth_guest_endpoints` (`PANEL_OAUTH_GUEST_ENDPOINTS`)
 
-List of endpoints that can be accessed as a guest without authenticating.
+List of endpoints that can be accessed as a guest without authenticating. End an endpoint with `/*` to also cover the paths below it.
 
 Default: None | Type: List
 
@@ -347,7 +352,7 @@ Default: None | Type: Literal | Options: 'None'
 
 ### `oauth_redirect_uri` (`PANEL_OAUTH_REDIRECT_URI`)
 
-A redirect URI to provide to the OAuth provider.
+A redirect URI to provide to the OAuth provider. Defaults to the public URL of the server, including the root path it is proxied on and its prefix.
 
 Default: None | Type: String
 

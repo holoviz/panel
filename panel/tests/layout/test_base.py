@@ -1,10 +1,18 @@
 
+import asyncio
+import copy
+import threading
 import typing as t
+
+from contextlib import contextmanager
 
 import param
 import pytest
 
+from bokeh.document import Document
 from bokeh.models import Column as BkColumn, Div, Row as BkRow
+
+import panel.layout.base as layout_base
 
 from panel.chat import ChatInterface
 from panel.config import config
@@ -16,6 +24,7 @@ from panel.pane import Bokeh, Markdown
 from panel.param import Param
 from panel.tests.util import check_layoutable_properties
 from panel.util import _descendents
+from panel.viewable import Viewable
 from panel.widgets import Debugger, MultiSelect
 
 excluded = (NamedListPanel, Debugger, ChatInterface)
@@ -501,6 +510,16 @@ def test_widgetbox(document, comm):
     assert widget_box.horizontal
 
 
+def test_widgetbox_direction():
+    widget_box = WidgetBox("WidgetBox")
+
+    assert widget_box._direction == 'vertical'
+
+    widget_box.horizontal = True
+
+    assert widget_box._direction == 'horizontal'
+
+
 def test_layout_with_param_setitem(document, comm):
     class TestClass(param.Parameterized):
         select: t.Literal[0, 1] = param.Selector(default=0, objects=[0, 1])  # type: ignore[assignment, ty:invalid-assignment]
@@ -670,6 +689,42 @@ def test_pass_objects_param_ref_named_tuples(layout, document, comm):
 
     assert obj._names == ['Three', 'One', 'Two']
     assert [o.object for o in obj.objects] == ['C', 'A', 'B']
+
+@pytest.mark.parametrize('layout', [Accordion, Tabs])
+def test_named_list_bulk_replacement(layout):
+    class CountingList(list):
+        searches = 0
+
+        def index(self, *args):
+            self.searches += 1
+            return super().index(*args)
+
+    children = CountingList(Spacer() for _ in range(100))
+    view = layout()
+    view.objects = children
+    view.labels = [str(i) for i in range(len(children))]
+
+    view.objects = children[:0:-1]
+
+    assert view.labels == tuple(str(i) for i in range(99, 0, -1))
+    assert children.searches == 0
+
+@pytest.mark.parametrize('layout', [Accordion, Tabs])
+def test_named_list_replacement_uses_first_equal_child(layout):
+    class EqualSpacer(Spacer):
+        def __eq__(self, other):
+            return isinstance(other, Spacer)
+
+    first, second = Spacer(), Spacer()
+    others = [Spacer() for _ in range(50)]
+    view = layout(('First', first), ('Second', second), *others)
+    view.objects = [second, EqualSpacer(), first, *others]
+    assert view.labels[:3] == ('Second', 'First', 'First')
+
+    view.labels = ['Second', 'Equal', 'First', *view.labels[3:]]
+    view.objects = [first, second, *others]
+    assert view.labels[:2] == ('Equal', 'Second')
+
 
 def test_named_list_with_names_parameter():
     class ParameterizedNames(Tabs):
@@ -927,3 +982,328 @@ def test_sizing_props_match_property_reads_for_themed_values(document):
     div.min_width = 10
 
     assert _sizing_props(div) == tuple(getattr(div, p) for p in _SIZING_PROPS)
+
+
+@pytest.mark.parametrize('layout', [Column, Row])
+def test_layout_keeps_explicit_min_size_over_inferred_one(document, comm, layout):
+    wide = Markdown('wide', min_width=420, min_height=300, sizing_mode='stretch_both')
+    container = layout(wide, min_width=0, min_height=0, sizing_mode='stretch_both')
+
+    model = container.get_root(document, comm=comm)
+
+    assert (model.min_width, model.min_height) == (0, 0)
+
+    container.append(Markdown('more', min_width=500, min_height=400, sizing_mode='stretch_both'))
+
+    assert (model.min_width, model.min_height) == (0, 0)
+
+
+@pytest.mark.parametrize('layout', [Column, Row])
+def test_layout_infers_min_size_without_explicit_one(document, comm, layout):
+    wide = Markdown('wide', min_width=420, min_height=300, sizing_mode='stretch_both')
+    container = layout(wide, sizing_mode='stretch_both')
+
+    model = container.get_root(document, comm=comm)
+
+    assert (model.min_width, model.min_height) == (420, 300)
+
+
+def test_sizing_props_track_theme_changes(document):
+    from bokeh.themes import Theme
+
+    from panel.layout.base import _SIZING_PROPS, _sizing_props
+
+    div = Div(text='themed', height=40)
+    document.add_root(div)
+    assert _sizing_props(div) == tuple(getattr(div, p) for p in _SIZING_PROPS)
+
+    document.theme = Theme(json={'attrs': {'Div': {'width': 123, 'height': 10}}})
+    assert _sizing_props(div) == tuple(getattr(div, p) for p in _SIZING_PROPS)
+
+    document.theme = None
+    assert div.width is None
+    assert _sizing_props(div) == tuple(getattr(div, p) for p in _SIZING_PROPS)
+
+
+_LAYOUT_SIZING = ('sizing_mode', 'width', 'height', 'min_width', 'min_height')
+
+def _sizing_children():
+    return [
+        Markdown('fixed', width=120, height=40),
+        Markdown('unsized'),
+        Markdown('min', min_width=90, min_height=30),
+    ]
+
+def _append(layout, extra):
+    layout.append(extra[0])
+
+def _extend(layout, extra):
+    layout.extend(extra)
+
+def _insert(layout, extra):
+    layout.insert(1, extra[0])
+
+def _pop(layout, extra):
+    layout.append(extra[0])
+    layout.pop(0)
+
+def _remove(layout, extra):
+    layout.extend(extra)
+    layout.remove(extra[0])
+
+def _setitem(layout, extra):
+    layout[1] = extra[0]
+
+def _clear(layout, extra):
+    layout.clear()
+    layout.extend(extra)
+
+def _replace_objects(layout, extra):
+    layout.objects = extra + list(layout.objects)
+
+def _child_sizing_mode(layout, extra):
+    layout[1].sizing_mode = 'stretch_width'
+    layout.append(extra[0])
+
+def _child_width(layout, extra):
+    layout[0].width = 400
+    layout.append(extra[0])
+
+def _child_height(layout, extra):
+    layout[0].height = 300
+    layout.append(extra[0])
+
+def _child_min_width(layout, extra):
+    layout[2].min_width = 500
+    layout.append(extra[0])
+
+_MUTATIONS = [
+    _append, _extend, _insert, _pop, _remove, _setitem, _clear,
+    _replace_objects, _child_sizing_mode, _child_width, _child_height,
+    _child_min_width
+]
+
+_LAYOUT_PARAMS = [
+    {},
+    {'sizing_mode': 'stretch_width'},
+    {'sizing_mode': 'fixed'},
+    {'width': 600},
+    {'min_width': 50, 'min_height': 20},
+    {'margin': (5, 10)},
+]
+
+_EXTRA_SIZING = [
+    {'width': 250},
+    {'sizing_mode': 'stretch_width', 'min_width': 300},
+    {'sizing_mode': 'stretch_both', 'min_height': 150},
+]
+
+def _mutated_layout_sizing(layout, params, mutate, extra_sizing):
+    from bokeh.document import Document
+
+    mutated = layout(*_sizing_children(), **params)
+    model = mutated.get_root(Document())
+    mutate(mutated, [Markdown('extra', **extra_sizing), Markdown('more', height=60)])
+    return mutated, {p: getattr(model, p) for p in _LAYOUT_SIZING}
+
+@pytest.mark.parametrize('layout', [Column, Row])
+@pytest.mark.parametrize('params', _LAYOUT_PARAMS)
+@pytest.mark.parametrize('mutate', _MUTATIONS)
+@pytest.mark.parametrize('extra_sizing', _EXTRA_SIZING)
+def test_layout_sizing_after_mutation_matches_bokeh_property_reads(
+    layout, params, mutate, extra_sizing, monkeypatch
+):
+    import panel.layout.base as base
+
+    _, fast = _mutated_layout_sizing(layout, params, mutate, extra_sizing)
+    monkeypatch.setattr(base, '_sizing_props', _reference_sizing_props)
+    _, reference = _mutated_layout_sizing(layout, params, mutate, extra_sizing)
+
+    assert fast == reference
+
+@pytest.mark.parametrize('layout', [Column, Row])
+@pytest.mark.parametrize('params', _LAYOUT_PARAMS)
+@pytest.mark.parametrize('mutate', [m for m in _MUTATIONS if m not in (_remove, _clear)])
+@pytest.mark.parametrize('extra_sizing', _EXTRA_SIZING)
+def test_layout_sizing_after_mutation_matches_fresh_layout(
+    layout, params, mutate, extra_sizing
+):
+    from bokeh.document import Document
+
+    # Removing a responsive child does not revert a sizing_mode that was
+    # inferred from it, so removals are only covered by the test above.
+    mutated, sizing = _mutated_layout_sizing(layout, params, mutate, extra_sizing)
+    fresh_model = layout(*mutated.objects, **params).get_root(Document())
+
+    assert sizing == {p: getattr(fresh_model, p) for p in _LAYOUT_SIZING}
+
+
+async def test_layout_update_preprocesses_in_task_started_by_hook():
+    first, second = Column(), Column()
+    first.get_root(Document())
+    second_root = second.get_root(Document())
+    preprocessed = []
+    tasks = []
+
+    async def update_second():
+        second.append('B')
+
+    first._hooks.append(lambda view, root: tasks.append(asyncio.create_task(update_second())))
+    second._hooks.append(lambda view, root: preprocessed.append(root))
+    first.append('A')
+    await asyncio.gather(*tasks)
+
+    assert preprocessed == [second_root]
+
+
+def test_layout_update_preprocesses_during_concurrent_update(monkeypatch):
+    col_a, col_b = Column(), Column()
+    doc_a, doc_b = Document(), Document()
+    root_a, root_b = col_a.get_root(doc_a), col_b.get_root(doc_b)
+    entered, release = threading.Event(), threading.Event()
+    preprocessed = []
+    freeze_doc = layout_base.freeze_doc
+
+    @contextmanager
+    def blocking_freeze_doc(doc, *args, **kwargs):
+        with freeze_doc(doc, *args, **kwargs):
+            if doc is doc_a:
+                entered.set()
+                release.wait(5)
+            yield
+
+    def hook(viewable, root, changed=None, old_models=None):
+        preprocessed.append(root)
+
+    monkeypatch.setattr(layout_base, 'freeze_doc', blocking_freeze_doc)
+    monkeypatch.setattr(Viewable, '_preprocessing_hooks', [*Viewable._preprocessing_hooks, hook])
+    thread = threading.Thread(target=col_a.append, args=('A',))
+    thread.start()
+    try:
+        # Another session updates its own layout while the update in
+        # the first one is in progress
+        assert entered.wait(5)
+        col_b.append('B')
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert root_b in preprocessed
+    assert root_a in preprocessed
+
+
+def test_mutated_layout_can_be_copied():
+    layout = Column()
+    layout.append('first')
+    copied = copy.deepcopy(layout)
+    copied.append('second')
+    assert len(layout) == 1
+    assert len(copied) == 2
+
+
+@pytest.mark.parametrize('layout', [Column, Tabs])
+def test_layout_watchers_can_append_to_each_other(layout):
+    left, right = layout(), layout()
+    barrier = threading.Barrier(2, timeout=5)
+
+    def cross_append(event):
+        if not event.old:
+            barrier.wait()
+            other = right if event.obj is left else left
+            other.append(Markdown('second', name='second'))
+
+    threads = []
+    for obj in (left, right):
+        obj.param.watch(cross_append, 'objects')
+        first = Markdown('first', name='first')
+        threads.append(threading.Thread(target=obj.append, args=(first,), daemon=True))
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+        assert not thread.is_alive()
+
+    for obj in (left, right):
+        assert [pane.name for pane in obj] == ['first', 'second']
+        if layout is Tabs:
+            assert obj.labels == ('first', 'second')
+
+
+@pytest.mark.parametrize('layout', [Column, Tabs])
+@pytest.mark.parametrize('mutate', [
+    pytest.param(lambda obj, fn: obj.append(fn), id='append'),
+    pytest.param(lambda obj, fn: obj.extend([fn]), id='extend'),
+    pytest.param(lambda obj, fn: obj.insert(0, fn), id='insert'),
+    pytest.param(lambda obj, fn: obj.__setitem__(0, fn), id='replace'),
+    pytest.param(lambda obj, fn: obj.__setitem__(slice(1), [fn]), id='slice'),
+])
+def test_layout_callables_can_append_to_each_other(layout, mutate):
+    left, right = layout('first'), layout('first')
+    barrier = threading.Barrier(2, timeout=5)
+
+    def update(obj, other):
+        def child():
+            barrier.wait()
+            other.append(Markdown('inner', name='inner'))
+            return 'outer'
+
+        mutate(obj, child)
+
+    threads = [
+        threading.Thread(target=update, args=pair, daemon=True)
+        for pair in ((left, right), (right, left))
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+        assert not thread.is_alive()
+
+    for obj in (left, right):
+        assert {'inner', 'outer'} <= {pane.object for pane in obj.select(Markdown)}
+        if layout is Tabs:
+            assert obj[obj.labels.index('inner')].name == 'inner'
+
+
+def test_tabs_concurrent_append_during_watcher_batch():
+    tabs = Tabs()
+    sizes = []
+    tabs.param.watch(lambda event: sizes.append(len(event.new)), 'objects')
+
+    with param.parameterized.batch_call_watchers(tabs):
+        tabs.append(('One', 'a'))
+        thread = threading.Thread(target=tabs.append, args=(('Two', 'b'),), daemon=True)
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive()
+        assert sizes == [2]
+
+    assert sorted(sizes) == [1, 2]
+    assert tabs.labels == ('One', 'Two')
+    assert tabs.param.active.bounds == (-1, 1)
+
+
+@pytest.mark.parametrize('layout', [Column, Tabs])
+def test_layout_concurrent_appends_keep_all_objects(layout):
+    n_threads, n_appends = 8, 100
+    obj = layout()
+    sizes = []
+    obj.param.watch(lambda event: sizes.append(len(event.new)), 'objects')
+    barrier = threading.Barrier(n_threads, timeout=5)
+
+    def append(i):
+        barrier.wait()
+        for j in range(n_appends):
+            obj.append(Markdown(f'{i}-{j}', name=f'{i}-{j}'))
+
+    threads = [threading.Thread(target=append, args=(i,)) for i in range(n_threads)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    assert len(obj) == n_threads * n_appends
+    assert not obj.param._BATCH_WATCH
+    assert sorted(sizes) == list(range(1, len(obj) + 1))
+    if layout is Tabs:
+        assert obj._names == [o.name for o in obj]

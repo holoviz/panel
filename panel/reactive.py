@@ -14,14 +14,19 @@ import pathlib
 import re
 import sys
 import textwrap
+import threading
 import typing as t
 import uuid
 
-from collections import Counter, defaultdict, namedtuple
+from collections import (
+    Counter, defaultdict, deque, namedtuple,
+)
+from contextvars import ContextVar
 from functools import lru_cache, partial
 from html import escape
 from pprint import pformat
 from types import MappingProxyType
+from weakref import WeakKeyDictionary
 
 import jinja2
 import numpy as np
@@ -30,35 +35,38 @@ import param
 from bokeh.core.property.descriptors import UnsetValueError
 from bokeh.model import DataModel
 from bokeh.model.util import visit_value_and_its_immediate_references
-from bokeh.models import ImportedStyleSheet, InlineStyleSheet
+from bokeh.models import ColumnDataSource, ImportedStyleSheet, InlineStyleSheet
 from packaging.version import Version
 from param.parameterized import (
     ParameterizedMetaclass, Watcher, _syncing, iscoroutinefunction,
     resolve_ref, resolve_value,
 )
 
-from .io.document import hold, unlocked
+from .io.document import _is_destroyed, hold, unlocked
 from .io.loading import loading_css
 from .io.notebook import push, replace_inline_css
 from .io.resource_spec import lazy_load_available, resource_spec
 from .io.resources import (
-    CDN_DIST, get_dist_path, patch_stylesheet, process_raw_css,
-    resolve_stylesheet, shared_inline_stylesheet, stylesheet_url,
+    CDN_DIST, get_dist_path, imported_stylesheet, patch_stylesheet,
+    process_raw_css, resolve_stylesheet, shared_inline_stylesheet,
+    stylesheet_scope, stylesheet_url,
 )
 from .io.state import set_curdoc, state
 from .models.reactive_html import (
     DOMEvent, ReactiveHTML as _BkReactiveHTML, ReactiveHTMLParser,
 )
 from .util import (
-    HTML_SANITIZER, classproperty, edit_readonly, updating,
+    HTML_SANITIZER, classproperty, edit_readonly, full_groupby,
+    thread_local_flag, updating,
 )
 from .util.checks import import_available
 from .util.dataframe import (
     ROW_INDEX, coerce_frame, column_names, column_to_numpy, concat_rows,
-    copy_data, is_indexless, patch_rows, set_values, to_column_data,
+    copy_data, has_index, is_indexless, patch_rows, set_values, to_column_data,
 )
+from .util.parameters import watch_ref_weakly, watch_weakly
 from .viewable import (
-    Child, Children, Layoutable, Renderable, Viewable,
+    _SYNC_CLOCK, Child, Children, Layoutable, Renderable, Viewable,
 )
 
 if t.TYPE_CHECKING:
@@ -95,6 +103,49 @@ _CLASS_PARAM_CACHE: dict[tuple[type, str], tuple[int, t.Any]] = {}
 _BOKEH_DEFAULTS: dict[type[Model], dict[str, t.Any]] = {}
 
 _IMMUTABLE_TYPES = (bool, int, float, str, tuple)
+
+# Properties per bokeh model class whose type can hold a model reference
+_REF_PROPERTIES: WeakKeyDictionary[type[Model], tuple[str, ...]] = WeakKeyDictionary()
+
+# Serializes queueing frontend changes in Syncable._events with handing
+# them over for processing, which can happen on another thread.
+_EVENTS_LOCK = threading.Lock()
+
+# Frontend changes being processed by the current call stack, keyed by
+# (id(component), Document). Kept in a ContextVar since several threads
+# can process changes of a shared component for the same Document.
+_IN_PROCESS_EVENTS: ContextVar[Mapping[tuple[int, Document], dict[str, t.Any]]] = ContextVar(
+    '_IN_PROCESS_EVENTS', default=MappingProxyType({})
+)
+
+_NO_EVENT = object()
+_NO_EVENTS: Mapping[str, t.Any] = MappingProxyType({})
+
+
+def _ref_properties(model_type: type[Model]) -> tuple[str, ...]:
+    props = _REF_PROPERTIES.get(model_type)
+    if props is None:
+        _REF_PROPERTIES[model_type] = props = tuple(
+            name for name in model_type.properties()
+            if model_type.lookup(name).has_ref
+        )
+    return props
+
+
+def _reference_values(model: Model) -> list[t.Any]:
+    """
+    Returns the values of a model that may hold references to other
+    models, i.e. what properties_with_values(include_defaults=False)
+    returns for the properties whose type can hold a reference, without
+    querying all properties.
+    """
+    set_values = model._property_values
+    unstable = model._unstable_default_values
+    return [
+        set_values[attr] if attr in set_values else unstable[attr]
+        for attr in _ref_properties(type(model))
+        if attr in set_values or attr in unstable
+    ]
 
 
 def _bokeh_defaults(model_type: type[Model]) -> dict[str, t.Any]:
@@ -161,6 +212,31 @@ def _on_change(model: Model, attr: str, callback: Callable[..., None]) -> None:
         attr_callbacks.append(callback)
 
 
+def _on_event(model: Model, events: Sequence[str], callback: Callable[[Event], None]) -> None:
+    """
+    Registers an event callback on a model. Like on_change, bokeh's
+    on_event inspects the signature of the callback on every
+    registration, so the callback, which is known to accept the event,
+    is appended directly, subscribing the model to the events as
+    bokeh does.
+    """
+    event_callbacks = getattr(model, '_event_callbacks', None)
+    if event_callbacks is None:
+        for event in events:
+            model.on_event(event, callback)
+        return
+    for event in events:
+        event_callbacks.setdefault(event, []).append(callback)
+    model.subscribed_events.update(events)
+
+
+class _PendingEvents(WeakKeyDictionary['Document', dict[str, t.Any]]):
+
+    def __reduce__(self):
+        # Session callbacks and their pending edits do not survive pickling.
+        return type(self), ()
+
+
 class Syncable(Renderable):
     """
     Syncable is an extension of the Renderable object which can not
@@ -210,18 +286,22 @@ class Syncable(Renderable):
     # Property changes that should not trigger busy indicator
     _busy__ignore: t.ClassVar[list[str]] = []
 
+    # Useful when updating model properties which trigger potentially
+    # recursive events
+    _updating = thread_local_flag()
+
     __abstract = True
 
     def __init__(self, **params):
         self._themer = None
         super().__init__(**params)
 
-        # Useful when updating model properties which trigger potentially
-        # recursive events
-        self._updating = False
+        # A widget can lose its last model during a move within a live session.
+        self._events = _PendingEvents()
 
-        # A dictionary of current property change events
-        self._events = {}
+        # Model properties per root ref last changed from Python rather
+        # than from the frontend
+        self._python_changed: dict[str, set[str]] = {}
 
         # Any watchers associated with links between two objects
         self._links = []
@@ -230,8 +310,10 @@ class Syncable(Renderable):
         # A dictionary of bokeh property changes being processed
         self._changing = {}
 
-        # A dictionary of parameter changes being processed
-        self._in_process__events = {}
+        # The _SYNC_CLOCK value and thread of the last change of each
+        # parameter applied to the models
+        self._sync_versions: dict[str, tuple[int, int]] = {}
+        self._pending_objects: dict[str, t.Any] = {}
 
         # Whether the component is watching the stylesheets
         self._watching_stylesheets = False
@@ -241,6 +323,18 @@ class Syncable(Renderable):
             self._internal_callbacks.append(
                 self.param.watch(self._update_manual, self._manual_params)
             )
+
+    @property
+    def _in_process__events(self) -> dict[Document, dict[str, t.Any]]:
+        """
+        The frontend changes per Document that the current call stack
+        is processing for this component.
+        """
+        frames = _IN_PROCESS_EVENTS.get()
+        if not frames:
+            return {}
+        oid = id(self)
+        return {doc: events for (fid, doc), events in frames.items() if fid == oid}
 
     #----------------------------------------------------------------
     # Model API
@@ -332,7 +426,7 @@ class Syncable(Renderable):
                 if not stylesheet:
                     continue
                 if isinstance(stylesheet, str) and (stylesheet.split('?')[0].endswith('.css') or stylesheet.startswith('http')):
-                    stylesheet = ImportedStyleSheet(url=stylesheet)
+                    stylesheet = imported_stylesheet(stylesheet)
                 wrapped.append(stylesheet)
             properties['stylesheets'] = wrapped
         return properties
@@ -382,6 +476,12 @@ class Syncable(Renderable):
             return
         ref = root.ref['id']
 
+        # A newly built model hasn't seen the pending edits, so they aren't echoes.
+        if self._events:
+            with _EVENTS_LOCK:
+                if pending := self._events.get(doc):
+                    self._python_changed.setdefault(ref, set()).update(pending)
+
         # One callback per subpath is shared by all its properties
         callbacks: dict[str | None, Callable[..., None]] = {}
         for p in properties:
@@ -413,43 +513,112 @@ class Syncable(Renderable):
         by changes in the manual params.
         """
 
+    def _stamp_sync(self, events: Iterable[param.parameterized.Event]) -> None:
+        stamp = (next(_SYNC_CLOCK), threading.get_ident())
+        versions = self._sync_versions
+        for event in events:
+            versions[event.name] = stamp
+
     def _update_manual(self, *events: param.parameterized.Event) -> None:
+        self._stamp_sync(events)
         for ref, (model, parent) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
-                continue
-            viewable, root, doc, comm = state._views[ref]
-            if comm or state._unblocked(doc):
-                with unlocked():
-                    self._manual_update(events, model, doc, root, parent, comm)
-                if comm and 'embedded' not in root.tags:
-                    push(doc, comm)
+            self._apply_manual_update(events, ref, model, parent)
+
+    def _apply_manual_update(
+        self, events: tuple[param.parameterized.Event, ...], ref: str,
+        model: Model, parent: Model | None
+    ) -> None:
+        view = state._views.get(ref)
+        if view is None or ref in state._fake_roots:
+            return
+        viewable, root, doc, comm = view
+        if comm or state._unblocked(doc):
+            with unlocked():
+                self._manual_update(events, model, doc, root, parent, comm)
+            if comm and 'embedded' not in root.tags:
+                push(doc, comm)
+        else:
+            cb = partial(self._manual_update, events, model, doc, root, parent, comm)
+            if doc.session_context:
+                with set_curdoc(doc):
+                    state.execute(cb, schedule=True)
             else:
-                cb = partial(self._manual_update, events, model, doc, root, parent, comm)
-                if doc.session_context:
-                    with set_curdoc(doc):
-                        state.execute(cb, schedule=True)
-                else:
-                    cb()
+                cb()
+
+    def _resync(self, ref: str, since: int) -> None:
+        versions = self._sync_versions
+        old_objects = self._pending_objects.pop(ref, None)
+        rendered = self._models.get(ref)
+        if not versions or rendered is None:
+            return
+        # Changes made by the rendering thread itself, e.g. by hooks
+        # run during the render, are not changes the render missed
+        ident = threading.get_ident()
+        changed = [
+            name for name, (version, thread) in versions.copy().items()
+            if version > since and thread != ident
+        ]
+        if not changed:
+            return
+        model, parent = rendered
+        events = {
+            name: param.parameterized.Event(
+                what='value', name=name, obj=self, cls=type(self),
+                old=getattr(self, name), new=getattr(self, name), type='changed'
+            ) for name in changed
+        }
+        if old_objects is not None and 'objects' in events:
+            events['objects'] = events['objects']._replace(old=old_objects)
+        manual = tuple(e for e in events.values() if e.name in self._manual_params)
+        if manual:
+            self._apply_manual_update(manual, ref, model, parent)
+        synced = self._synced_params
+        events = {name: event for name, event in events.items() if name in synced}
+        if not events:
+            return
+        view = state._views.get(ref)
+        doc = model.document if view is None else view[2]
+        with set_curdoc(doc), stylesheet_scope(doc):
+            properties = self._update_properties(*events.values(), doc=doc)
+        if properties:
+            self._apply_update(events, properties, model, ref)
 
     def _scheduled_update_model(
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
         root: Model, model: Model, doc: Document, comm: Comm | None,
         curdoc_events: dict[str, t.Any]
     ) -> None:
-        #
-        self._in_process__events[doc] = curdoc_events
+        if _is_destroyed(doc):
+            return
+        if not curdoc_events:
+            self._update_model(events, msg, root, model, doc, comm)
+            return
+        token = _IN_PROCESS_EVENTS.set({**_IN_PROCESS_EVENTS.get(), (id(self), doc): curdoc_events})
         try:
             self._update_model(events, msg, root, model, doc, comm)
         finally:
-            self._in_process__events.pop(doc, None)
+            _IN_PROCESS_EVENTS.reset(token)
 
     def _apply_update(
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
         model: Model, ref: str
     ) -> bool:
-        if ref not in state._views or ref in state._fake_roots:
+        view = state._views.get(ref)
+        if ref in state._fake_roots:
             return True
-        viewable, root, doc, comm = state._views[ref]
+        if view is None:
+            if 'objects' in events:
+                # Resync needs the original children to release models removed during rendering.
+                self._pending_objects.setdefault(ref, events['objects'].old)
+                if ref not in self._models:
+                    self._pending_objects.pop(ref, None)
+            return True
+        viewable, root, doc, comm = view
+        # bokeh destroys the Document, clearing its models, before Panel's
+        # session_destroyed callbacks drop the views, so watchers firing in
+        # between must not touch the models.
+        if _is_destroyed(doc):
+            return True
         if isinstance(self, Reactive):
             self._resolve_stylesheets(msg, doc)
         if comm or not doc.session_context or state._unblocked(doc):
@@ -459,11 +628,46 @@ class Syncable(Renderable):
                 push(doc, comm)
             return True
         else:
-            curdoc_events = self._in_process__events.pop(doc, {})
+            frames = _IN_PROCESS_EVENTS.get()
+            curdoc_events = dict(frames.get((id(self), doc), {})) if frames else {}
             cb = partial(self._scheduled_update_model, events, msg, root, model, doc, comm, curdoc_events)
             with set_curdoc(doc):
                 state.execute(cb, schedule=True)
             return False
+
+    def _filter_model_echoes(self, msg: dict[str, t.Any], ref: str, doc: Document) -> None:
+        frames = _IN_PROCESS_EVENTS.get()
+        curdoc_events = frames.get((id(self), doc), _NO_EVENTS) if frames else _NO_EVENTS
+        pending = self._events.get(doc) if self._events else None
+        python_changed = self._python_changed.get(ref)
+        if not curdoc_events and not pending:
+            return
+        for attr, value in msg.copy().items():
+            if (attr in curdoc_events and value is curdoc_events[attr] and
+                not (python_changed and attr in python_changed)):
+                # Do not apply change that originated directly from
+                # the frontend since this may cause boomerang if a
+                # new property value is already in-flight. Unless the
+                # model was updated from Python since, e.g. by another
+                # session sharing this component.
+                del msg[attr]
+                continue
+            elif pending and attr in pending:
+                # Compare against the last frontend-originated value
+                # to distinguish a boomerang echo from a newer Python
+                # update. Matching values are dropped; differing
+                # values fall through so the Python update wins.
+                with _EVENTS_LOCK:
+                    # The changes may have been handed over for
+                    # processing since they were looked up
+                    pending = self._events.get(doc)
+                    frontend_value = pending.pop(attr, _NO_EVENT) if pending else _NO_EVENT
+                try:
+                    is_boomerang = frontend_value is not _NO_EVENT and bool(value == frontend_value)
+                except Exception:
+                    is_boomerang = value is frontend_value
+                if is_boomerang:
+                    del msg[attr]
 
     def _update_model(
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
@@ -471,28 +675,8 @@ class Syncable(Renderable):
     ) -> None:
         ref = root.ref['id']
         self._changing[ref] = attrs = []
-        curdoc_events = self._in_process__events.get(doc, {})
-        for attr, value in msg.copy().items():
-            if attr in curdoc_events and value is curdoc_events[attr]:
-                # Do not apply change that originated directly from
-                # the frontend since this may cause boomerang if a
-                # new property value is already in-flight
-                del msg[attr]
-                continue
-            elif attr in self._events:
-                # Compare against the last frontend-originated value
-                # to distinguish a boomerang echo from a newer Python
-                # update. Matching values are dropped; differing
-                # values fall through so the Python update wins.
-                frontend_value = self._events.pop(attr)
-                try:
-                    is_boomerang = bool(value == frontend_value)
-                except Exception:
-                    is_boomerang = value is frontend_value
-                if is_boomerang:
-                    del msg[attr]
-                    continue
-
+        self._filter_model_echoes(msg, ref, doc)
+        for attr, value in msg.items():
             # Bokeh raises UnsetValueError if the value is Undefined.
             try:
                 model_val = getattr(model, attr)
@@ -501,7 +685,13 @@ class Syncable(Renderable):
                 continue
             if not model.lookup(attr).property.matches(model_val, value):
                 attrs.append(attr)
+            elif attr == 'data' and isinstance(model, ColumnDataSource) and model.document is not None:
+                # Bokeh notifies on every data assignment to a source in a
+                # document, so an unchanged value still echoes back as a change.
+                attrs.append(attr)
 
+        if attrs:
+            self._python_changed.setdefault(ref, set()).update(attrs)
         try:
             model.update(**msg)
         finally:
@@ -514,15 +704,20 @@ class Syncable(Renderable):
             elif ref in self._changing:
                 del self._changing[ref]
 
+    def _cleanup_model_callbacks(self, model: Model, ref: str) -> None:
+        model._callbacks = {}
+        model._event_callbacks = defaultdict(list)
+
     def _cleanup(self, root: Model | None = None) -> None:
         super()._cleanup(root)
         if root is None:
             return
         ref = root.ref['id']
+        self._python_changed.pop(ref, None)
         if ref in self._models:
             model, _ = self._models.pop(ref, None)
-            model._callbacks = {}
-            model._event_callbacks = defaultdict(list)
+            self._cleanup_model_callbacks(model, ref)
+        self._pending_objects.pop(ref, None)
         if not self._models and self._watching_stylesheets:
             self._watching_stylesheets.set()
             if self._watching_stylesheets in state._watch_events:
@@ -569,27 +764,34 @@ class Syncable(Renderable):
             self.param.trigger('stylesheets')
 
     def _param_change(self, *events: param.parameterized.Event) -> None:
+        self._stamp_sync(events)
         named_events = {event.name: event for event in events}
         for ref, (model, _) in self._models.copy().items():
             # Resolve the design and config of the session the model was
             # rendered in, not the session that triggered the change.
-            doc = state._views[ref][2] if ref in state._views else model.document
-            with set_curdoc(doc):
+            view = state._views.get(ref)
+            doc = model.document if view is None else view[2]
+            with set_curdoc(doc), stylesheet_scope(doc):
                 properties = self._update_properties(*events, doc=doc)
             if not properties:
-                return
+                continue
             self._apply_update(named_events, properties, model, ref)
 
     def _process_events(self, events: dict[str, t.Any]) -> None:
         self._log('received events %s', events)
+        # Property converters can consume entries before raising.
+        redacted = self._log_redacted and self._redacted_keys(events)
         busy_event_id = None
         if any(e for e in events if e not in self._busy__ignore):
             busy_event_id = f'events-{uuid.uuid4().hex}'
             state._add_busy_event(busy_event_id)
+        token = None
         try:
             params = {}
-            if events and state.curdoc:
-                self._in_process__events[state.curdoc] = events
+            doc = state.curdoc
+            if events and doc:
+                frame = dict(events)
+                token = _IN_PROCESS_EVENTS.set({**_IN_PROCESS_EVENTS.get(), (id(self), doc): frame})
             params = self._process_property_change(events)
             with edit_readonly(self):
                 self_params = {k: v for k, v in params.items() if '.' not in k}
@@ -606,17 +808,23 @@ class Syncable(Renderable):
                     with _syncing(obj, [p]):
                         obj.param.update(**{p: v})
         except Exception as e:
-            if len(params) > 1:
-                msg_end = f"changing properties {pformat(params)} \n"
-            elif len(params) == 1:
-                msg_end = f"changing property {pformat(params)} \n"
-            else:
-                msg_end = "\n"
-            log.exception(f'Callback failed for object named {self.name!r} {msg_end}')
-            raise e
+            msg = f'Callback failed for object named {self.name!r}'
+            if params:
+                label = 'property' if len(params) == 1 else 'properties'
+                msg += f' changing {label} {pformat(self._redact(params))}'
+            if redacted or self._redacted_keys(params):
+                # Outer handlers may log the exception, including its cause.
+                msg += f'\n{type(e).__name__} (details withheld, the update contains redacted values)'
+                log.error(msg)
+                raise RuntimeError(msg) from None
+            log.exception(msg)
+            raise
         finally:
-            if state.curdoc and state.curdoc in self._in_process__events:
-                del self._in_process__events[state.curdoc]
+            if token is not None:
+                # Contexts copied in the meantime, e.g. by tasks started
+                # from watchers, must not treat these changes as in process
+                frame.clear()
+                _IN_PROCESS_EVENTS.reset(token)
             self._log('finished processing events %s', events)
             if busy_event_id is not None:
                 state._remove_busy_event(busy_event_id)
@@ -632,6 +840,55 @@ class Syncable(Renderable):
             self._log('finished processing bokeh event %s', event)
             state._remove_busy_event(busy_event_id)
 
+    def _event_queues(self, event: Event | None) -> dict[Document, deque] | None:
+        return None
+
+    def _submit_events(self, doc: Document, event: Event | None = None, comm: Comm | None = None) -> None:
+        if event is not None:
+            callback = partial(self._process_bokeh_event, doc, event)
+        elif comm is not None:
+            callback = partial(self._schedule_change, doc, comm)
+        else:
+            callback = partial(self._change_event, doc)
+
+        queues = self._event_queues(event)
+        if queues is not None:
+            with _EVENTS_LOCK:
+                if event is None:
+                    # Later edits must not be folded into an earlier queued change.
+                    callback = partial(callback, self._events.pop(doc, {}))
+                queue = queues.setdefault(doc, deque())
+                queue.append(callback)
+                if len(queue) > 1:
+                    return
+        self._submit_callback(doc, callback, queues)
+
+    def _submit_callback(self, doc: Document, callback: Callable[[], None], queues: dict[Document, deque] | None) -> None:
+        pool = state._thread_pool
+        try:
+            if pool is None:
+                raise RuntimeError('The thread pool was shut down before the event could be submitted.')
+            future = pool.submit(callback)
+        except RuntimeError:
+            # No future will advance the queue after a rejected submission.
+            if queues is not None:
+                with _EVENTS_LOCK:
+                    del queues[doc]
+            raise
+        future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+        if queues is not None:
+            future.add_done_callback(partial(self._advance_events, doc, queues))
+
+    def _advance_events(self, doc: Document, queues: dict[Document, deque], future) -> None:
+        with _EVENTS_LOCK:
+            queue = queues[doc]
+            queue.popleft()
+            if not queue:
+                del queues[doc]
+                return
+            callback = queue[0]
+        self._submit_callback(doc, callback, queues)
+
     async def _change_coroutine(self, doc: Document, event_id: str | None = None) -> None:
         if event_id is not None:
             # Determine if change event was already processed
@@ -643,8 +900,7 @@ class Syncable(Renderable):
                 del state._change_callbacks[doc]
 
         if state._thread_pool:
-            future = state._thread_pool.submit(self._change_event, doc)
-            future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+            self._submit_events(doc)
         else:
             with set_curdoc(doc):
                 try:
@@ -658,8 +914,7 @@ class Syncable(Renderable):
             await cb()
 
         if state._thread_pool:
-            future = state._thread_pool.submit(self._process_bokeh_event, doc, event)
-            future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+            self._submit_events(doc, event)
         else:
             # This coroutine runs on the event loop, so processing the event
             # here would block it until a sync callback returns, holding back
@@ -669,15 +924,17 @@ class Syncable(Renderable):
                 state._handle_exception_wrapper(partial(self._process_bokeh_event, doc, event), doc)
             )
 
-    def _change_event(self, doc: Document) -> None:
-        events = self._events
-        self._events = {}
-        with set_curdoc(doc):
-            self._process_events(events)
+    def _change_event(self, doc: Document, events: dict[str, t.Any] | None = None) -> None:
+        with state._startup_change_lock(doc, self), set_curdoc(doc):
+            if events is None:
+                with _EVENTS_LOCK:
+                    events = self._events.pop(doc, {})
+            if events:
+                self._process_events(events)
 
-    def _schedule_change(self, doc: Document, comm: Comm | None) -> None:
+    def _schedule_change(self, doc: Document, comm: Comm | None, events: dict[str, t.Any] | None = None) -> None:
         with hold(doc, comm=comm):
-            self._change_event(doc)
+            self._change_event(doc, events)
 
     def _comm_change(
         self, doc: Document, ref: str, comm: Comm | None, subpath: str | None,
@@ -688,11 +945,13 @@ class Syncable(Renderable):
         if attr in self._changing.get(ref, []):
             self._changing[ref].remove(attr)
             return
+        if python_changed := self._python_changed.get(ref):
+            python_changed.discard(attr)
 
-        self._events.update({attr: new})
+        with _EVENTS_LOCK:
+            self._events.setdefault(doc, {})[attr] = new
         if state._thread_pool:
-            future = state._thread_pool.submit(self._schedule_change, doc, comm)
-            future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+            self._submit_events(doc, comm=comm)
         else:
             try:
                 self._schedule_change(doc, comm)
@@ -701,8 +960,7 @@ class Syncable(Renderable):
 
     def _comm_event(self, doc: Document, event: Event) -> None:
         if state._thread_pool:
-            future = state._thread_pool.submit(self._process_bokeh_event, doc, event)
-            future.add_done_callback(partial(state._handle_future_exception, doc=doc))
+            self._submit_events(doc, event)
         else:
             try:
                 self._process_bokeh_event(doc, event)
@@ -710,9 +968,8 @@ class Syncable(Renderable):
                 state._handle_exception(e)
 
     def _register_events(self, *event_names: str, model: Model, doc: Document, comm: Comm | None) -> None:
-        for event_name in event_names:
-            method = self._comm_event if comm else self._server_event
-            model.on_event(event_name, partial(method, doc))
+        method = self._comm_event if comm else self._server_event
+        _on_event(model, event_names, partial(method, doc))
 
     def _server_event(self, doc: Document, event: Event) -> None:
         if doc.session_context and (not state._unblocked(doc) or doc in state._change_callbacks):
@@ -731,11 +988,16 @@ class Syncable(Renderable):
         if attr in self._changing.get(ref, []):
             self._changing[ref].remove(attr)
             return
+        if python_changed := self._python_changed.get(ref):
+            python_changed.discard(attr)
 
-        processing = bool(self._events)
-        self._events.update({attr: new})
-        if processing:
-            return
+        with _EVENTS_LOCK:
+            pending = self._events.get(doc)
+            if pending:
+                # A change event is already scheduled for this Document
+                pending[attr] = new
+                return
+            self._events[doc] = {attr: new}
 
         if doc.session_context:
             event_id = uuid.uuid4().hex
@@ -773,6 +1035,10 @@ class Reactive(Syncable, Viewable):
         'design': None, 'loading': None
     }
 
+    # Parameters rendered into the model's stylesheets, so a change to
+    # any of them has to resend the design's stylesheets too
+    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets',)
+
     __abstract = True
 
     def __init__(self, refs=None, **params):
@@ -793,9 +1059,11 @@ class Reactive(Syncable, Viewable):
                 param.parameterized.async_executor(self._async_refs)
             else:
                 params.update(resolve_value(self._refs))
-            refs = resolve_ref(self._refs)
-            if refs:
-                param.bind(self._sync_refs, *refs, watch=True)
+            if hasattr(param.parameterized, 'watch_ref'):
+                watch_ref_weakly(self._refs, self._sync_refs)
+            else:
+                for _, group in full_groupby(resolve_ref(self._refs), lambda p: id(p.owner)):
+                    watch_weakly(group[0].owner, self._sync_refs, [p.name for p in group])
         super().__init__(**params)
 
     def _sync_refs(self, *_):
@@ -816,13 +1084,14 @@ class Reactive(Syncable, Viewable):
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         design = self._design
-        params, _ = design.params(self, doc) if design else ({}, None)
+        params: dict[str, t.Any] = design.params(self, doc)[0] if design else {}
         for k, v in self._init_params().items():
             if k in ('stylesheets', 'tags') and k in params:
                 params[k] = v = params[k] + v
             elif k not in params or self.param[k].default is not v:
                 params[k] = v
-        properties = self._process_param_change(params)
+        with stylesheet_scope(doc):
+            properties = self._process_param_change(params)
         self._resolve_stylesheets(properties, doc)
         return properties
 
@@ -876,8 +1145,9 @@ class Reactive(Syncable, Viewable):
 
     def _update_properties(self, *events: param.parameterized.Event, doc: Document) -> dict[str, t.Any]:
         changes = {event.name: event.new for event in events}
-        if 'stylesheets' in changes and self._design:
-            params, _ = self._design.params(self, doc)
+        if not changes.keys().isdisjoint(self._stylesheet_params) and (design := self._design):
+            changes.setdefault('stylesheets', self.stylesheets)
+            params, _ = design.params(self, doc)
             if 'stylesheets' in params:
                 changes['stylesheets'] = params['stylesheets'] + changes['stylesheets']
         return self._process_param_change(changes)
@@ -924,11 +1194,14 @@ class Reactive(Syncable, Viewable):
                              'explicit callbacks. You must define '
                              'separate callbacks for each direction.')
 
+        # Keyed by thread so a change propagating on one thread does
+        # not suppress a concurrent change made on another thread
         _updating = []
         def link_cb(*events):
             for event in events:
-                if event.name in _updating: continue
-                _updating.append(event.name)
+                key = (threading.get_ident(), event.name)
+                if key in _updating: continue
+                _updating.append(key)
                 try:
                     if callbacks:
                         callbacks[event.name](target, event)
@@ -942,7 +1215,7 @@ class Reactive(Syncable, Viewable):
                         else:
                             setattr(target, links[event.name], event.new)
                 finally:
-                    _updating.pop(_updating.index(event.name))
+                    _updating.remove(key)
         params = list(callbacks) if callbacks else list(links)
         cb = self.param.watch(link_cb, params)
 
@@ -952,12 +1225,13 @@ class Reactive(Syncable, Viewable):
             reverse_links = {v: k for k, v in links.items()}
             def reverse_link(*events):
                 for event in events:
-                    if event.name in _reverse_updating: continue
-                    _reverse_updating.append(event.name)
+                    key = (threading.get_ident(), event.name)
+                    if key in _reverse_updating: continue
+                    _reverse_updating.append(key)
                     try:
                         setattr(self, reverse_links[event.name], event.new)
                     finally:
-                        _reverse_updating.remove(event.name)
+                        _reverse_updating.remove(key)
             bidirectional_watcher = target.param.watch(reverse_link, list(reverse_links))
 
         link_args = tuple(cb)
@@ -1122,10 +1396,11 @@ class Reactive(Syncable, Viewable):
             Event(model=model, **event_kwargs)
         """
         for ref, (model, _) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
+            view = state._views.get(ref)
+            if view is None or ref in state._fake_roots:
                 continue
             event = Event(model=model, **event_kwargs)
-            _viewable, root, doc, comm = state._views[ref]
+            _viewable, root, doc, comm = view
             if comm or state._unblocked(doc) or not doc.session_context:
                 with unlocked():
                     doc.callbacks.send_event(event)
@@ -1253,7 +1528,17 @@ class SyncableData(Reactive):
         for ref, (m, _) in self._models.copy().items():
             self._apply_update(named_events, msg, m.source.selected, ref)
 
-    def _apply_stream(self, ref: str, model: Model, stream: DataDict, rollover: int | None) -> None:
+    def _scheduled_data_update(
+        self, apply: Callable[..., None], ref: str, model: Model, *args: t.Any
+    ) -> None:
+        entry = self._models.get(ref)
+        if entry is None or entry[0] is not model or self._get_live_view(ref) is None:
+            return
+        apply(ref, model, *args)
+
+    def _apply_stream(
+        self, ref: str, model: Model, stream: DataDict, rollover: int | None, data: DataDict
+    ) -> None:
         self._changing[ref] = ['data']
         try:
             model.source.stream(stream, rollover)
@@ -1262,18 +1547,19 @@ class SyncableData(Reactive):
 
     @updating
     def _stream(self, stream: DataDict, rollover: int | None = None) -> None:
-        self._processed, _ = self._get_data()
+        self._processed, self._data = self._get_data()
         for ref, (m, _) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
+            view = self._get_live_view(ref)
+            if view is None or ref in state._fake_roots:
                 continue
-            viewable, root, doc, comm = state._views[ref]
+            _, root, doc, comm = view
             if comm or not doc.session_context or state._unblocked(doc):
                 with unlocked():
-                    self._apply_stream(ref, m, stream, rollover)
+                    self._apply_stream(ref, m, stream, rollover, self._data)
                 if comm and 'embedded' not in root.tags:
                     push(doc, comm)
             else:
-                cb = partial(self._apply_stream, ref, m, stream, rollover)
+                cb = partial(self._scheduled_data_update, self._apply_stream, ref, m, stream, rollover, self._data)
                 with set_curdoc(doc):
                     state.execute(cb, schedule=True)
 
@@ -1287,16 +1573,17 @@ class SyncableData(Reactive):
     @updating
     def _patch(self, patch: Patches) -> None:
         for ref, (m, _) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
+            view = self._get_live_view(ref)
+            if view is None or ref in state._fake_roots:
                 continue
-            viewable, root, doc, comm = state._views[ref]
+            _, root, doc, comm = view
             if comm or not doc.session_context or state._unblocked(doc):
                 with unlocked():
                     self._apply_patch(ref, m, patch)
                 if comm and 'embedded' not in root.tags:
                     push(doc, comm)
             else:
-                cb = partial(self._apply_patch, ref, m, patch)
+                cb = partial(self._scheduled_data_update, self._apply_patch, ref, m, patch)
                 with set_curdoc(doc):
                     state.execute(cb, schedule=True)
 
@@ -1382,9 +1669,10 @@ class SyncableData(Reactive):
                 self.stream(stream_value.to_dict(), rollover)  # type: ignore
                 return
             if reset_index:
-                value_index_start = self._processed.index.max() + 1
+                value_index_start = self._processed.index.max() + 1 if len(self._processed) else 0
                 stream_value = stream_value.reset_index(drop=True)
                 stream_value.index += value_index_start
+                stream_value.index.name = self._processed.index.name
             combined = pd.concat([self._processed, stream_value])
             if rollover is not None:
                 combined = combined.iloc[-rollover:]
@@ -1400,11 +1688,14 @@ class SyncableData(Reactive):
             if isinstance(self._processed, dict):
                 self.stream({k: [v] for k, v in stream_value.to_dict().items()}, rollover)  # type: ignore
                 return
-            value_index_start = self._processed.index.max() + 1
+            value_index_start = self._processed.index.max() + 1 if len(self._processed) else 0
             self._processed.loc[value_index_start] = stream_value
+            combined = self._processed
+            if rollover is not None:
+                combined = combined.iloc[-rollover:]
             with param.discard_events(self):
-                self._update_data(self._processed)
-            self._stream(self._processed.iloc[-1:], rollover)
+                self._update_data(combined)
+            self._stream(combined.iloc[-1:], rollover)
         elif isinstance(stream_value, dict):
             if isinstance(self._processed, dict):
                 if not all(col in stream_value for col in self._data):
@@ -1420,7 +1711,7 @@ class SyncableData(Reactive):
                     stream_value = pd.DataFrame(stream_value)
                 except ValueError:
                     stream_value = pd.Series(stream_value)
-                self.stream(stream_value)
+                self.stream(stream_value, rollover, reset_index)
         else:
             raise ValueError("The stream value provided is not a DataFrame, Series or Dict!")
 
@@ -1640,8 +1931,26 @@ class ReactiveData(SyncableData):
             if isinstance(values, dict):
                 sorted_values = sorted(values.items(), key=lambda it: int(it[0]))
                 values = [v for _, v in sorted_values]
-            old_col = column_to_numpy(old_raw, col) if indexless else old_raw[col]
-            converted = self._convert_column(np.asarray(values), old_col)
+            values = np.asarray(values)
+            old_col: t.Any = column_to_numpy(old_raw, col) if indexless else old_raw[col]
+            pandas_like = has_index(old_raw)
+            if (
+                pandas_like and values.dtype.kind == 'f' and
+                getattr(old_col.dtype, 'kind', None) in ('i', 'u') and
+                not isinstance(old_col.dtype, np.dtype) and len(old_col) == len(values)
+            ):
+                # The client holds nullable integers as float64, which loses
+                # precision above 2**53, so only entries that changed are
+                # taken from the client and the rest keep their exact value.
+                old_float = old_col.to_numpy(dtype='float64', na_value=np.nan)
+                changed = ~((old_float == values) | (np.isnan(old_float) & np.isnan(values)))
+                if not changed.any():
+                    continue
+                converted: t.Any = old_col.copy()
+                converted[changed] = self._convert_column(values[changed], old_col[changed])
+                converted = converted.values
+            else:
+                converted = self._convert_column(values, old_col)
 
             isequal = None
             if not isinstance(old_raw, dict) and isinstance(converted, np.ndarray):
@@ -1652,6 +1961,10 @@ class ReactiveData(SyncableData):
             if isequal is None:
                 try:
                     isequal = (old_col == converted).all() # type: ignore
+                    if isequal and pandas_like:
+                        # Comparisons involving NA are skipped by .all()
+                        import pandas as pd
+                        isequal = bool((pd.isna(old_col) == pd.isna(converted)).all())
                 except Exception:
                     isequal = False
             if not isequal:
@@ -1697,6 +2010,15 @@ class ReactiveMetaBase(ParameterizedMetaclass):
     _loaded_extensions: t.ClassVar[set[str]] = set()
 
     _name_counter: t.ClassVar[Counter] = Counter()
+    _name_counter_lock: t.ClassVar[threading.Lock] = threading.Lock()
+
+    @staticmethod
+    def _unique_model_name(name: str) -> str:
+        # Classes are defined concurrently when sessions run an app script
+        # declaring them, and two of them must not share a model name
+        with ReactiveMetaBase._name_counter_lock:
+            ReactiveMetaBase._name_counter[name] += 1
+            return f'{name}{ReactiveMetaBase._name_counter[name]}'
 
 
 class ReactiveHTMLMetaclass(ReactiveMetaBase):
@@ -1792,9 +2114,15 @@ class ReactiveHTMLMetaclass(ReactiveMetaBase):
 
         ignored = list(Reactive.param)
         types = {}
+        no_refs = mcs._param__private.explicit_no_refs
         for child in mcs._parser.children.values():
             cparam = mcs.param[child]
-            if mcs._child_config.get(child) == 'literal':
+            mode = mcs._child_config.get(child, 'model')
+            # Keep widgets as model children unless the parameter opts into refs.
+            if (mode == 'model' and type(cparam) is param.Parameter and
+                not cparam.allow_refs and child not in no_refs):
+                no_refs.append(child)
+            if mode == 'literal':
                 types[child] = param.String
             elif (type(cparam) not in PARAM_MAPPING or
                   isinstance(cparam, (param.List, param.Dict, param.Tuple)) or
@@ -1809,8 +2137,7 @@ class ReactiveHTMLMetaclass(ReactiveMetaBase):
         ignored.remove('name')
 
         # Create model with unique name
-        ReactiveHTMLMetaclass._name_counter[name] += 1
-        model_name = f'{name}{ReactiveHTMLMetaclass._name_counter[name]}'
+        model_name = ReactiveMetaBase._unique_model_name(name)
 
         mcs._data_model = construct_data_model(
             mcs, name=model_name, ignore=ignored, types=types
@@ -1846,7 +2173,7 @@ class ReactiveCustomBase(Reactive):
                     for ss in css
                 ]
             props['stylesheets'] = [
-                ImportedStyleSheet(url=ss) for ss in css if ss
+                imported_stylesheet(ss) for ss in css if ss
             ] + props['stylesheets']
         return props
 
@@ -1861,6 +2188,8 @@ class ReactiveCustomBase(Reactive):
         attributes): child components tag the DataModels they own
         themselves, so walking into their models, as a select over all
         references would, costs time proportional to the whole tree.
+        Of the remaining properties only those whose type can hold a
+        reference and which differ from their default can contain one.
         """
         ref_str = f"__ref:{ref}"
         models = [props]
@@ -1873,7 +2202,7 @@ class ReactiveCustomBase(Reactive):
             if ref_str not in m.tags:
                 m.tags.append(ref_str)
             if attrs is None:
-                values = m.properties_with_values(include_defaults=False).values()
+                values = _reference_values(m)
             else:
                 values = [getattr(m, attr) for attr in attrs]
                 attrs = None
@@ -1906,6 +2235,8 @@ class ReactiveCustomBase(Reactive):
             if not matches:
                 transformed[attr] = value
                 changing.append(attr)
+        if changing:
+            self._python_changed.setdefault(root.ref['id'], set()).update(changing)
         self._changing[root.ref['id']] = changing
         try:
             model.update(**transformed)
@@ -2130,7 +2461,7 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
     def _linkable_params(self) -> list[str]:
         return [
             p for p in super()._linkable_params if p not in self._parser.children.values() and
-            p not in ('loading')]
+            p != 'loading']
 
     @property
     def _child_names(self):
@@ -2152,7 +2483,7 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
                     for ss in css
                 ]
             props['stylesheets'] = [
-                ImportedStyleSheet(url=ss) for ss in css if ss
+                imported_stylesheet(ss) for ss in css if ss
             ] + props['stylesheets']
         return props
 

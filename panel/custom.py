@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import inspect
+import json
 import os
 import pathlib
 import sys
@@ -12,7 +13,7 @@ import typing as t
 from abc import abstractmethod
 from collections import defaultdict
 from functools import lru_cache, partial
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 import param
 
@@ -26,16 +27,17 @@ from .io.resource_spec import resource_spec
 from .io.resources import component_resource_path, notebook_extension_url
 from .io.state import state
 from .io.watcher import get_path_watcher
-from .layout.base import Panel
+from .layout.base import _batch_update
 from .models import (
     AnyWidgetComponent as _BkAnyWidgetComponent,
     ReactComponent as _BkReactComponent, ReactiveESM as _BkReactiveESM,
 )
-from .models.esm import DataEvent, ESMEvent
+from .models.esm import DataEvent, ESMBundle, ESMEvent
 from .models.reactive_html import DOMEvent
 from .pane.base import PaneBase  # noqa
 from .reactive import (  # noqa
     Reactive, ReactiveCustomBase, ReactiveHTML, ReactiveMetaBase,
+    drop_default_properties,
 )
 from .util import classproperty
 from .util.checks import import_available
@@ -57,6 +59,7 @@ if t.TYPE_CHECKING:
 
     ExportSpec = dict[str, list[str | tuple[str, ...]]]
 
+_IMPORTMAP_HEADER = '// panel-importmap: '
 _IGNORED_ESM_PROPERTIES = ('js_event_callbacks', 'esm_constants', 'js_property_callbacks', 'subscribed_events', 'syncable')
 
 # Properties that are applied to the ReactiveESM model itself rather than
@@ -69,11 +72,13 @@ _ESM_SPECS: WeakKeyDictionary[type, _ESMSpec] = WeakKeyDictionary()
 _BUNDLE_PATHS: WeakKeyDictionary[type, dict[bool, os.PathLike | None]] = WeakKeyDictionary()
 _ESM_PATHS: WeakKeyDictionary[type, dict[tuple[bool, bool], os.PathLike | None]] = WeakKeyDictionary()
 _RESOURCE_PATHS: WeakKeyDictionary[type, dict[tuple, str]] = WeakKeyDictionary()
-_IMPORTMAPS: WeakKeyDictionary[type, dict[bool, dict]] = WeakKeyDictionary()
 _LINKED_PROPERTIES: WeakKeyDictionary[type, tuple[str, ...]] = WeakKeyDictionary()
 
 # Dedented ESM sources by path, together with the mtime they were read at.
 _ESM_SOURCES: dict[str, tuple[int, str]] = {}
+
+# Weak values keep an attached bundle from keeping its Document alive.
+_INLINE_BUNDLES: WeakKeyDictionary[Document, WeakValueDictionary[str, ESMBundle]] = WeakKeyDictionary()
 
 
 class _ESMSpec(t.NamedTuple):
@@ -97,6 +102,41 @@ def _read_esm_source(path: pathlib.Path) -> str:
     source = textwrap.dedent(path.read_text(encoding='utf-8'))
     _ESM_SOURCES[key] = (mtime, source)
     return source
+
+
+def _is_external(key: str, externals: list[str] | set[str]) -> bool:
+    # esbuild also leaves package subpaths bare for --external:package.
+    return key in externals or any(key.startswith(name.removesuffix('/') + '/') for name in externals)
+
+
+def _external_importmap(components: list[type[ReactiveESM]]) -> dict:
+    externals = {name for cls in components for name in cls._esm_externals}
+    if not externals:
+        return {}
+
+    def required(key: str) -> bool:
+        return _is_external(key, externals) or (key.endswith('/') and any(name.startswith(key) for name in externals))
+
+    result: dict = {}
+    for cls in components:
+        mapping = cls._process_importmap()
+        for key, url in mapping.get('imports', {}).items():
+            if required(key):
+                result.setdefault('imports', {})[key] = url
+        for scope, imports in mapping.get('scopes', {}).items():
+            for key, url in imports.items():
+                if required(key):
+                    result.setdefault('scopes', {}).setdefault(scope, {})[key] = url
+    return result
+
+
+@lru_cache(maxsize=256)
+def _shared_importmap(path: os.PathLike, mtime: int) -> dict:
+    # The first component to load a shared bundle may declare no externals itself.
+    with open(path, 'rb') as bundle:
+        if bundle.read(len(_IMPORTMAP_HEADER)) == _IMPORTMAP_HEADER.encode():
+            return json.loads(bundle.readline())
+    return {}
 
 
 @lru_cache(maxsize=256)
@@ -232,8 +272,7 @@ class ReactiveESMMetaclass(ReactiveMetaBase):
         ParameterizedMetaclass.__init__(mcs, name, bases, dict(dict_))
 
         # Create model with unique name
-        ReactiveMetaBase._name_counter[name] += 1
-        model_name = f'{name}{ReactiveMetaBase._name_counter[name]}'
+        model_name = ReactiveMetaBase._unique_model_name(name)
         ignored = [
             p for p in Reactive.param
             if not issubclass(type(mcs.param[p].owner), ReactiveESMMetaclass)
@@ -290,11 +329,18 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
     _bokeh_model = _BkReactiveESM
 
+    _esm_child_params: t.ClassVar[tuple[dict[str, param.Parameter], tuple[str, ...]] | None] = None
+
     _bundle: t.ClassVar[str | os.PathLike | None] = None
 
     _constants: t.ClassVar[dict[str, t.Any]] = {}
 
     _esm: t.ClassVar[str | os.PathLike] = ""
+
+    # Imports `panel compile` leaves out of the bundle, which resolve
+    # through the import map when the bundle is loaded, e.g. to share the
+    # React of another bundle. A trailing slash marks a prefix.
+    _esm_externals: t.ClassVar[list[str]] = []
 
     _esm_shared: t.ClassVar[dict[str, str | os.PathLike]] = {}
 
@@ -304,7 +350,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
     # 3. Named export (`{ <export>, ... }`): ("<export>", ...)
     _exports__: t.ClassVar[ExportSpec] = {}
 
-    _importmap: t.ClassVar[dict[t.Literal['imports', 'scopes'], dict[str,str]]] = {}
+    _importmap: t.ClassVar[dict[t.Literal['imports', 'scopes'], dict[str, t.Any]]] = {}
 
     _render_policy: t.Literal['manual', 'children'] = "children"
 
@@ -514,11 +560,13 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
     def _update_esm(self):
         for ref, (model, _) in self._models.copy().items():
-            if ref not in state._views:
+            view = self._get_live_view(ref)
+            if view is None:
                 continue
-            doc = state._views[ref][2]
+            doc = view[2]
             is_session = doc.session_context and doc.session_context.server_context
             esm = self._render_esm(not config.autoreload, server=is_session)
+            esm = self._bundle_esm(doc, model.bundle, esm)
             if esm == model.esm:
                 continue
             self._apply_update({}, {'esm': esm}, model, ref)
@@ -584,7 +632,6 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         data_props = {k: props.pop(k) for k in spec.data if k in props}
         events = [k for k in spec.events if k in data_props]
         bundle_path = self._bundle_path
-        importmap = self._process_importmap()
         is_session = notebook_bundle = False
         css_bundle = None
         if bundle_path:
@@ -616,15 +663,17 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             else:
                 bundle_hash = _bundle_hash(str(bundle_path))
                 css_bundle = None
+        data_props = drop_default_properties(self._data_model, data_props)
         data_props['esm_constants'] = self._constants
         if cls._data_model__initialized:
             defs = []
         else:
             defs = [cls._data_model]
             cls._data_model__initialized = True
-        if bundle_hash == 'url':
-            # A bundle ships its own dependencies
-            importmap = {}
+        if bundle_hash == 'url' and bundle_path:
+            importmap = _shared_importmap(bundle_path, os.stat(bundle_path).st_mtime_ns) or _external_importmap([cls])
+        else:
+            importmap = self._process_importmap()
         props.update({
             '_defs': defs,
             'bundle': bundle_hash,
@@ -687,10 +736,14 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         parent: Model | None = None, comm: Comm | None = None
     ) -> Model:
         props = self._get_properties(doc)
+        if 'esm' in props:
+            props['esm'] = self._bundle_esm(doc, props.get('bundle'), props['esm'])
+        properties = drop_default_properties(self._bokeh_model, props)
         # The Bokeh model is shared across all ESM components, so the resource
-        # spec has to be derived from the Panel class that declares them.
-        props['external_resources'] = resource_spec(type(self))
-        model = self._bokeh_model(**props) # type: ignore[abstract]
+        # spec has to be derived from the Panel class that declares them. It
+        # is passed even when None, the model would derive it from itself.
+        properties['external_resources'] = resource_spec(type(self))
+        model = self._bokeh_model(**properties) # type: ignore[abstract]
         root = root or model
         children, _ = self._get_children(model.data, doc, root, model, comm)
         model.data.update(**children)
@@ -702,6 +755,28 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         self._register_events('dom_event', 'data_event', model=model, doc=doc, comm=comm)
         self._setup_autoreload()
         return model
+
+    @classmethod
+    def _bundle_esm(cls, doc: Document, bundle: str | None, esm: str) -> str | ESMBundle:
+        # Extensions can return a module URL and select URL mode after
+        # super()._get_model(). Only share the actual compiled file contents.
+        if bundle in (None, 'url') or not esm or esm.startswith(('https://', 'http://')):
+            return esm
+        path = cls._bundle_path
+        if path is None:
+            return esm
+        try:
+            if esm != _read_esm_source(pathlib.Path(path)):
+                return esm
+        except (OSError, UnicodeError):
+            return esm
+        bundles = _INLINE_BUNDLES.get(doc)
+        if bundles is None:
+            _INLINE_BUNDLES[doc] = bundles = WeakValueDictionary()
+        shared = bundles.get(esm)
+        if shared is None or shared.document not in (None, doc) or shared.source != esm:
+            bundles[esm] = shared = ESMBundle(source=esm)
+        return shared
 
     def _process_event(self, event: Event) -> None:
         if isinstance(event, DataEvent):
@@ -720,23 +795,16 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
         root: Model, model: Model, doc: Document, comm: Comm | None
     ) -> None:
-        model_msg, data_msg, data_resets  = {}, {}, {}
-        curdoc_events = self._in_process__events.get(doc, {})
+        ref = root.ref['id']
+        self._filter_model_echoes(msg, ref, doc)
+        model_msg, data_msg, data_resets = {}, {}, {}
         spec = type(self)._esm_spec()
-        for prop, value in list(msg.items()):
+        for prop, value in msg.items():
             if prop in _ESM_MODEL_PROPERTIES:
                 model_msg[prop] = value
                 continue
             elif prop in model.children:
                 continue
-
-            if prop in curdoc_events:
-                try:
-                    is_boomerang = bool(value == curdoc_events[prop])
-                except Exception:
-                    is_boomerang = value is curdoc_events[prop]
-                if is_boomerang:
-                    continue
 
             data_msg[prop] = value
             if prop in spec.events and value:
@@ -764,26 +832,26 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             data_msg.update(children)
             model_msg['children'] = list(children)
 
-        ref = root.ref['id']
         prev_changing = self._changing.get(ref, [])
         try:
-            update = Panel._batch_update
-            Panel._batch_update = True
-            with hold(doc):
+            with _batch_update() as outermost, hold(doc):
                 changing = []
                 # The children live on the data model, so that is what is
                 # frozen, with the resolved child models, for the document to
                 # attach only the added models instead of recomputing.
-                with freeze_doc(doc, model.data, data_msg, force=update_children):
+                if data_msg or update_children:
+                    frozen = freeze_doc(doc, model.data, data_msg, force=update_children)
+                else:
+                    frozen = freeze_doc(doc, model, model_msg)
+                with frozen:
                     if model_msg:
                         changing += self._set_on_model(model_msg, root, model)
                     if data_msg:
                         changing += self._set_on_model(data_msg, root, model.data)
-                    if not update and update_children and ref in state._views:
-                        state._views[ref][0]._preprocess(root, self, old_children)
+                    if outermost and update_children and (view := self._get_live_view(ref)):
+                        view[0]._preprocess(root, self, old_children)
                 self._changing[ref] = changing
         finally:
-            Panel._batch_update = update
             if prev_changing:
                 self._changing[ref] = prev_changing
             elif ref in self._changing:
@@ -849,6 +917,24 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         """
         self._event__callbacks[event].append(callback)
 
+    def _iter_children(self) -> Iterator[Viewable]:
+        cls = type(self)
+        params = cls.param.objects(instance=False)
+        cached = cls._esm_child_params
+        # Param replaces the class parameter mapping when a parameter is added.
+        if cached is None or cached[0] is not params:
+            # Unlike the ESM model, selection includes children hidden by _rename.
+            names = tuple(k for k, p in params.items() if isinstance(p, (Child, Children)))
+            cls._esm_child_params = (params, names)
+        else:
+            names = cached[1]
+        for name in names:
+            value = getattr(self, name)
+            if isinstance(params[name], Children):
+                yield from value or ()
+            elif value is not None:
+                yield value
+
     def select(
         self, selector: type | Callable[[Viewable], bool] | None = None
     ) -> list[Viewable]:
@@ -867,21 +953,8 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         viewables: list(Viewable)
         """
         selected = super().select(selector)
-        if (selector is None or
-            (isinstance(selector, type) and isinstance(self, selector)) or
-            (callable(selector) and not isinstance(selector, type) and selector(self))):
-            selected = [self]
-        else:
-            selected = []
-        for p, pobj in self.param.objects(instance='existing').items():
-            if isinstance(pobj, Children):
-                p_children = getattr(self, p, []) or []
-                for child in p_children:
-                    selected += child.select(selector)
-            elif isinstance(pobj, Child):
-                p_child = getattr(self, p, None)
-                if p_child is not None:
-                    selected += p_child.select(selector)
+        for child in self._iter_children():
+            selected += child.select(selector)
         return selected
 
 
@@ -991,6 +1064,7 @@ class ReactComponent(ReactiveESM):
         imports = cls._importmap.get('imports', {})
         exports: dict[str, list[str | tuple[str, ...]]] = {
             "react": ["*React"],
+            "react-dom": [("flushSync",)],
             "react-dom/client": [("createRoot",)]
         }
         if any('@mui' in v for v in imports.values()):

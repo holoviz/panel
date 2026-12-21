@@ -194,7 +194,7 @@ class DeckGL(ModelPane):
             key = tuple(sorted(data.keys()))
             existing = source_columns.get(key)
             if existing:
-                index, cds = existing.pop()
+                index, cds = existing.pop(0)
                 layer['data'] = index
                 updates = {}
                 for col, values in data.items():

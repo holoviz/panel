@@ -61,7 +61,7 @@ The `pn.state` object makes various global state available and provides methods 
 : Schedules a periodic callback to be run at an interval set by the period
 
 `as_cached`
-: Allows caching data across sessions by memoizing on the provided key and keyword arguments to the provided function.
+: Caches data across sessions by memoizing on the key and the function’s positional and keyword arguments. Pass `ttl` by keyword.
 
 `cancel_scheduled`
 : Cancel a scheduled task by name.
@@ -77,6 +77,9 @@ The `pn.state` object makes various global state available and provides methods 
 
 `schedule`
 : Schedule a callback periodically at a specific time (click [here](../how_to/callbacks/schedule.md) for more details)
+
+`set_response_status`
+: Sets the HTTP status code of the response serving the page of the current session, e.g. 404 for a path the app rejects (click [here](../how_to/state/url.md) for more details)
 
 `sync_busy`
 : Sync an indicator with a boolean value parameter to the busy property on state

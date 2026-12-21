@@ -5,7 +5,6 @@ See http://tabulator.info/
 """
 from bokeh.core.properties import (
     Any, Bool, Dict, Either, Enum, Instance, Int, List, Nullable, String,
-    Tuple,
 )
 from bokeh.events import ModelEvent
 from bokeh.model import Model
@@ -16,7 +15,9 @@ from ..io.resources import bundled_files
 from ..util import classproperty
 from .layout import HTMLBox
 
-TABULATOR_VERSION = "6.4.0"
+# Recheck private Page module access in tabulator.ts on upgrade, especially
+# setRowCount, pageSizeSelector, setRemotePage and setPageSize.
+TABULATOR_VERSION = "6.7.1"
 
 JS_SRC = f"{config.npm_cdn}/tabulator-tables@{TABULATOR_VERSION}/dist/js/tabulator.min.js"
 MOMENT_SRC = f"{config.npm_cdn}/luxon/build/global/luxon.min.js"
@@ -174,13 +175,17 @@ class DataTabulator(HTMLBox):
 
     indexes = List(String)
 
+    initial_page_size = Int(default=20)
+
     layout = Enum('fit_data', 'fit_data_fill', 'fit_data_stretch', 'fit_data_table', 'fit_columns', default="fit_data")
 
     movable_columns = Bool(default=False)
 
     source = Instance(ColumnDataSource)
 
-    cell_styles = Dict(String, Either(String, Dict(Int, Dict(String, List(Either(String, Tuple(String, String)))))))
+    # Validating the nested per-cell styles costs tens of milliseconds for
+    # large tables and the frontend treats the value as opaque anyway.
+    cell_styles = Dict(String, Any)
 
     pagination = Nullable(String)
 
@@ -188,7 +193,13 @@ class DataTabulator(HTMLBox):
 
     page_size = Nullable(Int)
 
+    page_size_options = List(Int)
+
     max_page = Int()
+
+    placeholder = Nullable(String)
+
+    row_count = Int(default=0)
 
     sorters = List(Dict(String, String))
 

@@ -19,9 +19,11 @@ import time of Panel.
 from __future__ import annotations
 
 import datetime as dt
+import math
 import typing as t
 
 from collections.abc import Iterable, Mapping, Sequence
+from decimal import Decimal, InvalidOperation
 
 import numpy as np
 
@@ -131,6 +133,53 @@ def is_date(dtype: nw.dtypes.DType) -> bool:
     return dtype == nw.Date
 
 
+def indexed_column_data(df: t.Any) -> dict[str, np.ndarray]:
+    """
+    Converts a pandas-like DataFrame into a dictionary of NumPy arrays,
+    including a column for its index, which can be sent to a
+    ColumnDataSource. Produces the same columns as bokeh's
+    `ColumnDataSource.from_df`, without its frame copy and reset_index
+    for pandas DataFrames.
+    """
+    import pandas as pd
+    if not isinstance(df, pd.DataFrame):
+        from bokeh.models import ColumnDataSource
+        return t.cast("dict[str, np.ndarray]", ColumnDataSource.from_df(df))
+    columns = df.columns
+    if isinstance(columns, pd.MultiIndex):
+        try:
+            names = ['_'.join(col) for col in columns.values]
+        except TypeError:
+            raise TypeError('Could not flatten MultiIndex columns. '
+                            'use string column names or flatten manually') from None
+    else:
+        names = columns.tolist()
+    index = df.index
+    if isinstance(index.name, str):
+        index_name = index.name
+    else:
+        try:
+            index_name = '_'.join(t.cast('list[str]', index.names))
+        except TypeError:
+            index_name = 'index'
+    if index_name == 'index' and 'index' in names:
+        index_name = 'level_0'
+    # Copies keep the ColumnDataSource arrays independent of the frame's
+    # storage, which is otherwise mutated in place by edits and patches.
+    # tz-aware datetimes are sent as naive UTC datetime64 like bokeh does
+    if isinstance(index, pd.DatetimeIndex) and index.tz is not None:
+        index_values = index.tz_convert(None).to_numpy(copy=True)
+    else:
+        index_values = np.array(pd.Index(index.values))
+    data = {index_name: index_values}
+    for name, (_, col) in zip(names, df.items()):
+        if isinstance(col.dtype, pd.DatetimeTZDtype):
+            data[name] = col.dt.tz_convert(None).to_numpy(copy=True)
+        else:
+            data[name] = col.to_numpy(copy=True)
+    return data
+
+
 def add_row_index(obj: t.Any, offset: int = 0) -> t.Any:
     """
     Adds a column recording the position of each row, so rows can be
@@ -219,13 +268,15 @@ def set_values(obj: t.Any, column: str, rows: Sequence[int] | np.ndarray, values
     Returns a new frame with the values of the column at the supplied
     row positions replaced.
     """
+    import narwhals.stable.v2 as nw
     df = to_narwhals(obj)
     series = df[column]
     positions = np.asarray(rows, dtype=np.int64)
-    if len(positions) == len(df) and np.array_equal(positions, np.arange(len(df))):
-        new = _to_series(column, values, series.dtype, df.implementation)
-    else:
-        new = series.scatter(positions, _to_series(column, values, series.dtype, df.implementation))
+    new = _to_series(column, values, series.dtype, df.implementation)
+    if df.implementation.is_pyarrow():
+        new = nw.from_native(new.to_native().cast(series.to_native().type), series_only=True).alias(column)
+    if not (len(positions) == len(df) and np.array_equal(positions, np.arange(len(df)))):
+        new = series.scatter(positions, new)
     return df.with_columns(new).to_native()
 
 
@@ -243,6 +294,25 @@ def patch_rows(index: int | slice, value: t.Any, nrows: int) -> tuple[list[int],
     return [index + nrows if index < 0 else index], [value]
 
 
+def _restore_arrow_types(frame: t.Any, template: t.Any) -> t.Any:
+    """
+    Narwhals maps e.g. both string and large_string to a single dtype,
+    so a PyArrow table built from narwhals dtypes loses the large types
+    of the template and can no longer be concatenated with it.
+    """
+    import sys
+    pa = sys.modules.get('pyarrow')
+    if pa is None or not (isinstance(frame, pa.Table) and isinstance(template, pa.Table)):
+        return frame
+    types = {field.name: field.type for field in template.schema}
+    fields = [
+        pa.field(field.name, types.get(field.name, field.type), field.nullable)
+        for field in frame.schema
+    ]
+    schema = pa.schema(fields)
+    return frame if schema.equals(frame.schema) else frame.cast(schema)
+
+
 def frame_from_columns(data: Mapping[str, t.Any], template: t.Any) -> t.Any:
     """
     Builds a frame from a dictionary of columns using the backend of
@@ -250,7 +320,8 @@ def frame_from_columns(data: Mapping[str, t.Any], template: t.Any) -> t.Any:
     """
     import narwhals.stable.v2 as nw
     impl = to_narwhals(template).implementation
-    return nw.from_dict({str(k): list(v) for k, v in data.items()}, backend=impl).to_native()
+    frame = nw.from_dict({str(k): list(v) for k, v in data.items()}, backend=impl).to_native()
+    return _restore_arrow_types(frame, template)
 
 
 def _is_scalar(value: t.Any) -> bool:
@@ -301,10 +372,10 @@ def coerce_frame(value: t.Any, template: t.Any) -> t.Any:
                 "without losing information, ensure the new data matches "
                 "the dtypes of the existing data."
             )
-    return df.select([
+    return _restore_arrow_types(df.select([
         nw.col(col).cast(dtype) if col in df.columns else nw.lit(None).cast(dtype).alias(col)
         for col, dtype in schema.items()
-    ]).to_native()
+    ]).to_native(), template)
 
 
 def concat_rows(obj: t.Any, other: t.Any, rollover: int | None = None) -> t.Any:
@@ -315,13 +386,54 @@ def concat_rows(obj: t.Any, other: t.Any, rollover: int | None = None) -> t.Any:
     return df.to_native()
 
 
-def _filter_value(value: t.Any, dtype: nw.dtypes.DType) -> t.Any:
-    kind = dtype_kind(dtype)
+def numeric_header_filter(kind: str, op: str, value: t.Any) -> tuple[str, t.Any]:
+    """Normalize header operands without rounding integer IDs or truncating fractions."""
+    if op != 'in' and (value is None or op not in ('=', '!=', '<', '<=', '>', '>=')):
+        return op, value
+    values = value if isinstance(value, (list, np.ndarray)) else [value]
+    if op == 'in':
+        values = [v for v in values if v is not None]
+    converted: list[t.Any]
+    if kind == 'b':
+        converted = [
+            v.strip().lower() not in ('false', '0', '') if isinstance(v, str) else bool(v)
+            for v in values
+        ]
+    elif kind == 'f':
+        converted = [float(v) for v in values]
+    else:
+        # Arrow needs unsigned scalars to compare the full uint64 range.
+        integer = np.uint64 if kind == 'u' else int
+        bounds = np.iinfo('uint64' if kind == 'u' else 'int64')
+        converted = []
+        for v in values:
+            if isinstance(v, str):
+                try:
+                    v = Decimal(v)
+                except InvalidOperation:
+                    raise ValueError(f'Invalid numeric filter value: {v!r}') from None
+            # Compare against a representable endpoint so nulls stay excluded.
+            if v != v:  # NaN is unordered, including Decimal('NaN').
+                if op == 'in':
+                    continue
+                return ('>=' if op == '!=' else '<'), integer(bounds.min)
+            if v < bounds.min or v > bounds.max:
+                if op == 'in':
+                    continue
+                matches = op == '!=' or (op in ('>', '>=') if v < bounds.min else op in ('<', '<='))
+                return ('>=' if matches else '<'), integer(bounds.min)
+            if v != int(v):
+                if op == 'in':
+                    continue
+                if op in ('=', '!='):
+                    return ('<' if op == '=' else '>='), integer(bounds.min)
+                v = math.ceil(v) if op in ('<', '>=') else math.floor(v)
+            converted.append(integer(v))
+    return op, converted if op == 'in' else converted[0]
+
+
+def _date_filter_value(value: t.Any, dtype: nw.dtypes.DType) -> t.Any:
     if isinstance(value, (list, tuple, set, np.ndarray)) or value is None:
-        return value
-    elif kind in 'iufb':
-        return {'i': int, 'u': int, 'f': float, 'b': bool}[kind](value)
-    elif kind != 'M':
         return value
     if isinstance(value, str):
         value = dt.datetime.fromisoformat(value)
@@ -331,6 +443,10 @@ def _filter_value(value: t.Any, dtype: nw.dtypes.DType) -> t.Any:
     if is_date(dtype) and isinstance(value, dt.datetime):
         value = value.date()
     return value
+
+
+def is_scalar_filter(value: t.Any) -> bool:
+    return np.isscalar(value) or isinstance(value, dt.date)
 
 
 def filter_expr(column: str, value: t.Any) -> nw.Expr | None:
@@ -343,7 +459,7 @@ def filter_expr(column: str, value: t.Any) -> nw.Expr | None:
     col = nw.col(column)
     if value is None:
         return None
-    elif np.isscalar(value):
+    elif is_scalar_filter(value):
         return col == value
     elif isinstance(value, (list, set)):
         return col.is_in(list(value)) if value else None
@@ -371,7 +487,8 @@ def header_filter_exprs(
     The frame is only used to look up the column dtypes.
     """
     import narwhals.stable.v2 as nw
-    schema = nw.from_native(obj).collect_schema()
+    frame = nw.from_native(obj)
+    schema = frame.collect_schema()
     filter_defs = filter_defs or {}
     exprs = []
     for filt in filters:
@@ -390,7 +507,11 @@ def header_filter_exprs(
 
         col = nw.col(col_name)
         if op not in ('like', 'starts', 'ends', 'keywords', 'regex'):
-            val = _filter_value(val, schema[col_name])
+            kind = dtype_kind(schema[col_name])
+            if kind in 'iufb':
+                op, val = numeric_header_filter(kind, op, val)
+            elif kind == 'M':
+                val = _date_filter_value(val, schema[col_name])
         text = col.cast(nw.String).str.to_lowercase()
         if op == '=':
             expr = col == val
@@ -407,7 +528,10 @@ def header_filter_exprs(
         elif op == 'in':
             if not isinstance(val, (list, np.ndarray)):
                 val = [val]
-            expr = col.is_in(list(val))
+            if schema[col_name].is_unsigned_integer():
+                # Polars infers signed integers from the first small ID.
+                val = nw.new_series(col_name, val, nw.UInt64, backend=frame.implementation)
+            expr = col.is_in(val)
         elif op == 'like':
             expr = text.str.contains(str(val).lower(), literal=True)
         elif op == 'starts':
@@ -458,7 +582,8 @@ def sort_frame(obj: t.Any, fields: Sequence[str], ascending: Sequence[bool]) -> 
     Sorts a frame mirroring the sorting algorithm of Tabulator, i.e.
     strings are compared case-insensitively with missing strings
     treated as empty, other missing values are placed last and ties
-    are broken by the string representation of the row position.
+    keep their original order, like Tabulator's numeric `_index`
+    tie-breaker.
     """
     import narwhals.stable.v2 as nw
     df = to_narwhals(obj)
@@ -481,7 +606,7 @@ def sort_frame(obj: t.Any, fields: Sequence[str], ascending: Sequence[bool]) -> 
     tie = '_sort_tie_'
     sorted_df = (
         df.with_row_index(tie)
-        .with_columns(nw.col(tie).cast(nw.String), *exprs)
+        .with_columns(*exprs)
         .sort([*keys, tie], descending=[*descending, False], nulls_last=True)
         .drop([*keys, tie])
     )
@@ -503,9 +628,12 @@ __all__ = (
     "frame_from_columns",
     "has_index",
     "header_filter_exprs",
+    "indexed_column_data",
     "is_dataframe",
     "is_date",
     "is_indexless",
+    "is_scalar_filter",
+    "numeric_header_filter",
     "row_dict",
     "row_positions",
     "set_values",

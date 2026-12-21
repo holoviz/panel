@@ -2,10 +2,13 @@
 # pylint: disable=missing-function-docstring,protected-access
 import logging
 import sys
+import threading
 import time
 import uuid
 
 import pytest
+
+from bokeh.document import Document
 
 import panel as pn
 
@@ -312,3 +315,50 @@ def test_terminal_writes_are_not_combined_away_by_a_hold(document):
     terminal.write('third')
     assert model.output == 'third'
     assert terminal.output == 'first secondthird'
+
+
+def test_terminal_history_is_separate_from_incremental_output(document):
+    terminal = pn.widgets.Terminal('initial\n')
+    terminal.write('before model\n')
+    model = terminal.get_root(document)
+
+    assert model.history == 'initial\nbefore model\n'
+
+    for _ in range(2):
+        terminal.write('next\n')
+        assert model.output == 'next\n'
+        assert model.history == terminal.output
+    assert model.history == 'initial\nbefore model\nnext\nnext\n'
+
+    terminal.clear()
+    assert model.history == ''
+
+    terminal.write('after clear\n')
+    assert model.history == model.output == 'after clear\n'
+
+
+def test_terminal_held_output_check_while_other_sessions_render():
+    terminal = pn.widgets.Terminal()
+    stop, errors = threading.Event(), []
+
+    def render():
+        while not stop.is_set():
+            root = terminal.get_root(Document())
+            terminal._cleanup(root)
+
+    def check():
+        while not stop.is_set():
+            try:
+                terminal._has_held_output()
+            except Exception as e:
+                errors.append(e)
+                stop.set()
+
+    threads = [threading.Thread(target=render), threading.Thread(target=check)]
+    for thread in threads:
+        thread.start()
+    stop.wait(2)
+    stop.set()
+    for thread in threads:
+        thread.join(5)
+    assert not errors

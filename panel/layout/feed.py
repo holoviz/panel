@@ -143,7 +143,7 @@ class Feed(Column):
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
         if 'visible_children' in props:
             visible = props.pop('visible_children')
-            for model, _ in self._models.values():
+            for model, _ in self._models.copy().values():
                 refs = [c.ref['id'] for c in model.children]
                 if visible and visible[0] in refs:
                     indexes = sorted(refs.index(v) for v in visible if v in refs)

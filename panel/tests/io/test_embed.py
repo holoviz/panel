@@ -1,17 +1,19 @@
 import glob
 import json
 import os
+import threading
 import typing as t
 
+from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 
 import pytest
 
-from bokeh.models import CustomJS
+from bokeh.models import CustomJS, Div
 
 from panel import Row
 from panel.config import config
-from panel.io.embed import embed_state
+from panel.io.embed import always_changed, embed_state
 from panel.pane import Str
 from panel.param import Param
 from panel.widgets import (
@@ -683,3 +685,37 @@ def test_embed_widgets_same_name_different_options(document, comm):
     assert set(state_model.state.keys()) == {"A", "B", "C"}
     for key in ("A", "B", "C"):
         assert set(state_model.state[key].keys()) == {"1", "2"}
+
+
+def test_always_changed_is_local_to_the_embedding_thread():
+    """
+    While one thread embeds with safe_embed, assignments of an unchanged
+    value elsewhere must still be no-ops, and concurrent embeds must not
+    leave each other's override installed.
+    """
+    entered, release = threading.Event(), threading.Event()
+
+    def embed():
+        with always_changed(True):
+            entered.set()
+            assert release.wait(5)
+
+    def assigns_unchanged_value():
+        div = Div(text='a')
+        changes = []
+        div.on_change('text', lambda attr, old, new: changes.append(new))
+        div.text = 'a'
+        return changes
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(embed)
+        ready = entered.wait(5)
+        during = assigns_unchanged_value()
+        with always_changed(True):
+            release.set()
+            first.result(timeout=5)
+            assert assigns_unchanged_value() == ['a']
+
+    assert ready
+    assert during == []
+    assert assigns_unchanged_value() == []
