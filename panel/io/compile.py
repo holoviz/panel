@@ -17,7 +17,10 @@ from contextlib import contextmanager
 
 from bokeh.application.handlers.code_runner import CodeRunner
 
-from ..custom import ReactComponent, ReactiveESM
+from ..custom import (
+    _IMPORTMAP_HEADER, ReactComponent, ReactiveESM, _external_importmap,
+    _is_external,
+)
 
 if t.TYPE_CHECKING:
     from ..custom import ExportSpec
@@ -110,11 +113,18 @@ def esbuild(components, file_loaders, minify, verbose, out):
     if verbose:
         print(f"Running command: {' '.join(build_cmd)}\n")  # noqa
     result = subprocess.run(build_cmd+['--color=true'], check=True, capture_output=True, text=True)
-    if result.stderr:
-        if 'Done in' in result.stderr:
-            print(result.stderr)  # noqa
-            return result.stderr
+    if result.stderr and 'Done in' not in result.stderr:
         raise BuildError(f"esbuild errored with:\n{result.stderr}")  # noqa
+    if len(components) > 1 and (importmap := _external_importmap(components)):
+        # Keep import map URLs out of the Windows command shell.
+        header = f'{_IMPORTMAP_HEADER}{json.dumps(importmap)}\n'
+        if not out:
+            return header + result.stdout
+        bundle = pathlib.Path(out)
+        bundle.write_bytes(header.encode() + bundle.read_bytes())
+    if result.stderr:
+        print(result.stderr)  # noqa
+        return result.stderr
     return result.stdout
 
 
@@ -313,7 +323,7 @@ def packages_from_importmap(
     """
     dependencies, replacements = {}, {}
     for key, url in imports.items():
-        if externals and key in externals:
+        if externals and _is_external(key, externals):
             continue
         match = _ESM_URL_RE.search(url)
         if not match:

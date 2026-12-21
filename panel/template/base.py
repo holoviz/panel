@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import typing as t
 import uuid
 
@@ -67,6 +68,9 @@ _server_info: str = (
 )
 
 FAVICON_URL: str = "/static/extensions/panel/images/favicon.ico"
+
+# Guards adding the design hook to render items shared between sessions
+_HOOKS_LOCK = threading.Lock()
 
 
 class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, ResourceComponent):
@@ -174,7 +178,7 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         spacer = '\n    '
         objs = spacer.join([
             f'[{name}] {obj.__repr__(1)}'  # type: ignore
-            for name, (obj, _) in self._render_items.items()
+            for name, (obj, _) in self._render_items.copy().items()
             if not name.startswith('_')
         ])
         return f'{type(self).__name__}{spacer}{objs}'
@@ -232,7 +236,9 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         # A single design override for every render item; config.set is
         # expensive enough that entering it per item dominated this loop.
         with config.set(design=self.design):
-            for name, (obj, tags) in self._render_items.items():
+            # The template may be shared with sessions whose callbacks
+            # change the render items while this one renders
+            for name, (obj, tags) in self._render_items.copy().items():
                 # Render root without pre-processing
                 model = obj.get_root(document, comm, preprocess=False)
                 model.name = name
@@ -240,8 +246,9 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
                 mref = model.ref['id']
                 if isinstance(model, LayoutDOM):
                     sizing_modes[mref] = model.sizing_mode
-                    if self._design._apply_hooks not in obj._hooks:
-                        obj._hooks.append(self._design._apply_hooks)
+                    with _HOOKS_LOCK:
+                        if self._design._apply_hooks not in obj._hooks:
+                            obj._hooks.append(self._design._apply_hooks)
 
                     # Alias model ref with the fake root ref to ensure that
                     # pre-processor correctly operates on fake root
@@ -292,7 +299,7 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         resources = self.resolve_resources(extras={'css': stylesheets})
         document._template_variables['template_resources'] = resources
         document._template_variables['sizing_modes'] = sizing_modes
-        document._template_variables.update(self._render_variables)
+        document._template_variables.update(self._render_variables.copy())
         return document
 
     def _repr_mimebundle_(
@@ -574,7 +581,7 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         viewables: list(Viewable)
         """
         objects = []
-        for obj, _ in self._render_items.values():
+        for obj, _ in self._render_items.copy().values():
             objects += obj.select(selector)
         return objects
 
@@ -841,8 +848,8 @@ class BasicTemplate(BaseTemplate):
     def _update_busy(self) -> None:
         if self.busy_indicator:
             self._render_items['busy_indicator'] = (self.busy_indicator, [])
-        elif 'busy_indicator' in self._render_items:
-            del self._render_items['busy_indicator']
+        else:
+            self._render_items.pop('busy_indicator', None)
         self._render_variables['busy'] = self.busy_indicator is not None
 
     def _update_render_items(self, event: param.parameterized.Event) -> None:
@@ -860,8 +867,7 @@ class BasicTemplate(BaseTemplate):
         old = event.old if isinstance(event.old, list) else list(event.old.values())
         for obj in old:
             ref = f'{tag}-{str(id(obj))}'
-            if ref in self._render_items:
-                del self._render_items[ref]
+            self._render_items.pop(ref, None)
 
         new = event.new if isinstance(event.new, list) else event.new.values()
         if self._design.theme.bokeh_theme:
@@ -879,7 +885,7 @@ class BasicTemplate(BaseTemplate):
             else:
                 labels[ref] = obj.name
             self._render_items[ref] = (obj, [tag])
-        tags = [tags for _, tags in self._render_items.values()]
+        tags = [tags for _, tags in self._render_items.copy().values()]
         self._render_variables['nav'] = any('nav' in ts for ts in tags)
         self._render_variables['header'] = any('header' in ts for ts in tags)
         self._render_variables['root_labels'] = labels

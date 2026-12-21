@@ -103,13 +103,9 @@ class interactive(Pane):
         if self.manual_update:
             widgets.append(('manual', Button(label=self.manual_name)))
         self._widgets = dict(widgets)
-        pane = self.object(**self.kwargs)
-        if isinstance(pane, Viewable):
-            self._pane = pane
-            self._internal = False
-        else:
-            self._pane = panel(pane, name=self.name)
-            self._internal = True
+        result = self.object(**self.kwargs)
+        self._pane = panel(result, name=self.name)
+        self._internal = ReplacementPane._is_internal(self._pane, result)
         self._inner_layout = Row(self._pane)
         widgets = [widget for _, widget in widgets if isinstance(widget, WidgetBase)]
         if 'name' in params:

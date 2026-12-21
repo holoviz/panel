@@ -40,6 +40,7 @@ from pyviz_comms import (
 )
 
 from ..util import _descendents
+from .document import _document_hold
 from .embed import embed_state
 from .model import add_to_doc, diff
 from .resources import (
@@ -79,7 +80,15 @@ def push(doc: Document, comm: Comm, binary: bool = True, msg: Message | None = N
     Pushes events stored on the document across the provided comm.
     """
     if msg is None:
-        msg = diff(doc, binary=binary)
+        notebook = getattr(doc, '_panel_notebook_patches', None)
+        if notebook is None:
+            msg = diff(doc, binary=binary)
+        else:
+            _, patches = notebook
+            with _document_hold(doc).lock:
+                msg = diff(doc, binary=binary, events=[*patches, *doc.callbacks._held_events])
+                if msg is not None:
+                    patches.clear()
     if msg is None:
         return
     elif not comm._comm:
@@ -112,9 +121,10 @@ def send(comm: Comm, msg: Message):
         comm.send(buffers=[payload])
 
 def push_on_root(ref: str):
-    if ref not in state._views:
+    view = state._views.get(ref)
+    if view is None:
         return
-    (self, root, doc, comm) = state._views[ref]
+    (self, root, doc, comm) = view
     if comm and 'embedded' not in root.tags:
         push(doc, comm)
 
@@ -317,13 +327,16 @@ def render_mimebundle(
             client_comm._on_open = lambda _: comm.init()
     if not isinstance(model, Model):
         raise ValueError('Can only render bokeh LayoutDOM models')
-    add_to_doc(model, doc, True)
+    add_to_doc(model, doc)
     if manager is not None:
         doc.add_root(manager)
     if location is not None:
         loc = location._get_model(doc, model, model, comm)
         doc.add_root(loc)
-    return render_model(model, comm, resources)
+    bundle = render_model(model, comm, resources)
+    # A Bokeh hold defers Python callbacks as well as outgoing patches.
+    doc._panel_notebook_patches = (comm.id, [])
+    return bundle
 
 
 def mimebundle_to_html(bundle: dict[str, t.Any]) -> str:

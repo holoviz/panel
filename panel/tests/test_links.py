@@ -4,6 +4,7 @@ try:
 except ImportError:
     hv = None
 
+import threading
 import typing as t
 
 import param
@@ -548,6 +549,47 @@ def test_user_jslink_raises_on_missing_renamed_property(monkeypatch):
         Row(widget, pane).get_root()
 
 
+def test_jslink_deduplicates_only_matching_targets_and_parameters():
+    source, target, other = TextInput(), TextInput(), TextInput()
+    first = source.jslink(target, value='value')
+    snapshot = Callback.registry[source]
+    source.jslink(target, value='value')
+    second = source.jslink(other, value='value')
+    third = source.jslink(target, value='value', bidirectional=True)
+
+    assert snapshot == [first]
+    assert Callback.registry[source] == [first, second, third]
+
+
+def test_targetless_callbacks_register_independently():
+    source, target = TextInput(), TextInput()
+    first = source.jscallback(value='console.log(cb_obj.value)')
+    link = source.jslink(target, value='value')
+    second = source.jscallback(value='console.log(cb_obj.value)')
+
+    assert Callback.registry[source] == [first, link, second]
+
+
+def test_unrelated_views_do_not_compare_link_targets(document, comm):
+    comparisons = []
+
+    class Target(TextInput):
+        def __eq__(self, other):
+            comparisons.append(other)
+            return self is other
+
+        __hash__ = object.__hash__
+
+    source, target = TextInput(), Target()
+    source.jslink(target, value='value')
+    row = Row(TextInput())
+    root = row.get_root(document, comm)
+    comparisons.clear()
+    Callback._process_callbacks(row, root, changed=row)
+
+    assert not comparisons
+
+
 def test_link_to_child_appended_to_layout(document, comm):
     from panel.widgets import IntSlider
 
@@ -578,3 +620,40 @@ def test_appending_unlinked_children_skips_link_processing(document, comm, monke
         row.append(Div(text='unlinked'))
 
     assert not processed
+
+
+def test_process_callbacks_while_other_session_links(document, comm, monkeypatch):
+    source, target, other = TextInput(), TextInput(), TextInput()
+    row = Row(source, target)
+    root = row.get_root(document, comm)
+    link = source.jslink(target, value='value')
+
+    def register_during_lookup():
+        other.jslink(target, value='value')
+        return target
+
+    monkeypatch.setattr(link, '_target', register_during_lookup)
+    Callback._process_callbacks(row, root, changed=row)
+
+    assert other in Callback.registry
+    callbacks = root.children[0].js_property_callbacks['change:value']
+    assert callbacks[0].args['target'] is root.children[1]
+
+
+def test_concurrent_jslink_on_shared_source_keeps_all_links():
+    n_threads = 8
+    for _ in range(50):
+        source = TextInput()
+        targets = [TextInput() for _ in range(n_threads)]
+        barrier = threading.Barrier(n_threads, timeout=5)
+
+        def link(target, source=source, barrier=barrier):
+            barrier.wait()
+            source.jslink(target, value='value')
+
+        threads = [threading.Thread(target=link, args=(t,)) for t in targets]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        assert len(Callback.registry[source]) == n_threads

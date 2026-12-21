@@ -22,6 +22,43 @@ def _is_row(value: t.Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _validate_position(position: t.Any) -> None:
+    if not isinstance(position, tuple) or len(position) != 2 or not all(map(_is_row, position)):
+        raise ValueError(f'Expected a pair of non-negative integers (row, column), got {position!r}.')
+
+
+def _validate_completions(items):
+    if not isinstance(items, list):
+        raise ValueError('Expected a list of completions.')
+    for item in items:
+        if isinstance(item, str):
+            continue
+        if isinstance(item, dict) and isinstance(item.get('value'), str) and isinstance(item.get('meta', ''), str):
+            continue
+        raise ValueError("Completions must be strings or dicts with a string 'value' and optional string 'meta'.")
+
+
+def _completion_items(items):
+    return [
+        {'value': item} if isinstance(item, str) else {k: item[k] for k in ('value', 'meta') if k in item}
+        for item in items
+    ]
+
+
+class _Cursor(param.Tuple):
+
+    def _validate(self, val):
+        super()._validate(val)
+        _validate_position(val)
+
+
+class _Completions(param.Parameter):
+
+    def _validate(self, val):
+        if val is not None and not callable(val):
+            _validate_completions(val)
+
+
 class _Markers(param.List):
     """A list of CodeEditor markers, validated before it is stored."""
 
@@ -77,7 +114,22 @@ class CodeEditor(Widget):
         of the theme, Panel's dark palette unless the design defines its
         own. When unset the editor uses the Ace theme.""")
 
+    completions = _Completions(default=None, allow_refs=False, doc="""
+        Live suggestions as a list or a synchronous function that takes the
+        prefix at the cursor and returns a list. Each item is a string or a
+        dict with 'value' and an optional 'meta' label. None keeps Ace's defaults.""")
+
+    cursor = _Cursor(default=(0, 0), doc="""
+        Zero-based (row, column) of the cursor. Setting it moves the cursor
+        without taking keyboard focus. Columns count UTF-16 code units.""")
+
     filename = param.String(doc="Filename from which to deduce language")
+
+    format = param.Event(doc="""
+        Triggered after committing the editor text when format_key is pressed.""")
+
+    format_key = param.String(default=None, doc="""
+        Ace shortcut for the format event, e.g. 'Shift-Alt-F'. None disables it.""")
 
     language = param.String(default='text', doc="Language of the editor")
 
@@ -110,6 +162,13 @@ class CodeEditor(Widget):
     readonly = param.Boolean(default=False, doc="""
         Define if editor content can be modified. Alias for disabled.""")
 
+    run = param.Event(doc="""
+        Triggered after committing the editor text when run_key is pressed.""")
+
+    run_key = param.String(default=None, doc="""
+        Ace shortcut for the run event, e.g. 'Ctrl-Enter|Command-Enter'.
+        None disables the event.""")
+
     soft_tabs = param.Boolean(default=False, doc="Whether to use spaces instead of tabs.")
 
     soft_wrap = param.Boolean(default=False, doc="Whether to wrap long lines.")
@@ -124,15 +183,15 @@ class CodeEditor(Widget):
         Ignored while a code_theme is set.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     value = param.String(default="", doc="""
-        State of the current code in the editor if `on_keyup`. Otherwise, only upon loss of focus,
-        i.e. clicking outside the editor, or pressing <Ctrl+Enter> or <Cmd+Enter>.""")
+        Current text. With `on_keyup=False`, changes are committed on blur,
+        Ctrl+Enter (Cmd+Enter on macOS), or a run or format shortcut.""")
 
     value_input = param.String(default="", doc="""
         State of the current code updated on every key press. Identical to `value` if `on_keyup`.""")
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
         "code_theme": None, "value": "code", "value_input": "code_input",
-        "name": None, "label": None,
+        "name": None, "label": None, "run": None, "format": None,
     }
 
     _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'code_theme')
@@ -151,6 +210,7 @@ class CodeEditor(Widget):
             self.param.watch(self._update_disabled, ['disabled', 'readonly'])
         )
         self.jslink(self, readonly='disabled', bidirectional=True)
+        self._edit_queues = {}
 
     @param.depends("value", watch=True)
     def _update_value_input(self):
@@ -164,9 +224,66 @@ class CodeEditor(Widget):
             'panel.models.ace', 'AcePlot', isinstance(comm, JupyterComm),
             root, ext='codeeditor'
         )
-        return super()._get_model(doc, root, parent, comm)
+        model = super()._get_model(doc, root, parent, comm)
+        self._register_events('ace_event', model=model, doc=doc, comm=comm)
+        return model
+
+    def _send_command(self, command: str, **kwargs: t.Any) -> None:
+        from ..models.ace import AceCommand
+        self._send_event(AceCommand, data=dict(command=command, **kwargs))
+
+    def _event_queues(self, event):
+        # Completions use their own request IDs and must not hold up typing.
+        if event is not None and event.data['action'] == 'complete':
+            return None
+        return self._edit_queues
+
+    def _process_event(self, event) -> None:
+        data = event.data
+        action = data['action']
+        if action == 'run' and self.run_key and not self.readonly:
+            self.param.trigger('run')
+        elif action == 'format' and self.format_key and not self.readonly:
+            self.param.trigger('format')
+        elif action == 'complete' and callable(self.completions):
+            items = self.completions(data['prefix'])
+            _validate_completions(items)
+            self._send_command('complete', request=data['request'], items=_completion_items(items))
+
+    def focus(self) -> None:
+        """Give the rendered editor keyboard focus at the current cursor."""
+        self._send_command('focus')
+
+    def goto(self, row: int, column: int = 0) -> None:
+        """Move to a zero-based position, scroll it into view and focus the editor."""
+        self.cursor = (row, column)
+        self.focus()
+
+    def replace(
+        self, text: str, start: tuple[int, int] | None = None, end: tuple[int, int] | None = None,
+    ) -> None:
+        """Replace text in the rendered editor as one undoable edit.
+
+        Supply zero-based (row, column) positions for the start and
+        exclusive end, or omit both to replace the entire document.
+        The browser applies the edit to the current buffer and sends the
+        result back to ``value`` and ``value_input``. Before display, set
+        ``value`` directly, since there is no editor to apply the edit.
+        """
+        if not isinstance(text, str):
+            raise TypeError('Replacement text must be a string.')
+        if (start is None) != (end is None):
+            raise ValueError('Specify both start and end or neither.')
+        if start is not None and end is not None:
+            _validate_position(start)
+            _validate_position(end)
+            if end < start:
+                raise ValueError('The end of the range must not precede the start.')
+        self._send_command('replace', text=text, start=start, end=end)
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
+        if (items := params.get('completions')) is not None:
+            params['completions'] = 'python' if callable(items) else _completion_items(items)
         if 'code_theme' in params:
             params.setdefault('stylesheets', list(self.stylesheets))
             params.setdefault('theme', self.theme)

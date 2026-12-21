@@ -14,6 +14,7 @@ import {isArray, isString} from "@bokehjs/core/util/types"
 import type {UIElementView} from "@bokehjs/models/ui/ui_element"
 import type {Transform} from "sucrase"
 
+import {discard_if_removed} from "./layout"
 import {
   ReactiveESM, ReactiveESMView, model_getter, model_setter,
 } from "./reactive_esm"
@@ -342,6 +343,11 @@ export class ReactComponentView extends ReactiveESMView {
 
   protected override async _update_children_pass(): Promise<void> {
     const created_children = new Set(await this.build_child_views())
+    if (discard_if_removed(this, created_children)) {
+      // The views this build replaced were queued after remove() flushed.
+      this.flush_scheduled_removals()
+      return
+    }
 
     const new_views = this._group_new_views(created_children)
 
@@ -909,12 +915,27 @@ function uses_emotion(libs: ReactLibs): boolean {
 // repaints the whole page for every one of those frames. Mounts are instead
 // queued and flushed synchronously in batches, yielding once a batch has run
 // for MOUNT_BUDGET ms.
+//
+// Nested roots are queued from their parent's mount, so each nesting level
+// starts another microtask flush within the same task. The budget is therefore
+// shared by every flush in a task, otherwise the levels of a deep layout would
+// run back to back without ever yielding to the browser.
 const MOUNT_BUDGET = 50
 let pending_mounts: (() => void)[] = []
 let mount_channel: MessageChannel | null = null
+let task_start: number | null = null
+let task_frame: CSSNumberish | null = null
 
 function flush_mounts(): void {
-  const start = performance.now()
+  // A frame callback can run between the task that spent the budget and the
+  // timer that clears it, so a new frame also starts a new budget.
+  const frame = document.timeline.currentTime
+  if (task_start == null || frame !== task_frame) {
+    task_start = performance.now()
+    task_frame = frame
+    setTimeout(() => { task_start = null }, 0)
+  }
+  const start = task_start
   let i = 0
   while (i < pending_mounts.length && performance.now() - start < MOUNT_BUDGET) {
     try {
@@ -934,11 +955,17 @@ function flush_mounts(): void {
 function queue_mount(mount: () => void): void {
   if (mount_channel == null) {
     mount_channel = new MessageChannel()
-    mount_channel.port1.onmessage = flush_mounts
+    mount_channel.port1.onmessage = () => {
+      task_start = null
+      flush_mounts()
+    }
   }
   pending_mounts.push(mount)
   if (pending_mounts.length === 1) {
-    mount_channel.port2.postMessage(null)
+    // The first batch runs in a microtask rather than in a task of its own,
+    // so a root mounted in response to a commit, e.g. a child replacing
+    // another, renders before the browser paints its still empty container.
+    queueMicrotask(flush_mounts)
   }
 }
 

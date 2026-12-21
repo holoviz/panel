@@ -1,4 +1,7 @@
+import logging
+
 from datetime import date, datetime, time as dt_time
+from io import StringIO
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +11,7 @@ import pytest
 from bokeh.models.widgets import FileInput as BkFileInput
 
 from panel import config
+from panel.io.logging import panel_log_handler
 from panel.models.widgets import EnterEvent
 from panel.widgets import (
     ArrayInput, Checkbox, ColorPicker, DatePicker, DateRangePicker,
@@ -461,11 +465,118 @@ def test_text_input_value_syncs_value_input_in_one_update(document, comm):
     # A Python-side value change carries value_input in the same update,
     # a frontend change leaves value_input to the frontend
     assert text._process_param_change({'value': 'X'}) == {'value': 'X', 'value_input': 'X'}
-    text._param__private.syncing.add('value')
-    try:
+    with param.parameterized._syncing(text, ['value']):
         assert text._process_param_change({'value': 'X'}) == {'value': 'X'}
-    finally:
-        text._param__private.syncing.discard('value')
+
+@pytest.fixture
+def panel_log(monkeypatch):
+    stream = StringIO()
+    monkeypatch.setattr(panel_log_handler, 'stream', stream)
+    return stream
+
+@pytest.fixture
+def panel_debug_log(panel_log, monkeypatch):
+    monkeypatch.setattr(panel_log_handler, 'level', logging.DEBUG)
+    return panel_log
+
+@pytest.mark.parametrize('prop', ['value', 'value_input'])
+def test_password_input_typed_value_not_logged(prop, document, comm, panel_debug_log):
+    password, text = PasswordInput(), TextInput()
+    for widget, typed in ((password, 'hunter2'), (text, 'visible')):
+        model = widget.get_root(document, comm=comm)
+        widget._comm_change(document, model.ref['id'], comm, None, prop, '', typed)
+
+    assert getattr(password, prop) == 'hunter2'
+    assert getattr(text, prop) == 'visible'
+    output = panel_debug_log.getvalue()
+    assert 'hunter2' not in output
+    assert f"{{'{prop}': '<redacted>'}}" in output
+    assert f"{{'{prop}': 'visible'}}" in output
+
+def test_password_input_redacts_dotted_property(document, comm, panel_debug_log):
+    password = PasswordInput()
+    password.child = TextInput()
+    model = password.get_root(document, comm=comm)
+    password._comm_change(document, model.id, comm, 'child', 'value', '', 'hunter2')
+
+    assert password.child.value == 'hunter2'
+    assert 'hunter2' not in panel_debug_log.getvalue()
+    assert "'child.value': '<redacted>'" in panel_debug_log.getvalue()
+
+@pytest.mark.parametrize('events', [
+    {'value': 'hunter2'},
+    {'value': 'hunter2', 'value_input': 'hunter2', 'placeholder': 'PIN'},
+], ids=['single', 'batch'])
+def test_password_input_value_not_logged_when_callback_fails(events, document, comm, panel_log):
+    password = PasswordInput()
+    password.get_root(document, comm=comm)
+    password.param.watch(lambda event: int(event.new), 'value')
+
+    with pytest.raises(RuntimeError, match='ValueError'):
+        password._process_events(events)
+
+    output = panel_log.getvalue()
+    assert output.count('Callback failed') == 1
+    assert "'value': '<redacted>'" in output
+    assert 'ValueError' in output
+    assert 'Traceback' not in output
+    assert 'hunter2' not in output
+
+@pytest.mark.parametrize('failure', ['conversion', 'watcher'])
+def test_password_input_failure_safe_to_log(document, comm, panel_log, caplog, monkeypatch, failure):
+    """The default exception handler propagates failures to the caller's logger."""
+    password = PasswordInput()
+    model = password.get_root(document, comm=comm)
+    if failure == 'conversion':
+        def convert(events):
+            return {'value': int(events.pop('value'))}
+
+        monkeypatch.setattr(password, '_process_property_change', convert)
+    else:
+        password.param.watch(lambda event: int(event.new), 'value')
+
+    value = 'hunter2'
+    try:
+        password._comm_change(document, model.id, comm, None, 'value', '', value)
+    except RuntimeError:
+        logging.exception('Failed to process update')
+
+    assert 'Failed to process update' in caplog.text
+    assert 'RuntimeError' in caplog.text
+    assert 'ValueError' in caplog.text
+    assert value not in caplog.text
+    assert 'ValueError' in panel_log.getvalue()
+    assert value not in panel_log.getvalue()
+
+def test_text_input_callback_failure_keeps_traceback(document, comm, panel_log):
+    text = TextInput()
+    text.get_root(document, comm=comm)
+    text.param.watch(lambda event: int(event.new), 'value')
+
+    with pytest.raises(ValueError):
+        text._process_events({'value': 'visible'})
+
+    output = panel_log.getvalue()
+    assert output.count('Callback failed') == 1
+    assert 'Traceback' in output
+    assert "invalid literal for int() with base 10: 'visible'" in output
+
+def test_log_redacted_applies_to_renamed_properties(panel_debug_log):
+    class Secret(PasswordInput):
+
+        _rename = {'value_input': 'typed'}
+
+    secret = Secret()
+    secret._process_events({'value': 'hunter2', 'typed': 'hunter3', 'placeholder': 'shown'})
+
+    assert secret.value == 'hunter2'
+    assert secret.value_input == 'hunter3'
+    output = panel_debug_log.getvalue()
+    assert 'hunter2' not in output
+    assert 'hunter3' not in output
+    assert "'value': '<redacted>'" in output
+    assert "'typed': '<redacted>'" in output
+    assert "'placeholder': 'shown'" in output
 
 def test_color_picker_set_value_none(document, comm):
     picker = ColorPicker(value='#ff0000')

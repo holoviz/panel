@@ -1,3 +1,5 @@
+import io
+
 import pytest
 
 from panel.config import config
@@ -34,6 +36,22 @@ def test_number_thresholds(document, comm):
     assert 'red' in model.text
 
 
+def test_number_thresholds_out_of_order(document, comm):
+    number = Number(value=0, colors=[(1, 'red'), (0.33, 'green'), (0.66, 'yellow')])
+
+    model = number.get_root(document, comm)
+
+    assert 'green' in model.text
+
+    number.value = 0.5
+
+    assert 'yellow' in model.text
+
+    number.value = 0.7
+
+    assert 'red' in model.text
+
+
 def test_dial_thresholds(document, comm):
     dial = Dial(value=0, colors=[(0.33, 'green'), (0.66, 'yellow'), (1, 'red')])
 
@@ -50,6 +68,24 @@ def test_dial_thresholds(document, comm):
     dial.value = 72
 
     assert ['red', '#e8e8e8'] == cds.data['color']
+
+def test_dial_thresholds_out_of_order(document, comm):
+    dial = Dial(value=0, colors=[(1, 'red'), (0.33, 'green'), (0.66, 'yellow')])
+
+    model = dial.get_root(document, comm)
+
+    cds = model.select(name='annulus_source')
+
+    assert ['green', '#e8e8e8'] == cds.data['color']
+
+    dial.value = 50
+
+    assert ['yellow', '#e8e8e8'] == cds.data['color']
+
+    dial.value = 72
+
+    assert ['red', '#e8e8e8'] == cds.data['color']
+
 
 
 def test_dial_none(document, comm):
@@ -171,6 +207,22 @@ def test_tqdm_color():
     for _ in tqdm(range(2)):
         pass
     assert tqdm.text_pane.styles["color"]=="green"
+
+
+def test_tqdm_keeps_user_file():
+    tqdm = Tqdm()
+    out = io.StringIO()
+    for _ in tqdm(range(2), file=out):
+        pass
+    assert out.getvalue()
+
+
+def test_tqdm_pandas():
+    pd = pytest.importorskip('pandas')
+    tqdm = Tqdm()
+    tqdm.pandas()
+    pd.Series(range(3)).progress_apply(lambda x: x)
+    assert tqdm.value == 3
 
 
 @pytest.mark.parametrize(('theme', 'text', 'unfilled'), [
