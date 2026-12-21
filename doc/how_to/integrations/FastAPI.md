@@ -163,6 +163,37 @@ add_applications({
 
 Panel installs itself as an ASGI middleware on the FastAPI application, which claims only the paths it owns and delegates everything else to FastAPI. This means it does not matter whether you declare your own FastAPI routes before or after calling `add_applications`, and you may call `add_applications` more than once on the same app.
 
+## Enabling the Panel Admin app
+
+To serve Panel's Admin dashboard alongside your FastAPI application, pass
+`admin=True` to `add_application` or `add_applications`. The dashboard is
+served at `/admin` by default.
+
+When using the `add_application` decorator, enable the dashboard like this:
+
+```python
+@add_application('/panel', app=app, admin=True)
+def create_panel_app():
+    slider = pn.ui.IntSlider(label='Slider', start=0, end=10, value=3)
+    return slider.rx() * '⭐'
+```
+
+The same option is available when registering multiple applications:
+
+```python
+add_applications(
+    {
+        '/panel_app1': create_panel_app,
+        '/panel_app2': pn.ui.Column('I am a Panel object!'),
+    },
+    app=app,
+    admin=True,
+)
+```
+
+The Admin dashboard is disabled by default and is only added when you
+explicitly set `admin=True`.
+
 ## Supported endpoints
 
 Alongside the application paths themselves the integration serves the same endpoints as `panel serve`:
