@@ -3,6 +3,7 @@ import datetime as dt
 import subprocess
 import sys
 import threading
+import urllib.parse as urlparse
 
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -170,6 +171,25 @@ def test_parse_query_negative_int():
 
 def test_parse_query_non_ascii_digits_stay_strings():
     assert parse_query('?sup=%C2%B2') == {'sup': '\u00b2'}
+
+
+def test_parse_query_floats():
+    assert parse_query('?a=1.5&b=-2.&c=.5&d=1e3&e=-1.5E-2') == {
+        'a': 1.5, 'b': -2.0, 'c': 0.5, 'd': 1000.0, 'e': -0.015
+    }
+
+
+@pytest.mark.parametrize('value', ['+1.5', '+.5', '+5', '+1e+3', '-1.5e+2'])
+def test_parse_query_signed_float_round_trip(value):
+    query = urlparse.urlencode({'v': value})
+    assert parse_query(f'?{query}') == {'v': float(value)}
+
+
+@pytest.mark.parametrize('value', [
+    'nan', 'NaN', 'inf', '-inf', 'Infinity', '1_000', '%201%20', '+1.5', '1e', '.', '-'
+])
+def test_parse_query_float_like_strings_stay_strings(value):
+    assert parse_query(f'?v={value}') == {'v': urlparse.unquote_plus(value)}
 
 
 @mpl_available
