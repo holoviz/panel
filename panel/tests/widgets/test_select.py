@@ -1400,3 +1400,10 @@ def test_multi_select_value_label_remains_none(widget_cls):
     widget = widget_cls(options={'one': 1, 'two': 2}, value=[1, 2])
     assert widget.value_label is None
 
+
+def test_select_value_label_value_removed_from_options():
+    select = Select(options={'one': 1, 'two': 2}, value=2)
+    assert select.value_label == 'two'
+
+    select.options = {'one': 1, 'three': 3}
+    assert select.value_label is None
