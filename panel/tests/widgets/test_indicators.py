@@ -1,3 +1,5 @@
+import io
+
 import pytest
 
 from panel.config import config
@@ -205,6 +207,14 @@ def test_tqdm_color():
     for _ in tqdm(range(2)):
         pass
     assert tqdm.text_pane.styles["color"]=="green"
+
+
+def test_tqdm_keeps_user_file():
+    tqdm = Tqdm()
+    out = io.StringIO()
+    for _ in tqdm(range(2), file=out):
+        pass
+    assert out.getvalue()
 
 
 @pytest.mark.parametrize(('theme', 'text', 'unfilled'), [

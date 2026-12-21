@@ -18,8 +18,8 @@ How to use indicators
 from __future__ import annotations
 
 import asyncio
+import io
 import math
-import os
 import sys
 import time
 import typing as t
@@ -1400,6 +1400,19 @@ MARGIN = {
 
 
 
+class _NullFile(io.TextIOBase):
+    """
+    File-like object that discards everything written to it.
+
+    Used instead of opening os.devnull, so no file handle is left open.
+    """
+
+    encoding = 'utf-8'
+
+    def write(self, s):
+        return len(s)
+
+
 class ptqdm(_tqdm or object):  # type: ignore
 
     def __init__(self, *args, **kwargs):
@@ -1577,9 +1590,8 @@ class Tqdm(Indicator):
 
     def __call__(self, *args, **kwargs):
         kwargs['indicator'] = self
-        if not self.write_to_console:
-            f = open(os.devnull, 'w')
-            kwargs['file'] = f
+        if not self.write_to_console and 'file' not in kwargs:
+            kwargs['file'] = _NullFile()
         return ptqdm(*args, **kwargs)
 
     __call__.__doc__ = ptqdm.__doc__
@@ -1587,8 +1599,7 @@ class Tqdm(Indicator):
     def pandas(self, *args, **kwargs):
         kwargs['indicator'] = self
         if not self.write_to_console and 'file' not in kwargs:
-            f = open(os.devnull, 'w')
-            kwargs['file'] = f
+            kwargs['file'] = _NullFile()
         return ptqdm.pandas(*args, **kwargs)
 
     def reset(self):
