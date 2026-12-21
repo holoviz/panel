@@ -14,6 +14,7 @@ import {isArray, isString} from "@bokehjs/core/util/types"
 import type {UIElementView} from "@bokehjs/models/ui/ui_element"
 import type {Transform} from "sucrase"
 
+import {discard_if_removed} from "./layout"
 import {
   ReactiveESM, ReactiveESMView, model_getter, model_setter,
 } from "./reactive_esm"
@@ -76,11 +77,11 @@ async function build_views_no_remove<T extends HasProps>(
   for (const model of new_models) {
     const view = await _build_view(cls(model), model, options)
     view_storage.set(model, view)
-    created_views.push(view)
-  }
-
-  for (const view of created_views) {
+    // Connected before the next child is built, which may take a while,
+    // e.g. to import its module: a change the server sends in the meantime
+    // would otherwise reach a view that does not listen yet and be lost.
     view.connect_signals()
+    created_views.push(view)
   }
 
   return {
@@ -342,6 +343,11 @@ export class ReactComponentView extends ReactiveESMView {
 
   protected override async _update_children_pass(): Promise<void> {
     const created_children = new Set(await this.build_child_views())
+    if (discard_if_removed(this, created_children)) {
+      // The views this build replaced were queued after remove() flushed.
+      this.flush_scheduled_removals()
+      return
+    }
 
     const new_views = this._group_new_views(created_children)
 
@@ -416,25 +422,29 @@ export class ReactComponentView extends ReactiveESMView {
 type ReactLibs = {
   React: any
   createRoot: any
+  flushSync?: any
+  react_dom?: any
   createCache?: any
   CacheProvider?: any
 }
 
-const REACT_PACKAGES = ["react", "react-dom/client", "@emotion/cache", "@emotion/react"]
+const REACT_PACKAGES = ["react", "react-dom", "react-dom/client", "@emotion/cache", "@emotion/react"]
 
 function react_libs_code(mui: boolean): string {
   if (mui) {
     return `
 import * as React from "react"
+import { flushSync } from "react-dom"
 import { createRoot } from "react-dom/client"
 import createCache from "@emotion/cache"
 import { CacheProvider } from "@emotion/react"
-export default {React, createRoot, createCache, CacheProvider}`
+export default {React, createRoot, flushSync, createCache, CacheProvider}`
   }
   return `
 import * as React from "react"
+import { flushSync } from "react-dom"
 import { createRoot } from "react-dom/client"
-export default {React, createRoot}`
+export default {React, createRoot, flushSync}`
 }
 
 type ReactWrappers = {
@@ -899,6 +909,92 @@ function uses_emotion(libs: ReactLibs): boolean {
   return libs.createCache != null && libs.CacheProvider != null
 }
 
+// React renders each root in a scheduler task of its own and yields to the
+// browser every 5ms, so when many roots mount at once, e.g. one per widget in
+// a large layout, only a few mount per frame and the browser restyles and
+// repaints the whole page for every one of those frames. Mounts are instead
+// queued and flushed synchronously in batches, yielding once a batch has run
+// for MOUNT_BUDGET ms.
+//
+// Nested roots are queued from their parent's mount, so each nesting level
+// starts another microtask flush within the same task. The budget is therefore
+// shared by every flush in a task, otherwise the levels of a deep layout would
+// run back to back without ever yielding to the browser.
+const MOUNT_BUDGET = 50
+let pending_mounts: (() => void)[] = []
+let mount_channel: MessageChannel | null = null
+let task_start: number | null = null
+let task_frame: CSSNumberish | null = null
+
+function flush_mounts(): void {
+  // A frame callback can run between the task that spent the budget and the
+  // timer that clears it, so a new frame also starts a new budget.
+  const frame = document.timeline.currentTime
+  if (task_start == null || frame !== task_frame) {
+    task_start = performance.now()
+    task_frame = frame
+    setTimeout(() => { task_start = null }, 0)
+  }
+  const start = task_start
+  let i = 0
+  while (i < pending_mounts.length && performance.now() - start < MOUNT_BUDGET) {
+    try {
+      pending_mounts[i++]()
+    } catch (e) {
+      // Errors raised while rendering used to surface from React's own task,
+      // so they are re-raised without holding up the remaining mounts.
+      queueMicrotask(() => { throw e })
+    }
+  }
+  pending_mounts = pending_mounts.slice(i)
+  if (pending_mounts.length > 0) {
+    mount_channel!.port2.postMessage(null)
+  }
+}
+
+function queue_mount(mount: () => void): void {
+  if (mount_channel == null) {
+    mount_channel = new MessageChannel()
+    mount_channel.port1.onmessage = () => {
+      task_start = null
+      flush_mounts()
+    }
+  }
+  pending_mounts.push(mount)
+  if (pending_mounts.length === 1) {
+    // The first batch runs in a microtask rather than in a task of its own,
+    // so a root mounted in response to a commit, e.g. a child replacing
+    // another, renders before the browser paints its still empty container.
+    queueMicrotask(flush_mounts)
+  }
+}
+
+function mount_root(view: ReactComponentView, root: any, rendered: any, flushSync: any): void {
+  const mount = () => {
+    try {
+      root.render(rendered)
+    } catch (e) {
+      view._resolve_mounted()
+      view.render_error(e as SyntaxError)
+    }
+  }
+  if (flushSync == null) {
+    mount()
+    return
+  }
+  let unmounted = false
+  const unmount = root.unmount.bind(root)
+  root.unmount = () => {
+    unmounted = true
+    unmount()
+  }
+  queue_mount(() => {
+    if (!unmounted && !view.is_destroyed) {
+      flushSync(mount)
+    }
+  })
+}
+
 function render_react(view: ReactComponentView, libs: ReactLibs): any {
   if (view.is_destroyed) {
     return null
@@ -929,12 +1025,7 @@ function render_react(view: ReactComponentView, libs: ReactLibs): any {
     container = view.container
   }
   const root = createRoot(container)
-  try {
-    root.render(rendered)
-  } catch (e) {
-    view._resolve_mounted()
-    view.render_error(e as SyntaxError)
-  }
+  mount_root(view, root, rendered, libs.flushSync ?? libs.react_dom?.flushSync)
   return root
 }
 

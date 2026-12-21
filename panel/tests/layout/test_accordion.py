@@ -205,3 +205,49 @@ def test_accordion_clone_drops_out_of_range_active():
     assert accordion.clone(('A', 1), ('B', 2)).active == [0]
     assert accordion.clone().active == [0, 2]
     assert accordion.clone(('A', 1), active=[0]).active == [0]
+
+
+def test_accordion_replace_objects_with_repeated_child():
+    child = pn.Spacer()
+    others = [pn.Spacer() for _ in range(50)]
+    accordion = Accordion(('', child), ('Other', child), *others, active=[1])
+
+    accordion.objects = [child, pn.Spacer(name='New'), child, *others]
+
+    assert accordion.labels[:3] == ('', 'New', '')
+    assert accordion.active == [1]
+
+
+def test_accordion_labels():
+    accordion = Accordion(('A', Div()), ('B', Div()))
+    assert accordion.labels == ('A', 'B')
+
+    accordion[0] = ('C', Div())
+    assert accordion.labels == ('C', 'B')
+
+
+def test_accordion_relabel_bound_objects(document):
+    toggle = pn.widgets.Checkbox()
+    items = pn.bind(lambda checked: [('B', 'b'), ('C', 'c')] if checked else [('A', 'a')], toggle)
+    accordion = Accordion(objects=items)
+    model = accordion.get_root(document)
+    card = model.children[0]
+    accordion.labels = ['X']
+    assert model.children[0] is card
+    assert 'X' in card.children[0].children[0].text
+    toggle.value = True
+    assert accordion.labels == ('B', 'C')
+    assert len(model.children) == 2
+    for title, card in zip(accordion.labels, model.children, strict=True):
+        assert title in card.children[0].children[0].text
+
+
+def test_accordion_set_labels(document, comm):
+    accordion = Accordion(('A', Div()), ('B', Div()))
+    model = accordion.get_root(document, comm=comm)
+
+    accordion.labels = ['X', 'Y']
+
+    assert accordion.labels == ('X', 'Y')
+    titles = [card.children[0].children[0].text for card in model.children]
+    assert ['X' in titles[0], 'Y' in titles[1]] == [True, True]

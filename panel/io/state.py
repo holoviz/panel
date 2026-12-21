@@ -14,13 +14,15 @@ import threading
 import time
 import typing as t
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import (
-    Awaitable, Callable, Coroutine, Hashable, Iterator, Iterator as TIterator,
+    Callable, Coroutine, Hashable, Iterator, Iterator as TIterator,
+    MutableMapping,
 )
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
-from contextvars import ContextVar
+from contextlib import contextmanager, nullcontext, suppress
+from contextvars import Context, ContextVar
+from dataclasses import dataclass, field
 from functools import partial, wraps
 from urllib.parse import urljoin
 from weakref import WeakKeyDictionary, WeakSet
@@ -88,21 +90,57 @@ def curdoc_locked() -> Document | None:
         doc = doc._doc
     return doc
 
+def _invalidate_comm_misses(mutate):
+    def wrapper(self, *args, **kwargs):
+        result = mutate(self, *args, **kwargs)
+        self.generation = object()
+        return result
+    return wrapper
+
+
+class _ViewRegistry(dict):
+    """A miss in the notebook comm lookup is valid only for one generation."""
+
+    def __init__(self, *args, **kwargs):
+        self.generation = object()
+        self.update(*args, **kwargs)
+
+    __setitem__ = _invalidate_comm_misses(dict.__setitem__)
+    __delitem__ = _invalidate_comm_misses(dict.__delitem__)
+    pop = _invalidate_comm_misses(dict.pop)
+    popitem = _invalidate_comm_misses(dict.popitem)
+    clear = _invalidate_comm_misses(dict.clear)
+    setdefault = _invalidate_comm_misses(dict.setdefault)
+
+    def update(self, *args, **kwargs):
+        # Invalidate per insertion even if an iterator pauses or raises partway through.
+        MutableMapping.update(self, *args, **kwargs)
+
+    def __ior__(self, other):  # type: ignore[misc]
+        self.update(other)
+        return self
+
+
 class _Undefined: pass
 
 
 _tasks: set[asyncio.Task] = set()
 
 
-def _run_without_document_lock(fn, /, *args, **kwargs):
-    # Workers may inherit the submitter's context when they are spawned
-    # (sys.flags.thread_inherit_context), which must not make them count
-    # as holding the document lock.
-    token = _state._document_lock.set(None)
-    try:
-        return fn(*args, **kwargs)
-    finally:
-        _state._document_lock.reset(token)
+def _run_in_new_context(fn, /, *args, **kwargs):
+    # Submitted work belongs to no session unless it says so itself, e.g.
+    # by setting the curdoc or by being an asyncio.to_thread call that
+    # carries a copy of its caller's context.
+    return Context().run(fn, *args, **kwargs)
+
+
+@dataclass
+class _ScheduledTask:
+    callback: Callable[[], None]
+    threaded: bool
+    times: TIterator[float] | None = None
+    # Queued timers must neither retain a cancelled task nor run its replacement.
+    token: object = field(default_factory=object)
 
 
 class _SharedThreadPoolExecutor(ThreadPoolExecutor):
@@ -118,7 +156,13 @@ class _SharedThreadPoolExecutor(ThreadPoolExecutor):
     """
 
     def submit(self, fn, /, *args, **kwargs):
-        return super().submit(_run_without_document_lock, fn, *args, **kwargs)
+        # Workers are spawned lazily inside submit and, with
+        # sys.flags.thread_inherit_context (the default on free-threaded
+        # builds), keep a copy of the spawning context for their lifetime,
+        # i.e. the curdoc of whichever session happened to spawn them.
+        return Context().run(
+            super().submit, _run_in_new_context, fn, *args, **kwargs
+        )
 
     def shutdown(self, wait=True, *, cancel_futures=False, _shared=True):
         if _shared:
@@ -205,12 +249,15 @@ class _state(param.Parameterized):
     _notification: t.ClassVar[NotificationAreaBase | None] = None # Global location, e.g. for notebook context
     _notifications: t.ClassVar[WeakKeyDictionary[Document, NotificationAreaBase]] = WeakKeyDictionary() # Server notifications indexed by document
 
+    # Status code of the response serving a document, set by the app
+    _response_status: t.ClassVar[WeakKeyDictionary[Document, int]] = WeakKeyDictionary()
+
     # Templates
     _template: t.ClassVar[BaseTemplate | None] = None
     _templates: t.ClassVar[WeakKeyDictionary[Document, BaseTemplate]] = WeakKeyDictionary() # Server templates indexed by document
 
     # An index of all currently active views
-    _views: t.ClassVar[dict[str, tuple[Renderable, Model, Document, Comm | None]]] = {}
+    _views: t.ClassVar[dict[str, tuple[Renderable, Model, Document, Comm | None]]] = _ViewRegistry()
 
     # For templates to keep reference to their main root
     _fake_roots: t.ClassVar[list[str]] = []
@@ -240,7 +287,8 @@ class _state(param.Parameterized):
     _setup_file_callback: Callable[[], None] | None = None
 
     # Scheduled callbacks
-    _scheduled: t.ClassVar[dict[str, tuple[TIterator[int] | None, Callable[[], None]]]] = {}
+    _scheduled: t.ClassVar[dict[str, _ScheduledTask]] = {}
+    _scheduled_lock: t.ClassVar[threading.RLock] = threading.RLock()
     _periodic: t.ClassVar[WeakKeyDictionary[Document, list[PeriodicCallback]]] = WeakKeyDictionary()
     _change_callbacks: t.ClassVar[WeakKeyDictionary[Document, dict[str, Callable[[], Coroutine[t.Any, t.Any, None]]]]] = WeakKeyDictionary()
 
@@ -271,18 +319,34 @@ class _state(param.Parameterized):
     # Locks
     _cache_locks: t.ClassVar[dict[str | tuple[t.Any, ...], threading.Lock]] = {'main': threading.Lock()}
 
+    # The number of callers using each per-key lock in _cache_locks
+    _cache_lock_users: t.ClassVar[dict[tuple[t.Any, ...], int]] = {}
+    # Guards the creation of the per-Document singletons
+    _document_locks: t.ClassVar[WeakKeyDictionary[Document, threading.RLock]] = WeakKeyDictionary()
+    _singleton_lock: t.ClassVar[threading.RLock] = threading.RLock()
+
+    _startup_locks: t.ClassVar[WeakKeyDictionary[Renderable, threading.RLock]] = WeakKeyDictionary()
+
+    # Makes registering onload callbacks atomic with draining them
+    _onload_lock: t.ClassVar[threading.RLock] = threading.RLock()
+    _loading_docs: t.ClassVar[set[Document]] = set()
+
     # Sessions
     _sessions: t.ClassVar[dict[Hashable, ServerSession]] = {}
     _session_key_funcs: t.ClassVar[dict[str, Callable[[t.Any], t.Any]]] = {}
 
     # Layout editor
-    _cell_outputs: t.ClassVar[defaultdict[Hashable, list[t.Any]]] = defaultdict(list)
+    _cell_outputs_default: t.ClassVar[defaultdict[Hashable, list[t.Any]]] = defaultdict(list)
+    # Set by NotebookHandler for the notebook being run, so concurrent runs
+    # each collect and render their own outputs.
+    _cell_outputs_run: t.ClassVar[ContextVar[defaultdict[Hashable, list[t.Any]] | None]] = ContextVar('cell_outputs', default=None)
     _cell_layouts: t.ClassVar[defaultdict[Hashable, dict[str, dict]]] = defaultdict(dict)
     _session_outputs: t.ClassVar[WeakKeyDictionary[Document, dict[str, t.Any]]] = WeakKeyDictionary()
 
     # Override user info
     _oauth_user_overrides: t.ClassVar[dict[str, dict[str, t.Any]]] = {}
-    _active_users: t.ClassVar[Counter[str]] = Counter()
+    # The IDs of the live sessions of each authenticated user
+    _active_users: t.ClassVar[dict[str, set[str]]] = {}
 
     # Paths
     _rel_paths: t.ClassVar[WeakKeyDictionary[Document, str]] = WeakKeyDictionary()
@@ -293,8 +357,10 @@ class _state(param.Parameterized):
     _busy_cleanup_scheduled: t.ClassVar[PeriodicCallback | None] = None
     # Callbacks currently being processed as event_id -> started_at
     _busy_counter: t.ClassVar[dict[str, float]] = {}
-    # Reentrant since the busy watcher may process events that touch the counter
-    _busy_lock: t.ClassVar[threading.RLock] = threading.RLock()
+    _busy_lock: t.ClassVar[threading.Lock] = threading.Lock()
+    # Held by the one thread applying busy transitions. Busy watchers update
+    # every session's indicators, so they must not run under _busy_lock.
+    _busy_notify_lock: t.ClassVar[threading.Lock] = threading.Lock()
     # Held across read, assignment and watcher notification so concurrent
     # session events neither lose updates nor notify out of order; reentrant
     # since watchers run synchronously and may update session_info again
@@ -492,14 +558,13 @@ class _state(param.Parameterized):
             pobj.readonly = pobj.constant = True
 
     def _add_busy_event(self, event_id: str) -> None:
-        # Busy events are added and removed from any thread, so without the
-        # lock a concurrent update could resurrect an event that was removed
-        # and leave state.busy stuck until the event expires.
         with self._busy_lock:
             self._busy_counter[event_id] = time.monotonic()
-            if not self.busy:
-                self._set_busy(True)
-            self._schedule_busy_cleanup()
+            cleanup = self._prepare_busy_cleanup()
+        if cleanup is not None:
+            # An eager task factory runs cleanup immediately, taking _busy_lock again.
+            cleanup.start()
+        self._sync_busy()
 
     def _remove_busy_event(self, event_id: str) -> None:
         self._cleanup_busy_counter(event_id)
@@ -514,20 +579,31 @@ class _state(param.Parameterized):
                 for eid, started_at in list(counter.items()):
                     if started_at < expired:
                         del counter[eid]
-            busy = bool(counter)
-            if busy is not self.busy:
-                self._set_busy(busy)
+        self._sync_busy()
 
-    def _schedule_busy_cleanup(self) -> None:
+    def _sync_busy(self) -> None:
+        # A thread that finds another one notifying leaves its change to it,
+        # which checks the counter again after releasing the lock, so the
+        # last change is never lost.
+        while bool(self._busy_counter) is not self.busy:
+            if not self._busy_notify_lock.acquire(blocking=False):
+                return
+            try:
+                while (busy := bool(self._busy_counter)) is not self.busy:
+                    self._set_busy(busy)
+            finally:
+                self._busy_notify_lock.release()
+
+    def _prepare_busy_cleanup(self) -> PeriodicCallback | None:
         if _state._busy_cleanup_scheduled:
-            return
+            return None
         if self._on_loop_thread:
             try:
                 asyncio.get_running_loop()
             except RuntimeError:
                 # PeriodicCallback.start() would silently never run without a
                 # running loop, so leave it unscheduled and retry on the next event.
-                return
+                return None
         from .callbacks import PeriodicCallback
         _state._busy_cleanup_scheduled = PeriodicCallback(
             background=True,
@@ -535,12 +611,23 @@ class _state(param.Parameterized):
             session_scoped=False,
             period=10000
         )
-        _state._busy_cleanup_scheduled.start()
+        return _state._busy_cleanup_scheduled
 
     @param.depends('busy', watch=True)
     def _update_busy(self) -> None:
-        for indicator in self._indicators:
-            indicator.value = self.busy
+        for indicator in list(self._indicators):
+            docs = {model.document for model, _ in indicator._models.copy().values()}
+            docs.discard(None)
+            if not docs:
+                self._sync_indicator(indicator)
+            for doc in docs:
+                # Other sessions' indicators are updated through their own
+                # Document, i.e. on its event loop when it is not unblocked here.
+                with set_curdoc(doc):
+                    self.execute(partial(self._sync_indicator, indicator))
+
+    def _sync_indicator(self, indicator: BooleanIndicator) -> None:
+        indicator.value = self.busy
 
     def _init_session(self, event):
         if not self.curdoc.session_context:
@@ -651,6 +738,14 @@ class _state(param.Parameterized):
                             del _updating[id(obj)]
         return link
 
+    def _startup_change_lock(self, doc: Document, component: Renderable) -> threading.RLock | nullcontext:
+        # Only onload needs to wait for a worker between dequeueing a patch and updating Param.
+        if self._loaded.get(doc) or (
+            component is not self._browsers.get(doc) and component is not self._locations.get(doc)
+        ):
+            return nullcontext()
+        return self._startup_locks.setdefault(component, threading.RLock())
+
     def _schedule_on_load(self, doc: Document, event) -> None:
         if self._thread_pool:
             future = self._thread_pool.submit(self._on_load, doc)
@@ -662,81 +757,152 @@ class _state(param.Parameterized):
         doc = doc or self.curdoc
         if not doc:
             return
+        with self._onload_lock:
+            if doc in self._loading_docs:
+                return
+            self._loading_docs.add(doc)
+        try:
+            self._load_document(doc)
+        finally:
+            with self._onload_lock:
+                self._loading_docs.remove(doc)
+
+    def _load_document(self, doc: Document) -> None:
+        from ..config import config
+        from .document import _dispatch_unconnected_events
+
         self._connected[doc] = True
 
         # Events held before the session connected which the full
         # Document serialization cannot reproduce are dispatched now
         # that there is a connection to write them to.
-        from .document import _dispatch_unconnected_events
         _dispatch_unconnected_events(doc)
 
-        if doc not in self._onload:
-            self._loaded[doc] = True
-            return
+        # DocumentReady can arrive before the startup patches finish debouncing.
+        for component in (self._browsers.get(doc), self._locations.get(doc)):
+            if component is None:
+                continue
+            try:
+                component._change_event(doc)
+            except Exception as e:
+                # _process_events already logged the error. Don't let a watcher stop onload.
+                with set_curdoc(doc):
+                    if handler := config.exception_handler:
+                        handler(e)
 
-        from ..config import config
-        from .profile import profile_ctx
-        with set_curdoc(doc):
-            if (doc and doc in self._launching) or not config.profiler:
-                while doc in self._onload:
-                    for cb, threaded in self._onload.pop(doc):
-                        self.execute(cb, schedule='thread' if threaded else False)
+        with self._onload_lock:
+            if doc not in self._onload:
                 self._loaded[doc] = True
                 return
 
+        from .profile import profile_ctx
+        with set_curdoc(doc):
+            if (doc and doc in self._launching) or not config.profiler:
+                self._run_onload_callbacks(doc)
+                return
+
             with profile_ctx(config.profiler) as sessions:
-                while doc in self._onload:
-                    for cb, threaded in self._onload.pop(doc):
-                        self.execute(cb, schedule='thread' if threaded else False)
+                self._run_onload_callbacks(doc)
             if doc.session_context:
                 path = doc.session_context.request.path
                 self._profiles[(path+':on_load', config.profiler)] += sessions
                 self.param.trigger('_profiles')
-        self._loaded[doc] = True
 
-    def _call_later(self, delay: float, callback: Callable[[], Awaitable[None]]) -> None:
+    def _run_onload_callbacks(self, doc: Document) -> None:
+        errors = []
+        while True:
+            # A late registration must either join the queue or see loaded=True.
+            with self._onload_lock:
+                callbacks = self._onload.pop(doc, None)
+                if callbacks is None:
+                    self._loaded[doc] = True
+                    break
+            for cb, threaded in callbacks:
+                try:
+                    self.execute(cb, schedule='thread' if threaded else False)
+                except Exception as exc:
+                    errors.append(exc)
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            raise ExceptionGroup('Errors in onload callbacks', errors)
+
+    def _server_loop(self) -> IOLoop | None:
+        """
+        Returns the event loop of a running Panel server, if any.
+        """
+        for server, _, _ in list(self._servers.values()):
+            io_loop = getattr(server, 'io_loop', None)
+            asyncio_loop = getattr(io_loop, 'asyncio_loop', io_loop)
+            if asyncio_loop is not None and asyncio_loop.is_running():
+                return io_loop
+        return None
+
+    def _call_later(
+        self, delay: float, callback: Callable[[], Coroutine[t.Any, t.Any, None]],
+        context: Context | None = None
+    ) -> None:
         """
         Schedules a coroutine function on the server event loop after a
-        delay. Tornado IOLoops accept coroutine callbacks directly while
-        plain asyncio loops (which back the ASGI servers) do not, and may
-        be scheduled on from a worker thread.
+        delay, as a task running in the given context (by default a copy
+        of the caller's). May be called from a worker thread.
         """
-        loop = self._ioloop
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
+        loop = running if self._is_pyodide else self._document_loop(self.curdoc) or running
+        if loop is None:
+            from tornado.ioloop import IOLoop
+
+            # A thread without an event loop of its own schedules on the
+            # server, IOLoop.current() would create a loop nothing runs
+            loop = IOLoop.current(instance=False) or self._server_loop()
+            if loop is None:
+                if threading.current_thread() is not threading.main_thread():
+                    raise RuntimeError(
+                        'Cannot schedule a callback from a thread without an '
+                        'event loop while no Panel server is running.'
+                    )
+                loop = IOLoop.current()
         deadline = loop.time() + delay
-        if not isinstance(loop, asyncio.AbstractEventLoop):
-            if running is getattr(loop, 'asyncio_loop', None):
-                loop.call_at(deadline, callback)
-            else:
-                loop.add_callback(loop.call_at, deadline, callback)
-            return
 
         def _run() -> None:
-            task = asyncio.ensure_future(callback())
+            task = asyncio.get_running_loop().create_task(callback(), context=context)
             _tasks.add(task)
             task.add_done_callback(_tasks.discard)
 
-        if running is loop:
-            loop.call_at(deadline, _run)
-        else:
-            loop.call_soon_threadsafe(loop.call_at, deadline, _run)
+        def _schedule() -> None:
+            if running is not None and running is getattr(loop, 'asyncio_loop', loop):
+                loop.call_at(deadline, _run)
+            elif isinstance(loop, asyncio.AbstractEventLoop):
+                loop.call_soon_threadsafe(loop.call_at, deadline, _run)
+            else:
+                loop.add_callback(loop.call_at, deadline, _run)
 
-    async def _scheduled_cb(self, name: str, threaded: bool = False) -> None:
-        if name not in self._scheduled:
-            return
-        diter, cb = self._scheduled[name]
-        if diter:
-            try:
-                at = next(diter)
-            except Exception:
-                at = None
-                del self._scheduled[name]
+        # Both the timer and any cross-thread handoff capture the current context.
+        if context is None:
+            _schedule()
         else:
+            context.copy().run(_schedule)
+
+    async def _scheduled_cb(self, name: str, token: object) -> None:
+        with self._scheduled_lock:
+            task = self._scheduled.get(name)
+            if task is None or task.token is not token or task.times is None:
+                return
+            times = task.times
+        # A user-supplied iterator may wait on another thread scheduling work.
+        try:
+            at = next(times)
+        except Exception:
             at = None
-            del self._scheduled[name]
+        with self._scheduled_lock:
+            if self._scheduled.get(name) is not task:
+                return
+            if at is None or task.times is not times:
+                del self._scheduled[name]
+                at = None
         if at is not None:
             now = dt.datetime.now().timestamp()
             call_time_seconds = (at - now)
@@ -746,13 +912,13 @@ class _state(param.Parameterized):
             loop = asyncio.get_running_loop()
 
             def _reschedule():
-                task = asyncio.ensure_future(self._scheduled_cb(name, threaded))
-                _tasks.add(task)
-                task.add_done_callback(_tasks.discard)
+                future = loop.create_task(self._scheduled_cb(name, token), context=Context())
+                _tasks.add(future)
+                future.add_done_callback(_tasks.discard)
 
             loop.call_later(call_time_seconds, _reschedule)
         try:
-            self.execute(cb, schedule='thread' if threaded else 'auto')
+            self.execute(task.callback, schedule='thread' if task.threaded else 'auto')
         except Exception as e:
             self._handle_exception(e)
 
@@ -834,12 +1000,13 @@ class _state(param.Parameterized):
         the cache.
         """
         cache_key = (key, args, tuple(sorted(kwargs.items())))
-        new_expiry = time.monotonic() + ttl if ttl else None
-        with self._cache_locks['main']:
-            if cache_key in self._cache_locks:
-                lock = self._cache_locks[cache_key]
-            else:
+        main = self._cache_locks['main']
+        with main:
+            lock = self._cache_locks.get(cache_key)
+            if lock is None:
                 self._cache_locks[cache_key] = lock = threading.Lock()
+            users = self._cache_lock_users
+            users[cache_key] = users.get(cache_key, 0) + 1
         try:
             with lock:
                 if cache_key in self.cache:
@@ -847,10 +1014,17 @@ class _state(param.Parameterized):
                 else:
                     ret, expiry = _Undefined, None
                 if ret is _Undefined or (expiry is not None and expiry < time.monotonic()):
-                    ret, _ = self.cache[cache_key] = (fn(*args, **kwargs), new_expiry)
+                    ret = fn(*args, **kwargs)
+                    expiry = time.monotonic() + ttl if ttl else None
+                    self.cache[cache_key] = (ret, expiry)
         finally:
-            if not lock.locked() and cache_key in self._cache_locks:
-                del self._cache_locks[cache_key]
+            # Only the last user may drop the lock, otherwise a caller
+            # waiting on it and a new caller would hold different locks.
+            with main:
+                if users[cache_key] > 1:
+                    users[cache_key] -= 1
+                else:
+                    del users[cache_key], self._cache_locks[cache_key]
         return ret
 
     def add_periodic_callback(
@@ -887,9 +1061,7 @@ class _state(param.Parameterized):
         if start:
             cb.start()
         if self.curdoc:
-            if self.curdoc not in self._periodic:
-                self._periodic[self.curdoc] = []
-            self._periodic[self.curdoc].append(cb)
+            self._periodic.setdefault(self.curdoc, []).append(cb)
         return cb
 
     def block_expiration(self):
@@ -897,32 +1069,44 @@ class _state(param.Parameterized):
         Blocks expiration of the current session, if used as a context manager
         it will be unblocked afterwards.
         """
-        if self.curdoc is None or self.curdoc.session_context is None:
+        session = self._current_session()
+        if session is None:
             @contextmanager
             def noop():
                 yield
             return noop()
 
-        for session in self.curdoc.session_context.server_context.sessions:
-            session.block_expiration()
+        self._on_session_loop(session.block_expiration)
 
         @contextmanager
         def unblock():
             try:
                 yield
             finally:
-                for session in self.curdoc.session_context.server_context.sessions:
-                    session.unblock_expiration()
+                self._on_session_loop(session.unblock_expiration)
         return unblock()
 
     def unblock_expiration(self):
         """
         Unblock the expiration of the current session.
         """
-        if self.curdoc is None or self.curdoc.session_context is None:
-            return
-        for session in self.curdoc.session_context.server_context.sessions:
-            session.unblock_expiration()
+        session = self._current_session()
+        if session is not None:
+            self._on_session_loop(session.unblock_expiration)
+
+    def _current_session(self) -> ServerSession | None:
+        return getattr(getattr(self.curdoc, 'session_context', None), 'session', None)
+
+    def _on_session_loop(self, callback: Callable[[], None]) -> None:
+        # Bokeh only reads and updates the session's expiration counter
+        # on its event loop, without a lock
+        loop = self._document_loop(self.curdoc)
+        if loop is None or self._on_loop_thread:
+            callback()
+        elif isinstance(loop, asyncio.AbstractEventLoop):
+            loop.call_soon_threadsafe(callback)
+        else:
+            loop.add_callback(callback)
 
     def cancel_task(self, name: str, wait: bool=False):
         """
@@ -933,29 +1117,48 @@ class _state(param.Parameterized):
         name: str
             The name of the scheduled task.
         wait: boolean
-            Whether to wait until after the next execution.
+            Whether to wait until after the next execution. If the task
+            is still being set up, it is cancelled immediately.
         """
         key = f"{os.getpid()}_{name}"
-        if key not in self._scheduled:
-            raise KeyError(f'No task with the name {name!r} has been scheduled.')
-        if wait:
-            self._scheduled[key] = (None, self._scheduled[key][1])
-        else:
-            del self._scheduled[key]
+        with self._scheduled_lock:
+            task = self._scheduled.get(key)
+            if task is None:
+                raise KeyError(f'No task with the name {name!r} has been scheduled.')
+            if wait and task.times is not None:
+                # Keep the queued run but give it no further execution times.
+                task.times = iter(())
+            else:
+                del self._scheduled[key]
 
     def clear_caches(self):
         """
         Clears caches generated by panel.io.cache function.
         """
-        for cache in self._memoize_cache.values():
-            cache.clear()
-            if hasattr(cache, 'directory'):
-                cache.cache.close()
-                try:
-                    shutil.rmtree(cache.directory)
-                except OSError:  # Windows wonkiness
-                    pass
-        self._memoize_cache.clear()
+        from .cache import _STORE_LOCKS, _STORES_LOCK, _drain_session_clears
+
+        _drain_session_clears()
+        disk_stores = []
+        memory_stores = []
+        with _STORES_LOCK:
+            for key, cache in self._memoize_cache.items():
+                stores = disk_stores if hasattr(cache, 'directory') else memory_stores
+                stores.append((cache, _STORE_LOCKS.get(key)))
+            self._memoize_cache.clear()
+            _STORE_LOCKS.clear()
+
+            # A replacement disk store would reopen the same directory.
+            for cache, lock in disk_stores:
+                with lock or nullcontext():
+                    cache.clear()
+                    cache.cache.close()
+                    try:
+                        shutil.rmtree(cache.directory)
+                    except OSError:  # Windows wonkiness
+                        pass
+        for cache, lock in memory_stores:
+            with lock or nullcontext():
+                cache.clear()
 
     def _execute_on_thread(self, doc, callback):
         with set_curdoc(doc):
@@ -1029,22 +1232,25 @@ class _state(param.Parameterized):
         """
         Stop all servers and clear them from the current state.
         """
-        for server_id in self._servers:
-            if server_id in self._threads:
-                self._threads[server_id].stop()
-                continue
-            server = self._servers[server_id][0]
-            if hasattr(server, 'should_exit'):
+        # A server can register while another one is stopping.
+        for server_id, entry in self._servers.copy().items():
+            server, _, _ = entry
+            thread = self._threads.get(server_id)
+            if thread is not None:
+                thread.stop()
+            elif hasattr(server, 'should_exit'):
                 # uvicorn.Server has no stop method, setting the exit flag is
                 # the only way to shut it down from the outside.
                 server.should_exit = True
-                continue
-            try:
-                server.stop()
-            except AssertionError:  # can't stop a server twice
-                pass
-        self._servers.clear()
-        self._threads.clear()
+            else:
+                try:
+                    server.stop()
+                except AssertionError:  # can't stop a server twice
+                    pass
+            if self._servers.get(server_id) is entry:
+                self._servers.pop(server_id, None)
+            if thread is not None and self._threads.get(server_id) is thread:
+                self._threads.pop(server_id, None)
 
     def log(self, msg: str, level: str = 'info') -> None:
         """
@@ -1074,15 +1280,16 @@ class _state(param.Parameterized):
         threaded: bool
           Whether the onload callback can be threaded
         """
-        if self.curdoc is None or self._is_pyodide or self.loaded:
-            if self._thread_pool:
-                self.execute(callback, schedule='thread')
-            else:
-                self.execute(callback, schedule=False)
-        elif self.curdoc in self._onload:
-            self._onload[self.curdoc].append((callback, threaded))
+        doc = self.curdoc
+        if doc is not None and not self._is_pyodide:
+            with self._onload_lock:
+                if not self.loaded:
+                    self._onload.setdefault(doc, []).append((callback, threaded))
+                    return
+        if self._thread_pool:
+            self.execute(callback, schedule='thread')
         else:
-            self._onload[self.curdoc] = [(callback, threaded)]
+            self.execute(callback, schedule=False)
 
     def on_session_created(self, callback: Callable[[SessionContext], None]) -> None:
         """
@@ -1172,9 +1379,7 @@ class _state(param.Parameterized):
             _state._busy_cleanup_scheduled = None
         with self._busy_lock:
             self._busy_counter.clear()
-            if self.busy:
-                self._set_busy(False)
-        self._scheduled.clear()
+        self._sync_busy()
         if self._thread_pool is not None:
             self._thread_pool.shutdown(wait=True, _shared=False)
             self._thread_pool = None
@@ -1185,7 +1390,8 @@ class _state(param.Parameterized):
         self._stylesheets.clear()
         self._inline_stylesheets.clear()
         self._loading_stylesheets.clear()
-        self._scheduled.clear()
+        with self._scheduled_lock:
+            self._scheduled.clear()
         self._periodic.clear()
         self.session_info = {'total': 0, 'live': 0, 'sessions': {}}
 
@@ -1220,6 +1426,10 @@ class _state(param.Parameterized):
         a task from within your application code, the task is only
         scheduled once.
 
+        A worker thread without an event loop schedules the task on a
+        running Panel server. If no server is running, this raises
+        `RuntimeError`.
+
         Parameters
         ----------
         name: str
@@ -1249,72 +1459,93 @@ class _state(param.Parameterized):
           config.nthreads to be set).
         """
         key = f"{os.getpid()}_{name}"
-        if key in self._scheduled:
-            if callback is not self._scheduled[key][1]:
+        # The name is claimed before the task is set up, so concurrent
+        # calls, e.g. from the sessions of an app, schedule it once.
+        claim = _ScheduledTask(callback, threaded)
+        with self._scheduled_lock:
+            existing = self._scheduled.setdefault(key, claim)
+        if existing is not claim:
+            if callback is not existing.callback:
                 self.param.warning(
                     "A separate task was already scheduled under the "
                     f"name {name!r}. The new task will be ignored. If "
                     "you want to replace the existing task cancel it "
                     f"with `state.cancel_task({name!r})` before adding "
-                    "adding a new task under the same name."
+                    "a new task under the same name."
                 )
             return
-        if getattr(callback, '__module__', '').startswith('bokeh_app_'):
-            raise RuntimeError(
-                "Cannot schedule a task from within the context of an "
-                "application. Either import the task callback from a "
-                "separate module or schedule the task from a setup "
-                "script that you provide to `panel serve` using the "
-                "--setup commandline argument."
-            )
-        if cron is None:
-            if isinstance(period, str):
-                period_str, period = period, parse_timedelta(period)
-                if period is None:
-                    raise ValueError(
-                        f"Could not parse period {period_str!r}. Express it "
-                        "as a number followed by a unit, e.g. '1w', '1d', "
-                        "'1.5h', '30m', '1s', or pass a datetime.timedelta."
-                    )
-            if period is not None and period <= dt.timedelta(0):
-                raise ValueError(
-                    f"The period of a scheduled task must be positive, got {period!r}."
-                )
-            def dgen():
-                if isinstance(at, Iterator):
-                    while True:
-                        new = next(at)
-                        yield new.timestamp()
-                elif callable(at):
-                    while True:
-                        new = at(dt.datetime.now(dt.timezone.utc).replace(tzinfo=None))
-                        if new is None:
-                            raise StopIteration
-                        yield new.replace(tzinfo=dt.timezone.utc).astimezone().timestamp()
-                elif period is None:
-                    yield at.timestamp()
-                    raise StopIteration
-                new_time = at or dt.datetime.now()
-                while True:
-                    yield new_time.timestamp()
-                    new_time += period
-            diter = dgen()
-        elif isinstance(at, Iterator) or callable(at):
-            raise ValueError(
-                "When scheduling a task with croniter the at value must "
-                "be a concrete datetime value."
-            )
-        else:
-            from croniter import croniter
-            base = dt.datetime.now(dt.timezone.utc) if at is None else at
-            diter = croniter(cron, base)
-        now = dt.datetime.now().timestamp()
         try:
-            call_time_seconds = (next(diter) - now)
-        except StopIteration:
-            return
-        self._scheduled[key] = (diter, callback)
-        self._call_later(call_time_seconds, partial(self._scheduled_cb, key, threaded))
+            if getattr(callback, '__module__', '').startswith('bokeh_app_'):
+                raise RuntimeError(
+                    "Cannot schedule a task from within the context of an "
+                    "application. Either import the task callback from a "
+                    "separate module or schedule the task from a setup "
+                    "script that you provide to `panel serve` using the "
+                    "--setup commandline argument."
+                )
+            if cron is None:
+                if isinstance(period, str):
+                    period_str, period = period, parse_timedelta(period)
+                    if period is None:
+                        raise ValueError(
+                            f"Could not parse period {period_str!r}. Express it "
+                            "as a number followed by a unit, e.g. '1w', '1d', "
+                            "'1.5h', '30m', '1s', or pass a datetime.timedelta."
+                        )
+                if period is not None and period <= dt.timedelta(0):
+                    raise ValueError(
+                        f"The period of a scheduled task must be positive, got {period!r}."
+                    )
+                def dgen():
+                    if isinstance(at, Iterator):
+                        for new in at:
+                            yield new.timestamp()
+                        return
+                    elif callable(at):
+                        while True:
+                            new = at(dt.datetime.now(dt.timezone.utc).replace(tzinfo=None))
+                            if new is None:
+                                return
+                            yield new.replace(tzinfo=dt.timezone.utc).astimezone().timestamp()
+                    elif period is None:
+                        yield at.timestamp()
+                        return
+                    new_time = at or dt.datetime.now()
+                    while True:
+                        yield new_time.timestamp()
+                        new_time += period
+                diter = dgen()
+            elif isinstance(at, Iterator) or callable(at):
+                raise ValueError(
+                    "When scheduling a task with croniter the at value must "
+                    "be a concrete datetime value."
+                )
+            else:
+                from croniter import croniter
+                base = dt.datetime.now(dt.timezone.utc) if at is None else at
+                diter = croniter(cron, base)
+            now = dt.datetime.now().timestamp()
+            try:
+                call_time_seconds = (next(diter) - now)
+            except StopIteration:
+                call_time_seconds = None
+            with self._scheduled_lock:
+                if self._scheduled.get(key) is not claim:
+                    # Cancelled while it was set up
+                    return
+                if call_time_seconds is None:
+                    del self._scheduled[key]
+                    return
+                # A process-wide task must not inherit the scheduling session.
+                self._call_later(
+                    call_time_seconds, partial(self._scheduled_cb, key, claim.token), context=Context()
+                )
+                claim.times = diter
+        except BaseException:
+            with self._scheduled_lock:
+                if self._scheduled.get(key) is claim:
+                    del self._scheduled[key]
+            raise
 
     def sync_busy(self, indicator: BooleanIndicator) -> None:
         """
@@ -1328,22 +1559,25 @@ class _state(param.Parameterized):
         if not isinstance(indicator.param.value, param.Boolean):
             raise ValueError("Busy indicator must have a value parameter"
                              "of Boolean type.")
-        if indicator not in self._indicators:
-            self._indicators.append(indicator)
+        with self._busy_lock:
+            if indicator not in self._indicators:
+                self._indicators.append(indicator)
+
+    @property
+    def _cell_outputs(self) -> defaultdict[Hashable, list[t.Any]]:
+        outputs = self._cell_outputs_run.get()
+        return self._cell_outputs_default if outputs is None else outputs
 
     #----------------------------------------------------------------
     # Public Properties
     #----------------------------------------------------------------
 
     def _decode_cookie(self, cookie_name, cookie=None):
-        from tornado.web import decode_signed_value
-
-        from ..config import config
         cookie = self.cookies.get(cookie_name)
         if cookie is None:
             return None
-        cookie = decode_signed_value(config.cookie_secret, cookie_name, cookie)
-        return self._decrypt_cookie(cookie)
+        cookie = self._decode_signed(cookie_name, cookie)
+        return None if cookie is None else self._decrypt_cookie(cookie)
 
     def _decrypt_cookie(self, cookie):
         if self.encryption is None:
@@ -1355,8 +1589,10 @@ class _state(param.Parameterized):
         """
         Returns the OAuth access_token if enabled.
         """
-        if self.user in self._oauth_user_overrides and 'access_token' in self._oauth_user_overrides[self.user]:
-            return self._oauth_user_overrides[self.user]['access_token']
+        user = self.user
+        overrides = self._oauth_user_overrides.get(user) if user is not None else None
+        if overrides and 'access_token' in overrides:
+            return overrides['access_token']
         access_token = self._decode_cookie('access_token')
         if not access_token:
             return None
@@ -1388,19 +1624,38 @@ class _state(param.Parameterized):
         app_url = app_url[1:] if app_url.startswith('/') else app_url
         return urljoin(self.base_url, app_url)
 
+    def _get_or_create(
+        self, registry: WeakKeyDictionary[Document, T], doc: Document, factory: Callable[[], T]
+    ) -> T:
+        """
+        Create the object once per document. The factory holds the document's
+        initialization lock, so it must not wait for other session threads.
+        """
+        obj = registry.get(doc)
+        if obj is not None:
+            return obj
+        lock = self._document_locks.get(doc) or self._document_locks.setdefault(doc, threading.RLock())
+        with lock:
+            obj = registry.get(doc)
+            if obj is None:
+                obj = registry[doc] = factory()
+        return obj
+
     @property
     def browser_info(self) -> BrowserInfo | None:
         from ..config import config
         from .browser import BrowserInfo
-        if (config.browser_info and self.curdoc and self.curdoc.session_context and
-            self.curdoc not in self._browsers):
-            browser = self._browsers[self.curdoc] = BrowserInfo()
-        elif self.curdoc is None:
+        doc = self.curdoc
+        if config.browser_info and doc and doc.session_context:
+            browser = self._get_or_create(self._browsers, doc, BrowserInfo)
+        elif doc is None:
             if self._browser is None and config.browser_info:
-                _state._browser = BrowserInfo()
+                with self._singleton_lock:
+                    if self._browser is None:
+                        _state._browser = BrowserInfo()
             browser = self._browser  # type: ignore
         else:
-            browser = self._browsers.get(self.curdoc) if self.curdoc else None  # type: ignore
+            browser = self._browsers.get(doc)  # type: ignore
         return browser
 
     @property
@@ -1455,6 +1710,32 @@ class _state(param.Parameterized):
         else:
             self._base_url = value
 
+    def set_response_status(self, status: int) -> None:
+        """
+        Sets the HTTP status code of the response serving the page of the
+        current session, e.g. 404 when the app shows a page that does not
+        exist. The app is still rendered, so it can show its own page. It
+        has no effect once the page was served.
+
+        Parameters
+        ----------
+        status: int
+          The HTTP status code, e.g. 404. The response carries the page,
+          so it must be a status that allows a body, i.e. 200-599 other
+          than 204, 205 and 304.
+        """
+        doc = self.curdoc
+        if doc is None:
+            raise RuntimeError("The response status can only be set while serving a session.")
+        if not isinstance(status, int) or isinstance(status, bool) or not 100 <= status <= 599:
+            raise ValueError(f"The response status must be an HTTP status code, not {status!r}.")
+        if status < 200 or status in (204, 205, 304):
+            raise ValueError(
+                f"The response status {status} does not allow a body, so it cannot "
+                "be used for the response serving the page."
+            )
+        self._response_status[doc] = status
+
     @property
     def rel_path(self) -> str | None:
         rel_path = self._rel_path
@@ -1489,18 +1770,16 @@ class _state(param.Parameterized):
 
     @property
     def location(self) -> Location | None:
-        if self.curdoc and self.curdoc not in self._locations:
+        doc = self.curdoc
+        if doc is None:
+            return self._location
+
+        def create() -> Location:
             from .location import Location
-            if self.curdoc.session_context:
-                loc = Location.from_request(self.curdoc.session_context.request)
-            else:
-                loc = Location()
-            self._locations[self.curdoc] = loc
-        elif self.curdoc is None:
-            loc = self._location
-        else:
-            loc = self._locations.get(self.curdoc) if self.curdoc else None
-        return loc
+            if doc.session_context:
+                return Location.from_request(doc.session_context.request)
+            return Location()
+        return self._get_or_create(self._locations, doc, create)
 
     @property
     def log_terminal(self):
@@ -1522,30 +1801,79 @@ class _state(param.Parameterized):
         if self.curdoc is None:
             return self._notification
 
-        is_session = (self.curdoc.session_context is not None or self._is_pyodide)
-        if self.curdoc in self._notifications:
-            return self._notifications[self.curdoc]
+        doc = self.curdoc
+        is_session = (doc.session_context is not None or self._is_pyodide)
+        notifications = self._notifications.get(doc)
+        if notifications is not None:
+            return notifications
 
         from panel.config import config
         if not (config.notifications and is_session):
             return None if is_session else self._notification
 
-        js_events = self._notification_js_events()
+        def create() -> NotificationAreaBase:
+            return self._notification_area_type()(js_events=self._notification_js_events())
+        return self._get_or_create(self._notifications, doc, create)
 
+    def _notification_area_type(self) -> type[NotificationAreaBase]:
+        """
+        The notification area type for the current session, which is the one
+        its design declares or otherwise the default.
+        """
+        from panel.config import config
+        area_type = getattr(config.design, '_notification_area', None)
+        if area_type is not None:
+            return area_type
         if _state._notification_type is None:
             from panel.io.notifications import NotificationArea
-            _state._notification_type = NotificationArea
-        notifications = _state._notification_type(js_events=js_events)
-        self._notifications[self.curdoc] = notifications
-        return notifications
+            return NotificationArea
+        return _state._notification_type
+
+    def _resolve_notifications(self) -> NotificationAreaBase | None:
+        """
+        Returns the session's notification area, replacing it if it does not
+        match the session's design. The area is often created before the
+        design is selected, e.g. when the application configures it before
+        creating any components, so this is resolved again at render time.
+        """
+        notifications = self.notifications
+        if notifications is None or self.curdoc is None:
+            return notifications
+        area_type = self._notification_area_type()
+        if isinstance(notifications, area_type):
+            return notifications
+        from panel.io.notifications import Notification, NotificationAreaBase
+        params = {
+            k: v for k, v in notifications.param.values().items()
+            if k in NotificationAreaBase.param and k not in ('name', 'notifications')
+        }
+        resolved = area_type(**params)
+        for notification in list(notifications.notifications):
+            values = notification if isinstance(notification, dict) else notification.param.values()
+            if values.get('_destroyed'):
+                continue
+            replacement = resolved.send(
+                values.get('message', ''), values.get('duration', 3000),
+                values.get('notification_type'), values.get('background'),
+                values.get('icon')
+            )
+            if (
+                isinstance(notification, Notification) and isinstance(replacement, Notification)
+                and replacement is not notification
+            ):
+                notification._replace(replacement)
+        self._notifications[self.curdoc] = resolved
+        return resolved
 
     @property
     def refresh_token(self) -> str | None:
         """
         Returns the OAuth refresh_token if enabled and available.
         """
-        if self.user in self._oauth_user_overrides and 'refresh_token' in self._oauth_user_overrides:
-            return self._oauth_user_overrides[self.user]['refresh_token']
+        user = self.user
+        overrides = self._oauth_user_overrides.get(user) if user is not None else None
+        if overrides and 'refresh_token' in overrides:
+            return overrides['refresh_token']
         refresh_token = self._decode_cookie('refresh_token')
         if not refresh_token:
             return None
@@ -1602,44 +1930,78 @@ class _state(param.Parameterized):
     @property
     def template(self) -> BaseTemplate | None:
         from ..config import config
-        if self.curdoc and self.curdoc in self._templates:
-            return self._templates[self.curdoc]
-        elif self.curdoc is None and self._template:
-            return self._template
-        template = config.template(theme=config.theme)  # type: ignore[operator]
-        if not config.design:
-            config.design = template.design
-        if self.curdoc is None:
-            _state._template = template
-        else:
-            self._templates[self.curdoc] = template
-        return template
+        doc = self.curdoc
+
+        def create() -> BaseTemplate:
+            template = config.template(theme=config.theme)  # type: ignore[operator]
+            if not config.design:
+                config.design = template.design
+            return template
+
+        if doc is not None:
+            return self._get_or_create(self._templates, doc, create)
+        if self._template is None:
+            with self._singleton_lock:
+                if self._template is None:
+                    _state._template = create()
+        return self._template
+
+    def _decode_signed(self, name: str, value: str) -> bytes | None:
+        from tornado.web import decode_signed_value
+
+        from ..config import config
+        if not config.cookie_secret:
+            return None
+        # Accept every cookie the auth provider accepts (it uses oauth_expiry)
+        # without expiring sessions sooner than Tornado's 31 day default.
+        max_age = max(31, config.oauth_expiry)
+        return decode_signed_value(config.cookie_secret, name, value, max_age_days=max_age)
+
+    def _signed_user(self, cookies: dict[str, str]) -> str | None:
+        user = cookies.get('user')
+        decoded = None if user is None else self._decode_signed('user', user)
+        return None if decoded is None else decoded.decode('utf-8')
+
+    def _is_guest(self, request: t.Any) -> bool:
+        """
+        Whether the request identifies a guest, which requires a guest
+        cookie signed by the server, guest access to cover the request
+        path and no authenticated user.
+        """
+        from ..auth import BasicAuthProvider
+        from ..config import config
+        cookies = request.cookies if request is not None else {}
+        guest = cookies.get('is_guest')
+        if not guest or self._signed_user(cookies) is not None:
+            return False
+        if not config.oauth_optional:
+            path = (getattr(request, 'uri', None) or '').split('?', 1)[0]
+            if not any(
+                BasicAuthProvider._guest_endpoint_covers(gep, path)
+                for gep in config.oauth_guest_endpoints or []
+            ):
+                return False
+        return self._decode_signed('is_guest', guest) is not None
+
+    @property
+    def _session_request(self) -> t.Any:
+        return self.curdoc.session_context.request if self.curdoc and self.curdoc.session_context else None
 
     @property
     def user(self) -> str | None:
         """
         Returns the OAuth user if enabled.
         """
-        from tornado.web import decode_signed_value
-
-        from ..config import config
-        is_guest = self.cookies.get('is_guest')
-        if is_guest:
+        if self._is_guest(self._session_request):
             return "guest"
-
-        user = self.cookies.get('user')
-        if user is None or config.cookie_secret is None:
-            return None
-        decoded = decode_signed_value(config.cookie_secret, 'user', user)
-        return None if decoded is None else decoded.decode('utf-8')
+        return self._signed_user(self.cookies)
 
     @property
     def user_info(self) -> dict[str, t.Any] | None:
         """
         Returns the OAuth user information if enabled.
         """
-        is_guest = self.cookies.get('is_guest')
-        if is_guest:
+        if self._is_guest(self._session_request):
             return {"user": "guest", "username": "guest"}
         id_token = self._decode_cookie('id_token')
         if id_token is None:

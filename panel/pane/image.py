@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import codecs
+import re
 import struct
 import typing as t
 
@@ -26,6 +28,36 @@ if t.TYPE_CHECKING:
 
 _tasks: set = set()
 
+# Possessive quantifiers keep matching linear on text that isn't SVG
+_SVG_PROLOG_RE = re.compile(
+    r'(?:\s++|<!--.*?-->|<\?.*?\?>|<!DOCTYPE\s[^>\[]*+(?:\[.*?\])?\s*>)*+<svg(?=[\s/>:])',
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _svg_encoding(data: bytes) -> str:
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return 'utf-32'
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return 'utf-16'
+    if data.startswith(b'<\x00?\x00'):
+        return 'utf-16-le'
+    if data.startswith(b'\x00<\x00?'):
+        return 'utf-16-be'
+    declaration = re.match(rb'''<\?xml\s[^?>]*?\bencoding\s*=\s*["']([a-zA-Z][\w.-]*)["']''', data)
+    return declaration[1].decode('ascii') if declaration else 'utf-8'
+
+
+def _decode_svg(data: str | bytes) -> str | None:
+    if isinstance(data, bytes):
+        try:
+            data = data.decode(_svg_encoding(data))
+        except (LookupError, UnicodeError):
+            return None
+    if isinstance(data, str) and _SVG_PROLOG_RE.match(data.lstrip('\ufeff \t\r\n')):
+        return data
+    return None
+
 
 class FileBase(HTMLBasePane):
 
@@ -36,11 +68,15 @@ class FileBase(HTMLBasePane):
 
     _extensions: t.ClassVar[None | tuple[str, ...]] = None
 
+    _location_unsyncable_params: t.ClassVar[frozenset[str]] = frozenset({'object', 'embed'})
+
     _rename: t.ClassVar[Mapping[str, str | None]] = {'embed': None}
 
     _rerender_params: t.ClassVar[list[str]] = [
         'embed', 'object', 'styles', 'width', 'height'
     ]
+
+    _validate_on_update: t.ClassVar[bool] = True
 
     __abstract = True
 
@@ -50,6 +86,8 @@ class FileBase(HTMLBasePane):
         super().__init__(object=object, **params)
 
     def _type_error(self, object):
+        if isinstance(object, PurePath):
+            object = str(object)
         if isinstance(object, str):
             raise ValueError(
                 f"{type(self).__name__} pane cannot parse string that "
@@ -452,16 +490,16 @@ class SVG(ImageBase):
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
         return (super().applies(object) or
-                (isinstance(object, str) and object.lstrip().startswith('<svg')))
+                (isinstance(object, (str, bytes)) and _decode_svg(object) is not None))
 
     def _type_error(self, object):
-        if isinstance(object, str):
+        if isinstance(object, (str, PurePath)):
             raise ValueError(f"{type(self).__name__} pane cannot parse string that is not a filename, "
                              "URL or a SVG XML contents.")
         super()._type_error(object)
 
     def _data(self, obj):
-        if (isinstance(obj, str) and obj.lstrip().startswith('<svg')):
+        if isinstance(obj, str) and _decode_svg(obj) is not None:
             return obj
         return super()._data(obj)
 
@@ -471,7 +509,7 @@ class SVG(ImageBase):
     def _transform_object(self, obj: t.Any) -> dict[str, t.Any]:
         width, height = self.width, self.height
         w, h = self._img_dims(width, height)
-        if self.embed or (isfile(obj) or (isinstance(obj, str) and obj.lstrip().startswith('<svg'))
+        if self.embed or (isfile(obj) or (isinstance(obj, str) and _decode_svg(obj) is not None)
                           or not isinstance(obj, (str, PurePath))):
             data = self._data(obj)
         elif isinstance(obj, PurePath):
@@ -481,14 +519,15 @@ class SVG(ImageBase):
 
         if data is None:
             return dict(object='<img></img>')
+        svg = _decode_svg(data)
+        if svg is None:
+            raise ValueError(f"{type(self).__name__} pane data is not valid SVG ({obj!r}).")
         if self.encode:
             ws = f' width: {w};' if w else ''
             hs = f' height: {h};' if h else ''
             object_fit = "contain" if self.fixed_aspect else "fill"
-            data = f'<img src="{self._b64(data)}" style="max-width: 100%; max-height: 100%; object-fit: {object_fit};{ws}{hs}"></img>'
-        if isinstance(data, bytes):
-            data = data.decode('utf-8')
-        return dict(width=width, height=height, text=escape(data))
+            svg = f'<img src="{self._b64(data)}" style="max-width: 100%; max-height: 100%; object-fit: {object_fit};{ws}{hs}"></img>'
+        return dict(width=width, height=height, text=escape(svg))
 
 
 class PDF(FileBase):
@@ -519,7 +558,10 @@ class PDF(FileBase):
 
     @classmethod
     def _imgshape(cls, data):
-        assert data.startswith(b'%PDF-')
+        if not isinstance(data, bytes):
+            data = data.encode('utf-8')
+        if not data.startswith(b'%PDF-'):
+            raise ValueError("Data is not a valid PDF document")
         return 0, 0
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
@@ -533,8 +575,12 @@ class PDF(FileBase):
         elif self.embed or not isurl(obj):
             # This is handled by the Typescript Bokeh model to be able to render large PDF files (>2MB).
             data = self._data(obj)
+            if data is None:
+                return dict(object='<embed></embed>')
             if not isinstance(data, bytes):
                 data = data.encode('utf-8')
+            if not data.startswith(b'%PDF-'):
+                raise ValueError(f"{type(self).__name__} pane data is not a valid PDF document ({obj!r}).")
             # Chromium does not render PDFs from data: URLs so the client
             # has to convert local data to a blob: URL regardless of embed.
             return dict(text=base64.b64encode(data).decode("utf-8"), embed=True)

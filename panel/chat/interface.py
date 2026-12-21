@@ -10,20 +10,25 @@ import typing as t
 
 from dataclasses import dataclass
 from functools import partial
+from html import escape
 from io import BytesIO
 
 import param
 
+from param.parameterized import _syncing
+
 from ..io.resources import CDN_DIST
-from ..layout import Row, Tabs
+from ..layout import Column, Row, Tabs
 from ..layout.base import ListLike, NamedListLike
 from ..pane.image import ImageBase
+from ..pane.markup import HTML
 from ..widgets.base import WidgetBase
 from ..widgets.button import Button
+from ..widgets.icon import ButtonIcon
 from ..widgets.input import FileInput, TextInput
 from .feed import CallbackState, ChatFeed
 from .input import ChatAreaInput
-from .message import ChatMessage, _FileInputMessage
+from .message import ChatMessage, _FileInputMessage, _render_text
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
@@ -185,6 +190,10 @@ class ChatInterface(ChatFeed):
         elif not isinstance(widgets, list):
             params["widgets"] = [widgets]
         active = params.pop("active", None)
+        self._auto_send_watchers: list[param.parameterized.Watcher] = []
+        self._blocked_enter: dict[WidgetBase, bool] = {}
+        self._disabled_enter_watchers: dict[WidgetBase, param.parameterized.Watcher] = {}
+
         super().__init__(*objects, **params)
         self._default_input_widget = default_widget
 
@@ -196,10 +205,59 @@ class ChatInterface(ChatFeed):
         self._init_widgets()
         if active is not None:
             self.active = active
+        queued_display = self._init_queued_display()
         self._card.param.update(
-            objects=self._card.objects + [self._input_container],
+            objects=[
+                *self._card.objects,
+                *([queued_display] if queued_display is not None else []),
+                self._input_container,
+            ],
             css_classes=["chat-interface"],
         )
+
+    def _init_queued_display(self) -> Viewable | None:
+        """
+        Creates the list of queued messages shown above the input.
+        """
+        self._queued_rows: dict[str, Row] = {}
+        self._queued_display = Column(
+            css_classes=["chat-interface-queued"],
+            stylesheets=self._stylesheets,
+            sizing_mode="stretch_width",
+            margin=(0, 5),
+            visible=False,
+        )
+        self.param.watch(self._update_queued_display, "queued")
+        return self._queued_display
+
+    def _remove_queued_on_click(self, id: str, event: param.parameterized.Event) -> None:
+        self.remove_queued(id)
+
+    def _update_queued_display(self, event: param.parameterized.Event):
+        rows = {}
+        for entry in self.queued:
+            preview = entry.value.file_name if isinstance(entry.value, _FileInputMessage) else entry.text
+            label = f"<b>Queued</b>&nbsp; {escape(str(preview or ''))}"
+            row = self._queued_rows.get(entry.id)
+            if row is not None:
+                text = row.objects[0]
+                if text.object != label:
+                    text.object = label
+                rows[entry.id] = row
+                continue
+
+            remove = ButtonIcon(
+                icon="x", description="Remove queued message", size="1em",
+                margin=(0, 5), align="center",
+            )
+            remove.on_click(partial(self._remove_queued_on_click, entry.id))
+            text = HTML(
+                label, sizing_mode="stretch_width", margin=(0, 5),
+                styles={"opacity": "0.65", "font-size": "0.9em"},
+            )
+            rows[entry.id] = Row(text, remove, sizing_mode="stretch_width", margin=0)
+        self._queued_rows = rows
+        self._queued_display.param.update(objects=list(rows.values()), visible=bool(rows))
 
     def _link_disabled_loading(self, obj: Viewable):
         """
@@ -291,20 +349,30 @@ class ChatInterface(ChatFeed):
         The input widgets.
         """
         self._init_button_data()
+        for watcher in self._auto_send_watchers:
+            watcher.remove()
+        self._auto_send_watchers.clear()
+        for watcher in self._disabled_enter_watchers.values():
+            watcher.remove()
+        self._disabled_enter_watchers.clear()
         widgets = self.widgets
         if isinstance(self.widgets, WidgetBase):
             widgets = [self.widgets]
 
         self._widgets = {}
-        new_widgets = []
         for widget in widgets:
             if isinstance(widget, type):  # check if instantiated
                 widget = widget()
             label = getattr(widget, "label", "") or ""
             key = label or widget.__class__.__name__
-            if self._widgets.get(key) is not widget:
-                self._widgets[key] = widget
-                new_widgets.append(widget)
+            self._widgets[key] = widget
+
+        for widget in list(self._blocked_enter):
+            if widget not in self._widgets.values():
+                self._restore_widget_disabled_enter(widget)
+        for widget in self._widgets.values():
+            if isinstance(widget, self._input_type) and "disabled_enter" in widget.param:
+                self._watch_disabled_enter(widget)
 
         sizing_mode = self.sizing_mode
         if sizing_mode is not None:
@@ -324,19 +392,13 @@ class ChatInterface(ChatFeed):
             # the send button
             # note, explicitly not isinstance because
             # TextAreaInput will trigger auto send!
-            auto_send = (
-                isinstance(widget, tuple(self.auto_send_types)) or
-                type(widget) in (TextInput, self._input_type)
-            )
-            if auto_send and widget in new_widgets:
+            if self._is_auto_send(widget):
                 callback = partial(self._button_data["send"].callback, self)
-                widget.param.watch(callback, "value")
+                self._auto_send_watchers.append(widget.param.watch(callback, "value"))
             widget.param.update(
                 sizing_mode="stretch_width",
                 css_classes=["chat-interface-input-widget"]
             )
-            if isinstance(widget, self._input_type) and not self.adaptive:
-                self.link(widget, disabled="disabled_enter")
 
             self._buttons = {}
             for button_data in self._button_data.values():
@@ -358,7 +420,7 @@ class ChatInterface(ChatFeed):
                     align="center",
                     visible=visible
                 )
-                if action != "stop" and not (action == "send" and self.adaptive):
+                if action not in ("stop", "send"):
                     self._link_disabled_loading(button)
                 if button_data.callback:
                     callback = partial(button_data.callback, self)
@@ -396,6 +458,7 @@ class ChatInterface(ChatFeed):
 
         self._input_container.objects = [input_layout]
         self._input_layout = input_layout
+        self._update_busy_controls()
 
     def _wrap_callbacks(
         self,
@@ -438,9 +501,9 @@ class ChatInterface(ChatFeed):
         """
         Send the input when the user presses Enter.
         """
-        # In adaptive mode, allow sending even when disabled (to interrupt ongoing callbacks)
-        # In normal mode, wait until the chat feed's callback is done executing
-        if self.disabled and not self.adaptive:
+        # In interrupt and queue mode, allow sending while the callback runs
+        # In block mode, wait until the chat feed's callback is done executing
+        if self.disabled and self.when_busy == "block":
             return
 
         active_widget = self.active_widget
@@ -469,7 +532,12 @@ class ChatInterface(ChatFeed):
         else:
             return  # no message entered
         self._reset_button_data()
-        self.send(value=value, user=self.user, avatar=self.avatar, respond=True)
+        send_kwargs: dict[str, t.Any] = {}
+        if isinstance(value, str):
+            send_kwargs["renderers"] = [*self.renderers, _render_text]
+        self.send(
+            value=value, user=self.user, avatar=self.avatar, respond=True, **send_kwargs
+        )
 
     def _click_stop(
         self,
@@ -671,16 +739,94 @@ class ChatInterface(ChatFeed):
             messages, role_names, default_role, custom_serializer, **serialize_kwargs
         )
 
+    def _is_auto_send(self, widget: WidgetBase) -> bool:
+        return (
+            isinstance(widget, tuple(self.auto_send_types)) or
+            type(widget) in (TextInput, self._input_type)
+        )
+
+    def _watch_disabled_enter(self, widget: WidgetBase) -> None:
+        self._disabled_enter_watchers[widget] = widget.param.watch(
+            self._on_widget_disabled_enter, "disabled_enter", onlychanged=False,
+        )
+
+    def _set_widget_disabled_enter(self, widget: WidgetBase, value: bool) -> None:
+        # A queued watcher may run after the internal write has returned.
+        watcher = self._disabled_enter_watchers.pop(widget, None)
+        if watcher is not None:
+            watcher.remove()
+        try:
+            with _syncing(widget, ["disabled_enter"]):
+                widget.disabled_enter = value  # type: ignore[attr-defined]
+        finally:
+            if watcher is not None:
+                self._watch_disabled_enter(widget)
+
+    def _restore_widget_disabled_enter(self, widget: WidgetBase) -> None:
+        user_val = self._blocked_enter.pop(widget)
+        if widget.disabled_enter != user_val:  # type: ignore[attr-defined]
+            self._set_widget_disabled_enter(widget, user_val)
+
+    def _on_widget_disabled_enter(self, event: param.parameterized.Event) -> None:
+        widget = event.obj
+        if widget in self._blocked_enter:
+            self._blocked_enter[widget] = event.new
+            if not event.new:
+                self._set_widget_disabled_enter(widget, True)
+        elif self.when_busy == "interrupt":
+            self._sync_send_stop_visibility()
+
+    def _sync_send_stop_visibility(self):
+        send_data = self._button_data.get("send")
+        stop_data = self._button_data.get("stop")
+        if send_data is None or stop_data is None:
+            return
+        busy_states = (CallbackState.RUNNING, CallbackState.GENERATING)
+        is_busy = (
+            self._callback_state in busy_states
+            or (self._callback_future is not None and not self._callback_future.done())
+        )
+        stop_visible = self.show_stop and is_busy
+        widgets = list(self._widgets.values())
+        for index, button in enumerate(send_data.buttons):
+            if not stop_visible or self.when_busy == "queue":
+                send_visible = self.show_send
+            elif self.when_busy == "interrupt":
+                widget = widgets[index] if index < len(widgets) else None
+                send_visible = self.show_send and widget is not None and (
+                    not self._is_auto_send(widget)
+                    or bool(getattr(widget, "disabled_enter", False))
+                )
+            else:
+                send_visible = False
+            with _syncing(button, ["visible"]):
+                button.visible = send_visible
+        for button in stop_data.buttons:
+            button.visible = stop_visible
+
+    @param.depends("disabled", "loading", "when_busy", "show_stop", watch=True)
+    def _update_busy_controls(self):
+        block = self.when_busy == "block"
+        busy_block = self.disabled and block
+        for widget in self._widgets.values():
+            if not (isinstance(widget, self._input_type) and "disabled_enter" in widget.param):
+                continue
+            if busy_block:
+                self._blocked_enter.setdefault(widget, widget.disabled_enter)  # type: ignore[attr-defined]
+                if not widget.disabled_enter:  # type: ignore[attr-defined]
+                    self._set_widget_disabled_enter(widget, True)
+            elif widget in self._blocked_enter:
+                self._restore_widget_disabled_enter(widget)
+        send_data = self._button_data.get("send")
+        if send_data is not None:
+            for button in send_data.buttons:
+                button.disabled = busy_block
+                button.loading = self.loading and block
+        self._sync_send_stop_visibility()
+
     @param.depends("_callback_state", watch=True)
     async def _update_input_disabled(self):
-        busy_states = (CallbackState.RUNNING, CallbackState.GENERATING)
-        has_callback_future = self._callback_future and self._callback_future.done()
-        if not self.show_stop or (self._callback_state not in busy_states and has_callback_future):
-            self._buttons["send"].visible = True
-            self._buttons["stop"].visible = False
-        else:
-            self._buttons["send"].visible = False
-            self._buttons["stop"].visible = True
+        self._sync_send_stop_visibility()
 
     async def _cleanup_response(self):
         """

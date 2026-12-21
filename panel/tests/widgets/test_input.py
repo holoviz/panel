@@ -1,4 +1,7 @@
+import logging
+
 from datetime import date, datetime, time as dt_time
+from io import StringIO
 from pathlib import Path
 
 import numpy as np
@@ -8,12 +11,13 @@ import pytest
 from bokeh.models.widgets import FileInput as BkFileInput
 
 from panel import config
+from panel.io.logging import panel_log_handler
 from panel.models.widgets import EnterEvent
 from panel.widgets import (
     ArrayInput, Checkbox, ColorPicker, DatePicker, DateRangePicker,
     DatetimeInput, DatetimePicker, DatetimeRangeInput, DatetimeRangePicker,
-    FileInput, FloatInput, IntInput, LiteralInput, PasswordInput, StaticText,
-    TextAreaInput, TextInput, TimePicker,
+    DatetimeRangeSlider, FileInput, FloatInput, IntInput, LiteralInput,
+    PasswordInput, StaticText, TextAreaInput, TextInput, TimePicker,
 )
 
 
@@ -188,6 +192,119 @@ def test_datetime_range_picker(document, comm):
         datetime_range_picker._process_events({'value': '2018-09-10 00:00:01'})
 
 
+@pytest.mark.parametrize('convert', [lambda v: v, lambda v: v.date(), np.datetime64], ids=['datetime', 'date', 'numpy'])
+@pytest.mark.parametrize('old_bounds,new_bounds', [
+    ((2024, 2024), (2024, 2025)),
+    ((2024, 2024), (2023, 2024)),
+    ((2024, 2024), (2025, 2025)),
+    ((2024, 2024), (2023, 2023)),
+    ((2023, 2025), (2024, 2024)),
+], ids=['extend-end', 'extend-start', 'shift-forward', 'shift-backward', 'shrink'])
+def test_datetime_range_picker_update_bounds_and_value(document, comm, convert, old_bounds, new_bounds):
+    start = datetime(old_bounds[0], 1, 1)
+    end = datetime(old_bounds[1], 12, 31)
+    new_start = datetime(new_bounds[0], 1, 1)
+    new_end = datetime(new_bounds[1], 12, 31)
+    picker = DatetimeRangePicker(
+        start=convert(start), end=convert(end), value=(convert(start), convert(end))
+    )
+    model = picker.get_root(document, comm=comm)
+
+    picker.param.update(
+        start=convert(new_start), end=convert(new_end), value=(convert(new_start), convert(new_end))
+    )
+
+    assert picker.value == (convert(new_start), convert(new_end))
+    assert picker.param.value.bounds == (new_start, new_end)
+    assert model.min_date == new_start.isoformat()
+    assert model.max_date == new_end.isoformat()
+    assert model.value == f'{new_start:%Y-%m-%d %H:%M:%S} to {new_end:%Y-%m-%d %H:%M:%S}'
+
+
+@pytest.mark.parametrize('bound', ['start', 'end'])
+def test_datetime_range_picker_invalid_batched_value(document, comm, bound):
+    start = datetime(2024, 1, 1)
+    end = datetime(2024, 12, 31)
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+    model = picker.get_root(document, comm=comm)
+    new_bound = datetime(2023, 1, 1) if bound == 'start' else datetime(2025, 12, 31)
+    outside = datetime(2022, 1, 1) if bound == 'start' else datetime(2026, 12, 31)
+    value = (outside, end) if bound == 'start' else (start, outside)
+
+    with pytest.raises(ValueError):
+        picker.param.update(**{bound: new_bound, 'value': value})
+
+    assert picker.value == (start, end)
+    assert model.value == '2024-01-01 00:00:00 to 2024-12-31 00:00:00'
+
+
+def test_datetime_range_picker_temporary_bounds_and_value():
+    start, end = datetime(2024, 1, 1), datetime(2024, 12, 31)
+    new_start, new_end = datetime(2025, 1, 1), datetime(2025, 12, 31)
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+
+    with picker.param.update(start=new_start, end=new_end, value=(new_start, new_end)):
+        assert picker.value == (new_start, new_end)
+
+    assert picker.value == (start, end)
+    assert picker.param.value.bounds == (start, end)
+
+
+@pytest.mark.parametrize('value', [
+    (datetime(2023, 1, 1), datetime(2024, 12, 31)),
+    (datetime(2024, 1, 1), datetime(2025, 12, 31)),
+])
+def test_datetime_range_picker_rejects_outside_value(value):
+    start, end = datetime(2024, 1, 1), datetime(2024, 12, 31)
+    with pytest.raises(ValueError):
+        DatetimeRangePicker(start=start, end=end, value=value)
+
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+    with pytest.raises(ValueError):
+        picker.value = value
+    assert picker.value == (start, end)
+
+
+def test_datetime_range_picker_controls_follow_bounds():
+    start, end = datetime(2024, 1, 1), datetime(2024, 12, 31)
+    new_start, new_end = datetime(2025, 1, 1), datetime(2025, 12, 31)
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+    controls = picker.controls(parameters=['value'], jslink=False)
+    control = controls.select(DatetimeRangeSlider)[0]
+
+    picker.param.update(start=new_start, end=new_end, value=(new_start, new_end))
+
+    assert control.start == new_start
+    assert control.end == new_end
+    assert control.value == (new_start, new_end)
+
+
+def test_datetime_range_picker_bounds_are_per_instance():
+    start, end = datetime(2024, 1, 1), datetime(2024, 12, 31)
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+    other = picker.clone()
+    new_end = datetime(2025, 12, 31)
+
+    picker.param.update(end=new_end, value=(start, new_end))
+
+    assert other.value == (start, end)
+    assert other.param.value.bounds == (start, end)
+    assert picker.param.value.bounds == (start, new_end)
+
+
+def test_datetime_range_picker_value_before_bounds_is_rejected():
+    start, end = datetime(2024, 1, 1), datetime(2024, 12, 31)
+    new_end = datetime(2025, 12, 31)
+    picker = DatetimeRangePicker(start=start, end=end, value=(start, end))
+
+    with pytest.raises(ValueError):
+        picker.param.update(value=(start, new_end), end=new_end)
+
+    assert picker.value == (start, end)
+    assert picker.end == end
+    assert picker.param.value.bounds == (start, end)
+
+
 def test_time_picker(document, comm):
     time_picker = TimePicker(label='Time Picker', value=dt_time(hour=18), format='H:i K')
     assert time_picker.value == dt_time(hour=18)
@@ -348,11 +465,118 @@ def test_text_input_value_syncs_value_input_in_one_update(document, comm):
     # A Python-side value change carries value_input in the same update,
     # a frontend change leaves value_input to the frontend
     assert text._process_param_change({'value': 'X'}) == {'value': 'X', 'value_input': 'X'}
-    text._param__private.syncing.add('value')
-    try:
+    with param.parameterized._syncing(text, ['value']):
         assert text._process_param_change({'value': 'X'}) == {'value': 'X'}
-    finally:
-        text._param__private.syncing.discard('value')
+
+@pytest.fixture
+def panel_log(monkeypatch):
+    stream = StringIO()
+    monkeypatch.setattr(panel_log_handler, 'stream', stream)
+    return stream
+
+@pytest.fixture
+def panel_debug_log(panel_log, monkeypatch):
+    monkeypatch.setattr(panel_log_handler, 'level', logging.DEBUG)
+    return panel_log
+
+@pytest.mark.parametrize('prop', ['value', 'value_input'])
+def test_password_input_typed_value_not_logged(prop, document, comm, panel_debug_log):
+    password, text = PasswordInput(), TextInput()
+    for widget, typed in ((password, 'hunter2'), (text, 'visible')):
+        model = widget.get_root(document, comm=comm)
+        widget._comm_change(document, model.ref['id'], comm, None, prop, '', typed)
+
+    assert getattr(password, prop) == 'hunter2'
+    assert getattr(text, prop) == 'visible'
+    output = panel_debug_log.getvalue()
+    assert 'hunter2' not in output
+    assert f"{{'{prop}': '<redacted>'}}" in output
+    assert f"{{'{prop}': 'visible'}}" in output
+
+def test_password_input_redacts_dotted_property(document, comm, panel_debug_log):
+    password = PasswordInput()
+    password.child = TextInput()
+    model = password.get_root(document, comm=comm)
+    password._comm_change(document, model.id, comm, 'child', 'value', '', 'hunter2')
+
+    assert password.child.value == 'hunter2'
+    assert 'hunter2' not in panel_debug_log.getvalue()
+    assert "'child.value': '<redacted>'" in panel_debug_log.getvalue()
+
+@pytest.mark.parametrize('events', [
+    {'value': 'hunter2'},
+    {'value': 'hunter2', 'value_input': 'hunter2', 'placeholder': 'PIN'},
+], ids=['single', 'batch'])
+def test_password_input_value_not_logged_when_callback_fails(events, document, comm, panel_log):
+    password = PasswordInput()
+    password.get_root(document, comm=comm)
+    password.param.watch(lambda event: int(event.new), 'value')
+
+    with pytest.raises(RuntimeError, match='ValueError'):
+        password._process_events(events)
+
+    output = panel_log.getvalue()
+    assert output.count('Callback failed') == 1
+    assert "'value': '<redacted>'" in output
+    assert 'ValueError' in output
+    assert 'Traceback' not in output
+    assert 'hunter2' not in output
+
+@pytest.mark.parametrize('failure', ['conversion', 'watcher'])
+def test_password_input_failure_safe_to_log(document, comm, panel_log, caplog, monkeypatch, failure):
+    """The default exception handler propagates failures to the caller's logger."""
+    password = PasswordInput()
+    model = password.get_root(document, comm=comm)
+    if failure == 'conversion':
+        def convert(events):
+            return {'value': int(events.pop('value'))}
+
+        monkeypatch.setattr(password, '_process_property_change', convert)
+    else:
+        password.param.watch(lambda event: int(event.new), 'value')
+
+    value = 'hunter2'
+    try:
+        password._comm_change(document, model.id, comm, None, 'value', '', value)
+    except RuntimeError:
+        logging.exception('Failed to process update')
+
+    assert 'Failed to process update' in caplog.text
+    assert 'RuntimeError' in caplog.text
+    assert 'ValueError' in caplog.text
+    assert value not in caplog.text
+    assert 'ValueError' in panel_log.getvalue()
+    assert value not in panel_log.getvalue()
+
+def test_text_input_callback_failure_keeps_traceback(document, comm, panel_log):
+    text = TextInput()
+    text.get_root(document, comm=comm)
+    text.param.watch(lambda event: int(event.new), 'value')
+
+    with pytest.raises(ValueError):
+        text._process_events({'value': 'visible'})
+
+    output = panel_log.getvalue()
+    assert output.count('Callback failed') == 1
+    assert 'Traceback' in output
+    assert "invalid literal for int() with base 10: 'visible'" in output
+
+def test_log_redacted_applies_to_renamed_properties(panel_debug_log):
+    class Secret(PasswordInput):
+
+        _rename = {'value_input': 'typed'}
+
+    secret = Secret()
+    secret._process_events({'value': 'hunter2', 'typed': 'hunter3', 'placeholder': 'shown'})
+
+    assert secret.value == 'hunter2'
+    assert secret.value_input == 'hunter3'
+    output = panel_debug_log.getvalue()
+    assert 'hunter2' not in output
+    assert 'hunter3' not in output
+    assert "'value': '<redacted>'" in output
+    assert "'typed': '<redacted>'" in output
+    assert "'placeholder': 'shown'" in output
 
 def test_color_picker_set_value_none(document, comm):
     picker = ColorPicker(value='#ff0000')

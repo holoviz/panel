@@ -16,7 +16,9 @@ from .state import state
 if t.TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from tornado.web import RequestHandler
+    from bokeh.server.request import ServerRequest
+    from tornado.httputil import HTTPServerRequest
+    from tornado.web import Application, RequestHandler
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +70,15 @@ def forwarded_prefix(headers: Mapping[str, str]) -> str:
     return ''
 
 
+def forwarded_proto(headers: Mapping[str, str]) -> str | None:
+    """
+    The protocol the client used, as declared by the ``X-Forwarded-Proto``
+    header, or None if it is missing or neither http nor https.
+    """
+    proto = (_header(headers, 'X-Forwarded-Proto') or '').lower()
+    return proto if proto in ('http', 'https') else None
+
+
 def forwarded_host(headers: Mapping[str, str]) -> str | None:
     """
     The host the client addressed, as declared by the ``X-Forwarded-Host``
@@ -80,6 +91,39 @@ def forwarded_host(headers: Mapping[str, str]) -> str | None:
         return host
     log.warning("Ignoring invalid %s header: %r", HOST_HEADER, host)
     return None
+
+
+def forwarded_uri(headers: Mapping[str, str]) -> str | None:
+    """The original request path supplied by a trusted reverse proxy."""
+    # Commas are part of the URI, not a list of proxy hops.
+    value = headers.get('X-Forwarded-Uri') or headers.get('x-forwarded-uri')
+    if not value:
+        return None
+    path = value.partition('?')[0]
+    checked_path = path[:-1] if path.endswith('/') and path != '/' else path
+    segments = path.split('/')
+    if (
+        value.isprintable() and '\\' not in value and '#' not in value
+        and (path == '/' or _PATH_RE.fullmatch(checked_path))
+        and '.' not in segments and '..' not in segments
+        and not re.search(r'%(?:2e|2f|5c)', path, re.IGNORECASE)
+    ):
+        return path
+    log.warning("Ignoring invalid X-Forwarded-Uri path: %r", path)
+    return None
+
+
+def forwarded_request_uri(
+    request: HTTPServerRequest | ServerRequest, application: Application, root: str,
+) -> str | None:
+    """Use the proxy's original path for the current request, keeping its query intact."""
+    if not (getattr(application, 'use_xheaders', False) and application.settings.get('use_forwarded_uri')):
+        return None
+    path = forwarded_uri(request.headers)
+    if not path or (root and path != root and not path.startswith(f'{root}/')):
+        return None
+    _, separator, query = request.uri.partition('?')
+    return path + separator + query
 
 
 def uses_xheaders(handler: RequestHandler) -> bool:
@@ -161,8 +205,11 @@ def _is_proxied(handler: RequestHandler) -> bool:
     request = handler.request
     if getattr(request, 'root_path', None):
         return True
-    if uses_xheaders(handler) and any(_header(request.headers, name) for name in PROXY_HEADERS):
-        return True
+    if uses_xheaders(handler):
+        if any(_header(request.headers, name) for name in PROXY_HEADERS):
+            return True
+        if handler.application.settings.get('use_forwarded_uri') and request.headers.get('X-Forwarded-Uri'):
+            return True
     # The OAuth provider returns the user to the external URL of the
     # server root, which has no trailing slash.
     prefix = getattr(handler.application, 'prefix', None) or ''
@@ -175,16 +222,18 @@ def login_redirect_url(handler: RequestHandler, login_url: str) -> str:
     The URL to send an unauthenticated request to. It is relative to
     the request, so that it is valid whether the request was proxied
     or not, unless the request is known to have come through a proxy
-    serving the server on a root path. The absolute URL returned in
+    declaring a root path or the original URI. The absolute URL returned in
     that case is also correct if the proxy dropped a trailing slash.
     """
     if not login_url.startswith('/') or login_url.startswith('//'):
         return login_url
     target = (getattr(handler.application, 'prefix', None) or '') + login_url
     request = handler.request
-    if not (root_path(handler) and _is_proxied(handler)):
+    root = root_path(handler)
+    original_uri = forwarded_request_uri(request, handler.application, root)
+    if not original_uri and not (root and _is_proxied(handler)):
         return relative_url(request.path, target)
     url = external_path(handler, target)
     if '?' not in url:
-        url += '?' + urlencode({'next': external_path(handler, request.uri)})
+        url += '?' + urlencode({'next': original_uri or external_path(handler, request.uri)})
     return url

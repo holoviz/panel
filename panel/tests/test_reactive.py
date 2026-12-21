@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import pickle
+import threading
 import unittest.mock
+import weakref
 
 from functools import partial
 
@@ -14,16 +18,18 @@ from bokeh.io.doc import patch_curdoc
 from bokeh.models import Div, ImportedStyleSheet, InlineStyleSheet
 
 from panel.depends import bind, depends
+from panel.io.document import _cleanup_doc
 from panel.io.loading import loading_css
 from panel.io.resources import stylesheet_url
 from panel.io.state import set_curdoc, state
-from panel.layout import Tabs, WidgetBox
-from panel.pane import Markdown
+from panel.layout import Column, Tabs, WidgetBox
+from panel.pane import Bokeh, Markdown, Perspective
 from panel.reactive import Reactive, ReactiveHTML, drop_default_properties
+from panel.template import Template
 from panel.viewable import Viewable
 from panel.widgets import (
     Button, Checkbox, IntInput, IntRangeSlider, IntSlider, RangeSlider,
-    StaticText, TextInput,
+    StaticText, Tabulator, TextInput,
 )
 
 
@@ -60,6 +66,30 @@ def test_link():
 
     assert obj.a == 1
     assert obj2.a == 1
+
+
+def test_link_change_from_other_thread_not_dropped():
+    source, target = IntInput(value=0), IntInput(value=0)
+    source.link(target, value='value')
+    entered, release = threading.Event(), threading.Event()
+
+    def block(event):
+        if event.new == 1:
+            entered.set()
+            release.wait(5)
+
+    target.param.watch(block, 'value')
+    thread = threading.Thread(target=source.param.update, kwargs={'value': 1})
+    thread.start()
+    try:
+        assert entered.wait(5)
+        # The link is still propagating the first change on the other thread
+        source.value = 2
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert target.value == 2
 
 
 def test_link_holoviews_stream():
@@ -549,7 +579,7 @@ def test_rapid_toggle_disabled(document, comm):
 
     assert model.disabled is False
     assert button.disabled is False
-    assert 'disabled' not in button._events
+    assert not button._events.get(document)
 
 def test_rapid_toggle_disabled_repeated(document, comm):
     button = Button(label="dummy")
@@ -561,21 +591,21 @@ def test_rapid_toggle_disabled_repeated(document, comm):
 
     assert model.disabled is False
     assert button.disabled is False
-    assert 'disabled' not in button._events
+    assert not button._events.get(document)
 
 def test_python_update_clears_stale_events(document, comm):
     text_input = TextInput(value='A')
     model = text_input.get_root(document, comm)
 
     # Simulate stale frontend event contaminating _events
-    text_input._events['value'] = 'stale'
+    text_input._events[document] = {'value': 'stale'}
 
     # Python sets a new value
     text_input.value = 'C'
 
     assert model.value == 'C'
     assert text_input.value == 'C'
-    assert 'value' not in text_input._events
+    assert 'value' not in text_input._events.get(document, {})
 
 def test_boomerang_value_is_skipped(document, comm):
     # When the Python update matches the recorded frontend value
@@ -584,7 +614,7 @@ def test_boomerang_value_is_skipped(document, comm):
     model = text_input.get_root(document, comm)
 
     # Prime _events as if the frontend just pushed 'frontend'
-    text_input._events['value'] = 'frontend'
+    text_input._events[document] = {'value': 'frontend'}
 
     # Python sets the same value — treated as a boomerang echo
     text_input.value = 'frontend'
@@ -592,7 +622,7 @@ def test_boomerang_value_is_skipped(document, comm):
     # Model stays at its original value since the echo is skipped
     assert model.value == 'A'
     assert text_input.value == 'frontend'
-    assert 'value' not in text_input._events
+    assert 'value' not in text_input._events.get(document, {})
 
 def test_reactive_html_child_config_data_model_name():
 
@@ -761,6 +791,48 @@ def test_reactive_html_children():
     test._cleanup(root)
     assert len(test._models) == 0
     assert len(widget_new._models) == 0
+
+def test_reactive_html_child_not_resolved_as_reference(document, comm):
+
+    class TestChild(ReactiveHTML):
+
+        child = param.Parameter()
+
+        _template = '<div id="child">${child}</div>'
+
+    button = Button(label='Click')
+    component = TestChild(child=button)
+
+    assert component.child is button
+    assert component.param.child.allow_refs is False
+
+    model = component.get_root(document, comm)
+    ref = model.ref['id']
+    assert model.children == {'child': [button._models[ref][0]]}
+
+    replacement = TextInput(value='Replacement')
+    component.child = replacement
+
+    assert component.child is replacement
+    assert model.children == {'child': [replacement._models[ref][0]]}
+    assert ref not in button._models
+
+@pytest.mark.parametrize('mode', ['model', 'literal', 'template'])
+def test_reactive_html_child_resolves_reference(mode):
+
+    class TestChild(ReactiveHTML):
+
+        child = param.Parameter(allow_refs=True) if mode == 'model' else param.Parameter()
+
+        _child_config = {'child': mode}
+        _template = '<div id="child">${child}</div>'
+
+    source = TextInput(value='Initial')
+    component = TestChild(child=source)
+
+    assert component.child == 'Initial'
+    source.value = 'Updated'
+    assert component.child == 'Updated'
 
 def test_reactive_html_templated_children():
 
@@ -1071,6 +1143,19 @@ def test_reactive_html_templated_variable_not_in_declared_node():
     assert 'could not be expanded because the <select> node' in str(excinfo)
     assert '{%- for option in children %}' in str(excinfo)
 
+
+def test_reactive_value_update_skips_design_lookup(document, comm, monkeypatch):
+    slider = IntSlider(start=0, end=10)
+    model = slider.get_root(document, comm)
+    design = unittest.mock.PropertyMock(return_value=slider._design)
+    monkeypatch.setattr(IntSlider, '_design', design)
+
+    slider.value = 1
+
+    assert model.value == 1
+    design.assert_not_called()
+
+
 def test_reactive_design_stylesheets_update(document, comm):
     widget = TextInput(stylesheets=[':host { --design-background-color: red }'])
 
@@ -1318,3 +1403,505 @@ def test_refs_enabled_for_parameter_added_after_instantiation():
 
     source.value = '4'
     assert obj.other == '4'
+
+
+def _scheduling_server_docs(n):
+    """
+    Documents that look like server sessions and queue their timeout and
+    next tick callbacks so a test can run them in order.
+    """
+    scheduled, docs = [], []
+    for _ in range(n):
+        doc = Document()
+        session_context = unittest.mock.Mock(session=None)
+        doc._session_context = lambda session_context=session_context: session_context
+        doc.add_timeout_callback = lambda cb, timeout: scheduled.append(cb)
+        doc.add_next_tick_callback = scheduled.append
+        docs.append(doc)
+    return docs, scheduled
+
+async def _run_scheduled(scheduled):
+    while scheduled:
+        result = scheduled.pop(0)()
+        if asyncio.iscoroutine(result):
+            await result
+
+async def test_shared_component_changes_processed_per_document():
+    widget = TextInput(value='')
+    (doc_a, doc_b), scheduled = _scheduling_server_docs(2)
+    model_a, model_b = widget.get_root(doc_a), widget.get_root(doc_b)
+    seen = []
+    widget.param.watch(lambda event: seen.append((state.curdoc, event.new)), 'value')
+
+    # Both sessions send a change within the debounce period
+    model_a.value = 'a'
+    model_b.value = 'b'
+    await _run_scheduled(scheduled)
+
+    assert seen == [(doc_a, 'a'), (doc_b, 'b')]
+    assert widget.value == 'b'
+    assert model_a.value == 'b'
+    assert model_b.value == 'b'
+    assert not widget._events
+
+async def test_shared_component_edits_during_render_keep_onload_session(document):
+    widget = TextInput()
+    (doc_a, doc_b), scheduled = _scheduling_server_docs(2)
+    model_a, model_b = widget.get_root(doc_a), widget.get_root(doc_b)
+    loaded = []
+
+    def on_edit(event):
+        state.onload(lambda: loaded.append((state.curdoc, event.new)))
+
+    widget.param.watch(on_edit, 'value')
+    finish = _render_blocked_after_reading_properties(widget, lambda: widget.get_root(document))
+    try:
+        model_a.value = 'a'
+        model_b.value = 'b'
+        await _run_scheduled(scheduled)
+    finally:
+        rendered = finish()
+
+    state._on_load(doc_b)
+    state._on_load(doc_a)
+    assert loaded == [(doc_b, 'b'), (doc_a, 'a')]
+    assert rendered.value == 'b'
+
+
+async def test_shared_component_keeps_pending_edit_when_moved_between_layouts():
+    widget = TextInput(value='old')
+    source, target = Column(widget), Column()
+    (doc,), scheduled = _scheduling_server_docs(1)
+    doc.session_context.server_context = None
+    root = Column(source, target).get_root(doc)
+    doc.add_root(root)
+    seen = []
+    widget.param.watch(lambda event: seen.append(event.new), 'value')
+
+    root.children[0].children[0].value = 'typed'
+    with set_curdoc(doc):
+        source.remove(widget)
+        target.append(widget)
+    moved = root.children[1].children[0]
+    await _run_scheduled(scheduled)
+
+    assert widget.value == 'typed'
+    assert moved.value == 'typed'
+    assert seen == ['typed']
+
+def test_pending_edits_are_not_pickled():
+    widget = TextInput(value='old')
+    doc = Document()
+    widget._events[doc] = {'value': 'pending'}
+
+    restored = pickle.loads(pickle.dumps(widget))
+
+    assert restored.value == 'old'
+    assert not restored._events
+
+def test_shared_component_cleanup_keeps_events_for_another_root():
+    widget = TextInput()
+    doc = Document()
+    first = widget.get_root(doc)
+    doc.add_root(first)
+    doc.add_root(widget.get_root(doc))
+    widget._events[doc] = {'value': 'pending'}
+
+    widget._cleanup(first)
+
+    assert widget._events[doc] == {'value': 'pending'}
+
+def test_shared_component_cleanup_discards_only_closed_session_events():
+    widget = TextInput()
+    doc_a, doc_b = Document(), Document()
+    doc_a.add_root(widget.get_root(doc_a))
+    doc_b.add_root(widget.get_root(doc_b))
+    widget._events[doc_a] = {'value': 'a'}
+    widget._events[doc_b] = {'value': 'b'}
+
+    ref = weakref.ref(doc_a)
+    _cleanup_doc(doc_a, destroy=True)
+    del doc_a
+    gc.collect()
+
+    assert ref() is None
+    assert widget._events == {doc_b: {'value': 'b'}}
+
+def test_other_session_update_keeps_in_process_events():
+    widget = TextInput(value='')
+    (doc,), scheduled = _scheduling_server_docs(1)
+    widget.get_root(doc)
+    entered, release = threading.Event(), threading.Event()
+    in_process = []
+
+    def watcher(event):
+        entered.set()
+        release.wait(5)
+        in_process.append(dict(widget._in_process__events.get(doc, {})))
+
+    widget.param.watch(watcher, 'value')
+
+    def process():
+        with set_curdoc(doc):
+            widget._process_events({'value': 'b'})
+
+    thread = threading.Thread(target=process)
+    thread.start()
+    try:
+        assert entered.wait(5)
+        # Another session updates the shared widget while the frontend
+        # change is still being processed
+        widget.placeholder = 'other'
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert in_process == [{'value': 'b'}]
+    assert not widget._in_process__events
+
+async def test_in_process_events_not_visible_to_tasks_started_while_processing():
+    widget = TextInput(value='')
+    (doc,), scheduled = _scheduling_server_docs(1)
+    widget.get_root(doc)
+    tasks = []
+    widget.param.watch(lambda event: tasks.append(asyncio.ensure_future(asyncio.sleep(0))), 'value')
+
+    with set_curdoc(doc):
+        widget._process_events({'value': 'b'})
+
+    in_process = tasks[0].get_context().run(lambda: widget._in_process__events.get(doc))
+    await asyncio.gather(*tasks)
+    assert not in_process
+
+def test_server_change_concurrent_with_change_event_is_not_lost():
+    widget = TextInput(value='')
+    (doc,), scheduled = _scheduling_server_docs(1)
+    n = 100000
+    barrier = threading.Barrier(2, timeout=5)
+    sent = threading.Event()
+
+    def frontend():
+        barrier.wait()
+        for i in range(n):
+            widget._server_change(doc, 'ref', None, 'value', None, str(i))
+        sent.set()
+
+    def process():
+        barrier.wait()
+        while not sent.is_set() or scheduled:
+            if scheduled:
+                scheduled.pop(0)
+                widget._change_event(doc)
+
+    threads = [threading.Thread(target=frontend), threading.Thread(target=process)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+    finally:
+        state._change_callbacks.pop(doc, None)
+
+    assert widget.value == str(n-1)
+    assert not widget._events
+
+
+def test_param_change_updates_remaining_documents_after_empty_update():
+    class DocumentDependent(TextInput):
+
+        def _update_properties(self, *events, doc):
+            if doc is doc_a:
+                return {}
+            return super()._update_properties(*events, doc=doc)
+
+    doc_a, doc_b = Document(), Document()
+    widget = DocumentDependent(value='')
+    widget.get_root(doc_a)
+    model_b = widget.get_root(doc_b)
+
+    widget.value = 'new'
+
+    assert model_b.value == 'new'
+
+
+@pytest.mark.parametrize('component', [Tabulator, Perspective])
+@pytest.mark.parametrize('operation', ['stream', 'patch'])
+@pytest.mark.parametrize('closing', ['removed', 'destroyed'])
+def test_data_update_skips_closing_view(component, operation, closing, monkeypatch):
+    pd = pytest.importorskip('pandas')
+    table = component(pd.DataFrame({'a': [1, 2]}))
+    doc = Document()
+    first = table.get_root(doc)
+    second = table.get_root(Document())
+    changes = []
+    first.source.on_change('data', lambda attr, old, new: changes.append(new))
+
+    class ClosingViews(dict):
+        def __contains__(self, key):
+            present = super().__contains__(key)
+            if key == first.id:
+                self.pop(key, None)
+            return present
+
+    if closing == 'removed':
+        monkeypatch.setattr(state, '_views', ClosingViews(state._views))
+    else:
+        monkeypatch.delattr(doc, '_roots')
+
+    if operation == 'stream':
+        table.stream({'a': [3]})
+        assert list(second.source.data['a']) == [1, 2, 3]
+    else:
+        table.patch({'a': [(0, 3)]})
+        assert list(second.source.data['a']) == [3, 2]
+    if closing == 'destroyed':
+        assert not changes
+
+
+@pytest.mark.parametrize('component', [Tabulator, Perspective])
+@pytest.mark.parametrize('operation', ['stream', 'patch'])
+@pytest.mark.parametrize('closing', ['cleanup', 'destroyed', 'replaced'])
+async def test_scheduled_data_update_skips_closed_view(component, operation, closing, monkeypatch):
+    pd = pytest.importorskip('pandas')
+    table = component(pd.DataFrame({'a': [1, 2]}))
+    (doc, other), scheduled = _scheduling_server_docs(2)
+    doc.session_context.server_context = None
+    layout = Column(table)
+    root = layout.get_root(doc)
+    first, second = root.children[0], table.get_root(other)
+
+    if operation == 'stream':
+        table.stream({'a': [3]})
+    else:
+        table.patch({'a': [(0, 3)]})
+    assert len(scheduled) == 2
+    if closing == 'destroyed':
+        monkeypatch.delattr(doc, '_roots')
+    else:
+        with set_curdoc(doc):
+            layout.clear()
+            if closing == 'replaced':
+                layout.append(table)
+                assert root.children[0] is not first
+    changes = []
+    first.source.on_change('data', lambda attr, old, new: changes.append(first))
+    second.source.on_change('data', lambda attr, old, new: changes.append(second))
+    await _run_scheduled(scheduled)
+
+    assert changes == [second]
+
+
+@pytest.mark.parametrize('component', [Markdown, Bokeh])
+async def test_scheduled_pane_update_skips_destroyed_document(component, monkeypatch):
+    (doc,), scheduled = _scheduling_server_docs(1)
+    pane = component('old' if component is Markdown else Div(text='old'))
+    root = Column(pane).get_root(doc)
+    model = root.children[0]
+
+    pane.object = 'new' if component is Markdown else Div(text='new')
+    assert scheduled
+    monkeypatch.delattr(doc, '_roots')
+    await _run_scheduled(scheduled)
+
+    assert pane._models[root.id][0] is model
+    assert 'old' in model.text
+
+
+def test_pane_replacement_skips_removed_template_root(document, monkeypatch):
+    pane = Bokeh(Div(text='old'))
+    template = Template('{{ embed(roots.A) }}')
+    template.add_panel('A', pane)
+    template._init_doc(document)
+    ref = state._fake_roots[-1]
+    monkeypatch.setattr(state, '_fake_roots', [ref, 'removed'])
+    pane.object = Div(text='new')
+    assert pane._models[ref][0] is pane.object
+
+
+def test_pane_replacement_skips_closing_view(monkeypatch):
+    pane = Bokeh(Div(text='old'))
+    layout = Column(pane)
+    first = layout.get_root(Document())
+    second = layout.get_root(Document())
+    get_model = pane._get_model
+
+    def close_during_render(*args, **kwargs):
+        model = get_model(*args, **kwargs)
+        state._views.pop(first.id, None)
+        return model
+
+    monkeypatch.setattr(pane, '_get_model', close_during_render)
+    pane.object = Div(text='new')
+    assert first.id not in pane._models
+    assert second.children[0].text == 'new'
+
+
+def test_child_replacement_skips_preprocessing_destroyed_view(monkeypatch):
+    layout = Column('old')
+    doc = Document()
+    first = layout.get_root(doc)
+    second = layout.get_root(Document())
+    processed = []
+    layout._hooks.append(lambda view, root: processed.append(root))
+    first.on_change('children', lambda attr, old, new: monkeypatch.delattr(doc, '_roots'))
+
+    layout[0] = Markdown('new')
+
+    assert processed == [second]
+
+
+def test_update_skips_view_destroyed_after_lookup(document, monkeypatch):
+    widget = TextInput(value='')
+    model = widget.get_root(document)
+
+    class DestroyedOnLookup(dict):
+        def get(self, key, default=None):
+            return self.pop(key, default)
+
+        def __contains__(self, key):
+            return self.get(key) is not None
+
+    views = DestroyedOnLookup({model.id: state._views[model.id]})
+    monkeypatch.setattr(state, '_views', views)
+    widget.value = 'new'
+
+    assert not views
+    assert model.value == ''
+
+
+def test_reactive_html_classes_defined_concurrently_get_unique_model_names():
+    n_threads, n_classes = 8, 10
+    barrier = threading.Barrier(n_threads, timeout=5)
+    names = []
+
+    def define():
+        barrier.wait()
+        for _ in range(n_classes):
+            # An app script defining a component, run by several sessions
+            cls = type('Concurrent', (ReactiveHTML,), {'_template': '<div></div>'})
+            names.append(cls._data_model.__name__)
+
+    threads = [threading.Thread(target=define) for _ in range(n_threads)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    assert len(names) == n_threads * n_classes
+    assert len(set(names)) == len(names)
+
+
+def _render_blocked_after_reading_properties(obj, render):
+    """
+    Runs render on a thread and returns once obj has read its
+    properties, together with a function finishing the render.
+    """
+    entered, release = threading.Event(), threading.Event()
+    get_properties = obj._get_properties
+
+    def blocking_get_properties(doc):
+        properties = get_properties(doc)
+        if not entered.is_set():
+            entered.set()
+            release.wait(5)
+        return properties
+
+    obj._get_properties = blocking_get_properties
+    result = []
+    thread = threading.Thread(target=lambda: result.append(render()))
+    thread.start()
+    assert entered.wait(5)
+
+    def finish():
+        release.set()
+        thread.join(5)
+        del obj._get_properties
+        return result[0]
+
+    return finish
+
+
+def test_render_concurrent_with_param_change_is_not_stale(document, comm):
+    widget = TextInput(value='a')
+    finish = _render_blocked_after_reading_properties(
+        widget, lambda: widget.get_root(document, comm)
+    )
+    try:
+        widget.value = 'b'
+    finally:
+        model = finish()
+
+    assert model.value == 'b'
+
+
+def test_render_concurrent_with_objects_change_is_not_stale(document, comm):
+    col = Column('a')
+    finish = _render_blocked_after_reading_properties(
+        col, lambda: col.get_root(document, comm)
+    )
+    try:
+        col.append('b')
+    finally:
+        model = finish()
+
+    assert len(model.children) == 2
+    assert model.children[1].text == '&lt;p&gt;b&lt;/p&gt;\n'
+
+
+def test_render_releases_child_removed_before_registration(document, comm):
+    child = TextInput()
+    col = Column(child)
+    finish = _render_blocked_after_reading_properties(
+        col, lambda: col.get_root(document, comm)
+    )
+    try:
+        col.clear()
+    finally:
+        model = finish()
+
+    assert not model.children
+    assert model.ref['id'] not in child._models
+
+
+def test_render_concurrent_with_pane_object_change_is_not_stale(document, comm):
+    md = Markdown('a')
+    finish = _render_blocked_after_reading_properties(
+        md, lambda: md.get_root(document, comm)
+    )
+    try:
+        md.object = 'b'
+    finally:
+        model = finish()
+
+    assert model.text == '&lt;p&gt;b&lt;/p&gt;\n'
+
+
+def test_render_into_live_root_concurrent_with_param_change_is_not_stale(document, comm):
+    col = Column()
+    model = col.get_root(document, comm)
+    widget = TextInput(value='a')
+    finish = _render_blocked_after_reading_properties(widget, lambda: col.append(widget))
+    try:
+        widget.value = 'b'
+    finally:
+        finish()
+
+    assert model.children[0].value == 'b'
+
+
+def test_reactive_html_linkable_params_excludes_only_exact_loading():
+
+    class TestLinkable(ReactiveHTML):
+
+        a = param.Integer(default=1)
+        load = param.String(default='')
+        children = param.List(default=[])
+
+        _template = '<div id="div">${children}</div>'
+
+    obj = TestLinkable()
+    linkable = obj._linkable_params
+    assert 'a' in linkable
+    assert 'load' in linkable
+    assert 'children' not in linkable
+    assert 'loading' not in linkable

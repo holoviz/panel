@@ -20,6 +20,8 @@ To communicate cookies and headers across processes, Panel may include this info
 large_client_header_buffers 4 24k;
 ```
 
+Unless session ids are signed, a client can choose the content of this token, so when a WebSocket reaches a process that has not seen the page request and creates the session itself, Panel takes the headers and cookies from the WebSocket request instead. Behind a load balancer without sticky sessions that means headers your proxy only adds to the page request are missing from `pn.state.headers`. Sign the session ids with a secret shared by all processes (`--session-ids signed` together with `BOKEH_SECRET_KEY`) to carry the page request's headers over.
+
 ## Serving on a path prefix
 
 A proxy frequently serves an app on a sub-path of a host, e.g. `https://example.org/myapp/`. The pages Panel renders load their resources and open their WebSocket using URLs relative to the page, so they work on any path without configuration. Redirects are different: to send a user to the login page, back to the app after logging in, or to tell an OAuth provider where to return to, Panel has to know the public URL of the server. There are two ways to set this up.
@@ -45,6 +47,7 @@ location /myapp/ {
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-Host $host;
     proxy_set_header X-Forwarded-Prefix /myapp;
+    proxy_set_header X-Forwarded-Uri "";
     proxy_buffering off;
 }
 ```
@@ -56,9 +59,10 @@ With `--use-xheaders` Panel reads the following headers:
 | `X-Forwarded-Proto` | The protocol, `http` or `https` |
 | `X-Forwarded-Host` | The public host, if the proxy does not pass on the `Host` header |
 | `X-Forwarded-Prefix` (or `X-Script-Name`) | The path prefix the proxy stripped |
+| `X-Forwarded-Uri` | The original path of a renamed app, only with `--use-forwarded-uri` |
 | `X-Forwarded-For` | The address of the client |
 
-Some proxies set these on their own, e.g. the `StripPrefix` middleware of Traefik adds `X-Forwarded-Prefix`. `X-Script-Name` is only read if `X-Forwarded-Prefix` is not set. If several proxies are chained and each appends to a header, the first value is used. A value that is not a plain host or a plain absolute path is ignored and logged as a warning.
+Some proxies set these on their own, e.g. the `StripPrefix` middleware of Traefik adds `X-Forwarded-Prefix`. `X-Script-Name` is only read if `X-Forwarded-Prefix` is not set. If several proxies append to a header, Panel uses the first value, except for `X-Forwarded-Uri`, where commas are part of the URI. A value that is not a plain host or a plain absolute path is ignored and logged as a warning.
 
 :::{warning}
 Only enable `--use-xheaders` if the server can exclusively be reached through a proxy which sets or removes these headers. Otherwise a client can send them itself. Without the flag the headers are ignored.
@@ -88,6 +92,23 @@ location /myapp/ {
 ```
 
 `--prefix` and `--root-path` may be combined if the proxy strips only part of the path.
+
+### The proxy renames an app path
+
+If the proxy maps `/site/report` to `/dashboard`, the prefix alone would send users back to `/site/dashboard` after login. Enable both `--use-xheaders` and `--use-forwarded-uri` to return them to `/site/report` instead. Panel ignores `X-Forwarded-Uri` by default.
+
+On the app route, overwrite the header with the original URI. In Nginx, add these directives alongside the host, protocol and WebSocket headers above:
+
+```nginx
+proxy_set_header X-Forwarded-Prefix /site;
+proxy_set_header X-Forwarded-Uri $request_uri;
+```
+
+Map `/site/report` and its subpaths to `/dashboard` and its subpaths, including the WebSocket. Strip `/site` on the other routes, including `/site/login` and `/site/static/`. Keep setting `X-Forwarded-Prefix: /site` and clear the original URI on every route where you don't set it (`proxy_set_header X-Forwarded-Uri "";`). Otherwise Nginx passes through a client-supplied value.
+
+For OAuth, register `https://example.org/site` with the provider and forward the exact path `/site` to `/` with the query string intact. If you scope the authentication cookie, use the public path (`--cookie-path /site`).
+
+Panel takes the path from the header and the query string from the request it receives. If the path falls outside the public root or contains encoded dots, slashes or backslashes, Panel ignores it and uses the prefix instead.
 
 ## OAuth behind a proxy
 
