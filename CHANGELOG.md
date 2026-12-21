@@ -2,9 +2,6 @@
 
 ## Version 1.12.0
 
-<!-- TODO: Add the release date. -->
-<!-- TODO: Add #9356 if it merges. -->
-
 Panel 1.12.0 lets you bookmark a page within an app and use the browser's Back and Forward buttons to return to it. For example, opening `/app/projects/alpha` can set the app's `project` parameter to `'alpha'`. On POSIX, `panel serve --num-procs N` now defaults to sticky routing.
 
 `CodeEditor` can suggest completions from a Python function and apply edits that users can undo. In a chat app, users can queue follow-up messages while a response is still streaming. Panel also fixes race conditions in apps that run callbacks on several threads or share components between sessions.
@@ -155,6 +152,7 @@ Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @
 ### ⚙️ Compatibility
 
 * Raise the minimum Param version from 2.1 to 2.5 for `param.DataFrameLike` and support `panel-material-ui>=0.16.6,<0.19` ([#9216](https://github.com/holoviz/panel/pull/9216), [#9211](https://github.com/holoviz/panel/pull/9211))
+* Allow Bokeh 3.11 (`bokeh >=3.10.0,<3.12.0`)
 * Update Tabulator to 6.7.1 and Perspective to 5.12.0 ([#9235](https://github.com/holoviz/panel/pull/9235), [#9251](https://github.com/holoviz/panel/pull/9251))
 * Update DOMPurify to 3.5.1 ([#9220](https://github.com/holoviz/panel/pull/9220))
 * Update `ws` in the JupyterLite build ([#9213](https://github.com/holoviz/panel/pull/9213))
