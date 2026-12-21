@@ -178,21 +178,13 @@ def create_panel_app():
     return slider.rx() * '⭐'
 ```
 
-The same option is available when registering multiple applications:
+`add_applications` accepts the same argument:
 
 ```python
-add_applications(
-    {
-        '/panel_app1': create_panel_app,
-        '/panel_app2': pn.ui.Column('I am a Panel object!'),
-    },
-    app=app,
-    admin=True,
-)
+add_applications({...}, app=app, admin=True)
 ```
 
-The Admin dashboard is disabled by default and is only added when you
-explicitly set `admin=True`.
+The Admin dashboard exposes logs and profiling output for every session and is not protected unless you configure it. See [Password protecting the admin panel](../profiling/admin.md) for `admin_password` and `admin_users`, and for changing the endpoint.
 
 ## Supported endpoints
 
