@@ -6066,10 +6066,33 @@ def test_tabulator_header_filters_preserves_edit_focus_and_widths(page):
     page.keyboard.press('Enter')
     wait_until(lambda: widget.value.at[0, 'A'] == 'edited_mid_toggle', page)
 
+    b_filter = page.locator('.tabulator-col[tabulator-field="B"] .tabulator-header-filter input')
+    apply_header_filter(page, widget, b_filter, 'x')
+    wait_until(lambda: tabulator_column_values(page, 'A') == ['edited_mid_toggle'], page)
+
+    cell.click()
+    expect(editor).to_have_count(1)
+    editor.fill('edited_while_clearing')
     widget.header_filters = False
     expect(page.locator('.tabulator-header-filter')).to_have_count(0)
     page.wait_for_timeout(200)
+    expect(editor).to_have_value('edited_while_clearing')
+
+    page.keyboard.press('Enter')
+    wait_until(lambda: widget.value.at[0, 'A'] == 'edited_while_clearing', page)
+    wait_until(lambda: widget.filters == [], page)
+    wait_until(lambda: tabulator_column_values(page, 'A') == ['edited_while_clearing', 'beta', 'gamma'], page)
     assert _header_width(page, 'A') == resized
+
+    widget.header_filters = {'B': {'type': 'input', 'func': 'like'}}
+    expect(page.locator('.tabulator-header-filter')).to_have_count(1)
+    b_filter.click()
+    page.keyboard.type('x')
+    widget.header_filters = False
+    expect(page.locator('.tabulator-header-filter')).to_have_count(0)
+    page.wait_for_timeout(450)
+    assert widget.filters == []
+    wait_until(lambda: tabulator_column_values(page, 'A') == ['edited_while_clearing', 'beta', 'gamma'], page)
 
 
 def test_tabulator_header_filters_remote_pagination_keeps_sort_priority(page):

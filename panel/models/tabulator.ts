@@ -598,6 +598,7 @@ export class DataTabulatorView extends HTMLBoxView {
   _fonts_loaded: (() => void) | null = null
   _last_configuration: any = null
   _pending_filter_refresh: boolean = false
+  _pending_data_update: boolean = false
 
   override connect_signals(): void {
     super.connect_signals()
@@ -697,20 +698,11 @@ export class DataTabulatorView extends HTMLBoxView {
       if (this.tabulator == null) {
         return
       }
-      this._restore_scroll = "horizontal"
-      this._selection_updating = true
-      // The scroll event of a scroll just before may not have been handled yet.
-      this.record_scroll()
-      this._updating_scroll = true
-      this._updating_data = true
-      void this.setData().finally(() => {
-        this._updating_data = false
-      }).then(() => {
-        this._selection_updating = false
-        this.refitColumns()
-        this.postUpdate()
-        this.restore_scroll()
-      })
+      if (this._pending_filter_refresh && this.model.pagination !== "remote" && this.tabulator.modules.edit?.currentCell) {
+        this._pending_data_update = true
+        return
+      }
+      this._applySourceData()
     })
     // The streaming signal carries no payload; the document event also tells how
     // many rows were streamed and the rollover, which decide whether rows can be appended.
@@ -762,6 +754,7 @@ export class DataTabulatorView extends HTMLBoxView {
 
   override invalidate_render(): void {
     this._pending_filter_refresh = false
+    this._pending_data_update = false
     this.tabulator?.destroy()
     this.tabulator = null
     this._resized_columns.clear()
@@ -977,6 +970,7 @@ export class DataTabulatorView extends HTMLBoxView {
     this.shadow_el.appendChild(container)
 
     this._pending_filter_refresh = false
+    this._pending_data_update = false
     this._last_configuration = this.model.configuration
     const configuration = this.getConfiguration()
     this.tabulator = new Tabulator(el, configuration)
@@ -2197,12 +2191,35 @@ export class DataTabulatorView extends HTMLBoxView {
     this.tabulator.scrollToRow(index, "top", false)
   }
 
+  private _applySourceData(): void {
+    this._restore_scroll = "horizontal"
+    this._selection_updating = true
+    // The scroll event of a scroll just before may not have been handled yet.
+    this.record_scroll()
+    this._updating_scroll = true
+    this._updating_data = true
+    void this.setData().finally(() => {
+      this._updating_data = false
+    }).then(() => {
+      this._selection_updating = false
+      this.refitColumns()
+      this.postUpdate()
+      this.restore_scroll()
+    })
+  }
+
   private _flushPendingFilterRefresh(): void {
     if (!this._pending_filter_refresh || this.tabulator == null) {
       return
     }
+    const pending_data = this._pending_data_update
     this._pending_filter_refresh = false
-    this.tabulator.modules.filter.refreshFilter()
+    this._pending_data_update = false
+    if (pending_data) {
+      this._applySourceData()
+    } else {
+      this.tabulator.modules.filter.refreshFilter()
+    }
   }
 
   updateHeaderFilters(prev: any, next: any): void {
@@ -2232,15 +2249,15 @@ export class DataTabulatorView extends HTMLBoxView {
       const prevVal = col.modules?.filter?.value
 
       const headerElementParent = col.modules?.filter?.headerElement?.parentNode
-      if (headerElementParent != null && col.contentElement != null && headerElementParent.parentNode === col.contentElement) {
-        col.contentElement.removeChild(headerElementParent)
-      }
       const filterColIndex = filterModule.headerFilterColumns.indexOf(col)
       if (filterColIndex !== -1) {
         filterModule.headerFilterColumns.splice(filterColIndex, 1)
       }
       if (col.modules?.filter != null) {
         delete col.modules.filter
+      }
+      if (headerElementParent != null && col.contentElement != null && headerElementParent.parentNode === col.contentElement) {
+        col.contentElement.removeChild(headerElementParent)
       }
 
       const tabCol = this.columns.get(field)
