@@ -2060,20 +2060,6 @@ class ReactiveHTMLMetaclass(ReactiveMetaBase):
         mcs._parser = ReactiveHTMLParser(mcs)
         mcs._parser.feed(mcs._template)
 
-        # `param.Parameter` performs no type validation, so a widget passed to
-        # such a child must be preserved instead of being resolved as a
-        # reference. Other child parameter types, notably `Children` and
-        # `ChildDict`, intentionally support references to their contents.
-        for child in set(mcs._parser.children.values()):
-            if mcs._child_config.get(child) == 'literal':
-                continue
-            pobj = mcs.param[child]
-            if type(pobj) is not param.Parameter:
-                continue
-            pobj.allow_refs = False
-            if child not in mcs._param__private.explicit_no_refs:
-                mcs._param__private.explicit_no_refs.append(child)
-
         # Ensure syntactically valid jinja2 for loops
         if mcs._parser._open_for:
             raise ValueError(
@@ -2123,9 +2109,15 @@ class ReactiveHTMLMetaclass(ReactiveMetaBase):
 
         ignored = list(Reactive.param)
         types = {}
+        no_refs = mcs._param__private.explicit_no_refs
         for child in mcs._parser.children.values():
             cparam = mcs.param[child]
-            if mcs._child_config.get(child) == 'literal':
+            mode = mcs._child_config.get(child, 'model')
+            # Keep widgets as model children unless the parameter opts into refs.
+            if (mode == 'model' and type(cparam) is param.Parameter and
+                not cparam.allow_refs and child not in no_refs):
+                no_refs.append(child)
+            if mode == 'literal':
                 types[child] = param.String
             elif (type(cparam) not in PARAM_MAPPING or
                   isinstance(cparam, (param.List, param.Dict, param.Tuple)) or
