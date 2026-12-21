@@ -99,7 +99,7 @@ Using the `--to` argument on the CLI you can control the format of the file that
 
 ## Requirements
 
-The `panel convert` command infers requirements from your script's imports. It can use distribution metadata from the conversion environment to identify which installed package provides an imported module, including submodules of a shared namespace. Use `--requirements` when an import is ambiguous, the metadata is unavailable, or a library needs an optional dependency that your script does not import. Panel and its dependencies, including NumPy and Bokeh, are added automatically. For the app above, the explicit requirements would look like this:
+The `panel convert` command infers requirements from your script's imports. It can use distribution metadata from the conversion environment to identify which installed package provides an imported module, including submodules of a shared namespace and packages whose distribution name differs from the import name, such as `PyYAML` for `yaml`. Because this depends on what is installed, the inferred requirements can differ between environments. Use `--requirements` when an import is ambiguous, the metadata is unavailable, or a library needs an optional dependency that your script does not import. Panel and its dependencies, including NumPy and Bokeh, are added automatically. For the app above, the explicit requirements would look like this:
 
 ```bash
 panel convert script.py --to pyodide-worker --out pyodide --requirements xgboost scikit-learn pandas
