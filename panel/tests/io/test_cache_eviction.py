@@ -33,6 +33,8 @@ def test_lru_eviction_does_not_retain_all_payloads():
             for key in self.keys:
                 yield key, (bytearray(1024 * 1024), 0, 0, key)
 
+    if tracemalloc.is_tracing():
+        pytest.skip('tracemalloc is already tracing, measuring peak memory would interfere with it')
     store = LazyStore()
     tracemalloc.start()
     try:
