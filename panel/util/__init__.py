@@ -52,6 +52,8 @@ log = logging.getLogger('panel.util')
 bokeh_version = Version(Version(bokeh.__version__).base_version)
 
 PARAM_NAME_PATTERN = re.compile(r'^.*\d{5}$')
+_QUERY_FLOAT_PATTERN = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
+
 
 class LazyHTMLSanitizer:
     """
@@ -206,9 +208,6 @@ def datetime_as_utctimestamp(value):
     return value.replace(tzinfo=dt.timezone.utc).timestamp() * 1000
 
 
-_FLOAT_RE = re.compile(r'-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?')
-
-
 def parse_query(query: str, *, keep_blank_values: bool = False) -> dict[str, t.Any]:
     """
     Parses a url query string, e.g. ?a=1&b=2.1&c=string, converting
@@ -220,9 +219,8 @@ def parse_query(query: str, *, keep_blank_values: bool = False) -> dict[str, t.A
     for k, v in query_dict.items():
         if re.fullmatch(r'-?[0-9]+', v):
             parsed_query[k] = int(v)
-        elif _FLOAT_RE.fullmatch(v):
-            # Only plain decimal numbers, float() also accepts strings
-            # such as 'nan', 'inf', '1_000' and ' 1 '
+        elif _QUERY_FLOAT_PATTERN.fullmatch(v):
+            # float() alone would also accept strings like 'nan', '1_000' and ' 1 '.
             parsed_query[k] = float(v)
         elif v.startswith(('[', '{')):
             try:

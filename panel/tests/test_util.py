@@ -179,12 +179,17 @@ def test_parse_query_floats():
     }
 
 
+@pytest.mark.parametrize('value', ['+1.5', '+.5', '+5', '+1e+3', '-1.5e+2'])
+def test_parse_query_signed_float_round_trip(value):
+    query = urlparse.urlencode({'v': value})
+    assert parse_query(f'?{query}') == {'v': float(value)}
+
+
 @pytest.mark.parametrize('value', [
-    'nan', 'NaN', 'inf', '-inf', 'Infinity', '1_000', '%201%20', '1e', '.', '-'
+    'nan', 'NaN', 'inf', '-inf', 'Infinity', '1_000', '%201%20', '+1.5', '1e', '.', '-'
 ])
 def test_parse_query_float_like_strings_stay_strings(value):
-    # float() accepts these, but they are not numbers in a URL
-    assert parse_query(f'?v={value}') == {'v': urlparse.unquote(value)}
+    assert parse_query(f'?v={value}') == {'v': urlparse.unquote_plus(value)}
 
 
 @mpl_available
