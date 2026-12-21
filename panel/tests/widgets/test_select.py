@@ -167,6 +167,31 @@ def test_select_value_before_options():
     assert select.value == 'b'
 
 
+def test_select_param_update_value_before_options():
+    select = Select(options=['a', 'b'], value='a')
+
+    select.param.update(value='x', options=['x', 'y'])
+
+    assert select.value == 'x'
+    assert select.options == ['x', 'y']
+
+
+def test_select_param_update_options_before_value():
+    select = Select(options=['a', 'b'], value='a')
+
+    select.param.update(options=['x', 'y'], value='x')
+
+    assert select.value == 'x'
+    assert select.options == ['x', 'y']
+
+
+def test_select_param_update_invalid_value_raises():
+    select = Select(options=['a', 'b'], value='a')
+
+    with pytest.raises(ValueError, match='is not one of the options'):
+        select.param.update(value='c')
+
+
 def test_autocomplete(document, comm):
     opts = {'A': 'a', '1': 1}
     select = AutocompleteInput(options=opts, value=opts['1'], label='Autocomplete')

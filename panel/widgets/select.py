@@ -173,6 +173,10 @@ class _SelectValue(param.Parameter):
         super()._validate(val)
         owner = self.owner
         if owner is not None and not isinstance(owner, type):
+            # Defer validation during a batched update (e.g. param.update),
+            # because options may be updated after the value.
+            if owner.param._BATCH_WATCH:
+                return
             owner._validate_value(val)
 
 
@@ -244,6 +248,10 @@ class Select(SingleSelectBase):
                 self._validate_disabled_options,
                 ['options', 'disabled_options', 'value']
             ),
+            self.param.watch(
+                self._validate_value_event,
+                ['value']
+            ),
         ])
         self._validate_options_groups()
         self._validate_disabled_options()
@@ -258,6 +266,10 @@ class Select(SingleSelectBase):
                 f'{type(self).__name__} value {value!r} is not one of the '
                 f'options: {values!r}.'
             )
+
+    def _validate_value_event(self, event: param.parameterized.Event) -> None:
+        # Batched updates defer validation until all parameters are set.
+        self._validate_value(event.new)
 
     def _init_params(self) -> dict[str, t.Any]:
         params = super()._init_params()
