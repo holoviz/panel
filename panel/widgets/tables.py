@@ -45,9 +45,10 @@ from ..util.dataframe import (
     ROW_INDEX, add_row_index, all_of, coerce_frame, column_names,
     column_to_numpy, concat_rows, drop_row_index, dtype_kind, evaluate_mask,
     filter_expr, frame_from_columns, has_index, header_filter_exprs,
-    indexed_column_data, is_date, is_indexless, numeric_header_filter,
-    patch_rows, row_dict, row_position_array, row_positions, set_values,
-    sort_frame, take_rows, to_column_data, to_narwhals,
+    indexed_column_data, is_date, is_indexless, is_scalar_filter,
+    numeric_header_filter, patch_rows, row_dict, row_position_array,
+    row_positions, set_values, sort_frame, take_rows, to_column_data,
+    to_narwhals,
 )
 from ..util.parameters import get_method_owner, watch_ref_weakly, watch_weakly
 from ..util.warnings import deprecated, warn
@@ -188,6 +189,21 @@ def _silence_chained_assignment():
         return
     with pd.option_context('mode.chained_assignment', None):
         yield
+
+
+def _datetime_filter_value(value: t.Any, tz: dt.tzinfo | str | None) -> t.Any:
+    if isinstance(value, tuple):
+        return tuple(_datetime_filter_value(v, tz) for v in value)
+    if isinstance(value, (list, set)):
+        return [_datetime_filter_value(v, tz) for v in value]
+    if not isinstance(value, dt.date) or isinstance(value, dt.datetime):
+        return value
+    import pandas as pd
+    timestamp = pd.Timestamp(value)
+    if tz is None:
+        return timestamp
+    # Use the first instant of the day even when DST skips or repeats midnight.
+    return timestamp.tz_localize(tz, ambiguous=True, nonexistent='shift_forward')
 
 
 def _rebind_filter_dep(val: t.Any, memo: dict[int, t.Any]) -> t.Any:
@@ -894,9 +910,11 @@ class BaseTable(ReactiveData, Widget):
                 column = df[col_name]
             else:
                 column = df.index.get_level_values(col_name).to_series(index=df.index)
+            if column.dtype.kind == 'M':
+                val = _datetime_filter_value(val, getattr(column.dtype, 'tz', None))
             if val is None:
                 continue
-            elif np.isscalar(val):
+            elif is_scalar_filter(val):
                 mask = column == val
             elif isinstance(val, (list, set)):
                 if not val:
@@ -944,7 +962,8 @@ class BaseTable(ReactiveData, Widget):
 
         exprs = []
         for col_name, filt in (self._filters if internal_filters else []):
-            if col_name is not None and col_name not in column_names(df):
+            frame = to_narwhals(df)
+            if col_name is not None and col_name not in frame.columns:
                 continue
             if isinstance(filt, (FunctionType, MethodType, partial)):
                 res = filt(df)
@@ -968,6 +987,9 @@ class BaseTable(ReactiveData, Widget):
                 val = getattr(filt.owner, filt.name)
             else:
                 val = filt
+            dtype = frame[col_name].dtype if col_name is not None else None
+            if isinstance(dtype, nw.Datetime):
+                val = _datetime_filter_value(val, dtype.time_zone)
             if (expr := filter_expr(col_name, val)) is not None:
                 exprs.append(expr)
 
@@ -1090,16 +1112,22 @@ class BaseTable(ReactiveData, Widget):
         """
         Adds a filter to the table which can be a static value or
         dynamic parameter based object which will automatically
-        update the table when changed..
+        update the table when changed.
 
         When a static value, widget or parameter is supplied the
         filtering will follow a few well defined behaviors:
 
           * scalar: Filters by checking for equality
-          * tuple: A tuple will be interpreted as range.
+          * tuple: Filters by an inclusive range.
           * list: A list will be interpreted as a set of discrete
                   scalars and the filter will check if the values
                   in the column match any of the items in the list.
+
+        On datetime columns, a date means the start of that day in the
+        column's time zone. A range ending on a date includes the start
+        of that day but excludes later times that day. Datetimes are
+        compared as supplied, so use timezone-aware datetimes for
+        timezone-aware columns.
 
         Parameters
         ----------
@@ -1122,7 +1150,7 @@ class BaseTable(ReactiveData, Widget):
         """
         if not (
             isinstance(filter, (tuple, list, set, FunctionType, MethodType, partial))
-            or np.isscalar(filter)
+            or is_scalar_filter(filter)
         ):
             filter = transform_reference(filter)
             if not isinstance(filter, param.Parameter):
@@ -1151,7 +1179,7 @@ class BaseTable(ReactiveData, Widget):
         """
         if not (
             isinstance(filter, (tuple, list, set, FunctionType, MethodType, partial))
-            or np.isscalar(filter)
+            or is_scalar_filter(filter)
         ):
             filter = transform_reference(filter)
         self._filters = [

@@ -445,6 +445,10 @@ def _date_filter_value(value: t.Any, dtype: nw.dtypes.DType) -> t.Any:
     return value
 
 
+def is_scalar_filter(value: t.Any) -> bool:
+    return np.isscalar(value) or isinstance(value, dt.date)
+
+
 def filter_expr(column: str, value: t.Any) -> nw.Expr | None:
     """
     Returns an expression filtering a column by a value, where the value
@@ -455,7 +459,7 @@ def filter_expr(column: str, value: t.Any) -> nw.Expr | None:
     col = nw.col(column)
     if value is None:
         return None
-    elif np.isscalar(value):
+    elif is_scalar_filter(value):
         return col == value
     elif isinstance(value, (list, set)):
         return col.is_in(list(value)) if value else None
@@ -628,6 +632,7 @@ __all__ = (
     "is_dataframe",
     "is_date",
     "is_indexless",
+    "is_scalar_filter",
     "numeric_header_filter",
     "row_dict",
     "row_positions",
