@@ -448,6 +448,50 @@ class TestChatFeed:
         else:
             assert message_obj.objects == "Some Text Added"
 
+    def test_stream_to_skips_multiple_trailing_images(self):
+        from panel.chat.utils import stream_to
+
+        md = HTML("hi")
+        img1 = Image("https://panel.holoviz.org/_static/logo_horizontal.png")
+        img2 = Image("https://panel.holoviz.org/_static/logo_horizontal.png")
+        layout = Row(md, img1, img2)
+
+        updated = stream_to(layout, " world")
+
+        assert updated is md
+        assert md.object == "hi world"
+
+    def test_stream_to_nested_trailing_images(self):
+        from panel.chat.utils import stream_to
+
+        md = HTML("hi")
+        img1 = Image("https://panel.holoviz.org/_static/logo_horizontal.png")
+        img2 = Image("https://panel.holoviz.org/_static/logo_horizontal.png")
+        layout = Row(Row(md, img1), img2)
+
+        updated = stream_to(layout, "!")
+
+        assert updated is md
+        assert md.object == "hi!"
+
+    @pytest.mark.parametrize(
+        "layout",
+        [
+            Row(),
+            Row(Image("https://panel.holoviz.org/_static/logo_horizontal.png")),
+            Row(
+                Image("https://panel.holoviz.org/_static/logo_horizontal.png"),
+                Image("https://panel.holoviz.org/_static/logo_horizontal.png"),
+            ),
+        ],
+        ids=["empty", "single-image", "multiple-images"],
+    )
+    def test_stream_to_raises_when_no_text_target(self, layout):
+        from panel.chat.utils import stream_to
+
+        with pytest.raises(ValueError, match="Could not find a text-compatible object"):
+            stream_to(layout, " world")
+
     async def test_undo(self, chat_feed):
         chat_feed.send("Message 1")
         chat_feed.send("Message 2")
