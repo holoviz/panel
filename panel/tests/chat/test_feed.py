@@ -483,8 +483,9 @@ class TestChatFeed:
                 Image("https://panel.holoviz.org/_static/logo_horizontal.png"),
                 Image("https://panel.holoviz.org/_static/logo_horizontal.png"),
             ),
+            123,
         ],
-        ids=["empty", "single-image", "multiple-images"],
+        ids=["empty", "single-image", "multiple-images", "unsupported-object"],
     )
     def test_stream_to_raises_when_no_text_target(self, layout):
         from panel.chat.utils import stream_to
