@@ -49,7 +49,7 @@ if pn.state.served:
 
 ## Create the smoke test
 
-A plain `import` of `app_broken.py` would succeed, because `pn.state.served` is `False` outside of `panel serve` and the broken line never runs. The smoke test below therefore runs each script the way `panel serve` does: `panel serve` runs your script as a module whose name starts with `bokeh_app_`, which is what makes `pn.state.served` return `True`. The test then renders every Panel object the script defines, which catches errors that only happen when a component is displayed.
+A plain `import` of `app_broken.py` would succeed, because `pn.state.served` is `False` outside of `panel serve` and the broken line never runs. The smoke test below therefore runs each script the way `panel serve` does: `panel serve` runs your script as a module whose name starts with `bokeh_app_`, which is what makes `pn.state.served` return `True` (this relies on a Panel implementation detail, so check it again when you upgrade Panel). The test then renders every Panel object and `pn.viewable.Viewer` the script defines, which catches errors that only happen when a component is displayed.
 
 Create the file `test_smoke.py` next to the `apps/` folder and add the code below.
 
@@ -86,8 +86,8 @@ def test_app_runs_and_renders(app_path, monkeypatch):
     namespace = runpy.run_path(str(app_path), run_name="bokeh_app_smoke_test")
 
     for obj in namespace.values():
-        if isinstance(obj, pn.viewable.Viewable):
-            obj.get_root()
+        if isinstance(obj, (pn.viewable.Viewable, pn.viewable.Viewer)):
+            pn.panel(obj).get_root()
 ```
 
 :::
