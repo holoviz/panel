@@ -11,7 +11,7 @@ Panel 1.12.0 lets you bookmark a page within an app and use the browser's Back a
 
 If you're upgrading, `Perspective` grids are now editable by default. `Tabulator` headers follow the alignment of the cells below them and boolean columns show ticks for true values. `pn.state.block_expiration()` now keeps only the current session alive. Panel requires `param>=2.5.0,<3.0` and supports panel-material-ui 0.18.
 
-Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @chiruu12, @JoeyTan21 and @TheoMathurin and @Web4everyone32, and a warm welcome to our first-time contributors @abdullahbukhari006, @ankit-sahoo-10, @dineshjingar2001, @Evaloric-ZA, @FrustratedBoy420, @goul4rt, @khushalx, @Krish260653, @LearnerX16, @MahnoorAhmed999, @manavredhu, @mehzaayesh-alt, @MohamedO6, @riturajthakur1, @ruchiwange, @seagrady22, @SilentVotarry, @SRIVISHNU-SNS, @varun1006, @Vishaltripathi1603 and @wonderg.
+Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @chiruu12, @JoeyTan21 and @TheoMathurin and @Web4everyone32, and a warm welcome to our first-time contributors @abdullahbukhari006, @ankit-sahoo-10, @dineshjingar2001, @Evaloric-ZA, @FrustratedBoy420, @goul4rt, @khushalx, @Krish260653, @LearnerX16, @MahnoorAhmed999, @manavredhu, @mehzaayesh-alt, @MohamedO6, @riturajthakur1, @ruchiwange, @seagrady22, @SilentVotarry, @sparshk13, @SRIVISHNU-SNS, @varun1006, @Vishaltripathi1603 and @wonderg.
 
 ### 🚀 Features
 
@@ -147,6 +147,7 @@ Many thanks to @philippjfr, @hoxbro, @AaryanRS, @Adithya6721, @chetansoni1569, @
 * Respect `WidgetBox(horizontal=True)`, size the main area of `MaterialTemplate` correctly and draw the `Pipeline` progress diagram on a transparent background ([#9276](https://github.com/holoviz/panel/pull/9276), [#9278](https://github.com/holoviz/panel/pull/9278), [#9297](https://github.com/holoviz/panel/pull/9297))
 * Keep unsent `ChatFeed` messages when one is invalid or a post-hook raises, send once on Enter after the input controls are rebuilt and render captions on queued uploads ([#9419](https://github.com/holoviz/panel/pull/9419))
 * Stop treating `ReactiveHTML` children as references and match `loading` exactly rather than as a substring when collecting linkable parameters. Thanks to @SRIVISHNU-SNS and @seagrady22 ([#9409](https://github.com/holoviz/panel/pull/9409), [#9392](https://github.com/holoviz/panel/pull/9392))
+* Stop `stream_to` from looping forever when a chat message ends in two or more images, and raise a `ValueError` when a message has nothing to stream text into. Thanks to @sparshk13 ([#9446](https://github.com/holoviz/panel/pull/9446))
 * Open links in the `JSON` pane in a new tab so following one cannot disconnect the app in Firefox ([#9435](https://github.com/holoviz/panel/pull/9435))
 * Revoke obsolete Blob URLs in the native `PDF` pane when the page changes, the pane is cleared or it is removed ([#9403](https://github.com/holoviz/panel/pull/9403))
 * Reject empty slices with an omitted start in `GridSpec`, keep a pane's inline SVG in the encoding that passed validation and skip destroyed documents when preprocessing ([#9418](https://github.com/holoviz/panel/pull/9418))
