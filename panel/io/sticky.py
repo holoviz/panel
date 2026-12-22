@@ -13,6 +13,7 @@ worker. A cookie keeps reloads on that worker while it is responsive.
 """
 from __future__ import annotations
 
+import asyncio
 import errno
 import logging
 import os
@@ -26,12 +27,12 @@ import time
 from collections import OrderedDict, deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from http.cookies import CookieError, SimpleCookie
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, quote, unquote
 
 from bokeh.application.handlers.lifecycle import LifecycleHandler
+from tornado.httputil import parse_cookie
 
 from .proxy import (
     forwarded_proto, normalize_root_path, server_path, uses_xheaders,
@@ -40,6 +41,7 @@ from .proxy import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
+    from bokeh.application.application import ServerContext, SessionContext
     from tornado.httputil import HTTPHeaders, HTTPServerRequest
 
 log = logging.getLogger(__name__)
@@ -83,9 +85,10 @@ class RequestHead:
     websocket: bool = False
     protocols: list[str] = field(default_factory=list)
     session_id: str | None = None
+    path: bytes = b''
 
 
-def parse_request_head(data: bytes) -> RequestHead | None:
+def parse_request_head(data: bytes, *, parse_cookies: bool = True) -> RequestHead | None:
     """
     Parses the request line and headers of a peeked HTTP request.
 
@@ -98,7 +101,9 @@ def parse_request_head(data: bytes) -> RequestHead | None:
     head = RequestHead()
     request = lines[0].split()
     if len(request) >= 2:
-        query = parse_qs(request[1].partition('?')[2], keep_blank_values=True)
+        path, _, search = request[1].partition('?')
+        head.path = path.encode('latin-1')
+        query = parse_qs(search, keep_blank_values=True) if search else {}
         if 'bokeh-token' in query:
             head.session_id = _token_session_id(query['bokeh-token'][-1])
         elif 'bokeh-session-id' in query:
@@ -109,7 +114,7 @@ def parse_request_head(data: bytes) -> RequestHead | None:
         if not sep:
             continue
         name, value = name.strip().lower(), value.strip()
-        if name == 'cookie':
+        if name == 'cookie' and parse_cookies:
             head.cookies.update(_parse_cookies(value))
         elif name == 'bokeh-session-id':
             head.session_id = value
@@ -124,12 +129,9 @@ def parse_request_head(data: bytes) -> RequestHead | None:
 
 
 def _parse_cookies(value: str) -> dict[str, str]:
-    cookie: SimpleCookie = SimpleCookie()
-    try:
-        cookie.load(value)
-    except CookieError:
-        return {}
-    return {key: morsel.value for key, morsel in cookie.items()}
+    cookies = parse_cookie(value)
+    cookies.pop('', None)
+    return cookies
 
 
 def session_id_from_protocols(protocols: list[str]) -> str | None:
@@ -736,12 +738,36 @@ class _SessionReporter(LifecycleHandler):
     def __init__(self, send: Callable[[str], None]):
         super().__init__()
         self._send = send
+        self.sessions: dict[str, dict[ServerContext, SessionContext]] = {}
 
     async def on_session_created(self, session_context):
-        self._send(f'S{quote(session_context.id)}')
+        session_id = session_context.id
+        apps = self.sessions.setdefault(session_id, {})
+        if not apps:
+            self._send(f'S{quote(session_id)}')
+        apps[session_context.server_context] = session_context
+
+        # Bokeh runs this hook in the shielded creation task, before the document is built.
+        def creation_done(task):
+            if task.cancelled() or task.exception() is not None:
+                self._release(session_context)
+
+        task = asyncio.current_task()
+        assert task is not None
+        task.add_done_callback(creation_done)
 
     async def on_session_destroyed(self, session_context):
-        self._send(f'D{quote(session_context.id)}')
+        self._release(session_context)
+
+    def _release(self, session_context: SessionContext) -> None:
+        apps = self.sessions.get(session_context.id)
+        # A destroy hook may have yielded to a replacement on the same app.
+        if not apps or apps.get(session_context.server_context) is not session_context:
+            return
+        del apps[session_context.server_context]
+        if not apps:
+            del self.sessions[session_context.id]
+            self._send(f'D{quote(session_context.id)}')
 
 
 class StickyWorker:
@@ -808,6 +834,7 @@ class StickyWorker:
             handlers = context.application._handlers
             if self._session_reporter in handlers:
                 handlers.remove(self._session_reporter)
+        self._session_reporter.sessions.clear()
         try:
             self._server.io_loop.remove_handler(self.control.fileno())
         except (KeyError, ValueError):

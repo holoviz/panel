@@ -5407,6 +5407,17 @@ def test_tabulator_hierarchical_styling(page):
     expect(cells.nth(3)).to_have_css('color', _color_mapping['red'])
 
 
+def test_tabulator_hierarchical_boolean_leaf_sort(page):
+    index = pd.MultiIndex.from_product([['B', 'A'], [True, False]], names=['group', 'flag'])
+    widget = Tabulator(pd.DataFrame({'value': range(4)}, index=index), hierarchical=True)
+    serve_component(page, widget)
+
+    labels = page.locator(".tabulator-tree-level-0 .tabulator-cell[tabulator-field='flag']")
+    expect(labels).to_have_text(['B', 'A'])
+    page.locator(".tabulator-col[tabulator-field='flag'] .tabulator-col-sorter").click()
+    expect(labels).to_have_text(['A', 'B'])
+
+
 def test_tabulator_hierarchical_mixed_index_labels(page):
     df = pd.DataFrame(
         {"v": [1, 2, 3, 4]},
@@ -6017,6 +6028,81 @@ def test_tabulator_placeholder_is_text(page):
     assert page.evaluate('window.__xss') is None
 
 
+@pytest.mark.parametrize(('size', 'change', 'expected_page'), [
+    (25, 'size_only', 2),
+    (5, 'size_only', 5),
+    (25, 'together', 1),
+    (15, 'together', 2),
+    (25, 'sequential', 1),
+    (25, 'watcher', 1),
+])
+def test_tabulator_remote_page_size_on_last_page(page, size, change, expected_page):
+    widget = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page_size=10)
+
+    def change_page(event):
+        if change == 'together':
+            widget.param.update(page_size=size, page=expected_page)
+        else:
+            if change == 'watcher':
+                widget.param.watch(lambda e: widget.param.update(page=expected_page), 'page')
+            widget.page_size = size
+            if change == 'sequential':
+                widget.page = expected_page
+
+    resize = Button(label='Resize')
+    resize.on_click(change_page)
+    serve_component(page, Column(resize, widget))
+    counter = page.locator('.tabulator-page-counter')
+    page.locator('.tabulator-page[data-page="last"]').click()
+    expect(counter).to_have_text('41–41 of 41')
+    wait_until(lambda: widget.page == 5, page)
+
+    page.get_by_role('button', name='Resize').click()
+    start = (expected_page - 1) * size
+    stop = min(start + size, 41)
+    expect(counter).to_have_text(f'{start + 1}–{stop} of 41')
+    indices = page.locator('.tabulator-cell[tabulator-field="index"]')
+    expect(indices).to_have_text([str(i) for i in range(start, stop)])
+
+    indices.first.click()
+    wait_until(lambda: widget.selection == [start], page)
+    assert widget.page == expected_page
+    expect(page.locator('.tabulator-page.active')).to_have_text(str(expected_page))
+
+
+@pytest.mark.parametrize(('height', 'size'), [(None, 17), (200, 4)])
+def test_tabulator_remote_page_size_reset(page, height, size):
+    widget = Tabulator(
+        pd.DataFrame({'a': range(41)}), pagination='remote', page_size=10, height=height,
+        initial_page_size=17, page_size_options=[10, 25],
+    )
+    reset = Button(label='Reset size')
+    reset.on_click(lambda event: widget.param.update(page_size=None))
+    serve_component(page, Column(reset, widget))
+    counter = page.locator('.tabulator-page-counter')
+    page.locator('.tabulator-page[data-page="next"]').click()
+    expect(counter).to_have_text('11–20 of 41')
+    wait_until(lambda: widget.page == 2, page)
+
+    # A pending resize can run after the size resets but before the new rows arrive.
+    page.evaluate("""() => {
+      const view = Bokeh.index.query_one(v => v.model.type.endsWith('DataTabulator'))
+      view.model.properties.page_size.change.connect(() => {
+        if (view.model.page_size === null) view.recompute_page_size()
+      })
+    }""")
+    page.get_by_role('button', name='Reset size').click()
+    indices = page.locator('.tabulator-cell[tabulator-field="index"]')
+    expect(indices).to_have_text([str(i) for i in range(size, 2 * size)])
+    expect(counter).to_have_text(f'{size + 1}–{2 * size} of 41')
+    expect(page.locator('.tabulator-page-size')).to_have_value(str(size))
+    wait_until(lambda: widget.page_size == size, page)
+    indices.first.click()
+    wait_until(lambda: widget.selection == [size], page)
+    expect(page.locator('.tabulator-page.active')).to_have_text('2')
+    assert widget.page == 2
+
+
 @pytest.mark.parametrize('pagination', ['local', 'remote'])
 def test_tabulator_page_size_options(page, pagination):
     df = pd.DataFrame({'a': range(30)})
@@ -6029,14 +6115,16 @@ def test_tabulator_page_size_options(page, pagination):
     expect(counter).to_have_text('1–10 of 30')
     expect(select.locator('option')).to_have_count(2)
 
-    page.locator('.tabulator-page[data-page="next"]').click()
-    expect(counter).to_have_text('11–20 of 30')
-    wait_until(lambda: widget.page == 2, page)
+    page.locator('.tabulator-page[data-page="last"]').click()
+    expect(counter).to_have_text('21–30 of 30')
+    wait_until(lambda: widget.page == 3, page)
 
     select.select_option('25')
-    wait_until(lambda: widget.page_size == 25, page)
+    wait_until(lambda: widget.page_size == 25 and widget.page == 1, page)
     expect(counter).to_have_text('1–25 of 30')
-    expect(page.locator('.tabulator-row')).to_have_count(25)
+    expect(page.locator('.tabulator-page.active')).to_have_text('1')
+    indices = page.locator('.tabulator-cell[tabulator-field="index"]')
+    expect(indices).to_have_text([str(i) for i in range(25)])
 
     widget.page_size = 10
     expect(select).to_have_value('10')
@@ -6091,6 +6179,64 @@ def test_tabulator_page_size_options_list_only_the_current_size(page, pagination
 
     widget.page_size = 25
     expect(options).to_have_text(['10', '25'])
+
+
+def test_tabulator_updates_before_render(page):
+    widget = Tabulator(
+        pd.DataFrame({'a': range(4), 'b': range(4)}), show_index=False, pagination='local', page_size=1,
+        stylesheets=['.tall .tabulator-row .tabulator-cell { padding: 20px 4px; }'],
+    )
+    serve_component(page, widget)
+    expect(page.locator('.tabulator-row')).to_be_visible()
+    views = page.evaluate_handle("""async () => {
+        const {build_view} = Bokeh.require('core/build_views')
+        const model = Object.values(Bokeh.index)[0].model.clone()
+        const pending = await build_view(model)
+        const live = await build_view(model)
+        live.el.id = 'live'
+        pending.el.id = 'pending'
+        live.render_to(document.body)
+        return {live, pending}
+    }""")
+    row = page.locator('#live .tabulator-row')
+    expect(row).to_be_visible()
+    before = row.bounding_box()['height']
+    views.evaluate("({live}) => { live.model.theme_classes = ['tall'] }")
+    wait_until(lambda: row.bounding_box()['height'] >= before + 20, page)
+
+    with page.expect_download():
+        views.evaluate("({live}) => { live.model.download = true }")
+    views.evaluate("""({live}) => {
+        const model = live.model
+        model.properties.children.change.emit()
+        model.sorters = [{field: 'a', dir: 'desc'}]
+        model.page_size = 2
+        model.max_page = 2
+        model.page = 2
+    }""")
+    expect(row.locator(".tabulator-cell[tabulator-field='a']")).to_have_text(['1', '0'])
+    views.evaluate("""({live, pending}) => {
+        const model = live.model
+        model.frozen_rows = [0]
+        const [a, b] = model.columns
+        const column = a.clone()
+        column.title = 'Updated'
+        model.columns = [column, b]
+        model.hidden_columns = ['b']
+        pending.render_to(document.body)
+    }""")
+    for view in ['#live', '#pending']:
+        table = page.locator(f'{view} .tabulator.tall')
+        expect(table.get_by_text('Updated')).to_be_visible()
+        expect(table.locator(".tabulator-cell[tabulator-field='b']").first).to_be_hidden()
+        expect(table.locator('.tabulator-frozen-rows-holder .tabulator-row')).to_have_count(1)
+    assert views.evaluate("""async ({live, pending}) => {
+        const rendering = live.renderChildren()
+        live.remove()
+        pending.remove()
+        await rendering
+        return live.tabulator == null && pending.tabulator == null
+    }""")
 
 
 def test_tabulator_theme_classes_redraw_rows(page):

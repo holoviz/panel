@@ -190,6 +190,7 @@ class ChatInterface(ChatFeed):
         elif not isinstance(widgets, list):
             params["widgets"] = [widgets]
         active = params.pop("active", None)
+        self._auto_send_watchers: list[param.parameterized.Watcher] = []
         self._blocked_enter: dict[WidgetBase, bool] = {}
         self._disabled_enter_watchers: dict[WidgetBase, param.parameterized.Watcher] = {}
 
@@ -218,6 +219,7 @@ class ChatInterface(ChatFeed):
         """
         Creates the list of queued messages shown above the input.
         """
+        self._queued_rows: dict[str, Row] = {}
         self._queued_display = Column(
             css_classes=["chat-interface-queued"],
             stylesheets=self._stylesheets,
@@ -232,19 +234,30 @@ class ChatInterface(ChatFeed):
         self.remove_queued(id)
 
     def _update_queued_display(self, event: param.parameterized.Event):
-        rows = []
+        rows = {}
         for entry in self.queued:
+            preview = entry.value.file_name if isinstance(entry.value, _FileInputMessage) else entry.text
+            label = f"<b>Queued</b>&nbsp; {escape(str(preview or ''))}"
+            row = self._queued_rows.get(entry.id)
+            if row is not None:
+                text = row.objects[0]
+                if text.object != label:
+                    text.object = label
+                rows[entry.id] = row
+                continue
+
             remove = ButtonIcon(
                 icon="x", description="Remove queued message", size="1em",
                 margin=(0, 5), align="center",
             )
             remove.on_click(partial(self._remove_queued_on_click, entry.id))
             text = HTML(
-                f"<b>Queued</b>&nbsp; {escape(entry.text)}", sizing_mode="stretch_width",
-                margin=(0, 5), styles={"opacity": "0.65", "font-size": "0.9em"},
+                label, sizing_mode="stretch_width", margin=(0, 5),
+                styles={"opacity": "0.65", "font-size": "0.9em"},
             )
-            rows.append(Row(text, remove, sizing_mode="stretch_width", margin=0))
-        self._queued_display.param.update(objects=rows, visible=bool(rows))
+            rows[entry.id] = Row(text, remove, sizing_mode="stretch_width", margin=0)
+        self._queued_rows = rows
+        self._queued_display.param.update(objects=list(rows.values()), visible=bool(rows))
 
     def _link_disabled_loading(self, obj: Viewable):
         """
@@ -336,6 +349,9 @@ class ChatInterface(ChatFeed):
         The input widgets.
         """
         self._init_button_data()
+        for watcher in self._auto_send_watchers:
+            watcher.remove()
+        self._auto_send_watchers.clear()
         for watcher in self._disabled_enter_watchers.values():
             watcher.remove()
         self._disabled_enter_watchers.clear()
@@ -344,15 +360,12 @@ class ChatInterface(ChatFeed):
             widgets = [self.widgets]
 
         self._widgets = {}
-        new_widgets = []
         for widget in widgets:
             if isinstance(widget, type):  # check if instantiated
                 widget = widget()
             label = getattr(widget, "label", "") or ""
             key = label or widget.__class__.__name__
-            if self._widgets.get(key) is not widget:
-                self._widgets[key] = widget
-                new_widgets.append(widget)
+            self._widgets[key] = widget
 
         for widget in list(self._blocked_enter):
             if widget not in self._widgets.values():
@@ -379,10 +392,9 @@ class ChatInterface(ChatFeed):
             # the send button
             # note, explicitly not isinstance because
             # TextAreaInput will trigger auto send!
-            auto_send = self._is_auto_send(widget)
-            if auto_send and widget in new_widgets:
+            if self._is_auto_send(widget):
                 callback = partial(self._button_data["send"].callback, self)
-                widget.param.watch(callback, "value")
+                self._auto_send_watchers.append(widget.param.watch(callback, "value"))
             widget.param.update(
                 sizing_mode="stretch_width",
                 css_classes=["chat-interface-input-widget"]

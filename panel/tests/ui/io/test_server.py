@@ -218,17 +218,22 @@ def test_server_session_owned_loops(context, threaded, request):
             page.close()
 
 
-def test_server_function_app_error_renders_as_text(page):
+@pytest.mark.parametrize('autoreload', [False, True])
+def test_server_function_app_error_renders_as_text(page, autoreload):
     payload = '<img src=x onerror="document.title=\'XSS\'">'
 
     def app():
         key = state.session_args.get('item', [b''])[0].decode()
         return Markdown({}[key])
 
-    serve_component(page, app, suffix=f'/?item={quote(payload)}')
+    with config.set(autoreload=autoreload):
+        serve_component(page, app, suffix=f'/?item={quote(payload)}')
 
     alert = page.locator('.alert-danger pre')
-    expect(alert).to_contain_text(f'KeyError: {payload!r}')
+    if autoreload:
+        expect(alert).to_contain_text(f'KeyError: {payload!r}')
+    else:
+        expect(alert).to_have_text('An error occurred while loading the application.')
     expect(page.locator('.alert-danger img')).to_have_count(0)
     assert page.title() != 'XSS'
 
