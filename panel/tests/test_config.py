@@ -8,6 +8,7 @@ import sys
 import threading
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import pytest
@@ -340,3 +341,23 @@ def test_extension_applies_signatures_to_classes_defined_between_calls(extension
 
         extension(apply_signatures=True)
         assert inspect.signature(LatePane.__init__) is signature
+
+
+@pytest.mark.parametrize('in_session', [True, False])
+def test_hidden_theme_watchers_see_new_value(in_session, monkeypatch):
+    # Downstream libraries such as Lumen watch the hidden _theme parameter
+    monkeypatch.setattr(config, '_theme_', None)
+    events = []
+    watcher = config.param.watch(events.append, '_theme')
+    try:
+        with set_curdoc(Document()) if in_session else nullcontext():
+            config.theme = 'dark'
+            config.theme = 'dark'
+            assert config.theme == 'dark'
+            config.theme = 'default'
+    finally:
+        config.param.unwatch(watcher)
+
+    assert [(e.name, e.old, e.new) for e in events] == [
+        ('_theme', 'default', 'dark'), ('_theme', 'dark', 'default'),
+    ]
