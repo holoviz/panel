@@ -512,6 +512,7 @@ class _config(_base_config):
         try:
             yield
         finally:
+            theme = self.theme
             new = {p: getattr(self, p) for p in self.param}
             restore = {k: v for k, v in values if v is not new.get(k)}
             self.param.update(**restore)
@@ -519,6 +520,7 @@ class _config(_base_config):
             self.notifications = dict(values)['notifications']
             for k, v in overrides:
                 setattr(self, k+'_', v)
+            self._notify_theme_watchers(theme, self.theme)
 
     def _session_overrides(self, doc: Document) -> dict[str, t.Any]:
         session_config = type(self)._session_config
@@ -551,15 +553,35 @@ class _config(_base_config):
                 validate_config(self, f'_{attr}', value)
             else:
                 raise AttributeError(f'{attr!r} is not a valid config parameter.')
+            old = self.theme if attr == 'theme' else None
             self._session_overrides(state.curdoc)[attr] = value
             watchers = self.param.watchers.get(attr, {}).get('value', [])
             for w in watchers:
                 w.fn()
+            if attr == 'theme':
+                self._notify_theme_watchers(old, value)
         elif f'_{attr}' in _config._parameter_set and hasattr(self, f'_{attr}_'):
             validate_config(self, f'_{attr}', value)
+            old = self.theme if attr == 'theme' else None
             super().__setattr__(f'_{attr}_', value)
+            if attr == 'theme':
+                self._notify_theme_watchers(old, value)
         else:
             super().__setattr__(attr, value)
+
+    def _notify_theme_watchers(self, old: t.Any, new: t.Any) -> None:
+        """
+        Calls the watchers of the hidden ``_theme`` parameter, which
+        libraries such as Lumen use to follow theme changes. A session or
+        default theme is stored without setting the parameter, so param
+        does not call them itself.
+        """
+        event = param.parameterized.Event(
+            'value', '_theme', self, type(self), old, new, 'changed'
+        )
+        for watcher in list(self.param.watchers.get('_theme', {}).get('value', [])):
+            if not watcher.onlychanged or self.param._changed(event):
+                self.param._execute_watcher(watcher, (event,))
 
     @param.depends('_log_level', watch=True)
     def _update_log_level(self):

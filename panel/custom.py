@@ -619,7 +619,11 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             params = cls.param.objects(instance=False)
             _LINKED_PROPERTIES[cls] = linked = tuple(
                 p for p in cls._data_model.properties()
-                if p not in _IGNORED_ESM_PROPERTIES and not isinstance(params[mapping.get(p, p)], (Child, Children))
+                if p not in _IGNORED_ESM_PROPERTIES
+                # The data model also has properties of bokeh.model.Model,
+                # which only need linking when the component declares them.
+                and (name := mapping.get(p, p)) in params
+                and not isinstance(params[name], (Child, Children))
             )
         return linked
 

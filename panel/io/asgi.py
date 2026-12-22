@@ -692,7 +692,14 @@ class PanelASGI(BokehASGI):
         if context is None and not extension and not bokeh_static:
             if self._root_context is not None and self._root_context.application.static_path:
                 context = self._root_context
-        if _BOKEH_STATIC_REQUEST:
+        # Bokeh looks up BokehJS and extension files in the static directory of
+        # the application, or of the root application for global URLs.
+        root = self._root_context
+        hidden = (extension or bokeh_static) and (
+            context is not None or
+            (root is not None and bool(root.application.static_path))
+        )
+        if _BOKEH_STATIC_REQUEST and not hidden:
             if versioned:
                 send = _send_with_cache(send, _versioned_headers())
             if context is None:
@@ -730,6 +737,8 @@ class PanelASGI(BokehASGI):
             return
         path, info, content_type, compressible, version = result
         if not compressible and _BOKEH_STATIC_REQUEST and not component:
+            if versioned:
+                send = _send_with_cache(send, _versioned_headers())
             await super()._serve_static(send, root, relative, request=request, head=head)  # type: ignore[call-arg]
             return
         compressed = compressible and _accepts_gzip(request)

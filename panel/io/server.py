@@ -1299,8 +1299,8 @@ if not getattr(ServerSession._send_pending_patches, '_panel_tracks_unwritten', F
     _bk_send_pending_patches = ServerSession._send_pending_patches
 
     @wraps(_bk_send_pending_patches)
-    async def _send_pending_patches(self, pending):
-        await _send_pending_patches_tracked(_bk_send_pending_patches, self, pending)
+    def _send_pending_patches(self, pending):
+        return _send_pending_patches_tracked(_bk_send_pending_patches, self, pending)
 
     _send_pending_patches._panel_tracks_unwritten = True  # type: ignore[attr-defined]
     ServerSession._send_pending_patches = _send_pending_patches  # type: ignore[method-assign]
