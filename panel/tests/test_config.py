@@ -348,16 +348,28 @@ def test_hidden_theme_watchers_see_new_value(in_session, monkeypatch):
     # Downstream libraries such as Lumen watch the hidden _theme parameter
     monkeypatch.setattr(config, '_theme_', None)
     events = []
-    watcher = config.param.watch(events.append, '_theme')
+    watcher = config.param.watch(
+        lambda e: events.append((e.old, e.new, config.theme)), '_theme'
+    )
     try:
         with set_curdoc(Document()) if in_session else nullcontext():
             config.theme = 'dark'
             config.theme = 'dark'
-            assert config.theme == 'dark'
             config.theme = 'default'
     finally:
         config.param.unwatch(watcher)
 
-    assert [(e.name, e.old, e.new) for e in events] == [
-        ('_theme', 'default', 'dark'), ('_theme', 'dark', 'default'),
-    ]
+    assert events == [('default', 'dark', 'dark'), ('dark', 'default', 'default')]
+
+
+def test_hidden_theme_watchers_notified_when_config_set_exits(monkeypatch):
+    monkeypatch.setattr(config, '_theme_', None)
+    themes = []
+    watcher = config.param.watch(lambda e: themes.append(config.theme), '_theme')
+    try:
+        with config.set(theme='dark'):
+            pass
+    finally:
+        config.param.unwatch(watcher)
+
+    assert themes == ['dark', 'default']

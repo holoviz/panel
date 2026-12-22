@@ -512,6 +512,7 @@ class _config(_base_config):
         try:
             yield
         finally:
+            theme = self.theme
             new = {p: getattr(self, p) for p in self.param}
             restore = {k: v for k, v in values if v is not new.get(k)}
             self.param.update(**restore)
@@ -519,6 +520,7 @@ class _config(_base_config):
             self.notifications = dict(values)['notifications']
             for k, v in overrides:
                 setattr(self, k+'_', v)
+            self._notify_theme_watchers(theme, self.theme)
 
     def _session_overrides(self, doc: Document) -> dict[str, t.Any]:
         session_config = type(self)._session_config
