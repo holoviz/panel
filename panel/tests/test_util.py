@@ -11,6 +11,8 @@ from importlib import import_module
 from textwrap import dedent
 from types import SimpleNamespace
 
+import numpy as np
+import pandas as pd
 import param
 import pytest
 
@@ -25,8 +27,8 @@ from panel.pane import PaneBase
 from panel.tests.util import mpl_available
 from panel.util import (
     abbreviated_repr, edit_readonly, extract_dependencies, get_method_owner,
-    lazy_load, parse_query, parse_timedelta, splice_diff, styler_update,
-    suffix_length, utf16_offset,
+    isdatetime, lazy_load, parse_query, parse_timedelta, splice_diff,
+    styler_update, suffix_length, utf16_offset,
 )
 
 
@@ -490,3 +492,12 @@ def test_cancel_task_from_other_thread_cancels_on_loop():
 
 async def _create_sleeping_task():
     return asyncio.get_running_loop().create_task(asyncio.sleep(10))
+
+
+def test_isdatetime_empty_and_nonempty_lists():
+    assert isdatetime([]) is False
+    assert isdatetime(pd.Series([], dtype=object)) is False
+    assert isdatetime(np.array([], dtype=object)) is False
+    assert isdatetime([dt.date(2026, 1, 1)]) is True
+    assert isdatetime([dt.datetime(2026, 1, 1), np.datetime64('2026-01-02')]) is True
+    assert isdatetime([dt.date(2026, 1, 1), '2026-01-02']) is False
