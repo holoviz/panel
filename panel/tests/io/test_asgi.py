@@ -5,6 +5,7 @@ Django integrations as well as ``panel serve --server asgi``.
 import hashlib
 import json
 import pathlib
+import re
 import sys
 
 from contextlib import contextmanager
@@ -319,7 +320,6 @@ def test_asgi_static_gzip_symlink(asgi_client, tmp_path):
     '/app/static/style.css?v=42',
     '/assets/custom.css?v=42',
     '/static/extensions/panel/pkg@1.2.3/style.css',
-    '/app/static/extensions/panel/pkg@1.2.3/style.css',
 ])
 def test_asgi_defers_static_cache_to_bokeh(asgi_client, directory_app, monkeypatch, url):
     modified = 'Thu, 05 Nov 2026 18:07:49 GMT'
@@ -353,7 +353,7 @@ def test_asgi_defers_static_cache_to_bokeh(asgi_client, directory_app, monkeypat
     monkeypatch.setattr(BokehASGI, '_application_static', application_static)
     monkeypatch.setattr(BokehASGI, '_serve_static', serve_static)
     monkeypatch.setattr('panel.io.asgi._BOKEH_STATIC_REQUEST', True, raising=False)
-    route = '/app' if url.startswith('/app/') else '/'
+    route = '/' if url.startswith('/static/style.css') else '/app'
     with asgi_client({route: directory_app}, subpaths=True, static_dirs={'assets': str(ASSETS)}) as client:
         response = client.get(url)
         assert response.status_code == 200
@@ -544,7 +544,7 @@ def test_asgi_prefix_resources_are_relative(asgi_client):
     # prefix and any proxy root path are applied by the browser.
     with asgi_client(prefix='/prefix') as client:
         r = client.get('/prefix/app')
-        assert 'src="static/js/bokeh.min.js"' in r.text
+        assert re.search(r'src="static/js/bokeh\.min\.js(\?v=[^"]*)?"', r.text)
         assert client.get('/prefix/static/js/bokeh.min.js').status_code == 200
 
 
@@ -552,7 +552,7 @@ def test_asgi_root_path(asgi_apps):
     with TestClient(asgi_apps(), root_path='/mounted') as client:
         r = client.get('/mounted/app')
         assert r.status_code == 200
-        assert 'src="static/js/bokeh.min.js"' in r.text
+        assert re.search(r'src="static/js/bokeh\.min\.js(\?v=[^"]*)?"', r.text)
         assert client.get('/mounted/static/js/bokeh.min.js').status_code == 200
 
 

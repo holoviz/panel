@@ -122,6 +122,23 @@ _NO_EVENT = object()
 _NO_EVENTS: Mapping[str, t.Any] = MappingProxyType({})
 
 
+def _repeat_slice_scalars(patch: Patches, data: Mapping[str, t.Any]) -> Patches:
+    """
+    Bokeh >= 3.11 requires one value per row of a slice patch, so a
+    scalar assigned to a slice has to be repeated.
+    """
+    return {
+        column: [
+            (index, [value] * len(range(*index.indices(len(data[column])))))
+            if isinstance(index, slice) and column in data
+            and (isinstance(value, (str, bytes)) or not hasattr(value, '__len__'))
+            else (index, value)
+            for index, value in column_patches
+        ]
+        for column, column_patches in patch.items()
+    }
+
+
 def _ref_properties(model_type: type[Model]) -> tuple[str, ...]:
     props = _REF_PROPERTIES.get(model_type)
     if props is None:
@@ -1564,6 +1581,7 @@ class SyncableData(Reactive):
                     state.execute(cb, schedule=True)
 
     def _apply_patch(self, ref: str, model: Model, patch: Patches) -> None:
+        patch = _repeat_slice_scalars(patch, model.source.data)
         self._changing[ref] = ['data']
         try:
             model.source.patch(patch)
