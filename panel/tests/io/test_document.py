@@ -14,6 +14,7 @@ from unittest.mock import Mock
 
 import param
 import pytest
+import tornado.ioloop
 import tornado.locks
 
 from bokeh.core.serialization import Deserializer
@@ -37,13 +38,16 @@ from panel.io.document import (
     _UNCONNECTED_EVENTS, _WRITE_BLOCK, MockSessionContext, _cleanup_doc,
     _client_has_document, _defer_until_unlocked, _destroy_document,
     _drop_undefined_changes, _is_write_blocked, _keep_unsent_models_new,
-    _schedule_locked, _socket_dispatcher, _suppress_property_callbacks,
-    _take_held_events, _track_unwritten, _untrack_unwritten, _write_tasks,
-    dispatch_django, dispatch_tornado, extra_socket_handlers, hold, init_doc,
-    schedule_write_events, unlocked, write_events,
+    _schedule_locked, _send_pending_patches_tracked, _socket_dispatcher,
+    _suppress_property_callbacks, _take_held_events, _track_unwritten,
+    _untrack_unwritten, _write_tasks, dispatch_django, dispatch_tornado,
+    extra_socket_handlers, hold, init_doc, schedule_write_events, unlocked,
+    write_events,
 )
 from panel.io.model import apply_changes_without_dispatch
-from panel.io.state import _state, set_curdoc, state
+from panel.io.state import (
+    _state, _ViewRegistry, set_curdoc, state,
+)
 from panel.tests.util import serve_and_request, wait_until
 from panel.widgets import IntSlider
 
@@ -1275,27 +1279,118 @@ def test_comm_patch_syncs_changes_across_models():
 
 def test_hold_with_comm_restores_unheld_state(monkeypatch):
     pushed = []
-    monkeypatch.setattr('panel.io.notebook.push', lambda doc, comm: pushed.append(comm))
+    monkeypatch.setattr('panel.io.notebook.send', lambda comm, msg: pushed.append(comm))
     doc = Document()
-    comm = state._comm_manager.get_server_comm()
+    comm = Mock()
 
     with hold(doc, comm=comm):
-        pass
+        doc.title = 'Updated'
 
     assert doc.callbacks.hold_value is None
     assert pushed == [comm]
 
 
-def test_hold_with_comm_keeps_persistent_hold(monkeypatch):
-    monkeypatch.setattr('panel.io.notebook.push', lambda doc, comm: None)
+def test_hold_with_comm_keeps_persistent_hold():
     doc = Document()
-    comm = state._comm_manager.get_server_comm()
+    comm = Mock()
     doc.hold('combine')
 
     with hold(doc, comm=comm):
-        pass
+        doc.title = 'Updated'
 
     assert doc.callbacks.hold_value == 'combine'
+    assert len(doc.callbacks._held_events) == 1
+    doc.unhold()
+    with hold(doc):
+        doc.title = 'Later'
+    comm.send.assert_not_called()
+
+
+@pytest.mark.parametrize('comm_first_out', [True, False])
+def test_overlapping_holds_send_one_notebook_patch(monkeypatch, comm_first_out):
+    doc = Document()
+    model = Div()
+    doc.add_root(model)
+    doc.models.flush_synced()
+    comm = Mock()
+    monkeypatch.setitem(state._views, model.id, (None, model, doc, comm))
+
+    @contextmanager
+    def update(comm, **changes):
+        with hold(doc, comm=comm):
+            model.update(**changes)
+            yield
+
+    _overlap_contexts(update(comm, text='hello'), update(None, width=200), comm_first_out)
+    assert comm.send.call_count == 3
+    events = json.loads(comm.send.call_args.args[0])['events']
+    assert [(e['attr'], e['new']) for e in events] == [('text', 'hello'), ('width', 200)]
+    assert doc.callbacks.hold_value is None
+    assert not doc.callbacks._held_events
+
+
+def test_hold_sends_same_patch_once_per_distinct_comm():
+    doc = Document()
+    first, second = Mock(), Mock()
+    with hold(doc, comm=first), hold(doc, comm=second), hold(doc, comm=first):
+        doc.title = 'Updated'
+
+    assert first.send.call_count == 3
+    assert second.send.call_args_list == first.send.call_args_list
+    with hold(doc, comm=second):
+        doc.title = 'Later'
+    assert first.send.call_count == 3
+    assert second.send.call_count == 6
+
+
+def test_hold_sends_to_remaining_comms_before_raising_first_error():
+    doc = Document()
+    first, second, live = Mock(), Mock(), Mock()
+    first.send.side_effect = OSError('closed comm')
+    second.send.side_effect = RuntimeError('another failure')
+
+    with pytest.raises(OSError, match='closed comm'):
+        with hold(doc, comm=first), hold(doc, comm=second), hold(doc, comm=live):
+            doc.title = 'Updated'
+
+    second.send.assert_called_once()
+    assert live.send.call_count == 3
+    assert json.loads(live.send.call_args.args[0])['events'] == [
+        {'kind': 'TitleChanged', 'title': 'Updated'}
+    ]
+
+
+def test_notebook_push_does_not_consume_next_batch(monkeypatch):
+    from panel.io.notebook import push
+
+    doc = Document()
+    first, second = Mock(), Mock()
+    pushing, resume = threading.Event(), threading.Event()
+
+    def pause_push(doc, comm, **kwargs):
+        if comm is first:
+            pushing.set()
+            assert resume.wait(5)
+        push(doc, comm, **kwargs)
+
+    def worker():
+        with hold(doc, comm=first):
+            doc.title = 'First'
+
+    monkeypatch.setattr('panel.io.notebook.push', pause_push)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(worker)
+        assert pushing.wait(5)
+        with hold(doc, comm=second):
+            doc.title = 'Second'
+            resume.set()
+            future.result(timeout=5)
+
+    for comm, title in [(first, 'First'), (second, 'Second')]:
+        assert comm.send.call_count == 3
+        assert json.loads(comm.send.call_args.args[0])['events'] == [
+            {'kind': 'TitleChanged', 'title': title}
+        ]
 
 
 def test_cleanup_doc_releases_document():
@@ -1326,6 +1421,144 @@ def test_cleanup_doc_runs_session_destroyed_callbacks_with_context():
 
     assert len(contexts) == 1
     assert contexts[0].document is doc
+
+
+def test_clear_document_state_uses_current_registries(monkeypatch):
+    doc = Document()
+    other = Document()
+    locations = weakref.WeakKeyDictionary({doc: object(), other: object()})
+    monkeypatch.setattr(_state, '_locations', locations)
+    monkeypatch.setitem(state._notifications, doc, Mock())
+    monkeypatch.setattr(_state, '_ioloop', property(lambda self: pytest.fail('read _ioloop')))
+
+    document_module._clear_document_state(doc, keep_notifications=True)
+    assert list(locations) == [other]
+    assert doc in state._notifications
+    document_module._clear_document_state(doc)
+    assert doc not in state._notifications
+
+
+@pytest.mark.asyncio
+async def test_destroy_document_cancels_writes_on_owning_loop(monkeypatch):
+    doc = Document()
+    loop = asyncio.get_running_loop()
+    task = loop.create_task(asyncio.sleep(60))
+    future = loop.create_future()
+    document_module._track_task(doc, task)
+    document_module._WRITE_FUTURES[doc] = [future]
+    monkeypatch.setattr(_state, '_scheduled', {})
+    monkeypatch.setitem(state._loaded, doc, True)
+    await asyncio.sleep(0)
+
+    def check_loop(cancel):
+        def checked_cancel():
+            assert asyncio.get_running_loop() is loop
+            return cancel()
+        return checked_cancel
+
+    try:
+        with monkeypatch.context() as patch:
+            for write in (task, future):
+                patch.setattr(write, 'cancel', check_loop(write.cancel))
+            await asyncio.to_thread(_destroy_document, doc, None)
+            await asyncio.wait([task, future], timeout=2)
+        assert doc not in state._loaded
+        assert future.cancelled()
+        assert task.cancelled()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def test_destroy_document_cancels_writes_when_cleanup_removes_first_task(monkeypatch):
+    doc = Document()
+    first, second = Mock(), Mock()
+    tasks = [first, second]
+    document_module._write_tasks[doc] = tasks
+    monkeypatch.setattr(state, '_server_loop', lambda: None)
+    for task in tasks:
+        task.get_loop.return_value.is_running.return_value = False
+    first.cancel.side_effect = lambda: tasks.remove(first)
+
+    _destroy_document(doc, None)
+
+    second.cancel.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_document_gc_timer_does_not_retain_current_document(monkeypatch):
+    monkeypatch.setattr(_state, '_scheduled', {})
+    doc = Document()
+    ref = weakref.ref(doc)
+    with set_curdoc(doc):
+        _destroy_document(doc, None)
+    del doc
+    gc.collect()
+    assert ref() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stopped_loop', [False, True])
+async def test_worker_teardown_schedules_gc_on_server_loop(monkeypatch, stopped_loop):
+    loop = asyncio.get_running_loop()
+    server_loop = tornado.ioloop.IOLoop.current()
+    collected = asyncio.Event()
+    monkeypatch.setattr(state, '_server_loop', lambda: server_loop)
+    monkeypatch.setattr(_state, '_scheduled', {})
+    monkeypatch.setattr(document_module, 'GC_DEBOUNCE', 0)
+    monkeypatch.setattr(document_module, 'gc', SimpleNamespace(collect=collected.set))
+
+    def destroy():
+        current = tornado.ioloop.IOLoop.current(instance=stopped_loop)
+        try:
+            _destroy_document(Document(), None)
+            assert tornado.ioloop.IOLoop.current(instance=False) is current
+        finally:
+            if worker_loop := tornado.ioloop.IOLoop.current(instance=False):
+                worker_loop.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        await loop.run_in_executor(pool, destroy)
+    await asyncio.wait_for(collected.wait(), timeout=2)
+    assert not state._scheduled
+
+
+@pytest.mark.parametrize('closes', [False, True])
+def test_worker_gc_prefers_running_document_loop(monkeypatch, closes):
+    loop = Mock(spec=asyncio.AbstractEventLoop)
+    loop.is_running.return_value = True
+    if closes:
+        loop.call_soon_threadsafe.side_effect = RuntimeError('Event loop is closed')
+        loop.is_closed.return_value = True
+    server_loop = Mock()
+    monkeypatch.setattr(state, '_server_loop', server_loop)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(document_module._schedule_gc, loop).result(timeout=5)
+
+    loop.call_soon_threadsafe.assert_called_once()
+    server_loop.assert_not_called()
+
+
+def test_worker_teardown_without_server_does_not_claim_gc(monkeypatch):
+    monkeypatch.setattr(state, '_server_loop', lambda: None)
+    monkeypatch.setattr(_state, '_scheduled', {})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for _ in range(2):
+            pool.submit(_destroy_document, Document(), None).result(timeout=5)
+            assert not state._scheduled
+
+
+def test_document_gc_waits_for_remaining_debounce(monkeypatch):
+    monkeypatch.setattr(document_module, '_panel_last_cleanup', 100)
+    monkeypatch.setattr(document_module, 'time', SimpleNamespace(monotonic=lambda: 100.05))
+    monkeypatch.setattr(state, 'schedule_task', Mock())
+    clock = Mock(wraps=document_module.dt)
+    now = clock.datetime.now.return_value = document_module.dt.datetime.now()
+    monkeypatch.setattr(document_module, 'dt', clock)
+    document_module._garbage_collect()
+    delay = (state.schedule_task.call_args.kwargs['at'] - now).total_seconds()
+    assert delay == pytest.approx(document_module.GC_DEBOUNCE - 0.05)
 
 
 def test_destroy_document_releases_document_held_by_model():
@@ -1501,6 +1734,87 @@ def test_freeze_doc_detaches_removed_models_without_recompute(full_recomputes):
     assert all(s.document is doc for s in stylesheets if not isinstance(s, str))
     _assert_graph_consistent(doc)
     _assert_graph_matches_recompute(doc)
+
+
+def test_freeze_doc_updates_only_changed_counts_in_large_layout(full_recomputes):
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    class TrackedCounts(dict):
+        def __setitem__(self, key, value):
+            touched.add(key)
+            super().__setitem__(key, value)
+
+    doc = Document()
+    kept = [Div() for _ in range(150)]
+    shared, moved, removed = Div(), Div(), Div()
+    removed.js_on_change('text', CustomJS(args={'self': removed, 'shared': shared}))
+    root = BkColumn(children=[*kept, shared, removed, moved])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+    touched = set()
+    models = doc.models._models
+    models.refcounts = TrackedCounts(models.refcounts)
+
+    added = Div()
+    changes = {'children': [added, shared, *reversed(kept)], 'elements': [moved]}
+    with freeze_doc(doc, root, changes):
+        root.update(**changes)
+
+    assert not full_recomputes
+    assert removed.document is None
+    assert shared.document is moved.document is added.document is doc
+    assert touched.isdisjoint([moved.id, *(child.id for child in kept)])
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_preserves_duplicate_counts_in_large_layout(full_recomputes):
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    kept = [Div() for _ in range(150)]
+    child = Div()
+    root = BkColumn(children=kept)
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    for copies in (2, 1, 3, 0):
+        children = [*kept, *([child] * copies)]
+        with freeze_doc(doc, root, {'children': children}):
+            root.children = children
+        assert child.document is (doc if copies else None)
+        _assert_graph_consistent(doc)
+    assert not full_recomputes
+
+
+def test_freeze_doc_uses_actual_references_by_identity(full_recomputes):
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    class EqualDiv(Div):
+        def __eq__(self, other):
+            return isinstance(other, EqualDiv)
+
+        def __hash__(self):
+            return 0
+
+    doc = Document()
+    old, new = EqualDiv(), EqualDiv()
+    kept = [Div() for _ in range(150)]
+    root = BkColumn(children=[old, *kept])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    with freeze_doc(doc, root, {'children': kept}):
+        root.children = [new, *kept, Div()]
+
+    assert not full_recomputes
+    assert old.document is None
+    assert new.document is doc
+    _assert_graph_consistent(doc)
 
 
 def test_freeze_doc_keeps_removed_models_referenced_elsewhere(full_recomputes):
@@ -1779,6 +2093,92 @@ def test_freeze_doc_recomputes_when_graph_changed_while_frozen(recompute_count):
     assert added.document is doc
     assert doc.get_model_by_name('added') is added
     _assert_graph_matches_recompute(doc)
+
+
+def _overlap_contexts(first, second, first_out):
+    both_inside = threading.Barrier(2, timeout=5)
+    released = threading.Event()
+
+    def worker():
+        with second:
+            both_inside.wait()
+            if first_out:
+                assert released.wait(5)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            with first:
+                future = pool.submit(worker)
+                both_inside.wait()
+                if not first_out:
+                    future.result(timeout=5)
+        finally:
+            released.set()
+        future.result(timeout=5)
+
+
+@pytest.mark.parametrize('first_out', [True, False])
+@pytest.mark.parametrize('outer_freeze', [True, False])
+def test_overlapping_freezes_restore_model_index(recompute_count, first_out, outer_freeze):
+    from panel.io.document import freeze_doc
+
+    doc = Document()
+    left, right = BkColumn(), BkColumn()
+    root = BkColumn(children=[left, right])
+    doc.add_root(root)
+    recompute_count.clear()
+
+    @contextmanager
+    def update(column):
+        children = [Div()]
+        with hold(doc), freeze_doc(doc, column, {'children': children}):
+            column.children = children
+            yield
+
+    with doc.models.freeze() if outer_freeze else nullcontext():
+        _overlap_contexts(update(left), update(right), first_out)
+        if outer_freeze:
+            assert not recompute_count
+
+    assert len(recompute_count) == 1
+    assert set(doc.models) == root.references()
+    assert all(model.document is doc for model in root.references())
+    later = Div()
+    left.children = [later]
+    assert later.document is doc
+    assert set(doc.models) == root.references()
+
+
+@pytest.mark.parametrize('destroy', [False, True])
+def test_overlapping_freezes_unwind_after_error_or_destruction(recompute_count, destroy):
+    from panel.io.document import freeze_doc
+
+    doc = Document()
+    root = BkColumn()
+    doc.add_root(root)
+    manager = doc.models
+    recompute_count.clear()
+    child = Div()
+
+    @contextmanager
+    def update():
+        with pytest.raises(RuntimeError, match='failed update'):
+            with freeze_doc(doc, root, {'children': [child]}):
+                root.children = [child]
+                yield
+                if destroy:
+                    _destroy_document(doc, None)
+                raise RuntimeError('failed update')
+
+    _overlap_contexts(update(), freeze_doc(doc, root, {'children': []}), first_out=True)
+
+    assert manager._freeze_count == 0
+    assert 'invalidate' not in manager.__dict__
+    if destroy:
+        assert not recompute_count
+    else:
+        assert len(recompute_count) == 1
+        assert child.document is doc
 
 
 def test_freeze_doc_nested_freezes_recompute_once(recompute_count):
@@ -2260,6 +2660,88 @@ def test_unlocked_change_while_locked_callback_writes_is_deferred(monkeypatch):
 
     wait_until(lambda: _sends_text(messages, 'c'))
     assert _undefined_references(messages, known) == []
+
+
+@pytest.mark.xdist_group(name="server")
+def test_unlocked_change_before_locked_callback_flush_starts_is_written_last(monkeypatch):
+    """
+    Bokeh hands a locked callback's pending writes to a task that starts
+    on a later iteration of the event loop. A change to the same property
+    made by an unlocked context before that task starts must not reach
+    the client first, or the older value overwrites the newer one.
+    """
+    md = pn.pane.Markdown('a')
+    doc, messages, _ = _serve_with_message_log(md, monkeypatch)
+    session = doc.session_context.session
+    asyncio_loop = doc.session_context.server_context.application_context.io_loop.asyncio_loop
+    send_pending_patches = session._send_pending_patches
+
+    def change():
+        with set_curdoc(doc):
+            md.object = 'fresh'
+
+    def send_after_change(pending):
+        asyncio.get_running_loop().call_soon(change, context=contextvars.Context())
+        return send_pending_patches(pending)
+
+    monkeypatch.setattr(session, '_send_pending_patches', send_after_change)
+
+    def holder():
+        with set_curdoc(doc):
+            # Makes the pending writes non-empty, so the change below joins them
+            doc.roots[0].css_classes = ['pending']
+            md.object = 'stale'
+
+    async def trigger():
+        await session.with_document_locked(holder)
+
+    asyncio.run_coroutine_threadsafe(trigger(), asyncio_loop).result(timeout=5)
+
+    wait_until(lambda: _sends_text(messages, 'fresh') and _sends_text(messages, 'stale'))
+    assert 'fresh' in _text_changes(messages)[-1]['new']
+
+
+def test_models_attached_before_the_write_starts_are_held_back():
+    doc = Document()
+    session = SimpleNamespace(document=doc)
+    pending = [SimpleNamespace(event=None)]
+    held = []
+
+    async def send_pending_patches(session, pending):
+        model = attached
+        held.append(document_module._is_unwritten(model, document_module._UNWRITTEN[doc]))
+
+    async def run():
+        nonlocal attached
+        task = _send_pending_patches_tracked(send_pending_patches, session, pending)
+        attached = BkColumn()
+        doc.add_root(attached)
+        await task
+
+    attached = None
+    asyncio.run(run())
+    assert held == [True]
+    assert doc not in document_module._UNWRITTEN
+
+
+def test_pending_patches_cancelled_before_writing_are_untracked():
+    doc = Document()
+    session = SimpleNamespace(document=doc)
+    pending = [SimpleNamespace(event=None)]
+
+    async def send_pending_patches(session, pending):
+        pass
+
+    async def run():
+        task = _send_pending_patches_tracked(send_pending_patches, session, pending)
+        assert doc in document_module._UNWRITTEN
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0)
+
+    asyncio.run(run())
+    assert doc not in document_module._UNWRITTEN
 
 
 def _rerender_with_linked_range(holder, other):
@@ -3029,6 +3511,88 @@ def test_threaded_hold_keeps_changes_held_after_other_context_releases_it(monkey
     finally:
         state._connected.pop(doc, None)
         session.destroy()
+
+
+def test_comm_view_miss_expires_on_registry_changes(monkeypatch):
+    doc = Document()
+    root, other = Div(), Div()
+    doc.add_root(root)
+    doc.add_root(other)
+    doc.models.flush_synced()
+    copies = []
+
+    class Views(_ViewRegistry):
+        def copy(self):
+            copies.append(True)
+            return super().copy()
+
+    views = Views()
+    monkeypatch.setattr(_state, '_views', views)
+    views[root.id] = (None, root, doc, None)
+    assert not _client_has_document(doc)
+    assert not _client_has_document(doc)
+    assert len(copies) == 1
+
+    views[root.id] = (None, root, doc, object())
+    assert _client_has_document(doc)
+    views[other.id] = (None, other, doc, object())
+    _in_thread(lambda: views.pop(root.id))
+    assert _client_has_document(doc)
+    del views[other.id]
+    assert not _client_has_document(doc)
+
+    views.setdefault(root.id, (None, root, doc, object()))
+    assert _client_has_document(doc)
+    views.popitem()
+    assert not _client_has_document(doc)
+    views |= {other.id: (None, other, doc, object())}
+    assert _client_has_document(doc)
+    views.clear()
+    assert not _client_has_document(doc)
+
+    def partial_update():
+        yield root.id, (None, root, doc, object())
+        assert _client_has_document(doc)
+        raise ValueError('incomplete')
+
+    with pytest.raises(ValueError, match='incomplete'):
+        views.update(partial_update())
+    assert _client_has_document(doc)
+
+
+def test_comm_miss_during_view_change_does_not_hide_late_comm(monkeypatch):
+    doc = Document()
+    root = Div()
+    doc.add_root(root)
+    doc.models.flush_synced()
+
+    class Views(_ViewRegistry):
+        def copy(self):
+            snapshot = super().copy()
+            if 'old' in self:
+                _in_thread(lambda: self.pop('old'))
+                _in_thread(lambda: self.update({root.id: (None, root, doc, object())}))
+            return snapshot
+
+    views = Views(old=(None, None, Document(), None))
+    monkeypatch.setattr(_state, '_views', views)
+    assert not _client_has_document(doc)
+    assert _client_has_document(doc)
+
+
+def test_comm_lookup_releases_document_and_comm(monkeypatch):
+    doc, comm = Document(), Mock()
+    refs = weakref.ref(doc), weakref.ref(comm)
+    views = _ViewRegistry()
+    monkeypatch.setattr(_state, '_views', views)
+    assert not document_module._has_comm(doc)
+    views['root'] = (None, None, doc, comm)
+    assert document_module._has_comm(doc)
+    views.clear()
+    assert not document_module._has_comm(doc)
+    del doc, comm
+    gc.collect()
+    assert all(ref() is None for ref in refs)
 
 
 def test_comm_view_lookup_rechecks_cached_view(monkeypatch):

@@ -635,16 +635,13 @@ class Syncable(Renderable):
                 state.execute(cb, schedule=True)
             return False
 
-    def _update_model(
-        self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
-        root: Model, model: Model, doc: Document, comm: Comm | None
-    ) -> None:
-        ref = root.ref['id']
-        self._changing[ref] = attrs = []
+    def _filter_model_echoes(self, msg: dict[str, t.Any], ref: str, doc: Document) -> None:
         frames = _IN_PROCESS_EVENTS.get()
         curdoc_events = frames.get((id(self), doc), _NO_EVENTS) if frames else _NO_EVENTS
         pending = self._events.get(doc) if self._events else None
         python_changed = self._python_changed.get(ref)
+        if not curdoc_events and not pending:
+            return
         for attr, value in msg.copy().items():
             if (attr in curdoc_events and value is curdoc_events[attr] and
                 not (python_changed and attr in python_changed)):
@@ -671,8 +668,15 @@ class Syncable(Renderable):
                     is_boomerang = value is frontend_value
                 if is_boomerang:
                     del msg[attr]
-                    continue
 
+    def _update_model(
+        self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
+        root: Model, model: Model, doc: Document, comm: Comm | None
+    ) -> None:
+        ref = root.ref['id']
+        self._changing[ref] = attrs = []
+        self._filter_model_echoes(msg, ref, doc)
+        for attr, value in msg.items():
             # Bokeh raises UnsetValueError if the value is Undefined.
             try:
                 model_val = getattr(model, attr)
@@ -775,6 +779,8 @@ class Syncable(Renderable):
 
     def _process_events(self, events: dict[str, t.Any]) -> None:
         self._log('received events %s', events)
+        # Property converters can consume entries before raising.
+        redacted = self._log_redacted and self._redacted_keys(events)
         busy_event_id = None
         if any(e for e in events if e not in self._busy__ignore):
             busy_event_id = f'events-{uuid.uuid4().hex}'
@@ -802,14 +808,17 @@ class Syncable(Renderable):
                     with _syncing(obj, [p]):
                         obj.param.update(**{p: v})
         except Exception as e:
-            if len(params) > 1:
-                msg_end = f"changing properties {pformat(params)} \n"
-            elif len(params) == 1:
-                msg_end = f"changing property {pformat(params)} \n"
-            else:
-                msg_end = "\n"
-            log.exception(f'Callback failed for object named {self.name!r} {msg_end}')
-            raise e
+            msg = f'Callback failed for object named {self.name!r}'
+            if params:
+                label = 'property' if len(params) == 1 else 'properties'
+                msg += f' changing {label} {pformat(self._redact(params))}'
+            if redacted or self._redacted_keys(params):
+                # Outer handlers may log the exception, including its cause.
+                msg += f'\n{type(e).__name__} (details withheld, the update contains redacted values)'
+                log.error(msg)
+                raise RuntimeError(msg) from None
+            log.exception(msg)
+            raise
         finally:
             if token is not None:
                 # Contexts copied in the meantime, e.g. by tasks started
@@ -1519,7 +1528,17 @@ class SyncableData(Reactive):
         for ref, (m, _) in self._models.copy().items():
             self._apply_update(named_events, msg, m.source.selected, ref)
 
-    def _apply_stream(self, ref: str, model: Model, stream: DataDict, rollover: int | None) -> None:
+    def _scheduled_data_update(
+        self, apply: Callable[..., None], ref: str, model: Model, *args: t.Any
+    ) -> None:
+        entry = self._models.get(ref)
+        if entry is None or entry[0] is not model or self._get_live_view(ref) is None:
+            return
+        apply(ref, model, *args)
+
+    def _apply_stream(
+        self, ref: str, model: Model, stream: DataDict, rollover: int | None, data: DataDict
+    ) -> None:
         self._changing[ref] = ['data']
         try:
             model.source.stream(stream, rollover)
@@ -1530,16 +1549,17 @@ class SyncableData(Reactive):
     def _stream(self, stream: DataDict, rollover: int | None = None) -> None:
         self._processed, self._data = self._get_data()
         for ref, (m, _) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
+            view = self._get_live_view(ref)
+            if view is None or ref in state._fake_roots:
                 continue
-            viewable, root, doc, comm = state._views[ref]
+            _, root, doc, comm = view
             if comm or not doc.session_context or state._unblocked(doc):
                 with unlocked():
-                    self._apply_stream(ref, m, stream, rollover)
+                    self._apply_stream(ref, m, stream, rollover, self._data)
                 if comm and 'embedded' not in root.tags:
                     push(doc, comm)
             else:
-                cb = partial(self._apply_stream, ref, m, stream, rollover)
+                cb = partial(self._scheduled_data_update, self._apply_stream, ref, m, stream, rollover, self._data)
                 with set_curdoc(doc):
                     state.execute(cb, schedule=True)
 
@@ -1553,16 +1573,17 @@ class SyncableData(Reactive):
     @updating
     def _patch(self, patch: Patches) -> None:
         for ref, (m, _) in self._models.copy().items():
-            if ref not in state._views or ref in state._fake_roots:
+            view = self._get_live_view(ref)
+            if view is None or ref in state._fake_roots:
                 continue
-            viewable, root, doc, comm = state._views[ref]
+            _, root, doc, comm = view
             if comm or not doc.session_context or state._unblocked(doc):
                 with unlocked():
                     self._apply_patch(ref, m, patch)
                 if comm and 'embedded' not in root.tags:
                     push(doc, comm)
             else:
-                cb = partial(self._apply_patch, ref, m, patch)
+                cb = partial(self._scheduled_data_update, self._apply_patch, ref, m, patch)
                 with set_curdoc(doc):
                     state.execute(cb, schedule=True)
 
@@ -1651,6 +1672,7 @@ class SyncableData(Reactive):
                 value_index_start = self._processed.index.max() + 1 if len(self._processed) else 0
                 stream_value = stream_value.reset_index(drop=True)
                 stream_value.index += value_index_start
+                stream_value.index.name = self._processed.index.name
             combined = pd.concat([self._processed, stream_value])
             if rollover is not None:
                 combined = combined.iloc[-rollover:]
@@ -1668,9 +1690,12 @@ class SyncableData(Reactive):
                 return
             value_index_start = self._processed.index.max() + 1 if len(self._processed) else 0
             self._processed.loc[value_index_start] = stream_value
+            combined = self._processed
+            if rollover is not None:
+                combined = combined.iloc[-rollover:]
             with param.discard_events(self):
-                self._update_data(self._processed)
-            self._stream(self._processed.iloc[-1:], rollover)
+                self._update_data(combined)
+            self._stream(combined.iloc[-1:], rollover)
         elif isinstance(stream_value, dict):
             if isinstance(self._processed, dict):
                 if not all(col in stream_value for col in self._data):
@@ -2089,9 +2114,15 @@ class ReactiveHTMLMetaclass(ReactiveMetaBase):
 
         ignored = list(Reactive.param)
         types = {}
+        no_refs = mcs._param__private.explicit_no_refs
         for child in mcs._parser.children.values():
             cparam = mcs.param[child]
-            if mcs._child_config.get(child) == 'literal':
+            mode = mcs._child_config.get(child, 'model')
+            # Keep widgets as model children unless the parameter opts into refs.
+            if (mode == 'model' and type(cparam) is param.Parameter and
+                not cparam.allow_refs and child not in no_refs):
+                no_refs.append(child)
+            if mode == 'literal':
                 types[child] = param.String
             elif (type(cparam) not in PARAM_MAPPING or
                   isinstance(cparam, (param.List, param.Dict, param.Tuple)) or
@@ -2204,6 +2235,8 @@ class ReactiveCustomBase(Reactive):
             if not matches:
                 transformed[attr] = value
                 changing.append(attr)
+        if changing:
+            self._python_changed.setdefault(root.ref['id'], set()).update(changing)
         self._changing[root.ref['id']] = changing
         try:
             model.update(**transformed)

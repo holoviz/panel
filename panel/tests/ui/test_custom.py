@@ -118,6 +118,57 @@ def test_update(page, component):
     expect(page.locator('h1')).to_have_text('Foo!')
 
 
+@pytest.mark.parametrize('prefix', [{}, {'./': 'https://cdn.example.org/app/'}], ids=['plain', 'remapped'])
+def test_import_map_skips_equivalent_targets_and_keeps_new_entries(page, prefix):
+    class First(JSUpdate):
+        _importmap = {
+            'imports': {
+                **prefix, './a.js': '/a.js', 'root': '/lib.js', 'relative': './lib.js',
+                'version': '/v1.js', 'same': 'https://example.org/lib.js',
+            },
+            'scopes': {'./app/': {'scoped': '../lib.js'}},
+        }
+
+    class Second(JSUpdate):
+        _importmap = {
+            'imports': {
+                './a.js': '/a.js', 'root': '/lib.js', 'relative': './lib.js', 'version': '/v2.js',
+                'same': 'https://example.org/lib.js', 'added': '/added.js',
+            },
+            'scopes': {'./app/': {'scoped': '../lib.js', 'extra': './extra.js'}},
+            'integrity': {'/added.js': 'sha256-test'},
+        }
+
+    def app():
+        col = Column(First(text='First'))
+        col.append(Button(label='Add', on_click=lambda event: col.append(Second(text='Second'))))
+        return col
+
+    messages, _ = serve_component(page, app)
+    expect(page.locator('h1')).to_have_text('First')
+    page.evaluate("""() => {
+      history.pushState(null, '', '/another/page')
+      const add = importShim.addImportMap
+      window.maps = []
+      importShim.addImportMap = map => { window.maps.push(map); add(map) }
+    }""")
+    page.get_by_role('button', name='Add').click()
+    expect(page.locator('h1')).to_have_text(['First', 'Second'])
+    warnings = [m.text for m in messages if 'keeping the existing import map' in m.text]
+    assert len(warnings) == 1
+    assert '"version"' in warnings[0]
+    assert '"root"' not in warnings[0] and '"relative"' not in warnings[0] and '"scoped"' not in warnings[0]
+    assert page.evaluate('window.maps') == [{
+        'imports': {'added': '/added.js'},
+        'scopes': {'./app/': {'extra': './extra.js'}},
+        'integrity': {'/added.js': 'sha256-test'},
+    }]
+    imports = page.evaluate('importShim.getImportMap().imports')
+    origin = page.evaluate('location.origin')
+    assert imports['version'] == origin + '/v1.js'
+    assert imports['added'] == prefix.get('./', origin + '/') + 'added.js'
+
+
 class AnyWidgetConflictingImportMap(AnyWidgetComponent):
 
     _importmap = {
@@ -956,6 +1007,7 @@ class JSInput(JSComponent):
       const inp = document.createElement('input')
       inp.id = 'input'
       inp.value = model.text
+      model.on('text', () => { inp.value = model.text })
       inp.addEventListener('change', (event) => {
         model.text = event.target.value;
       })
@@ -1014,6 +1066,27 @@ def test_gather_input(page, component):
     inp.press('Enter')
 
     wait_until(lambda: example.text == 'Foo!', page)
+
+
+def test_js_input_restores_validated_value(page):
+    component = JSInput()
+    status = JSUpdate()
+
+    def validate(event):
+        if not event.old:
+            component.text = 'checking'
+            component.text = event.new
+            status.text = 'validated'
+
+    component.param.watch(validate, 'text')
+    serve_component(page, Column(component, status))
+    inp = page.locator('#input')
+    inp.fill('accepted')
+    inp.press('Enter')
+
+    expect(page.locator('h1')).to_have_text('validated')
+    expect(inp).to_have_value('accepted', timeout=5000)
+    assert component.text == 'accepted'
 
 
 def test_react_use_state_controlled_input_keeps_caret(page):

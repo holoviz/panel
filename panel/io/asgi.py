@@ -11,9 +11,11 @@ core behind :mod:`panel.io.fastapi`, :mod:`panel.io.django` and
 from __future__ import annotations
 
 import asyncio
+import gzip
 import inspect
 import json
 import logging
+import mimetypes
 import os
 import pathlib
 import re
@@ -35,7 +37,7 @@ from bokeh.util.token import (
     generate_jwt_token, generate_session_id, get_session_id, get_token_payload,
 )
 from tornado.httputil import format_timestamp
-from tornado.web import HTTPError, StaticFileHandler
+from tornado.web import GZipContentEncoding, HTTPError, StaticFileHandler
 
 from ..config import config
 from .admin_auth import (
@@ -103,6 +105,7 @@ logger = logging.getLogger(__name__)
 
 _BOKEH_STATIC_REQUEST = 'request' in inspect.signature(BokehASGI._serve_static).parameters
 _BOKEH_JS_RE = re.compile(r'js/bokeh(?:-api|-gl|-mathjax|-tables|-widgets)?(?:\.min)?\.js')
+_MAX_BUFFERED_STATIC_SIZE = 4 * 1024 * 1024
 _WS_SCHEMES = {'http': 'ws', 'https': 'wss'}
 
 __all__ = ("PanelASGI", "build_asgi_app", "dispatch_asgi")
@@ -120,15 +123,36 @@ _APP_SUFFIXES: tuple[str, ...] = (
 
 
 @lru_cache(maxsize=256)
-def _content_etag(path: pathlib.Path, mtime_ns: int, size: int) -> str:
+def _content_version(path: pathlib.Path, mtime_ns: int, size: int) -> str:
     with path.open('rb') as stream:
-        return f'"{file_digest(stream, "sha512").hexdigest()}"'
+        return file_digest(stream, 'sha512').hexdigest()
+
+
+@lru_cache(maxsize=32)
+def _gzip_static(path: pathlib.Path, mtime_ns: int, size: int) -> bytes:
+    return gzip.compress(path.read_bytes(), compresslevel=GZipContentEncoding.GZIP_LEVEL, mtime=0)
+
+
+def _accepts_gzip(request: ServerRequest) -> bool:
+    if 'Range' in request.headers:
+        return False
+    for item in request.headers.get('Accept-Encoding', '').lower().split(','):
+        coding, _, params = item.partition(';')
+        if coding.strip() != 'gzip':
+            continue
+        if not params:
+            return True
+        key, _, quality = params.partition('=')
+        try:
+            return key.strip() == 'q' and 0 < float(quality) <= 1
+        except ValueError:
+            return False
+    return False
 
 
 def _static_file_info(
-    root: str | pathlib.Path | None, relative: str, content_hash: bool,
-) -> tuple[os.stat_result, str | None] | None:
-    # A conditional request must pass the same path checks as Bokeh's file response.
+    root: str | pathlib.Path | None, relative: str, component: bool,
+) -> tuple[pathlib.Path, os.stat_result, str, bool, str | None] | None:
     if root is None or not relative:
         return None
     root_path = pathlib.Path(root).resolve()
@@ -138,8 +162,15 @@ def _static_file_info(
     info = path.stat()
     if not stat.S_ISREG(info.st_mode):
         return None
-    etag = _content_etag(path, info.st_mtime_ns, info.st_size) if content_hash else None
-    return info, etag
+    content_type = mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
+    compressible = (
+        GZipContentEncoding.MIN_LENGTH <= info.st_size <= _MAX_BUFFERED_STATIC_SIZE and
+        (content_type.startswith('text/') or content_type in GZipContentEncoding.CONTENT_TYPES)
+    )
+    # Request-aware Bokeh uses content hashes for all files it serves.
+    content_hash = compressible if _BOKEH_STATIC_REQUEST else root == settings.bokehjs_path()
+    version = _content_version(path, info.st_mtime_ns, info.st_size) if component or content_hash else None
+    return path, info, content_type, compressible, version
 
 
 def _versioned_headers() -> Headers:
@@ -165,12 +196,18 @@ def _send_with_cache(send: Send, headers: Headers) -> Send:
 
 
 def _static_headers(
-    request: ServerRequest, info: os.stat_result, etag: str | None = None,
+    request: ServerRequest, info: os.stat_result, version: str | None = None, *,
+    compressed: bool = False,
 ) -> tuple[Headers, bool]:
-    if etag is None:
-        etag = f'"{info.st_mtime_ns:x}-{info.st_size:x}"'
+    if version is None:
+        version = f'{info.st_mtime_ns:x}-{info.st_size:x}'
+    if compressed:
+        version += '-gzip'
+    etag = f'"{version}"'
     modified = int(info.st_mtime)
     headers = [(b'etag', etag.encode()), (b'last-modified', format_timestamp(modified).encode())]
+    if compressed:
+        headers.append((b'content-encoding', b'gzip'))
     if 'v' in request.arguments:
         headers.extend(_versioned_headers())
 
@@ -307,7 +344,11 @@ class PanelASGI(BokehASGI):
         self._icon = self._load_icon(ico_path)
         self._static_dirs = validate_static_dirs(static_dirs or {})
         self._app_routes = self._compile_app_routes()
-        self._handles_subpaths = any(subpath_param(path) for path in self._core.applications)
+        contexts = self._core.applications
+        self._root_context = contexts.get('/') or next(
+            (context for path, context in contexts.items() if display_route(path) == '/'), None
+        )
+        self._handles_subpaths = any(subpath_param(path) for path in contexts)
         self._extra_routes: list[tuple[re.Pattern[str], RouteHandler]] = []
         self._panel_started = False
         self._autoreload_stop_event: asyncio.Event | None = None
@@ -532,7 +573,7 @@ class PanelASGI(BokehASGI):
         if route := self._route_path(scope):
             if (resolved := self._resolve_route(route)) is not None:
                 _, suffix, params = resolved
-                app_path = (route[:len(route)-len(suffix)] if suffix else route) or '/'
+                app_path = route if suffix in ('', '/') else _app_route_path(route, suffix)
         # ServerRequest is a plain dataclass, so the route context can be
         # attached to it directly for RequestProxy and Application to pick up.
         request.route_params, request.app_path = _sanitize_route_context(params, app_path)  # type: ignore[attr-defined]
@@ -646,9 +687,14 @@ class PanelASGI(BokehASGI):
     ) -> None:
         relative = route.removeprefix('/static/')
         extension = relative.startswith('extensions/')
-        if extension and 'v' not in request.arguments and _VERSIONED_PATH_RE.search(relative):
-            send = _send_with_cache(send, _versioned_headers())
+        versioned = extension and 'v' not in request.arguments and bool(_VERSIONED_PATH_RE.search(relative))
+        bokeh_static = getattr(self, '_is_bokeh_static', _BOKEH_JS_RE.fullmatch)(relative)
+        if context is None and not extension and not bokeh_static:
+            if self._root_context is not None and self._root_context.application.static_path:
+                context = self._root_context
         if _BOKEH_STATIC_REQUEST:
+            if versioned:
+                send = _send_with_cache(send, _versioned_headers())
             if context is None:
                 await self._global_static(route, request, send)
             else:
@@ -657,43 +703,55 @@ class PanelASGI(BokehASGI):
 
         if not await self._check_method(request, send):
             return
-        is_bokeh_static = getattr(self, '_is_bokeh_static', _BOKEH_JS_RE.fullmatch)
         if extension:
             name, _, artifact = relative.removeprefix('extensions/').partition('/')
-            await self._static_file(request, send, extension_dirs.get(name), artifact)
-        elif is_bokeh_static(relative):
-            await self._static_file(request, send, settings.bokehjs_path(), relative)
-        elif context is not None:
-            await self._static_file(request, send, context.application.static_path, relative)
+            await self._serve_static(send, extension_dirs.get(name), artifact, request, versioned=versioned)
+        elif bokeh_static or context is None:
+            await self._serve_static(send, settings.bokehjs_path(), relative, request)
         else:
-            root_context = self._core.applications.get('/')
-            root = root_context.application.static_path if root_context is not None else None
-            await self._static_file(request, send, root or settings.bokehjs_path(), relative)
+            await self._serve_static(send, context.application.static_path, relative, request)
 
-    async def _static_file(
-        self, request: ServerRequest, send: Send, root: str | pathlib.Path | None,
-        relative: str, *, component: bool = False,
+    async def _serve_static(
+        self, send: Send, root: str | pathlib.Path | None, relative: str,
+        request: ServerRequest | None = None, *, head: bool | None = None,
+        component: bool = False, versioned: bool = False,
     ) -> None:
-        if _BOKEH_STATIC_REQUEST and not component:
-            await self._serve_static(send, root, relative, request=request)  # type: ignore[call-arg]
+        if request is None:
+            await super()._serve_static(send, root, relative, head=bool(head))
             return
-
-        # Bokeh also sends a content ETag when serving a component without a request.
-        content_hash = component or root == settings.bokehjs_path()
+        if head is None:
+            head = request.method.upper() == 'HEAD'
         try:
-            result = await asyncio.to_thread(_static_file_info, root, relative, content_hash)
+            result = await asyncio.to_thread(_static_file_info, root, relative, component)
         except OSError:
             result = None
         if result is None:
             await self._not_found(request, send)
             return
-        headers, cached = _static_headers(request, *result)
+        path, info, content_type, compressible, version = result
+        if not compressible and _BOKEH_STATIC_REQUEST and not component:
+            await super()._serve_static(send, root, relative, request=request, head=head)  # type: ignore[call-arg]
+            return
+        compressed = compressible and _accepts_gzip(request)
+        headers, cached = _static_headers(request, info, version, compressed=compressed)
+        if compressible:
+            headers.append((b'vary', b'Accept-Encoding'))
+        if versioned:
+            headers.extend(_versioned_headers())
         if cached:
             await self._respond(request, send, 304, b'', '', extra_headers=headers)
             return
-        await self._serve_static(
-            _send_with_cache(send, headers), root, relative, head=request.method.upper() == 'HEAD',
-        )
+        if info.st_size > _MAX_BUFFERED_STATIC_SIZE or (_BOKEH_STATIC_REQUEST and not compressible):
+            await super()._serve_static(_send_with_cache(send, headers), root, relative, head=head)
+            return
+        if compressed:
+            body = await asyncio.to_thread(_gzip_static, path, info.st_mtime_ns, info.st_size)
+        else:
+            body = b'' if head else await asyncio.to_thread(path.read_bytes)
+        size = info.st_size if head and not compressed else len(body)
+        headers.extend([(b'content-type', content_type.encode()), (b'content-length', str(size).encode())])
+        await send({'type': 'http.response.start', 'status': 200, 'headers': headers})
+        await send({'type': 'http.response.body', 'body': b'' if head else body})
 
     async def _favicon(self, request: ServerRequest, send: Send) -> None:
         if not await self._check_method(request, send):
@@ -766,7 +824,7 @@ class PanelASGI(BokehASGI):
             await self._respond(request, send, e.status_code, reason.encode(), 'text/plain', head=head)
             return
         path = pathlib.Path(resolved)
-        await self._static_file(request, send, path.parent, path.name, component=True)
+        await self._serve_static(send, path.parent, path.name, request, component=True)
 
     async def _static_dir(
         self, root: str, request: ServerRequest, receive: Receive, send: Send,
@@ -782,7 +840,7 @@ class PanelASGI(BokehASGI):
             relative += 'index.html'
         elif (pathlib.Path(root) / relative).is_dir():
             relative = f'{relative}/index.html'
-        await self._static_file(request, send, root, relative)
+        await self._serve_static(send, root, relative, request)
 
     async def _admin_login(
         self, request: ServerRequest, receive: Receive, send: Send, params: dict[str, str]

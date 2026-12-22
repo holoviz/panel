@@ -139,6 +139,12 @@ _THEME_STYLESHEETS: weakref.WeakKeyDictionary[Theme, dict[tuple[type[Design], st
 _THEME_STYLESHEETS_LOCK = threading.Lock()
 
 
+def _invalidate_theme_stylesheets(event, *_) -> None:
+    # In-flight lookups must only refill the old cache.
+    with _THEME_STYLESHEETS_LOCK:
+        _THEME_STYLESHEETS[event.obj] = {}
+
+
 def _stylesheet_cache(doc: Document) -> dict[str, ImportedStyleSheet]:
     """
     Returns the ImportedStyleSheet cache scoped to a particular Document.
@@ -356,14 +362,8 @@ class Design(param.Parameterized, ResourceComponent):
                 # not each install a cache and an invalidation watcher
                 cached = _THEME_STYLESHEETS.get(theme)
                 if cached is None:
+                    theme.param.watch(_invalidate_theme_stylesheets, ['base_css', 'css'])
                     cached = _THEME_STYLESHEETS[theme] = {}
-                    theme_ref = weakref.ref(theme)
-
-                    def invalidate(*_):
-                        if (owner := theme_ref()) is not None:
-                            _THEME_STYLESHEETS.pop(owner, None)
-
-                    theme.param.watch(invalidate, ['base_css', 'css'])
         if key in cached:
             return cached[key]
         stylesheets = list(cls._resources.get('css', {}).values())

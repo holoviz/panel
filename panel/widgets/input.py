@@ -177,6 +177,8 @@ class PasswordInput(_TextInputBase):
 
     _widget_type: t.ClassVar[type[Model]] = _BkPasswordInput
 
+    _log_redacted: t.ClassVar[tuple[str, ...]] = ('value', 'value_input')
+
 
 class TextAreaInput(_TextInputBase):
     """

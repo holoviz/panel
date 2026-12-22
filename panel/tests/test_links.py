@@ -549,6 +549,47 @@ def test_user_jslink_raises_on_missing_renamed_property(monkeypatch):
         Row(widget, pane).get_root()
 
 
+def test_jslink_deduplicates_only_matching_targets_and_parameters():
+    source, target, other = TextInput(), TextInput(), TextInput()
+    first = source.jslink(target, value='value')
+    snapshot = Callback.registry[source]
+    source.jslink(target, value='value')
+    second = source.jslink(other, value='value')
+    third = source.jslink(target, value='value', bidirectional=True)
+
+    assert snapshot == [first]
+    assert Callback.registry[source] == [first, second, third]
+
+
+def test_targetless_callbacks_register_independently():
+    source, target = TextInput(), TextInput()
+    first = source.jscallback(value='console.log(cb_obj.value)')
+    link = source.jslink(target, value='value')
+    second = source.jscallback(value='console.log(cb_obj.value)')
+
+    assert Callback.registry[source] == [first, link, second]
+
+
+def test_unrelated_views_do_not_compare_link_targets(document, comm):
+    comparisons = []
+
+    class Target(TextInput):
+        def __eq__(self, other):
+            comparisons.append(other)
+            return self is other
+
+        __hash__ = object.__hash__
+
+    source, target = TextInput(), Target()
+    source.jslink(target, value='value')
+    row = Row(TextInput())
+    root = row.get_root(document, comm)
+    comparisons.clear()
+    Callback._process_callbacks(row, root, changed=row)
+
+    assert not comparisons
+
+
 def test_link_to_child_appended_to_layout(document, comm):
     from panel.widgets import IntSlider
 

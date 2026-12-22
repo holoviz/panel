@@ -78,12 +78,14 @@ def test_least_loaded_and_admin_routes(server):
     'GET /app?bokeh-session-id=known HTTP/1.1',
     'GET /app HTTP/1.1\r\nBokeh-Session-Id: known',
 ])
-def test_partial_head_reaches_owner_unconsumed(server, request_head):
+def test_partial_head_reaches_owner_unconsumed(server, request_head, monkeypatch):
+    parse_cookies = Mock(return_value={})
+    monkeypatch.setattr('panel.io.sticky._parse_cookies', parse_cookies)
     group = server._loop_group
     owner = group.workers[1]
     owner.io_loop = Mock()
     group.claim('known', owner, '/app')
-    head = (request_head.format(token=generate_jwt_token('known')) + '\r\n\r\n').encode()
+    head = (request_head.format(token=generate_jwt_token('known')) + '\r\nCookie: panel_worker=0\r\n\r\n').encode()
     reader, writer = socket.socketpair()
     with reader, writer:
         writer.sendall(head[:-1])
@@ -93,6 +95,7 @@ def test_partial_head_reaches_owner_unconsumed(server, request_head):
         assert group.acceptor.peek(reader, (), 2)
         owner.io_loop.add_callback.assert_called_once_with(owner.http._handle_connection, reader, ())
         assert reader.recv(len(head)) == head
+        parse_cookies.assert_not_called()
 
 
 @pytest.mark.parametrize('version', ['1.0', '1.1'])

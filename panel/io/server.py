@@ -308,12 +308,17 @@ def subpath_routes(
         )
 
     chosen = {id(app) for route, app in apps.items() if selected(route)}
-    routes = {}
-    for route, app in apps.items():
+    sources: dict[str, str] = {}
+    for source, app in apps.items():
+        route = source
         if route not in skip and subpath_param(route) is None and is_concrete_route(route) and id(app) in chosen:
             route = f"{route.rstrip('/')}/{{subpath:path}}"
-        routes[route] = app
-    return routes
+        if route in sources:
+            raise ValueError(
+                f"Application routes {source!r} and {sources[route]!r} resolve to the same subpath route."
+            )
+        sources[route] = source
+    return {route: apps[source] for route, source in sources.items()}
 
 
 def display_route(route: str) -> str:
@@ -346,6 +351,24 @@ def _quote_non_ascii(route: str) -> str:
     request path, which is what browsers send for non-ASCII URLs.
     """
     return quote(route, safe=_ASCII)
+
+
+def _tornado_applications(
+    apps: dict[str, BkApplication],
+) -> tuple[dict[str, BkApplication], dict[str, str]]:
+    sources: dict[str, str] = {}
+    display_routes = {}
+    for route in apps:
+        pattern = _quote_non_ascii(_path_template_to_tornado_route(route))
+        if pattern in sources:
+            raise ValueError(
+                f"Application routes {route!r} and {sources[pattern]!r} normalize to the same Tornado route."
+            )
+        sources[pattern] = route
+        if (display := display_route(route)) != route:
+            display_routes[pattern] = _quote_non_ascii(display)
+    return {pattern: apps[route] for pattern, route in sources.items()}, display_routes
+
 
 _tasks: set = set()
 
@@ -1276,8 +1299,8 @@ if not getattr(ServerSession._send_pending_patches, '_panel_tracks_unwritten', F
     _bk_send_pending_patches = ServerSession._send_pending_patches
 
     @wraps(_bk_send_pending_patches)
-    async def _send_pending_patches(self, pending):
-        await _send_pending_patches_tracked(_bk_send_pending_patches, self, pending)
+    def _send_pending_patches(self, pending):
+        return _send_pending_patches_tracked(_bk_send_pending_patches, self, pending)
 
     _send_pending_patches._panel_tracks_unwritten = True  # type: ignore[attr-defined]
     ServerSession._send_pending_patches = _send_pending_patches  # type: ignore[method-assign]
@@ -1724,7 +1747,7 @@ class DocHandler(LoginUrlMixin, BkDocHandler):
         self.write(page)
 
 # Patch Bokeh Autoload handler
-class AutoloadJsHandler(BkAutoloadJsHandler):
+class AutoloadJsHandler(LoginUrlMixin, BkAutoloadJsHandler):
     ''' Implements a custom Tornado handler for the autoload JS chunk
 
     '''
@@ -1877,7 +1900,7 @@ class WSHandler(BkWSHandler):
 
 _BaseMetadataHandler = per_app_patterns[2][1] if len(per_app_patterns) > 2 else BkMetadataHandler
 
-class MetadataHandler(_BaseMetadataHandler):  # type: ignore[valid-type,misc]
+class MetadataHandler(LoginUrlMixin, _BaseMetadataHandler):  # type: ignore[valid-type,misc]
     """
     Serves the metadata of an application with the route it is reached
     on rather than the regex the route compiles to.
@@ -1889,7 +1912,9 @@ class MetadataHandler(_BaseMetadataHandler):  # type: ignore[valid-type,misc]
         if callable(data):
             data = data()
         self.set_header("Content-Type", 'application/json')
-        self.write(json.dumps({'url': display_route(self.application_context.url), 'data': data or {}}))
+        route = self.application_context.url
+        url = self.settings.get('panel_display_routes', {}).get(route) or display_route(route)
+        self.write(json.dumps({'url': url, 'data': data or {}}))
 
 
 per_app_patterns[:] = [
@@ -1956,11 +1981,13 @@ class RootHandler(LoginUrlMixin, BkRootHandler):
 
     @authenticated
     async def get(self, *args, **kwargs):
-        if (redirect := index_redirect(self.applications, self.use_redirect)) is not None:
+        display_routes = self.settings.get('panel_display_routes', {})
+        routes = [display_routes.get(route, route) for route in self.applications]
+        if (redirect := index_redirect(routes, self.use_redirect)) is not None:
             self.redirect(redirect)
             return
         items = index_page_items(
-            self.applications.keys(), self.prefix, index=self.index, uri=self.request.uri
+            routes, self.prefix, index=self.index, uri=self.request.uri
         )
         self.render(self.index or 'app_index.html', prefix=self.prefix, items=items)
 
@@ -2634,18 +2661,7 @@ def get_server(
         panel, title=title, location=location, admin=admin, custom_handlers=(flask_handler,),
         subpaths=subpaths
     )
-    normalized_apps: dict[str, BkApplication] = {}
-    normalized_sources: dict[str, str] = {}
-    for endpoint, app in apps.items():
-        normalized_endpoint = _quote_non_ascii(_path_template_to_tornado_route(endpoint))
-        if normalized_endpoint in normalized_apps:
-            raise ValueError(
-                f"Application routes {endpoint!r} and {normalized_sources[normalized_endpoint]!r} "
-                "normalize to the same Tornado route."
-            )
-        normalized_apps[normalized_endpoint] = app
-        normalized_sources[normalized_endpoint] = endpoint
-    apps = normalized_apps
+    apps, display_routes = _tornado_applications(apps)
 
     if warm or config.autoreload:
         for endpoint, app in apps.items():
@@ -2734,6 +2750,7 @@ def get_server(
     opts['cookie_secret'] = config.cookie_secret
     opts['compress_response'] = compress
     opts['websocket_nodelay'] = websocket_nodelay
+    opts['panel_display_routes'] = display_routes
 
     server = Server(apps, port=port, **opts)
     if verbose:

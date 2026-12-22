@@ -1,24 +1,30 @@
 import asyncio
+import json
+import os
 import sys
 import threading
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from contextvars import copy_context
 from html import unescape
 from io import StringIO
 from subprocess import check_call
 from textwrap import dedent
 
+import bokeh.io as io
 import pytest
 
+from bokeh.application.handlers.code import CodeHandler
 from bokeh.document import Document
 
 from panel.config import config
 from panel.io.handlers import (
     FunctionHandler, NotebookHandler, ScriptHandler, _create_copy_button,
-    _isolate_pyplot, _patch_ipython_display, capture_code_cell, extract_code,
-    parse_notebook,
+    _isolate_pyplot, _monkeypatch_io, _patch_ipython_display,
+    capture_code_cell, extract_code, parse_notebook, set_env_vars,
 )
+from panel.io.logging import panel_logger
 from panel.io.state import state
 from panel.layout import Column
 from panel.pane import Alert, Markdown
@@ -256,6 +262,124 @@ def _notebook_handler(tmp_path, name, source):
     return NotebookHandler(filename=str(path))
 
 
+@pytest.mark.parametrize('first_out', [0, 1])
+def test_overlapping_notebook_globals(monkeypatch, first_out):
+    monkeypatch.delenv('MPLBACKEND', raising=False)
+    outside = []
+    original = outside.append
+    monkeypatch.setattr(io, 'show', original)
+    calls = [[], []]
+    contexts = [copy_context(), copy_context()]
+    stacks = [ExitStack(), ExitStack()]
+    try:
+        for i, ctx in enumerate(contexts):
+            loggers = dict.fromkeys(CodeHandler._io_functions, calls[i].append)
+            ctx.run(stacks[i].enter_context, _monkeypatch_io(loggers))
+            ctx.run(stacks[i].enter_context, set_env_vars(MPLBACKEND='agg'))
+        for i, ctx in enumerate(contexts):
+            ctx.run(io.show, i)
+        io.show('outside')
+        contexts[first_out].run(stacks[first_out].close)
+        remaining = 1 - first_out
+        contexts[remaining].run(io.show, 'remaining')
+        assert os.environ['MPLBACKEND'] == 'agg'
+    finally:
+        for ctx, stack in zip(contexts, stacks):
+            ctx.run(stack.close)
+
+    assert 'MPLBACKEND' not in os.environ
+    assert io.show is original
+    assert outside == ['outside']
+    assert calls[first_out] == [first_out]
+    assert calls[remaining] == [remaining, 'remaining']
+
+
+def test_nested_notebook_globals(monkeypatch):
+    monkeypatch.setenv('MPLBACKEND', 'svg')
+    outer, inner = [], []
+    outer_loggers = dict.fromkeys(CodeHandler._io_functions, outer.append)
+    inner_loggers = dict.fromkeys(CodeHandler._io_functions, inner.append)
+    with _monkeypatch_io(outer_loggers), set_env_vars(MPLBACKEND='agg'):
+        show = io.show
+        with _monkeypatch_io(inner_loggers), set_env_vars(MPLBACKEND='pdf'):
+            assert os.environ['MPLBACKEND'] == 'pdf'
+            show('inner')
+        show('outer')
+        assert os.environ['MPLBACKEND'] == 'agg'
+    assert os.environ['MPLBACKEND'] == 'svg'
+    assert outer == ['outer']
+    assert inner == ['inner']
+
+
+@nbformat_available
+def test_notebook_globals_restored_after_render_error(tmp_path, monkeypatch):
+    pytest.importorskip('nbconvert')
+    handler = _notebook_handler(tmp_path, 'error', "'text'")
+    original = io.show
+    monkeypatch.setenv('MPLBACKEND', 'svg')
+
+    def fail(doc, path):
+        raise RuntimeError('render failed')
+
+    monkeypatch.setattr(handler, '_render_template', fail)
+    with pytest.raises(RuntimeError, match='render failed'):
+        handler.modify_document(Document())
+    assert (io.show, os.environ['MPLBACKEND']) == (original, 'svg')
+
+
+@nbformat_available
+def test_notebook_callback_after_run_uses_original_functions(tmp_path, monkeypatch):
+    pytest.importorskip('nbconvert')
+    ip_display = pytest.importorskip('IPython.display')
+    calls = []
+    monkeypatch.setattr(ip_display, 'display', calls.append)
+    monkeypatch.setattr(io, 'show', calls.append)
+    source = dedent("""
+        from bokeh.io import curdoc, show
+        from contextvars import copy_context
+        from IPython.display import display as ip_display
+
+        def callback():
+            display('default')
+            ip_display('imported')
+            show('show')
+
+        curdoc().ctx = copy_context()
+        curdoc().callback = callback
+    """)
+    doc = Document()
+    handler = _notebook_handler(tmp_path, 'callback', source)
+    handler.modify_document(doc)
+    with _patch_ipython_display(), _monkeypatch_io(handler._loggers):
+        doc.ctx.run(doc.callback)
+    assert calls == ['default', 'imported', 'show']
+
+
+@nbformat_available
+@pytest.mark.parametrize(('order', 'sidecar', 'reset', 'expected'), [
+    (['c', 'b', 'a'], None, False, 'cba'),
+    (['missing', 'c', 'b'], None, False, 'cba'),
+    (['c', 'b', 'a'], ['b', 'c'], False, 'bca'),
+    (['c', 'b', 'a'], None, True, ''),
+    (['missing'], None, False, ''),
+    ([], None, False, ''),
+])
+def test_notebook_layout_order(tmp_path, monkeypatch, order, sidecar, reset, expected):
+    pytest.importorskip('nbconvert')
+    cells = [nbformat.v4.new_code_cell(repr(key), id=key) for key in 'abc']
+    nb = nbformat.v4.new_notebook(cells=cells, metadata={'panel-cell-order': order})
+    path = tmp_path / 'order.ipynb'
+    nbformat.write(nb, path)
+    if sidecar is not None:
+        (tmp_path / '.order.ipynb.layout').write_text(json.dumps({'order': sidecar}))
+    if reset:
+        monkeypatch.setattr(type(state), 'session_args', {'reset': [b'']})
+    doc = Document()
+    NotebookHandler(filename=str(path)).modify_document(doc)
+    outputs = state._session_outputs[doc]
+    assert list(state._templates[doc].layout) == [id(outputs[key]) for key in expected]
+
+
 @nbformat_available
 @mpl_available
 def test_text_notebook_does_not_import_matplotlib(tmp_path):
@@ -435,15 +559,34 @@ def test_function_handler_error_renders_escaped_text(served):
     def app(doc):
         raise KeyError(XSS_PAYLOAD)
 
-    FunctionHandler(app).modify_document(Document())
+    with config.set(autoreload=True):
+        FunctionHandler(app).modify_document(Document())
 
-    assert len(served) == 1
+    assert served
     alert = served[0]
     assert isinstance(alert, Alert)
     assert alert.escape
     assert alert.object.startswith('Traceback (most recent call last):')
     assert alert.object.endswith(f"KeyError: {XSS_PAYLOAD!r}\n")
     assert XSS_PAYLOAD not in unescape(alert._transform_object(alert.object)['object'])
+
+
+def test_function_handler_error_hides_traceback_in_production(served, caplog, monkeypatch):
+    monkeypatch.setattr(panel_logger, 'propagate', True)
+    detail = 'Private startup details'
+
+    def app(doc):
+        raise RuntimeError(detail)
+
+    FunctionHandler(app).modify_document(Document())
+
+    assert 'Traceback (most recent call last):' in caplog.text
+    assert f'RuntimeError: {detail}' in caplog.text
+    assert len(served) == 1
+    alert = served[0]
+    assert isinstance(alert, Alert)
+    assert alert.escape
+    assert alert.object == 'An error occurred while loading the application.'
 
 
 def test_autoreload_error_renders_escaped_text(served, tmp_path):
@@ -536,12 +679,29 @@ def test_function_handler_error_uses_design_role(served, role_design):
     def app(doc):
         raise KeyError('missing')
 
-    FunctionHandler(app).modify_document(Document())
+    with config.set(autoreload=True):
+        FunctionHandler(app).modify_document(Document())
 
     assert isinstance(served[0], Markdown)
     (args, kwargs), = role_design
     assert args == ()
     assert kwargs['traceback'].startswith('Traceback (most recent call last):')
+
+
+def test_function_handler_error_production_uses_design_role(served, role_design):
+    def app(doc):
+        raise KeyError('private details')
+
+    FunctionHandler(app).modify_document(Document())
+
+    assert isinstance(served[0], Markdown)
+    (args, kwargs), = role_design
+    assert args == ()
+    assert kwargs == {
+        'message': 'An error occurred while loading the application.',
+        'margin': 5,
+        'sizing_mode': 'stretch_width',
+    }
 
 
 def test_script_syntax_error_uses_design_role(served, tmp_path, role_design):
