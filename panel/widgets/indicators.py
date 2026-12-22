@@ -1077,7 +1077,7 @@ class LinearGauge(ValueIndicator):
 
     def _le(self, a: float, b: float) -> bool:
         vmin, vmax = self.bounds
-        return a <= b or math.isclose(a, b, rel_tol=1e-15, abs_tol=1e-12 * abs(vmax - vmin))
+        return a <= b or math.isclose(a, b, rel_tol=0.0, abs_tol=1e-12 * abs(vmax - vmin))
 
     @property
     def _color_thresholds(self) -> list[tuple[float, str]]:

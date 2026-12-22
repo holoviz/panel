@@ -586,7 +586,8 @@ def test_linear_gauge_none_value_with_nonzero_bounds(document, comm):
         ((0, 100), [(0.14, 'green'), (1, 'red')], 14, 14.001),
         ((-0.1, 5.9), [(0.2, 'green'), (1, 'red')], 1.1, 1.101),
         ((-0.1, 5.9), [(0.29, 'green'), (1, 'red')], 1.64, 1.641),
-        ((1e12, 1e12 + 1), [(0.5, 'green'), (1, 'red')], 1e12 + 0.5, 1e12 + 0.51),
+        ((1e12, 1e12 + 1), [(0.5, 'green'), (1, 'red')], 1e12 + 0.5, 1e12 + 0.5005),
+        ((1e15, 1e15 + 1), [(0.5, 'green'), (1, 'red')], 1e15 + 0.5, 1e15 + 0.75),
     ],
 )
 def test_linear_gauge_threshold_rounding(
@@ -623,6 +624,44 @@ def test_linear_gauge_threshold_rounding(
     assert shown_model.select_one({'name': 'bar_source'}).data['color'] == [
         'green', 'red', shown._unfilled_color
     ]
+
+
+@pytest.mark.parametrize('show_boundaries', [False, True])
+def test_linear_gauge_large_offset_unit_span_renders_segments(document, comm, show_boundaries):
+    vmin, vmax = 1e15, 1e15 + 1
+    value = 1e15 + 0.75
+
+    default_gauge = LinearGauge(
+        value=value,
+        bounds=(vmin, vmax),
+        show_boundaries=show_boundaries,
+    )
+    default_bar = default_gauge.get_root(document, comm).select_one({'name': 'bar_source'}).data
+    assert default_bar == {
+        'y0': [vmin, value],
+        'y1': [value, vmax],
+        'color': [default_gauge.default_color, default_gauge._unfilled_color],
+    }
+
+    colored_gauge = LinearGauge(
+        value=value,
+        bounds=(vmin, vmax),
+        colors=[(0.5, 'green'), (1, 'red')],
+        show_boundaries=show_boundaries,
+    )
+    colored_bar = colored_gauge.get_root(document, comm).select_one({'name': 'bar_source'}).data
+    if show_boundaries:
+        assert colored_bar == {
+            'y0': [vmin, vmin + 0.5, value],
+            'y1': [vmin + 0.5, value, vmax],
+            'color': ['green', 'red', colored_gauge._unfilled_color],
+        }
+    else:
+        assert colored_bar == {
+            'y0': [vmin, value],
+            'y1': [value, vmax],
+            'color': ['red', colored_gauge._unfilled_color],
+        }
 
 
 @pytest.mark.parametrize('horizontal', [False, True])
