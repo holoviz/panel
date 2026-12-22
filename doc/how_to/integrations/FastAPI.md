@@ -43,7 +43,7 @@ async def read_root():
 
 ## Create a Panel Application
 
-Next we will define a simple Panel application that allows you to control the number of displayed stars with an integer slider and decorate it with the `add_panel_app` decorator:
+Next we will define a simple Panel application that allows you to control the number of displayed stars with an integer slider and decorate it with the `add_application` decorator:
 
 ```python
 import panel as pn
