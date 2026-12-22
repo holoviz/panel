@@ -45,6 +45,40 @@ def test_trend_date_range_x_axis(document, comm):
     assert model.value == 110
 
 
+def test_trend_datetime_with_non_default_index(document, comm):
+    data = pd.DataFrame(
+        {
+            "Date": pd.to_datetime(["2020-01-01", "2020-01-03"]),
+            "Sales": [100, 120],
+        },
+        index=[10, 20],
+    )
+
+    trend = Trend(data=data, plot_x="Date", plot_y="Sales")
+    model = trend.get_root(document, comm)
+
+    np.testing.assert_array_equal(model.source.data["Date"], [0.0, 1.0])
+    assert model.value == 120
+
+
+def test_trend_datetime_duplicate_and_empty(document, comm):
+    duplicate = pd.DataFrame({
+        "Date": pd.to_datetime(["2020-01-01"] * 3),
+        "Sales": [100, 120, 150],
+    })
+    trend = Trend(data=duplicate, plot_x="Date", plot_y="Sales")
+    model = trend.get_root(document, comm)
+    np.testing.assert_array_equal(model.source.data["Date"], [0.0, 0.0, 0.0])
+
+    empty = pd.DataFrame({
+        "Date": pd.Series([], dtype="datetime64[ns]"),
+        "Sales": pd.Series([], dtype=float),
+    })
+    trend = Trend(data=empty, plot_x="Date", plot_y="Sales")
+    model = trend.get_root(document, comm)
+    assert len(model.source.data["Date"]) == 0
+
+
 def test_trend_auto_value_stream(document, comm):
     data = {"x": [1, 2, 3, 4, 5], "y": [3800, 3700, 3800, 3900, 4000]}
 
