@@ -386,6 +386,14 @@ fast-card {
   overflow-x: auto;
 }
 
+#pn-Modal.pn-modal-stretch {
+  --dialog-height: calc(100% - 50px);
+}
+
+.pn-modal-stretch .pn-modal-content {
+  height: calc(100% - 40px);
+}
+
 textarea.xterm-helper-textarea,
 span.xterm-char-measure-element {
   pointer-events: none;
