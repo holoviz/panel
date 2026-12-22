@@ -92,6 +92,11 @@ class TerminalSubprocess(param.Parameterized):
         """
         Runs a subprocess command.
         """
+        if sys.platform == 'win32':
+            raise NotImplementedError(
+                "Terminal.subprocess is not supported on Windows, because it "
+                "relies on the Unix-only pty, termios and fcntl modules."
+            )
         import pty
 
         # Inspiration: https://github.com/cs01/pyxtermjs

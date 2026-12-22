@@ -15,6 +15,13 @@ import panel as pn
 from panel.tests.util import not_osx, not_windows
 
 
+def test_subprocess_run_not_supported_on_windows(monkeypatch):
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    terminal = pn.widgets.Terminal()
+    with pytest.raises(NotImplementedError, match='not supported on Windows'):
+        terminal.subprocess.run('python', '--version')
+
+
 def test_terminal_constructor():
     terminal = pn.widgets.Terminal()
     terminal.write("Hello")
