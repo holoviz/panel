@@ -191,6 +191,18 @@ def test_select_param_update_invalid_value_raises():
     with pytest.raises(ValueError, match='is not one of the options'):
         select.param.update(value='c')
 
+    assert select.value == 'a'
+
+
+def test_select_param_update_invalid_value_with_options_raises():
+    select = Select(options=['a', 'b'], value='a')
+
+    with pytest.raises(ValueError, match='is not one of the options'):
+        select.param.update(value='c', options=['a', 'b'])
+
+    assert select.value == 'a'
+    assert select.options == ['a', 'b']
+
 
 def test_autocomplete(document, comm):
     opts = {'A': 'a', '1': 1}

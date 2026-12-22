@@ -269,7 +269,12 @@ class Select(SingleSelectBase):
 
     def _validate_value_event(self, event: param.parameterized.Event) -> None:
         # Batched updates defer validation until all parameters are set.
-        self._validate_value(event.new)
+        try:
+            self._validate_value(event.new)
+        except ValueError:
+            if event.name == 'value' and getattr(event, 'old', event.new) is not event.new:
+                self.value = event.old
+            raise
 
     def _init_params(self) -> dict[str, t.Any]:
         params = super()._init_params()
