@@ -599,7 +599,10 @@ class Gauge(ValueIndicator):
                 del props['height']
         colors = props.pop('colors', self.colors)
         if colors:
-            props['data']['series'][0]['axisLine']['lineStyle']['color'] = colors
+            # ECharts draws each color up to its threshold in list order.
+            props['data']['series'][0]['axisLine']['lineStyle']['color'] = sorted(
+                colors, key=lambda threshold: threshold[0]
+            )
         custom_opts = props.pop('custom_opts', self.custom_opts)
         if custom_opts:
             gauge = props['data']['series'][0]

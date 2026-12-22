@@ -187,6 +187,22 @@ def test_gauge_process_param_change_with_colors():
     ]
 
 
+def test_gauge_colors_out_of_order(document, comm):
+    gauge = Gauge(value=30, colors=[(1, 'red'), (0.4, 'green'), (0.8, 'yellow')])
+
+    model = gauge.get_root(document, comm)
+
+    assert model.data['series'][0]['axisLine']['lineStyle']['color'] == [
+        (0.4, 'green'), (0.8, 'yellow'), (1, 'red')
+    ]
+
+    gauge.colors = [(1, 'red'), (0.5, 'green')]
+
+    assert model.data['series'][0]['axisLine']['lineStyle']['color'] == [
+        (0.5, 'green'), (1, 'red')
+    ]
+
+
 def test_gauge_warns_without_extension(caplog):
     import logging
 
