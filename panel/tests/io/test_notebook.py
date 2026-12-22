@@ -5,14 +5,15 @@ import pytest
 
 pytest.importorskip("IPython")
 
-from bokeh.models import ImportedStyleSheet, InlineStyleSheet
+from bokeh.document import Document
+from bokeh.models import Div, ImportedStyleSheet, InlineStyleSheet
 
 from panel.config import config, panel_extension
 from panel.io import resources as resources_module
 from panel.io.loading import loading_css
 from panel.io.notebook import (
     LOAD_MIME, _autoload_js, _bundled_require_path, _cdn_url_key, ipywidget,
-    load_notebook, replace_inline_css, require_components,
+    load_notebook, render_mimebundle, replace_inline_css, require_components,
 )
 from panel.io.resource_spec import _SPEC_CACHE, resource_spec
 from panel.io.resources import (
@@ -633,3 +634,12 @@ def test_notebook_component_css_uses_jupyter_extension_endpoint(nb_loaded, noteb
 
     assert urls
     assert all(url.startswith('/panel-preview/static/extensions/panel/') for url in urls)
+
+
+def test_render_mimebundle_without_comm():
+    # HoloViews renders HTML components without a comm
+    model = Div(text='<b>Hello</b>')
+
+    data, _ = render_mimebundle(model, Document(), None)
+
+    assert 'text/html' in data

@@ -309,7 +309,7 @@ def mime_renderer(obj):
 
 
 def render_mimebundle(
-    model: Model, doc: Document, comm: Comm,
+    model: Model, doc: Document, comm: Comm | None,
     manager: CommManager | None = None,
     location: Location | None = None,
     resources: str = 'cdn'
@@ -335,7 +335,8 @@ def render_mimebundle(
         doc.add_root(loc)
     bundle = render_model(model, comm, resources)
     # A Bokeh hold defers Python callbacks as well as outgoing patches.
-    doc._panel_notebook_patches = (comm.id, [])
+    if comm is not None:
+        doc._panel_notebook_patches = (comm.id, [])
     return bundle
 
 
