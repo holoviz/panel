@@ -5,6 +5,7 @@ import re
 import typing as t
 
 from contextlib import contextmanager
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
@@ -31,6 +32,7 @@ from panel.layout.base import Column
 from panel.models.tabulator import _TABULATOR_THEMES_MAPPING
 from panel.pane import Markdown
 from panel.tests.util import get_ctrl_modifier, serve_component, wait_until
+from panel.util.warnings import PanelUserWarning
 from panel.widgets import (
     Button, Select, Switch, Tabulator, TextInput,
 )
@@ -2612,6 +2614,27 @@ def test_tabulator_edit_event(page, df_mixed):
     wait_until(lambda: len(values) >= 1, page)
     assert values[0] == ('str', 0, 'A', 'AA')
     assert df_mixed.at['idx0', 'str'] == 'AA'
+
+
+def test_tabulator_unserializable_values_are_read_only(page):
+    price = [Decimal('10.50'), Decimal('9.00')]
+    with pytest.warns(PanelUserWarning, match="The 'price' column contains values Bokeh cannot serialize"):
+        widget = Tabulator(pd.DataFrame({'city': ['Delhi', 'Pune'], 'price': price}))
+
+    serve_component(page, widget)
+
+    price_cell = page.locator('.tabulator-cell[tabulator-field="price"]').first
+    expect(price_cell).to_have_text('10.50')
+    price_cell.click()
+    expect(page.locator('.tabulator-cell input')).to_have_count(0)
+
+    page.locator('.tabulator-cell[tabulator-field="city"]').first.click()
+    city_input = page.locator('.tabulator-cell input')
+    city_input.fill('Goa')
+    city_input.press('Enter')
+
+    wait_until(lambda: widget.value['city'].tolist() == ['Goa', 'Pune'], page)
+    assert widget.value['price'].tolist() == price
 
 
 def test_tabulator_edit_event_abort(page, df_mixed):

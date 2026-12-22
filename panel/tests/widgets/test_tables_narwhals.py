@@ -4,6 +4,7 @@ e.g. Polars DataFrames and PyArrow Tables, via Narwhals.
 """
 import datetime as dt
 
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -16,6 +17,7 @@ from panel.tests.util import serve_and_request, wait_until
 from panel.util.dataframe import (
     ROW_INDEX, has_index, is_dataframe, is_indexless, sort_frame, to_narwhals,
 )
+from panel.util.warnings import PanelUserWarning
 from panel.widgets import TextInput
 from panel.widgets.tables import DataFrame, Tabulator
 
@@ -590,6 +592,18 @@ def test_tabulator_edit_integer_with_nulls(backend):
 
     assert to_dict(table.value)['a'] == [1, None, 4]
     assert to_narwhals(table.value).schema['a'] == to_narwhals(backend({'a': [1]})).schema['a']
+
+
+def test_tabulator_edit_keeps_decimals(backend, document, comm):
+    price = [Decimal('1.50'), None, Decimal('20.00')]
+    with pytest.warns(PanelUserWarning, match="The 'price' column contains values Bokeh cannot serialize"):
+        table = Tabulator(backend({'int': [1, 2, 3], 'price': price}))
+    model = table.get_root(document, comm)
+    assert list(model.source.data['price']) == ['1.50', None, '20.00']
+
+    table._process_events({'data': {'int': [10, 2, 3], 'price': ['1.50', None, '20.00']}})
+
+    assert to_dict(table.value) == {'int': [10, 2, 3], 'price': price}
 
 
 def test_tabulator_edit_datetime(backend):
