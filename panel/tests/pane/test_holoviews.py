@@ -1,5 +1,7 @@
 import datetime as dt
+import gc
 import warnings
+import weakref
 
 import numpy as np
 import pytest
@@ -15,6 +17,7 @@ except Exception:
     hv_plotly = None
 plotly_available = pytest.mark.skipif(hv_plotly is None, reason="requires plotly backend")
 
+from bokeh.document import Document
 from bokeh.models import (
     Column as BkColumn, ColumnDataSource, GlyphRenderer, GridPlot, Line,
     Row as BkRow, Scatter, Select as BkSelect, Slider as BkSlider,
@@ -31,6 +34,7 @@ from panel.layout import (
 from panel.pane import (
     HoloViews, Interactive, Markdown, PaneBase, panel,
 )
+from panel.pane.base import RerenderError
 from panel.tests.util import hv_available, mpl_available
 from panel.theme import Fast, Material, Native
 from panel.util.warnings import PanelDeprecationWarning
@@ -669,6 +673,20 @@ def test_holoviews_widgets_explicit_widget_instance_override():
 
 
 @hv_available
+def test_holoviews_dimension_widget_releases_pane():
+    hmap = hv.HoloMap({i: hv.Curve([i]) for i in range(3)}, kdims=['X'])
+    widget = Select(options=[0, 1, 2])
+    watchers = list(widget.param.watchers['value']['value'])
+    pane = HoloViews(hmap, widgets={'X': widget})
+    pane_ref = weakref.ref(pane)
+    del pane
+    gc.collect()
+
+    assert pane_ref() is None
+    assert widget.param.watchers['value']['value'] == watchers
+
+
+@hv_available
 def test_holoviews_widgets_explicit_constant_name_override(panel_ui):
     """Explicit widgets use their label without changing a constant name."""
     hmap = hv.HoloMap({i: hv.Curve([i]) for i in range(3)}, kdims=['X'])
@@ -1050,3 +1068,55 @@ def test_holoviews_pane_mpl_inherits_renderer_dpi(document, comm):
 
     _, child_pane = next(iter(pane._plots.values()))
     assert child_pane.dpi == 100
+
+
+@hv_available
+def test_holoviews_theme_update_scheduled_on_other_sessions_documents():
+    from bokeh.themes import built_in_themes
+
+    from panel.io.document import MockSessionContext, _apply_scheduled_updates
+    from panel.io.state import set_curdoc
+
+    pane = HoloViews(hv.Curve([1, 2, 3]), backend='bokeh')
+    doc_a, doc_b = Document(), Document()
+    doc_a._session_context = lambda: MockSessionContext(doc_a)
+    doc_b._session_context = lambda: MockSessionContext(doc_b)
+    for doc in (doc_a, doc_b):
+        doc.add_root(pane.get_root(doc))
+    dark = built_in_themes['dark_minimal']
+
+    with set_curdoc(doc_a):
+        pane.theme = 'dark_minimal'
+
+    assert doc_a.theme is dark
+    # Session B's Document is only changed under its own lock
+    assert doc_b.theme is not dark
+    _apply_scheduled_updates(doc_b)
+    assert doc_b.theme is dark
+
+
+@hv_available
+def test_holoviews_rerender_plot_not_reused_by_other_session():
+    import holoviews.plotting.bokeh  # noqa
+
+    curve = hv.Curve([1, 2, 3]).opts(responsive=True, backend='bokeh')
+    hv_pane = HoloViews(curve, backend='bokeh', center=True)
+    # Responsiveness only known once rendered, e.g. for a DynamicMap
+    hv_pane._width_responsive = False
+    doc_a, doc_b = Document(), Document()
+    root_a, root_b = BkColumn(), BkColumn()
+    doc_a.add_root(root_a)
+    doc_b.add_root(root_b)
+
+    # A centered responsive plot is rendered for session A and parked
+    # until A's layout re-renders it
+    with pytest.raises(RerenderError):
+        hv_pane._get_model(doc_a, root_a)
+    hv_pane._get_model(doc_b, root_b)
+    hv_pane._get_model(doc_a, root_a)
+
+    plot_a, _ = hv_pane._plots[root_a.ref['id']]
+    plot_b, _ = hv_pane._plots[root_b.ref['id']]
+    assert plot_a is not plot_b
+    assert plot_b.document is doc_b
+    assert plot_a.document is doc_a

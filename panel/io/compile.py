@@ -17,7 +17,10 @@ from contextlib import contextmanager
 
 from bokeh.application.handlers.code_runner import CodeRunner
 
-from ..custom import ReactComponent, ReactiveESM
+from ..custom import (
+    _IMPORTMAP_HEADER, ReactComponent, ReactiveESM, _external_importmap,
+    _is_external,
+)
 
 if t.TYPE_CHECKING:
     from ..custom import ExportSpec
@@ -93,6 +96,9 @@ def npm_install(verbose, out):
 def esbuild(components, file_loaders, minify, verbose, out):
     esbuild_cmd = check_cli_tool("esbuild")
     extra_args = []
+    externals = dict.fromkeys(e for c in components for e in c._esm_externals)
+    for external in externals:
+        extra_args.append(f'--external:{external}*' if external.endswith('/') else f'--external:{external}')
     if verbose:
         extra_args.append('--log-level=debug')
     if any(issubclass(c, ReactComponent) for c in components):
@@ -107,11 +113,18 @@ def esbuild(components, file_loaders, minify, verbose, out):
     if verbose:
         print(f"Running command: {' '.join(build_cmd)}\n")  # noqa
     result = subprocess.run(build_cmd+['--color=true'], check=True, capture_output=True, text=True)
-    if result.stderr:
-        if 'Done in' in result.stderr:
-            print(result.stderr)  # noqa
-            return result.stderr
+    if result.stderr and 'Done in' not in result.stderr:
         raise BuildError(f"esbuild errored with:\n{result.stderr}")  # noqa
+    if len(components) > 1 and (importmap := _external_importmap(components)):
+        # Keep import map URLs out of the Windows command shell.
+        header = f'{_IMPORTMAP_HEADER}{json.dumps(importmap)}\n'
+        if not out:
+            return header + result.stdout
+        bundle = pathlib.Path(out)
+        bundle.write_bytes(header.encode() + bundle.read_bytes())
+    if result.stderr:
+        print(result.stderr)  # noqa
+        return result.stderr
     return result.stdout
 
 
@@ -288,7 +301,9 @@ def replace_imports(esm_code: str, replacements: dict[str, str]) -> str:
     return modified_code
 
 
-def packages_from_importmap(esm_code: str, imports: dict[str, str]) -> tuple[str, dict[str, str]]:
+def packages_from_importmap(
+    esm_code: str, imports: dict[str, str], externals: list[str] | None = None
+) -> tuple[str, dict[str, str]]:
     """
     Extracts package version definitions from an import map.
 
@@ -298,6 +313,8 @@ def packages_from_importmap(esm_code: str, imports: dict[str, str]) -> tuple[str
         The ESM code to replace import names in.
     imports : dict[str, str]
         A dictionary representing the import map, where keys are package names and values are URLs.
+    externals: list[str] | None
+        Import map keys that are left to the import map rather than installed.
 
     Returns
     -------
@@ -306,6 +323,8 @@ def packages_from_importmap(esm_code: str, imports: dict[str, str]) -> tuple[str
     """
     dependencies, replacements = {}, {}
     for key, url in imports.items():
+        if externals and _is_external(key, externals):
+            continue
         match = _ESM_URL_RE.search(url)
         if not match:
             raise RuntimeError(
@@ -339,7 +358,9 @@ def extract_dependencies(component: type[ReactiveESM]) -> tuple[str, dict[str, t
     """
     importmap = component._process_importmap()
     esm = component._render_esm(compiled='compiling')
-    esm, dependencies = packages_from_importmap(esm, importmap.get('imports', {}))
+    esm, dependencies = packages_from_importmap(
+        esm, importmap.get('imports', {}), component._esm_externals
+    )
     esm, packages = packages_from_code(esm)
     dependencies.update(packages)
     return esm, dependencies

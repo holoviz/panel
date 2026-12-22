@@ -6,22 +6,32 @@ import threading
 import time
 import weakref
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import param
 import pytest
+import tornado.ioloop
 import tornado.locks
 
 from bokeh.core.serialization import Deserializer
 from bokeh.document import Document
-from bokeh.document.events import MessageSentEvent, ModelChangedEvent
-from bokeh.models import Column as BkColumn, Div, Range1d
+from bokeh.document.events import (
+    MessageSentEvent, ModelChangedEvent, TitleChangedEvent,
+)
+from bokeh.models import (
+    Column as BkColumn, Div, ImportedStyleSheet, Range1d,
+)
 from bokeh.plotting import figure
 from bokeh.protocol import Protocol
+from bokeh.server.session import ServerSession
 
 import panel as pn
 
+from panel.io import document as document_module, resources
 from panel.io.application import _on_session_destroyed
 from panel.io.browser import BrowserInfo
 from panel.io.document import (
@@ -29,10 +39,11 @@ from panel.io.document import (
     _client_has_document, _defer_until_unlocked, _destroy_document,
     _drop_undefined_changes, _is_write_blocked, _keep_unsent_models_new,
     _schedule_locked, _socket_dispatcher, _suppress_property_callbacks,
-    _track_unwritten, _untrack_unwritten, _write_tasks, dispatch_django,
-    dispatch_tornado, extra_socket_handlers, hold, init_doc,
+    _take_held_events, _track_unwritten, _untrack_unwritten, _write_tasks,
+    dispatch_django, dispatch_tornado, extra_socket_handlers, hold, init_doc,
     schedule_write_events, unlocked, write_events,
 )
+from panel.io.model import apply_changes_without_dispatch
 from panel.io.state import _state, set_curdoc, state
 from panel.tests.util import serve_and_request, wait_until
 from panel.widgets import IntSlider
@@ -605,16 +616,18 @@ def test_own_document_lock_restores_outer_owner():
 
 
 def test_thread_pool_tasks_do_not_inherit_document_lock():
-    from panel.io.state import _run_without_document_lock
+    from panel.io.state import _SharedThreadPoolExecutor
 
-    seen = []
+    pool = _SharedThreadPoolExecutor(max_workers=1)
     token = state._document_lock.set(object())
     try:
-        _run_without_document_lock(lambda: seen.append(state._document_lock.get()))
+        future = pool.submit(state._document_lock.get)
     finally:
         state._document_lock.reset(token)
-
-    assert seen == [None]
+    try:
+        assert future.result() is None
+    finally:
+        pool.shutdown(_shared=False)
 
 
 @pytest.mark.xdist_group(name="server")
@@ -692,6 +705,48 @@ def test_loop_hold_before_load_does_not_boomerang_python_changes():
     assert received == []
 
 
+class _RecordingSocket:
+
+    def __init__(self, values):
+        self.values = values
+
+    async def send(self, text_data=None, binary_data=None):
+        try:
+            content = json.loads(text_data)
+        except (TypeError, ValueError):
+            return
+        if isinstance(content, dict):
+            self.values += _patched_values(content)
+
+
+class _RecordingConnection:
+    """
+    Records the values PATCH-DOC messages change, in the order they are
+    sent, whether bokeh sends them or a worker thread writes them to the
+    socket itself.
+    """
+
+    protocol = Protocol()
+
+    def __init__(self):
+        self.values = []
+        self._socket = _RecordingSocket(self.values)
+
+    async def send_message(self, message):
+        if message.msgtype == 'PATCH-DOC':
+            self.values += _patched_values(message.content)
+
+    def ok(self, message):
+        return None
+
+
+def _patched_values(content):
+    return [
+        event['new'] for event in content.get('events', [])
+        if event.get('attr') == 'value'
+    ]
+
+
 @pytest.mark.xdist_group(name="server")
 def test_frontend_patch_applied_while_held_is_not_echoed():
     """
@@ -712,23 +767,7 @@ def test_frontend_patch_applied_while_held_is_not_echoed():
     asyncio_loop = doc.session_context.server_context.application_context.io_loop.asyncio_loop
     state._connected[doc] = True
 
-    class Connection:
-        protocol = Protocol()
-
-        def __init__(self):
-            self.values = []
-
-        async def send_message(self, message):
-            if message.msgtype == 'PATCH-DOC':
-                self.values += [
-                    event['new'] for event in message.content['events']
-                    if event.get('attr') == 'value'
-                ]
-
-        def ok(self, message):
-            return None
-
-    origin, other = Connection(), Connection()
+    origin, other = _RecordingConnection(), _RecordingConnection()
     session.subscribe(origin)
     session.subscribe(other)
 
@@ -755,6 +794,71 @@ def test_frontend_patch_applied_while_held_is_not_echoed():
 
     assert origin.values == []
     assert other.values == [5]
+
+
+@pytest.mark.xdist_group(name="server")
+@pytest.mark.parametrize('writes', [True, False], ids=['worker-writes', 'bokeh-dispatches'])
+def test_loop_change_joining_worker_hold_is_not_echoed(writes, monkeypatch):
+    """
+    A change made on the event loop while a worker thread holds the
+    Document joins its hold. If it arrives after the worker took its
+    events, either to write them itself or to hand them to bokeh, it is
+    dispatched when the worker releases the hold, after
+    ``Syncable._changing`` is torn down, so it must reach the client
+    without being re-processed as a frontend change.
+    """
+    component = _ESMValue()
+
+    serve_and_request(component)
+    wait_until(lambda: bool(component._documents))
+
+    doc, model = list(component._documents.items())[0]
+    session = doc.session_context.session
+    asyncio_loop = doc.session_context.server_context.application_context.io_loop.asyncio_loop
+    state._connected[doc] = True
+    state._loaded[doc] = True
+
+    connection = _RecordingConnection()
+    session.subscribe(connection)
+
+    received = []
+    process_events = component._process_events
+    component._process_events = lambda events: received.append(events) or process_events(events)
+
+    async def change_on_loop():
+        with set_curdoc(doc):
+            component.value = 2
+
+    seen = {}
+    write_from_worker_thread = pn.io.document._write_from_worker_thread
+
+    def write_then_change_on_loop(doc, connections, events):
+        written = writes and write_from_worker_thread(doc, connections, events)
+        seen['written'] = written
+        asyncio.run_coroutine_threadsafe(change_on_loop(), asyncio_loop).result(timeout=5)
+        seen['held'] = bool(doc.callbacks._held_events)
+        return written
+
+    monkeypatch.setattr(pn.io.document, '_write_from_worker_thread', write_then_change_on_loop)
+
+    def callback():
+        seen['on_loop'] = state._on_loop_thread
+        component.value = 1
+
+    try:
+        doc.add_next_tick_callback(callback)
+
+        wait_until(lambda: 2 in connection.values and not doc.callbacks.hold_value)
+        # Leave time for an echo to pass through the change debounce
+        time.sleep(0.5)
+    finally:
+        session.unsubscribe(connection)
+
+    assert seen == {'on_loop': False, 'written': writes, 'held': True}
+    assert received == []
+    assert component.value == 2
+    assert model.data.value == 2
+    assert connection.values == [1, 2]
 
 
 def test_suppress_property_callbacks_keeps_frontend_changes():
@@ -1172,27 +1276,118 @@ def test_comm_patch_syncs_changes_across_models():
 
 def test_hold_with_comm_restores_unheld_state(monkeypatch):
     pushed = []
-    monkeypatch.setattr('panel.io.notebook.push', lambda doc, comm: pushed.append(comm))
+    monkeypatch.setattr('panel.io.notebook.send', lambda comm, msg: pushed.append(comm))
     doc = Document()
-    comm = state._comm_manager.get_server_comm()
+    comm = Mock()
 
     with hold(doc, comm=comm):
-        pass
+        doc.title = 'Updated'
 
     assert doc.callbacks.hold_value is None
     assert pushed == [comm]
 
 
-def test_hold_with_comm_keeps_persistent_hold(monkeypatch):
-    monkeypatch.setattr('panel.io.notebook.push', lambda doc, comm: None)
+def test_hold_with_comm_keeps_persistent_hold():
     doc = Document()
-    comm = state._comm_manager.get_server_comm()
+    comm = Mock()
     doc.hold('combine')
 
     with hold(doc, comm=comm):
-        pass
+        doc.title = 'Updated'
 
     assert doc.callbacks.hold_value == 'combine'
+    assert len(doc.callbacks._held_events) == 1
+    doc.unhold()
+    with hold(doc):
+        doc.title = 'Later'
+    comm.send.assert_not_called()
+
+
+@pytest.mark.parametrize('comm_first_out', [True, False])
+def test_overlapping_holds_send_one_notebook_patch(monkeypatch, comm_first_out):
+    doc = Document()
+    model = Div()
+    doc.add_root(model)
+    doc.models.flush_synced()
+    comm = Mock()
+    monkeypatch.setitem(state._views, model.id, (None, model, doc, comm))
+
+    @contextmanager
+    def update(comm, **changes):
+        with hold(doc, comm=comm):
+            model.update(**changes)
+            yield
+
+    _overlap_contexts(update(comm, text='hello'), update(None, width=200), comm_first_out)
+    assert comm.send.call_count == 3
+    events = json.loads(comm.send.call_args.args[0])['events']
+    assert [(e['attr'], e['new']) for e in events] == [('text', 'hello'), ('width', 200)]
+    assert doc.callbacks.hold_value is None
+    assert not doc.callbacks._held_events
+
+
+def test_hold_sends_same_patch_once_per_distinct_comm():
+    doc = Document()
+    first, second = Mock(), Mock()
+    with hold(doc, comm=first), hold(doc, comm=second), hold(doc, comm=first):
+        doc.title = 'Updated'
+
+    assert first.send.call_count == 3
+    assert second.send.call_args_list == first.send.call_args_list
+    with hold(doc, comm=second):
+        doc.title = 'Later'
+    assert first.send.call_count == 3
+    assert second.send.call_count == 6
+
+
+def test_hold_sends_to_remaining_comms_before_raising_first_error():
+    doc = Document()
+    first, second, live = Mock(), Mock(), Mock()
+    first.send.side_effect = OSError('closed comm')
+    second.send.side_effect = RuntimeError('another failure')
+
+    with pytest.raises(OSError, match='closed comm'):
+        with hold(doc, comm=first), hold(doc, comm=second), hold(doc, comm=live):
+            doc.title = 'Updated'
+
+    second.send.assert_called_once()
+    assert live.send.call_count == 3
+    assert json.loads(live.send.call_args.args[0])['events'] == [
+        {'kind': 'TitleChanged', 'title': 'Updated'}
+    ]
+
+
+def test_notebook_push_does_not_consume_next_batch(monkeypatch):
+    from panel.io.notebook import push
+
+    doc = Document()
+    first, second = Mock(), Mock()
+    pushing, resume = threading.Event(), threading.Event()
+
+    def pause_push(doc, comm, **kwargs):
+        if comm is first:
+            pushing.set()
+            assert resume.wait(5)
+        push(doc, comm, **kwargs)
+
+    def worker():
+        with hold(doc, comm=first):
+            doc.title = 'First'
+
+    monkeypatch.setattr('panel.io.notebook.push', pause_push)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(worker)
+        assert pushing.wait(5)
+        with hold(doc, comm=second):
+            doc.title = 'Second'
+            resume.set()
+            future.result(timeout=5)
+
+    for comm, title in [(first, 'First'), (second, 'Second')]:
+        assert comm.send.call_count == 3
+        assert json.loads(comm.send.call_args.args[0])['events'] == [
+            {'kind': 'TitleChanged', 'title': title}
+        ]
 
 
 def test_cleanup_doc_releases_document():
@@ -1225,6 +1420,144 @@ def test_cleanup_doc_runs_session_destroyed_callbacks_with_context():
     assert contexts[0].document is doc
 
 
+def test_clear_document_state_uses_current_registries(monkeypatch):
+    doc = Document()
+    other = Document()
+    locations = weakref.WeakKeyDictionary({doc: object(), other: object()})
+    monkeypatch.setattr(_state, '_locations', locations)
+    monkeypatch.setitem(state._notifications, doc, Mock())
+    monkeypatch.setattr(_state, '_ioloop', property(lambda self: pytest.fail('read _ioloop')))
+
+    document_module._clear_document_state(doc, keep_notifications=True)
+    assert list(locations) == [other]
+    assert doc in state._notifications
+    document_module._clear_document_state(doc)
+    assert doc not in state._notifications
+
+
+@pytest.mark.asyncio
+async def test_destroy_document_cancels_writes_on_owning_loop(monkeypatch):
+    doc = Document()
+    loop = asyncio.get_running_loop()
+    task = loop.create_task(asyncio.sleep(60))
+    future = loop.create_future()
+    document_module._track_task(doc, task)
+    document_module._WRITE_FUTURES[doc] = [future]
+    monkeypatch.setattr(_state, '_scheduled', {})
+    monkeypatch.setitem(state._loaded, doc, True)
+    await asyncio.sleep(0)
+
+    def check_loop(cancel):
+        def checked_cancel():
+            assert asyncio.get_running_loop() is loop
+            return cancel()
+        return checked_cancel
+
+    try:
+        with monkeypatch.context() as patch:
+            for write in (task, future):
+                patch.setattr(write, 'cancel', check_loop(write.cancel))
+            await asyncio.to_thread(_destroy_document, doc, None)
+            await asyncio.wait([task, future], timeout=2)
+        assert doc not in state._loaded
+        assert future.cancelled()
+        assert task.cancelled()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def test_destroy_document_cancels_writes_when_cleanup_removes_first_task(monkeypatch):
+    doc = Document()
+    first, second = Mock(), Mock()
+    tasks = [first, second]
+    document_module._write_tasks[doc] = tasks
+    monkeypatch.setattr(state, '_server_loop', lambda: None)
+    for task in tasks:
+        task.get_loop.return_value.is_running.return_value = False
+    first.cancel.side_effect = lambda: tasks.remove(first)
+
+    _destroy_document(doc, None)
+
+    second.cancel.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_document_gc_timer_does_not_retain_current_document(monkeypatch):
+    monkeypatch.setattr(_state, '_scheduled', {})
+    doc = Document()
+    ref = weakref.ref(doc)
+    with set_curdoc(doc):
+        _destroy_document(doc, None)
+    del doc
+    gc.collect()
+    assert ref() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stopped_loop', [False, True])
+async def test_worker_teardown_schedules_gc_on_server_loop(monkeypatch, stopped_loop):
+    loop = asyncio.get_running_loop()
+    server_loop = tornado.ioloop.IOLoop.current()
+    collected = asyncio.Event()
+    monkeypatch.setattr(state, '_server_loop', lambda: server_loop)
+    monkeypatch.setattr(_state, '_scheduled', {})
+    monkeypatch.setattr(document_module, 'GC_DEBOUNCE', 0)
+    monkeypatch.setattr(document_module, 'gc', SimpleNamespace(collect=collected.set))
+
+    def destroy():
+        current = tornado.ioloop.IOLoop.current(instance=stopped_loop)
+        try:
+            _destroy_document(Document(), None)
+            assert tornado.ioloop.IOLoop.current(instance=False) is current
+        finally:
+            if worker_loop := tornado.ioloop.IOLoop.current(instance=False):
+                worker_loop.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        await loop.run_in_executor(pool, destroy)
+    await asyncio.wait_for(collected.wait(), timeout=2)
+    assert not state._scheduled
+
+
+@pytest.mark.parametrize('closes', [False, True])
+def test_worker_gc_prefers_running_document_loop(monkeypatch, closes):
+    loop = Mock(spec=asyncio.AbstractEventLoop)
+    loop.is_running.return_value = True
+    if closes:
+        loop.call_soon_threadsafe.side_effect = RuntimeError('Event loop is closed')
+        loop.is_closed.return_value = True
+    server_loop = Mock()
+    monkeypatch.setattr(state, '_server_loop', server_loop)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(document_module._schedule_gc, loop).result(timeout=5)
+
+    loop.call_soon_threadsafe.assert_called_once()
+    server_loop.assert_not_called()
+
+
+def test_worker_teardown_without_server_does_not_claim_gc(monkeypatch):
+    monkeypatch.setattr(state, '_server_loop', lambda: None)
+    monkeypatch.setattr(_state, '_scheduled', {})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for _ in range(2):
+            pool.submit(_destroy_document, Document(), None).result(timeout=5)
+            assert not state._scheduled
+
+
+def test_document_gc_waits_for_remaining_debounce(monkeypatch):
+    monkeypatch.setattr(document_module, '_panel_last_cleanup', 100)
+    monkeypatch.setattr(document_module, 'time', SimpleNamespace(monotonic=lambda: 100.05))
+    monkeypatch.setattr(state, 'schedule_task', Mock())
+    clock = Mock(wraps=document_module.dt)
+    now = clock.datetime.now.return_value = document_module.dt.datetime.now()
+    monkeypatch.setattr(document_module, 'dt', clock)
+    document_module._garbage_collect()
+    delay = (state.schedule_task.call_args.kwargs['at'] - now).total_seconds()
+    assert delay == pytest.approx(document_module.GC_DEBOUNCE - 0.05)
+
+
 def test_destroy_document_releases_document_held_by_model():
     doc = Document()
     doc.destroy = partial(_destroy_document, doc)
@@ -1242,9 +1575,11 @@ def test_destroy_document_releases_document_held_by_model():
     assert ref() is None
 
 
-def test_server_session_destroyed_releases_document():
+@pytest.mark.parametrize('notifications', [False, True])
+def test_server_session_destroyed_releases_document(notifications):
     refs = []
     def app():
+        pn.config.notifications = notifications
         refs.append(weakref.ref(state.curdoc))
         return pn.Column(IntSlider(), pn.pane.Markdown('# Title'))
 
@@ -1322,21 +1657,334 @@ def test_freeze_doc_reorder_does_not_recompute(recompute_count):
     _assert_graph_matches_recompute(doc)
 
 
-def test_freeze_doc_recomputes_when_models_are_removed(recompute_count):
+@pytest.fixture
+def full_recomputes(monkeypatch, recompute_count):
+    from panel.io import document
+
+    recompute = document._recompute_with_refcounts
+    def counting_recompute(doc):
+        recompute_count.append(1)
+        recompute(doc)
+    monkeypatch.setattr(document, '_recompute_with_refcounts', counting_recompute)
+    return recompute_count
+
+
+def _assert_graph_consistent(doc):
+    """
+    Checks the model index, names and reference counts against the
+    roots without recomputing, which would discard the counts.
+    """
+    from bokeh.model.util import visit_immediate_value_references
+
+    from panel.io.document import _CountedModels
+
+    reachable = set()
+    for root in doc.roots:
+        reachable |= root.references()
+    models = doc.models._models
+    assert {m.id: m for m in reachable} == dict(models)
+    assert all(m.document is doc for m in reachable)
+    for model in reachable:
+        if model.name is not None:
+            assert model in doc.models.get_all_by_name(model.name)
+    if isinstance(models, _CountedModels):
+        counts = {root.id: 1 for root in doc.roots}
+        for model in reachable:
+            visit_immediate_value_references(
+                model, lambda ref: counts.__setitem__(ref.id, counts.get(ref.id, 0) + 1)
+            )
+        assert counts == models.refcounts
+
+
+def _serialized_new_child(doc, model):
+    msg = Protocol().create('PATCH-DOC', [ModelChangedEvent(doc, model, 'children', model.children)])
+    return msg.content['events'][0]['new'][-1]
+
+
+def test_freeze_doc_detaches_removed_models_without_recompute(full_recomputes):
     doc, column, root = _rendered_column()
-    recompute_count.clear()
-    removed = root.children[0]
+    full_recomputes.clear()
+    first, second = root.children[:2]
+    first.name = 'first'
 
     with set_curdoc(doc):
         column.pop(0)
 
-    assert len(recompute_count) == 1
-    assert removed.document is None
-    assert removed.id not in doc.models._models
+    # The references are counted once, while recomputing
+    assert len(full_recomputes) == 1
+    assert first.document is None
+    assert first.id not in doc.models._models
+    assert doc.models.seen(first.id)
+    assert doc.get_model_by_name('first') is None
+    _assert_graph_consistent(doc)
+
+    stylesheets = set(second.stylesheets)
     with set_curdoc(doc):
+        column.pop(0)
         column[0] = pn.pane.Markdown('replaced')
 
-    assert len(recompute_count) == 2
+    assert len(full_recomputes) == 1
+    assert second.document is None
+    assert doc.models.seen(second.id)
+    # Stylesheets shared with the remaining children stay attached
+    assert stylesheets
+    assert all(s.document is doc for s in stylesheets if not isinstance(s, str))
+    _assert_graph_consistent(doc)
+    _assert_graph_matches_recompute(doc)
+
+
+def test_freeze_doc_keeps_removed_models_referenced_elsewhere(full_recomputes):
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    shared, private = Div(text='shared', name='shared'), Div(text='private')
+    removed = BkColumn(children=[shared, private])
+    other = Div(text='other')
+    other.js_on_change('text', CustomJS(args={'target': shared}, code=''))
+    root = BkColumn(children=[removed, other])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    with freeze_doc(doc, root, {'children': [other]}):
+        root.children = [other]
+
+    assert not full_recomputes
+    assert removed.document is None
+    assert private.document is None
+    assert shared.document is doc
+    assert doc.get_model_by_name('shared') is shared
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_detaches_removed_reference_cycles(full_recomputes):
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    child = Div(text='child')
+    child.js_on_change('text', CustomJS(args={'self': child}, code=''))
+    callback = child.js_property_callbacks['change:text'][0]
+    removed = BkColumn(children=[child])
+    root = BkColumn(children=[removed, Div()])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    with freeze_doc(doc, root, {'children': root.children[1:]}):
+        root.children = root.children[1:]
+
+    assert not full_recomputes
+    assert child.document is None
+    assert callback.document is None
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_moved_model_stays_attached(full_recomputes):
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    moved, removed = Div(text='moved'), Div(text='removed')
+    root = BkColumn(children=[moved, removed])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+    wrapper = BkColumn(children=[moved])
+
+    with freeze_doc(doc, root, {'children': [wrapper]}):
+        root.children = [wrapper]
+
+    assert not full_recomputes
+    assert moved.document is doc
+    assert wrapper.document is doc
+    assert removed.document is None
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_readded_model_is_serialized_as_new(full_recomputes):
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    child = Div(text='child')
+    root = BkColumn(children=[child, Div()])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    doc.models.flush_synced()
+    full_recomputes.clear()
+    assert _serialized_new_child(doc, root) == {'id': root.children[-1].id}
+
+    with freeze_doc(doc, root, {'children': root.children[1:]}):
+        root.children = root.children[1:]
+    assert child.document is None
+    doc.models.flush_synced()
+
+    with freeze_doc(doc, root, {'children': root.children + [child]}):
+        root.children = root.children + [child]
+
+    assert not full_recomputes
+    assert child.document is doc
+    assert child in doc.models._new_models
+    serialized = _serialized_new_child(doc, root)
+    assert serialized['id'] == child.id
+    assert serialized['attributes']['text'] == 'child'
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_removal_recomputes_when_graph_changed_while_frozen(full_recomputes):
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    removed, kept = Div(text='removed'), Div(text='kept')
+    root = BkColumn(children=[removed, kept])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    with freeze_doc(doc, root, {'children': [kept]}):
+        root.children = [kept]
+        # Unseen by the counts, so the graph has to be recomputed
+        kept.js_on_change('text', CustomJS(args={'removed': removed}, code=''))
+
+    assert len(full_recomputes) == 1
+    assert removed.document is doc
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_value_change_with_same_references_does_not_recompute(full_recomputes):
+    from bokeh.models import GridBox, ImportedStyleSheet
+
+    from panel.io.document import _recompute_with_refcounts, freeze_doc
+
+    doc = Document()
+    a, b = Div(text='a'), Div(text='b')
+    sheet = ImportedStyleSheet(url='style.css')
+    grid = GridBox(children=[(a, 0, 0, 1, 1), (b, 0, 1, 1, 1)])
+    div = Div(stylesheets=[sheet, ':host { color: red; }'])
+    root = BkColumn(children=[grid, div])
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    children = [(a, 1, 0, 1, 1), (b, 0, 1, 1, 1)]
+    with freeze_doc(doc, grid, {'children': children}):
+        grid.children = children
+    stylesheets = [sheet, ':host { color: blue; }']
+    with freeze_doc(doc, div, {'stylesheets': stylesheets}):
+        div.stylesheets = stylesheets
+
+    assert not full_recomputes
+    assert grid.children[0] == (a, 1, 0, 1, 1)
+    _assert_graph_consistent(doc)
+
+
+def test_recompute_with_refcounts_counts_all_roots():
+    from bokeh.models import CustomJS
+
+    from panel.io.document import _recompute_with_refcounts
+
+    # bokeh 4 also walks the Document config, which is not a root
+    config = BkColumn(children=[Div(text='config')])
+    class ConfigDocument(Document):
+        @property
+        def _all_roots(self):
+            return [*self._roots, config]
+
+    doc = ConfigDocument()
+    root = BkColumn(children=[Div(text='root')])
+    root.js_on_change('children', CustomJS(args={'config': config}, code=''))
+    doc.add_root(root)
+    _recompute_with_refcounts(doc)
+
+    assert doc.models._models[config.id] is config
+    assert config.children[0].document is doc
+    assert doc.models._models.refcounts[config.id] == 2
+    assert doc.models._models.refcounts[root.id] == 1
+
+
+def test_freeze_doc_drops_counts_when_attaching_fails(full_recomputes):
+    from panel.io.document import (
+        _CountedModels, _recompute_with_refcounts, freeze_doc,
+    )
+
+    doc, other = Document(), Document()
+    kept = Div(text='kept')
+    root = BkColumn(children=[kept])
+    doc.add_root(root)
+    foreign = Div(text='foreign')
+    other.add_root(foreign)
+    _recompute_with_refcounts(doc)
+    full_recomputes.clear()
+
+    added = BkColumn(children=[Div(text='added')])
+    children = [foreign, kept, added]
+    with pytest.raises(RuntimeError, match='single document'):
+        with freeze_doc(doc, root, {'children': children}):
+            root.children = children
+
+    assert foreign.document is other
+    assert foreign.id not in doc.models._models
+    assert not isinstance(doc.models._models, _CountedModels)
+    assert doc.models._freeze_count == 0
+
+    with freeze_doc(doc, root, {'children': [kept, added]}):
+        root.children = [kept, added]
+
+    assert len(full_recomputes) == 1
+    assert foreign.document is other
+    assert added.document is doc
+    _assert_graph_consistent(doc)
+
+
+def test_freeze_doc_document_destroyed_while_frozen(recompute_count):
+    from panel.io.document import freeze_doc
+
+    doc, column, root = _rendered_column()
+    recompute_count.clear()
+    manager = doc.models
+    def session(event):
+        pass
+    doc.on_change(session)
+
+    with freeze_doc(doc, root, {'children': root.children[1:]}):
+        root.children = root.children[1:]
+        doc.destroy(session)
+
+    assert not recompute_count
+    assert manager._freeze_count == 0
+
+
+def test_freeze_doc_incremental_updates_match_recompute(full_recomputes):
+    import random
+
+    rng = random.Random(0)
+    doc, column, root = _rendered_column(10)
+    shared = pn.pane.Markdown('shared')
+    with set_curdoc(doc):
+        column.pop(0)
+        full_recomputes.clear()
+        for i in range(60):
+            op = rng.choice(['append', 'pop', 'replace', 'nest', 'shuffle'])
+            if op == 'append' or len(column) < 3:
+                column.append(pn.Row(pn.pane.Markdown(f'new {i}'), pn.widgets.TextInput()))
+            elif op == 'pop':
+                column.pop(rng.randrange(len(column)))
+            elif op == 'replace':
+                column[rng.randrange(len(column))] = pn.Column(shared, pn.pane.Markdown(f'r {i}'))
+            elif op == 'nest':
+                index = rng.randrange(len(column))
+                column[index] = pn.Row(column[index])
+            else:
+                objects = list(column)
+                rng.shuffle(objects)
+                column.objects = objects
+            _assert_graph_consistent(doc)
+
+    assert not full_recomputes
     _assert_graph_matches_recompute(doc)
 
 
@@ -1361,6 +2009,92 @@ def test_freeze_doc_recomputes_when_graph_changed_while_frozen(recompute_count):
     assert added.document is doc
     assert doc.get_model_by_name('added') is added
     _assert_graph_matches_recompute(doc)
+
+
+def _overlap_contexts(first, second, first_out):
+    both_inside = threading.Barrier(2, timeout=5)
+    released = threading.Event()
+
+    def worker():
+        with second:
+            both_inside.wait()
+            if first_out:
+                assert released.wait(5)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            with first:
+                future = pool.submit(worker)
+                both_inside.wait()
+                if not first_out:
+                    future.result(timeout=5)
+        finally:
+            released.set()
+        future.result(timeout=5)
+
+
+@pytest.mark.parametrize('first_out', [True, False])
+@pytest.mark.parametrize('outer_freeze', [True, False])
+def test_overlapping_freezes_restore_model_index(recompute_count, first_out, outer_freeze):
+    from panel.io.document import freeze_doc
+
+    doc = Document()
+    left, right = BkColumn(), BkColumn()
+    root = BkColumn(children=[left, right])
+    doc.add_root(root)
+    recompute_count.clear()
+
+    @contextmanager
+    def update(column):
+        children = [Div()]
+        with hold(doc), freeze_doc(doc, column, {'children': children}):
+            column.children = children
+            yield
+
+    with doc.models.freeze() if outer_freeze else nullcontext():
+        _overlap_contexts(update(left), update(right), first_out)
+        if outer_freeze:
+            assert not recompute_count
+
+    assert len(recompute_count) == 1
+    assert set(doc.models) == root.references()
+    assert all(model.document is doc for model in root.references())
+    later = Div()
+    left.children = [later]
+    assert later.document is doc
+    assert set(doc.models) == root.references()
+
+
+@pytest.mark.parametrize('destroy', [False, True])
+def test_overlapping_freezes_unwind_after_error_or_destruction(recompute_count, destroy):
+    from panel.io.document import freeze_doc
+
+    doc = Document()
+    root = BkColumn()
+    doc.add_root(root)
+    manager = doc.models
+    recompute_count.clear()
+    child = Div()
+
+    @contextmanager
+    def update():
+        with pytest.raises(RuntimeError, match='failed update'):
+            with freeze_doc(doc, root, {'children': [child]}):
+                root.children = [child]
+                yield
+                if destroy:
+                    _destroy_document(doc, None)
+                raise RuntimeError('failed update')
+
+    _overlap_contexts(update(), freeze_doc(doc, root, {'children': []}), first_out=True)
+
+    assert manager._freeze_count == 0
+    assert 'invalidate' not in manager.__dict__
+    if destroy:
+        assert not recompute_count
+    else:
+        assert len(recompute_count) == 1
+        assert child.document is doc
 
 
 def test_freeze_doc_nested_freezes_recompute_once(recompute_count):
@@ -2358,3 +3092,618 @@ def test_unlocked_message_to_model_attached_by_lock_holder_is_written_after(monk
         event['kind'] == 'MessageSent' for msg in messages for event in msg.content['events']
     ))
     assert _undefined_references(messages, known) == []
+
+
+def _in_thread(fn):
+    thread = threading.Thread(target=fn)
+    thread.start()
+    thread.join(5)
+
+
+def test_take_held_events_does_not_drop_event_appended_concurrently():
+    doc = Document()
+    late = TitleChangedEvent(doc, 'late')
+
+    class Held(list):
+        def __iter__(self):
+            events = list.copy(self)
+            # Bokeh appends held events from whichever thread changes a model
+            _in_thread(lambda: doc.callbacks.trigger_on_change(late))
+            return iter(events)
+
+    doc.callbacks._hold = 'collect'
+    early = TitleChangedEvent(doc, 'early')
+    doc.callbacks._held_events = Held([early])
+    document_module._HOLD_POLICY[doc] = 'collect'
+
+    taken = _take_held_events(doc)
+
+    assert taken == [early]
+    assert doc.callbacks._held_events == [late]
+
+
+def test_release_hold_preserves_events_queued_by_a_new_holder():
+    """A worker can start another hold while the previous one drains."""
+    doc = Document()
+    early = TitleChangedEvent(doc, 'early')
+    late = TitleChangedEvent(doc, 'late')
+
+    def start_hold():
+        doc.hold('collect')
+        doc.callbacks.trigger_on_change(late)
+
+    class Held(list):
+        def __iter__(self):
+            events = list.copy(self)
+            if doc.callbacks.hold_value is None:
+                _in_thread(start_hold)
+            return iter(events)
+
+    doc.hold('collect')
+    doc.callbacks._held_events = Held([early])
+    document_module._release_hold(doc)
+
+    assert doc.callbacks._held_events == [early, late]
+
+
+class _MutatingView(tuple):
+    """
+    A view whose fields are read while another thread registers a view.
+    """
+
+    def _register_other(self):
+        if not self.mutated:
+            self.mutated.append(True)
+            _in_thread(lambda: state._views.update({'other': (None, None, None, None)}))
+
+    def __getitem__(self, index):
+        self._register_other()
+        return super().__getitem__(index)
+
+    def __iter__(self):
+        self._register_other()
+        return super().__iter__()
+
+
+@pytest.mark.parametrize('check', [_cleanup_doc, _client_has_document])
+def test_views_iterated_while_views_are_added_concurrently(check):
+    doc = Document()
+    view = _MutatingView((param.Parameterized(), None, Document(), None))
+    view.mutated = []
+    state._views['mutating'] = view
+    try:
+        check(doc)
+    finally:
+        state._views.pop('mutating', None)
+        state._views.pop('other', None)
+    assert view.mutated
+
+
+def test_init_doc_started_not_lost_to_concurrent_session_info_update():
+    doc = Document()
+    session_context = MockSessionContext(doc)
+    session_context._id = 'abc'
+    doc._session_context = lambda: session_context
+    state.session_info = {
+        'total': 1, 'live': 0, 'sessions': {'abc': {
+            'launched': 0.0, 'started': None, 'rendered': None, 'ended': None,
+            'user_agent': None,
+        }}
+    }
+    thread = threading.Thread(target=init_doc, args=(doc,))
+    # Another writer copies the session entry under the lock meanwhile
+    with state._session_info_lock:
+        info = state.session_info
+        entry = {**info['sessions']['abc'], 'rendered': 1.0}
+        thread.start()
+        thread.join(0.5)
+        state.session_info = {**info, 'sessions': {'abc': entry}}
+    thread.join(5)
+
+    entry = state.session_info['sessions']['abc']
+    assert entry['rendered'] == 1.0
+    assert entry['started'] is not None
+
+
+def _model_changes(events):
+    return [(event.attr, event.new) for event in events if isinstance(event, ModelChangedEvent)]
+
+
+def test_overlapping_threaded_holds_release_after_last_holder(monkeypatch):
+    """
+    A worker that enters a hold another worker established must keep
+    the Document held until it exits too. Otherwise its changes are
+    dispatched mid-hold, which on a server happens outside the lock.
+    """
+    monkeypatch.setattr(type(state), '_on_loop_thread', property(lambda self: False))
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    events = []
+    doc.on_change(events.append)
+    first_in, second_in, first_out = threading.Event(), threading.Event(), threading.Event()
+    seen = {}
+
+    def first():
+        with hold(doc):
+            first_in.set()
+            second_in.wait(5)
+        first_out.set()
+
+    def second():
+        first_in.wait(5)
+        with hold(doc):
+            second_in.set()
+            first_out.wait(5)
+            model.text = 'b'
+            seen['hold'] = doc.callbacks.hold_value
+            seen['dispatched'] = _model_changes(events)
+
+    threads = [threading.Thread(target=first), threading.Thread(target=second)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+
+    assert seen == {'hold': 'collect', 'dispatched': []}
+    assert _model_changes(events) == [('text', 'b')]
+    assert doc.callbacks.hold_value is None
+
+
+def test_threaded_hold_release_waits_for_holder_entering_before_it_runs(monkeypatch):
+    monkeypatch.setattr(type(state), '_on_loop_thread', property(lambda self: False))
+    scheduled = []
+    monkeypatch.setattr(
+        document_module, '_schedule_locked',
+        lambda doc, func, *args: scheduled.append(partial(func, *args))
+    )
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    doc._session_context = lambda: MockSessionContext(doc)
+    state._connected[doc] = True
+    try:
+        with hold(doc):
+            model.text = 'b'
+        assert len(scheduled) == 1
+        with hold(doc):
+            # The release scheduled by the first holder runs meanwhile
+            scheduled.pop()()
+            assert doc.callbacks.hold_value == 'collect'
+            model.text = 'c'
+        assert len(scheduled) == 1
+        scheduled.pop()()
+        assert doc.callbacks.hold_value is None
+    finally:
+        state._connected.pop(doc, None)
+
+
+def test_threaded_hold_joined_with_collect_policy_keeps_all_changes(monkeypatch):
+    monkeypatch.setattr(type(state), '_on_loop_thread', property(lambda self: False))
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    events = []
+    doc.on_change(events.append)
+
+    with hold(doc):
+        with hold(doc, policy='collect'):
+            model.text = 'b'
+            model.text = 'c'
+
+    assert _model_changes(events) == [('text', 'b'), ('text', 'c')]
+
+    events.clear()
+    with hold(doc):
+        model.text = 'd'
+        model.text = 'e'
+
+    assert _model_changes(events) == [('text', 'e')]
+
+
+@pytest.mark.parametrize('locked', [False, True])
+@pytest.mark.parametrize(('policy', 'expected'), [('combine', ['c']), ('collect', ['b', 'c'])])
+def test_threaded_hold_keeps_changes_held_after_other_context_releases_it(monkeypatch, policy, expected, locked):
+    """
+    A locked callback on the event loop that held the Document before a
+    worker entered hold() releases it while the worker is still inside.
+    The worker's later changes must stay held rather than reach Bokeh's
+    session outside the lock, which raises.
+    """
+    monkeypatch.setattr(type(state), '_on_loop_thread', property(lambda self: False))
+    scheduled = []
+    monkeypatch.setattr(
+        document_module, '_schedule_locked',
+        lambda doc, func, *args: scheduled.append(partial(func, *args))
+    )
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    session = ServerSession('fake', doc, None)
+    session._subscribed_connections.add(Mock())
+    doc._session_context = lambda: MockSessionContext(doc)
+    state._connected[doc] = True
+    try:
+        seen = []
+        doc.on_change(seen.append)
+        doc.hold('collect')
+        with hold(doc, policy=policy):
+            doc.unhold()
+            if locked:
+                session._pending_writes = []
+            model.text = 'b'
+            model.text = 'c'
+            assert not _model_changes(seen)
+            assert not session._pending_writes
+            assert doc.callbacks.hold_value
+        session._pending_writes = []
+        assert len(scheduled) == 1
+        scheduled.pop()()
+        assert doc.callbacks.hold_value is None
+        assert [p.event.new for p in session._pending_writes] == expected
+        assert [new for _, new in _model_changes(seen)] == expected
+    finally:
+        state._connected.pop(doc, None)
+        session.destroy()
+
+
+def test_comm_view_lookup_rechecks_cached_view(monkeypatch):
+    doc = Document()
+    doc.add_root(Div())
+    doc.models.flush_synced()
+    copies = []
+
+    class Views(dict):
+        def copy(self):
+            copies.append(True)
+            return super().copy()
+
+    views = Views(first=(None, None, doc, object()))
+    monkeypatch.setattr(_state, '_views', views)
+    assert _client_has_document(doc)
+    assert _client_has_document(doc)
+    assert len(copies) <= 1
+    views['first'] = (None, None, Document(), object())
+    assert not _client_has_document(doc)
+
+
+@pytest.mark.parametrize(('policy', 'expected'), [('combine', ['c']), ('collect', ['b', 'c'])])
+@pytest.mark.parametrize('worker_last', [True, False])
+def test_worker_joining_loop_hold_waits_for_last_exit(monkeypatch, policy, expected, worker_last):
+    loop_thread = threading.get_ident()
+    monkeypatch.setattr(
+        type(state), '_on_loop_thread', property(lambda self: threading.get_ident() == loop_thread)
+    )
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    events = []
+    doc.on_change(events.append)
+    written, released = threading.Event(), threading.Event()
+
+    def worker():
+        with hold(doc, policy=policy):
+            model.text = 'b'
+            written.set()
+            if worker_last:
+                assert released.wait(5)
+            model.text = 'c'
+            assert not _model_changes(events)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            with hold(doc):
+                future = pool.submit(worker)
+                assert written.wait(5)
+                if not worker_last:
+                    future.result(timeout=5)
+            if worker_last:
+                assert not _model_changes(events)
+        finally:
+            released.set()
+        future.result(timeout=5)
+    assert [new for _, new in _model_changes(events)] == expected
+
+
+def test_swap_held_events_waits_for_event_being_queued():
+    doc = Document()
+    late = TitleChangedEvent(doc, 'late')
+    appending, resume = threading.Event(), threading.Event()
+
+    class Held(list):
+        def append(self, event):
+            appending.set()
+            resume.wait(5)
+            super().append(event)
+
+    doc.hold('collect')
+    doc.callbacks._held_events = Held()
+    producer = threading.Thread(target=doc.callbacks.trigger_on_change, args=(late,))
+    producer.start()
+    assert appending.wait(5)
+
+    started = threading.Event()
+
+    def swap():
+        started.set()
+        return list(document_module._swap_held_events(doc))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(swap)
+        assert started.wait(5)
+        try:
+            with pytest.raises(TimeoutError):
+                future.result(timeout=0.1)
+        finally:
+            resume.set()
+            producer.join(5)
+        assert future.result(timeout=5) == [late]
+
+
+@contextmanager
+def _hold_client(monkeypatch, served=True):
+    loop_thread = threading.get_ident()
+    monkeypatch.setattr(
+        _state, '_on_loop_thread', property(lambda self: threading.get_ident() == loop_thread)
+    )
+    scheduled = []
+    monkeypatch.setattr(
+        document_module, '_schedule_locked',
+        lambda doc, fn, *args: scheduled.append(partial(fn, *args))
+    )
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    seen = []
+    doc.on_change(seen.append)
+    session = None
+    if served:
+        session = ServerSession('fake', doc, None)
+        session._subscribed_connections.add(Mock())
+        session._pending_writes = []
+        doc._session_context = lambda: SimpleNamespace(session=session)
+        state._connected[doc] = state._loaded[doc] = True
+    try:
+        with set_curdoc(doc):
+            yield doc, model, seen, session, scheduled
+    finally:
+        if session is not None:
+            state._connected.pop(doc, None)
+            state._loaded.pop(doc, None)
+            session.destroy()
+
+
+@pytest.mark.parametrize('served', [False, True])
+def test_released_batch_precedes_worker_joining_during_dispatch(monkeypatch, served):
+    """The second event of a released batch must not join the next hold."""
+    barrier = threading.Barrier(2, timeout=5)
+
+    def first():
+        with hold(doc, 'collect'):
+            model.text = 'a1'
+            model.text = 'a2'
+
+    def on_change(event):
+        if event.new == 'a1':
+            barrier.wait()
+            barrier.wait()
+
+    def second():
+        barrier.wait()
+        with hold(doc, 'collect'):
+            model.text = 'b1'
+            barrier.wait()
+            barrier.wait()
+
+    with _hold_client(monkeypatch, served) as (doc, model, seen, session, scheduled):
+        doc.on_change(on_change)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            worker = pool.submit(second)
+            pool.submit(first).result(timeout=5)
+            if served:
+                scheduled.pop()()
+            barrier.wait()
+            worker.result(timeout=5)
+        if served:
+            scheduled.pop()()
+            assert [p.event.new for p in session._pending_writes] == ['a1', 'a2', 'b1']
+        assert [new for _, new in _model_changes(seen)] == ['a1', 'a2', 'b1']
+        assert seen[-1].new == model.text
+
+
+@contextmanager
+def _worker_hold(doc, model):
+    written, release = threading.Event(), threading.Event()
+
+    def worker():
+        with hold(doc, 'collect'):
+            model.text = 'worker'
+            written.set()
+            assert release.wait(5)
+
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(worker)
+        try:
+            assert written.wait(5)
+            yield
+        finally:
+            release.set()
+            future.result(timeout=5)
+
+
+@pytest.mark.parametrize('phase', ['unlocked', 'release', 'scheduled', 'immediate'])
+def test_served_hold_waits_for_worker(monkeypatch, phase):
+    """Nothing reaches the session until the worker that joined the hold exits."""
+    direct = []
+    monkeypatch.setattr(document_module, 'write_events', lambda doc, conns, events: direct.extend(events))
+
+    def first():
+        with hold(doc, 'collect'):
+            model.text = 'first'
+
+    def join_after_drain(doc, session, events):
+        stack.enter_context(_worker_hold(doc, model))
+        return events, []
+
+    with _hold_client(monkeypatch) as (doc, model, seen, session, scheduled):
+        with ExitStack() as stack:
+            if phase == 'scheduled':
+                with ThreadPoolExecutor(1) as pool:
+                    pool.submit(first).result(timeout=5)
+                stack.enter_context(_worker_hold(doc, model))
+                scheduled.pop()()
+            elif phase == 'release':
+                monkeypatch.setattr(document_module, '_split_unknown_to_client', join_after_drain)
+                with unlocked():
+                    pass
+            else:
+                with document_module.immediate_dispatch(doc) if phase == 'immediate' else unlocked():
+                    model.text = 'first'
+                    stack.enter_context(_worker_hold(doc, model))
+            assert doc.callbacks.hold_value == 'collect'
+            assert not direct
+            assert not session._pending_writes
+            assert not seen
+        scheduled.pop()()
+        expected = ['worker'] if phase == 'release' else ['first', 'worker']
+        assert [p.event.new for p in session._pending_writes] == expected
+        assert [new for _, new in _model_changes(seen)] == expected
+        assert doc.callbacks.hold_value is None
+
+
+@pytest.mark.parametrize('external', [False, True])
+def test_immediate_dispatch_keeps_worker_in_outer_hold(monkeypatch, external):
+    direct = []
+    monkeypatch.setattr(document_module, 'write_events', lambda doc, conns, events: direct.extend(events))
+    with _hold_client(monkeypatch) as (doc, model, seen, session, scheduled):
+        if external:
+            doc.hold('collect')
+        with ExitStack() as stack:
+            with nullcontext() if external else hold(doc):
+                model.text = 'first'
+                with document_module.immediate_dispatch(doc):
+                    stack.enter_context(_worker_hold(doc, model))
+                    model.name = 'now'
+                assert _model_changes(direct) == [('name', 'now')]
+            assert not session._pending_writes
+            assert not seen
+        if external:
+            assert not scheduled
+            doc.unhold()
+        else:
+            scheduled.pop()()
+        assert [p.event.new for p in session._pending_writes] == ['first', 'worker']
+        assert _model_changes(seen) == [('text', 'first'), ('text', 'worker')]
+
+
+def test_unlocked_checks_and_sets_hold_under_lock(monkeypatch):
+    """A worker cannot establish its own hold between the check and doc.hold()."""
+    hold_doc = document_module._hold_doc
+
+    def try_lock():
+        lock = document_module._document_hold(doc).lock
+        if not lock.acquire(blocking=False):
+            return False
+        lock.release()
+        return True
+
+    def start_hold(doc, policy):
+        assert not pool.submit(try_lock).result(timeout=5)
+        hold_doc(doc, policy)
+
+    monkeypatch.setattr(document_module, '_hold_doc', start_hold)
+    with _hold_client(monkeypatch) as (doc, *_), ThreadPoolExecutor(1) as pool, unlocked():
+        assert doc.callbacks.hold_value == 'collect'
+
+
+@pytest.mark.parametrize('operation', ['css', 'model'])
+def test_temporary_hold_preserves_worker_change(monkeypatch, operation):
+    doc = Document()
+    model = Div(stylesheets=[ImportedStyleSheet(url='style.css')])
+    doc.add_root(model)
+    seen = []
+    doc.on_change(seen.append)
+    started = threading.Event()
+
+    def write():
+        started.set()
+        model.text = 'worker'
+
+    def patch(*args, **kwargs):
+        nonlocal future
+        model.name = 'silent'
+        future = pool.submit(write)
+        assert started.wait(5)
+        # Without synchronization the worker finishes inside the temporary hold.
+        wait([future], timeout=0.1)
+
+    with ThreadPoolExecutor(1) as pool:
+        future = None
+        if operation == 'css':
+            monkeypatch.setattr(resources, 'patch_stylesheet', patch)
+            resources.patch_model_css(model, 'static/')
+        else:
+            monkeypatch.setattr(Div, 'update', patch)
+            apply_changes_without_dispatch(doc, model, {'name': 'silent'})
+        future.result(timeout=5)
+    assert _model_changes(seen) == [('text', 'worker')]
+    assert doc.callbacks._held_events == []
+    assert doc.callbacks.hold_value is None
+
+
+def test_threaded_hold_release_dispatches_outside_hold_lock(monkeypatch):
+    monkeypatch.setattr(type(state), '_on_loop_thread', property(lambda self: False))
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    events = []
+    doc.on_change(events.append)
+
+    def reenter():
+        with hold(doc):
+            pass
+
+    def on_change(event):
+        pool.submit(reenter).result(timeout=5)
+
+    doc.on_change(on_change)
+    with ThreadPoolExecutor(max_workers=1) as pool, hold(doc):
+        model.text = 'b'
+
+    assert _model_changes(events) == [('text', 'b')]
+
+
+def test_hold_on_served_document_from_thread_without_curdoc(monkeypatch):
+    scheduled = []
+    monkeypatch.setattr(
+        document_module, '_schedule_locked',
+        lambda doc, func, *args: scheduled.append(partial(func, *args))
+    )
+    loop = asyncio.new_event_loop()
+    doc = Document()
+    model = Div(text='a')
+    doc.add_root(model)
+    session = ServerSession('fake', doc, None)
+    session._subscribed_connections.add(Mock())
+    session_context = MockSessionContext(doc)
+    session_context._server_context = SimpleNamespace(
+        application_context=SimpleNamespace(io_loop=loop)
+    )
+    doc._session_context = lambda: session_context
+    state._connected[doc] = True
+
+    def worker():
+        with hold(doc):
+            model.text = 'b'
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(worker).result(timeout=5)
+        assert len(scheduled) == 1
+        session._pending_writes = []
+        scheduled.pop()()
+        assert [p.event.new for p in session._pending_writes] == ['b']
+    finally:
+        state._connected.pop(doc, None)
+        session.destroy()
+        loop.close()

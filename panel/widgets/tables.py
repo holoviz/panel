@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import inspect
 import sys
 import typing as t
 import uuid
+import weakref
 
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
@@ -26,7 +28,9 @@ from bokeh.models.widgets.tables import (
 )
 from bokeh.util.serialization import convert_datetime_array
 from packaging.version import Version
-from param.parameterized import transform_reference
+from param.parameterized import (
+    Parameters, _instantiate_param_obj, resolve_ref, transform_reference,
+)
 from pyviz_comms import JupyterComm
 
 from ..io.model import JSCode
@@ -34,17 +38,18 @@ from ..io.resources import CDN_DIST, CSS_URLS
 from ..io.state import state
 from ..reactive import Reactive, ReactiveData
 from ..util import (
-    clone_model, datetime_as_utctimestamp, isdatetime, lazy_load,
+    clone_model, datetime_as_utctimestamp, full_groupby, isdatetime, lazy_load,
     styler_update, updating,
 )
 from ..util.dataframe import (
     ROW_INDEX, add_row_index, all_of, coerce_frame, column_names,
     column_to_numpy, concat_rows, drop_row_index, dtype_kind, evaluate_mask,
     filter_expr, frame_from_columns, has_index, header_filter_exprs,
-    indexed_column_data, is_date, is_indexless, patch_rows, row_dict,
-    row_position_array, row_positions, set_values, sort_frame, take_rows,
-    to_column_data, to_narwhals,
+    indexed_column_data, is_date, is_indexless, numeric_header_filter,
+    patch_rows, row_dict, row_position_array, row_positions, set_values,
+    sort_frame, take_rows, to_column_data, to_narwhals,
 )
+from ..util.parameters import get_method_owner, watch_ref_weakly, watch_weakly
 from ..util.warnings import deprecated, warn
 from .base import Widget
 from .button import Button
@@ -90,6 +95,10 @@ class ColumnSpec(t.TypedDict, total=False):
 class GroupSpec(t.TypedDict):
     columns: Sequence[ColumnSpec]
     title: str
+
+
+_RESOLVE_REF_HAS_FLAT = 'flat' in inspect.signature(resolve_ref).parameters
+_SETUP_REFS_HAS_WATCHERS = 'watchers' in inspect.signature(Parameters._setup_refs).parameters
 
 
 def _convert_datetime_array_ignore_list(v):
@@ -181,6 +190,127 @@ def _silence_chained_assignment():
         yield
 
 
+def _rebind_filter_dep(val: t.Any, memo: dict[int, t.Any]) -> t.Any:
+    if isinstance(val, param.Parameter):
+        if isinstance(val.owner, type) and val.name in val.owner.param:
+            return val.owner.param[val.name]
+        if val.owner is not None:
+            return copy.deepcopy(val, memo)
+        return val
+    if callable(val) and hasattr(val, '__bound_function__') and hasattr(val, '_dinfo'):
+        return _rebind_bound_filter(val, memo)
+    if isinstance(val, MethodType) and (
+        id(val.__self__) in memo or isinstance(val.__self__, param.Parameterized)
+    ):
+        return copy.deepcopy(val, memo)
+    return memo.get(id(val), val)
+
+
+def _rebind_bound_filter(func: Callable, memo: dict[int, t.Any]) -> Callable:
+    # Param 2.5 wraps sync/coroutine bound functions with @depends/@wraps, so
+    # combine_arguments lives on the unwrapped function while metadata stays on func.
+    inner = inspect.unwrap(func)
+    closure = (
+        dict(zip(inner.__code__.co_freevars, (cell.cell_contents for cell in inner.__closure__)))
+        if getattr(inner, '__closure__', None) else {}
+    )
+    combine = closure.get('combine_arguments')
+    if combine is None or not combine.__closure__:
+        return func
+    combine_closure = dict(
+        zip(combine.__code__.co_freevars, (cell.cell_contents for cell in combine.__closure__))
+    )
+    orig_args = combine_closure.get('args', ())
+    orig_kwargs = combine_closure.get('kwargs', {})
+    orig_fn = func.__bound_function__
+
+    new_fn = _rebind_filter_dep(orig_fn, memo)
+    new_args = tuple(_rebind_filter_dep(arg, memo) for arg in orig_args)
+    new_kwargs = {k: _rebind_filter_dep(v, memo) for k, v in orig_kwargs.items()}
+
+    if (
+        new_fn is orig_fn
+        and all(a is b for a, b in zip(new_args, orig_args))
+        and all(new_kwargs[k] is orig_kwargs[k] for k in orig_kwargs)
+    ):
+        return func
+
+    bind_kwargs: dict[str, t.Any] = {
+        'watch': func._dinfo.get('watch', False),
+    }
+    if 'process_failures' in closure:
+        bind_kwargs['process_failures'] = closure['process_failures']
+    rebound = param.bind(new_fn, *new_args, **bind_kwargs, **new_kwargs)
+    rebound._copied_from = getattr(func, '_copied_from', None) or weakref.ref(func)
+    return rebound
+
+
+class _WeakFilterCallback:
+
+    __slots__ = ('_method_ref', '_watchers')
+
+    def __init__(self, method: Callable | None = None):
+        self._watchers: list[param.parameterized.Watcher] = []
+        self._method_ref: weakref.WeakMethod | None = None
+        if method is not None:
+            self._bind(method)
+
+    def _bind(self, method: Callable) -> None:
+        watchers = self._watchers
+
+        def remove(_):
+            for watcher in watchers:
+                watcher.remove()
+            watchers.clear()
+
+        self._method_ref = weakref.WeakMethod(method, remove)
+
+    def __call__(self, *events):
+        if self._method_ref is not None and (callback := self._method_ref()) is not None:
+            return callback(*events)
+
+    def __deepcopy__(self, memo):
+        # Detached until the copied table binds it to its own callback.
+        copied = _WeakFilterCallback()
+        memo[id(self)] = copied
+        return copied
+
+
+class _WeakTableRefs(Parameters):
+    # Keep Param's own _sync_refs method so it coalesces updates to one table.
+    @property
+    def self(self):
+        return self._obj_ref()
+
+    @self.setter
+    def self(self, table):
+        watchers = self._subscriptions = []
+
+        def remove(_):
+            for _, watcher in watchers:
+                watcher.remove()
+            watchers.clear()
+
+        self._obj_ref = weakref.ref(table, remove)
+
+    def __deepcopy__(self, memo):
+        copied = _WeakTableRefs(self.cls, copy.deepcopy(self.self, memo))
+        memo[id(self)] = copied
+        return copied
+
+
+class _CopyParameters(Parameters):
+    def _setup_refs(self, refs, watchers=None):
+        # Param 2.5 rebuilds every subscription when any one reference changes.
+        relay = _WeakTableRefs(self.cls, self.self)
+        if watchers is None:
+            relay._setup_refs(refs)
+            watchers = self.self._param__private.ref_watchers
+        else:
+            relay._setup_refs(refs, watchers)
+        relay._subscriptions.extend(watchers)
+
+
 class BaseTable(ReactiveData, Widget):
 
     aggregators = param.Dict(default={}, nested_refs=True, doc="""
@@ -228,7 +358,7 @@ class BaseTable(ReactiveData, Widget):
         A mapping from column name to column width or a fixed column
         width.""")
 
-    value = param.Parameter(default=None)
+    value = param.DataFrameLike(default=None)
 
     _data_params: t.ClassVar[list[str]] = ['value']
 
@@ -245,6 +375,7 @@ class BaseTable(ReactiveData, Widget):
     def __init__(self, value=None, **params):
         self._renamed_cols = {}
         self._filters = []
+        self._filter_watchers = {}
         self._edited_indexes = []
         super().__init__(value=value, **params)
         self._internal_callbacks.extend([
@@ -253,6 +384,125 @@ class BaseTable(ReactiveData, Widget):
         ])
         self.param.trigger('editors')
         self.param.trigger('formatters')
+
+    def _copy_param_private(self, priv, target):
+        copied = type(priv)(
+            values=priv.values.copy(), refs=priv.refs.copy(),
+            explicit_no_refs=priv.explicit_no_refs,
+            watchers={name: attrs.copy() for name, attrs in priv.watchers.items()},
+            dynamic_watchers={k: list(v) for k, v in priv.dynamic_watchers.items()},
+        )
+        for k, p in priv.params.items():
+            inst_p = _instantiate_param_obj(p, target)
+            cb = getattr(inst_p, 'callable', None)
+            if cb is not None and get_method_owner(cb) is self:
+                inst_p.callable = getattr(target, cb.__name__)
+            copied.params[k] = inst_p
+        return copied
+
+    def _rewatch_refs(self) -> None:
+        if hasattr(self, '_refs'):
+            if hasattr(param.parameterized, 'watch_ref'):
+                watch_ref_weakly(self._refs, self._sync_refs)
+            else:
+                for _, group in full_groupby(resolve_ref(self._refs), lambda p: id(p.owner)):
+                    watch_weakly(group[0].owner, self._sync_refs, [p.name for p in group])
+
+        private = self._param__private
+        if not private.refs:
+            return
+        self.param = _CopyParameters(type(self), self)
+        kwargs = {'flat': False} if _RESOLVE_REF_HAS_FLAT else {}
+        deps = {
+            name: resolve_ref(ref, self.param[name].nested_refs, **kwargs)
+            for name, ref in private.refs.items()
+        }
+        self.param._setup_refs(deps, private.ref_watchers if _SETUP_REFS_HAS_WATCHERS else None)
+
+    def __copy__(self):
+        cls = type(self)
+        copied = cls.__new__(cls)
+        state = self.__getstate__()
+        state['_filters'] = list(self._filters)
+        state['_filter_watchers'] = {}
+        state['_data'] = self._data.copy()
+        state['_renamed_cols'] = self._renamed_cols.copy()
+        state['_edited_indexes'] = list(self._edited_indexes)
+        for attr in (
+            '_models', '_documents', '_comms', '_kernels', '_model_parents',
+            '_changing', '_pending_objects', '_python_changed', '_sync_versions',
+        ):
+            if attr in state:
+                state[attr] = {}
+        if '_events' in state:
+            state['_events'] = type(state['_events'])()
+        if '_internal_callbacks' in state:
+            state['_internal_callbacks'] = []
+        state['_param__private'] = self._copy_param_private(state['_param__private'], copied)
+        copied.__setstate__(state)
+        copied._rewatch_refs()
+        copied._rewatch_filters()
+        return copied
+
+    def __deepcopy__(self, memo):
+        cls = type(self)
+        copied = cls.__new__(cls)
+        memo[id(self)] = copied
+
+        state = self.__getstate__()
+        orig_filters = list(self._filters)
+        orig_filter_watchers = state.pop('_filter_watchers', {})
+        state = copy.deepcopy(state, memo)
+        state['_filter_watchers'] = {}
+        copied.__setstate__(state)
+
+        watcher_queues = {
+            fid: list(watchers) for fid, watchers in orig_filter_watchers.items()
+        }
+        rebound_filters = []
+        for (_, orig_filt), (col, copied_filt) in zip(orig_filters, copied._filters):
+            if (
+                isinstance(copied_filt, param.Parameter)
+                and isinstance(copied_filt.owner, type)
+                and copied_filt.name in copied_filt.owner.param
+            ):
+                copied_filt = copied_filt.owner.param[copied_filt.name]
+            elif (
+                callable(copied_filt)
+                and hasattr(copied_filt, '__bound_function__')
+                and hasattr(copied_filt, '_dinfo')
+            ):
+                copied_filt = _rebind_bound_filter(copied_filt, memo)
+            rebound_filters.append((col, copied_filt))
+
+            queue = watcher_queues.get(id(orig_filt), [])
+            for dep in copied._filter_deps(copied_filt):
+                orig_watcher = queue.pop(0) if queue else None
+                if (
+                    orig_watcher is not None
+                    and orig_watcher.inst is not None
+                    and memo.get(id(orig_watcher.inst)) is dep.owner
+                    and dep.owner is not orig_watcher.inst
+                    and isinstance(orig_watcher.fn, _WeakFilterCallback)
+                ):
+                    # Reuse the copied callback handle without touching owners
+                    # whose __setstate__ may not have finished yet.
+                    copied_cb = memo.get(id(orig_watcher.fn))
+                    if copied_cb is None:
+                        copied_cb = _WeakFilterCallback()
+                        memo[id(orig_watcher.fn)] = copied_cb
+                    copied_watcher = orig_watcher._replace(inst=dep.owner, fn=copied_cb)
+                    copied_cb._watchers.append(copied_watcher)
+                    copied_cb._bind(copied._update_cds)
+                    copied._filter_watchers.setdefault(id(copied_filt), []).append(copied_watcher)
+                else:
+                    copied._watch_filter(copied_filt, [dep])
+        copied._filters = rebound_filters
+        for names, watcher in copied._param__private.ref_watchers:
+            relay = get_method_owner(watcher.fn)
+            if isinstance(relay, _WeakTableRefs):
+                relay._subscriptions.append((names, watcher))
+        return copied
 
     @param.depends('value', 'show_index', watch=True, on_init=True)
     def _compute_renamed_cols(self):
@@ -339,11 +589,22 @@ class BaseTable(ReactiveData, Widget):
         df = self.value.reset_index() if len(indexes) > 1 else self.value
         return self._get_column_definitions(fields, df)
 
+    @property
+    def _mixed_index(self) -> bool:
+        # All levels share the last index column in a hierarchical table.
+        if not self.hierarchical or len(self.indexes) < 2:
+            return False
+        levels = self.value.index.levels
+        return len({(level.dtype.kind, isdatetime(level.values)) for level in levels}) > 1
+
     def _get_column_definitions(self, col_names: list[str], df: pd.DataFrame) -> list[TableColumn]:
         indexes = self.indexes
         columns = []
+        mixed_index = self._mixed_index
         for col in col_names:
             kind, is_datetime, date_only = self._column_kind(df, col)
+            if mixed_index and col in indexes:
+                kind, is_datetime, date_only = 'O', False, False
             col_kwargs: dict[str, t.Any] = {}
             editor: CellEditor
             formatter: CellFormatter | None = self.formatters.get(col)
@@ -626,7 +887,7 @@ class BaseTable(ReactiveData, Widget):
             return self._filter_indexless(df, header_filters, internal_filters)
         filters = []
         for col_name, filt in (self._filters if internal_filters else []):
-            if col_name is not None and col_name not in df.columns:
+            if col_name is not None and col_name not in df.columns and col_name not in df.index.names:
                 continue
             if isinstance(filt, (FunctionType, MethodType, partial)):
                 res = filt(df)
@@ -641,7 +902,10 @@ class BaseTable(ReactiveData, Widget):
                 val = getattr(filt.owner, filt.name)
             else:
                 val = filt
-            column = df[col_name]
+            if col_name in df.columns:
+                column = df[col_name]
+            else:
+                column = df.index.get_level_values(col_name).to_series(index=df.index)
             if val is None:
                 continue
             elif np.isscalar(val):
@@ -670,8 +934,8 @@ class BaseTable(ReactiveData, Widget):
             filters.extend(self._get_header_filters(df))
 
         if filters:
-            mask = filters[0]
-            for f in filters:
+            mask = filters[0].copy()
+            for f in filters[1:]:
                 mask &= f
             if self._edited_indexes:
                 edited_mask = (df.index.isin(self._edited_indexes))
@@ -763,11 +1027,15 @@ class BaseTable(ReactiveData, Widget):
             # column has no ``.str`` accessor, so ``like`` on a date header
             # filter raised AttributeError (#4543). Compare those columns as
             # text and leave equality and range filters on the original dtype.
+            if op == 'regex':
+                raise ValueError("Regex filtering not supported.")
             if op in {'like', 'starts', 'ends', 'keywords'}:
                 if col.dtype.kind not in 'SUO':
                     col = col.astype('string')
                 if not isinstance(val, str):
                     val = str(val)
+            elif col.dtype.kind in 'iufb':
+                op, val = numeric_header_filter(col.dtype.kind, op, val)
             elif col.dtype.kind != 'O':
                 val = col.dtype.type(val)
             if op == '=':
@@ -806,11 +1074,31 @@ class BaseTable(ReactiveData, Widget):
                     for match in matches[1:]:
                         filt |= col.str.contains(match, case=False, regex=False)
                     filters.append(filt)
-            elif op == 'regex':
-                raise ValueError("Regex filtering not supported.")
             else:
                 raise ValueError(f"Filter type {op!r} not recognized.")
         return filters
+
+    @staticmethod
+    def _filter_deps(filter: t.Any) -> list[param.Parameter]:
+        if isinstance(filter, (tuple, list, set)) or np.isscalar(filter):
+            return []
+        elif isinstance(filter, (FunctionType, MethodType, partial)):
+            return list(filter._dinfo['kw'].values()) if hasattr(filter, '_dinfo') else []
+        elif isinstance(filter, param.Parameter):
+            return [filter]
+        return []
+
+    def _watch_filter(self, filter: t.Any, deps: list[param.Parameter]) -> None:
+        for dep in deps:
+            callback = _WeakFilterCallback(self._update_cds)
+            watcher = dep.owner.param.watch(callback, dep.name)
+            callback._watchers.append(watcher)
+            self._filter_watchers.setdefault(id(filter), []).append(watcher)
+
+    def _rewatch_filters(self) -> None:
+        self._filter_watchers = {}
+        for _, filt in self._filters:
+            self._watch_filter(filt, self._filter_deps(filt))
 
     def add_filter(self, filter: t.Any, column: str | None = None):
         """
@@ -861,17 +1149,40 @@ class BaseTable(ReactiveData, Widget):
                                  'widget, a column to filter on must be '
                                  'declared.')
             deps = [filter]
-        for dep in deps:
-            dep.owner.param.watch(self._update_cds, dep.name)
+        self._watch_filter(filter, deps)
         self._filters.append((column, filter))
         self._update_cds()
+
+    @staticmethod
+    def _matches_filter(filt: t.Any, target: t.Any) -> bool:
+        if filt is target:
+            return True
+        orig_ref = getattr(filt, '_copied_from', None)
+        return orig_ref is not None and orig_ref() is target
 
     def remove_filter(self, filter):
         """
         Removes a filter which was previously added.
         """
-        self._filters = [(column, filt) for (column, filt) in self._filters
-                         if filt is not filter]
+        if not (
+            isinstance(filter, (tuple, list, set, FunctionType, MethodType, partial))
+            or np.isscalar(filter)
+        ):
+            filter = transform_reference(filter)
+        removed_ids = {id(filter)}
+        remaining = []
+        for column, filt in self._filters:
+            if self._matches_filter(filt, filter):
+                removed_ids.add(id(filt))
+            else:
+                remaining.append((column, filt))
+        self._filters = remaining
+        for fid in removed_ids:
+            for watcher in self._filter_watchers.pop(fid, []):
+                owner = watcher.cls if watcher.inst is None else watcher.inst
+                owner.param.unwatch(watcher)
+                if isinstance(watcher.fn, _WeakFilterCallback):
+                    watcher.fn._watchers.clear()
         self._update_cds()
 
     def _process_column(self, values: TDataColumn, col: str, df: pd.DataFrame | None = None):
@@ -1546,6 +1857,16 @@ class _ListValidateWithCallable(param.List):
                   )
 
 
+class _PageSizeList(param.List):
+
+    def _validate(self, val):
+        super()._validate(val)
+        if val and any(size < 1 for size in val):
+            raise ValueError(
+                f"{self.name!r} page sizes must be at least 1, got {val!r}."
+            )
+
+
 class Tabulator(BaseTable):
     """
     The `Tabulator` widget wraps the [Tabulator js](http://tabulator.info/)
@@ -1599,7 +1920,9 @@ class Tabulator(BaseTable):
 
     header_align = param.ClassSelector(default={}, nested_refs=True, class_=(dict, str), doc="""
         A mapping from column name to alignment or a fixed column
-        alignment, which should be one of 'left', 'center', 'right'.""")
+        alignment, which should be one of 'left', 'center', 'right'.
+        A header without an alignment follows the alignment of its
+        column, e.g. numbers are right aligned.""")
 
     header_filters = param.ClassSelector(class_=(bool, dict), nested_refs=True, doc="""
         Whether to enable filters in the header or dictionary
@@ -1640,13 +1963,23 @@ class Tabulator(BaseTable):
               is loaded and then paginated.
           - 'remote' (server-side)
               Pagination is applied remotely, i.e. only the current page
-              is loaded from the server.""")  # type: ignore[assignment, ty:invalid-assignment]
+              is loaded from the server.
+
+        With pagination the footer shows which rows of how many are on
+        the page.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     page = param.Integer(default=1, doc="""
         Currently selected page (indexed starting at 1), if pagination is enabled.""")
 
     page_size = param.Integer(default=None, bounds=(1, None), doc="""
         Number of rows to render per page, if pagination is enabled.""")
+
+    page_size_options = _PageSizeList(default=[], item_type=int, doc="""
+        Page sizes to offer in a selector in the footer, if pagination
+        is enabled. The selected size is synced with page_size.""")
+
+    placeholder = param.String(default=None, allow_None=True, doc="""
+        Text to show in place of the rows when the table is empty.""")
 
     row_content = param.Callable(allow_refs=False, doc="""
         A function which is given the DataFrame row and should return
@@ -1721,12 +2054,13 @@ class Tabulator(BaseTable):
     _manual_params: t.ClassVar[list[str]] = BaseTable._manual_params + _config_params
 
     _priority_changes: t.ClassVar[list[str]] = ['data', 'filters']
+    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'theme')
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
         'selection': None, 'row_content': None, 'row_height': None,
         'text_align': None, 'header_align': None, 'header_filters': None,
         'header_tooltips': None, 'styles': 'cell_styles',
-        'title_formatters': None, 'sortable': None, 'initial_page_size': None
+        'title_formatters': None, 'sortable': None
     }
 
     _js_events: t.ClassVar[Mapping[str, str]] = {'selection': 'selection-change'}
@@ -1754,6 +2088,7 @@ class Tabulator(BaseTable):
         self._computed_styler = None
         self._child_panels = {}
         self._indexed_children = {}
+        self._data_page: int | None = None
         self._explicit_pagination = 'pagination' in params
         self._on_edit_callbacks = []
         self._on_click_callbacks = {}
@@ -1762,7 +2097,7 @@ class Tabulator(BaseTable):
         self._configuration = configuration
         self.param.watch(self._update_children, self._content_params)
         self.param.watch(self._clear_selection_remote_pagination, 'value')
-        self.param.watch(lambda e: self.param.trigger("hidden_columns"), 'show_index')
+        self.param.watch(self._update_hidden_columns, 'show_index')
         if click_handler:
             self.on_click(click_handler)
         if edit_handler:
@@ -1770,6 +2105,18 @@ class Tabulator(BaseTable):
         if style is not None:
             self.style._todo = style._todo
         self.param.selection.callable = self._get_selectable
+
+    def __copy__(self):
+        copied = super().__copy__()
+        copied._pending_edits = {}
+        copied._on_edit_callbacks = self._on_edit_callbacks.copy()
+        copied._on_click_callbacks = {
+            column: callbacks.copy() for column, callbacks in self._on_click_callbacks.items()
+        }
+        return copied
+
+    def _update_hidden_columns(self, event):
+        self.param.trigger('hidden_columns')
 
     @param.depends('value', watch=True, on_init=True)
     def _apply_max_size(self):
@@ -1820,11 +2167,26 @@ class Tabulator(BaseTable):
             p._cleanup(root)
         super()._cleanup(root)
 
+    @staticmethod
+    def _max_page(length: int, page_size: int) -> int:
+        return max(1, (length + page_size - 1) // page_size)
+
     def _process_events(self, events: dict[str, t.Any]) -> None:
         if 'expanded' in events:
             self._update_expanded(events.pop('expanded'))
         if events.get('page_size') == 0:  # page_size can't be 0
             events.pop('page_size')
+        size = events.get('page_size')
+        if (self.pagination == 'remote' and 'page' in events and size is not None
+                and 0 < size < (self.page_size or self.initial_page_size)):
+            # Param validates both values before the page_size watcher runs.
+            bounds = self.param.page.bounds
+            self.param.page.bounds = (1, self._max_page(self._length, size))
+            try:
+                return super()._process_events(events)
+            finally:
+                if self.page_size != size:
+                    self.param.page.bounds = bounds
         return super()._process_events(events)
 
     def _process_event(self, event) -> None:
@@ -2012,10 +2374,13 @@ class Tabulator(BaseTable):
 
         # If data is paginated the current view on the frontend
         # and locally are identical and both paginated
+        indexless = is_indexless(self.value)
+        value = add_row_index(self.value) if indexless else self.value
+        df = self._sort_df(self._filter_dataframe(value))
         nrows = self.page_size or self.initial_page_size
-        start = (self.page-1)*nrows
-        if is_indexless(self.value):
-            df = self._sort_df(self._filter_dataframe(add_row_index(self.value)))
+        page = max(1, min(self.page, self._max_page(len(df), nrows)))
+        start = (page-1)*nrows
+        if indexless:
             page_df = take_rows(df, slice(start, start+nrows))
             return df, {
                 k: self._process_column(v, k, page_df)
@@ -2023,8 +2388,6 @@ class Tabulator(BaseTable):
             }
 
         import pandas as pd
-        df = self._filter_dataframe(self.value)
-        df = self._sort_df(df)
         page_df = df.iloc[start: start+nrows]
         if isinstance(self.value.index, pd.MultiIndex):
             indexes = [
@@ -2273,7 +2636,7 @@ class Tabulator(BaseTable):
         self._update_max_page()
         if follow:
             length = self._length
-            last_page = max(length//nrows + bool(length%nrows), 1)
+            last_page = self._max_page(length, nrows)
             if self.page != last_page:
                 self.page = last_page
                 return
@@ -2341,24 +2704,35 @@ class Tabulator(BaseTable):
         self._update_selectable()
 
     def _update_cds(self, *events):
-        if any(event.name == 'filters' for event in events):
+        if any(e.obj is self and e.name == 'filters' for e in events):
             self._edited_indexes = []
-        page_events = ('page', 'page_size', 'sorters')
+        page_only = events and all(e.obj is self and e.name in ('page', 'page_size', 'sorters') for e in events)
         if self._updating:
             return
-        elif events and all(e.name in page_events for e in events) and self.pagination == 'local':
+        elif page_only and self.pagination == 'local':
             return
-        elif events and all(e.name in page_events for e in events) and not self.pagination:
+        elif page_only and not self.pagination:
             self._processed, _ = self._get_data()
             return
         elif self.pagination == 'remote':
+            # The clamped page is already in the source when its watchers run.
+            if (len(events) == 1 and events[0].obj is self and events[0].name == 'page' and
+                    events[0].type == 'changed' and self.page == self._data_page):
+                return
             self._processed = None
         recompute = not all(
-            e.name in ('page', 'page_size', 'pagination') for e in events
+            e.obj is self and e.name in ('page', 'page_size', 'pagination') for e in events
         )
         super()._update_cds(*events)
         if self.pagination:
             self._update_max_page()
+        if self.pagination == 'remote':
+            page = self._data_page = self.param.page.crop_to_bounds(self.page)
+            if self.page != page:
+                if any(e.obj is self and e.name == 'value' and self._indexes_changed(e.old, e.new) for e in events):
+                    self.expanded = []
+                    self._indexed_children.clear()
+                self.page = page
         self._update_selected()
         self._update_style(recompute)
         self._update_selectable()
@@ -2372,10 +2746,10 @@ class Tabulator(BaseTable):
     def _update_max_page(self):
         length = self._length
         nrows = self.page_size or self.initial_page_size
-        max_page = max(length//nrows + bool(length%nrows), 1)
+        max_page = self._max_page(length, nrows)
         self.param.page.bounds = (1, max_page)
         for ref, (model, _) in self._models.copy().items():
-            self._apply_update([], {'max_page': max_page}, model, ref)
+            self._apply_update([], {'max_page': max_page, 'row_count': length}, model, ref)
 
     def _clear_selection_remote_pagination(self, event):
         if not self._updating and self.selection and event.new is not event.old and self.pagination == 'remote':
@@ -2495,7 +2869,8 @@ class Tabulator(BaseTable):
             ilocs = [] if indices.flush else self.selection.copy()
             inds = indices.indices
         ilocs = self._map_indexes(inds, ilocs, add=selected)
-        if isinstance(self.selectable, int) and not isinstance(self.selectable, bool):
+        if (isinstance(self.selectable, int) and not isinstance(self.selectable, bool)
+                and len(ilocs) > self.selectable):
             ilocs = ilocs[len(ilocs) - self.selectable:]
         self.selection = ilocs  # type: ignore
 
@@ -2517,7 +2892,8 @@ class Tabulator(BaseTable):
         if self.pagination:
             length = self._length
             page_size = self.page_size or self.initial_page_size
-            properties['max_page'] = max(length//page_size + bool(length % page_size), 1)
+            properties['max_page'] = self._max_page(length, page_size)
+            properties['row_count'] = length
         if isinstance(self.selectable, str) and self.selectable.startswith('checkbox'):
             properties['select_mode'] = 'checkbox'
         else:
@@ -2709,6 +3085,18 @@ class Tabulator(BaseTable):
             elif index in self.header_align or field in self.header_align:
                 col_dict['headerHozAlign'] = _get_value_from_keys(self.header_align, index, field)  # type: ignore
             formatter = _get_value_from_keys(self.formatters, index, field)
+            if 'headerHozAlign' not in col_dict:
+                if 'hozAlign' in col_dict:
+                    col_dict['headerHozAlign'] = col_dict['hozAlign']
+                elif not isinstance(formatter, (str, dict, JSCode)):
+                    # A Tabulator formatter given by name renders the cell itself,
+                    # so the default Bokeh formatter's alignment does not apply.
+                    spec = column.formatter
+                    align = spec.get('text_align') if isinstance(spec, dict) else getattr(spec, 'text_align', None)
+                    if isinstance(align, dict):
+                        align = align.get('value')
+                    if align in ('center', 'right'):
+                        col_dict['headerHozAlign'] = align
             if isinstance(formatter, (str, JSCode)):
                 col_dict['formatter'] = formatter
             elif isinstance(formatter, dict):
@@ -2723,7 +3111,9 @@ class Tabulator(BaseTable):
                 col_dict['titleFormatter'] = title_formatter.pop('type')
                 col_dict['titleFormatterParams'] = title_formatter
             if field in self.indexes:
-                if len(self.indexes) == 1:
+                if self._mixed_index:
+                    kind = 'O'
+                elif len(self.indexes) == 1:
                     kind = self.value.index.dtype.kind
                 else:
                     kind = self.value.index.get_level_values(self.indexes.index(field)).dtype.kind
@@ -2737,6 +3127,10 @@ class Tabulator(BaseTable):
                 col_dict['sorter'] = 'number'
             elif kind == 'b':
                 col_dict['sorter'] = 'boolean'
+                if not (index in self.formatters or field in self.formatters):
+                    col_dict['formatter'] = 'tickCross'
+                    col_dict['formatterParams'] = {'crossElement': False}
+                    col_dict.setdefault('hozAlign', 'center')
             if index in self.editables or field in self.editables:
                 col_dict['editable'] = _get_value_from_keys(self.editables, index, field)
             editor = _get_value_from_keys(self.editors, index, field)

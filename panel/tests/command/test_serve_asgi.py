@@ -21,6 +21,7 @@ from panel.command import serve as serve_module
 from panel.command.serve import Serve
 from panel.config import config
 from panel.io.asgi import PanelASGI
+from panel.io.server import public_session_info
 from panel.io.state import state
 from panel.util import edit_readonly
 
@@ -125,7 +126,7 @@ def test_serve_asgi_session_info(invoke_asgi):
     with TestClient(asgi) as client:
         r = client.get('/session_info')
     assert r.status_code == 200
-    assert r.json() == state.session_info
+    assert r.json() == public_session_info()
 
 
 def test_serve_asgi_session_history_does_not_serve_session_info(invoke_asgi):

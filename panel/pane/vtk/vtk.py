@@ -856,6 +856,8 @@ class VTKJS(AbstractVTK):
                  notebook context if they interact with already
                  bound keys.""")
 
+    _location_unsyncable_params: t.ClassVar[frozenset[str]] = frozenset({'object'})
+
     _serializers: dict[type, t.Any] = {}
 
     _updates = True

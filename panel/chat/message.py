@@ -33,6 +33,7 @@ from ..param import ParamFunction, ParamRef
 from ..viewable import Children, ServableMixin, Viewable
 from ..widgets.base import Widget
 from ..widgets.icon import ToggleIcon
+from ..widgets.input import TextAreaInput, TextInput
 from .icon import ChatCopyIcon, ChatReactionIcons
 from .input import ChatAreaInput
 from .utils import (
@@ -140,6 +141,12 @@ def _read_csv(contents: bytes) -> t.Any:
     return None
 
 
+def _render_text(value: t.Any) -> Viewable | None:
+    if isinstance(value, str):
+        return Markdown(value, hard_line_break=True)
+    return None
+
+
 @dataclass
 class _FileInputMessage:
     """
@@ -158,6 +165,11 @@ class _FileInputMessage:
     contents: bytes
     file_name: str
     mime_type: str
+
+
+@dataclass
+class _MessageParts:
+    parts: list[t.Any]
 
 
 class ChatMessage(Pane):
@@ -285,6 +297,12 @@ class ChatMessage(Pane):
             params["reaction_icons"] = ChatReactionIcons(options=reaction_icons, default_layout=Row, sizing_mode=None)
         self._internal = True
         super().__init__(object=object, **params)
+        if isinstance(object, _MessageParts):
+            # The final message must own the streams opened by the file renderers.
+            self.object = Column(*(
+                self._create_panel(part) if isinstance(part, _FileInputMessage) else part
+                for part in object.parts
+            ))
         self.edit_icon = ToggleIcon(
             icon="edit", active_icon="x", width=15, height=15,
             stylesheets=self._stylesheets + self.param.stylesheets.rx(), css_classes=["edit-icon"],
@@ -431,11 +449,11 @@ class ChatMessage(Pane):
         self,
         contents: t.Any,
         mime_type: str,
-    ) -> tuple[t.Any, type[Pane] | Callable[..., Pane | ServableMixin]]:
+    ) -> tuple[t.Any, type[Pane] | Callable[..., Pane | ServableMixin | Viewable | None]]:
         """
         Determine the renderer to use based on the mime type.
         """
-        renderer: type[Pane] | Callable[..., Pane | ServableMixin] = _panel
+        renderer: type[Pane] | Callable[..., Pane | ServableMixin | Viewable | None] = _panel
         if mime_type == "application/pdf":
             contents = self._exit_stack.enter_context(BytesIO(contents))
             renderer = partial(PDF, embed=True)
@@ -458,7 +476,20 @@ class ChatMessage(Pane):
         elif mime_type.startswith("text"):
             if isinstance(contents, bytes):
                 contents = contents.decode("utf-8")
+            renderer = _render_text
         return contents, renderer
+
+    @staticmethod
+    def _is_text_pane(obj: t.Any) -> bool:
+        return isinstance(obj, HTMLBasePane) and not isinstance(obj, FileBase)
+
+    def _editable_text(self) -> str | None:
+        object_panel = self._object_panel
+        if self._is_text_pane(object_panel) and isinstance(object_panel.object, str):
+            return object_panel.object
+        if isinstance(object_panel, (TextInput, TextAreaInput)):
+            return object_panel.value
+        return None
 
     def _include_styles(self, obj):
         obj = _panel(obj)
@@ -469,7 +500,7 @@ class ChatMessage(Pane):
                     if stylesheet not in o.stylesheets
                 ] + o.stylesheets
             }
-            is_markup = isinstance(o, HTMLBasePane) and not isinstance(o, FileBase)
+            is_markup = self._is_text_pane(o)
             if is_markup:
                 params["sizing_mode"] = None
                 if not o.css_classes and len(str(o.object)) > 0:  # only show a background if there is content
@@ -504,11 +535,14 @@ class ChatMessage(Pane):
             return value
 
         renderer = None
+        renderers = self.renderers.copy()
         if isinstance(value, _FileInputMessage):
+            # A caption's text renderer must not claim an audio file's temporary path.
+            renderers = [r for r in renderers if r is not _render_text]
             contents = value.contents
             mime_type = value.mime_type
             value, renderer = self._select_renderer(contents, mime_type)
-        else:
+        elif isinstance(value, (bytes, bytearray)):
             try:
                 import magic
 
@@ -517,10 +551,12 @@ class ChatMessage(Pane):
             except Exception:
                 pass
 
-        renderers = self.renderers.copy() or []
         if renderer is not None:
             renderers.append(renderer)
+        reuse_markdown = isinstance(old, Markdown) and isinstance(value, str)
         for renderer in renderers:
+            if renderer is _render_text and reuse_markdown:
+                break
             try:
                 if self._is_widget_renderer(renderer):
                     object_panel = renderer(value=value)
@@ -531,9 +567,12 @@ class ChatMessage(Pane):
             except Exception:
                 pass
         else:
-            if isinstance(old, Markdown) and isinstance(value, str):
-                self._set_params(old, enable_streaming=True, object=value)
-                return old
+            renderer = None
+
+        if reuse_markdown and renderer in (None, _render_text):
+            self._set_params(old, enable_streaming=True, object=value)
+            return old
+        if renderer is None:
             object_panel = _panel(value)
             if isinstance(object_panel, Markdown) and not object_panel.hard_line_break:
                 object_panel.hard_line_break = True
@@ -632,35 +671,37 @@ class ChatMessage(Pane):
             self.chat_copy_icon.visible = False
 
     def _update_edit_widgets(self):
-        object_panel = self._object_panel
-        if isinstance(object_panel, HTMLBasePane):
-            object_panel = object_panel.object
-        elif isinstance(object_panel, Widget):
-            object_panel = object_panel.value
-        if isinstance(object_panel, str) and self.show_edit_icon:
-            self.edit_icon.visible = True
-        else:
-            self.edit_icon.visible = False
+        self.edit_icon.visible = self._editable_text() is not None and self.show_edit_icon
 
     def _toggle_edit(self, event):
         if event.new:
+            text = self._editable_text()
+            if text is None:
+                self.edit_icon.value = False
+                return
             with param.discard_events(self):
-                if isinstance(self._object_panel, HTMLBasePane):
-                    self._edit_area.value = self._object_panel.object
-                elif isinstance(self._object_panel, Widget):
-                    self._edit_area.value = self._object_panel.value
+                self._edit_area.value = text
             self._placeholder.update(object=self._edit_area)
         else:
             self._placeholder.update(object=self._object_panel)
 
     def _submit_edit(self, event):
-        if isinstance(self.object, HTMLBasePane):
+        if self._editable_text() is None:
+            self.edit_icon.value = False
+            return
+        if self._is_text_pane(self.object):
             self.object.object = self._edit_area.value
+            self.param.trigger("object")
         elif isinstance(self.object, Widget):
             self.object.value = self._edit_area.value
+            self.param.trigger("object")
         else:
-            self.object = self._edit_area.value
-        self.param.trigger("object")
+            if _render_text not in self.renderers:
+                self.renderers = [*self.renderers, _render_text]
+            if self.object == self._edit_area.value:
+                self.param.trigger("object")
+            else:
+                self.object = self._edit_area.value
         self.edit_icon.value = False
         self.edited = True
 

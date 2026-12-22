@@ -4,6 +4,7 @@ A module containing testing utilities and fixtures.
 import asyncio
 import atexit
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
@@ -58,6 +59,14 @@ config.apply_signatures = False
 JUPYTER_PORT = 8887
 JUPYTER_TIMEOUT = 15 # s
 JUPYTER_PROCESS = None
+
+PROACTOR_SHUTDOWN_BUG = (
+    sys.platform == 'win32' and sys.implementation.name == 'cpython' and
+    (sys.version_info < (3, 14, 12) or (3, 15) <= sys.version_info < (3, 15, 4))
+)
+
+if PROACTOR_SHUTDOWN_BUG:
+    from asyncio.proactor_events import _ProactorBasePipeTransport
 
 if os.name != 'nt':
     import resource
@@ -130,8 +139,8 @@ def cleanup_jupyter():
 @pytest.fixture
 def jupyter_preview(request):
     path = pathlib.Path(request.fspath.dirname)
-    rel = path.relative_to(pathlib.Path(request.config.invocation_dir).absolute())
-    return f'http://127.0.0.1:{JUPYTER_PORT}/panel-preview/render/{str(rel)}'
+    rel = str(path.relative_to(pathlib.Path(request.config.invocation_dir).absolute())).replace(os.sep, "/")
+    return f'http://127.0.0.1:{JUPYTER_PORT}/panel-preview/render/{rel}'
 
 atexit.register(cleanup_jupyter)
 
@@ -171,10 +180,41 @@ def pytest_addoption(parser):
     parser.addoption('--repeat', action='store',
         help='Number of times to repeat each test')
 
+
+# Backport https://github.com/python/cpython/pull/163649 so wait_closed() can finish.
+def _proactor_connection_lost(self, exc):
+    if self._called_connection_lost:
+        return
+    try:
+        self._protocol.connection_lost(exc)
+    finally:
+        try:
+            if hasattr(self._sock, 'shutdown') and self._sock.fileno() != -1:
+                try:
+                    self._sock.shutdown(socket.SHUT_RDWR)
+                except OSError as err:
+                    if not isinstance(err, ConnectionError) and err.errno != errno.ENOTCONN:
+                        raise
+        finally:
+            self._sock.close()
+            self._sock = None
+            if self._server is not None:
+                if sys.version_info < (3, 13):
+                    self._server._detach()
+                else:
+                    self._server._detach(self)
+                self._server = None
+            self._called_connection_lost = True
+
+
 def pytest_configure(config):
     for marker, info in optional_markers.items():
         config.addinivalue_line("markers",
                                 "{}: {}".format(marker, info['marker-descr']))
+    if config.option.ui and PROACTOR_SHUTDOWN_BUG:
+        patch = pytest.MonkeyPatch()
+        patch.setattr(_ProactorBasePipeTransport, '_call_connection_lost', _proactor_connection_lost)
+        config.add_cleanup(patch.undo)
     if config.option.jupyter and not port_open(JUPYTER_PORT):
         start_jupyter()
 
@@ -269,6 +309,11 @@ _DROPPED_HEADERS = ('content-encoding', 'content-length', 'transfer-encoding')
 # tests no longer load.
 REMOTE_CACHE_MAX_AGE = dt.timedelta(days=14)
 
+# Package index pages list every release, so a cached copy would hide releases
+# published since and lock micropip to older versions. They are only served
+# from the cache when the index can't be reached.
+_LIVE_FIRST_PATTERN = re.compile(r'^https://pypi\.org/(simple|pypi)/')
+
 
 def _remote_cache_dir(config):
     cache = getattr(config, 'cache', None)
@@ -316,13 +361,18 @@ def _serve_cached(route, remote_requests, cache_dir):
         route.fallback()
         return
     url = request.url
-    if url not in _REMOTE_RESPONSES and cache_dir is not None:
+    live_first = bool(_LIVE_FIRST_PATTERN.match(url))
+    if url not in _REMOTE_RESPONSES and cache_dir is not None and not live_first:
         if (cached := _read_remote_cache(cache_dir, url)) is not None:
             _REMOTE_RESPONSES[url] = cached
     if url not in _REMOTE_RESPONSES:
         try:
             response = route.fetch()
         except Exception as e:
+            if live_first and cache_dir is not None and (cached := _read_remote_cache(cache_dir, url)) is not None:
+                _REMOTE_RESPONSES[url] = cached
+                route.fulfill(status=cached[0], headers=cached[1], body=cached[2])
+                return
             remote_requests.fetch_failed(request, e)
             # Fail the request as the browser would on a network error
             with suppress(Exception):

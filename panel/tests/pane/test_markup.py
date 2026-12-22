@@ -96,6 +96,78 @@ def test_markdown_pane(document, comm):
     pane._cleanup(model)
     assert pane._models == {}
 
+@pytest.mark.parametrize('disable_math', [False, True])
+def test_markdown_pane_disable_math_synced(document, comm, disable_math):
+    pane = Markdown("$$x^2$$", disable_math=disable_math)
+
+    model = pane.get_root(document, comm)
+
+    assert model.disable_math is disable_math
+    pane.disable_math = not disable_math
+    assert model.disable_math is not disable_math
+
+
+def _code_theme_sheets(model):
+    return [sheet for sheet in model.stylesheets if isinstance(sheet, str) and '--code-' in sheet]
+
+
+def test_markdown_pane_code_theme(document, comm):
+    pytest.importorskip('pygments')
+    pane = Markdown('```python\nx = 1\n```')
+    model = pane.get_root(document, comm=comm)
+    assert not _code_theme_sheets(model)
+
+    pane.code_theme = 'monokai'
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and '#272822' in sheets[0]
+
+    pane.code_theme = 'solarized'
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and '--code-block-bg: light-dark(#fdf6e3, #002b36);' in sheets[0]
+
+    pane.code_theme = ('friendly', 'monokai')
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and 'light-dark(#f0f0f0, #272822)' in sheets[0]
+
+    pane.code_theme = None
+    assert not _code_theme_sheets(model)
+
+
+def test_markdown_pane_code_theme_default_adds_no_stylesheet(document, comm):
+    pane = Markdown('```python\nx = 1\n```', code_theme='default')
+    model = pane.get_root(document, comm=comm)
+    assert model.stylesheets == Markdown('').get_root(document, comm=comm).stylesheets
+
+
+def test_markdown_pane_code_theme_unknown():
+    pytest.importorskip('pygments')
+    with pytest.raises(ValueError, match="Unknown code theme 'not-a-style'"):
+        Markdown('```python\nx = 1\n```', code_theme='not-a-style')
+
+
+@pytest.mark.parametrize('theme', ['not-a-style', ('monokai',), ('monokai', 'not-a-style'), ('a', 'b', 'c')])
+def test_markdown_pane_code_theme_invalid_keeps_value(document, comm, theme):
+    pytest.importorskip('pygments')
+    pane = Markdown('```python\nx = 1\n```', code_theme='monokai')
+    model = pane.get_root(document, comm=comm)
+    with pytest.raises(ValueError):
+        pane.code_theme = theme
+    assert pane.code_theme == 'monokai'
+    pane.object = '```python\ny = 2\n```'
+    sheets = _code_theme_sheets(model)
+    assert len(sheets) == 1 and '#272822' in sheets[0]
+
+
+def test_markdown_pane_code_highlight_failure_escapes(document, comm):
+    pane = Markdown("```python\n<img src=x onerror=alert(1)>\n```")
+
+    with patch('markdown.extensions.codehilite.CodeHilite', side_effect=RuntimeError):
+        model = pane.get_root(document, comm)
+
+    assert '<img' not in html.unescape(model.text)
+    assert '&lt;img src=x onerror=alert(1)&gt;' in html.unescape(model.text)
+
+
 def test_markdown_pane_dedent(document, comm):
     pane = Markdown("    ABC")
 
@@ -264,6 +336,16 @@ def test_html_pane_sanitize_html(document, comm):
 
     assert model.text.endswith('&lt;h1&gt;&lt;strong&gt;HTML&lt;/h1&gt;&lt;/strong&gt;&lt;script&gt;&lt;/script&gt;')
 
+def test_html_pane_pandas_series(document, comm):
+    pane = HTML(pd.Series([1, 2, 3], name="A"))
+
+    model = pane.get_root(document, comm=comm)
+    assert model.text.startswith('&lt;div')
+    assert '&lt;th&gt;A&lt;/th&gt;' in model.text
+
+    pane.object = pd.Series([4, 5], name="B")
+    assert '&lt;th&gt;B&lt;/th&gt;' in model.text
+
 def test_dataframe_pane_pandas(document, comm):
     pane = DataFrame(pd.DataFrame({"A": [1, 2, 3]}))
 
@@ -418,16 +500,59 @@ def test_string_pane(document, comm):
     # Create pane
     model = pane.get_root(document, comm=comm)
     assert pane._models[model.ref['id']][0] is model
-    assert model.text == "&lt;pre&gt;&lt;h1&gt;Test&lt;/h1&gt;&lt;/pre&gt;"
+    assert model.text == "&lt;pre&gt;&amp;lt;h1&amp;gt;Test&amp;lt;/h1&amp;gt;&lt;/pre&gt;"
 
     # Replace Pane.object
     pane.object = "<h2>Test</h2>"
     assert pane._models[model.ref['id']][0] is model
-    assert model.text == "&lt;pre&gt;&lt;h2&gt;Test&lt;/h2&gt;&lt;/pre&gt;"
+    assert model.text == "&lt;pre&gt;&amp;lt;h2&amp;gt;Test&amp;lt;/h2&amp;gt;&lt;/pre&gt;"
 
     # Cleanup
     pane._cleanup(model)
     assert pane._models == {}
+
+@pytest.mark.parametrize('payload, expected', [
+    ('<img src=x onerror=alert(1)>', '<pre>&lt;img src=x onerror=alert(1)&gt;</pre>'),
+    ('<script>alert(1)</script>', '<pre>&lt;script&gt;alert(1)&lt;/script&gt;</pre>'),
+])
+def test_string_pane_escapes_markup(document, comm, payload, expected):
+    pane = Str(payload)
+    model = pane.get_root(document, comm=comm)
+    # The frontend decodes the transport encoding once before setting innerHTML
+    decoded = html.unescape(model.text)
+    assert decoded == expected
+    assert '<img' not in decoded
+    assert '<script' not in decoded
+
+@pytest.mark.parametrize('text', ['a & b', '&amp;', '&lt;b&gt; & <b>', "it's \"quoted\""])
+def test_string_pane_literal_text_round_trips(document, comm, text):
+    pane = Str(text)
+    model = pane.get_root(document, comm=comm)
+    inner = html.unescape(model.text)
+    assert inner.startswith('<pre>') and inner.endswith('</pre>')
+    assert html.unescape(inner[len('<pre>'):-len('</pre>')]) == text
+
+def test_string_pane_escapes_non_string_object(document, comm):
+    class Obj:
+        def __repr__(self):
+            return '<img src=x onerror=alert(1)>'
+
+    pane = Str(Obj())
+    model = pane.get_root(document, comm=comm)
+    assert html.unescape(model.text) == '<pre>&lt;img src=x onerror=alert(1)&gt;</pre>'
+
+def test_string_pane_stream_escapes_markup(document, comm):
+    pane = Str('<b>a', enable_streaming=True)
+    model = pane.get_root(document, comm=comm)
+    with _stream_events(document) as send_event:
+        pane.object = '<b>a</b><img src=x onerror=alert(1)>'
+    send_event.assert_called_once()
+    event = send_event.call_args.args[0]
+    assert event.model is model
+    assert '<' not in html.unescape(event.patch)
+    assert html.unescape(model.text) == (
+        '<pre>&lt;b&gt;a&lt;/b&gt;&lt;img src=x onerror=alert(1)&gt;</pre>'
+    )
 
 class NumpyEncoder(json.JSONEncoder):
 
@@ -697,3 +822,9 @@ def test_html_base_pane_subclass_without_transform(document, comm, enable_stream
     assert model.text == '&lt;b&gt;a&lt;/b&gt;'
     pane.object = Text('&lt;b&gt;ab&lt;/b&gt;')
     assert model.text == '&lt;b&gt;ab&lt;/b&gt;'
+
+
+def test_markdown_cached_parser_rules_compiled_before_sharing():
+    parser = Markdown._get_parser('markdown-it', ())
+    rulers = (parser.core.ruler, parser.block.ruler, parser.inline.ruler, parser.inline.ruler2)
+    assert all(ruler.__cache__ is not None for ruler in rulers)

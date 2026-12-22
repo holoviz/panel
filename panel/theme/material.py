@@ -163,7 +163,8 @@ class Material(Design):
             'margin': (10, 5)
         },
         Tabulator: {
-            'theme': 'materialize'
+            'theme': 'materialize',
+            'stylesheets': [Inherit, f'{CDN_DIST}bundled/theme/material_tabulator.css']
         },
         Viewable: {
             'stylesheets': [Inherit, f'{CDN_DIST}bundled/theme/material.css']

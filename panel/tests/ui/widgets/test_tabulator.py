@@ -32,7 +32,7 @@ from panel.models.tabulator import _TABULATOR_THEMES_MAPPING
 from panel.pane import Markdown
 from panel.tests.util import get_ctrl_modifier, serve_component, wait_until
 from panel.widgets import (
-    Select, Switch, Tabulator, TextInput,
+    Button, Select, Switch, Tabulator, TextInput,
 )
 
 pytestmark = pytest.mark.ui
@@ -51,28 +51,24 @@ def df_mixed_as_string():
         1
         3.14
         A
-        true
         2019-01-01
         2019-01-01 10:00:00
         idx1
         2
         6.28
         B
-        true
         2020-01-01
         2020-01-01 12:00:00
         idx2
         3
         9.42
         C
-        true
         2020-01-10
         2020-01-10 13:00:00
         idx3
         4
         -2.45
         D
-        false
         2019-01-10
         2020-01-15 13:00:00
     """
@@ -363,19 +359,15 @@ def test_tabulator_hidden_columns(page, df_mixed):
         idx0
         1
         A
-        true
         idx1
         2
         B
-        true
         idx2
         3
         C
-        true
         idx3
         4
         D
-        false
     """
     # Check that the whole table content is on the page
     table = page.locator('.pnx-tabulator.tabulator')
@@ -408,6 +400,62 @@ def test_tabulator_buttons_display(page, df_mixed):
     # Check the buttons are centered
     for i in range(icons.count()):
         assert 'text-align: center' in icons.nth(i).get_attribute('style')
+
+
+def test_tabulator_buttons_class_and_no_sort(page, df_mixed):
+    widget = Tabulator(df_mixed, buttons={'Print': 'icon'})
+
+    serve_component(page, widget)
+
+    cells = page.locator('.tabulator-cell.pnx-button')
+    expect(cells).to_have_count(len(df_mixed))
+    header = page.locator('.tabulator-col.pnx-button')
+    expect(header).to_have_count(1)
+    expect(header).not_to_have_class(re.compile('tabulator-sortable'))
+
+    first_index = page.locator('.tabulator-row').first.locator('.tabulator-cell[tabulator-field="index"]')
+    expect(first_index).to_have_text(str(df_mixed.index[0]))
+
+    header.click()
+    expect(header).not_to_have_attribute('aria-sort', re.compile('ascending|descending'))
+    expect(first_index).to_have_text(str(df_mixed.index[0]))
+    assert widget.sorters == []
+
+
+def test_tabulator_header_align_follows_text_align(page):
+    df = pd.DataFrame({'int': [1, 2], 'str': ['a', 'b'], 'bool': [True, False]})
+    widget = Tabulator(df, show_index=False, text_align={'str': 'center'})
+
+    serve_component(page, widget)
+
+    def title_align(field):
+        title = page.locator(f'.tabulator-col[tabulator-field="{field}"] .tabulator-col-title')
+        expect(title).to_have_count(1)
+        return title.evaluate('el => getComputedStyle(el).textAlign')
+
+    assert title_align('int') == 'right'
+    assert title_align('str') == 'center'
+    assert title_align('bool') == 'center'
+
+
+def test_tabulator_material_design_stylesheet(page):
+    from panel.theme import Material
+
+    df = pd.DataFrame({'int': [1, 2, 3]})
+    widget = Tabulator(df, design=Material)
+
+    serve_component(page, widget)
+
+    rows = page.locator('.tabulator-row')
+    expect(rows).to_have_count(3)
+    odd, even = (
+        rows.nth(i).evaluate('el => getComputedStyle(el).backgroundColor') for i in (0, 1)
+    )
+    assert odd != even
+    sheets = page.locator('.pnx-tabulator').evaluate(
+        "el => [...el.getRootNode().adoptedStyleSheets, ...el.getRootNode().styleSheets].map(s => s.href).filter(Boolean)"
+    )
+    assert any(href.split('?')[0].endswith('bundled/theme/material_tabulator.css') for href in sheets)
 
 
 def test_tabulator_buttons_event(page, df_mixed):
@@ -613,7 +661,7 @@ def test_tabulator_formatters_tabulator_str(page, df_mixed):
     serve_component(page, widget)
 
     # The star formatter renders with svg icons.
-    cells = page.locator(".tabulator-cell", has=page.locator("svg"))
+    cells = page.locator('.tabulator-cell[tabulator-field="int"]', has=page.locator("svg"))
     expect(cells).to_have_count(len(df_mixed))
 
 
@@ -627,10 +675,10 @@ def test_tabulator_formatters_tabulator_dict(page, df_mixed):
     serve_component(page, widget)
 
     # The star formatter renders with svg icons.
-    cells = page.locator(".tabulator-cell", has=page.locator("svg"))
+    cells = page.locator('.tabulator-cell[tabulator-field="int"]', has=page.locator("svg"))
     expect(cells).to_have_count(len(df_mixed))
 
-    stars = page.locator('svg')
+    stars = page.locator('.tabulator-cell[tabulator-field="int"] svg')
     assert stars.count() == len(df_mixed) * nstars
 
 
@@ -851,7 +899,7 @@ def test_tabulator_editors_bokeh_checkbox(page, df_mixed):
 
     expect(page.locator('.tabulator')).to_have_count(1)
 
-    cell = page.locator('text="true"').first
+    cell = page.locator('.tabulator-cell[tabulator-field="bool"]').first
     cell.click()
     # A CheckboxEditor is turned into a tickCross tabulator editor
     input = page.locator('input[type="checkbox"]')
@@ -1146,7 +1194,7 @@ def test_tabulator_editable(page, df_mixed):
     expect(page.locator('input[type="number"]')).to_have_count(0)
 
     # ``bool`` is editable
-    cell = page.locator('text="true"').first
+    cell = page.locator('.tabulator-cell[tabulator-field="bool"]').first
     cell.click()
     expect(page.locator('input[type="checkbox"]')).to_have_count(1)
     page.locator('text="D"').click() # To ensure editing mode is not active
@@ -1163,7 +1211,7 @@ def test_tabulator_editable(page, df_mixed):
     expect(page.locator('input[type="datetime-local"]')).to_have_count(0)
 
     # Change the False on the same row of D to True and check that D is editable
-    cell = page.locator('text="false"').first
+    cell = page.locator('.tabulator-cell[tabulator-field="bool"]').nth(3)
     cell.click()
     checkboxes = page.locator('input[type="checkbox"]')
     checkboxes.first.click(force=True)
@@ -1193,7 +1241,7 @@ def test_tabulator_editable(page, df_mixed):
     cell.click()
     expect(page.locator('input[type="number"]')).to_have_count(0)
 
-    cell = page.locator('text="true"').first
+    cell = page.locator('.tabulator-cell[tabulator-field="bool"]').first
     cell.click()
     expect(page.locator('input[type="checkbox"]')).to_have_count(0)
 
@@ -1230,9 +1278,13 @@ def test_tabulator_alignment_header_default(page, df_mixed):
 
     serve_component(page, widget)
 
-    # The default header alignment is left
-    for col in df_mixed.columns:
-        expect(page.locator(f'text="{col}"')).to_have_css('text-align', 'left')
+    # Headers follow the alignment of their column
+    expected = {
+        'int': 'right', 'float': 'right', 'str': 'left', 'bool': 'center',
+        'date': 'right', 'datetime': 'right'
+    }
+    for col, align in expected.items():
+        expect(page.locator(f'text="{col}"')).to_have_css('text-align', align)
 
 
 def test_tabulator_alignment_text_default(page, df_mixed):
@@ -1256,9 +1308,7 @@ def test_tabulator_alignment_text_default(page, df_mixed):
     # Floats are right aligned
     expect(cell).to_have_css('text-align', 'right')
 
-    val = df_mixed.at[findex, 'bool']
-    val = 'true' if val else 'false'
-    cell = page.locator(f'text="{val}"').first
+    cell = page.locator('.tabulator-cell[tabulator-field="bool"]').first
     # Booleans are centered
     expect(cell).to_have_css('text-align', 'center')
 
@@ -1329,28 +1379,24 @@ def test_tabulator_frozen_columns(page, df_mixed):
     1
     idx0
     A
-    true
     2019-01-01
     2019-01-01 10:00:00
     6.28
     2
     idx1
     B
-    true
     2020-01-01
     2020-01-01 12:00:00
     9.42
     3
     idx2
     C
-    true
     2020-01-10
     2020-01-10 13:00:00
     -2.45
     4
     idx3
     D
-    false
     2019-01-10
     2020-01-15 13:00:00
     """
@@ -1407,28 +1453,24 @@ def test_tabulator_frozen_columns_with_positions(page, df_mixed):
     3.14
     idx0
     A
-    true
     2019-01-01
     2019-01-01 10:00:00
     1
     6.28
     idx1
     B
-    true
     2020-01-01
     2020-01-01 12:00:00
     2
     9.42
     idx2
     C
-    true
     2020-01-10
     2020-01-10 13:00:00
     3
     -2.45
     idx3
     D
-    false
     2019-01-10
     2020-01-15 13:00:00
     4
@@ -1820,6 +1862,17 @@ def test_tabulator_theming(page, df_mixed, df_mixed_as_string, theme):
             break
     assert found
     assert response.status
+
+
+def test_tabulator_fast_theme_tick_cross_colors(page, df_mixed):
+    widget = Tabulator(df_mixed, theme='fast', formatters={'bool': 'tickCross'})
+
+    serve_component(page, widget)
+
+    icons = page.locator('.tabulator-cell[tabulator-field="bool"] svg path')
+    expect(icons).to_have_count(len(df_mixed))
+    expect(icons.first).to_have_css('fill', 'rgb(45, 194, 20)')
+    expect(icons.last).to_have_css('fill', 'rgb(206, 21, 21)')
 
 
 def test_tabulator_hidden_until_stylesheet_loads(page, df_mixed):
@@ -2251,6 +2304,31 @@ def test_tabulator_row_content(page, df_mixed, embed_content):
         wait_until(lambda: widget.expanded == expected_expanded, page)
 
 
+def test_tabulator_row_content_expand_cell_class_and_aria(page, df_mixed):
+    widget = Tabulator(
+        df_mixed,
+        row_content=lambda i: f"{i['str']}-row-content",
+        expanded=[1],
+    )
+
+    serve_component(page, widget)
+
+    cells = page.locator('.tabulator-cell.pnx-expand')
+    expect(cells).to_have_count(len(df_mixed))
+    expect(cells.nth(0)).to_have_attribute('aria-expanded', 'false')
+    expect(cells.nth(1)).to_have_attribute('aria-expanded', 'true')
+
+    header = page.locator('.tabulator-col.pnx-expand')
+    expect(header).not_to_have_class(re.compile('tabulator-sortable'))
+
+    cells.nth(0).click()
+    expect(cells.nth(0)).to_have_attribute('aria-expanded', 'true')
+    wait_until(lambda: sorted(widget.expanded) == [0, 1], page)
+
+    widget.expanded = []
+    expect(page.locator('.tabulator-cell.pnx-expand[aria-expanded="true"]')).to_have_count(0)
+
+
 @pytest.mark.parametrize('embed_content', [False, True])
 def test_tabulator_row_content_expand_from_python_init(page, df_mixed, embed_content):
     widget = Tabulator(
@@ -2360,28 +2438,24 @@ def test_tabulator_groups(page, df_mixed):
     1
     3.14
     A
-    true
     2019-01-01
     2019-01-01 10:00:00
     idx1
     2
     6.28
     B
-    true
     2020-01-01
     2020-01-01 12:00:00
     idx2
     3
     9.42
     C
-    true
     2020-01-10
     2020-01-10 13:00:00
     idx3
     4
     -2.45
     D
-    false
     2019-01-10
     2020-01-15 13:00:00
     """
@@ -2507,6 +2581,18 @@ def test_tabulator_cell_click_event(page, df_mixed):
     page.locator('text="A"').click()
     wait_until(lambda: len(values) >= 2, page)
     assert values[-1] == ('str', 0, 'A')
+
+
+def test_tabulator_cell_click_event_disabled(page, df_mixed):
+    widget = Tabulator(df_mixed, disabled=True)
+
+    values = []
+    widget.on_click(lambda e: values.append((e.column, e.row, e.value)))
+
+    serve_component(page, widget)
+
+    page.locator('text="B"').click()
+    wait_until(lambda: values == [('str', 1, 'B')], page)
 
 
 def test_tabulator_edit_event(page, df_mixed):
@@ -3214,6 +3300,29 @@ def test_tabulator_pagination_programmatic_update(page, df_mixed):
     expect(page.locator('.tabulator-page.active')).to_have_text('2')
 
 
+@pytest.mark.parametrize('pagination', [None, 'local', 'remote'])
+def test_tabulator_remove_widget_filter(page, pagination):
+    region = Select(options=['East', 'West'], value='East')
+    table = Tabulator(
+        pd.DataFrame({'region': ['East', 'West', 'East'], 'sales': [100, 200, 300]}),
+        pagination=pagination, page_size=10
+    )
+    table.add_filter(region, 'region')
+    remove = Button(label='Remove region filter')
+    remove.on_click(lambda event: table.remove_filter(region))
+    serve_component(page, Column(region, remove, table))
+
+    rows = page.locator('.tabulator-row')
+    expect(rows).to_have_count(2)
+    page.get_by_role('button', name='Remove region filter', exact=True).click()
+    expect(rows).to_have_count(3)
+
+    page.locator('select').select_option(label='West')
+    wait_until(lambda: region.value == 'West', page)
+    expect(rows).to_have_count(3)
+    pd.testing.assert_frame_equal(table.current_view, table.value)
+
+
 def test_tabulator_filter_constant_scalar(page, df_mixed):
     widget = Tabulator(df_mixed)
 
@@ -3476,6 +3585,25 @@ def test_tabulator_header_filters_multiselect(page, df_mixed):
     wait_until(lambda: widget.current_view.equals(expected_filter_df), page)
 
 
+def test_tabulator_header_filters_list_choose_selected_value_clears_filter(page):
+    df = pd.DataFrame({'str': ['AAA', 'AA', 'BBB', 'BB']})
+    editors = {'str': {'type': 'list', 'valuesLookup': True, 'clearable': True}}
+    widget = Tabulator(df, editors=editors, header_filters=True, widths=200)
+
+    serve_component(page, widget)
+
+    header = page.locator('.tabulator-col[tabulator-field="str"] .tabulator-header-filter input')
+    header.click()
+    page.locator('.tabulator-edit-list-item', has_text='AAA').click()
+    expect(page.locator('.tabulator-row')).to_have_count(1)
+    wait_until(lambda: len(widget.current_view) == 1, page)
+
+    header.click()
+    page.locator('.tabulator-edit-list-item.active', has_text='AAA').click()
+    expect(page.locator('.tabulator-row')).to_have_count(4)
+    wait_until(lambda: len(widget.current_view) == 4, page)
+
+
 def test_tabulator_download(page, df_mixed, df_mixed_as_string):
     widget = Tabulator(df_mixed)
 
@@ -3708,7 +3836,7 @@ def test_tabulator_styling_init(page, df_mixed):
     max_cell = page.locator('.tabulator-cell', has=page.locator(f'text="{max_int}"'))
     expect(max_cell).to_have_count(1)
     expect(max_cell).to_have_css('background-color', _color_mapping['yellow'])
-    expect(page.locator('text="false"')).to_have_css('color', _color_mapping['red'])
+    expect(page.locator('.tabulator-cell[tabulator-field="bool"]').nth(3)).to_have_css('color', _color_mapping['red'])
 
 def test_tabulator_styling_multi_index_columns(page):
     df = pd.DataFrame(
@@ -5667,6 +5795,63 @@ def test_tabulator_hierarchical_no_aggregators_leaves_groups_blank(page):
     expect(children.nth(1).locator(".tabulator-cell[tabulator-field='label']")).to_have_text("y")
 
 
+def test_tabulator_hierarchical_styling(page):
+    df = pd.DataFrame(
+        {"v": [1, 2, 3, 4]},
+        index=pd.MultiIndex.from_tuples(
+            [("A", 1), ("A", 2), ("B", 1), ("B", 2)], names=["grp", "sub"]
+        ),
+    )
+    widget = Tabulator(df, hierarchical=True)
+    widget.style.map(lambda v: 'color: red' if v > 2 else '', subset=['v'])
+    serve_component(page, widget)
+
+    rows = page.locator(".tabulator-row.tabulator-tree-level-0")
+    expect(rows).to_have_count(2)
+    rows.nth(0).locator(".tabulator-data-tree-control").click()
+    rows.nth(1).locator(".tabulator-data-tree-control").click()
+
+    cells = page.locator(".tabulator-row.tabulator-tree-level-1 .tabulator-cell[tabulator-field='v']")
+    expect(cells).to_have_count(4)
+    expect(cells.nth(1)).to_have_text("2")
+    expect(cells.nth(1)).not_to_have_css('color', _color_mapping['red'])
+    expect(cells.nth(2)).to_have_text("3")
+    expect(cells.nth(2)).to_have_css('color', _color_mapping['red'])
+    expect(cells.nth(3)).to_have_css('color', _color_mapping['red'])
+
+
+def test_tabulator_hierarchical_boolean_leaf_sort(page):
+    index = pd.MultiIndex.from_product([['B', 'A'], [True, False]], names=['group', 'flag'])
+    widget = Tabulator(pd.DataFrame({'value': range(4)}, index=index), hierarchical=True)
+    serve_component(page, widget)
+
+    labels = page.locator(".tabulator-tree-level-0 .tabulator-cell[tabulator-field='flag']")
+    expect(labels).to_have_text(['B', 'A'])
+    page.locator(".tabulator-col[tabulator-field='flag'] .tabulator-col-sorter").click()
+    expect(labels).to_have_text(['A', 'B'])
+
+
+def test_tabulator_hierarchical_mixed_index_labels(page):
+    df = pd.DataFrame(
+        {"v": [1, 2, 3, 4]},
+        index=pd.MultiIndex.from_tuples(
+            [("A", 1), ("A", 2), ("B", 1), ("B", 2)], names=["grp", "sub"]
+        ),
+    )
+    widget = Tabulator(df, hierarchical=True)
+    serve_component(page, widget)
+
+    rows = page.locator(".tabulator-row.tabulator-tree-level-0")
+    expect(rows).to_have_count(2)
+    expect(rows.nth(0).locator(".tabulator-cell[tabulator-field='sub']")).to_have_text("A")
+    expect(rows.nth(1).locator(".tabulator-cell[tabulator-field='sub']")).to_have_text("B")
+
+    rows.nth(0).locator(".tabulator-data-tree-control").click()
+    children = page.locator(".tabulator-row.tabulator-tree-level-1")
+    expect(children.nth(0).locator(".tabulator-cell[tabulator-field='sub']")).to_have_text("1")
+    expect(children.nth(1).locator(".tabulator-cell[tabulator-field='sub']")).to_have_text("2")
+
+
 @pytest.mark.internet
 @pytest.mark.parametrize("aggs", [
     {"region": "min", "gender": "max"},
@@ -6216,3 +6401,288 @@ def test_tabulator_fit_data_fill_refits_other_columns_after_manual_resize(page):
 
     wait_until(lambda: _header_width(page, 'B') > initial_b + 50, page)
     assert _header_width(page, 'A') == resized
+
+
+def test_tabulator_bool_column_ticks(page):
+    df = pd.DataFrame({'flag': [True, False]})
+    widget = Tabulator(df, show_index=False)
+
+    serve_component(page, widget)
+
+    cells = page.locator('.tabulator-cell[tabulator-field="flag"]')
+    expect(cells).to_have_count(2)
+    expect(cells.nth(0).locator('svg')).to_have_count(1)
+    expect(cells.nth(1).locator('svg')).to_have_count(0)
+    expect(cells.nth(0)).to_have_css('text-align', 'center')
+
+
+def test_tabulator_placeholder(page):
+    widget = Tabulator(pd.DataFrame({'a': [1]}).iloc[:0], placeholder='No rows')
+
+    serve_component(page, widget)
+
+    expect(page.locator('.tabulator-placeholder')).to_have_text('No rows')
+
+    widget.placeholder = 'Nothing here'
+
+    expect(page.locator('.tabulator-placeholder')).to_have_text('Nothing here')
+
+
+def test_tabulator_placeholder_is_text(page):
+    markup = '<img src=x onerror="window.__xss=1"><b>bold</b>'
+    widget = Tabulator(pd.DataFrame({'a': [1]}).iloc[:0], placeholder=markup)
+
+    serve_component(page, widget)
+
+    placeholder = page.locator('.tabulator-placeholder')
+    expect(placeholder).to_have_text(markup)
+    expect(placeholder.locator('img')).to_have_count(0)
+    expect(placeholder.locator('b')).to_have_count(0)
+    assert page.evaluate('window.__xss') is None
+
+
+@pytest.mark.parametrize(('size', 'change', 'expected_page'), [
+    (25, 'size_only', 2),
+    (5, 'size_only', 5),
+    (25, 'together', 1),
+    (15, 'together', 2),
+    (25, 'sequential', 1),
+    (25, 'watcher', 1),
+])
+def test_tabulator_remote_page_size_on_last_page(page, size, change, expected_page):
+    widget = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page_size=10)
+
+    def change_page(event):
+        if change == 'together':
+            widget.param.update(page_size=size, page=expected_page)
+        else:
+            if change == 'watcher':
+                widget.param.watch(lambda e: widget.param.update(page=expected_page), 'page')
+            widget.page_size = size
+            if change == 'sequential':
+                widget.page = expected_page
+
+    resize = Button(label='Resize')
+    resize.on_click(change_page)
+    serve_component(page, Column(resize, widget))
+    counter = page.locator('.tabulator-page-counter')
+    page.locator('.tabulator-page[data-page="last"]').click()
+    expect(counter).to_have_text('41–41 of 41')
+    wait_until(lambda: widget.page == 5, page)
+
+    page.get_by_role('button', name='Resize').click()
+    start = (expected_page - 1) * size
+    stop = min(start + size, 41)
+    expect(counter).to_have_text(f'{start + 1}–{stop} of 41')
+    indices = page.locator('.tabulator-cell[tabulator-field="index"]')
+    expect(indices).to_have_text([str(i) for i in range(start, stop)])
+
+    indices.first.click()
+    wait_until(lambda: widget.selection == [start], page)
+    assert widget.page == expected_page
+    expect(page.locator('.tabulator-page.active')).to_have_text(str(expected_page))
+
+
+@pytest.mark.parametrize(('height', 'size'), [(None, 17), (200, 4)])
+def test_tabulator_remote_page_size_reset(page, height, size):
+    widget = Tabulator(
+        pd.DataFrame({'a': range(41)}), pagination='remote', page_size=10, height=height,
+        initial_page_size=17, page_size_options=[10, 25],
+    )
+    reset = Button(label='Reset size')
+    reset.on_click(lambda event: widget.param.update(page_size=None))
+    serve_component(page, Column(reset, widget))
+    counter = page.locator('.tabulator-page-counter')
+    page.locator('.tabulator-page[data-page="next"]').click()
+    expect(counter).to_have_text('11–20 of 41')
+    wait_until(lambda: widget.page == 2, page)
+
+    # A pending resize can run after the size resets but before the new rows arrive.
+    page.evaluate("""() => {
+      const view = Bokeh.index.query_one(v => v.model.type.endsWith('DataTabulator'))
+      view.model.properties.page_size.change.connect(() => {
+        if (view.model.page_size === null) view.recompute_page_size()
+      })
+    }""")
+    page.get_by_role('button', name='Reset size').click()
+    indices = page.locator('.tabulator-cell[tabulator-field="index"]')
+    expect(indices).to_have_text([str(i) for i in range(size, 2 * size)])
+    expect(counter).to_have_text(f'{size + 1}–{2 * size} of 41')
+    expect(page.locator('.tabulator-page-size')).to_have_value(str(size))
+    wait_until(lambda: widget.page_size == size, page)
+    indices.first.click()
+    wait_until(lambda: widget.selection == [size], page)
+    expect(page.locator('.tabulator-page.active')).to_have_text('2')
+    assert widget.page == 2
+
+
+@pytest.mark.parametrize('pagination', ['local', 'remote'])
+def test_tabulator_page_size_options(page, pagination):
+    df = pd.DataFrame({'a': range(30)})
+    widget = Tabulator(df, pagination=pagination, page_size=10, page_size_options=[10, 25])
+
+    serve_component(page, widget)
+
+    counter = page.locator('.tabulator-page-counter')
+    select = page.locator('.tabulator-page-size')
+    expect(counter).to_have_text('1–10 of 30')
+    expect(select.locator('option')).to_have_count(2)
+
+    page.locator('.tabulator-page[data-page="last"]').click()
+    expect(counter).to_have_text('21–30 of 30')
+    wait_until(lambda: widget.page == 3, page)
+
+    select.select_option('25')
+    wait_until(lambda: widget.page_size == 25 and widget.page == 1, page)
+    expect(counter).to_have_text('1–25 of 30')
+    expect(page.locator('.tabulator-page.active')).to_have_text('1')
+    indices = page.locator('.tabulator-cell[tabulator-field="index"]')
+    expect(indices).to_have_text([str(i) for i in range(25)])
+
+    widget.page_size = 10
+    expect(select).to_have_value('10')
+    expect(counter).to_have_text('1–10 of 30')
+
+    widget.add_filter(lambda df: df[df.a < 12])
+    expect(counter).to_have_text('1–10 of 12')
+
+
+@pytest.mark.parametrize('pagination', ['local', 'remote'])
+def test_tabulator_page_counter_without_page_size_options(page, pagination):
+    df = pd.DataFrame({'a': range(25)})
+    widget = Tabulator(df, pagination=pagination, page_size=10)
+
+    serve_component(page, widget)
+
+    counter = page.locator('.tabulator-page-counter')
+    expect(counter).to_have_text('1–10 of 25')
+    expect(page.locator('.tabulator-page-size')).to_have_count(0)
+
+    page.locator('.tabulator-page[data-page="last"]').click()
+    expect(counter).to_have_text('21–25 of 25')
+    wait_until(lambda: widget.page == 3, page)
+
+
+def test_tabulator_page_counter_configuration_override(page):
+    df = pd.DataFrame({'a': range(25)})
+    widget = Tabulator(df, pagination='local', page_size=10, configuration={'paginationCounter': 'pages'})
+
+    serve_component(page, widget)
+
+    expect(page.locator('.tabulator-page-counter')).to_contain_text('1 of 3')
+
+
+@pytest.mark.parametrize('pagination', ['local', 'remote'])
+def test_tabulator_page_size_options_list_only_the_current_size(page, pagination):
+    df = pd.DataFrame({'a': range(100)})
+    widget = Tabulator(df, pagination=pagination, height=300, page_size_options=[10, 25])
+
+    serve_component(page, widget)
+
+    options = page.locator('.tabulator-page-size option')
+    wait_until(lambda: widget.page_size is not None, page)
+    expected = sorted({10, 25, widget.page_size})
+    expect(options).to_have_text([str(size) for size in expected])
+
+    widget.page_size = 7
+    expect(options).to_have_text(['7', '10', '25'])
+
+    widget.page_size = 13
+    expect(options).to_have_text(['10', '13', '25'])
+
+    widget.page_size = 25
+    expect(options).to_have_text(['10', '25'])
+
+
+def test_tabulator_updates_before_render(page):
+    widget = Tabulator(
+        pd.DataFrame({'a': range(4), 'b': range(4)}), show_index=False, pagination='local', page_size=1,
+        stylesheets=['.tall .tabulator-row .tabulator-cell { padding: 20px 4px; }'],
+    )
+    serve_component(page, widget)
+    expect(page.locator('.tabulator-row')).to_be_visible()
+    views = page.evaluate_handle("""async () => {
+        const {build_view} = Bokeh.require('core/build_views')
+        const model = Object.values(Bokeh.index)[0].model.clone()
+        const pending = await build_view(model)
+        const live = await build_view(model)
+        live.el.id = 'live'
+        pending.el.id = 'pending'
+        live.render_to(document.body)
+        return {live, pending}
+    }""")
+    row = page.locator('#live .tabulator-row')
+    expect(row).to_be_visible()
+    before = row.bounding_box()['height']
+    views.evaluate("({live}) => { live.model.theme_classes = ['tall'] }")
+    wait_until(lambda: row.bounding_box()['height'] >= before + 20, page)
+
+    with page.expect_download():
+        views.evaluate("({live}) => { live.model.download = true }")
+    views.evaluate("""({live}) => {
+        const model = live.model
+        model.properties.children.change.emit()
+        model.sorters = [{field: 'a', dir: 'desc'}]
+        model.page_size = 2
+        model.max_page = 2
+        model.page = 2
+    }""")
+    expect(row.locator(".tabulator-cell[tabulator-field='a']")).to_have_text(['1', '0'])
+    views.evaluate("""({live, pending}) => {
+        const model = live.model
+        model.frozen_rows = [0]
+        const [a, b] = model.columns
+        const column = a.clone()
+        column.title = 'Updated'
+        model.columns = [column, b]
+        model.hidden_columns = ['b']
+        pending.render_to(document.body)
+    }""")
+    for view in ['#live', '#pending']:
+        table = page.locator(f'{view} .tabulator.tall')
+        expect(table.get_by_text('Updated')).to_be_visible()
+        expect(table.locator(".tabulator-cell[tabulator-field='b']").first).to_be_hidden()
+        expect(table.locator('.tabulator-frozen-rows-holder .tabulator-row')).to_have_count(1)
+    assert views.evaluate("""async ({live, pending}) => {
+        const rendering = live.renderChildren()
+        live.remove()
+        pending.remove()
+        await rendering
+        return live.tabulator == null && pending.tabulator == null
+    }""")
+
+
+def test_tabulator_theme_classes_redraw_rows(page):
+    df = pd.DataFrame({'a': range(3)})
+    widget = Tabulator(df, stylesheets=['.tall .tabulator-row .tabulator-cell { padding: 20px 4px; }'])
+
+    serve_component(page, widget)
+
+    row = page.locator('.tabulator-row').first
+    expect(row).to_be_visible()
+    before = row.bounding_box()['height']
+
+    widget.theme_classes = ['tall']
+
+    wait_until(lambda: row.bounding_box()['height'] >= before + 20, page)
+
+
+def test_tabulator_scrolled_x_class(page):
+    df = pd.DataFrame({f'column_{i}': range(3) for i in range(20)})
+    widget = Tabulator(df, width=300)
+
+    serve_component(page, widget)
+
+    table = page.locator('.pnx-tabulator')
+    expect(table).not_to_have_class(re.compile('pnx-scrolled-x'))
+
+    holder = page.locator('.tabulator-tableholder')
+    holder.evaluate('el => { el.scrollLeft = 200 }')
+    expect(table).to_have_class(re.compile('pnx-scrolled-x'))
+
+    widget.theme_classes = ['compact']
+    expect(table).to_have_class(re.compile('compact'))
+    expect(table).to_have_class(re.compile('pnx-scrolled-x'))
+
+    holder.evaluate('el => { el.scrollLeft = 0 }')
+    expect(table).not_to_have_class(re.compile('pnx-scrolled-x'))

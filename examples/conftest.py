@@ -2,6 +2,8 @@ from importlib.util import find_spec
 
 collect_ignore_glob = [
     "apps/",
+    # Run by panel/tests/test_docs.py, with each app's folder as the root
+    "tutorials/",
     "developer_guide/",
     "*VTK*.ipynb",
     "*Vega.ipynb",

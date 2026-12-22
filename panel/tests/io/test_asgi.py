@@ -2,11 +2,13 @@
 Tests for the framework neutral ASGI application backing the FastAPI and
 Django integrations as well as ``panel serve --server asgi``.
 """
+import hashlib
 import json
 import pathlib
 import sys
 
 from contextlib import contextmanager
+from email.utils import parsedate_to_datetime
 
 import pytest
 
@@ -14,16 +16,20 @@ pytest.importorskip("httpx")
 
 import anyio
 
-from bokeh.server.asgi import _ASGIWebSocketTransport
+from bokeh.server.asgi import BokehASGI, _ASGIWebSocketTransport
 from starlette.testclient import TestClient
+from tornado.web import StaticFileHandler
 
 from panel.config import config
-from panel.io.application import build_applications
+from panel.io.application import (
+    build_applications, build_single_handler_application,
+)
 from panel.io.asgi import PanelASGI, build_asgi_app, warm_applications
 from panel.io.document import extra_socket_handlers, unlocked
 from panel.io.resources import COMPONENT_PATH, DIST_DIR
 from panel.io.state import set_curdoc, state
 from panel.layout import Column
+from panel.models.tabulator import TABULATOR_VERSION
 from panel.pane import Markdown
 from panel.tests.util import wait_until
 from panel.widgets import IntSlider
@@ -176,6 +182,182 @@ def test_asgi_global_static(asgi_client):
     assert r.headers['content-type'].startswith('application/javascript')
 
 
+@pytest.fixture
+def directory_app(tmp_path):
+    (tmp_path / 'main.py').write_text('')
+    (tmp_path / 'static').mkdir()
+    (tmp_path / 'static' / 'style.css').write_text('body {}')
+    return build_single_handler_application(str(tmp_path))
+
+
+@pytest.mark.parametrize('subpaths', [False, True])
+@pytest.mark.parametrize('url', [
+    '/static/js/bokeh.min.js',
+    '/static/extensions/panel/css/markdown.css',
+    '/app/static/js/bokeh.min.js',
+    '/app/static/extensions/panel/css/markdown.css',
+    f'/{COMPONENT_PATH}panel.tests.io.test_asgi/CustomComponent/_css/assets/custom.css',
+    '/favicon.ico',
+    '/assets/custom.css',
+    '/app/static/style.css',
+    '/static/style.css',
+])
+def test_asgi_static_cache(asgi_client, directory_app, url, subpaths):
+    route = '/app' if url.startswith('/app/') else '/'
+    with asgi_client({route: directory_app}, subpaths=subpaths, static_dirs={'assets': str(ASSETS)}) as client:
+        response = client.get(url)
+        assert response.status_code == 200
+        etag = response.headers['etag']
+        modified = response.headers['last-modified']
+        assert 'cache-control' not in response.headers
+        assert 'expires' not in response.headers
+
+        versioned = client.head(f'{url}?v=42')
+        assert versioned.status_code == 200
+        assert versioned.headers['etag'] == etag
+        assert versioned.headers['last-modified'] == modified
+        assert versioned.headers['content-length'] == str(len(response.content))
+        assert versioned.headers['cache-control'] == f'max-age={StaticFileHandler.CACHE_MAX_AGE}'
+        assert parsedate_to_datetime(versioned.headers['expires']) > parsedate_to_datetime(modified)
+
+        for method in ('GET', 'HEAD'):
+            for headers in ({'If-None-Match': etag}, {'If-Modified-Since': modified}):
+                cached = client.request(method, url, headers=headers)
+                assert cached.status_code == 304
+                assert cached.content == b''
+                assert cached.headers['etag'] == etag
+                assert 'content-length' not in cached.headers
+
+
+def test_asgi_bokehjs_etag(asgi_client):
+    with asgi_client() as client:
+        response = client.get('/static/js/bokeh.min.js')
+    assert response.headers['etag'] == f'"{hashlib.sha512(response.content).hexdigest()}"'
+
+
+@pytest.mark.parametrize('url', [
+    '/static/js/bokeh.min.js?v=42',
+    '/static/extensions/panel/css/markdown.css?v=42',
+    '/static/style.css?v=42',
+    '/app/static/style.css?v=42',
+    '/assets/custom.css?v=42',
+    '/static/extensions/panel/pkg@1.2.3/style.css',
+    '/app/static/extensions/panel/pkg@1.2.3/style.css',
+])
+def test_asgi_defers_static_cache_to_bokeh(asgi_client, directory_app, monkeypatch, url):
+    modified = 'Thu, 05 Nov 2026 18:07:49 GMT'
+
+    async def respond(self, request, send):
+        headers = [(b'etag', b'"bokeh"'), (b'last-modified', modified.encode())]
+        if 'v' in request.arguments:
+            headers.append((b'cache-control', b'max-age=123'))
+        cached = request.headers.get('If-None-Match') == '"bokeh"'
+        await self._response(send, 304 if cached else 200, b'', 'text/plain', extra_headers=headers)
+
+    async def global_static(self, route, request, send):
+        assert route.startswith(('/static/js/', '/static/extensions/'))
+        assert route == url.split('?')[0]
+        await respond(self, request, send)
+
+    async def application_static(self, context, suffix, request, send):
+        assert context.application.static_path == directory_app.static_path
+        if route == '/':
+            assert suffix == '/static/style.css'
+        else:
+            assert f'/app{suffix}' == url.split('?')[0]
+        await respond(self, request, send)
+
+    async def serve_static(self, send, root, relative, request=None, *, head=None):
+        assert pathlib.Path(root) == ASSETS
+        assert relative == 'custom.css'
+        await respond(self, request, send)
+
+    monkeypatch.setattr(BokehASGI, '_global_static', global_static)
+    monkeypatch.setattr(BokehASGI, '_application_static', application_static)
+    monkeypatch.setattr(BokehASGI, '_serve_static', serve_static)
+    monkeypatch.setattr('panel.io.asgi._BOKEH_STATIC_REQUEST', True, raising=False)
+    route = '/app' if url.startswith('/app/') else '/'
+    with asgi_client({route: directory_app}, subpaths=True, static_dirs={'assets': str(ASSETS)}) as client:
+        response = client.get(url)
+        assert response.status_code == 200
+        cached = client.head(url, headers={'If-None-Match': response.headers['etag']})
+        assert cached.status_code == 304
+        for result in (response, cached):
+            assert result.headers.get_list('etag') == ['"bokeh"']
+            assert result.headers.get_list('last-modified') == [modified]
+            if '?v=' in url:
+                assert result.headers.get_list('cache-control') == ['max-age=123']
+                assert 'expires' not in result.headers
+            else:
+                assert result.headers.get_list('cache-control') == [f'max-age={StaticFileHandler.CACHE_MAX_AGE}']
+                assert parsedate_to_datetime(result.headers['expires']) > parsedate_to_datetime(modified)
+
+
+def test_asgi_component_preserves_inner_cache_headers(asgi_client, monkeypatch):
+    etag = f'"{hashlib.sha512((ASSETS / "custom.css").read_bytes()).hexdigest()}"'
+
+    async def serve_static(self, send, root, relative, *, head):
+        headers = ((b'ETag', etag.encode()), (b'Cache-Control', b'private'))
+        await send({'type': 'http.response.start', 'status': 200, 'headers': headers})
+        await send({'type': 'http.response.body', 'body': b''})
+
+    monkeypatch.setattr(BokehASGI, '_serve_static', serve_static)
+    monkeypatch.setattr('panel.io.asgi._BOKEH_STATIC_REQUEST', True, raising=False)
+    url = f'/{COMPONENT_PATH}panel.tests.io.test_asgi/CustomComponent/_css/assets/custom.css?v=42'
+    with asgi_client() as client:
+        response = client.get(url)
+        assert response.headers.get_list('etag') == [etag]
+        assert response.headers.get_list('cache-control') == ['private']
+        assert 'expires' not in response.headers
+        assert 'last-modified' in response.headers
+        cached = client.get(url, headers={'If-None-Match': etag})
+        assert cached.status_code == 304
+        assert cached.headers['etag'] == etag
+
+
+def test_asgi_versioned_extension_path(asgi_client):
+    url = (
+        '/static/extensions/panel/bundled/datatabulator/'
+        f'tabulator-tables@{TABULATOR_VERSION}/dist/css/tabulator_fast.min.css'
+    )
+    with asgi_client() as client:
+        response = client.get(url)
+        assert response.headers['cache-control'] == f'max-age={StaticFileHandler.CACHE_MAX_AGE}'
+        cached = client.get(url, headers={'If-None-Match': f'"old", W/{response.headers["etag"]}'})
+        assert cached.status_code == 304
+        assert cached.headers['cache-control'] == response.headers['cache-control']
+
+
+def test_asgi_static_etag_takes_precedence(asgi_client, tmp_path):
+    path = tmp_path / 'file.txt'
+    path.write_text('first')
+    with asgi_client(static_dirs={'assets': str(tmp_path)}) as client:
+        response = client.get('/assets/file.txt')
+        path.write_text('second')
+        updated = client.get('/assets/file.txt', headers={
+            'If-None-Match': response.headers['etag'],
+            'If-Modified-Since': 'Fri, 31 Dec 9999 23:59:59 GMT',
+        })
+        assert updated.text == 'second'
+        assert updated.headers['etag'] != response.headers['etag']
+        assert client.get('/assets/file.txt', headers={'If-None-Match': '*'}).status_code == 304
+        assert client.get('/assets/file.txt', headers={'If-Modified-Since': 'bad'}).status_code == 200
+        stale = {'If-Modified-Since': 'Thu, 01 Jan 1970 00:00:00 GMT'}
+        assert client.get('/assets/file.txt', headers=stale).status_code == 200
+        naive = {'If-Modified-Since': updated.headers['last-modified'].removesuffix(' GMT')}
+        assert client.get('/assets/file.txt', headers=naive).status_code == 304
+
+
+def test_asgi_static_checks_before_revalidation(asgi_client, directory_app, tmp_path):
+    (tmp_path / 'static' / 'subdir').mkdir()
+    with asgi_client({'/app': directory_app}) as client:
+        headers = {'If-None-Match': '*'}
+        assert client.get('/app/static/style.css', headers=headers).status_code == 304
+        assert client.get('/app/static/%2e%2e/main.py', headers=headers).status_code == 404
+        assert client.get('/app/static/subdir', headers=headers).status_code == 404
+        assert client.post('/app/static/style.css', headers=headers).status_code == 405
+
+
 def test_asgi_component_resource(asgi_client):
     with asgi_client() as client:
         r = client.get(
@@ -199,7 +381,7 @@ def test_asgi_component_resource_unlisted(asgi_client):
 def test_asgi_component_resource_not_found(asgi_client):
     with asgi_client() as client:
         assert client.get(f'/{COMPONENT_PATH}not.a.module/Nope/_css/x.css').status_code == 404
-        assert client.get(f'/{COMPONENT_PATH}malformed').status_code == 400
+        assert client.get(f'/{COMPONENT_PATH}malformed').status_code == 404
 
 
 def test_asgi_component_resource_does_not_import_module(asgi_client, tmp_path, monkeypatch):
@@ -253,7 +435,9 @@ def test_asgi_static_dirs(asgi_client, tmp_path):
     with asgi_client(static_dirs={'assets': str(tmp_path)}) as client:
         assert client.get('/assets/file.txt').text == 'static content'
         assert client.get('/assets').text == '<html>index</html>'
-        assert client.get('/assets/missing.txt').status_code == 404
+        missing = client.get('/assets/missing.txt?v=42', headers={'If-None-Match': '*'})
+        assert missing.status_code == 404
+        assert 'cache-control' not in missing.headers
 
 
 def test_asgi_prefix(asgi_client):
@@ -293,6 +477,24 @@ def test_asgi_root_path(asgi_apps):
         assert r.status_code == 200
         assert 'src="static/js/bokeh.min.js"' in r.text
         assert client.get('/mounted/static/js/bokeh.min.js').status_code == 200
+
+
+@pytest.mark.parametrize('root_path, prefix', [('', '/p'), ('/mounted', ''), ('/mounted', '/p')])
+def test_asgi_document_trailing_slash(asgi_apps, root_path, prefix):
+    paths = []
+
+    def app():
+        paths.append((state.base_url, state.rel_path))
+        return markdown_app()
+
+    base = f'{root_path}{prefix}/'
+    asgi = asgi_apps({'/sales': app}, prefix=prefix)
+    with TestClient(asgi, root_path=root_path) as client:
+        assert client.get(f'{base}sales').status_code == 200
+        token = _token(client, f'{base}sales/')
+        with client.websocket_connect(f'{base}sales/ws', subprotocols=['bokeh', token]) as ws:
+            assert _receive(ws)[0] == 'ACK'
+    assert paths == [(base, ''), (base, '..')]
 
 
 def test_asgi_wildcard_route_params(asgi_client):

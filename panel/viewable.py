@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
+import itertools
 import logging
 import sys
 import traceback
@@ -33,7 +34,7 @@ from param.parameterized import instance_descriptor
 from ._param import Align, Aspect, Margin
 from .config import config, panel_extension
 from .io import serve
-from .io.document import create_doc_if_none_exists, init_doc
+from .io.document import _is_destroyed, create_doc_if_none_exists, init_doc
 from .io.embed import embed_state
 from .io.loading import start_loading_spinner, stop_loading_spinner
 from .io.model import add_to_doc, patch_cds_msg
@@ -661,6 +662,24 @@ class MimeRenderMixin:
         )
 
 
+# Stamps parameter changes that are synced to models so that a render
+# can tell which changes it may have missed: one that read a value
+# before another thread changed it and registered its model after the
+# change was applied to all models registered at the time.
+_SYNC_CLOCK = itertools.count(1)
+
+
+def _resync_rendered(view: Renderable, ref: str, since: int) -> None:
+    """
+    Applies changes made to the view and its children since the render
+    of root ref started at clock value since to the rendered models.
+    """
+    if next(_SYNC_CLOCK) == since + 1 or not isinstance(view, Viewable):
+        return
+    for obj in view.select():
+        obj._resync(ref, since)
+
+
 class Renderable(param.Parameterized, MimeRenderMixin):
     """
     Baseclass for objects which can be rendered to a Bokeh model.
@@ -747,7 +766,11 @@ class Renderable(param.Parameterized, MimeRenderMixin):
             # by the parent it was created for.
             parents = self._model_parents.setdefault(ref, [owner])
         else:
+            since = next(_SYNC_CLOCK)
             model = self._get_model(doc, root, parent, comm)
+            if ref in state._views:
+                # get_root resyncs roots that are still being rendered
+                _resync_rendered(self, ref, since)
             parents = self._model_parents.setdefault(ref, [])
         if not any(p is parent for p in parents):
             parents.append(parent)
@@ -777,6 +800,12 @@ class Renderable(param.Parameterized, MimeRenderMixin):
                 return
         self._cleanup(root)
 
+    def _resync(self, ref: str, since: int) -> None:
+        """
+        Applies parameter changes stamped after the supplied clock value
+        to the model rendered for the root ref.
+        """
+
     def _cleanup(self, root: Model | None = None) -> None:
         """
         Clean up method which is called when a Viewable is destroyed.
@@ -796,6 +825,12 @@ class Renderable(param.Parameterized, MimeRenderMixin):
         if ref in state._handles:
             del state._handles[ref]
 
+    def _get_live_view(self, ref: str) -> tuple[Renderable, Model, Document, Comm | None] | None:
+        view = state._views.get(ref)
+        if view is None or _is_destroyed(view[2]):
+            return None
+        return view
+
     def _preprocess(self, root: Model, changed=None, old_models=None) -> None:
         """
         Applies preprocessing hooks to the root model.
@@ -807,10 +842,14 @@ class Renderable(param.Parameterized, MimeRenderMixin):
         so they can be skipped (see https://github.com/holoviz/panel/pull/4989)
         """
         ref = root.ref['id']
-        if changed is not None and ref in changed._models and ref in state._views:
-            _, _, doc, comm = state._views[ref]
-            if comm is not None and config.inline:
-                for model in changed._models[ref][0].select({'type': UIElement}):
+        if changed is not None:
+            view = self._get_live_view(ref)
+            if view is None:
+                return
+            _, _, doc, comm = view
+            entry = changed._models.get(ref)
+            if entry is not None and comm is not None and config.inline:
+                for model in entry[0].select({'type': UIElement}):
                     patch_inline_stylesheets(model, doc)
 
         changed = self if changed is None else changed
@@ -884,6 +923,7 @@ class Renderable(param.Parameterized, MimeRenderMixin):
         Returns the bokeh model corresponding to this panel object
         """
         doc = create_doc_if_none_exists(doc)
+        since = next(_SYNC_CLOCK)
         if self._design and (comm or (state._is_pyodide and not doc.session_context)):
             wrapper = self._design._wrapper(self)
             if wrapper is self:
@@ -900,6 +940,7 @@ class Renderable(param.Parameterized, MimeRenderMixin):
                 self._preprocess(root)
         ref = root.ref['id']
         state._views[ref] = (root_view, root, doc, comm)
+        _resync_rendered(root_view, ref, since)
         return root
 
 
@@ -953,12 +994,28 @@ class Viewable(Renderable, Layoutable, ServableMixin):
         design = getattr(self, '_assigned_design', None)
         if design is not None:
             return design
+        document_designs = self.__dict__.get('_document_designs')
+        if document_designs and (doc := state.curdoc) is not None:
+            design = document_designs.get(doc)
+            if design is not None:
+                return design
         from .theme.native import Native
         return self._instantiate_design(config.design or Native, config.theme)
 
     @_design.setter
     def _design(self, design):
         self._assigned_design = design
+
+    def _set_document_design(self, doc: Document, design: Design) -> None:
+        """
+        Records the design a template or parent applied to this component
+        in one Document, without affecting the other Documents it is
+        rendered in.
+        """
+        document_designs = self.__dict__.get('_document_designs')
+        if document_designs is None:
+            document_designs = self.__dict__.setdefault('_document_designs', weakref.WeakKeyDictionary())
+        document_designs[doc] = design
 
     def _update_design(self, explicit=True):
         from .theme import Design
@@ -1275,9 +1332,10 @@ class Viewable(Renderable, Layoutable, ServableMixin):
             if location:
                 self._add_location(doc, location, model)
             if config.notifications and doc is state.curdoc:
-                notification = state.notifications
+                notification = state._resolve_notifications()
                 if notification:
                     notification_model = notification.get_root(doc)
+                    notification._documents[doc] = notification_model
                     notification_model.name = 'notifications'
                     doc.add_root(notification_model)
             if config.browser_info and doc is state.curdoc:

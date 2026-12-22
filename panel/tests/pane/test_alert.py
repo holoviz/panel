@@ -1,4 +1,6 @@
 """In this module we test the functionality of the alerts"""
+from html import escape
+
 import pytest
 
 import panel as pn
@@ -16,6 +18,58 @@ def test_alert_type_change(alert_type, document, comm):
 
     alert.alert_type = alert_type
     assert set(model.css_classes) == {"alert", f"alert-{alert_type}", "markdown"}
+
+
+TRACEBACK = """\
+Traceback (most recent call last):
+  File "app.py", line 3, in <module>
+    x = a * b * c
+# not a heading
+    indented_code()
+KeyError: '`<img src=x onerror=alert(1)>` _not emphasis_ **not bold**'
+"""
+
+
+def test_alert_escape_renders_text(document, comm):
+    alert = Alert(TRACEBACK, escape=True)
+
+    model = alert.get_root(document, comm)
+
+    assert model.text == escape(f'<pre class="alert-text">{escape(TRACEBACK)}</pre>')
+
+
+def test_alert_escape_toggle(document, comm):
+    alert = Alert('<b>bold</b>')
+
+    model = alert.get_root(document, comm)
+
+    assert '<b>bold</b>' in alert._raw_html
+    alert.escape = True
+    assert model.text == escape('<pre class="alert-text">&lt;b&gt;bold&lt;/b&gt;</pre>')
+    alert.escape = False
+    assert '<b>bold</b>' in alert._raw_html
+
+
+def test_alert_escape_none(document, comm):
+    alert = Alert(None, escape=True)
+
+    model = alert.get_root(document, comm)
+
+    assert model.text == escape('<pre class="alert-text"></pre>')
+
+
+def test_alert_escape_disables_math(document, comm):
+    alert = Alert("$$\\href{javascript:alert(1)}{x}$$", escape=True)
+
+    model = alert.get_root(document, comm)
+
+    assert model.disable_math
+    alert.disable_math = False
+    assert model.disable_math
+    alert.escape = False
+    assert not model.disable_math
+    alert.escape = True
+    assert model.disable_math
 
 
 def manualtest_all_view():

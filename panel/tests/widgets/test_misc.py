@@ -186,3 +186,55 @@ def test_file_pathlike_download(tmp_path):
     assert entry_download.label == "Download report.txt"
     assert entry_download.data.startswith("data:text/plain;charset=UTF-8;base64,")
     assert entry_download._transfers == 1
+
+
+def test_file_download_disabled_ignores_clicks(tmp_path):
+    test_file = tmp_path / "sample.txt"
+    test_file.write_text("hello", encoding="utf-8")
+    calls = []
+
+    file_download = FileDownload(test_file, disabled=True)
+    file_download._clicks += 1
+    assert file_download.data is None
+    assert file_download._transfers == 0
+
+    cb_download = FileDownload(
+        callback=lambda: (calls.append(1), StringIO("hello"))[1],
+        filename="sample.txt",
+        disabled=True,
+    )
+    cb_download._clicks += 1
+    assert calls == []
+    assert cb_download.data is None
+
+    file_download.disabled = False
+    file_download._clicks += 1
+    assert file_download.data is not None
+    assert file_download._transfers == 1
+
+
+def test_file_download_disabled_embed_still_embeds(tmp_path):
+    test_file = tmp_path / "sample.txt"
+    test_file.write_text("hello", encoding="utf-8")
+
+    file_download = FileDownload(test_file, embed=True, disabled=True)
+    assert file_download.data.startswith("data:text/plain;charset=UTF-8;base64,")
+    assert file_download._transfers == 1
+
+    later = FileDownload(test_file, disabled=True)
+    later.embed = True
+    assert later.data is not None
+    assert later._transfers == 1
+
+
+def test_file_download_ignores_frontend_embed_and_disabled(tmp_path):
+    test_file = tmp_path / "sample.txt"
+    test_file.write_text("hello", encoding="utf-8")
+
+    file_download = FileDownload(test_file, embed=False, disabled=True)
+    file_download._process_events({'embed': True, 'disabled': False, 'clicks': 1})
+
+    assert file_download.embed is False
+    assert file_download.disabled is True
+    assert file_download.data is None
+    assert file_download._transfers == 0
