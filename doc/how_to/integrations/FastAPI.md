@@ -165,9 +165,16 @@ Panel installs itself as an ASGI middleware on the FastAPI application, which cl
 
 ## Enabling the Panel Admin app
 
-To serve Panel's Admin dashboard alongside your FastAPI application, pass
-`admin=True` to `add_application` or `add_applications`. The dashboard is
-served at `/admin` by default.
+The Admin dashboard is disabled by default. To serve it alongside your FastAPI
+application, pass `admin=True` to `add_application` or `add_applications`.
+The dashboard is served at `/admin` by default.
+
+The Admin dashboard uses pandas, which is not installed with Panel by default.
+Install it before enabling the dashboard:
+
+```bash
+pip install pandas
+```
 
 When using the `add_application` decorator, enable the dashboard like this:
 
@@ -178,13 +185,24 @@ def create_panel_app():
     return slider.rx() * '⭐'
 ```
 
-`add_applications` accepts the same argument:
+When registering one or more applications with `add_applications`, pass the
+same argument. This example uses the `create_panel_app` function defined in
+the previous section:
 
 ```python
-add_applications({...}, app=app, admin=True)
+add_applications(
+    {"/panel_app": create_panel_app},
+    app=app,
+    admin=True,
+)
 ```
 
-The Admin dashboard exposes logs and profiling output for every session and is not protected unless you configure it. See [Password protecting the admin panel](../profiling/admin.md) for `admin_password` and `admin_users`, and for changing the endpoint.
+The Admin dashboard exposes session details, logs, and profiling information.
+It is not protected by default, so restrict access on shared or public
+deployments. Set `pn.config.admin_password` to require an admin password, or
+configure `pn.config.admin_users` to limit access to authenticated users. See
+[Password protecting the admin panel](../profiling/admin.md#password-protecting-the-admin-panel)
+for details and instructions on changing the endpoint.
 
 ## Supported endpoints
 
