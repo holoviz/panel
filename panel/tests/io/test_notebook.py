@@ -638,8 +638,10 @@ def test_notebook_component_css_uses_jupyter_extension_endpoint(nb_loaded, noteb
 
 def test_render_mimebundle_without_comm():
     # HoloViews renders HTML components without a comm
-    model = Div(text='<b>Hello</b>')
+    model, doc = Div(text='<b>Hello</b>'), Document()
 
-    data, _ = render_mimebundle(model, Document(), None)
+    data, _ = render_mimebundle(model, doc, None)
 
     assert 'text/html' in data
+    # Without a comm there is nothing to push held patches to
+    assert not hasattr(doc, '_panel_notebook_patches')
