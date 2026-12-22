@@ -165,18 +165,18 @@ Panel installs itself as an ASGI middleware on the FastAPI application, which cl
 
 ## Enabling the Panel Admin app
 
-The Admin dashboard is disabled by default. To serve it alongside your FastAPI
-application, pass `admin=True` to `add_application` or `add_applications`.
-The dashboard is served at `/admin` by default.
+Both `add_application` and `add_applications` accept an `admin` argument,
+which defaults to `False`. Set it to `True` to enable the Admin dashboard,
+which is served at `/admin` by default.
 
-The Admin dashboard uses pandas, which is not installed with Panel by default.
-Install it before enabling the dashboard:
+The Admin dashboard requires pandas, which is not installed with Panel by
+default. Install it in the same environment as Panel:
 
 ```bash
 pip install pandas
 ```
 
-When using the `add_application` decorator, enable the dashboard like this:
+When using the `add_application` decorator, pass `admin=True`:
 
 ```python
 @add_application('/panel', app=app, admin=True)
@@ -185,9 +185,9 @@ def create_panel_app():
     return slider.rx() * '⭐'
 ```
 
-When registering one or more applications with `add_applications`, pass the
-same argument. This example uses the `create_panel_app` function defined in
-the previous section:
+When registering applications with `add_applications`, pass the same
+argument to the registration call. This example uses the
+`create_panel_app` function defined in the previous section:
 
 ```python
 add_applications(
@@ -200,9 +200,9 @@ add_applications(
 The Admin dashboard exposes session details, logs, and profiling information.
 It is not protected by default, so restrict access on shared or public
 deployments. Set `pn.config.admin_password` to require an admin password, or
-configure `pn.config.admin_users` to limit access to authenticated users. See
-[Password protecting the admin panel](../profiling/admin.md#password-protecting-the-admin-panel)
-for details and instructions on changing the endpoint.
+configure `pn.config.admin_users` to limit access to selected authenticated
+users. See [Password protecting the admin panel](../profiling/admin.md#password-protecting-the-admin-panel)
+for details, including how to change the endpoint.
 
 ## Supported endpoints
 
