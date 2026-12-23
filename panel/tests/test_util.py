@@ -3,6 +3,7 @@ import datetime as dt
 import subprocess
 import sys
 import threading
+import urllib.parse as urlparse
 
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +11,8 @@ from importlib import import_module
 from textwrap import dedent
 from types import SimpleNamespace
 
+import numpy as np
+import pandas as pd
 import param
 import pytest
 
@@ -25,8 +28,8 @@ from panel.reactive import Reactive
 from panel.tests.util import mpl_available
 from panel.util import (
     abbreviated_repr, edit_readonly, extract_dependencies, get_method_owner,
-    lazy_load, parse_query, parse_timedelta, splice_diff, styler_update,
-    suffix_length, utf16_offset,
+    isdatetime, lazy_load, parse_query, parse_timedelta, splice_diff,
+    styler_update, suffix_length, utf16_offset,
 )
 
 
@@ -171,6 +174,25 @@ def test_parse_query_negative_int():
 
 def test_parse_query_non_ascii_digits_stay_strings():
     assert parse_query('?sup=%C2%B2') == {'sup': '\u00b2'}
+
+
+def test_parse_query_floats():
+    assert parse_query('?a=1.5&b=-2.&c=.5&d=1e3&e=-1.5E-2') == {
+        'a': 1.5, 'b': -2.0, 'c': 0.5, 'd': 1000.0, 'e': -0.015
+    }
+
+
+@pytest.mark.parametrize('value', ['+1.5', '+.5', '+5', '+1e+3', '-1.5e+2'])
+def test_parse_query_signed_float_round_trip(value):
+    query = urlparse.urlencode({'v': value})
+    assert parse_query(f'?{query}') == {'v': float(value)}
+
+
+@pytest.mark.parametrize('value', [
+    'nan', 'NaN', 'inf', '-inf', 'Infinity', '1_000', '%201%20', '+1.5', '1e', '.', '-'
+])
+def test_parse_query_float_like_strings_stay_strings(value):
+    assert parse_query(f'?v={value}') == {'v': urlparse.unquote_plus(value)}
 
 
 @mpl_available
@@ -496,3 +518,12 @@ def test_cancel_task_from_other_thread_cancels_on_loop():
 
 async def _create_sleeping_task():
     return asyncio.get_running_loop().create_task(asyncio.sleep(10))
+
+
+def test_isdatetime_empty_and_nonempty_lists():
+    assert isdatetime([]) is False
+    assert isdatetime(pd.Series([], dtype=object)) is False
+    assert isdatetime(np.array([], dtype=object)) is False
+    assert isdatetime([dt.date(2026, 1, 1)]) is True
+    assert isdatetime([dt.datetime(2026, 1, 1), np.datetime64('2026-01-02')]) is True
+    assert isdatetime([dt.date(2026, 1, 1), '2026-01-02']) is False

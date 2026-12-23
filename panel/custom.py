@@ -329,6 +329,8 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
     _bokeh_model = _BkReactiveESM
 
+    _esm_child_params: t.ClassVar[tuple[dict[str, param.Parameter], tuple[str, ...]] | None] = None
+
     _bundle: t.ClassVar[str | os.PathLike | None] = None
 
     _constants: t.ClassVar[dict[str, t.Any]] = {}
@@ -558,9 +560,10 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
     def _update_esm(self):
         for ref, (model, _) in self._models.copy().items():
-            if ref not in state._views:
+            view = self._get_live_view(ref)
+            if view is None:
                 continue
-            doc = state._views[ref][2]
+            doc = view[2]
             is_session = doc.session_context and doc.session_context.server_context
             esm = self._render_esm(not config.autoreload, server=is_session)
             esm = self._bundle_esm(doc, model.bundle, esm)
@@ -616,7 +619,11 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             params = cls.param.objects(instance=False)
             _LINKED_PROPERTIES[cls] = linked = tuple(
                 p for p in cls._data_model.properties()
-                if p not in _IGNORED_ESM_PROPERTIES and not isinstance(params[mapping.get(p, p)], (Child, Children))
+                if p not in _IGNORED_ESM_PROPERTIES
+                # The data model also has properties of bokeh.model.Model,
+                # which only need linking when the component declares them.
+                and (name := mapping.get(p, p)) in params
+                and not isinstance(params[name], (Child, Children))
             )
         return linked
 
@@ -792,23 +799,16 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
         root: Model, model: Model, doc: Document, comm: Comm | None
     ) -> None:
-        model_msg, data_msg, data_resets  = {}, {}, {}
-        curdoc_events = self._in_process__events.get(doc, {})
+        ref = root.ref['id']
+        self._filter_model_echoes(msg, ref, doc)
+        model_msg, data_msg, data_resets = {}, {}, {}
         spec = type(self)._esm_spec()
-        for prop, value in list(msg.items()):
+        for prop, value in msg.items():
             if prop in _ESM_MODEL_PROPERTIES:
                 model_msg[prop] = value
                 continue
             elif prop in model.children:
                 continue
-
-            if prop in curdoc_events:
-                try:
-                    is_boomerang = bool(value == curdoc_events[prop])
-                except Exception:
-                    is_boomerang = value is curdoc_events[prop]
-                if is_boomerang:
-                    continue
 
             data_msg[prop] = value
             if prop in spec.events and value:
@@ -836,7 +836,6 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             data_msg.update(children)
             model_msg['children'] = list(children)
 
-        ref = root.ref['id']
         prev_changing = self._changing.get(ref, [])
         try:
             with _batch_update() as outermost, hold(doc):
@@ -853,8 +852,8 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                         changing += self._set_on_model(model_msg, root, model)
                     if data_msg:
                         changing += self._set_on_model(data_msg, root, model.data)
-                    if outermost and update_children and ref in state._views:
-                        state._views[ref][0]._preprocess(root, self, old_children)
+                    if outermost and update_children and (view := self._get_live_view(ref)):
+                        view[0]._preprocess(root, self, old_children)
                 self._changing[ref] = changing
         finally:
             if prev_changing:
@@ -922,6 +921,24 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         """
         self._event__callbacks[event].append(callback)
 
+    def _iter_children(self) -> Iterator[Viewable]:
+        cls = type(self)
+        params = cls.param.objects(instance=False)
+        cached = cls._esm_child_params
+        # Param replaces the class parameter mapping when a parameter is added.
+        if cached is None or cached[0] is not params:
+            # Unlike the ESM model, selection includes children hidden by _rename.
+            names = tuple(k for k, p in params.items() if isinstance(p, (Child, Children)))
+            cls._esm_child_params = (params, names)
+        else:
+            names = cached[1]
+        for name in names:
+            value = getattr(self, name)
+            if isinstance(params[name], Children):
+                yield from value or ()
+            elif value is not None:
+                yield value
+
     def select(
         self, selector: type | Callable[[Viewable], bool] | None = None
     ) -> list[Viewable]:
@@ -940,21 +957,8 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         viewables: list(Viewable)
         """
         selected = super().select(selector)
-        if (selector is None or
-            (isinstance(selector, type) and isinstance(self, selector)) or
-            (callable(selector) and not isinstance(selector, type) and selector(self))):
-            selected = [self]
-        else:
-            selected = []
-        for p, pobj in self.param.objects(instance='existing').items():
-            if isinstance(pobj, Children):
-                p_children = getattr(self, p, []) or []
-                for child in p_children:
-                    selected += child.select(selector)
-            elif isinstance(pobj, Child):
-                p_child = getattr(self, p, None)
-                if p_child is not None:
-                    selected += p_child.select(selector)
+        for child in self._iter_children():
+            selected += child.select(selector)
         return selected
 
 

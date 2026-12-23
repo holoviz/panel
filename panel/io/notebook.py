@@ -40,6 +40,7 @@ from pyviz_comms import (
 )
 
 from ..util import _descendents
+from .document import _document_hold
 from .embed import embed_state
 from .model import add_to_doc, diff
 from .resources import (
@@ -79,7 +80,15 @@ def push(doc: Document, comm: Comm, binary: bool = True, msg: Message | None = N
     Pushes events stored on the document across the provided comm.
     """
     if msg is None:
-        msg = diff(doc, binary=binary)
+        notebook = getattr(doc, '_panel_notebook_patches', None)
+        if notebook is None:
+            msg = diff(doc, binary=binary)
+        else:
+            _, patches = notebook
+            with _document_hold(doc).lock:
+                msg = diff(doc, binary=binary, events=[*patches, *doc.callbacks._held_events])
+                if msg is not None:
+                    patches.clear()
     if msg is None:
         return
     elif not comm._comm:
@@ -300,7 +309,7 @@ def mime_renderer(obj):
 
 
 def render_mimebundle(
-    model: Model, doc: Document, comm: Comm,
+    model: Model, doc: Document, comm: Comm | None,
     manager: CommManager | None = None,
     location: Location | None = None,
     resources: str = 'cdn'
@@ -312,19 +321,23 @@ def render_mimebundle(
     # WARNING: Patches the client comm created by some external library
     #          e.g. HoloViews, with an on_open handler that will initialize
     #          the server comm.
-    if manager and manager.client_comm_id in _JupyterCommManager._comms:
+    if comm is not None and manager and manager.client_comm_id in _JupyterCommManager._comms:
         client_comm = _JupyterCommManager._comms[manager.client_comm_id]
         if not client_comm._on_open:
             client_comm._on_open = lambda _: comm.init()
     if not isinstance(model, Model):
         raise ValueError('Can only render bokeh LayoutDOM models')
-    add_to_doc(model, doc, True)
+    add_to_doc(model, doc)
     if manager is not None:
         doc.add_root(manager)
     if location is not None:
         loc = location._get_model(doc, model, model, comm)
         doc.add_root(loc)
-    return render_model(model, comm, resources)
+    bundle = render_model(model, comm, resources)
+    # A Bokeh hold defers Python callbacks as well as outgoing patches.
+    if comm is not None:
+        doc._panel_notebook_patches = (comm.id, [])
+    return bundle
 
 
 def mimebundle_to_html(bundle: dict[str, t.Any]) -> str:

@@ -1,10 +1,16 @@
+import gc
 import pathlib
+import weakref
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 from bokeh.document import Document
 from bokeh.models import ImportedStyleSheet, InlineStyleSheet
 
 from panel.config import config
 from panel.custom import ReactiveESM
+from panel.io import resources
 from panel.io.resources import CDN_DIST, stylesheet_url
 from panel.io.state import set_curdoc, state
 from panel.layout import Card, Column, Row
@@ -447,6 +453,50 @@ def test_theme_stylesheets_cached_per_theme():
     assert updated is not stylesheets
     assert len(updated) == 2
     assert updated[0] == stylesheets[0]
+
+
+def test_theme_stylesheets_share_one_watcher():
+    theme = DefaultTheme()
+    start = Barrier(2)
+
+    def load(theme):
+        start.wait(timeout=5)
+        return Native._theme_stylesheets(theme)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(load, theme)
+        assert load(theme) == first.result()
+
+    for name in ('css', 'base_css', 'css'):
+        previous = Native._theme_stylesheets(theme)
+        theme.param.trigger(name)
+        assert Native._theme_stylesheets(theme) is not previous
+    for name in ('css', 'base_css'):
+        assert len(theme.param.watchers[name]['value']) == 1
+
+    ref = weakref.ref(theme)
+    del theme
+    gc.collect()
+    assert ref() is None
+
+
+def test_theme_stylesheets_invalidation_during_refill(monkeypatch):
+    theme = DefaultTheme(css=pathlib.Path(__file__).with_name('test.css'))
+    original = Native._theme_stylesheets(theme)
+    resolve = resources.component_resource_path
+
+    def change_css(*args):
+        url = resolve(*args)
+        theme.css = None
+        return url
+
+    monkeypatch.setattr(resources, 'component_resource_path', change_css)
+    with set_curdoc(Document()):
+        state.rel_path = '..'
+        assert Native._theme_stylesheets(theme)[1] == f'../{original[1]}'
+        assert Native._theme_stylesheets(theme) == original[:1]
+    assert Native._theme_stylesheets(theme) == original[:1]
+    assert len(theme.param.watchers['css']['value']) == 1
 
 
 class ChildModifierDesign(Design):

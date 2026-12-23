@@ -483,8 +483,7 @@ class Pane(PaneBase, Reactive):
         self, ref: str, doc: Document, root: Model, parent: Model, comm: Comm | None
     ) -> None:
         entry = self._models.get(ref)
-        if entry is None:
-            # The session was destroyed before the scheduled update ran
+        if entry is None or self._get_live_view(ref) is None:
             return
         old_model = entry[0]
         if self._updates:
@@ -493,20 +492,26 @@ class Pane(PaneBase, Reactive):
 
         new_model = self._get_model(doc, root, parent, comm)
 
+        current = self._get_live_view(ref)
+        if current is None:
+            self._cleanup(root)
+            return
+
         # Ensure we also update any fake root referencing the object
-        from ..io import state
-        ref = root.ref['id']
-        fake_view = fake_ref = fake_root = None
-        if ref in state._views:
-            view = state._views[ref][0]
-            for fake_ref in state._fake_roots:
-                if fake_ref not in state._views:
-                    continue
-                fake_view, fake_root = state._views[fake_ref][:2]
-        if fake_ref in self._models:
-            self._models[fake_ref] = (new_model, self._models[fake_ref][1])
-        if hasattr(self, '_plots') and fake_ref in self._plots:
-            self._plots[fake_ref] = self._plots[ref]
+        view = current[0]
+        for fake_ref in state._fake_roots.copy():
+            fake = self._get_live_view(fake_ref)
+            if fake is None or fake[2] is not doc:
+                continue
+            alias = self._models.get(fake_ref)
+            if alias is None or alias[0] is not old_model:
+                continue
+            self._models[fake_ref] = (new_model, alias[1])
+            if hasattr(self, '_plots') and fake_ref in self._plots:
+                if (plot := self._plots.get(ref)) is not None:
+                    self._plots[fake_ref] = plot
+            view, root = fake[:2]
+            break
 
         # The model may be shared by multiple parents in the same root
         parents: list[Model] = []
@@ -535,11 +540,7 @@ class Pane(PaneBase, Reactive):
                 )
             ))
 
-        # If there is a fake root we run pre-processors on it
-        if isinstance(fake_view, ListLike) and view in fake_view and fake_root:
-            fake_view._preprocess(fake_root, self)
-        else:
-            view._preprocess(root, self)
+        view._preprocess(root, self)
 
     def _update_document(self, doc: Document, callback: Callable[[], None]) -> None:
         """
@@ -559,7 +560,7 @@ class Pane(PaneBase, Reactive):
             self._apply_object_update(ref)
 
     def _apply_object_update(self, ref: str) -> None:
-        view = state._views.get(ref)
+        view = self._get_live_view(ref)
         rendered = self._models.get(ref)
         if view is None or rendered is None or ref in state._fake_roots:
             return

@@ -1,3 +1,5 @@
+import io
+
 import pytest
 
 from panel.config import config
@@ -185,6 +187,22 @@ def test_gauge_process_param_change_with_colors():
     ]
 
 
+def test_gauge_colors_out_of_order(document, comm):
+    gauge = Gauge(value=30, colors=[(1, 'red'), (0.4, 'green'), (0.8, 'yellow')])
+
+    model = gauge.get_root(document, comm)
+
+    assert model.data['series'][0]['axisLine']['lineStyle']['color'] == [
+        (0.4, 'green'), (0.8, 'yellow'), (1, 'red')
+    ]
+
+    gauge.colors = [(1, 'red'), (0.5, 'green')]
+
+    assert model.data['series'][0]['axisLine']['lineStyle']['color'] == [
+        (0.5, 'green'), (1, 'red')
+    ]
+
+
 def test_gauge_warns_without_extension(caplog):
     import logging
 
@@ -205,6 +223,22 @@ def test_tqdm_color():
     for _ in tqdm(range(2)):
         pass
     assert tqdm.text_pane.styles["color"]=="green"
+
+
+def test_tqdm_keeps_user_file():
+    tqdm = Tqdm()
+    out = io.StringIO()
+    for _ in tqdm(range(2), file=out):
+        pass
+    assert out.getvalue()
+
+
+def test_tqdm_pandas():
+    pd = pytest.importorskip('pandas')
+    tqdm = Tqdm()
+    tqdm.pandas()
+    pd.Series(range(3)).progress_apply(lambda x: x)
+    assert tqdm.value == 3
 
 
 @pytest.mark.parametrize(('theme', 'text', 'unfilled'), [

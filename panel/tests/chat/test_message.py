@@ -3,14 +3,16 @@ import os
 import pathlib
 
 from io import BytesIO
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
 
 from panel import Param, bind
+from panel.chat.feed import ChatFeed
 from panel.chat.icon import ChatReactionIcons
-from panel.chat.message import ChatMessage, _FileInputMessage
+from panel.chat.message import ChatMessage, _FileInputMessage, _render_text
 from panel.layout import Column, Row
 from panel.pane.image import (
     PDF, PNG, SVG, Image,
@@ -491,6 +493,39 @@ class TestChatMessage:
         assert not message.edit_icon.value
         assert message.object.value == "a"
 
+    @pytest.mark.parametrize("renderers", [[], [_render_text]])
+    def test_stream_and_edit_reuse_markdown(self, renderers):
+        message = ChatMessage(object="First", renderers=renderers, show_edit_icon=True)
+        pane = message._object_panel
+        assert isinstance(pane, Markdown)
+
+        with patch.object(Markdown, "__init__", autospec=True, side_effect=Markdown.__init__) as init:
+            message.stream("\nSecond")
+            assert message._object_panel is pane
+            assert pane.object == "First\nSecond"
+            assert pane.enable_streaming
+
+            message.edit_icon.value = True
+            message._edit_area.value = "Edited\ntext"
+            message._edit_area.param.trigger("enter_pressed")
+            assert message._object_panel is pane
+            assert pane.object == "Edited\ntext"
+            assert pane.hard_line_break
+            init.assert_not_called()
+
+    def test_custom_renderer_precedes_markdown_reuse(self):
+        def render(value):
+            if value == "custom":
+                return Str(value)
+
+        message = ChatMessage(object="First", renderers=[render, _render_text])
+        pane = message._object_panel
+        message.stream(" token")
+        assert message._object_panel is pane
+        message.stream("custom", replace=True)
+        assert isinstance(message._object_panel, Str)
+        assert message._object_panel.object == "custom"
+
     @pytest.mark.parametrize("kind", ["svg", "pdf", "url"])
     def test_submit_edit_from_non_markdown_text_pane_renders_as_markdown(self, tmp_path, kind):
         if kind == "svg":
@@ -531,6 +566,31 @@ class TestChatMessage:
 
         message.object = "Back to text"
         assert message.edit_icon.visible
+
+    def test_merged_file_renderers_share_message_lifetime(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+
+        def render(value):
+            if value == "Hello":
+                return Str(value.upper())
+
+        feed = ChatFeed(renderers=[render])
+        feed.queue(_FileInputMessage(b"%PDF-1.4", "document.pdf", "application/pdf"))
+        feed.queue(_FileInputMessage(b"Hello", "note.txt", "text/plain"))
+        feed.queue(_FileInputMessage(b"ID3", "song.mp3", "audio/mpeg"))
+        feed.queue("Caption", renderers=[render, _render_text])
+        message = feed.dispatch_queued()
+
+        pdf, text, audio, caption = message.object
+        assert isinstance(pdf, PDF)
+        assert isinstance(pdf.object, BytesIO)
+        assert pdf.object.getvalue() == b"%PDF-1.4"
+        assert isinstance(text, Str)
+        assert text.object == "HELLO"
+        assert isinstance(audio, Audio)
+        assert caption.object == "Caption"
+        message._exit_stack.close()
+        assert pdf.object.closed
 
     def test_text_file_input_message_renders_as_markdown(self, tmp_path):
         svg_path = tmp_path / "diagram.svg"

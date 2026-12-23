@@ -18,8 +18,8 @@ How to use indicators
 from __future__ import annotations
 
 import asyncio
+import io
 import math
-import os
 import sys
 import time
 import typing as t
@@ -599,7 +599,10 @@ class Gauge(ValueIndicator):
                 del props['height']
         colors = props.pop('colors', self.colors)
         if colors:
-            props['data']['series'][0]['axisLine']['lineStyle']['color'] = colors
+            # ECharts draws each color up to its threshold in list order.
+            props['data']['series'][0]['axisLine']['lineStyle']['color'] = sorted(
+                colors, key=lambda threshold: threshold[0]
+            )
         custom_opts = props.pop('custom_opts', self.custom_opts)
         if custom_opts:
             gauge = props['data']['series'][0]
@@ -1400,6 +1403,19 @@ MARGIN = {
 
 
 
+class _NullFile(io.TextIOBase):
+    """
+    File-like object that discards everything written to it.
+
+    Used instead of opening os.devnull, so no file handle is left open.
+    """
+
+    encoding = 'utf-8'
+
+    def write(self, s):
+        return len(s)
+
+
 class ptqdm(_tqdm or object):  # type: ignore
 
     def __init__(self, *args, **kwargs):
@@ -1577,9 +1593,8 @@ class Tqdm(Indicator):
 
     def __call__(self, *args, **kwargs):
         kwargs['indicator'] = self
-        if not self.write_to_console:
-            f = open(os.devnull, 'w')
-            kwargs['file'] = f
+        if not self.write_to_console and 'file' not in kwargs:
+            kwargs['file'] = _NullFile()
         return ptqdm(*args, **kwargs)
 
     __call__.__doc__ = ptqdm.__doc__
@@ -1587,8 +1602,7 @@ class Tqdm(Indicator):
     def pandas(self, *args, **kwargs):
         kwargs['indicator'] = self
         if not self.write_to_console and 'file' not in kwargs:
-            f = open(os.devnull, 'w')
-            kwargs['file'] = f
+            kwargs['file'] = _NullFile()
         return ptqdm.pandas(*args, **kwargs)
 
     def reset(self):

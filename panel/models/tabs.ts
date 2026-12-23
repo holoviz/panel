@@ -49,12 +49,19 @@ export class TabsView extends BkTabsView {
   // A property can lose its last reference even when its new value contains no models.
   private _tab_plots: Map<Model, Plot[]> | null = null
 
+  private _disconnect_document: (() => void) | null = null
+
   private _on_document_change = (event: DocumentChangedEvent): void => {
     if (this._tab_plots != null && event instanceof ModelChangedEvent && event.model.property(event.attr).may_have_refs) {
       this._tab_plots = null
       // A plot added to a hidden tab needs its ranges recorded before
       // they can change
-      queueMicrotask(() => this._update_hidden_ranges())
+      const disconnect = this._disconnect_document
+      queueMicrotask(() => {
+        if (disconnect === this._disconnect_document) {
+          this._update_hidden_ranges()
+        }
+      })
     }
   }
 
@@ -67,7 +74,11 @@ export class TabsView extends BkTabsView {
 
   override connect_signals(): void {
     super.connect_signals()
-    this.model.document?.on_change(this._on_document_change)
+    const doc = this.model.document
+    if (doc != null) {
+      doc.on_change(this._on_document_change)
+      this._disconnect_document = () => doc.remove_on_change(this._on_document_change)
+    }
     this.on_transitive_change(this.model.properties.tabs, () => {
       this._update_headers()
       this.update_active()
@@ -82,7 +93,10 @@ export class TabsView extends BkTabsView {
   }
 
   override disconnect_signals(): void {
-    this.model.document?.remove_on_change(this._on_document_change)
+    this._disconnect_document?.()
+    this._disconnect_document = null
+    this._tab_plots = null
+    this._hidden_ranges.clear()
     super.disconnect_signals()
   }
 

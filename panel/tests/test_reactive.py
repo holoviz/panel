@@ -23,13 +23,14 @@ from panel.io.loading import loading_css
 from panel.io.resources import stylesheet_url
 from panel.io.state import set_curdoc, state
 from panel.layout import Column, Tabs, WidgetBox
-from panel.pane import Markdown
+from panel.pane import Bokeh, Markdown, Perspective
 from panel.reactive import Reactive, ReactiveHTML, drop_default_properties
+from panel.template import Template
 from panel.util import edit_readonly
 from panel.viewable import Viewable
 from panel.widgets import (
     Button, Checkbox, IntInput, IntRangeSlider, IntSlider, RangeSlider,
-    StaticText, TextInput,
+    StaticText, Tabulator, TextInput,
 )
 
 
@@ -791,6 +792,48 @@ def test_reactive_html_children():
     test._cleanup(root)
     assert len(test._models) == 0
     assert len(widget_new._models) == 0
+
+def test_reactive_html_child_not_resolved_as_reference(document, comm):
+
+    class TestChild(ReactiveHTML):
+
+        child = param.Parameter()
+
+        _template = '<div id="child">${child}</div>'
+
+    button = Button(label='Click')
+    component = TestChild(child=button)
+
+    assert component.child is button
+    assert component.param.child.allow_refs is False
+
+    model = component.get_root(document, comm)
+    ref = model.ref['id']
+    assert model.children == {'child': [button._models[ref][0]]}
+
+    replacement = TextInput(value='Replacement')
+    component.child = replacement
+
+    assert component.child is replacement
+    assert model.children == {'child': [replacement._models[ref][0]]}
+    assert ref not in button._models
+
+@pytest.mark.parametrize('mode', ['model', 'literal', 'template'])
+def test_reactive_html_child_resolves_reference(mode):
+
+    class TestChild(ReactiveHTML):
+
+        child = param.Parameter(allow_refs=True) if mode == 'model' else param.Parameter()
+
+        _child_config = {'child': mode}
+        _template = '<div id="child">${child}</div>'
+
+    source = TextInput(value='Initial')
+    component = TestChild(child=source)
+
+    assert component.child == 'Initial'
+    source.value = 'Updated'
+    assert component.child == 'Updated'
 
 def test_reactive_html_templated_children():
 
@@ -1597,6 +1640,132 @@ def test_param_change_updates_remaining_documents_after_empty_update():
     widget.value = 'new'
 
     assert model_b.value == 'new'
+
+
+@pytest.mark.parametrize('component', [Tabulator, Perspective])
+@pytest.mark.parametrize('operation', ['stream', 'patch'])
+@pytest.mark.parametrize('closing', ['removed', 'destroyed'])
+def test_data_update_skips_closing_view(component, operation, closing, monkeypatch):
+    pd = pytest.importorskip('pandas')
+    table = component(pd.DataFrame({'a': [1, 2]}))
+    doc = Document()
+    first = table.get_root(doc)
+    second = table.get_root(Document())
+    changes = []
+    first.source.on_change('data', lambda attr, old, new: changes.append(new))
+
+    class ClosingViews(dict):
+        def __contains__(self, key):
+            present = super().__contains__(key)
+            if key == first.id:
+                self.pop(key, None)
+            return present
+
+    if closing == 'removed':
+        monkeypatch.setattr(state, '_views', ClosingViews(state._views))
+    else:
+        monkeypatch.delattr(doc, '_roots')
+
+    if operation == 'stream':
+        table.stream({'a': [3]})
+        assert list(second.source.data['a']) == [1, 2, 3]
+    else:
+        table.patch({'a': [(0, 3)]})
+        assert list(second.source.data['a']) == [3, 2]
+    if closing == 'destroyed':
+        assert not changes
+
+
+@pytest.mark.parametrize('component', [Tabulator, Perspective])
+@pytest.mark.parametrize('operation', ['stream', 'patch'])
+@pytest.mark.parametrize('closing', ['cleanup', 'destroyed', 'replaced'])
+async def test_scheduled_data_update_skips_closed_view(component, operation, closing, monkeypatch):
+    pd = pytest.importorskip('pandas')
+    table = component(pd.DataFrame({'a': [1, 2]}))
+    (doc, other), scheduled = _scheduling_server_docs(2)
+    doc.session_context.server_context = None
+    layout = Column(table)
+    root = layout.get_root(doc)
+    first, second = root.children[0], table.get_root(other)
+
+    if operation == 'stream':
+        table.stream({'a': [3]})
+    else:
+        table.patch({'a': [(0, 3)]})
+    assert len(scheduled) == 2
+    if closing == 'destroyed':
+        monkeypatch.delattr(doc, '_roots')
+    else:
+        with set_curdoc(doc):
+            layout.clear()
+            if closing == 'replaced':
+                layout.append(table)
+                assert root.children[0] is not first
+    changes = []
+    first.source.on_change('data', lambda attr, old, new: changes.append(first))
+    second.source.on_change('data', lambda attr, old, new: changes.append(second))
+    await _run_scheduled(scheduled)
+
+    assert changes == [second]
+
+
+@pytest.mark.parametrize('component', [Markdown, Bokeh])
+async def test_scheduled_pane_update_skips_destroyed_document(component, monkeypatch):
+    (doc,), scheduled = _scheduling_server_docs(1)
+    pane = component('old' if component is Markdown else Div(text='old'))
+    root = Column(pane).get_root(doc)
+    model = root.children[0]
+
+    pane.object = 'new' if component is Markdown else Div(text='new')
+    assert scheduled
+    monkeypatch.delattr(doc, '_roots')
+    await _run_scheduled(scheduled)
+
+    assert pane._models[root.id][0] is model
+    assert 'old' in model.text
+
+
+def test_pane_replacement_skips_removed_template_root(document, monkeypatch):
+    pane = Bokeh(Div(text='old'))
+    template = Template('{{ embed(roots.A) }}')
+    template.add_panel('A', pane)
+    template._init_doc(document)
+    ref = state._fake_roots[-1]
+    monkeypatch.setattr(state, '_fake_roots', [ref, 'removed'])
+    pane.object = Div(text='new')
+    assert pane._models[ref][0] is pane.object
+
+
+def test_pane_replacement_skips_closing_view(monkeypatch):
+    pane = Bokeh(Div(text='old'))
+    layout = Column(pane)
+    first = layout.get_root(Document())
+    second = layout.get_root(Document())
+    get_model = pane._get_model
+
+    def close_during_render(*args, **kwargs):
+        model = get_model(*args, **kwargs)
+        state._views.pop(first.id, None)
+        return model
+
+    monkeypatch.setattr(pane, '_get_model', close_during_render)
+    pane.object = Div(text='new')
+    assert first.id not in pane._models
+    assert second.children[0].text == 'new'
+
+
+def test_child_replacement_skips_preprocessing_destroyed_view(monkeypatch):
+    layout = Column('old')
+    doc = Document()
+    first = layout.get_root(doc)
+    second = layout.get_root(Document())
+    processed = []
+    layout._hooks.append(lambda view, root: processed.append(root))
+    first.on_change('children', lambda attr, old, new: monkeypatch.delattr(doc, '_roots'))
+
+    layout[0] = Markdown('new')
+
+    assert processed == [second]
 
 
 def test_update_skips_view_destroyed_after_lookup(document, monkeypatch):
