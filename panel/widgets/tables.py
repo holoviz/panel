@@ -1315,7 +1315,8 @@ class BaseTable(ReactiveData, Widget):
         rollover: int
            A maximum column size, above which data from the start of
            the column begins to be discarded. If None, then columns
-           will continue to grow unbounded.
+           will continue to grow unbounded. Selected rows that are
+           discarded are removed from the selection.
         reset_index: (bool, default=True)
           If True and the stream_value is a DataFrame,
           then its index is reset. Helps to keep the
@@ -1389,21 +1390,13 @@ class BaseTable(ReactiveData, Widget):
                 ).astype(self.value.dtypes)
             else:
                 combined = pd.concat([self.value, stream_value])
+            length = len(combined)
             if rollover is not None:
                 combined = combined.iloc[-rollover:]
             with param.discard_events(self):
                 self.value = combined
-            try:
-                self._updating = True
-                self.param.trigger('value')
-            finally:
-                self._updating = False
-            stream_value, stream_data = self._process_df_and_convert_to_cds(stream_value)
-            try:
-                self._updating = True
-                self._stream(stream_data, rollover)
-            finally:
-                self._updating = False
+            _, stream_data = self._process_df_and_convert_to_cds(stream_value)
+            self._stream_updated_value(stream_data, rollover, length - len(combined))
         elif isinstance(stream_value, pd.Series):
             if numeric_index:
                 label = value_index_start
@@ -1424,15 +1417,14 @@ class BaseTable(ReactiveData, Widget):
             else:
                 label = stream_value.name
             self.value.loc[label] = stream_value
-            if rollover is not None and len(self.value) > rollover:
+            length = len(self.value)
+            if rollover is not None and length > rollover:
                 with param.discard_events(self):
                     self.value = self.value.iloc[-rollover:]
-            stream_value, stream_data = self._process_df_and_convert_to_cds(self.value.iloc[-1:])
-            try:
-                self._updating = True
-                self._stream(stream_data, rollover)
-            finally:
-                self._updating = False
+            _, stream_data = self._process_df_and_convert_to_cds(self.value.iloc[-1:])
+            self._stream_updated_value(
+                stream_data, rollover, length - len(self.value), notify_value=False
+            )
         elif isinstance(stream_value, dict):
             if stream_value and not numeric_index:
                 raise ValueError(
@@ -1455,14 +1447,10 @@ class BaseTable(ReactiveData, Widget):
         if isinstance(stream_value, dict) and not stream_value:
             return
         stream_value = coerce_frame(stream_value, self.value)
+        length = len(self.value) + len(stream_value)
         combined = concat_rows(self.value, stream_value, rollover)
         with param.discard_events(self):
             self.value = combined
-        try:
-            self._updating = True
-            self.param.trigger('value')
-        finally:
-            self._updating = False
         start = len(combined) - len(stream_value)
         if start < 0:
             stream_value = take_rows(stream_value, slice(-start, None))
@@ -1474,11 +1462,23 @@ class BaseTable(ReactiveData, Widget):
             k: _convert_datetime_array_ignore_list(self._process_column(v, k, stream_df))
             for k, v in to_column_data(stream_df).items()
         }
-        try:
-            self._updating = True
+        self._stream_updated_value(stream_data, rollover, length - len(combined))
+
+    @updating
+    def _stream_updated_value(self, stream_data, rollover, dropped, *, notify_value=True):
+        if dropped and self.selection:
+            # Selection mapping needs the updated processed rows.
             self._stream(stream_data, rollover)
-        finally:
-            self._updating = False
+            self._set_stream_selection([index - dropped for index in self.selection if index >= dropped])
+            if notify_value:
+                self.param.trigger('value')
+            return
+        if notify_value:
+            self.param.trigger('value')
+        self._stream(stream_data, rollover)
+
+    def _set_stream_selection(self, selection):
+        self.selection = selection
 
     def patch(self, patch_value, as_index=True):
         """
@@ -2650,6 +2650,17 @@ class Tabulator(BaseTable):
                 return
         if self.pagination == 'remote' and refresh_page:
             self._update_cds()
+
+    def _set_stream_selection(self, selection):
+        parameter = self.param.selection
+        validator = parameter.callable
+        with param.parameterized.batch_call_watchers(self):
+            # The rollover moves existing selections without selecting new rows.
+            parameter.callable = None
+            try:
+                super()._set_stream_selection(selection)
+            finally:
+                parameter.callable = validator
 
     def _map_patch_to_page(self, patch):
         """

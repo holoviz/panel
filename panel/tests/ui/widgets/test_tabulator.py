@@ -5564,6 +5564,29 @@ def test_tabulator_stream_rollover_rebuilds_rows(page):
     assert len(widget.value) == 12
 
 
+@pytest.mark.parametrize(('selected_order', 'expected'), [
+    ('B-200', ['B-200']),
+    ('A-100', []),
+])
+def test_tabulator_stream_rollover_keeps_selected_order(page, selected_order, expected):
+    orders = pd.DataFrame({'Order': ['A-100', 'B-200', 'C-300']})
+    table = Tabulator(orders, disabled=True, show_index=False)
+    append = Button(label='Append order')
+    append.on_click(lambda event: table.stream({'Order': ['D-400']}, rollover=3))
+    serve_component(page, Column(append, table))
+
+    page.get_by_text(selected_order, exact=True).click()
+    wait_until(lambda: table.selected_dataframe['Order'].tolist() == [selected_order], page)
+    page.get_by_text('Append order', exact=True).click()
+
+    expect(page.locator('.tabulator-row')).to_contain_text(['B-200', 'C-300', 'D-400'])
+    selected = page.locator('.tabulator-row.tabulator-selected')
+    expect(selected).to_have_count(len(expected))
+    if expected:
+        expect(selected).to_contain_text(expected)
+    assert table.selected_dataframe['Order'].tolist() == expected
+
+
 def test_tabulator_patch_updates_cell_in_place(page):
     df = pd.DataFrame({'col': [f'v{i}' for i in range(30)]})
     widget = Tabulator(df, height=200)
