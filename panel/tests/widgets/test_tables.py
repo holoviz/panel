@@ -8,6 +8,7 @@ import threading
 import warnings
 import weakref
 
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -4891,6 +4892,32 @@ def test_tabulator_sort_strings_case_insensitive_with_ties():
     assert list(table.current_view['n']) == [3, 1, 2, 5, 0, 4]
     table.sorters = [{'field': 's', 'dir': 'desc'}]
     assert list(table.current_view['n']) == [0, 4, 1, 2, 5, 3]
+
+
+@pytest.mark.parametrize('low,mid,high', [
+    (dt.date(2024, 1, 1), dt.date(2024, 2, 1), dt.date(2024, 3, 1)),
+    (dt.time(1), dt.time(2), dt.time(3)),
+    (Decimal('2'), Decimal('10'), Decimal('30')),
+    (2, 10, 30),
+], ids=['date', 'time', 'decimal', 'int'])
+def test_tabulator_sort_object_column_with_missing(low, mid, high):
+    df = pd.DataFrame({'a': pd.Series([high, low, None, mid], dtype=object), 'n': range(4)})
+    table = Tabulator(df, sorters=[{'field': 'a', 'dir': 'asc'}])
+    assert list(table.current_view['n']) == [1, 3, 0, 2]
+    table.sorters = [{'field': 'a', 'dir': 'desc'}]
+    assert list(table.current_view['n']) == [0, 3, 1, 2]
+
+
+def test_tabulator_sort_mixed_object_column():
+    df = pd.DataFrame({'a': pd.Series([10, 'b', 2, 'A', None], dtype=object), 'n': range(5)})
+    table = Tabulator(df, sorters=[{'field': 'a', 'dir': 'asc'}])
+    assert list(table.current_view['n']) == [4, 3, 1, 0, 2]
+
+
+def test_tabulator_sort_categorical_with_missing():
+    cats = pd.Categorical(['mid', 'High', None, 'low'], categories=['low', 'mid', 'High'], ordered=True)
+    table = Tabulator(pd.DataFrame({'a': cats, 'n': range(4)}), sorters=[{'field': 'a', 'dir': 'asc'}])
+    assert list(table.current_view['n']) == [3, 0, 1, 2]
 
 
 def test_tabulator_sort_multiple_columns():

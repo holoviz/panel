@@ -838,6 +838,9 @@ class BaseTable(ReactiveData, Widget):
             # - strings's case isn't taken into account
             if col.dtype.kind not in 'SUO':
                 return col
+            # Check before fillna, which makes e.g. dates look like mixed text
+            if not hasattr(col, 'str'):
+                return col
             try:
                 return col.fillna("").str.lower()
             except Exception:
