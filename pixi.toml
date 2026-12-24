@@ -243,10 +243,12 @@ xarray = "*"
 # =================== DEV ===================
 
 [feature.dev.dependencies]
+asv = ">=0.6"
 jupyterlab = "*"
 setuptools_scm = ">=6"
 
 [feature.dev.tasks]
+benchmark = { cmd = '(test -f "$HOME/.asv-machine.json" || asv machine --yes) && asv run --python=same --quick', env = { ASV_PYTHONPATH = "$PIXI_PROJECT_ROOT" }, description = "Run the benchmarks once" }
 lab = { cmd = 'jupyter lab', description = "Start JupyterLab" }
 sync-git-tags = { cmd = 'python scripts/sync_git_tags.py param', description = "Sync git tags from upstream to your fork" }
 setup-dev = { depends-on = ["install", "lint-install"], description = "Set up the development environment" }

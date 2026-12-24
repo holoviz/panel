@@ -215,6 +215,39 @@ The task is available in the following environments: `test-310`, `test-311`, `te
 
 If you haven't set the environment flag in the command, a menu will help you select which one of the environments to use.
 
+### Performance benchmarks
+
+Run `pixi run benchmark` from the repository root to try each [ASV](https://asv.readthedocs.io/) benchmark once. The task initializes ASV's machine file if needed. The suite measures Python work from a cold import through session cleanup, including the first WebSocket document response. Interaction benchmarks apply patches under the document lock, run scheduled callbacks and serialize the reply. For example, a slider change can replace a HoloViews plot in a rendered pane. These benchmarks exclude browser rendering and debounce delays.
+
+In an environment with Panel installed from this checkout, install `asv`, `virtualenv`, `diskcache`, `hvplot`, `matplotlib`, `pandas` and `plotly`. The Material UI cases also need `panel-material-ui`. Then run:
+
+```bash
+asv machine --yes  # once per machine
+asv run --python=same --quick
+asv run --python=same --quick -b 'layout.NamedLayout'
+```
+
+`--python=same` uses the installed Panel without rebuilding it. If your editable install points elsewhere, set `ASV_PYTHONPATH` to the absolute path of this checkout for that command only. ASV ignores `PYTHONPATH`.
+
+For a comparison, commit your changes first. ASV builds each revision in a virtual environment using the current Python version. It sets `PANEL_LITE=1` to skip TypeScript compilation and asset downloads. This makes comparisons possible without Node.js, but benchmarks can't depend on generated bundles. Leave `ASV_PYTHONPATH` unset so the installed wheels take precedence.
+
+```bash
+asv check
+asv continuous main HEAD -b 'layout.NamedLayout'
+asv publish
+asv preview
+```
+
+ASV runs the current benchmarks against both wheels. When changing Panel's dependency bounds, check that the versions pinned in the `matrix` in `asv.conf.json` still install with both revisions. Cases that need an API missing from an older release (such as the chat queue in 1.11.2) show up as `n/a`. A change to a private API's signature or return value can cause an error instead. Pass `--show-stderr` to see the details.
+
+Omit `-b` for a full comparison. Use `--quick` to check that benchmarks work, not to compare timings. `asv publish` graphs saved results for commits on `main`.
+
+Some timings cover a batch of operations to reduce noise. For example, each `state.Execute` sample runs 100 callbacks. Expect more noise from first page and autoload requests, which use a fresh server per sample, and from the cold-start benchmark `timeraw_first_root`. Check the spread before interpreting a small difference.
+
+`interaction.Updates` counts extra Bokeh models still alive after 100 bound output replacements and garbage collection. `document.Cleanup` counts surviving models after destroying five documents with 500 sliders each. These counts don't measure total process memory.
+
+To add a benchmark, put a class in the relevant module under `benchmarks/`. Prepare inputs in `setup`, measure one operation in `time_*`, and release resources in `teardown`. Use `params` and `param_names` to vary input sizes, or `track_*` for counts and sizes. Run `asv check` and a quick run filtered to the new class.
+
 ### Example tests
 
 Panel's documentation consists mainly of Jupyter Notebooks. The example tests execute all the notebooks and fail if an error is raised. Example tests are possible thanks to [nbval](https://nbval.readthedocs.io/) and can be found in the `examples/` folder.
