@@ -218,8 +218,8 @@ def test_add_row_index_rejects_existing_row_index_column(backend):
     with pytest.raises(ValueError, match=f'reserved.*{ROW_INDEX}') as exc_info:
         add_row_index(df)
     assert type(exc_info.value) is ValueError
-    
-    
+
+
 def test_tabulator_replace_value_backend(frame, document, comm):
     table = Tabulator(pd.DataFrame(DATA))
     model = table.get_root(document, comm)
