@@ -433,7 +433,9 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
 
     def _update_options(self, *events):
         values, labels = self.values, self.labels
-        if not self.options and self.value is None:
+        if not values:
+            if self.value is not None:
+                self.value = None
             value = 0
             label = (f'{self.label}: ' if self.label else '') + '<b>-</b>'
         elif self.value not in values:
@@ -476,7 +478,7 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         values = self.values
         if getattr(self, event.name) not in values:
             with param.edit_constant(self):
-                setattr(self, event.name, values[0])
+                setattr(self, event.name, values[0] if values else None)
             return
         index = self.values.index(getattr(self, event.name))
         if event.name == 'value':
