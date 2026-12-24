@@ -186,7 +186,12 @@ def add_row_index(obj: t.Any, offset: int = 0) -> t.Any:
     tracked through filtering and sorting.
     """
     import narwhals.stable.v2 as nw
-    df = to_narwhals(obj).with_row_index(ROW_INDEX)
+    df = to_narwhals(obj)
+    if ROW_INDEX in df.columns:
+        raise ValueError(
+            f'DataFrame already contains reserved column {ROW_INDEX!r}.'
+        )
+    df = df.with_row_index(ROW_INDEX)
     if offset:
         df = df.with_columns(nw.col(ROW_INDEX) + offset)
     return df.to_native()
