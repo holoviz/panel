@@ -2524,6 +2524,8 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
                 (isinstance(v, Viewable) and not isinstance(pobj, param.ClassSelector))
             ):
                 continue
+            if v is not None and self._child_config.get(k) == 'literal':
+                v = str(v)
             if isinstance(v, str):
                 v = HTML_SANITIZER.clean(v)
             data_params[k] = v
@@ -2789,7 +2791,7 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
             if prop in child_params:
                 new_children[prop] = prop
                 if self._child_config.get(prop) == 'literal':
-                    data_msg[prop] = HTML_SANITIZER.clean(v)
+                    data_msg[prop] = HTML_SANITIZER.clean(str(v)) if v is not None else None
                 elif prop in model.data.properties():
                     data_msg[prop] = v
             elif prop in list(Reactive.param)+['events']:
