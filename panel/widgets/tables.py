@@ -97,6 +97,9 @@ class GroupSpec(t.TypedDict):
     columns: Sequence[ColumnSpec]
     title: str
 
+_UNSET: t.Any = object()
+_HEADER_FILTER_COSMETIC_KEYS = ('headerFilterPlaceholder', 'headerFilterLiveFilter')
+
 
 _RESOLVE_REF_HAS_FLAT = 'flat' in inspect.signature(resolve_ref).parameters
 _SETUP_REFS_HAS_WATCHERS = 'watchers' in inspect.signature(Parameters._setup_refs).parameters
@@ -2054,7 +2057,7 @@ class Tabulator(BaseTable):
     ]
 
     _config_params: t.ClassVar[list[str]] = [
-        'frozen_columns', 'groups', 'selectable', 'hierarchical', 'sortable'
+        'frozen_columns', 'groups', 'header_filters', 'selectable', 'hierarchical', 'sortable'
     ]
 
     _content_params: t.ClassVar[list[str]] = _data_params + ['expanded', 'row_content', 'embed_content']
@@ -2106,6 +2109,7 @@ class Tabulator(BaseTable):
         self.param.watch(self._update_children, self._content_params)
         self.param.watch(self._clear_selection_remote_pagination, 'value')
         self.param.watch(self._update_hidden_columns, 'show_index')
+        self.param.watch(self._prune_header_filters, ['header_filters', 'filters'], precedence=1)
         if click_handler:
             self.on_click(click_handler)
         if edit_handler:
@@ -2145,6 +2149,53 @@ class Tabulator(BaseTable):
     @param.depends('pagination', watch=True)
     def _set_explicict_pagination(self):
         self._explicit_pagination = True
+
+    def _prune_header_filters(self, *events):
+        hf_event = next((e for e in events if e.name == 'header_filters'), None)
+        if hf_event is None or not self.filters or any(e.name == 'filters' for e in events):
+            return
+        old_hf, new_hf = hf_event.old, hf_event.new
+        if not new_hf:
+            self.filters = []
+            return
+        columns_by_field = None
+        kept = []
+        for filt in self.filters:
+            field = filt.get('field')
+            if isinstance(new_hf, dict) and field not in new_hf:
+                continue
+            if (
+                isinstance(old_hf, dict) and isinstance(new_hf, dict) and
+                old_hf is not new_hf and old_hf.get(field) == new_hf.get(field)
+            ):
+                if new_hf.get(field):
+                    kept.append(filt)
+                continue
+            if columns_by_field is None:
+                columns_by_field = {c.field: c for c in self._get_columns()}
+            col = columns_by_field.get(field)
+            if col is None:
+                if new_hf is True or (
+                    isinstance(new_hf, dict) and bool(new_hf.get(field)) and
+                    (old_hf is new_hf or (isinstance(old_hf, dict) and old_hf.get(field) == new_hf.get(field)))
+                ):
+                    kept.append(filt)
+                continue
+            new_spec = self._get_filter_spec(col, header_filters=new_hf, warn=False)
+            if not new_spec.get('headerFilter'):
+                continue
+            if 'headerFilterFunc' in new_spec and filt.get('type') != new_spec['headerFilterFunc']:
+                continue
+            if old_hf is not new_hf:
+                old_spec = self._get_filter_spec(col, header_filters=old_hf, warn=False)
+                if (
+                    {k: v for k, v in old_spec.items() if k not in _HEADER_FILTER_COSMETIC_KEYS} !=
+                    {k: v for k, v in new_spec.items() if k not in _HEADER_FILTER_COSMETIC_KEYS}
+                ):
+                    continue
+            kept.append(filt)
+        if kept != self.filters:
+            self.filters = kept
 
     @staticmethod
     def _validate_iloc(idx, iloc):
@@ -2957,12 +3008,16 @@ class Tabulator(BaseTable):
         self._register_events('cell-click', 'table-edit', 'selection-change', model=model, doc=doc, comm=comm)
         return model
 
-    def _get_filter_spec(self, column: TabulatorColumn) -> FilterSpec:
+    def _get_filter_spec(
+        self, column: TabulatorColumn, header_filters: t.Any = _UNSET, warn: bool = True
+    ) -> FilterSpec:
+        if header_filters is _UNSET:
+            header_filters = self.header_filters
         fspec: FilterSpec = {}
-        if not self.header_filters or (isinstance(self.header_filters, dict) and
-                                       column.field not in self.header_filters):
+        if not header_filters or (isinstance(header_filters, dict) and
+                                  column.field not in header_filters):
             return fspec
-        elif self.header_filters == True:
+        elif header_filters == True:
             if column.field in self.indexes:
                 if len(self.indexes) == 1:
                     col = self.value.index
@@ -2989,7 +3044,7 @@ class Tabulator(BaseTable):
             if fspec.get('headerFilter') not in (False, 'tickCross'):
                 fspec['headerFilterPlaceholder'] = f'Filter by {column.title or column.field}...'
             return fspec
-        filter_type = self.header_filters[column.field]
+        filter_type = header_filters[column.field]
         if isinstance(filter_type, dict):
             filter_params = dict(filter_type)
             filter_type = filter_params.pop('type', True)
@@ -3003,16 +3058,18 @@ class Tabulator(BaseTable):
         # valuesLookup set to True to autopopulate the filter, instead of
         # values. This ensure backwards compatibility.
         if filter_type in ['select', 'autocomplete']:
-            self.param.warning(
-                f'The {filter_type!r} filter has been deprecated, use '
-                f'instead the "list" filter type to configure column {column.field!r}'
-            )
+            if warn:
+                self.param.warning(
+                    f'The {filter_type!r} filter has been deprecated, use '
+                    f'instead the "list" filter type to configure column {column.field!r}'
+                )
             filter_type = 'list'
             if filter_params.get('values', False) is True:
-                self.param.warning(
-                    'Setting "values" to True has been deprecated, instead '
-                    f'set "valuesLookup" to True to configure column {column.field!r}'
-                )
+                if warn:
+                    self.param.warning(
+                        'Setting "values" to True has been deprecated, instead '
+                        f'set "valuesLookup" to True to configure column {column.field!r}'
+                    )
                 del filter_params['values']
                 filter_params['valuesLookup'] = True
         if filter_type == 'list':

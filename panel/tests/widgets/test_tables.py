@@ -5335,3 +5335,104 @@ def test_tabulator_filter_from_other_thread_synced_during_edit(dataframe, docume
         edit.join(5)
 
     assert list(model.source.data['int']) == [7, 9]
+
+
+def test_tabulator_header_filters_dynamic_update(document, comm):
+    df = pd.DataFrame({'A': [1, 2, 3, 4], 'B': ['ab', 'ba', 'cb', 'bb']})
+    like_filters = {
+        'A': {'type': 'input', 'func': 'like', 'placeholder': 'Contains A...'},
+        'B': {'type': 'input', 'func': 'like', 'placeholder': 'Contains B...'},
+    }
+    starts_filters = {
+        'A': {'type': 'input', 'func': 'starts', 'placeholder': 'Starts with A...'},
+        'B': {'type': 'input', 'func': 'starts', 'placeholder': 'Starts with B...'},
+    }
+
+    table = Tabulator(df, header_filters=like_filters)
+    model = table.get_root(document, comm)
+    cols = {c['field']: c for c in model.configuration['columns']}
+    assert cols['B']['headerFilterFunc'] == 'like'
+    assert cols['B']['headerFilterPlaceholder'] == 'Contains B...'
+
+    table.header_filters = starts_filters
+    cols = {c['field']: c for c in model.configuration['columns']}
+    assert cols['B']['headerFilterFunc'] == 'starts'
+    assert cols['B']['headerFilterPlaceholder'] == 'Starts with B...'
+
+    table.header_filters = False
+    cols = {c['field']: c for c in model.configuration['columns']}
+    assert 'headerFilter' not in cols['A']
+    assert 'headerFilter' not in cols['B']
+
+    table.header_filters = True
+    cols = {c['field']: c for c in model.configuration['columns']}
+    assert cols['A']['headerFilter'] is True
+    assert cols['B']['headerFilter'] is True
+
+
+@pytest.mark.parametrize('pagination', [None, 'remote'])
+def test_tabulator_header_filters_update_prunes_filters(document, comm, pagination):
+    df = pd.DataFrame({'A': [1, 2, 3, 4], 'B': ['ab', 'ba', 'cx', 'dy']})
+    initial_filter = [{'field': 'B', 'type': 'like', 'value': 'a'}]
+    table = Tabulator(
+        df,
+        pagination=pagination,
+        page_size=2,
+        header_filters={'B': {'type': 'input', 'func': 'like'}},
+        filters=initial_filter,
+    )
+    model = table.get_root(document, comm)
+    assert table.filters == initial_filter
+    assert list(table.current_view['B']) == ['ab', 'ba']
+
+    table.header_filters = {
+        'A': {'type': 'input', 'func': 'like'},
+        'B': {'type': 'input', 'func': 'like'},
+    }
+    assert table.filters == initial_filter
+    assert model.filters == initial_filter
+    assert list(table.current_view['B']) == ['ab', 'ba']
+
+    table.header_filters = {
+        'A': {'type': 'input', 'func': 'like'},
+        'B': {'type': 'input', 'func': 'like', 'placeholder': 'Filter B'},
+    }
+    assert table.filters == initial_filter
+    assert list(table.current_view['B']) == ['ab', 'ba']
+
+    table.header_filters = {
+        'A': {'type': 'input', 'func': 'like'},
+        'B': {'type': 'input', 'func': 'starts'},
+    }
+    assert table.filters == []
+    assert model.filters == []
+    assert list(table.current_view['B']) == ['ab', 'ba', 'cx', 'dy']
+    if pagination == 'remote':
+        assert len(model.source.data['B']) == 2
+        assert model.max_page == 2
+
+
+def test_tabulator_header_filters_param_update_preserves_passed_filters(document, comm):
+    df = pd.DataFrame({'A': [1, 2, 3, 4], 'B': ['ab', 'ba', 'cx', 'dy']})
+    table = Tabulator(
+        df,
+        header_filters={'B': {'type': 'input', 'func': 'like'}},
+        filters=[{'field': 'B', 'type': 'like', 'value': 'a'}],
+    )
+    model = table.get_root(document, comm)
+
+    table.param.update(
+        header_filters={
+            'A': {'type': 'input', 'func': 'like'},
+            'B': {'type': 'input', 'func': 'starts'},
+        },
+        filters=[{'field': 'B', 'type': 'starts', 'value': 'b'}],
+    )
+    assert table.filters == [{'field': 'B', 'type': 'starts', 'value': 'b'}]
+    assert model.filters == [{'field': 'B', 'type': 'starts', 'value': 'b'}]
+    assert list(table.current_view['B']) == ['ba']
+
+    table.header_filters = False
+    assert table.filters == []
+    assert model.filters == []
+    assert len(table.current_view) == 4
