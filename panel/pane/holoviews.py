@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sys
 import typing as t
+import weakref
 
 from collections import defaultdict
 from functools import partial
@@ -965,6 +966,108 @@ def find_links(root_view, root_model, changed=None, old_models=None):
     return callbacks
 
 
+def _merge_bounds(bounds):
+    """
+    Merges (start, end) tuples, which may mix datetimes with the
+    millisecond timestamps Bokeh reports for a datetime axis.
+    """
+    from holoviews.core.util import datetime_types, max_range
+    from holoviews.plotting.bokeh.util import date_to_integer
+
+    is_date = [isinstance(v, datetime_types) for bound in bounds for v in bound]
+    if any(is_date) and not all(is_date):
+        bounds = [
+            tuple(date_to_integer(v) if isinstance(v, datetime_types) else v for v in bound)
+            for bound in bounds
+        ]
+    return max_range(bounds)
+
+
+def _own_ranges(plot):
+    """
+    Computes the ranges of a plot nested in a HoloViews layout without
+    the data of its neighbours, which may have changed since.
+    """
+    from holoviews.core.spaces import DynamicMap
+    from holoviews.plotting.plot import GenericOverlayPlot
+
+    obj = plot.hmap
+    if isinstance(plot, GenericOverlayPlot) and isinstance(obj, DynamicMap):
+        obj = plot.current_frame
+    cached, plot.ranges = plot.ranges, {}
+    try:
+        return plot.compute_ranges(obj, plot.current_key, {})
+    finally:
+        plot.ranges = cached
+
+
+def _linked_extents(plot, root_plot, axis_range):
+    """
+    Returns the extents of the current frame of a plot along each axis
+    that uses the supplied range.
+    """
+    from holoviews.core.util import isfinite, match_spec
+    from holoviews.plotting.plot import GenericOverlayPlot
+
+    fig, frame = plot.state, plot.current_frame
+    on_x, on_y = fig.x_range is axis_range, fig.y_range is axis_range
+    if frame is None or not (on_x or on_y):
+        return []
+    ranges = plot.ranges if plot is root_plot else _own_ranges(plot)
+    if not isinstance(plot, GenericOverlayPlot):
+        frame = frame.last if plot.batched else frame
+        ranges = match_spec(frame, ranges)
+    kwargs = {}
+    if getattr(plot, 'multi_y', False):
+        kwargs['dimension'] = (fig.x_range if plot.invert_axes else fig.y_range).name
+    l, b, r, t = plot.get_extents(frame, ranges, **kwargs)
+    if plot.invert_axes:
+        l, b, r, t = b, l, t, r
+    extents = []
+    if on_x:
+        extents.append((l, r))
+    # Subcoordinate plots position their elements independently of the data
+    if on_y and not getattr(plot, 'subcoordinate_y', False):
+        extents.append((b, t))
+    return [(low, high) for low, high in extents if isfinite(low) and isfinite(high)]
+
+
+def _update_linked_range(
+    pane_ref, plot_ref, members, ref, axis_range, low, high, factors, invert,
+    shared, *args, **kwargs
+):
+    """
+    Overrides ElementPlot._update_range on plots linked across panes.
+
+    HoloViews only knows about plots in the same layout and merges with
+    the current viewport, which never contracts. Merge with the extents
+    of the plots that are still displayed and use the range instead.
+    """
+    from holoviews.streams import RangeXY
+
+    pane, plot = pane_ref(), plot_ref()
+    update = partial(type(plot)._update_range, plot, axis_range)
+    # A range event already carries the viewport the user selected
+    from_viewport = any(s._triggering for s in plot.streams if isinstance(s, RangeXY))
+    if isinstance(axis_range, Range1d) and not from_viewport:
+        extents, crosses_panes = [], False
+        for other_pane, root_plot, other in (
+            tuple(obj() for obj in member) for member in members
+        ):
+            if (
+                other is None or other is plot or other_pane is None
+                or other_pane._plots.get(ref, (None,))[0] is not root_plot
+            ):
+                continue
+            other_extents = _linked_extents(other, root_plot, axis_range)
+            extents += other_extents
+            crosses_panes |= bool(other_extents) and other_pane is not pane
+        if crosses_panes:
+            low, high = _merge_bounds([(low, high), *extents])
+            shared = False
+    update(low, high, factors, invert, shared, *args, **kwargs)
+
+
 def link_axes(root_view, root_model, changed=None, old_models=None):
     """
     Pre-processing hook to allow linking axes across HoloViews bokeh
@@ -976,11 +1079,12 @@ def link_axes(root_view, root_model, changed=None, old_models=None):
         return
 
     from holoviews.core.options import Store
-    from holoviews.core.util import max_range, unique_iterator
+    from holoviews.core.util import unique_iterator
     from holoviews.plotting.bokeh.element import ElementPlot
 
     ref = root_model.ref['id']
     range_map = defaultdict(list)
+    linked = []
     for pane in panes:
         if ref not in pane._plots:
             continue
@@ -997,6 +1101,8 @@ def link_axes(root_view, root_model, changed=None, old_models=None):
                 continue
 
             fig = p.state
+            if not p.overlaid:
+                linked.append((pane, plot, p))
             if fig.x_range.tags:
                 tag = tuple(tuple(t) if isinstance(t, list) else t for t in fig.x_range.tags[0])
                 range_map[tag].append((fig, p, fig.xaxis[0], fig.x_range))
@@ -1007,7 +1113,7 @@ def link_axes(root_view, root_model, changed=None, old_models=None):
     for (tag), axes in range_map.items():
         fig, p, ax, axis = axes[0]
         if isinstance(axis, Range1d):
-            start, end = max_range([
+            start, end = _merge_bounds([
                 (ax[-1].start, ax[-1].end) for ax in axes
                 if isinstance(ax[-1], Range1d)
             ])
@@ -1055,6 +1161,14 @@ def link_axes(root_view, root_model, changed=None, old_models=None):
                         sp.handles['y_range'] = p.handles['y_range']
                     callback.reset()
                     callback.initialize(plot_id=p.id)
+
+    if len({id(pane) for pane, _, _ in linked}) > 1:
+        # Weak references ensure plots do not keep removed panes alive
+        members = [tuple(weakref.ref(obj) for obj in link) for link in linked]
+        for pane, _, p in linked:
+            p._update_range = partial(
+                _update_linked_range, weakref.ref(pane), weakref.ref(p), members, ref
+            )
 
 
 Viewable._preprocessing_hooks.append(link_axes)

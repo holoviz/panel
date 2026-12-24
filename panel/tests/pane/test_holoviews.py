@@ -749,6 +749,190 @@ def test_holoviews_linked_axes_merged_ranges(document, comm):
     assert p1.y_range.end == 4.4
 
 
+def _framewise_curve(value=0, data=lambda value: value * np.ones(10), overlay=False, **opts):
+    def plot(value):
+        curve = hv.Curve(data(value)).opts(framewise=True, **opts)
+        return curve * hv.Scatter(data(value)) if overlay else curve
+
+    stream = hv.streams.Stream.define('Value', value=value)()
+    return hv.DynamicMap(plot, streams=[stream]), stream
+
+
+@pytest.mark.usefixtures("hv_bokeh")
+@hv_available
+def test_holoviews_linked_axes_framewise_update_keeps_other_ranges(document, comm):
+    dmap, stream = _framewise_curve(-5)
+    layout = Row(hv.Curve(np.zeros(10)), dmap)
+    p1, p2 = layout.get_root(document, comm=comm).select({'type': figure})
+
+    assert p1.y_range is p2.y_range
+
+    stream.event(value=5)
+    assert (p1.y_range.start, p1.y_range.end) == pytest.approx((-1.2, 6.2))
+
+    # Neither the previous frame nor the zoomed viewport may persist
+    stream.event(value=0)
+    assert (p1.y_range.start, p1.y_range.end) == pytest.approx((-1.2, 1.2))
+
+    p1.y_range.update(start=4, end=5)
+    stream.event(value=3)
+    assert (p1.y_range.start, p1.y_range.end) == pytest.approx((-1.2, 4.2))
+
+
+@pytest.mark.usefixtures("hv_bokeh")
+@hv_available
+def test_holoviews_linked_axes_two_framewise_panes(document, comm):
+    dmap1, stream1 = _framewise_curve(0)
+    dmap2, stream2 = _framewise_curve(0)
+    layout = Row(dmap1, dmap2)
+    p1, p2 = layout.get_root(document, comm=comm).select({'type': figure})
+
+    stream1.event(value=-5)
+    stream2.event(value=5)
+    assert (p1.y_range.start, p1.y_range.end) == pytest.approx((-6.2, 6.2))
+
+    p1.y_range.update(start=4, end=5)
+    stream1.event(value=2)
+    assert (p1.y_range.start, p1.y_range.end) == pytest.approx((0.8, 6.2))
+
+    stream2.event(value=2)
+    assert (p1.y_range.start, p1.y_range.end) == pytest.approx((0.8, 3.2))
+    assert p1.y_range is p2.y_range
+
+
+@pytest.mark.usefixtures("hv_bokeh")
+@hv_available
+def test_holoviews_linked_axes_framewise_layout_and_pane(document, comm):
+    dmap, stream = _framewise_curve(-5)
+    layout = Row(dmap + hv.Curve(np.ones(10)), hv.Curve(np.zeros(10)))
+    figs = layout.get_root(document, comm=comm).select({'type': figure})
+    y_range, = {fig.y_range for fig in figs}
+
+    stream.event(value=5)
+    assert (y_range.start, y_range.end) == pytest.approx((-1.2, 6.2))
+
+    stream.event(value=0)
+    assert (y_range.start, y_range.end) == pytest.approx((-1.2, 2.2))
+
+
+@pytest.mark.usefixtures("hv_bokeh")
+@hv_available
+def test_holoviews_framewise_overlay_not_linked_to_itself(document, comm):
+    dmap, stream = _framewise_curve(-5, lambda value: [value, value + 1], overlay=True)
+    fig = HoloViews(dmap).get_root(document, comm=comm).select_one({'type': figure})
+
+    stream.event(value=5)
+    assert (fig.y_range.start, fig.y_range.end) == pytest.approx((4.9, 6.1))
+
+
+@pytest.mark.usefixtures("hv_bokeh")
+@hv_available
+def test_holoviews_framewise_overlay_linked_across_panes(document, comm):
+    dmap, stream = _framewise_curve(-5, lambda value: [value, value + 1], overlay=True)
+    overlay = hv.Curve([0, 1]) * hv.Scatter([0, 1])
+    layout = Row(overlay, dmap)
+    p1, p2 = layout.get_root(document, comm=comm).select({'type': figure})
+
+    stream.event(value=5)
+    assert p1.y_range is p2.y_range
+    assert (p1.y_range.start, p1.y_range.end) == pytest.approx((-0.1, 6.1))
+
+
+@pytest.mark.usefixtures("hv_bokeh")
+@hv_available
+def test_holoviews_framewise_incompatible_axes_not_merged(document, comm):
+    dmap, stream = _framewise_curve(1)
+    layout = Row(hv.Curve([1, 10, 100]).opts(logy=True), dmap)
+    ref = layout.get_root(document, comm=comm).ref['id']
+    p1, p2 = (pane._models[ref][0] for pane in layout)
+    log_range = (p1.y_range.start, p1.y_range.end)
+
+    assert p1.y_range is not p2.y_range
+
+    stream.event(value=5)
+    assert (p2.y_range.start, p2.y_range.end) == pytest.approx((3.8, 6.2))
+    assert (p1.y_range.start, p1.y_range.end) == log_range
+
+
+@pytest.mark.usefixtures("hv_bokeh")
+@hv_available
+def test_holoviews_framewise_update_after_linked_pane_removed(document, comm):
+    dmap, stream = _framewise_curve(-5)
+    layout = Row(hv.Curve(np.zeros(10)), dmap)
+    model = layout.get_root(document, comm=comm)
+    layout.pop(0)
+    gc.collect()
+    fig = model.select_one({'type': figure})
+
+    stream.event(value=5)
+    assert (fig.y_range.start, fig.y_range.end) == pytest.approx((3.8, 6.2))
+
+
+@pytest.mark.usefixtures("hv_bokeh")
+@hv_available
+def test_holoviews_framewise_layout_keeps_holoviews_merging_after_removal(document, comm):
+    dmap, stream = _framewise_curve(0)
+    layout = Row(hv.Curve(np.zeros(10)), hv.Curve(np.ones(10)) + dmap)
+    model = layout.get_root(document, comm=comm)
+    layout.pop(0)
+    figs = model.select({'type': figure})
+    y_range, = {fig.y_range for fig in figs}
+
+    stream.event(value=5)
+    assert (y_range.start, y_range.end) == pytest.approx((-1.2, 6.2))
+
+
+@pytest.mark.usefixtures("hv_bokeh")
+@hv_available
+def test_holoviews_linked_axes_release_removed_pane(document, comm):
+    dmap, _ = _framewise_curve(0)
+    layout = Row(hv.Curve(np.zeros(10)), dmap)
+    layout.get_root(document, comm=comm)
+    plot_ref = weakref.ref(next(iter(layout[0]._plots.values()))[0])
+    layout.pop(0)
+    gc.collect()
+
+    assert plot_ref() is None
+
+
+@pytest.mark.usefixtures("hv_bokeh")
+@hv_available
+def test_holoviews_linked_datetime_axes_framewise_after_zoom(document, comm):
+    def dates(year):
+        return [dt.datetime(year, 1, 1), dt.datetime(year, 3, 1)]
+
+    dmap, stream = _framewise_curve(2021, lambda value: (dates(value), [1, 2]), padding=0)
+    layout = Row(hv.Curve((dates(2021), [1, 2])).opts(padding=0), dmap)
+    p1, p2 = layout.get_root(document, comm=comm).select({'type': figure})
+    assert p1.x_range is p2.x_range
+
+    # Bokeh reports the viewport in milliseconds
+    p1.x_range.update(start=1609459200000.0, end=1612137600000.0)
+    stream.event(value=2024)
+
+    assert np.datetime64(p1.x_range.start) == np.datetime64('2021-01-01')
+    assert np.datetime64(p1.x_range.end) == np.datetime64('2024-03-01')
+
+
+@pytest.mark.usefixtures("hv_bokeh")
+@hv_available
+def test_holoviews_linked_datetime_axes_replace_object_after_zoom(document, comm):
+    def curve(year):
+        return hv.Curve(([dt.datetime(year, 1, 1), dt.datetime(year, 3, 1)], [1, 2])).opts(padding=0)
+
+    layout = Row(curve(2021), curve(2021))
+    model = layout.get_root(document, comm=comm)
+    p1, _ = model.select({'type': figure})
+    p1.x_range.update(start=1609459200000.0, end=1614556800000.0)
+
+    layout[1].object = curve(2019)
+
+    p1, p2 = model.select({'type': figure})
+    assert p1.x_range is p2.x_range
+    assert p1.x_range.start == 1546300800000.0
+    assert p1.x_range.end == 1614556800000.0
+
+
 @pytest.mark.usefixtures("hv_bokeh")
 @hv_available
 def test_holoviews_linked_datetime_axes_after_scroll_and_update(document, comm):
