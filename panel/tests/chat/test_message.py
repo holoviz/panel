@@ -605,3 +605,12 @@ class TestChatMessage:
         )
         assert isinstance(message._object_panel, Markdown)
         assert message._object_panel.object == str(svg_path)
+
+    @pytest.mark.parametrize("contents, mime_type, expected", [
+        (b"Hello", "text/plain", "Markdown='Hello'"),
+        (b"\x89PNG\r\n\x1a\n", "image/png", "Image"),
+        (b"%PDF-1.4", "application/pdf", "PDF"),
+    ])
+    def test_serialize_file_input_message(self, contents, mime_type, expected):
+        message = ChatMessage(object=_FileInputMessage(contents, "file", mime_type))
+        assert message.serialize() == expected
