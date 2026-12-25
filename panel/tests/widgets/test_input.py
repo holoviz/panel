@@ -814,3 +814,29 @@ def test_int_input_placeholder(document, comm):
 
     int_input.placeholder = "Bar"
     assert widget.placeholder == "Bar"
+
+
+@pytest.mark.parametrize('new_year', [2023, 2025])
+def test_date_range_picker_update_bounds_and_value(document, comm, new_year):
+    start, end = date(2024, 1, 1), date(2024, 12, 31)
+    new_start, new_end = date(new_year, 1, 1), date(new_year, 12, 31)
+    picker = DateRangePicker(start=start, end=end, value=(start, end))
+    model = picker.get_root(document, comm=comm)
+
+    picker.param.update(start=new_start, end=new_end, value=(new_start, new_end))
+
+    assert picker.value == (new_start, new_end)
+    assert picker.param.value.bounds == (new_start, new_end)
+    assert model.min_date == f'{new_year}-01-01'
+    assert model.max_date == f'{new_year}-12-31'
+    assert model.value == (f'{new_year}-01-01', f'{new_year}-12-31')
+
+
+def test_date_range_picker_rejects_batched_value_outside_new_bounds():
+    start, end = date(2024, 1, 1), date(2024, 12, 31)
+    picker = DateRangePicker(start=start, end=end, value=(start, end))
+
+    with pytest.raises(ValueError):
+        picker.param.update(end=date(2025, 12, 31), value=(start, date(2026, 12, 31)))
+
+    assert picker.value == (start, end)
