@@ -4,6 +4,7 @@ Miscellaneous widgets which do not fit into the other main categories.
 from __future__ import annotations
 
 import os
+import sys
 import typing as t
 
 from base64 import b64encode
@@ -145,7 +146,13 @@ class FileDownload(IconMixin):
 
     _clicks = param.Integer(default=0, doc="Internal counter for button clicks.")
 
+    _file_bytes = param.Tuple(default=None, length=2)
+
     _transfers = param.Integer(default=0)
+
+    # Declared by each class whose model reads _file_bytes. It is deliberately
+    # not inherited: a subclass with its own frontend may only read data.
+    _supports_bytes: t.ClassVar[bool] = True
 
     _location_unsyncable_params: t.ClassVar[frozenset[str]] = frozenset({
         'file', 'embed', 'callback', 'data', '_clicks', '_transfers'
@@ -259,12 +266,21 @@ class FileDownload(IconMixin):
 
     def _sync_data(self, fileobj):
         filename = self.filename
+        data: bytes | str
         if isinstance(fileobj, (str, os.PathLike)):
             fileobj = Path(fileobj)
             if not fileobj.exists():
                 raise FileNotFoundError(f'File "{fileobj}" not found.')
             with open(fileobj, 'rb') as f:
-                b64 = b64encode(f.read()).decode("utf-8")
+                if (
+                    type(self).__dict__.get('_supports_bytes', False)
+                    and state._is_pyodide
+                    and 'pyodide_kernel' not in sys.modules
+                    and not self.embed
+                ):
+                    data = f.read()
+                else:
+                    data = b64encode(f.read()).decode("utf-8")
             if filename is None:
                 filename = fileobj.name
         elif hasattr(fileobj, 'read'):
@@ -273,7 +289,7 @@ class FileDownload(IconMixin):
             bdata = fileobj.read()
             if not isinstance(bdata, bytes):
                 bdata = bdata.encode("utf-8")
-            b64 = b64encode(bdata).decode("utf-8")
+            data = b64encode(bdata).decode("utf-8")
             if filename is None:
                 raise ValueError('Must provide filename if file-like '
                                  'object is provided.')
@@ -292,9 +308,11 @@ class FileDownload(IconMixin):
         else:
             mime = f'{mtype}/{stype}'
 
-        data = f"data:{mime};base64,{b64}"
         self._synced = True
-        self.param.update(data=data, filename=filename)
+        if isinstance(data, bytes):
+            self.param.update(data=None, _file_bytes=(data, mime.partition(';')[0]), filename=filename)
+        else:
+            self.param.update(data=f"data:{mime};base64,{data}", _file_bytes=None, filename=filename)
         self._update_label()
         self._transfers += 1
 
