@@ -464,8 +464,8 @@ class NestedSelect(CompositeWidget):
             for value in d.values():
                 if callable(value):
                     return True
-                elif isinstance(value, dict):
-                    return self._uses_callable(value)
+                elif isinstance(value, dict) and self._uses_callable(value):
+                    return True
         return False
 
     def _find_max_depth(self, d, depth=1):
