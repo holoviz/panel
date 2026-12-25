@@ -3856,6 +3856,30 @@ def test_tabulator_stream_dataframe_with_filter(document, comm):
     for col, values in model.source.data.items():
         np.testing.assert_array_equal(values, expected[col])
 
+@pytest.mark.parametrize("pagination", [None, "local", "remote"])
+@pytest.mark.parametrize("incoming_status", ["closed", "open"])
+def test_tabulator_stream_rollover_with_filter(document, comm, pagination, incoming_status):
+    df = pd.DataFrame({
+        "order": list("ABCDE"),
+        "status": ["open", "closed", "open", "open", "closed"],
+    })
+    table = Tabulator(df, pagination=pagination, page_size=5)
+    model = table.get_root(document, comm)
+    table.add_filter("open", "status")
+    assert list(model.source.data["order"]) == ["A", "C", "D"]
+
+    table.stream(pd.DataFrame({
+        "order": ["F", "G"],
+        "status": [incoming_status, "closed"],
+    }), rollover=5, follow=False)
+
+    expected = ["C", "D"] + (["F"] if incoming_status == "open" else [])
+    assert list(table.value["order"]) == list("CDEFG")
+    assert list(table.current_view["order"]) == expected
+    assert list(model.source.data["order"]) == expected
+    assert table.selection == []
+
+
 def test_tabulator_stream_dataframe_selectable_rows(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(df, selectable_rows=lambda df: list(range(0, len(df), 2)))
