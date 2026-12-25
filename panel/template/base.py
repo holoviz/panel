@@ -588,6 +588,18 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
 
 
 
+# Stretched contents need a definite modal height to fill, but fixed-size
+# contents should keep a modal that hugs them.
+_MODAL_STRETCH_SCRIPT = """
+  document.getElementById('pn-Modal').classList.toggle(
+    'pn-modal-stretch',
+    model.document.roots().some(
+      (root) => root.tags.includes('modal') && /height|both/.test(root.sizing_mode || '')
+    )
+  )
+"""
+
+
 class TemplateActions(ReactiveHTML):
     """
     A component added to templates that allows triggering events such
@@ -605,7 +617,7 @@ class TemplateActions(ReactiveHTML):
     _template: t.ClassVar[str] = ""
 
     _scripts: t.ClassVar[dict[str, list[str] | str]] = {
-        'open_modal': ["""
+        'open_modal': [_MODAL_STRETCH_SCRIPT + """
           document.getElementById('pn-Modal').style.display = 'block'
           window.dispatchEvent(new Event('resize'));
         """],

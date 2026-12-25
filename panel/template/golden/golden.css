@@ -128,6 +128,18 @@ p.bk.golden-card-button {
   width: 80% !important;
 }
 
+.pn-modal-stretch {
+  box-sizing: border-box;
+  height: 100%;
+}
+
+.pn-modal-stretch .pn-modal-content {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: calc(100% - 50px);
+}
+
 .pn-modal-close {
   position: absolute;
   right: 25px;
