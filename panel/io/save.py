@@ -9,6 +9,7 @@ import io
 import mimetypes
 import os
 import pathlib
+import re
 import threading
 import typing as t
 
@@ -31,13 +32,14 @@ from ..config import config
 from .embed import embed_state
 from .model import add_to_doc
 from .resources import (
-    BASE_TEMPLATE, CDN_DIST, DEFAULT_TITLE, Resources, bundle_resources,
-    dedupe_template_resources, set_resource_mode,
+    BASE_TEMPLATE, CDN_DIST, DEFAULT_TITLE, DIST_DIR, Resources,
+    bundle_resources, dedupe_template_resources, set_resource_mode,
 )
 from .state import state
 
 if t.TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
+    from pathlib import Path
 
     from bokeh.embed.standalone import ThemeLike
     from bokeh.io.export import ExportBackendType
@@ -184,6 +186,153 @@ def _title_from_models(models: Iterable[Model], title: str) -> str:
 
     return DEFAULT_TITLE
 
+_RELATIVE_IMPORT_RE = re.compile(
+    r"""(\b(?:import|export)\b[^;'"]*\bfrom\s*|\bimport\s+)(['"])(\.\.?/[^'"]+)\2"""
+)
+_SCRIPT_CLOSE_RE = re.compile(r"</(script)", re.IGNORECASE)
+
+
+def _dist_path_for_url(url: str) -> Path | None:
+    if not isinstance(url, str) or not url.startswith(CDN_DIST):
+        return None
+    rel = url.split('?', 1)[0].removeprefix(CDN_DIST)
+    dist_root = DIST_DIR.resolve()
+    path = (dist_root / rel).resolve()
+    try:
+        path.relative_to(dist_root)
+    except ValueError:
+        return None
+    return path if path.is_file() else None
+
+
+def _escape_inline_script(js: str) -> str:
+    return _SCRIPT_CLOSE_RE.sub(r"<\/\1", js)
+
+
+def _inline_js_module(
+    path: Path,
+    imported: set[Path],
+    visiting: set[Path] | None = None,
+) -> str | None:
+    visiting = set() if visiting is None else visiting
+    if path in visiting:
+        return None
+    text = path.read_text(encoding='utf-8')
+    if 'import.meta.url' in text:
+        return None
+    dist_root = DIST_DIR.resolve()
+    visiting.add(path)
+    failed = False
+
+    def _replace_import(match: re.Match[str]) -> str:
+        nonlocal failed
+        prefix, quote, spec = match.groups()
+        target = (path.parent / spec).resolve()
+        try:
+            target.relative_to(dist_root)
+        except ValueError:
+            failed = True
+            return match.group(0)
+        if not target.is_file():
+            failed = True
+            return match.group(0)
+        target_code = _inline_js_module(target, imported, visiting)
+        if target_code is None:
+            failed = True
+            return match.group(0)
+        imported.add(target)
+        b64 = base64.b64encode(target_code.encode('utf-8')).decode('ascii')
+        return f"{prefix}{quote}data:text/javascript;base64,{b64}{quote}"
+
+    try:
+        rewritten = _RELATIVE_IMPORT_RE.sub(_replace_import, text)
+    finally:
+        visiting.discard(path)
+    return None if failed else rewritten
+
+
+def _inline_template_resources(template_resources: ResourcesType) -> ResourcesType:
+    """
+    Inlines local Panel distribution CSS, JS, and ES module assets from
+    template_resources so HTML files saved with inline resources do not
+    depend on cdn.holoviz.org.
+    """
+    from .loading import loading_resources
+
+    resources = t.cast('ResourcesType', dict(template_resources))
+    dist_root = DIST_DIR.resolve()
+    loading_css_path = (dist_root / 'css' / 'loading.css').resolve()
+
+    if css_urls := template_resources.get('css'):
+        kept_css: dict[str, str] = {}
+        inlined_css: list[str] = list(template_resources.get('inlined_css', []))
+        for name, url in css_urls.items():
+            path = _dist_path_for_url(url)
+            if path is None:
+                kept_css[name] = url
+            elif path == loading_css_path:
+                inlined_css.append(loading_resources(inline=True, dist_path=None)['raw_css'][0])
+            else:
+                inlined_css.append(path.read_text(encoding='utf-8'))
+        resources['css'] = kept_css
+        if inlined_css:
+            resources['inlined_css'] = inlined_css
+
+    if js_urls := template_resources.get('js'):
+        kept_js: dict[str, str] = {}
+        raw_js: list[str] = list(template_resources.get('raw_js', []))
+        for name, url in js_urls.items():
+            path = _dist_path_for_url(url)
+            if path is None:
+                kept_js[name] = url
+            else:
+                raw_js.append(_escape_inline_script(path.read_text(encoding='utf-8')))
+        resources['js'] = kept_js
+        if raw_js:
+            resources['raw_js'] = raw_js
+
+    if js_modules := template_resources.get('js_modules'):
+        kept_modules: dict[str, str] = {}
+        inlined_modules: list[tuple[Path, str]] = []
+        imported: set[Path] = set()
+        for name, url in js_modules.items():
+            path = _dist_path_for_url(url)
+            code = None if path is None else _inline_js_module(path, imported)
+            if path is None or code is None:
+                kept_modules[name] = url
+            else:
+                inlined_modules.append((path, _escape_inline_script(code)))
+        raw_js_modules: list[str] = list(template_resources.get('raw_js_modules', []))
+        raw_js_modules.extend(
+            code for path, code in inlined_modules if path not in imported
+        )
+        resources['js_modules'] = kept_modules
+        if raw_js_modules:
+            resources['raw_js_modules'] = raw_js_modules
+
+    return resources
+
+
+def _inline_bundle_js_modules(
+    js_modules: list[str], js_module_exports: dict[str, str]
+) -> list[str]:
+    exported_urls = set(js_module_exports.values())
+    imported: set[Path] = set()
+    entries: list[tuple[Path | None, str]] = []
+    for url in js_modules:
+        if url in exported_urls:
+            entries.append((None, url))
+            continue
+        path = _dist_path_for_url(url)
+        code = None if path is None else _inline_js_module(path, imported)
+        if path is None or code is None:
+            entries.append((None, url))
+        else:
+            b64 = base64.b64encode(code.encode('utf-8')).decode('ascii')
+            entries.append((path, f'data:text/javascript;base64,{b64}'))
+    return [url for path, url in entries if path is None or path not in imported]
+
+
 def _absolute_template_resources(template_resources: ResourcesType) -> ResourcesType:
     """
     A saved file may be opened from disk, where a scheme-relative url
@@ -228,8 +377,15 @@ def file_html(
         title = _title_from_models(models_seq, title or 'Panel Application')
         bundle = bundle_resources(models_seq, resources)
         if template_resources := template_variables.get('template_resources'):
+            template_resources = dedupe_template_resources(template_resources, bundle)
+            if resources.mode == 'inline':
+                template_resources = _inline_template_resources(template_resources)
             template_variables['template_resources'] = _absolute_template_resources(
-                dedupe_template_resources(template_resources, bundle)
+                template_resources
+            )
+        if resources.mode == 'inline' and getattr(bundle, 'js_modules', None):
+            bundle.js_modules = _inline_bundle_js_modules(
+                bundle.js_modules, getattr(bundle, 'js_module_exports', {})
             )
         return html_page_for_render_items(
             bundle, docs_json, render_items, title=title, template=template,

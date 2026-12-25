@@ -10,8 +10,18 @@
 {% for src in template_resources['js'].values() %}
 <script src="{{ src }}"></script>
 {% endfor %}
+{% for raw_js in template_resources.get('raw_js', []) %}
+<script type="text/javascript">
+{{ raw_js }}
+</script>
+{% endfor %}
 {% for src in template_resources['js_modules'].values() %}
 <script src="{{ src }}" type="module"></script>
+{% endfor %}
+{% for raw_js in template_resources.get('raw_js_modules', []) %}
+<script type="module">
+{{ raw_js }}
+</script>
 {% endfor %}
 
 {% endblock %}
@@ -21,6 +31,11 @@
 <!-- Template CSS -->
 {% for css in template_resources['css'].values() %}
 <link rel="stylesheet" href="{{ css }}">
+{% endfor %}
+{% for css in template_resources.get('inlined_css', []) %}
+<style type="text/css">
+{{ css }}
+</style>
 {% endfor %}
 {% for raw_css in template_resources['raw_css'] %}
 <style type="text/css">

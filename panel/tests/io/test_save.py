@@ -11,9 +11,10 @@ import numpy as np
 import pytest
 
 from bokeh.io import browser as bk_browser, webdriver as bk_webdriver
-from bokeh.resources import Resources
+from bokeh.resources import CDN, INLINE, Resources
 from PIL import Image
 
+import panel as pn
 import panel.io.save as save_module
 
 from panel import bind
@@ -425,3 +426,75 @@ def test_save_png_concurrent_exports_are_serialized(monkeypatch):
     assert len(html) == 2
     assert all("overflow: hidden" in page for page in html)
     assert {name: module.get_layout_html for name, module in BACKEND_MODULES.items()} == originals
+
+
+@pytest.mark.parametrize('template_cls', [
+    pn.template.FastListTemplate,
+    pn.template.FastGridTemplate,
+    pn.template.BootstrapTemplate,
+    pn.template.MaterialTemplate,
+    pn.template.VanillaTemplate,
+    pn.template.ReactTemplate,
+    pn.template.GoldenTemplate,
+    pn.template.SlidesTemplate,
+])
+def test_save_template_inline_resources(tmp_path, template_cls):
+    out = tmp_path / f'{template_cls.__name__}.html'
+    tmpl = template_cls(title='Offline Test', main=[pn.pane.Markdown('# Hello')])
+    tmpl.save(out, resources=INLINE)
+    html = out.read_text(encoding='utf-8')
+
+    cdn_links = [
+        u for u in re.findall(r'<link\b[^>]*href=["\'](https?://[^"\']+)["\']', html)
+        if u.startswith(CDN_DIST) and not u.endswith(('favicon.ico', 'apple-touch-icon.png'))
+    ]
+    cdn_scripts = [
+        u for u in re.findall(r'<script\b[^>]*src=["\'](https?://[^"\']+)["\']', html)
+        if u.startswith(CDN_DIST)
+    ]
+    assert cdn_links == []
+    assert cdn_scripts == []
+    assert 'data:image/svg+xml;base64,' in html
+
+
+def test_save_fast_template_inline_rewrites_module_imports(tmp_path):
+    out = tmp_path / 'fast_inline.html'
+    tmpl = pn.template.FastListTemplate(title='Fast', main=[pn.pane.Markdown('# Hello')])
+    tmpl.save(out, resources=INLINE)
+    html = out.read_text(encoding='utf-8')
+
+    assert 'window.fastDesignProvider' in html
+    assert 'data:text/javascript;base64,' in html
+    assert '../../@microsoft/fast-components' not in html
+    # External third-party font stylesheets remain linked
+    assert 'https://fonts.googleapis.com/' in html
+
+
+def test_save_fast_template_cdn_unchanged(tmp_path):
+    out = tmp_path / 'fast_cdn.html'
+    tmpl = pn.template.FastListTemplate(title='Fast CDN', main=[pn.pane.Markdown('# Hello')])
+    tmpl.save(out, resources=CDN)
+    html = out.read_text(encoding='utf-8')
+
+    assert f'{CDN_DIST}bundled/fastbasetemplate/fast.css' in html
+    assert f'{CDN_DIST}bundled/fast/js/fast_design.js' in html
+
+
+def test_save_design_fast_inline_resources(tmp_path):
+    out = tmp_path / 'design_fast.html'
+    with pn.config.set(design='fast'):
+        pn.pane.Markdown('# Hello').save(out, resources=INLINE)
+    html = out.read_text(encoding='utf-8')
+
+    cdn_scripts = [
+        u for u in re.findall(r'<script\b[^>]*src=["\'](https?://[^"\']+)["\']', html)
+        if u.startswith(CDN_DIST)
+    ]
+    assert cdn_scripts == []
+    assert 'data:text/javascript;base64,' in html
+
+
+def test_escape_inline_script():
+    assert save_module._escape_inline_script('var s = "</script></SCRIPT>";') == (
+        r'var s = "<\/script><\/SCRIPT>";'
+    )

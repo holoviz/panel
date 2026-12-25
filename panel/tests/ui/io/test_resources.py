@@ -153,3 +153,34 @@ def test_saved_inline_tabulator_renders_without_network(page, tmp_path):
     )
     assert padding != '0px'
     assert [url for url in remote if not url.endswith(('favicon.ico', 'apple-touch-icon.png'))] == []
+
+
+def test_saved_inline_fast_list_template_renders_without_network(page, tmp_path):
+    import panel as pn
+
+    path = tmp_path / 'fast_list.html'
+    tmpl = pn.template.FastListTemplate(
+        title='Offline Test',
+        main=[pn.pane.Markdown('# Hello Offline')],
+    )
+    tmpl.save(path, resources='inline')
+
+    remote = []
+    def block_remote(route):
+        if route.request.url.startswith(('file:', 'data:', 'blob:')):
+            route.continue_()
+        else:
+            remote.append(route.request.url)
+            route.abort()
+    page.route('**/*', block_remote)
+
+    page.goto(path.as_uri())
+
+    expect(page.locator('#header')).to_be_visible()
+    expect(page.locator('h1')).to_have_text('Hello Offline')
+    assert page.evaluate('typeof window.fastDesignProvider') == 'function'
+    assert [
+        url for url in remote
+        if not url.endswith(('favicon.ico', 'apple-touch-icon.png'))
+        and not url.startswith('https://fonts.googleapis.com/')
+    ] == []
