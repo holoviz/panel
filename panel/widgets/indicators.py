@@ -1343,11 +1343,14 @@ class Trend(SyncableData, Indicator):
             self.plot_x in getattr(self.data, 'columns', []) and
             np.issubdtype(self.data[self.plot_x].dtype, np.datetime64)
         ):
-            x_ns = self.data[self.plot_x].astype(np.int64)
+            x_ns = self.data[self.plot_x].astype(np.int64).to_numpy()
             diffs = np.diff(x_ns)
-            min_diff = diffs[diffs > 0].min() if len(diffs) else 1
+            positive_diffs = diffs[diffs > 0]
+            min_diff = positive_diffs.min() if len(positive_diffs) else 1
             processed = dict(processed)
-            processed[self.plot_x] = (x_ns - x_ns[0]) / min_diff
+            processed[self.plot_x] = (
+                (x_ns - x_ns[0]) / min_diff if len(x_ns) else x_ns.astype(float)
+            )
         return self.data, processed
 
     def _init_params(self):
