@@ -230,6 +230,55 @@ def test_save_custom_favicon(resources, embed, favicon):
     assert (f'"name":"{State.__qualified_model__}"' in html) is embed
 
 
+@pytest.mark.parametrize('embed', [False, True])
+@pytest.mark.parametrize('favicon', [
+    pytest.param('favicon.ico', id='relative'),
+    pytest.param('https://example.org/favicon.ico', id='url'),
+    pytest.param(
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        id='data-uri',
+    ),
+])
+def test_save_favicon_param(embed, favicon):
+    slider = IntSlider(start=0, end=2)
+    layout = Column(slider, bind(str, slider))
+    template_variables = {'app_favicon': 'ignored.ico'}
+    sio = StringIO()
+
+    layout.save(
+        sio, title='My report', resources='inline', embed=embed,
+        template_variables=template_variables, progress=False,
+        favicon=favicon,
+    )
+    html = sio.getvalue()
+
+    assert f'<link rel="icon" href="{favicon}">' in html
+    assert html.count('rel="icon"') == 1
+    assert f'{CDN_DIST}images/favicon.ico' not in html
+    assert template_variables == {'app_favicon': 'ignored.ico'}
+
+
+@pytest.mark.parametrize('filename,mime', [
+    ('custom.png', 'image/png'),
+    ('custom.ico', 'image/x-icon'),
+])
+def test_save_favicon_local_file_embedded(tmp_path, filename, mime):
+    import base64
+
+    icon_bytes = b'fake-icon-bytes'
+    icon_path = tmp_path / filename
+    icon_path.write_bytes(icon_bytes)
+    expected_uri = f'data:{mime};base64,{base64.b64encode(icon_bytes).decode("ascii")}'
+
+    layout = Column('# Report')
+    sio = StringIO()
+    layout.save(sio, embed=True, resources='inline', progress=False, favicon=icon_path)
+    html = sio.getvalue()
+
+    assert f'<link rel="icon" href="{expected_uri}">' in html
+    assert html.count('rel="icon"') == 1
+
+
 @hv_available
 def test_static_path_in_holoviews_save(tmpdir):
     import holoviews as hv

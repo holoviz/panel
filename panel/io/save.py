@@ -3,8 +3,12 @@ Defines utilities to save panel objects to files as HTML or PNG.
 """
 from __future__ import annotations
 
+import base64
 import importlib.util
 import io
+import mimetypes
+import os
+import pathlib
 import threading
 import typing as t
 
@@ -33,8 +37,6 @@ from .resources import (
 from .state import state
 
 if t.TYPE_CHECKING:
-    import os
-
     from collections.abc import Iterable, Iterator
 
     from bokeh.embed.standalone import ThemeLike
@@ -234,6 +236,16 @@ def file_html(
             template_variables=template_variables
         )
 
+def _resolve_favicon(favicon: str | os.PathLike) -> str:
+    path = os.fspath(favicon)
+    if not path.startswith(('http://', 'https://', 'data:')) and os.path.isfile(path):
+        mime = mimetypes.guess_type(path)[0] or 'image/png'
+        if path.lower().endswith('.ico'):
+            mime = 'image/x-icon'
+        data = base64.b64encode(pathlib.Path(path).read_bytes()).decode('ascii')
+        return f'data:{mime};base64,{data}'
+    return path
+
 #---------------------------------------------------------------------
 # Public API
 #---------------------------------------------------------------------
@@ -255,6 +267,7 @@ def save(
     progress: bool = True,
     embed_states={},
     as_png: bool | None = None,
+    favicon: str | os.PathLike | None = None,
     **kwargs
 ) -> None:
     """
@@ -295,6 +308,9 @@ def save(
     as_png: boolean (default=None)
         To save as a .png. If None save_png will be true if filename is
         string and ends with png.
+    favicon: str or os.PathLike
+      Path to a local icon file (embedded as a data URI), URL, or
+      data URI to use as the page favicon.
     **kwargs
         Passed to `save_png` when saving a .png, e.g. ``timeout`` or
         ``backend='playwright'``.
@@ -356,6 +372,11 @@ def save(
 
     if isinstance(model, Model) and not isinstance(model, UIElement):
         raise ValueError("Cannot render non-UI components.")
+
+    if favicon:
+        resolved_favicon = _resolve_favicon(favicon)
+        template_variables['favicon'] = resolved_favicon
+        template_variables['app_favicon'] = resolved_favicon
 
     if as_png:
         return save_png(
