@@ -88,6 +88,8 @@ jobs:
               - 'examples/**'
               - 'pixi.toml'
               - 'pyproject.toml'
+              - 'scripts/check_test_extra.py'
+              - 'scripts/tests/test_test_extra.py'
               - '.github/workflows/test.yaml'
             doc:
               - 'doc/getting_started/**'
@@ -274,6 +276,10 @@ jobs:
       - name: Test Unit
         run: |
           pixi run -e "${ENV}" test-unit
+      - name: Test optional test dependencies
+        env:
+          GITHUB_TOKEN: ""
+        run: pixi run -e "${ENV}" python scripts/check_test_extra.py
 
   type_test_suite:
     name: type:${{ matrix.environment }}:${{ matrix.os }}
