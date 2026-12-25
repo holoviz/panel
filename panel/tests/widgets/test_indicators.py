@@ -824,3 +824,12 @@ def test_trend_stream_updates_auto_values(document, comm):
 
     assert model.value == 5.0
     assert model.value_change == 1.5
+
+
+@pytest.mark.parametrize('ys, change', [
+    ([4, 2], -0.5), ([2, 4], 1), ([-4, -2], 0.5), ([-2, -4], -1), ([-2, 2], 2), ([0, 2], 0)
+])
+def test_trend_auto_value_change_sign(document, comm, ys, change):
+    trend = Trend(data={'x': [0, 1], 'y': ys})
+    model = trend.get_root(document, comm)
+    assert model.value_change == change
