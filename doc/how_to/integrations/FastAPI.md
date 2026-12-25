@@ -43,7 +43,7 @@ async def read_root():
 
 ## Create a Panel Application
 
-Next we will define a simple Panel application that allows you to control the number of displayed stars with an integer slider and decorate it with the `add_panel_app` decorator:
+Next we will define a simple Panel application that allows you to control the number of displayed stars with an integer slider and decorate it with the `add_application` decorator:
 
 ```python
 import panel as pn
@@ -162,6 +162,47 @@ add_applications({
 `add_applications` returns a handle exposing the `FastAPI` application as `.app`, the underlying ASGI application Panel uses to serve the apps as `.asgi` and the Bokeh server configuration as `.core`.
 
 Panel installs itself as an ASGI middleware on the FastAPI application, which claims only the paths it owns and delegates everything else to FastAPI. This means it does not matter whether you declare your own FastAPI routes before or after calling `add_applications`, and you may call `add_applications` more than once on the same app.
+
+## Enabling the Panel Admin app
+
+Both `add_application` and `add_applications` accept an `admin` argument,
+which defaults to `False`. Set it to `True` to enable the Admin dashboard,
+which is served at `/admin` by default.
+
+The Admin dashboard requires pandas, which is not installed with Panel by
+default. Install it in the same environment as Panel:
+
+```bash
+pip install pandas
+```
+
+When using the `add_application` decorator, pass `admin=True`:
+
+```python
+@add_application('/panel', app=app, admin=True)
+def create_panel_app():
+    slider = pn.ui.IntSlider(label='Slider', start=0, end=10, value=3)
+    return slider.rx() * '⭐'
+```
+
+When registering applications with `add_applications`, pass the same
+argument to the registration call. This example uses the
+`create_panel_app` function defined in the previous section:
+
+```python
+add_applications(
+    {"/panel_app": create_panel_app},
+    app=app,
+    admin=True,
+)
+```
+
+The Admin dashboard exposes session details, logs, and profiling information.
+It is not protected by default, so restrict access on shared or public
+deployments. Set `pn.config.admin_password` to require an admin password, or
+configure `pn.config.admin_users` to limit access to selected authenticated
+users. See [Password protecting the admin panel](../profiling/admin.md#password-protecting-the-admin-panel)
+for details, including how to change the endpoint.
 
 ## Supported endpoints
 
