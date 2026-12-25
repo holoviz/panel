@@ -160,7 +160,7 @@ def test_file_path_download():
 
 
 @pytest.mark.parametrize('auto', [True, False])
-def test_ui_file_download_pyodide_keeps_data_uri(tmp_path, monkeypatch, auto, panel_ui):
+def test_ui_file_download_pyodide(tmp_path, monkeypatch, auto, panel_ui):
     payload = b'\x00\xff\x80'
     path = tmp_path / 'example.zip'
     path.write_bytes(payload)
@@ -168,9 +168,34 @@ def test_ui_file_download_pyodide_keeps_data_uri(tmp_path, monkeypatch, auto, pa
     monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
 
     download._clicks += 1
-    assert download.data == 'data:application/zip;base64,AP+A'
-    assert download._file_bytes is None
+    if type(download).__dict__.get('_supports_bytes', False):
+        assert download._file_bytes == (payload, 'application/zip')
+        assert download.data is None
+    else:
+        assert download.data == 'data:application/zip;base64,AP+A'
+        assert download._file_bytes is None
     assert download._transfers == 1
+
+
+def test_file_download_pyodide_bytes_is_opt_in(tmp_path, monkeypatch):
+    class Inherits(FileDownload):
+        pass
+
+    class OptsIn(FileDownload):
+        _supports_bytes = True
+
+    path = tmp_path / 'example.txt'
+    path.write_bytes(b'one')
+    inherits, opts_in = Inherits(file=path), OptsIn(file=path)
+    monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
+
+    inherits._clicks += 1
+    opts_in._clicks += 1
+
+    assert inherits.data == 'data:text/plain;charset=UTF-8;base64,b25l'
+    assert inherits._file_bytes is None
+    assert opts_in._file_bytes == (b'one', 'text/plain')
+    assert opts_in.data is None
 
 
 def test_file_download_pyodide_empty_file(tmp_path, monkeypatch):

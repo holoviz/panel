@@ -150,6 +150,10 @@ class FileDownload(IconMixin):
 
     _transfers = param.Integer(default=0)
 
+    # Declared by each class whose model reads _file_bytes. It is deliberately
+    # not inherited: a subclass with its own frontend may only read data.
+    _supports_bytes: t.ClassVar[bool] = True
+
     _location_unsyncable_params: t.ClassVar[frozenset[str]] = frozenset({
         'file', 'embed', 'callback', 'data', '_clicks', '_transfers'
     })
@@ -268,9 +272,8 @@ class FileDownload(IconMixin):
             if not fileobj.exists():
                 raise FileNotFoundError(f'File "{fileobj}" not found.')
             with open(fileobj, 'rb') as f:
-                # Exact type check: subclasses such as pn.ui.FileDownload rely on the data URI
                 if (
-                    type(self) is FileDownload
+                    type(self).__dict__.get('_supports_bytes', False)
                     and state._is_pyodide
                     and 'pyodide_kernel' not in sys.modules
                     and not self.embed
