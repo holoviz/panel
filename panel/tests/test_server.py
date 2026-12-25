@@ -334,6 +334,31 @@ def test_unauthenticated_websocket_returns_403(port):
 
     assert asyncio.run(_connect()) == 403
 
+
+@pytest.mark.parametrize('current_user,expected', [
+    (None, 403),
+    ('', 403),
+    (b'', 403),
+    ('alice', 'ACK'),
+    (b'alice', 'ACK'),
+    ('guest', 'ACK'),
+])
+def test_websocket_prepare_current_user_validation(port, current_user, expected):
+    from bokeh.server.auth_provider import AuthProvider
+
+    class _TestAuthProvider(AuthProvider):
+        login_url = '/login'
+
+        @property
+        def get_user(self):
+            return lambda handler: current_user
+
+    token = generate_jwt_token(generate_session_id())
+    extra = {'oauth_optional': True} if current_user == 'guest' else {}
+    with config.set(**extra):
+        serve_and_wait({'app': Markdown('# Title')}, port=port, auth_provider=_TestAuthProvider())
+        assert asyncio.run(_ws_open(port, 'app', token)) == expected
+
 def _autoload_args(port, app):
     return (
         f"bokeh-autoload-element=1002&bokeh-app-path=/{app}"

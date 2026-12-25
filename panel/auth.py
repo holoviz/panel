@@ -615,16 +615,15 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
 
     @staticmethod
     def set_auth_cookies(handler, id_token, access_token, refresh_token=None, expires_in=None, expiry=None):
-        if id_token:
+        if id_token is not None:
             if isinstance(id_token, str):
                 decoded = decode_token(id_token)
             else:
                 decoded = id_token
                 id_token = base64url_encode(json.dumps(id_token))
             user_key = config.oauth_jwt_user or handler._USER_KEY
-            if user_key in decoded:
-                user = decoded[user_key]
-            else:
+            user = decoded.get(user_key)
+            if not user:
                 log.error("%s token payload did not contain expected %r.",
                           type(handler).__name__, user_key)
                 raise HTTPError(401, "OAuth token payload missing user information")

@@ -1823,7 +1823,7 @@ class WSHandler(BkWSHandler):
         # handshake) raises an uncaught RuntimeError ("Method not supported for
         # Web Sockets") for unauthenticated connections. Reject the handshake
         # cleanly with a 403 here instead, before it is performed.
-        if self.current_user is None:
+        if not self.current_user:
             logger.debug(
                 "Rejecting unauthenticated WebSocket connection to %r with 403.",
                 self.request.path
