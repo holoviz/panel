@@ -6,8 +6,9 @@ from panel.layout import Column, GridBox, Row
 from panel.pane import panel
 from panel.tests.util import mpl_available
 from panel.widgets import (
-    AutocompleteInput, ColorMap, CrossSelector, DiscreteSlider, MultiChoice,
-    MultiSelect, NestedSelect, Select, ToggleGroup,
+    AutocompleteInput, CheckBoxGroup, ColorMap, CrossSelector, DiscreteSlider,
+    MultiChoice, MultiSelect, NestedSelect, RadioBoxGroup, RadioButtonGroup,
+    Select, ToggleGroup,
 )
 
 
@@ -1339,3 +1340,70 @@ def test_colormap_mpl_cmap(document, comm):
             'rgba(153, 153, 153, 1)'
         ])
     ]
+
+
+@pytest.mark.parametrize('widget_cls', [Select, RadioBoxGroup, RadioButtonGroup, AutocompleteInput])
+def test_single_select_value_label(widget_cls):
+    opts = {'one': 1, 'two': 2, 'three': 3}
+    widget = widget_cls(options=opts, value=3)
+    assert widget.value_label == 'three'
+
+    events = []
+    widget.param.watch(lambda e: events.append((e.old, e.new)), 'value_label')
+
+    widget.value = 2
+    assert widget.value_label == 'two'
+    assert events == [('three', 'two')]
+
+    widget.options = {'uno': 1, 'dos': 2, 'tres': 3}
+    assert widget.value_label == 'dos'
+    assert events == [('three', 'two'), ('two', 'dos')]
+
+    with pytest.raises(TypeError):
+        widget.value_label = 'other'
+
+
+@pytest.mark.parametrize('widget_cls', [Select, RadioBoxGroup, RadioButtonGroup])
+def test_single_select_value_label_defaults_and_list_options(widget_cls):
+    widget = widget_cls(options={'one': 1, 'two': 2})
+    assert widget.value == 1
+    assert widget.value_label == 'one'
+
+    list_widget = widget_cls(options=[10, 20], value=20)
+    assert list_widget.value_label == '20'
+
+    empty_widget = widget_cls(options=[])
+    assert empty_widget.value_label is None
+
+
+def test_select_value_label_groups_and_none():
+    select = Select(groups={'First': {'All': None}, 'Second': {'One': 1}}, value=None)
+    assert select.value_label == 'All'
+
+    select.value = 1
+    assert select.value_label == 'One'
+
+    select.groups = {'First': {'Everything': None}, 'Second': {'Uno': 1}}
+    assert select.value_label == 'Uno'
+
+
+def test_autocomplete_value_label_unrestricted():
+    widget = AutocompleteInput(options={'one': 1, 'two': 2}, restrict=False, value='custom')
+    assert widget.value_label is None
+
+    widget.value = 2
+    assert widget.value_label == 'two'
+
+
+@pytest.mark.parametrize('widget_cls', [MultiSelect, CheckBoxGroup])
+def test_multi_select_value_label_remains_none(widget_cls):
+    widget = widget_cls(options={'one': 1, 'two': 2}, value=[1, 2])
+    assert widget.value_label is None
+
+
+def test_select_value_label_value_removed_from_options():
+    select = Select(options={'one': 1, 'two': 2}, value=2)
+    assert select.value_label == 'two'
+
+    select.options = {'one': 1, 'three': 3}
+    assert select.value_label is None
