@@ -157,7 +157,8 @@ def serialize_recursively(
     """
     Recursively serialize the object to a string.
     """
-    if isinstance(obj, Iterable) and not isinstance(obj, str):
+    # byte-like objects are iterable, but must reach the placeholder below
+    if isinstance(obj, Iterable) and not isinstance(obj, (str, bytes, bytearray, BytesIO)):
         content = tuple(
             serialize_recursively(
                 o,
@@ -191,7 +192,7 @@ def serialize_recursively(
     if hasattr(string, "decode") or isinstance(string, BytesIO):
         param.main.param.warning(
             f"Serializing byte-like objects are not supported yet; "
-            f"using the label of the object as a placeholder for {obj}"
+            f"using the label of the object as a placeholder for {type(obj).__name__}"
         )
         return get_obj_label(obj)
 
