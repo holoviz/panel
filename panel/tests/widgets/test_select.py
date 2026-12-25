@@ -7,7 +7,8 @@ from panel.pane import panel
 from panel.tests.util import mpl_available
 from panel.widgets import (
     AutocompleteInput, ColorMap, CrossSelector, DiscreteSlider, MultiChoice,
-    MultiSelect, NestedSelect, Select, ToggleGroup,
+    MultiSelect, NestedSelect, RadioBoxGroup, RadioButtonGroup, Select,
+    ToggleGroup,
 )
 
 
@@ -329,6 +330,13 @@ def test_select_change_options(widget, document, comm):
     select.options = {}
     assert select.value is select.param['value'].default
     assert widget.value == select.param['value'].default
+
+@pytest.mark.parametrize('widget', [Select, RadioButtonGroup, RadioBoxGroup])
+@pytest.mark.parametrize('option', [np.array([1, 2, 3]), pd.DataFrame({'a': [1]})])
+def test_select_non_scalar_options_default_value(widget, option):
+    opts = {'A': option, 'B': option.copy()}
+    select = widget(options=opts)
+    assert select.value is opts['A']
 
 @pytest.mark.parametrize('widget', [AutocompleteInput, Select])
 def test_select_non_hashable_options(widget, document, comm):
