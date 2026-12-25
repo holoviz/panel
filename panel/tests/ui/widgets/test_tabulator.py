@@ -5564,6 +5564,63 @@ def test_tabulator_stream_rollover_rebuilds_rows(page):
     assert len(widget.value) == 12
 
 
+@pytest.mark.parametrize(('selected_order', 'expected'), [
+    ('B-200', ['B-200']),
+    ('A-100', []),
+])
+def test_tabulator_stream_rollover_keeps_selected_order(page, selected_order, expected):
+    orders = pd.DataFrame({'Order': ['A-100', 'B-200', 'C-300']})
+    table = Tabulator(orders, disabled=True, show_index=False)
+    append = Button(label='Append order')
+    append.on_click(lambda event: table.stream({'Order': ['D-400']}, rollover=3))
+    serve_component(page, Column(append, table))
+
+    page.get_by_text(selected_order, exact=True).click()
+    wait_until(lambda: table.selected_dataframe['Order'].tolist() == [selected_order], page)
+    page.get_by_text('Append order', exact=True).click()
+
+    expect(page.locator('.tabulator-row')).to_contain_text(['B-200', 'C-300', 'D-400'])
+    selected = page.locator('.tabulator-row.tabulator-selected')
+    expect(selected).to_have_count(len(expected))
+    if expected:
+        expect(selected).to_contain_text(expected)
+    assert table.selected_dataframe['Order'].tolist() == expected
+
+
+@pytest.mark.parametrize('pagination', [None, 'local', 'remote'], ids=['unpaginated', 'local', 'remote'])
+@pytest.mark.parametrize(('selected_order', 'expected_selection'), [
+    ('D', ['D']),
+    ('A', []),
+], ids=['surviving-selection', 'expired-selection'])
+@pytest.mark.parametrize(('incoming_status', 'expected_orders'), [
+    ('closed', ['C', 'D']),
+    ('open', ['C', 'D', 'F']),
+], ids=['hidden-append', 'visible-append'])
+def test_tabulator_stream_rollover_keeps_filtered_selection_in_sync(
+    page, pagination, selected_order, expected_selection, incoming_status, expected_orders,
+):
+    orders = pd.DataFrame({
+        'order': list('ABCDE'),
+        'status': ['open', 'closed', 'open', 'open', 'closed'],
+    })
+    table = Tabulator(orders, pagination=pagination, page_size=5, disabled=True, show_index=False)
+    table.add_filter('open', 'status')
+    append = Button(label='Append orders')
+    new_orders = pd.DataFrame({'order': ['F', 'G'], 'status': [incoming_status, 'closed']})
+    append.on_click(lambda event: table.stream(new_orders, rollover=5, follow=False))
+    serve_component(page, Column(append, table))
+
+    page.get_by_text(selected_order, exact=True).click()
+    wait_until(lambda: table.selected_dataframe['order'].tolist() == [selected_order], page)
+    page.get_by_role('button', name='Append orders').click()
+
+    expect(page.locator('.tabulator-row [tabulator-field="order"]')).to_have_text(expected_orders)
+    highlighted = page.locator('.tabulator-row.tabulator-selected [tabulator-field="order"]')
+    expect(highlighted).to_have_text(expected_selection)
+    assert table.value['order'].tolist() == list('CDEFG')
+    assert table.selected_dataframe['order'].tolist() == expected_selection
+
+
 def test_tabulator_patch_updates_cell_in_place(page):
     df = pd.DataFrame({'col': [f'v{i}' for i in range(30)]})
     widget = Tabulator(df, height=200)

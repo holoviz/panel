@@ -1993,6 +1993,41 @@ def test_tabulator_stream_dict_rollover(document, comm):
         np.testing.assert_array_equal(values, expected[col])
 
 
+@pytest.mark.parametrize('pagination', [None, 'local', 'remote'])
+@pytest.mark.parametrize('stream_value', [
+    pd.DataFrame({'Order': ['D-400']}),
+    pd.Series({'Order': 'D-400'}),
+    {'Order': ['D-400']},
+], ids=['frame', 'series', 'dict'])
+def test_tabulator_stream_rollover_remaps_selection(document, comm, pagination, stream_value):
+    orders = pd.DataFrame({'Order': ['A-100', 'B-200', 'C-300']})
+    table = Tabulator(orders, pagination=pagination, page_size=3, selection=[0, 1])
+    model = table.get_root(document, comm)
+    selections = []
+    table.param.watch(lambda event: selections.append(table.selected_dataframe['Order'].tolist()), 'selection')
+
+    table.stream(stream_value, rollover=3, follow=False)
+
+    assert table.selection == [0]
+    assert table.selected_dataframe['Order'].tolist() == ['B-200']
+    assert model.source.selected.indices == [0]
+    assert model.source.data['Order'].tolist() == ['B-200', 'C-300', 'D-400']
+    assert selections == [['B-200']]
+
+
+def test_tabulator_stream_rollover_remaps_previously_selectable_rows():
+    orders = pd.DataFrame({'Order': ['A-100', 'B-200', 'C-300']})
+    table = Tabulator(orders, selectable_rows=lambda df: list(range(0, len(df), 2)))
+    table.selection = [2]
+
+    table.stream({'Order': ['D-400']}, rollover=3)
+
+    assert table.selection == [1]
+    assert table.selected_dataframe['Order'].tolist() == ['C-300']
+    with pytest.raises(ValueError, match="which are not available with 'selectable_rows'"):
+        table.selection = [1, 2]
+
+
 def test_tabulator_patch_scalars(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(df)

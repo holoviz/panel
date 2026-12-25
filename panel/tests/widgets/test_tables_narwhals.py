@@ -755,6 +755,18 @@ def test_tabulator_stream_rollover(frame, document, comm):
     assert _row_mapping(table) == {0: 0, 1: 1, 2: 2}
 
 
+@pytest.mark.parametrize('pagination', [None, 'remote'])
+def test_tabulator_stream_rollover_remaps_selection(frame, document, comm, pagination):
+    table = Tabulator(frame, pagination=pagination, page_size=3, selection=[0, 2])
+    model = table.get_root(document, comm)
+
+    table.stream({'int': [4, 5], 'float': [0.0, 0.0], 'str': ['D', 'E']}, rollover=3)
+
+    assert table.selection == [0]
+    assert to_dict(table.selected_dataframe)['str'] == ['C']
+    assert model.source.selected.indices == [0]
+
+
 def test_tabulator_stream_missing_columns(frame):
     table = Tabulator(frame)
 
