@@ -34,7 +34,7 @@ from panel.param import (
 from panel.tests.util import async_wait_until, mpl_available, mpl_figure
 from panel.widgets import (
     AutocompleteInput, Button, Checkbox, DatePicker, DatetimeInput,
-    EditableFloatSlider, EditableRangeSlider, FloatInput, IntInput,
+    EditableFloatSlider, EditableRangeSlider, FloatInput, IntInput, IntSlider,
     LiteralInput, NumberInput, RangeSlider, Tabulator,
 )
 
@@ -2138,6 +2138,92 @@ def test_rerender_bounded_widget_when_bounds_set_and_unset():
 
     assert isinstance(p._widgets['num'], LiteralInput)
     assert p._widgets['num'] in p._widget_box
+
+
+def test_rerender_widget_does_not_accumulate_watchers():
+    class Test(param.Parameterized):
+        num = param.Integer(default=5, bounds=(0, 10))
+
+    test = Test()
+    p = Param(test)
+    slider = p._widgets['num']
+    assert isinstance(slider, IntSlider)
+    n_callbacks = len(p._internal_callbacks)
+
+    # Bounded so a regression fails instead of looping forever on param<2.6
+    rerender, rerenders = p._rerender_widget, []
+
+    def limited_rerender(p_name):
+        rerenders.append(p_name)
+        assert len(rerenders) <= 4
+        rerender(p_name)
+
+    p._rerender_widget = limited_rerender
+
+    for i in range(1, 5):
+        test.param.num.bounds = (0, None)
+        assert len(rerenders) == i
+        assert len(p._internal_callbacks) == n_callbacks
+        test.param.num.bounds = (0, 10)
+
+    widget = p._widgets['num']
+    assert isinstance(widget, IntInput)
+    assert p._widget_box.objects[1:] == [widget]
+
+    # The current widget stays in sync in both directions
+    test.num = 7
+    assert widget.value == 7
+    widget.value = 3
+    assert test.num == 3
+    test.param.num.label = 'Renamed'
+    assert widget.label == 'Renamed'
+
+    # The replaced widget is detached
+    slider.value = 9
+    assert test.num == 3
+    assert widget.value == 3
+
+
+def test_rerender_widget_calls_every_bounds_watcher():
+    class Test(param.Parameterized):
+        num = param.Integer(default=5, bounds=(0, 10))
+
+    test = Test()
+    first, second = Param(test), Param(test)
+    bounds = []
+    test.param.watch(lambda e: bounds.append(e.new), 'num', what='bounds')
+
+    # Bounded so a regression fails instead of looping forever on param<2.6
+    for p in (first, second):
+        rerender, rerenders = p._rerender_widget, []
+
+        def limited_rerender(p_name, rerender=rerender, rerenders=rerenders):
+            rerenders.append(p_name)
+            assert len(rerenders) <= 1
+            rerender(p_name)
+
+        p._rerender_widget = limited_rerender
+
+    test.param.num.bounds = (0, None)
+
+    assert bounds == [(0, None)]
+    assert isinstance(first._widgets['num'], IntInput)
+    assert isinstance(second._widgets['num'], IntInput)
+
+
+def test_rerender_widget_links_step_of_new_widget():
+    class Test(param.Parameterized):
+        num = param.Range(default=(1, 2), step=1)
+
+    test = Test()
+    p = Param(test)
+    assert isinstance(p._widgets['num'], LiteralInput)
+
+    test.param.num.bounds = (0, 5)
+    assert isinstance(p._widgets['num'], RangeSlider)
+
+    test.param.num.step = 0.5
+    assert p._widgets['num'].step == 0.5
 
 
 def test_numberinput_bounds():
