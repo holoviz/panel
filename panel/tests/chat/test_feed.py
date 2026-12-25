@@ -493,6 +493,13 @@ class TestChatFeed:
         with pytest.raises(ValueError, match="Could not find a text-compatible object"):
             stream_to(layout, " world")
 
+    @pytest.mark.parametrize("payload,expected", [(b"hi", "bytes"), (bytearray(b"hi"), "bytearray")])
+    def test_serialize_recursively_byte_like(self, payload, expected):
+        from panel.chat.utils import serialize_recursively
+
+        result = serialize_recursively(payload)
+        assert result == expected
+
     async def test_undo(self, chat_feed):
         chat_feed.send("Message 1")
         chat_feed.send("Message 2")
