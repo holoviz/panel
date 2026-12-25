@@ -406,6 +406,11 @@ class TestChatMessage:
         message = ChatMessage(DataFrame(pd.DataFrame({'a': [1, 2, 3]})))
         assert message.serialize() == "DataFrame=   a\n0  1\n1  2\n2  3"
 
+    @pytest.mark.parametrize("contents", [b"hi", bytearray(b"hi"), BytesIO(b"hi")])
+    def test_serialize_byte_like(self, contents):
+        message = ChatMessage(contents)
+        assert message.serialize() == type(contents).__name__
+
     def test_repr(self):
         message = ChatMessage(object="Hello", user="User", avatar="A", reactions=["favorite"])
         assert repr(message) == "ChatMessage(object='Hello', user='User', reactions=['favorite'])"

@@ -599,7 +599,10 @@ class Gauge(ValueIndicator):
                 del props['height']
         colors = props.pop('colors', self.colors)
         if colors:
-            props['data']['series'][0]['axisLine']['lineStyle']['color'] = colors
+            # ECharts draws each color up to its threshold in list order.
+            props['data']['series'][0]['axisLine']['lineStyle']['color'] = sorted(
+                colors, key=lambda threshold: threshold[0]
+            )
         custom_opts = props.pop('custom_opts', self.custom_opts)
         if custom_opts:
             gauge = props['data']['series'][0]
@@ -1062,59 +1065,78 @@ class LinearGauge(ValueIndicator):
         return float('nan') if self.value is None else self.value
 
     @property
-    def _color_intervals(self):
+    def _clamped_value(self) -> float:
         vmin, vmax = self.bounds
         value = self._value
-        ncolors = len(self.colors) if self.colors else 1
-        interval = (vmax-vmin)
-        if math.isfinite(value):
-            fraction = value / interval
-            idx = round(fraction * (ncolors-1))
-        else:
-            fraction = 0
-            idx = 0
+        return min(max(value, vmin), vmax) if math.isfinite(value) else vmin
+
+    def _scale_fraction(self, fraction: float) -> float:
+        vmin, vmax = self.bounds
+        if fraction == 0:
+            return vmin
+        if fraction == 1:
+            return vmax
+        return vmin + fraction * (vmax - vmin)
+
+    def _le(self, a: float, b: float) -> bool:
+        vmin, vmax = self.bounds
+        return a <= b or math.isclose(a, b, rel_tol=0.0, abs_tol=1e-12 * abs(vmax - vmin))
+
+    @property
+    def _color_thresholds(self) -> list[tuple[float, str]]:
         if not self.colors:
-            intervals = [
-                (fraction, self.default_color)
-            ]
-            intervals.append((1, self._unfilled_color))
-        elif self.show_boundaries:
-            intervals = [
-                c if isinstance(c, tuple) else ((i+1)/(ncolors), c)
-                for i, c in enumerate(self.colors)
-            ]
-        else:
-            intervals = [
-                self.colors[idx] if isinstance(self.colors[0], tuple)
-                else (fraction, self.colors[idx])
-            ]
-            intervals.append((1, self._unfilled_color))
-        return intervals
+            return []
+        _, vmax = self.bounds
+        ncolors = len(self.colors)
+        thresholds = []
+        for i, c in enumerate(self.colors):
+            fraction, color = c if isinstance(c, tuple) else ((i + 1) / ncolors, c)
+            thresholds.append((self._scale_fraction(fraction), color))
+        if thresholds[-1][0] < vmax:
+            thresholds[-1] = (vmax, thresholds[-1][1])
+        return thresholds
+
+    @property
+    def _color_intervals(self) -> list[tuple[float, str]]:
+        _, vmax = self.bounds
+        clamped = self._clamped_value
+        thresholds = self._color_thresholds
+        if not thresholds:
+            return [(clamped, self.default_color), (vmax, self._unfilled_color)]
+        if self.show_boundaries:
+            return thresholds
+        color = next(
+            (clr for threshold, clr in thresholds if self._le(clamped, threshold)),
+            thresholds[-1][1],
+        )
+        return [(clamped, color), (vmax, self._unfilled_color)]
 
     def _get_data(self, properties):
-        vmin, vmax = self.bounds
+        vmin, _ = self.bounds
         value = self._value
-        interval = (vmax-vmin)
+        clamped = self._clamped_value
+        unfilled = self._unfilled_color
         colors, values = [], [vmin]
-        above = False
-        prev = None
-        for (v, color) in self._color_intervals:
-            val = v*interval
-            if val == prev:
+        above = not math.isfinite(value)
+        prev = vmin
+        for val, color in self._color_intervals:
+            if self._le(val, prev):
                 continue
-            elif val > value:
-                if not above:
+            if above:
+                color = unfilled
+            elif not self._le(val, clamped):
+                if not self._le(clamped, prev):
                     colors.append(color)
-                    values.append(value)
-                    above = True
-                color = self._unfilled_color
+                    values.append(clamped)
+                above = True
+                color = unfilled
             colors.append(color)
             values.append(val)
             prev = val
-        value = self.format.format(value=value).replace('nan', self.nan_format)
+        formatted = self.format.format(value=value).replace('nan', self.nan_format)
         return (
             {'y0': values[:-1], 'y1': values[1:], 'color': colors},
-            {'y': [self._value], 'text': [value]}
+            {'y': [value], 'text': [formatted]}
         )
 
     def _get_model(self, doc, root=None, parent=None, comm=None):
@@ -1170,7 +1192,7 @@ class LinearGauge(ValueIndicator):
             )
             wedge_params = {'y': 0.5, 'x': 'y', 'angle': np.deg2rad(180)}
             text_params = {
-                'y': -0.4, 'x': 0, 'text_align': 'left',
+                'y': -0.4, 'x': self.bounds[0], 'text_align': 'left',
                 'text_baseline': 'top'
             }
         else:
@@ -1180,7 +1202,7 @@ class LinearGauge(ValueIndicator):
             )
             wedge_params = {'x': 0.5, 'y': 'y', 'angle': np.deg2rad(90)}
             text_params = {
-                'x': -0.4, 'y': 0, 'text_align': 'left',
+                'x': -0.4, 'y': self.bounds[0], 'text_align': 'left',
                 'text_baseline': 'bottom', 'angle': np.deg2rad(90)
             }
         model.scatter(
@@ -1204,9 +1226,8 @@ class LinearGauge(ValueIndicator):
 
     def _update_axes(self, model):
         vmin, vmax = self.bounds
-        interval = (vmax-vmin)
-        if self.show_boundaries:
-            ticks = [vmin] + [v*interval for (v, _) in self._color_intervals]
+        if self.show_boundaries and self.colors:
+            ticks = list(dict.fromkeys([vmin, *(val for val, _ in self._color_thresholds)]))
         else:
             ticks = [vmin, vmax]
         ticker = FixedTicker(ticks=ticks)
@@ -1234,8 +1255,11 @@ class LinearGauge(ValueIndicator):
                 self._update_figure(model)
             elif event.name == 'bounds':
                 self._update_bounds(model)
+                self._update_axes(model)
                 self._update_renderers(model)
             elif event.name in self._data_params:
+                if event.name == 'colors' and self.show_boundaries:
+                    self._update_axes(model)
                 update_data = True
             elif event.name == 'needle_color':
                 needle_r = model.select(name='needle_renderer')
@@ -1340,11 +1364,14 @@ class Trend(SyncableData, Indicator):
             self.plot_x in getattr(self.data, 'columns', []) and
             np.issubdtype(self.data[self.plot_x].dtype, np.datetime64)
         ):
-            x_ns = self.data[self.plot_x].astype(np.int64)
+            x_ns = self.data[self.plot_x].astype(np.int64).to_numpy()
             diffs = np.diff(x_ns)
-            min_diff = diffs[diffs > 0].min() if len(diffs) else 1
+            positive_diffs = diffs[diffs > 0]
+            min_diff = positive_diffs.min() if len(positive_diffs) else 1
             processed = dict(processed)
-            processed[self.plot_x] = (x_ns - x_ns[0]) / min_diff
+            processed[self.plot_x] = (
+                (x_ns - x_ns[0]) / min_diff if len(x_ns) else x_ns.astype(float)
+            )
         return self.data, processed
 
     def _init_params(self):
