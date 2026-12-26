@@ -130,15 +130,13 @@ def _unserializable_types(values: Iterable[t.Any]) -> set[type]:
                 items: list[t.Any] = []
                 for v in matches:
                     items += [*v, *v.values()] if isinstance(v, dict) else v
-                supported = not _unserializable_types(items)
+                if _unserializable_types(items):
+                    types.add(tp)
             else:
                 # One value settles it, unless the type holds values of other types
                 nested = issubclass(tp, Collection) or is_dataclass(tp)
                 Serializer().encode(list(matches) if nested else next(matches))
-                supported = True
         except Exception:
-            supported = False
-        if not supported:
             types.add(tp)
     return types
 

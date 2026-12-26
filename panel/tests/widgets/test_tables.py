@@ -427,6 +427,19 @@ def test_table_unserializable_values_displayed_as_text(document, comm, widget, v
     document.to_json()
 
 
+@pytest.mark.parametrize('values, types', [
+    (np.array([1.5, 2.5]), set()),
+    (pd.Series(['a', 'b'], dtype='str'), set()),
+    ([1, 'a', None, dt.date(2026, 1, 1)], set()),
+    ([1, Decimal('1.5'), Status.OPEN], {Decimal, Status}),
+    ([[1], (Decimal('1.5'),)], {tuple}),
+], ids=['numbers', 'text', 'mixed', 'unserializable', 'nested'])
+def test_unserializable_types(values, types):
+    from panel.widgets.tables import _unserializable_types
+
+    assert _unserializable_types(values) == types
+
+
 def test_tabulator_unserializable_values_warning_names_types():
     with pytest.warns(PanelUserWarning, match=r"cannot serialize \(Decimal, Status\)\. It is displayed as text"):
         Tabulator(pd.DataFrame({'col': [Status.OPEN, Decimal('1.5'), 'a']}))
