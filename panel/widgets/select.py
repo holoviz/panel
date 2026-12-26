@@ -526,8 +526,9 @@ class NestedSelect(CompositeWidget):
 
         layout_kwargs = self._collect_layoutable_kwargs()
         if isinstance(self.layout, dict):
-            layout_type = self.layout.pop("type", Column)
-            layout_kwargs.update(self.layout.copy())
+            layout_config = self.layout.copy()
+            layout_type = layout_config.pop("type", Column)
+            layout_kwargs.update(layout_config)
         elif issubclass(self.layout, (ListLike, NamedListLike)):
             layout_type = self.layout
         else:

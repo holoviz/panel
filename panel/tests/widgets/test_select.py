@@ -916,6 +916,22 @@ def test_nested_select_layout_dict(document, comm):
     assert select._composite[0].ncols == 2
 
 
+def test_nested_select_layout_dict_preserved_on_options_update(document, comm):
+    layout = {"type": GridBox, "ncols": 2}
+    select = NestedSelect(
+        options={"Fruit": ["apple", "banana"], "Tree": ["oak", "pine"]},
+        levels=["Kind", "Name"],
+        layout=layout,
+    )
+    assert isinstance(select._composite[0], GridBox)
+    assert select._composite[0].ncols == 2
+
+    select.options = {"Bird": ["owl", "crow"]}
+    assert isinstance(select._composite[0], GridBox)
+    assert select._composite[0].ncols == 2
+    assert layout == {"type": GridBox, "ncols": 2}
+
+
 def test_nested_select_layout_dynamic_update(document, comm):
     options = {
         "Andrew": {
