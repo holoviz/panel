@@ -4,10 +4,80 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
-from panel.layout import Spacer, Swipe
+from panel.layout import Column, Spacer, Swipe
 from panel.tests.util import serve_component, wait_until
+from panel.widgets import Button, TextInput
 
 pytestmark = pytest.mark.ui
+
+
+def test_swipe_keyboard_bounds_and_children(page):
+    swipe = Swipe(TextInput(), 'After', width=400, start=20, end=80)
+    update = Button(label='Update')
+
+    def change(event):
+        swipe.after = 'Replaced'
+        swipe.param.update(start=10, end=90, value=35, slider_color='red', slider_width=8)
+
+    update.on_click(change)
+    serve_component(page, Column(swipe, update))
+    field = page.get_by_role('textbox')
+    field.fill('draft')
+    element = field.element_handle()
+    slider = page.get_by_role('slider', name='Swipe')
+    expect(slider).to_have_attribute('aria-valuemin', '20')
+    expect(slider).to_have_attribute('aria-valuemax', '80')
+    for key, value in [('ArrowRight', 51), ('PageDown', 41), ('End', 80), ('ArrowUp', 80), ('Home', 20)]:
+        slider.press(key)
+        expect(slider).to_have_attribute('aria-valuenow', str(value))
+    wait_until(lambda: swipe.value == 20, page)
+
+    page.get_by_text('Update').click()
+    expect(page.get_by_text('Replaced')).to_be_visible()
+    expect(slider).to_have_attribute('aria-valuemin', '10')
+    expect(slider).to_have_attribute('aria-valuemax', '90')
+    expect(slider).to_have_attribute('aria-valuenow', '35')
+    expect(slider).to_have_css('background-color', 'rgb(255, 0, 0)')
+    expect(slider).to_have_css('width', '8px')
+    expect(field).to_have_value('draft')
+    assert element.evaluate('el => el.isConnected')
+
+
+@pytest.mark.only_browser('chromium')
+def test_swipe_touch(page):
+    swipe = Swipe(Spacer(width=400, height=200), Spacer(width=400, height=200), end=70)
+    serve_component(page, swipe)
+    slider = page.locator('.swipe-container .slider')
+    box = slider.bounding_box()
+    cdp = page.context.new_cdp_session(page)
+    cdp.send('Emulation.setTouchEmulationEnabled', {'enabled': True})
+    start = {'x': box['x'] + 2, 'y': box['y'] + 50}
+    end = {'x': start['x'] + 150, 'y': start['y']}
+    for event, points in [('touchStart', [start]), ('touchMove', [end]), ('touchEnd', [])]:
+        cdp.send('Input.dispatchTouchEvent', {'type': event, 'touchPoints': points})
+    wait_until(lambda: swipe.value == 70, page)
+    expect(slider).to_have_attribute('aria-valuenow', '70')
+
+
+def test_swipe_resize_and_endpoints(page):
+    swipe = Swipe(
+        Spacer(sizing_mode='stretch_both', css_classes=['first']),
+        Spacer(sizing_mode='stretch_both', css_classes=['second']),
+        sizing_mode='stretch_both',
+    )
+    serve_component(page, swipe)
+    slider = page.get_by_role('slider')
+    slider.press('End')
+    page.set_viewport_size({'width': 640, 'height': 480})
+    for child in ('.first', '.second'):
+        expect(page.locator(child)).to_have_css('width', '640px')
+        expect(page.locator(child)).to_have_css('height', '480px')
+    expect(slider).to_be_in_viewport(ratio=1)
+    slider.press('Home')
+    expect(slider).to_have_attribute('aria-valuenow', '0')
+    expect(slider).to_be_in_viewport(ratio=1)
+    wait_until(lambda: swipe.value == 0, page)
+
 
 def test_swipe_fixed_width(page):
     before = Spacer(styles={'background': "red"}, height=400, width=800)
@@ -17,7 +87,8 @@ def test_swipe_fixed_width(page):
         after,
     )
 
-    serve_component(page, swipe)
+    reset = Button(label='Reset', on_click=lambda _: swipe.param.update(value=25))
+    serve_component(page, Column(swipe, reset))
 
     bbox = page.locator(".swipe-container").bounding_box()
 
@@ -50,7 +121,7 @@ def test_swipe_fixed_width(page):
 
     wait_until(lambda: swipe.value == 75, page)
 
-    swipe.value = 25
+    page.get_by_text('Reset').click()
 
     expect(page.locator('.swipe-container .outer').nth(0)).to_have_css(
         'clip-path', 'polygon(0% 0%, calc(25% + 5px) 0%, calc(25% + 5px) 100%, 0% 100%)'
@@ -69,7 +140,8 @@ def test_swipe_stretch_width(page):
         sizing_mode='stretch_width'
     )
 
-    serve_component(page, swipe)
+    reset = Button(label='Reset', on_click=lambda _: swipe.param.update(value=25))
+    serve_component(page, Column(swipe, reset))
 
     bbox = page.locator(".swipe-container").bounding_box()
     assert bbox['height'] == 400
@@ -100,7 +172,7 @@ def test_swipe_stretch_width(page):
 
     wait_until(lambda: swipe.value == 75, page)
 
-    swipe.value = 25
+    page.get_by_text('Reset').click()
 
     expect(page.locator('.swipe-container .outer').nth(0)).to_have_css(
         'clip-path', 'polygon(0% 0%, calc(25% + 5px) 0%, calc(25% + 5px) 100%, 0% 100%)'

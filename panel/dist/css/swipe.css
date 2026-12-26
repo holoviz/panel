@@ -1,5 +1,8 @@
 .swipe-container {
+  position: relative;
+  overflow: clip;
   display: grid;
+  height: 100%;
   grid-template-columns: 1fr;
   grid-template-rows: 1fr;
 }
@@ -10,11 +13,18 @@
 }
 
 .swipe-container .slider {
-  grid-row: 1;
-  grid-column: 1;
+  position: absolute;
   z-index: 1;
   height: 100%;
-  cursor: move;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.swipe-container .slider::before {
+  content: '';
+  position: absolute;
+  inset: 0 -10px;
 }
 
 .swipe-container .inner {
