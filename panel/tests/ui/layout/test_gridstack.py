@@ -4,6 +4,7 @@ import pytest
 pytest.importorskip("playwright")
 
 from bokeh.plotting import figure
+from param.parameterized import discard_events
 from playwright.sync_api import expect
 
 from panel import (
@@ -171,6 +172,23 @@ def test_gridstack_drag_while_adding_child(page, load_during_drag):
     expect(cell).to_have_css('left', '0px')
     _drag(page, cell, 200, 0)
     wait_until(lambda: grid.objects.get((0, 1, 1, 2)) is first, page)
+
+
+def test_gridstack_state_after_children(page):
+    grid = GridStack(width=300, height=200)
+    grid[0, 0] = 'Deferred cell'
+    positions = grid.state
+    with discard_events(grid):
+        grid.state = []
+    serve_component(page, grid)
+    page.locator('.grid-stack').wait_for(state='attached')
+    page.evaluate("""positions => {
+        const {data} = Object.values(Bokeh.index)[0].model
+        data.setv({state: positions}, {silent: true})
+        const {Signal} = Bokeh.require('core/signaling')
+        Signal.prototype.emit.call(data.properties.state.change, false)
+    }""", positions)
+    expect(page.get_by_text('Deferred cell')).to_be_visible()
 
 
 def test_gridstack_reorder_state(page):

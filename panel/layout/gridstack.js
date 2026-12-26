@@ -82,7 +82,7 @@ export function render({model, el, view}) {
   grid.on("dragstart resizestart", () => { stateAtStart = model.state })
   grid.on("dragstop resizestop", sync)
   model.on("_items", mount)
-  model.on("state", update)
+  model.on("state", () => update())
   model.on(["height", "min_height", "sizing_mode"], layout)
   model.on("allow_drag", () => grid.enableMove(model.allow_drag))
   model.on("allow_resize", () => grid.enableResize(model.allow_resize))

@@ -1,8 +1,10 @@
 import os
 import re
 
+from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 from pathlib import Path
+from threading import Event
 from urllib.parse import urljoin
 
 import bokeh
@@ -10,15 +12,17 @@ import pytest
 
 from bokeh.document import Document
 from bokeh.models import ImportedStyleSheet
+from bokeh.settings import _Unset, settings
 from packaging.version import Version
 
 from panel.config import config, panel_extension as extension
 from panel.custom import JSComponent, _BundledJSComponent
 from panel.io.resources import (
     CDN_DIST, DIST_DIR, JS_RESOURCES, JS_VERSION, PANEL_DIR, Resources,
-    bundle_resources, component_resource_path, imported_stylesheet,
-    module_tags, resolve_custom_path, resolve_resource_cdn, resolve_stylesheet,
-    set_resource_mode, stylesheet_scope,
+    bundle_resources, component_resource_path, get_resource_mode,
+    imported_stylesheet, module_tags, resolve_custom_path,
+    resolve_resource_cdn, resolve_stylesheet, set_resource_mode,
+    stylesheet_scope,
 )
 from panel.io.state import set_curdoc, state
 from panel.layout import GridStack
@@ -293,6 +297,30 @@ def test_resources_reactive_html_inline(document):
         assert resources.css_raw == [(base / 'jspanel.css').read_text(encoding='utf-8')]
 
 
+@pytest.mark.parametrize('mode', ['server', 'inline'])
+def test_overlapping_server_resource_modes(monkeypatch, mode):
+    monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'cdn')
+    monkeypatch.setattr(settings.resources, '_user_value', _Unset)
+    monkeypatch.setenv('BOKEH_RESOURCES', 'inline')
+    entered, finish = Event(), Event()
+
+    def render():
+        with set_resource_mode('server'):
+            entered.set()
+            assert finish.wait(5)
+            return settings.resources(), get_resource_mode()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with set_resource_mode(mode):
+            future = pool.submit(render)
+            assert entered.wait(5)
+        finish.set()
+        active_modes = future.result()
+    assert settings.resources() == 'inline'
+    assert get_resource_mode() == 'cdn'
+    assert active_modes == ('server', 'server')
+
+
 def test_gridstack_server(server_document):
     extension('gridstack')
     model = GridStack().get_root(server_document)
@@ -329,6 +357,7 @@ def test_gridstack_save(mode, inline, monkeypatch, jupyter_endpoint):
 
 @pytest.mark.parametrize('inline', [True, False])
 def test_gridstack_notebook_inline(document, comm, monkeypatch, jupyter_endpoint, inline):
+    monkeypatch.setattr(settings.resources, '_user_value', _Unset)
     monkeypatch.setenv('BOKEH_RESOURCES', 'inline')
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'cdn')
@@ -380,6 +409,17 @@ def test_gridstack_subclass_esm(document):
     model = CustomGridStack().get_root(document)
     assert model.bundle is None
     assert model.esm == CustomGridStack._esm
+
+
+def test_gridstack_external_bundle_cdn(document, tmp_path):
+    class ExternalGrid(GridStack):
+        _bundle = tmp_path / 'external.bundle.js'
+
+    source = 'export function render() {}'
+    ExternalGrid._bundle.write_text(source, encoding='utf-8')
+    with set_resource_mode('cdn'):
+        model = ExternalGrid().get_root(document)
+    assert model.esm.source == source
 
 
 def test_gridstack_source(document, tmp_path):

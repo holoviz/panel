@@ -1046,7 +1046,10 @@ class _BundledJSComponent(JSComponent):
         if compiled == 'compiling':
             esm = super()._render_esm(compiled)
             return f'import "{cls._esm_css}"\n' + esm if cls._esm_css else esm
-        if compiled and not server and cls._bundle_path and get_resource_mode() == 'cdn':
+        if (
+            compiled and not server and cls._bundle_path and
+            cls._bundle.is_relative_to(DIST_DIR) and get_resource_mode() == 'cdn'
+        ):
             resources = _settings.resources(default='server')
             if resources != 'inline' and (not config.inline or resources == 'cdn'):
                 return f'{CDN_DIST}{cls._bundle.relative_to(DIST_DIR).as_posix()}'
