@@ -122,7 +122,7 @@ def isdatetime(value) -> bool:
              isinstance(np.take(value, 0), datetime_types))
         )
     elif isinstance(value, list):
-        return all(isinstance(d, datetime_types) for d in value)
+        return bool(value) and all(isinstance(d, datetime_types) for d in value)
     else:
         return isinstance(value, datetime_types)
 

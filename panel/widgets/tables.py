@@ -931,6 +931,9 @@ class BaseTable(ReactiveData, Widget):
                 except TypeError:
                     # Values without an order, e.g. Enum members, sort by their text
                     col = _displayed_text(col, types)
+            # Check before fillna, which makes e.g. dates look like mixed text
+            if not hasattr(col, 'str'):
+                return col
             try:
                 return col.fillna("").str.lower()
             except Exception:
@@ -2739,6 +2742,17 @@ class Tabulator(BaseTable):
                     child_panel._cleanup(root)
                 msg['children'] = self._get_model_children(doc, root, m, comm)
             self._apply_update([], msg, m, ref)
+
+    def _apply_stream(self, ref, model, stream, rollover, data):
+        if self._filters and rollover is not None:
+            # Rollover applies to the unfiltered frame, not the displayed rows.
+            self._changing[ref] = ['data']
+            try:
+                model.source.data = data
+            finally:
+                del self._changing[ref]
+        else:
+            super()._apply_stream(ref, model, stream, rollover, data)
 
     @updating
     def _stream(self, stream, rollover=None):
