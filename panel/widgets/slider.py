@@ -430,6 +430,7 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         self.param.watch(self._update_value, 'value')
         self.param.watch(self._update_value, 'value_throttled')
         self.param.watch(self._update_style, self._style_params)
+        self.param.watch(self._update_slider_params, self._slider_style_params)
 
     def _update_options(self, *events):
         values, labels = self.values, self.labels
@@ -459,7 +460,6 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         self._jslink = self._slider.jslink(self._text, code={'value': js_code})
         self._slider.param.watch(self._sync_value, 'value')
         self._slider.param.watch(self._sync_value, 'value_throttled')
-        self.param.watch(self._update_slider_params, self._slider_style_params)
         self._text.value = label
         self._composite[1] = self._slider
 

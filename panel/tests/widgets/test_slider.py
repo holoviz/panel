@@ -491,6 +491,18 @@ def test_discrete_slider(document, comm):
         assert widget.value == 1
 
 
+def test_discrete_slider_options_do_not_accumulate_watchers():
+    slider = DiscreteSlider(options=[1, 2])
+    initial_count = len(slider.param.watchers['disabled']['value'])
+
+    slider.options = [1, 2, 3]
+    slider.options = [1, 3]
+
+    assert len(slider.param.watchers['disabled']['value']) == initial_count
+    slider.disabled = True
+    assert slider._slider.disabled
+
+
 def test_discrete_slider_label_update(document, comm):
     discrete_slider = DiscreteSlider(label='DiscreteSlider', value=1,
                                      options=[0.1, 1, 10, 100])
