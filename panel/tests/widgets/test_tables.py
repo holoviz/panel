@@ -8,7 +8,9 @@ import threading
 import warnings
 import weakref
 
+from dataclasses import dataclass
 from decimal import Decimal
+from enum import Enum
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -34,6 +36,7 @@ from panel.models.tabulator import (
 from panel.tests.util import (
     async_wait_until, mpl_available, serve_and_request, wait_until,
 )
+from panel.util.warnings import PanelUserWarning
 from panel.widgets import (
     Button, IntSlider, MultiChoice, Select, TextInput,
 )
@@ -363,6 +366,233 @@ def test_tabulator_mixed_nat_datetime_serializes():
     payload = ser.encode(data)
 
     serialize_json(payload)
+
+
+class Status(Enum):
+    OPEN = 1
+    DONE = 2
+
+
+class Shape:
+    """Has a text representation but no order, like a shapely geometry."""
+
+    def __init__(self, wkt):
+        self.wkt = wkt
+
+    def __str__(self):
+        return self.wkt
+
+
+@dataclass
+class Price:
+    amount: object
+
+
+def warns_displayed_as_text(column):
+    return pytest.warns(PanelUserWarning, match=f"The '{column}' column contains values Bokeh cannot serialize")
+
+
+def editor_types(model):
+    return {
+        c.field: c.editor['type'] if isinstance(c.editor, dict) else type(c.editor).__name__
+        for c in model.columns
+    }
+
+
+@pytest.mark.parametrize('widget', [DataFrame, Tabulator])
+@pytest.mark.parametrize('values, text', [
+    (pd.cut([5, 25], [0, 18, 40]), ['(0, 18]', '(18, 40]']),
+    (pd.interval_range(0, 2), ['(0, 1]', '(1, 2]']),
+    ([Decimal('1.50'), None], ['1.50', None]),
+    ([Status.OPEN, Status.DONE], ['Status.OPEN', 'Status.DONE']),
+    ([Shape('POINT (0 1)'), 'a'], ['POINT (0 1)', 'a']),
+    ([[1], [Decimal('2')]], ['[1]', "[Decimal('2')]"]),
+    ([{'a': 1}, {'a': [Decimal('2')]}], ["{'a': 1}", "{'a': [Decimal('2')]}"]),
+    ([1j, 2j], ['1j', '2j']),
+    ([Price(1), Price(Decimal('2'))], ['Price(amount=1)', "Price(amount=Decimal('2'))"]),
+    ([np.array([1]), np.array([Decimal('2')])], ['[1]', "[Decimal('2')]"]),
+], ids=['cut', 'interval', 'decimal', 'enum', 'object', 'list', 'dict', 'complex', 'dataclass', 'array'])
+def test_table_unserializable_values_displayed_as_text(document, comm, widget, values, text):
+    df = pd.DataFrame({'n': [1, 2], 'col': values})
+    original = df.copy()
+
+    with warns_displayed_as_text('col'):
+        table = widget(df)
+    model = table.get_root(document, comm)
+
+    assert list(model.source.data['col']) == text
+    assert editor_types(model) == {'index': 'CellEditor', 'n': 'IntEditor', 'col': 'CellEditor'}
+    pd.testing.assert_frame_equal(table.value, original)
+    document.add_root(model)
+    document.to_json()
+
+
+@pytest.mark.parametrize('values, types', [
+    (np.array([1.5, 2.5]), set()),
+    (pd.Series(['a', 'b'], dtype='str'), set()),
+    ([1, 'a', None, dt.date(2026, 1, 1)], set()),
+    ([1, Decimal('1.5'), Status.OPEN], {Decimal, Status}),
+    ([[1], (Decimal('1.5'),)], {tuple}),
+], ids=['numbers', 'text', 'mixed', 'unserializable', 'nested'])
+def test_unserializable_types(values, types):
+    from panel.widgets.tables import _unserializable_types
+
+    assert _unserializable_types(values) == types
+
+
+def test_tabulator_unserializable_values_warning_names_types():
+    with pytest.warns(PanelUserWarning, match=r"cannot serialize \(Decimal, Status\)\. It is displayed as text"):
+        Tabulator(pd.DataFrame({'col': [Status.OPEN, Decimal('1.5'), 'a']}))
+
+
+def test_tabulator_unserializable_index_displayed_as_text(document, comm):
+    table = Tabulator(pd.DataFrame({'n': [1, 2]}, index=pd.interval_range(0, 2)))
+    model = table.get_root(document, comm)
+
+    assert list(model.source.data['index']) == ['(0, 1]', '(1, 2]']
+
+
+def test_tabulator_serializable_objects_not_converted(document, comm):
+    data = {
+        'date': [dt.date(2026, 1, 1), None], 'mixed': ['a', 1.5], 'na': [pd.NA, 1],
+        'list': [[1, 'a'], []], 'dict': [{'a': [1]}, {}],
+    }
+    table = Tabulator(pd.DataFrame(data, dtype=object))
+    model = table.get_root(document, comm)
+
+    for col in ('mixed', 'na', 'list', 'dict'):
+        assert list(model.source.data[col]) == data[col]
+    assert 'CellEditor' not in [editor_types(model)[col] for col in data]
+
+
+@pytest.mark.parametrize('pagination', [None, 'local', 'remote'])
+def test_tabulator_edit_keeps_unserializable_values(document, comm, pagination):
+    price = [Decimal('1.50'), None, Decimal('20')]
+    with warns_displayed_as_text('price'):
+        table = Tabulator(
+            pd.DataFrame({'n': [1, 2, 3], 'price': price}), pagination=pagination, page_size=2
+        )
+    model = table.get_root(document, comm)
+
+    # The frontend returns all columns after an edit
+    data = {col: list(values) for col, values in model.source.data.items()}
+    data['n'][0] = 10
+    table._process_events({'data': data})
+
+    assert table.value['n'].tolist() == [10, 2, 3]
+    assert table.value['price'].tolist() == price
+
+
+def test_tabulator_edit_with_number_filter_on_unserializable_values(document, comm):
+    with warns_displayed_as_text('price'):
+        table = Tabulator(
+            pd.DataFrame({'n': [1, 2], 'price': [Decimal('9'), Decimal('10')]}), pagination='remote'
+        )
+    model = table.get_root(document, comm)
+    table.filters = [{'field': 'price', 'type': '>=', 'value': 10}]
+    assert list(model.source.data['price']) == ['10']
+
+    data = {col: list(values) for col, values in model.source.data.items()}
+    data['n'][0] = 20
+    table._process_events({'data': data})
+
+    assert table.value['n'].tolist() == [1, 20]
+
+
+def test_tabulator_stream_unserializable_values(document, comm):
+    table = Tabulator(pd.DataFrame({'price': pd.Series([], dtype=object)}))
+    model = table.get_root(document, comm)
+    assert editor_types(model)['price'] == 'StringEditor'
+
+    with warns_displayed_as_text('price'):
+        table.stream({'price': [Decimal('1.50')]})
+
+    assert list(model.source.data['price']) == ['1.50']
+    assert table.value['price'].tolist() == [Decimal('1.50')]
+    assert editor_types(model)['price'] == 'CellEditor'
+
+
+def test_tabulator_stream_to_read_only_column_keeps_columns(document, comm):
+    with warns_displayed_as_text('price'):
+        table = Tabulator(pd.DataFrame({'price': [Decimal('1.50')]}))
+    model = table.get_root(document, comm)
+    column = model.columns[-1]
+
+    table.stream({'price': [Decimal('2')]})
+
+    # New columns would make the frontend rebuild the table
+    assert model.columns[-1] is column
+
+
+def test_tabulator_stream_unserializable_values_to_multiple_views():
+    with warns_displayed_as_text('price'):
+        table = Tabulator(pd.DataFrame({'price': [Decimal('1.50')]}))
+    models = [table.get_root(Document()) for _ in range(2)]
+
+    table.stream({'price': [Decimal('2')]})
+
+    for model in models:
+        assert list(model.source.data['price']) == ['1.50', '2']
+
+
+@pytest.mark.parametrize('patch, text', [
+    ((0, Status.OPEN), ['Status.OPEN', 'b', 'c']),
+    ((slice(0, 2), [Status.OPEN, Status.DONE]), ['Status.OPEN', 'Status.DONE', 'c']),
+], ids=['scalar', 'slice'])
+def test_tabulator_patch_unserializable_values(document, comm, patch, text):
+    table = Tabulator(pd.DataFrame({'col': ['a', 'b', 'c'], 'other': ['a', 'b', 'c']}, dtype=object))
+    model = table.get_root(document, comm)
+
+    with warns_displayed_as_text('col'):
+        table.patch({'col': [patch]})
+
+    assert list(model.source.data['col']) == text
+    assert table.value['col'].iloc[0] is Status.OPEN
+    assert editor_types(model) == {'index': 'CellEditor', 'col': 'CellEditor', 'other': 'StringEditor'}
+
+
+def test_tabulator_replaced_value_updates_read_only_columns(document, comm):
+    table = Tabulator(pd.DataFrame({'price': [1.5, 2.5]}))
+    model = table.get_root(document, comm)
+
+    with warns_displayed_as_text('price'):
+        table.value = pd.DataFrame({'price': [Decimal('1.5'), Decimal('2.5')]})
+    assert editor_types(model)['price'] == 'CellEditor'
+
+    table.value = pd.DataFrame({'price': [1.5, 2.5]})
+    assert editor_types(model)['price'] == 'NumberEditor'
+
+
+@pytest.mark.parametrize('values, order', [
+    ([Decimal('10'), None, Decimal('9')], [2, 0, 1]),
+    ([Status.OPEN, Status.DONE, None], [2, 1, 0]),
+], ids=['by-value', 'by-text'])
+def test_tabulator_sort_unserializable_values(values, order):
+    with warns_displayed_as_text('col'):
+        table = Tabulator(
+            pd.DataFrame({'col': values}), pagination='remote', sorters=[{'field': 'col', 'dir': 'asc'}]
+        )
+
+    assert table.current_view.index.tolist() == order
+
+
+@pytest.mark.parametrize('op, value, rows', [
+    ('like', '.5', [0]),
+    ('starts', '9', [1]),
+    ('=', '9', [1]),
+    ('in', ['9', '10.5'], [0, 1]),
+    ('>=', 10, [0]),
+    ('=', 9, [1]),
+])
+def test_tabulator_header_filter_unserializable_values(op, value, rows):
+    with warns_displayed_as_text('price'):
+        table = Tabulator(
+            pd.DataFrame({'price': [Decimal('10.5'), Decimal('9'), Decimal('8')]}), pagination='remote'
+        )
+
+    table.filters = [{'field': 'price', 'type': op, 'value': value}]
+
+    assert table.current_view.index.tolist() == rows
 
 
 def test_tabulator_update_none_value(document, comm, df_mixed):
@@ -4924,6 +5154,7 @@ def test_tabulator_sort_strings_case_insensitive_with_ties():
     (Decimal('2'), Decimal('10'), Decimal('30')),
     (2, 10, 30),
 ], ids=['date', 'time', 'decimal', 'int'])
+@pytest.mark.filterwarnings("ignore:The 'a' column contains values Bokeh cannot serialize")
 def test_tabulator_sort_object_column_with_missing(low, mid, high):
     df = pd.DataFrame({'a': pd.Series([high, low, None, mid], dtype=object), 'n': range(4)})
     table = Tabulator(df, sorters=[{'field': 'a', 'dir': 'asc'}])

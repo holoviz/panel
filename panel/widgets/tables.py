@@ -8,8 +8,11 @@ import typing as t
 import uuid
 import weakref
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import (
+    Callable, Collection, Iterable, Iterator, Mapping, Sequence,
+)
 from contextlib import contextmanager
+from dataclasses import is_dataclass
 from functools import partial
 from types import FunctionType, MethodType
 
@@ -51,7 +54,7 @@ from ..util.dataframe import (
     to_narwhals,
 )
 from ..util.parameters import get_method_owner, watch_ref_weakly, watch_weakly
-from ..util.warnings import deprecated, warn
+from ..util.warnings import PanelUserWarning, deprecated, warn
 from .base import Widget
 from .button import Button
 from .input import TextInput
@@ -106,6 +109,43 @@ def _convert_datetime_array_ignore_list(v):
     if isinstance(v, np.ndarray):
         return convert_datetime_array(v)
     return v
+
+# Types Bokeh always serializes, any other type has to be tried
+_SERIALIZABLE_TYPES = frozenset({type(None), bool, int, float, str, bytes})
+
+def _unserializable_types(values: Iterable[t.Any]) -> set[type]:
+    """
+    Returns the types in a column which Bokeh cannot serialize,
+    e.g. Decimal, Enum or pandas Interval.
+    """
+    dtype = getattr(values, 'dtype', None)
+    if dtype is not None and (dtype.kind not in 'Oc' or dtype.type is str):
+        return set()
+    types = set()
+    for tp in set(map(type, values)) - _SERIALIZABLE_TYPES:
+        matches: Iterator[t.Any] = (v for v in values if type(v) is tp)
+        try:
+            if issubclass(tp, (list, tuple, set, dict)):
+                # Looking at the types of the items is faster than encoding them
+                items: list[t.Any] = []
+                for v in matches:
+                    items += [*v, *v.values()] if isinstance(v, dict) else v
+                if _unserializable_types(items):
+                    types.add(tp)
+            else:
+                # One value settles it, unless the type holds values of other types
+                nested = issubclass(tp, Collection) or is_dataclass(tp)
+                Serializer().encode(list(matches) if nested else next(matches))
+        except Exception:
+            types.add(tp)
+    return types
+
+def _displayed_text(col: pd.Series | pd.Index, types: set[type]) -> pd.Series | pd.Index:
+    """
+    Replaces the values of the given types with the text the frontend
+    displays for them.
+    """
+    return col.astype(object).map(lambda v: str(v) if type(v) in types else v)
 
 def _is_missing(value) -> bool:
     if value is None:
@@ -393,6 +433,9 @@ class BaseTable(ReactiveData, Widget):
         self._filters = []
         self._filter_watchers = {}
         self._edited_indexes = []
+        # Columns sent as text and those the current column definitions lock
+        self._text_columns: frozenset[str] = frozenset()
+        self._locked_columns: frozenset[str] = frozenset()
         super().__init__(value=value, **params)
         self._internal_callbacks.extend([
             self.param.watch(self._setup_on_change, ['editors', 'formatters']),
@@ -585,6 +628,7 @@ class BaseTable(ReactiveData, Widget):
         return col_names
 
     def _get_columns(self) -> list[TableColumn]:
+        self._locked_columns = self._text_columns
         if self.value is None:
             return []
 
@@ -607,7 +651,8 @@ class BaseTable(ReactiveData, Widget):
         mixed_index = self._mixed_index
         for col in col_names:
             kind, is_datetime, date_only = self._column_kind(df, col)
-            if mixed_index and col in indexes:
+            is_text = self._field_name(col) in self._text_columns
+            if is_text or (mixed_index and col in indexes):
                 kind, is_datetime, date_only = 'O', False, False
             col_kwargs: dict[str, t.Any] = {}
             editor: CellEditor
@@ -628,7 +673,7 @@ class BaseTable(ReactiveData, Widget):
                 if isinstance(editor, CellEditor):
                     editor = clone_model(editor)
 
-            if col in indexes or editor is None:
+            if col in indexes or editor is None or is_text:
                 editor = CellEditor() # type: ignore[abstract]
 
             if formatter is None or isinstance(formatter, (dict, str, JSCode)):
@@ -768,12 +813,51 @@ class BaseTable(ReactiveData, Widget):
 
     @updating
     def _update_cds(self, *events: param.parameterized.Event):
+        if any(e.obj is self and e.name == 'value' for e in events):
+            self._text_columns = frozenset()
         self._processed, data = self._get_data()
         self._data = {k: _convert_datetime_array_ignore_list(v) for k, v in data.items()}
         named_events = {e.name: e for e in events}
         msg = {'data': self._data}
         for ref, (m, _) in self._models.copy().items():
             self._apply_update(named_events, msg, m.source, ref)
+        self._sync_locked_columns()
+
+    def _sync_locked_columns(self) -> None:
+        """
+        Updates the column definitions if the data that was sent changed
+        which columns are displayed as text and cannot be edited.
+        """
+        if self._text_columns == self._locked_columns:
+            return
+        for ref, (m, _) in self._models.copy().items():
+            self._apply_update({}, {'columns': self._get_columns()}, m, ref)
+
+    def _stream(self, stream, rollover=None):
+        super()._stream(stream, rollover)
+        self._sync_locked_columns()
+
+    def _patch(self, patch):
+        def to_text(ind, value, col):
+            if isinstance(ind, slice) and isinstance(value, Collection):
+                return self._stringify(value, col)
+            return self._stringify([value], col)[0]
+
+        super()._patch({
+            col: [(ind, to_text(ind, value, col)) for ind, value in values]
+            for col, values in patch.items()
+        })
+        self._sync_locked_columns()
+
+    def _process_events(self, events: dict[str, t.Any]) -> None:
+        if 'data' in events:
+            # The frontend returns every column after an edit, so columns sent
+            # as text are skipped to not replace the values they stand for.
+            events['data'] = {
+                col: values for col, values in events['data'].items()
+                if col not in self._text_columns
+            }
+        super()._process_events(events)
 
     def _process_param_change(self, params):
         if 'disabled' in params:
@@ -838,6 +922,13 @@ class BaseTable(ReactiveData, Widget):
             # - strings's case isn't taken into account
             if col.dtype.kind not in 'SUO':
                 return col
+            if types := _unserializable_types(col):
+                try:
+                    min(col.dropna(), default=None)
+                    return col
+                except TypeError:
+                    # Values without an order, e.g. Enum members, sort by their text
+                    col = _displayed_text(col, types)
             # Check before fillna, which makes e.g. dates look like mixed text
             if not hasattr(col, 'str'):
                 return col
@@ -1042,7 +1133,11 @@ class BaseTable(ReactiveData, Widget):
             # text and leave equality and range filters on the original dtype.
             if op == 'regex':
                 raise ValueError("Regex filtering not supported.")
-            if op in {'like', 'starts', 'ends', 'keywords'}:
+            is_text_filter = op in {'like', 'starts', 'ends', 'keywords'}
+            is_number = all(isinstance(v, (int, float)) for v in (val if isinstance(val, list) else [val]))
+            if (is_text_filter or not is_number) and (types := _unserializable_types(col)):
+                col = _displayed_text(col, types)
+            if is_text_filter:
                 if col.dtype.kind not in 'SUO':
                     col = col.astype('string')
                 if not isinstance(val, str):
@@ -1209,11 +1304,35 @@ class BaseTable(ReactiveData, Widget):
                 import pandas as pd
                 if isinstance(df[col].dtype, pd.StringDtype):
                     values[df[col].isna()] = None
+                    return values
                 elif values.dtype.kind in 'iu' and isinstance(df[col].dtype, pd.api.extensions.ExtensionDtype):
                     # Nullable integers must be representable as NaN on the
                     # frontend so that cells can be cleared even if no NA is present
                     values = values.astype('float64')
-        return values
+        return self._stringify(values, col)
+
+    def _stringify(self, values: TDataColumn, col: str) -> TDataColumn:
+        """
+        Replaces values Bokeh cannot serialize with text and keeps track
+        of the column, since its original values can no longer be edited.
+        """
+        types = _unserializable_types(values)
+        if not types:
+            return values
+        field = self._field_name(col)
+        if field in self._renamed_cols and field not in self.indexes and field not in self._text_columns:
+            self._text_columns |= {field}
+            names = ', '.join(sorted(tp.__name__ for tp in types))
+            warn(
+                f"The {field!r} column contains values Bokeh cannot serialize ({names}). "
+                "It is displayed as text and cannot be edited.", PanelUserWarning
+            )
+        # Streaming extends a list in place, even if several views share it
+        text = values.astype(object) if isinstance(values, np.ndarray) else list(values)
+        for i, value in enumerate(values):
+            if type(value) in types:
+                text[i] = str(value)
+        return text
 
     def _get_data(self) -> tuple[pd.DataFrame, DataDict]:
         return self._process_df_and_convert_to_cds(self.value)
