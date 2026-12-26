@@ -460,6 +460,164 @@ def test_tabulator_multi_index_remote_pagination(document, comm):
     assert np.array_equal(model.source.data['C'], np.array(['foo1', 'foo2', 'foo3']))
 
 
+@pytest.mark.parametrize('pagination', [None, 'local', 'remote'])
+@pytest.mark.parametrize('labels', [
+    [('value', 'A'), ('value', 'B')],
+    [('a_b', 'c'), ('a', 'b_c')],
+    [(1, 2), (1, 3)],
+])
+def test_tabulator_flattened_multi_index_columns(document, comm, pagination, labels):
+    columns = pd.MultiIndex.from_tuples(labels).to_flat_index()
+    df = pd.DataFrame([[0, 1], [50, 51]], columns=columns)
+    table = Tabulator(df, pagination=pagination)
+
+    model = table.get_root(document, comm)
+
+    first, second = model.columns[1:]
+    assert model.configuration['columns'][1]['title'] == str(labels[0][0])
+    assert first.title == str(labels[0][-1])
+    assert list(model.source.data[first.field]) == [0, 50]
+    assert list(model.source.data[second.field]) == [1, 51]
+
+
+@pytest.mark.parametrize(('label', 'reserved'), [(('value', 'A'), 'value_A'), (('level', '0'), 'index')])
+def test_tabulator_flattened_column_name_collision(document, comm, label, reserved):
+    field = '_'.join(label)
+    df = pd.DataFrame([[1, 2, 3, 4]], columns=[label, reserved, str(label), field + '_'])
+    table = Tabulator(df, show_index=False)
+    model = table.get_root(document, comm)
+
+    assert [model.source.data[c.field][0] for c in model.columns] == [1, 2, 3, 4]
+    assert [c.field for c in model.columns[1:]] == list(df.columns[1:])
+    assert list(model.source.data['level_0' if reserved == 'index' else 'index']) == [0]
+
+    table.value = df.iloc[:, :1]
+    assert model.columns[0].field == field
+    assert list(model.source.data[field]) == [1]
+
+
+@pytest.mark.parametrize('page_size', [1, 2])
+@pytest.mark.parametrize(('field', 'position'), [('normal', 1), ('value_A', 0)])
+def test_tabulator_flattened_remote_patch(document, comm, page_size, field, position):
+    df = pd.DataFrame([[1, 2], [3, 4], [5, 6]], columns=[('value', 'A'), 'normal'], index=[7, 9, 12])
+    expected = df.copy()
+    expected.iloc[0, position] = 99
+    table = Tabulator(df, pagination='remote', page_size=page_size)
+    model = table.get_root(document, comm)
+
+    model.source.patch({field: [(0, 99)]})
+
+    pd.testing.assert_frame_equal(df, expected)
+    pd.testing.assert_frame_equal(table._processed, expected)
+
+
+@pytest.mark.parametrize('timestamps', [False, True])
+def test_tabulator_flattened_remote_patch_precision(document, comm, timestamps):
+    values = (
+        pd.date_range('2024-01-01', periods=3, tz='America/New_York') if timestamps
+        else pd.array([2**60 + 1, 2, 3], dtype='Int64')
+    )
+    df = pd.DataFrame({'value': values, 'normal': [4, 5, 6]})
+    df.columns = [('value', 'A'), 'normal']
+    expected = df.copy()
+    table = Tabulator(df, pagination='remote', page_size=2)
+    model = table.get_root(document, comm)
+
+    model.source.patch({'normal': [(0, 99)]})
+    expected.iloc[0, 1] = 99
+    pd.testing.assert_frame_equal(df, expected, check_exact=True)
+
+    replacement = (
+        int((values[2].tz_localize(None) - pd.Timestamp('1970-01-01')) // pd.Timedelta('1ms'))
+        if timestamps else 42
+    )
+    model.source.patch({'value_A': [(1, replacement)]})
+    expected.iloc[1, 0] = values[2] if timestamps else 42
+    pd.testing.assert_frame_equal(df, expected, check_exact=True)
+    pd.testing.assert_frame_equal(table._processed, expected, check_exact=True)
+
+
+def test_tabulator_flattened_remote_header_filter_patch(document, comm):
+    df = pd.DataFrame([[1, 2], [3, 4], [5, 6]], columns=[('value', 'A'), 'normal'])
+    expected = df.copy()
+    table = Tabulator(df, pagination='remote', page_size=2, header_filters=True)
+    model = table.get_root(document, comm)
+    table.filters = [{'field': 'value_A', 'type': '=', 'value': 3}]
+    assert len(table._processed) == 1
+    assert list(model.source.data['normal']) == [4]
+
+    model.source.patch({'normal': [(0, 99)]})
+    expected.iloc[1, 1] = 99
+    pd.testing.assert_frame_equal(df, expected)
+    pd.testing.assert_frame_equal(table._processed, expected.iloc[[1]])
+
+
+def test_tabulator_flattened_remote_patch_second_page(document, comm):
+    index = pd.date_range('2024-01-01', periods=3, tz='UTC')
+    df = pd.DataFrame([[1], [2], [3]], columns=[('value', 'A')], index=index)
+    expected = df.copy()
+    expected.iloc[2, 0] = 99
+    table = Tabulator(df, pagination='remote', page_size=2, page=2)
+    model = table.get_root(document, comm)
+
+    edits = []
+    table.on_edit(edits.append)
+    table._process_event(TableEditEvent(model, 'value_A', 0, value=99, old=3))
+    assert not edits
+    model.source.patch({'value_A': [(0, 99)]})
+
+    pd.testing.assert_frame_equal(df, expected)
+    pd.testing.assert_frame_equal(table._processed, expected)
+    assert [(e.column, e.row, e.old, e.value) for e in edits] == [('value_A', 2, 3, 99)]
+    assert table._pending_edits == {}
+
+
+@pd_old
+def test_tabulator_flattened_style_reset_index(document, comm):
+    index = pd.MultiIndex.from_tuples([('x', 1)], names=['group', 'pos'])
+    columns = pd.MultiIndex.from_tuples([('value', 'A')])
+    table = Tabulator(pd.DataFrame([[1]], index=index, columns=columns))
+    table.style.map(lambda v: 'color: red')
+
+    model = table.get_root(document, comm)
+
+    assert model.cell_styles['data'][0]['group_'] == [('color', 'red')]
+    assert model.cell_styles['data'][0]['value_A'] == [('color', 'red')]
+
+
+def test_tabulator_flattened_group_key(document, comm):
+    index = pd.MultiIndex.from_tuples([('x', 1), ('y', 2)], names=['g_a', 'pos'])
+    df = pd.DataFrame([[3], [4]], index=index, columns=[('g', 'a')])
+    table = Tabulator(df, hierarchical=True)
+    model = table.get_root(document, comm)
+
+    assert list(model.source.data['g_a']) == ['x', 'y']
+    assert list(model.source.data['g_a_']) == [3, 4]
+
+
+def test_tabulator_flattened_row_position(document, comm):
+    table = Tabulator(pd.DataFrame([[42]], columns=[('', 'index')]))
+    model = table.get_root(document, comm)
+
+    assert model.columns[-1].field == '_index_'
+    assert list(model.source.data['_index_']) == [42]
+
+
+def test_tabulator_flattened_replace_headers(document, comm):
+    table = Tabulator(pd.DataFrame([[1, 2]], columns=[('g', 'a'), 'g_a']), show_index=False)
+    model = table.get_root(document, comm)
+    assert model.columns[0].title == 'a'
+
+    table.value = pd.DataFrame([[3, 4]], columns=['g_a_', ('g', 'a')])
+
+    assert [(c.field, c.title) for c in model.columns] == [('g_a_', 'g_a_'), ('g_a', 'a')]
+    assert [model.source.data[c.field][0] for c in model.columns] == [3, 4]
+    first, group = model.configuration['columns']
+    assert first['field'] == 'g_a_'
+    assert group['title'] == 'g'
+    assert group['columns'][0]['field'] == 'g_a'
+
+
 def test_tabulator_multi_index_columns(document, comm):
     level_1 = ['A', 'A', 'A', 'B', 'B', 'B']
     level_2 = ['one', 'one', 'two', 'two', 'three', 'three']

@@ -390,6 +390,7 @@ class BaseTable(ReactiveData, Widget):
 
     def __init__(self, value=None, **params):
         self._renamed_cols = {}
+        self._tuple_fields = {}
         self._filters = []
         self._filter_watchers = {}
         self._edited_indexes = []
@@ -510,18 +511,29 @@ class BaseTable(ReactiveData, Widget):
 
     @param.depends('value', 'show_index', watch=True, on_init=True)
     def _compute_renamed_cols(self):
+        self._tuple_fields.clear()
         if self.value is None:
             self._renamed_cols.clear()
             return
-        self._renamed_cols = {
-            self._field_name(col): col for col in self._get_fields()
-        }
+        fields = self._get_fields()
+        reserved = {'_index', *map(str, self._get_index_names())}
+        self._renamed_cols = {str(col): col for col in fields if not isinstance(col, tuple)}
+        for col in fields:
+            if not isinstance(col, tuple):
+                continue
+            name = '_'.join(map(str, col))
+            if self.value.columns.nlevels == 1:
+                while name in self._renamed_cols or name in reserved:
+                    name += '_'
+            self._tuple_fields[col] = name
+            self._renamed_cols[name] = col
 
-    @staticmethod
-    def _field_name(col):
-        if str(col) == col:
-            return col
-        return '_'.join(col) if isinstance(col, tuple) else str(col)
+    def _field_name(self, col):
+        if not isinstance(col, tuple):
+            return str(col)
+        if col in self._tuple_fields:
+            return self._tuple_fields[col]
+        return '_'.join(map(str, col))
 
     def _reset_selection(self, event):
         if 'selectable' in self.param and not self.selectable:
@@ -678,8 +690,8 @@ class BaseTable(ReactiveData, Widget):
             else:
                 col_kwargs['width'] = 0
 
-            col_name = '_'.join(col) if isinstance(col, tuple) else col
-            title = self.titles.get(col, str(col_name))
+            col_name = self._field_name(col)
+            title = self.titles.get(col, col_name)
             if col in indexes and len(indexes) > 1 and self.hierarchical:
                 title = 'Index: {}'.format(' | '.join(indexes))
             elif col in self.indexes and col.startswith('level_'):
@@ -688,7 +700,7 @@ class BaseTable(ReactiveData, Widget):
             if formatter:
                 col_kwargs["formatter"] = formatter
 
-            column = TableColumn(field=str(col_name), title=title,
+            column = TableColumn(field=col_name, title=title,
                                  editor=editor, **col_kwargs)
             columns.append(column)
         return columns
@@ -802,9 +814,10 @@ class BaseTable(ReactiveData, Widget):
 
     def _update_columns(self, event: param.parameterized.Event, model: Model):
         fields = [self._field_name(col) for col in self._get_fields()]
-        if event.name == 'value' and [c.field for c in model.columns] == fields:
-            # Skip column update if the data has changed but the columns
-            # have not
+        if (event.name == 'value' and event.old is not None and event.old is not param.Undefined and
+            event.new is not None and
+            [c.field for c in model.columns] == fields and
+            column_names(event.old) == column_names(event.new)):
             return
         model.columns = self._get_columns()
 
@@ -1019,7 +1032,10 @@ class BaseTable(ReactiveData, Widget):
             col_name = filt['field']
             op = filt['type']
             val = filt['value']
-            if col_name in df.columns:
+            orig_col = self._renamed_cols.get(col_name, col_name)
+            if orig_col in df.columns:
+                col = df[orig_col]
+            elif col_name in df.columns:
                 col = df[col_name]
             elif col_name in self.indexes:
                 if len(self.indexes) == 1:
@@ -1073,7 +1089,7 @@ class BaseTable(ReactiveData, Widget):
             elif op == 'ends':
                 filters.append(col.str.lower().str.endswith(val.lower()))
             elif op == 'keywords':
-                col_def = filt_def.get(col_name)
+                col_def = filt_def.get(col_name, filt_def.get(orig_col))
                 if not isinstance(col_def, dict):
                     col_def = {}
                 match_all = col_def.get('matchAll', False)
@@ -1256,7 +1272,7 @@ class BaseTable(ReactiveData, Widget):
         data = indexed_column_data(df.reset_index() if len(indexes) > 1 else df)
         if not self.show_index and len(indexes) > 1:
             data = {k: v for k, v in data.items() if k not in indexes}
-        return df, {k if isinstance(k, str) else str(k): self._process_column(v, k, df) for k, v in data.items()}
+        return df, {self._field_name(k): self._process_column(v, k, df) for k, v in data.items()}
 
     def _update_column(self, column: str, array: TDataColumn):
         if is_indexless(self.value):
@@ -1292,7 +1308,10 @@ class BaseTable(ReactiveData, Widget):
 
     @property
     def indexes(self):
-        if self.value is None or not self.show_index or not has_index(self.value):
+        return self._get_index_names() if self.show_index else []
+
+    def _get_index_names(self):
+        if self.value is None or not has_index(self.value):
             return []
         import pandas as pd
         if isinstance(self.value.index, pd.MultiIndex):
@@ -2327,6 +2346,16 @@ class Tabulator(BaseTable):
                 return
         model.configuration = self._get_configuration(model.columns)
 
+    def _get_old_column(self, raw, col):
+        column = super()._get_old_column(raw, col)
+        if self.pagination != 'remote':
+            return column
+        nrows = self.page_size or self.initial_page_size
+        start = (self.page-1)*nrows
+        if is_indexless(raw):
+            return column[start:start+nrows]
+        return column.iloc[start:start+nrows]
+
     def _process_data(self, data):
         # Extending _process_data to cover the case when header filters are
         # active and a cell is edited. In that case the data received from the
@@ -2411,7 +2440,7 @@ class Tabulator(BaseTable):
         if len(indexes) > 1:
             page_df = page_df.reset_index()
         data = indexed_column_data(page_df).items()
-        return df, {k if isinstance(k, str) else str(k): self._process_column(v, k, page_df) for k, v in data}
+        return df, {self._field_name(k): self._process_column(v, k, page_df) for k, v in data}
 
     def _get_style_data(self, recompute=True):
         if not has_index(self.value) or self.style is None or self.value.empty:
@@ -2786,7 +2815,7 @@ class Tabulator(BaseTable):
             indices = []
             if indexed:
                 index = self.value.iloc[self.selection].index
-                for ind in index.values:
+                for ind in index:
                     try:
                         iloc = self._processed.index.get_loc(ind)
                         self._validate_iloc(ind, iloc)
@@ -2827,22 +2856,32 @@ class Tabulator(BaseTable):
         if remote:
             nrows = self.page_size or self.initial_page_size
             start = (self.page - 1) * nrows
-            index = self._processed.iloc[start:start+nrows].index.values
+            row_index = self._processed.iloc[start:start+nrows].index
         else:
-            index = self._processed.index.values
-        if len(index) != len(array):
+            row_index = self._processed.index
+        if len(row_index) != len(array):
             # Data sent for the table before its value was replaced cannot
             # be mapped onto the current rows.
             return
 
+        flat_tuple = isinstance(column, tuple) and self.value.columns.nlevels == 1
         with _stringdtype_error(self.value, column, array):
-            self.value.loc[index, column] = array
+            if flat_tuple:
+                # .loc interprets a flat tuple as multiple column labels.
+                rows = self.value.index.get_indexer_for(row_index)
+                if (rows < 0).any():
+                    raise KeyError(row_index[rows < 0])
+                self.value.iloc[rows, self.value.columns.get_loc(column)] = array
+            else:
+                self.value.loc[row_index, column] = array
         with _silence_chained_assignment():
-            if remote:
-                self._processed.loc[index, column] = array
+            if remote and flat_tuple:
+                self._processed.iloc[start:start+nrows, self._processed.columns.get_loc(column)] = array
+            elif remote:
+                self._processed.loc[row_index, column] = array
             else:
                 self._processed[column] = array
-        self._fire_pending_edits(column, index)
+        self._fire_pending_edits(column, row_index)
 
     def _map_indexes(self, indexes: list[int], existing: list[int] = [], add: bool = True) -> list[int]:
         if self.pagination == 'remote':
@@ -2866,7 +2905,7 @@ class Tabulator(BaseTable):
             index = self._processed.iloc[[start+ind for ind in indexes]].index
         except IndexError:
             index = self._processed.iloc[[]].index
-        for v in index.values:
+        for v in index:
             try:
                 iloc = self.value.index.get_loc(v)
                 self._validate_iloc(v, iloc)
@@ -3189,7 +3228,7 @@ class Tabulator(BaseTable):
                 children = columns
                 last = t.cast("GroupSpec", children[-1] if len(children) > 0 else {})
                 for j, group in enumerate(index[:-1]):
-                    group_title = self.titles.get(index[: j + 1], group)
+                    group_title = self.titles.get(index[: j + 1], str(group))
                     if 'title' in last and last['title'] == group_title:
                         new = False
                         children = last['columns']
@@ -3203,7 +3242,7 @@ class Tabulator(BaseTable):
                     if new:
                         children = last['columns']
                 children.append(col_dict)
-                column.update(title=self.titles.get(index, index[-1]))
+                column.update(title=self.titles.get(index, str(index[-1])))
             elif matching_groups:
                 group = matching_groups[0]
                 if group in groups:

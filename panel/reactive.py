@@ -1940,6 +1940,9 @@ class ReactiveData(SyncableData):
             converted = values.astype(dtype)  # type: ignore
         return values if converted is None else converted
 
+    def _get_old_column(self, raw, col):
+        return column_to_numpy(raw, col) if is_indexless(raw) else raw[col]
+
     def _process_data(self, data: Mapping[str, list | dict[int, t.Any] | np.ndarray]) -> None:
         if self._updating:
             return
@@ -1952,35 +1955,52 @@ class ReactiveData(SyncableData):
         raw_is_value = old_raw is value
         old_raw = copy_data(old_raw)
         self._old_value = old_value = old_raw if raw_is_value else copy_data(value)
-        indexless = is_indexless(old_raw)
         columns = [col for col in column_names(old_raw) if col != ROW_INDEX]
 
         updated = False
-        for col, values in data.items():
-            col = self._renamed_cols.get(col, col)
+        for field, values in data.items():
+            col = self._renamed_cols.get(field, field)
             if col in self.indexes or col not in columns:
                 continue
             if isinstance(values, dict):
                 sorted_values = sorted(values.items(), key=lambda it: int(it[0]))
                 values = [v for _, v in sorted_values]
             values = np.asarray(values)
-            old_col: t.Any = column_to_numpy(old_raw, col) if indexless else old_raw[col]
+            old_col: t.Any = self._get_old_column(old_raw, col)
             pandas_like = has_index(old_raw)
-            if (
-                pandas_like and values.dtype.kind == 'f' and
-                getattr(old_col.dtype, 'kind', None) in ('i', 'u') and
-                not isinstance(old_col.dtype, np.dtype) and len(old_col) == len(values)
-            ):
-                # The client holds nullable integers as float64, which loses
-                # precision above 2**53, so only entries that changed are
-                # taken from the client and the rest keep their exact value.
-                old_float = old_col.to_numpy(dtype='float64', na_value=np.nan)
-                changed = ~((old_float == values) | (np.isnan(old_float) & np.isnan(values)))
-                if not changed.any():
-                    continue
-                converted: t.Any = old_col.copy()
-                converted[changed] = self._convert_column(values[changed], old_col[changed])
-                converted = converted.values
+            changed = None
+            if pandas_like and field in old_data and len(old_data[field]) == len(values) == len(old_col):
+                import pandas as pd
+
+                # Compare client representations, but retain exact values outside the edit.
+                previous = np.asarray(old_data[field])
+                if previous.dtype.kind == 'M' and values.dtype.kind in 'if':
+                    previous = previous.astype('datetime64[ms]')
+                    previous = np.where(np.isnat(previous), np.nan, previous.astype('int64'))
+                try:
+                    before, after = pd.Series(previous), pd.Series(values)
+                    equal = (
+                        before.eq(after).to_numpy(dtype=bool, na_value=False) |
+                        (before.isna() & after.isna()).to_numpy(dtype=bool)
+                    )
+                    changed = ~equal
+                except Exception:
+                    changed = None
+            if changed is not None and not changed.any():
+                continue
+            if changed is not None and getattr(old_col.dtype, 'kind', None) not in ('S', 'U'):
+                try:
+                    edits = self._convert_column(values[changed], old_col[changed])
+                    if isinstance(old_col.dtype, pd.DatetimeTZDtype):
+                        if values.dtype.kind == 'M':
+                            edits = pd.to_datetime(edits, utc=True).tz_convert(old_col.dtype.tz)
+                        edits = edits.astype(old_col.dtype)
+                        if hasattr(edits, 'array'):
+                            edits = edits.array
+                    converted: t.Any = old_col.array.copy()
+                    converted[changed] = edits
+                except (TypeError, ValueError):
+                    converted = self._convert_column(values, old_col)
             else:
                 converted = self._convert_column(values, old_col)
 
