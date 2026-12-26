@@ -24,7 +24,10 @@ from .io.datamodel import construct_data_model
 from .io.document import freeze_doc, hold
 from .io.model import apply_changes_without_dispatch
 from .io.resource_spec import resource_spec
-from .io.resources import component_resource_path, notebook_extension_url
+from .io.resources import (
+    CDN_DIST, component_resource_path, get_resource_mode,
+    notebook_extension_url, use_cdn,
+)
 from .io.state import state
 from .io.watcher import get_path_watcher
 from .layout.base import _batch_update
@@ -1008,6 +1011,47 @@ class JSComponent(ReactiveESM):
     '''
 
     __abstract = True
+
+
+class _BundledJSComponent(JSComponent):
+    """JS component shipped in Panel's dist directory."""
+
+    __abstract = True
+
+    _bundle: t.ClassVar[pathlib.Path]
+    _esm_css: t.ClassVar[str]
+
+    @classmethod
+    def _resolve_bundle_path(cls):
+        if cls._bundle and cls._bundle.is_file() and not config.autoreload:
+            return cls._bundle
+        return None
+
+    @classmethod
+    def _notebook_bundle_url(cls, esm_path):
+        # An explicit export from Jupyter must work outside the notebook server.
+        if use_cdn():
+            return None
+        return super()._notebook_bundle_url(esm_path)
+
+    @classmethod
+    def _render_esm(cls, compiled=True, server=False):
+        if compiled == 'compiling':
+            return f'import "{cls._esm_css}"\n' + super()._render_esm(compiled)
+        if (
+            compiled and not server and cls._bundle_path and get_resource_mode() == 'cdn'
+            and (not config.inline or use_cdn())
+        ):
+            return f'{CDN_DIST}{cls._bundle.name}'
+        return super()._render_esm(compiled, server)
+
+    def _get_properties(self, doc):
+        props = super()._get_properties(doc)
+        if props['esm'].startswith(CDN_DIST):
+            props.update(bundle='url', css_bundle=f'{CDN_DIST}{self._bundle.stem}.css', importmap={})
+        elif self._bundle_path and props['bundle'] != 'url':
+            props.update(css_bundle=_read_esm_source(self._bundle.with_suffix('.css')), importmap={})
+        return props
 
 
 class ReactComponent(ReactiveESM):

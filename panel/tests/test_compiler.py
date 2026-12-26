@@ -10,6 +10,7 @@ from bokeh.model import Model
 from panel import compiler
 from panel.config import config
 from panel.io.resources import CDN_DIST
+from panel.layout.gridstack import GRIDSTACK_VERSION
 from panel.models.tabulator import TABULATOR_VERSION
 from panel.theme.bootstrap import Bootstrap
 
@@ -253,6 +254,7 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     compiler.bundle_templates(download_list=download_list)
     compiler.bundle_themes(download_list=download_list)
 
+    assert f'gridstack@{GRIDSTACK_VERSION}' in compiler._LICENSE_SOURCES
     assert len(compiler._LICENSE_SOURCES) > 40
     # A stale entry is as bad as a missing one, since it pins a version that
     # nothing is bundled from any more.
@@ -264,7 +266,7 @@ def test_unminified_duplicates():
         'tabulator.js', 'tabulator.min.js',
         'bootstrap.css', 'bootstrap.min.css',
         # Only one build published, so there is nothing to drop.
-        'quill.js', 'gridstack.min.css',
+        'quill.js', 'example.min.css',
         # Not a build of the same file.
         'perspective.wasm', 'LICENSE',
     ]
