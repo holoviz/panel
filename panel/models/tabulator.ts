@@ -277,6 +277,330 @@ const dateEditor = function(cell: any, onRendered: any, success: any, cancel: an
   return input
 }
 
+const TICK_CROSS_DEFAULT_TICKS = [
+  '<svg enable-background="new 0 0 24 24" height="14" width="14" viewBox="0 0 24 24" xml:space="preserve" ><path fill="#2DC214" clip-rule="evenodd" d="M21.652,3.211c-0.293-0.295-0.77-0.295-1.061,0L9.41,14.34  c-0.293,0.297-0.771,0.297-1.062,0L3.449,9.351C3.304,9.203,3.114,9.13,2.923,9.129C2.73,9.128,2.534,9.201,2.387,9.351  l-2.165,1.946C0.078,11.445,0,11.63,0,11.823c0,0.194,0.078,0.397,0.223,0.544l4.94,5.184c0.292,0.296,0.771,0.776,1.062,1.07  l2.124,2.141c0.292,0.293,0.769,0.293,1.062,0l14.366-14.34c0.293-0.294,0.293-0.777,0-1.071L21.652,3.211z" fill-rule="evenodd"/></svg>',
+  '<svg enable-background="new 0 0 24 24" height="14" width="14" viewBox="0 0 24 24" xml:space="preserve" ><path class="tabulator-tick" clip-rule="evenodd" d="M21.652,3.211c-0.293-0.295-0.77-0.295-1.061,0L9.41,14.34  c-0.293,0.297-0.771,0.297-1.062,0L3.449,9.351C3.304,9.203,3.114,9.13,2.923,9.129C2.73,9.128,2.534,9.201,2.387,9.351  l-2.165,1.946C0.078,11.445,0,11.63,0,11.823c0,0.194,0.078,0.397,0.223,0.544l4.94,5.184c0.292,0.296,0.771,0.776,1.062,1.07  l2.124,2.141c0.292,0.293,0.769,0.293,1.062,0l14.366-14.34c0.293-0.294,0.293-0.777,0-1.071L21.652,3.211z" fill-rule="evenodd"/></svg>',
+]
+const TICK_CROSS_DEFAULT_CROSSES = [
+  '<svg enable-background="new 0 0 24 24" height="14" width="14"  viewBox="0 0 24 24" xml:space="preserve" ><path fill="#CE1515" d="M22.245,4.015c0.313,0.313,0.313,0.826,0,1.139l-6.276,6.27c-0.313,0.312-0.313,0.826,0,1.14l6.273,6.272  c0.313,0.313,0.313,0.826,0,1.14l-2.285,2.277c-0.314,0.312-0.828,0.312-1.142,0l-6.271-6.271c-0.313-0.313-0.828-0.313-1.141,0  l-6.276,6.267c-0.313,0.313-0.828,0.313-1.141,0l-2.282-2.28c-0.313-0.313-0.313-0.826,0-1.14l6.278-6.269  c0.313-0.312,0.313-0.826,0-1.14L1.709,5.147c-0.314-0.313-0.314-0.827,0-1.14l2.284-2.278C4.308,1.417,4.821,1.417,5.135,1.73  L11.405,8c0.314,0.314,0.828,0.314,1.141,0.001l6.276-6.267c0.312-0.312,0.826-0.312,1.141,0L22.245,4.015z"/></svg>',
+  '<svg enable-background="new 0 0 24 24" height="14" width="14"  viewBox="0 0 24 24" xml:space="preserve" ><path class="tabulator-cross" d="M22.245,4.015c0.313,0.313,0.313,0.826,0,1.139l-6.276,6.27c-0.313,0.312-0.313,0.826,0,1.14l6.273,6.272  c0.313,0.313,0.313,0.826,0,1.14l-2.285,2.277c-0.314,0.312-0.828,0.312-1.142,0l-6.271-6.271c-0.313-0.313-0.828-0.313-1.141,0  l-6.276,6.267c-0.313,0.313-0.828,0.313-1.141,0l-2.282-2.28c-0.313-0.313-0.313-0.826,0-1.14l6.278-6.269  c0.313-0.312,0.313-0.826,0-1.14L1.709,5.147c-0.314-0.313-0.314-0.827,0-1.14l2.284-2.278C4.308,1.417,4.821,1.417,5.135,1.73  L11.405,8c0.314,0.314,0.828,0.314,1.141,0.001l6.276-6.267c0.312-0.312,0.826-0.312,1.141,0L22.245,4.015z"/></svg>',
+]
+
+type TickCrossCellState = {
+  token: boolean
+  gesture: number
+  clickSeen: boolean
+  duplicateClick: boolean
+  pendingCommit: (() => void) | null
+  bound: boolean
+  keyHandler: ((e: KeyboardEvent) => void) | null
+}
+
+const tickCrossCellState = new WeakMap<HTMLElement, TickCrossCellState>()
+let tickCrossGestureCell: HTMLElement | null = null
+let tickCrossGestureId = 0
+let tickCrossDocumentBound = false
+let tickCrossRestore: {cell: any, key: string} | null = null
+
+function tickCrossState(cellEl: HTMLElement): TickCrossCellState {
+  let state = tickCrossCellState.get(cellEl)
+  if (state == null) {
+    state = {token: false, gesture: 0, clickSeen: false, duplicateClick: false, pendingCommit: null, bound: false, keyHandler: null}
+    tickCrossCellState.set(cellEl, state)
+  }
+  return state
+}
+
+function tickCrossConsumeDuplicateClick(cellEl: HTMLElement): boolean {
+  const state = tickCrossCellState.get(cellEl)
+  if (state == null || !state.duplicateClick) {
+    return false
+  }
+  state.duplicateClick = false
+  return true
+}
+
+// Strings keep their type so string-typed DataFrame columns accept the edit.
+function tickCrossCommitValue(original: any, checked: boolean): any {
+  if (typeof original !== "string") {
+    return checked
+  }
+  if (original === "1" || original === "0") {
+    return checked ? "1" : "0"
+  }
+  if (original === "True" || original === "False") {
+    return checked ? "True" : "False"
+  }
+  return checked ? "true" : "false"
+}
+
+function tickCrossParamsObject(params: any): any | null {
+  if (params == null) {
+    return {}
+  }
+  if (typeof params === "function") {
+    return null
+  }
+  return params
+}
+
+function tickCrossElementIsDefault(value: any, defaults: string[]): boolean {
+  return value === undefined || defaults.includes(value)
+}
+
+function isCustomTickCrossPath(tab_column: any): boolean {
+  if (tab_column.formatter !== "tickCross" || tab_column.editor !== "tickCross") {
+    return false
+  }
+  const formatterParams = tickCrossParamsObject(tab_column.formatterParams)
+  const editorParams = tickCrossParamsObject(tab_column.editorParams)
+  if (formatterParams == null || editorParams == null) {
+    return false
+  }
+  if (formatterParams.allowEmpty || formatterParams.allowTruthy || editorParams.allowEmpty || editorParams.allowTruthy) {
+    return false
+  }
+  if (formatterParams.tristate || editorParams.tristate) {
+    return false
+  }
+  if (
+    Object.hasOwn(formatterParams, "trueValue") || Object.hasOwn(formatterParams, "falseValue") ||
+    Object.hasOwn(editorParams, "trueValue") || Object.hasOwn(editorParams, "falseValue") ||
+    Object.hasOwn(editorParams, "indeterminateValue")
+  ) {
+    return false
+  }
+  if (!tickCrossElementIsDefault(formatterParams.tickElement, TICK_CROSS_DEFAULT_TICKS)) {
+    return false
+  }
+  if (!tickCrossElementIsDefault(formatterParams.crossElement, TICK_CROSS_DEFAULT_CROSSES)) {
+    return false
+  }
+  return true
+}
+
+function tickCrossDisplayChecked(value: any): boolean {
+  return value === true || value === "true" || value === "True" || value === 1 || value === "1"
+}
+
+function applyTickCrossElementAttributes(input: HTMLInputElement, editorParams: any): void {
+  const attributes = editorParams?.elementAttributes
+  if (attributes == null || typeof attributes !== "object") {
+    return
+  }
+  for (const rawKey in attributes) {
+    if (rawKey.charAt(0) === "+") {
+      const key = rawKey.slice(1)
+      input.setAttribute(key, `${input.getAttribute(key) ?? ""}${attributes[rawKey]}`)
+    } else {
+      input.setAttribute(rawKey, attributes[rawKey])
+    }
+  }
+}
+
+function bindTickCrossDocumentListeners(): void {
+  if (tickCrossDocumentBound) {
+    return
+  }
+  tickCrossDocumentBound = true
+  document.addEventListener("mouseup", () => {
+    const cellEl = tickCrossGestureCell
+    if (cellEl == null) {
+      return
+    }
+    const state = tickCrossState(cellEl)
+    const gesture = state.gesture
+    setTimeout(() => {
+      if (state.gesture === gesture && !state.clickSeen && state.token) {
+        state.token = false
+      }
+    }, 0)
+  })
+  document.addEventListener("pointercancel", () => {
+    const cellEl = tickCrossGestureCell
+    if (cellEl == null) {
+      return
+    }
+    const state = tickCrossState(cellEl)
+    if (state.token) {
+      state.token = false
+    }
+  })
+  document.addEventListener("keyup", (e: KeyboardEvent) => {
+    if (tickCrossRestore == null || e.key !== tickCrossRestore.key) {
+      return
+    }
+    const cell = tickCrossRestore.cell
+    tickCrossRestore = null
+    cell.edit()
+  })
+}
+
+function bindTickCrossCell(cellEl: HTMLElement): void {
+  const state = tickCrossState(cellEl)
+  if (state.bound) {
+    return
+  }
+  state.bound = true
+  bindTickCrossDocumentListeners()
+  cellEl.addEventListener("mousedown", (e: MouseEvent) => {
+    if (e.button !== 0) {
+      return
+    }
+    tickCrossGestureId += 1
+    state.gesture = tickCrossGestureId
+    state.token = true
+    state.clickSeen = false
+    tickCrossGestureCell = cellEl
+  })
+  cellEl.addEventListener("click", () => {
+    state.clickSeen = true
+    if (state.pendingCommit != null) {
+      const commit = state.pendingCommit
+      // edit() already emitted cellClick for this mouse open; the event must
+      // still bubble so Tabulator emits rowClick for row selection.
+      state.duplicateClick = true
+      setTimeout(() => {
+        state.duplicateClick = false
+      }, 0)
+      setTimeout(() => {
+        if (state.pendingCommit === commit) {
+          commit()
+        }
+      }, 0)
+    } else if (state.token) {
+      state.token = false
+    }
+  })
+}
+
+function createTickCrossCheckbox(checked: boolean, disabled: boolean, editorParams: any, title: string): HTMLInputElement {
+  const input = document.createElement("input")
+  input.setAttribute("type", "checkbox")
+  input.checked = checked
+  input.disabled = disabled
+  input.tabIndex = -1
+  applyTickCrossElementAttributes(input, editorParams)
+  if (input.getAttribute("aria-label") == null) {
+    input.setAttribute("aria-label", title)
+  }
+  return input
+}
+
+function tickCrossFormatter(cell: any, editorParams: any, columnEditable: (cell: any) => boolean, title: string): HTMLInputElement {
+  const cellEl = cell.getElement()
+  bindTickCrossCell(cellEl)
+  const input = createTickCrossCheckbox(
+    tickCrossDisplayChecked(cell.getValue()),
+    !columnEditable(cell),
+    editorParams,
+    title,
+  )
+  // The opening click must hit the cell so Tabulator can open the editor.
+  input.style.pointerEvents = "none"
+  return input
+}
+
+function tickCrossEditorFactory(columnEditable: (cell: any) => boolean, editorParams: any, title: string) {
+  return function(this: any, cell: any, onRendered: any, success: any, cancel: any) {
+    const cellEl = cell.getElement()
+    const state = tickCrossState(cellEl)
+    const mouseOpen = state.token
+    state.token = false
+    if (state.keyHandler != null) {
+      cellEl.removeEventListener("keydown", state.keyHandler)
+      state.keyHandler = null
+    }
+    const original = cell.getValue()
+    const input = createTickCrossCheckbox(
+      tickCrossDisplayChecked(original),
+      !columnEditable(cell),
+      editorParams,
+      title,
+    )
+    input.tabIndex = 0
+    input.style.marginTop = "5px"
+    input.style.boxSizing = "border-box"
+    let finished = false
+
+    const stillEditing = (): boolean => cellEl.classList.contains("tabulator-editing")
+
+    const releaseKeys = (): void => {
+      if (state.keyHandler != null) {
+        cellEl.removeEventListener("keydown", state.keyHandler)
+        state.keyHandler = null
+      }
+    }
+
+    const commit = (value: boolean, restoreKey: string | null): void => {
+      if (finished) {
+        return
+      }
+      if (!columnEditable(cell)) {
+        finished = true
+        state.pendingCommit = null
+        releaseKeys()
+        cancel()
+        return
+      }
+      success(tickCrossCommitValue(original, value))
+      if (stillEditing()) {
+        return
+      }
+      finished = true
+      state.pendingCommit = null
+      releaseKeys()
+      if (restoreKey != null) {
+        tickCrossRestore = {cell, key: restoreKey}
+      }
+    }
+
+    if (mouseOpen) {
+      state.pendingCommit = () => {
+        if (!stillEditing()) {
+          state.pendingCommit = null
+          return
+        }
+        input.checked = !input.checked
+        commit(input.checked, null)
+      }
+    }
+
+    input.addEventListener("change", () => {
+      commit(input.checked, null)
+    })
+    input.addEventListener("blur", () => {
+      commit(input.checked, null)
+    })
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === " " || e.key === "Enter") {
+        e.preventDefault()
+        e.stopPropagation()
+        if (e.key === " ") {
+          input.checked = !input.checked
+        }
+        commit(input.checked, e.key)
+      } else if (e.key === "Escape") {
+        e.preventDefault()
+        finished = true
+        state.pendingCommit = null
+        releaseKeys()
+        cancel()
+      }
+    }
+    input.addEventListener("keydown", onKeyDown)
+    state.keyHandler = onKeyDown
+    cellEl.addEventListener("keydown", onKeyDown)
+
+    onRendered(() => {
+      if (cell.getType() === "cell") {
+        input.focus({preventScroll: true})
+      }
+    })
+    return input
+  }
+}
+
 const datetimeEditor = function(cell: any, onRendered: any, success: any, cancel: any) {
   //cell - the cell component for the editable cell
   //onRendered - function to call when the editor has been rendered
@@ -498,6 +822,7 @@ export class DataTabulatorView extends HTMLBoxView {
   _last_after_resize_el_width: number | null = null
   _last_after_resize_el_height: number | null = null
   _fonts_loaded: (() => void) | null = null
+  _tickCrossEditable: Map<string, (cell: any) => boolean> = new Map()
 
   override connect_signals(): void {
     super.connect_signals()
@@ -506,6 +831,7 @@ export class DataTabulatorView extends HTMLBoxView {
       children, expanded, cell_styles, hidden_columns, page_size,
       page, max_page, frozen_rows, movable_columns, sorters, theme_classes,
       page_size_options, placeholder, row_count,
+      editable,
     } = this.model.properties
 
     this.on_change([configuration, layout, groupby, movable_columns, page_size_options, placeholder], debounce(() => {
@@ -585,6 +911,7 @@ export class DataTabulatorView extends HTMLBoxView {
       this.restore_scroll()
     })
     this.on_change(row_count, () => this.setRowCount())
+    this.on_change(editable, () => this._refreshTickCrossDisabled())
 
     this.on_change(this.model.source.properties.data, () => {
       if (this.tabulator == null) {
@@ -1351,6 +1678,7 @@ export class DataTabulatorView extends HTMLBoxView {
 
   getColumns(): any {
     this.columns = new Map()
+    this._tickCrossEditable = new Map()
     const config_columns: (any[] | undefined) = transformJsPlaceholders(this.model.configuration?.columns)
     const columns = []
     columns.push({field: "_index", frozen: true, visible: false})
@@ -1395,6 +1723,7 @@ export class DataTabulatorView extends HTMLBoxView {
       if (tab_column == null) {
         tab_column = {field: column.field}
       }
+      const explicitTwoStateTickCross = isCustomTickCrossPath(tab_column)
       this.columns.set(column.field, tab_column)
       if (tab_column.title == null) {
         tab_column.title = column.title
@@ -1449,12 +1778,23 @@ export class DataTabulatorView extends HTMLBoxView {
           tab_column.headerFilterParams = tab_column.editorParams
         }
       }
+      if (explicitTwoStateTickCross) {
+        const columnEditable = tab_column.editable
+        const editorParams = tab_column.editorParams ?? {}
+        const title = tab_column.title ?? column.field
+        this._tickCrossEditable.set(column.field, columnEditable)
+        tab_column.formatter = (cell: any) => tickCrossFormatter(cell, editorParams, columnEditable, title)
+        tab_column.editor = tickCrossEditorFactory(columnEditable, editorParams, title)
+      }
       for (const sort of this.model.sorters) {
         if (tab_column.field === sort.field) {
           tab_column.headerSortStartingDir = sort.dir
         }
       }
       tab_column.cellClick = (_: any, cell: any) => {
+        if (explicitTwoStateTickCross && tickCrossConsumeDuplicateClick(cell.getElement())) {
+          return
+        }
         const index = cell.getData()._index
         const event = new CellClickEvent(column.field, index)
         this.model.trigger_event(event)
@@ -1685,6 +2025,11 @@ export class DataTabulatorView extends HTMLBoxView {
         table.updateData(records).then(() => {
           if (refresh && table === this.tabulator) {
             table.refreshFilter()
+          }
+          if (table === this.tabulator && this._tickCrossEditable.size > 0) {
+            for (const index of indices as number[]) {
+              this._refreshTickCrossDisabled(this._tickCrossRow(index))
+            }
           }
         }).catch(() => {
           if (table === this.tabulator) {
@@ -2119,6 +2464,42 @@ export class DataTabulatorView extends HTMLBoxView {
     }
     this.refitColumns(field)
     this.tabulator.scrollToRow(index, "top", false)
+    this._refreshTickCrossDisabled(cell.getRow())
+  }
+
+  _tickCrossRow(index: number): any {
+    for (const row of this.tabulator.getRows()) {
+      if (row.getData()._index === index) {
+        return row
+      }
+    }
+    return null
+  }
+
+  _refreshTickCrossDisabled(row: any = null): void {
+    if (this.tabulator == null || this._tickCrossEditable.size === 0) {
+      return
+    }
+    for (const [field, editable] of this._tickCrossEditable) {
+      const column = this.tabulator.getColumn(field)
+      if (column == null) {
+        continue
+      }
+      const cells = row == null ? column.getCells() : row.getCells().filter((item: any) => item.getField() === field)
+      for (const item of cells) {
+        const element = item.getElement()
+        if (element.classList.contains("tabulator-editing")) {
+          if (!editable(item)) {
+            item.cancelEdit()
+          }
+          continue
+        }
+        const input = element.querySelector("input[type='checkbox']") as HTMLInputElement | null
+        if (input != null) {
+          input.disabled = !editable(item)
+        }
+      }
+    }
   }
 }
 

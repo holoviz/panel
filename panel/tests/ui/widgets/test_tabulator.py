@@ -2614,6 +2614,599 @@ def test_tabulator_edit_event(page, df_mixed):
     assert df_mixed.at['idx0', 'str'] == 'AA'
 
 
+def _tickcross_table(**kwargs):
+    options = dict(
+        editors={'Col1': {'type': 'tickCross'}},
+        formatters={'Col1': {'type': 'tickCross'}},
+        show_index=False,
+    )
+    options.update(kwargs)
+    return Tabulator(**options)
+
+
+def _tickcross_cell(page, field='Col1', row=0):
+    return page.locator(f'.tabulator-cell[tabulator-field="{field}"]').nth(row)
+
+
+def test_tabulator_edit_event_tickcross(page):
+    df = pd.DataFrame({'Col1': [False]})
+    widget = _tickcross_table(value=df, selectable='checkbox')
+
+    edits = []
+    widget.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+
+    serve_component(page, widget)
+
+    cell = _tickcross_cell(page)
+    box = cell.locator('input[type="checkbox"]')
+    expect(box).to_have_count(1)
+    assert not box.is_checked()
+    cell.click()
+
+    wait_until(lambda: len(edits) == 1, page)
+    assert edits == [('Col1', 0, False, True)]
+    assert widget.value.at[0, 'Col1'] == True
+    assert box.is_checked()
+    page.wait_for_timeout(200)
+    assert len(edits) == 1
+
+
+def test_tabulator_tickcross_validation_reject_and_correct(page):
+    df = pd.DataFrame({'Col1': [False]})
+    widget = _tickcross_table(
+        value=df,
+        configuration={'columns': [{
+            'field': 'Col1',
+            'validator': [{
+                'type': JSCode('function(cell, value) { return value !== true }'),
+            }],
+        }]},
+    )
+    edits = []
+    widget.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+
+    serve_component(page, widget)
+
+    cell = _tickcross_cell(page)
+    box = cell.locator('input[type="checkbox"]')
+    cell.click()
+    expect(cell).to_have_class(re.compile(r'.*tabulator-validation-fail.*'))
+    page.wait_for_timeout(200)
+    assert edits == []
+    assert widget.value.at[0, 'Col1'] == False
+
+    page.keyboard.press('Escape')
+    expect(box).to_have_count(1)
+    assert not box.is_checked()
+    assert widget.value.at[0, 'Col1'] == False
+
+    cell.click()
+    expect(cell).to_have_class(re.compile(r'.*tabulator-validation-fail.*'))
+    # The rejected editor stays open with the proposed true value. Space corrects it to false.
+    page.keyboard.press('Space')
+    box = _tickcross_cell(page).locator('input[type="checkbox"]')
+    expect(box).to_have_count(1)
+    wait_until(lambda: not box.is_checked(), page)
+    assert widget.value.at[0, 'Col1'] == False
+    assert all(edit[3] is not True for edit in edits)
+
+
+def test_tabulator_tickcross_validation_correct_without_rebuild(page):
+    df = pd.DataFrame({'Col1': [False]})
+    widget = _tickcross_table(
+        value=df,
+        configuration={'columns': [{
+            'field': 'Col1',
+            'validator': [{
+                'type': JSCode('function(cell, value) { return value !== true }'),
+            }],
+        }]},
+    )
+    edits = []
+    widget.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+
+    serve_component(page, widget)
+
+    cell = _tickcross_cell(page)
+    cell.click()
+    expect(cell).to_have_class(re.compile(r'.*tabulator-validation-fail.*'))
+    assert widget.value.at[0, 'Col1'] == False
+
+    # Correct the rejected true value by toggling the still-open editor back to false.
+    page.keyboard.press('Space')
+    page.wait_for_timeout(200)
+    # Space toggles true->false, which the validator accepts.
+    wait_until(lambda: widget.value.at[0, 'Col1'] == False, page)
+    box = _tickcross_cell(page).locator('input[type="checkbox"]')
+    expect(box).to_have_count(1)
+    assert not box.is_checked()
+
+
+def test_tabulator_tickcross_rapid_clicks(page):
+    df = pd.DataFrame({'Col1': [False]})
+    widget = _tickcross_table(value=df)
+    edits = []
+    widget.on_edit(lambda e: edits.append(e.value))
+
+    serve_component(page, widget)
+
+    cell = _tickcross_cell(page)
+    cell.click()
+    wait_until(lambda: len(edits) == 1, page)
+    cell.click()
+    wait_until(lambda: len(edits) == 2, page)
+    cell.click()
+    wait_until(lambda: len(edits) == 3, page)
+    assert edits == [True, False, True]
+    assert widget.value.at[0, 'Col1'] == True
+    assert cell.locator('input[type="checkbox"]').is_checked()
+
+
+def test_tabulator_tickcross_cancelled_pointer_does_not_stale_toggle(page):
+    df = pd.DataFrame({'Col1': [False]})
+    widget = _tickcross_table(value=df, disabled=True)
+    edits = []
+    widget.on_edit(lambda e: edits.append(e.value))
+
+    serve_component(page, widget)
+
+    cell = _tickcross_cell(page)
+    box = bounding_boxes(page, cell)[0]
+    page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+    page.mouse.down()
+    page.mouse.move(0, 0)
+    page.mouse.up()
+    page.wait_for_timeout(100)
+
+    widget.disabled = False
+    page.wait_for_timeout(200)
+    cell = _tickcross_cell(page)
+    cell.focus()
+    page.wait_for_timeout(100)
+    assert widget.value.at[0, 'Col1'] == False
+    assert edits == []
+
+    page.keyboard.press('Space')
+    wait_until(lambda: len(edits) == 1, page)
+    assert edits == [True]
+    assert widget.value.at[0, 'Col1'] == True
+
+
+def test_tabulator_tickcross_mouse_then_keyboard(page):
+    df = pd.DataFrame({'Col1': [False], 'Col2': ['A']})
+    widget = Tabulator(
+        df,
+        editors={'Col1': {'type': 'tickCross'}, 'Col2': {'type': 'input'}},
+        formatters={'Col1': {'type': 'tickCross'}},
+        show_index=False,
+    )
+    edits = []
+    widget.on_edit(lambda e: edits.append((e.column, e.value)))
+
+    serve_component(page, widget)
+
+    cell = _tickcross_cell(page)
+    cell.click()
+    wait_until(lambda: len(edits) == 1, page)
+    assert edits == [('Col1', True)]
+
+    page.wait_for_timeout(200)
+    assert edits == [('Col1', True)]
+    assert widget.value.at[0, 'Col1'] == True
+    _tickcross_cell(page).focus()
+    page.keyboard.press('Space')
+    wait_until(lambda: len(edits) == 2, page)
+    assert edits == [('Col1', True), ('Col1', False)]
+    assert widget.value.at[0, 'Col1'] == False
+    assert not _tickcross_cell(page).locator('input[type="checkbox"]').is_checked()
+
+
+def test_tabulator_tickcross_keyboard_navigation(page):
+    df = pd.DataFrame({'Col1': [False], 'Col2': ['A']})
+    widget = Tabulator(
+        df,
+        editors={'Col1': {'type': 'tickCross'}, 'Col2': {'type': 'input'}},
+        formatters={'Col1': {'type': 'tickCross'}},
+        show_index=False,
+    )
+    edits = []
+    widget.on_edit(lambda e: edits.append((e.column, e.value)))
+
+    serve_component(page, widget)
+
+    cell = _tickcross_cell(page)
+    cell.focus()
+    expect(cell.locator('input[type="checkbox"]')).to_have_count(1)
+    page.keyboard.press('Space')
+    wait_until(lambda: len(edits) == 1, page)
+    assert edits == [('Col1', True)]
+    assert widget.value.at[0, 'Col1'] == True
+    focused_in_table = page.evaluate(
+        """() => {
+            const host = document.querySelector('.bk-panel-models-tabulator-DataTabulator')
+            const active = host && host.shadowRoot && host.shadowRoot.activeElement
+            return !!(active && active.closest('.tabulator'))
+        }"""
+    )
+    assert focused_in_table
+
+    page.keyboard.press('Tab')
+    editable = page.locator('.tabulator-cell[tabulator-field="Col2"] input')
+    expect(editable).to_have_count(1)
+    page.keyboard.press('Shift+Tab')
+    expect(_tickcross_cell(page).locator('input[type="checkbox"]')).to_have_count(1)
+    page.keyboard.press('Enter')
+    page.wait_for_timeout(200)
+    assert widget.value.at[0, 'Col2'] == 'A'
+
+
+def test_tabulator_tickcross_disabled_refresh(page):
+    df = pd.DataFrame({'Col1': [False]})
+    widget = _tickcross_table(value=df, disabled=True)
+
+    serve_component(page, widget)
+
+    box = _tickcross_cell(page).locator('input[type="checkbox"]')
+    expect(box).to_be_disabled()
+    widget.disabled = False
+    page.wait_for_timeout(200)
+    expect(box).to_be_enabled()
+    _tickcross_cell(page).click()
+    wait_until(lambda: widget.value.at[0, 'Col1'] == True, page)
+
+
+def test_tabulator_tickcross_disable_during_edit(page):
+    df = pd.DataFrame({'Col1': [False]})
+    widget = _tickcross_table(value=df)
+    edits = []
+    widget.on_edit(lambda e: edits.append(e.value))
+
+    serve_component(page, widget)
+
+    cell = _tickcross_cell(page)
+    cell.focus()
+    expect(cell.locator('input[type="checkbox"]')).to_have_count(1)
+    widget.disabled = True
+    page.wait_for_timeout(200)
+    page.keyboard.press('Space')
+    page.keyboard.press('Enter')
+    page.wait_for_timeout(200)
+    assert edits == []
+    assert widget.value.at[0, 'Col1'] == False
+
+
+def test_tabulator_tickcross_row_dependent_editable(page):
+    df = pd.DataFrame({'Col1': [False], 'ok': [False]})
+    widget = Tabulator(
+        df,
+        editors={'Col1': {'type': 'tickCross'}, 'ok': {'type': 'tickCross'}},
+        formatters={'Col1': {'type': 'tickCross'}, 'ok': {'type': 'tickCross'}},
+        editables={'Col1': JSCode('function(cell) { return cell.getRow().getData().ok }'), 'ok': True},
+        show_index=False,
+    )
+
+    serve_component(page, widget)
+
+    flag = _tickcross_cell(page, 'Col1')
+    expect(flag.locator('input[type="checkbox"]')).to_be_disabled()
+    _tickcross_cell(page, 'ok').click()
+    wait_until(lambda: widget.value.at[0, 'ok'] == True, page)
+    expect(_tickcross_cell(page, 'Col1').locator('input[type="checkbox"]')).to_be_enabled()
+    _tickcross_cell(page, 'Col1').click()
+    wait_until(lambda: widget.value.at[0, 'Col1'] == True, page)
+
+
+def test_tabulator_tickcross_multiple_rows(page):
+    df = pd.DataFrame({'Col1': [False, True, False]})
+    widget = _tickcross_table(value=df)
+    edits = []
+    widget.on_edit(lambda e: edits.append((e.row, e.value)))
+
+    serve_component(page, widget)
+
+    _tickcross_cell(page, row=0).click()
+    wait_until(lambda: len(edits) == 1, page)
+    _tickcross_cell(page, row=2).click()
+    wait_until(lambda: len(edits) == 2, page)
+    assert edits == [(0, True), (2, True)]
+    assert list(widget.value['Col1']) == [True, True, True]
+    assert _tickcross_cell(page, row=0).locator('input[type="checkbox"]').is_checked()
+    assert _tickcross_cell(page, row=1).locator('input[type="checkbox"]').is_checked()
+    assert _tickcross_cell(page, row=2).locator('input[type="checkbox"]').is_checked()
+
+
+def test_tabulator_tickcross_stock_fallback_and_defaults(page):
+    df = pd.DataFrame({
+        'custom': [True],
+        'empty': [None],
+        'tri': [False],
+        'true_value': [1],
+        'false_value': [0],
+    })
+    widget = Tabulator(
+        df,
+        editors={
+            'custom': {'type': 'tickCross'},
+            'empty': {'type': 'tickCross'},
+            'tri': {'type': 'tickCross', 'tristate': True},
+            'true_value': {'type': 'tickCross', 'trueValue': 1},
+            'false_value': {'type': 'tickCross', 'falseValue': 0},
+        },
+        formatters={
+            'custom': {'type': 'tickCross', 'tickElement': '<span>Y</span>'},
+            'empty': {'type': 'tickCross', 'allowEmpty': True},
+            'tri': {'type': 'tickCross'},
+            'true_value': {'type': 'tickCross'},
+            'false_value': {'type': 'tickCross'},
+        },
+        show_index=False,
+    )
+    serve_component(page, widget)
+    for field in ('custom', 'empty', 'tri', 'true_value', 'false_value'):
+        expect(page.locator(f'.tabulator-cell[tabulator-field="{field}"] input[type="checkbox"]')).to_have_count(0)
+    expect(page.locator('.tabulator-cell[tabulator-field="custom"]')).to_contain_text('Y')
+
+
+def test_tabulator_tickcross_explicit_defaults_stay_custom(page):
+    df = pd.DataFrame({'Col1': [False]})
+    default_tick = (
+        '<svg enable-background="new 0 0 24 24" height="14" width="14" viewBox="0 0 24 24" xml:space="preserve" >'
+        '<path fill="#2DC214" clip-rule="evenodd" d="M21.652,3.211c-0.293-0.295-0.77-0.295-1.061,0L9.41,14.34  '
+        'c-0.293,0.297-0.771,0.297-1.062,0L3.449,9.351C3.304,9.203,3.114,9.13,2.923,9.129C2.73,9.128,2.534,9.201,2.387,9.351  '
+        'l-2.165,1.946C0.078,11.445,0,11.63,0,11.823c0,0.194,0.078,0.397,0.223,0.544l4.94,5.184c0.292,0.296,0.771,0.776,1.062,1.07  '
+        'l2.124,2.141c0.292,0.293,0.769,0.293,1.062,0l14.366-14.34c0.293-0.294,0.293-0.777,0-1.071L21.652,3.211z" fill-rule="evenodd"/></svg>'
+    )
+    widget = _tickcross_table(
+        value=df,
+        formatters={'Col1': {'type': 'tickCross', 'tickElement': default_tick, 'allowEmpty': False}},
+    )
+    serve_component(page, widget)
+    expect(_tickcross_cell(page).locator('input[type="checkbox"]')).to_have_count(1)
+
+
+def test_tabulator_tickcross_element_attributes_and_string_one(page):
+    df = pd.DataFrame({'Col1': ['1']})
+    widget = _tickcross_table(
+        value=df,
+        editors={'Col1': {'type': 'tickCross', 'elementAttributes': {'aria-label': 'Flag', '+class': ' extra'}}},
+    )
+    serve_component(page, widget)
+    box = _tickcross_cell(page).locator('input[type="checkbox"]')
+    expect(box).to_have_count(1)
+    assert box.is_checked()
+    assert box.get_attribute('aria-label') == 'Flag'
+    assert 'extra' in (box.get_attribute('class') or '')
+
+
+def test_tabulator_tickcross_on_click(page):
+    df = pd.DataFrame({'Col1': [False]})
+    widget = _tickcross_table(value=df)
+    clicks = []
+    widget.on_click(lambda e: clicks.append((e.column, e.row)))
+
+    serve_component(page, widget)
+    _tickcross_cell(page).click()
+    wait_until(lambda: len(clicks) >= 1, page)
+    assert clicks[0] == ('Col1', 0)
+    page.wait_for_timeout(200)
+    assert clicks == [('Col1', 0)]
+
+
+def test_tabulator_tickcross_string_one_click_updates_value(page):
+    df = pd.DataFrame({'Col1': pd.Series(['1'], dtype=object)})
+    widget = _tickcross_table(value=df, selectable=False)
+    edits = []
+    widget.on_edit(lambda e: edits.append((e.old, e.value)))
+
+    serve_component(page, widget)
+
+    box = _tickcross_cell(page).locator('input[type="checkbox"]')
+    expect(box).to_have_count(1)
+    assert box.is_checked()
+
+    _tickcross_cell(page).click()
+    wait_until(lambda: len(edits) == 1, page)
+    # A displayed checked "1" toggles off and stays a string.
+    assert edits == [('1', '0')]
+    assert widget.value.at[0, 'Col1'] == '0'
+    assert isinstance(widget.value.at[0, 'Col1'], str)
+    assert not _tickcross_cell(page).locator('input[type="checkbox"]').is_checked()
+
+
+def test_tabulator_tickcross_stock_fallback_string_one_click(page):
+    df = pd.DataFrame({'Col1': pd.Series(['1'], dtype=object)})
+    widget = Tabulator(
+        df,
+        editors={'Col1': {'type': 'tickCross'}},
+        formatters={'Col1': {'type': 'tickCross', 'allowEmpty': True}},
+        show_index=False,
+        selectable=False,
+    )
+    edits = []
+    widget.on_edit(lambda e: edits.append((e.old, e.value)))
+
+    serve_component(page, widget)
+
+    expect(_tickcross_cell(page).locator('input[type="checkbox"]')).to_have_count(0)
+    _tickcross_cell(page).click()
+    page.wait_for_timeout(400)
+    # Stock editor treats "1" as unchecked and does not commit on the opening click.
+    box = _tickcross_cell(page).locator('input[type="checkbox"]')
+    expect(box).to_have_count(1)
+    assert not box.is_checked()
+    assert edits == []
+    assert widget.value.at[0, 'Col1'] == '1'
+
+
+def test_tabulator_tickcross_string_one_stringdtype_update(page):
+    df = pd.DataFrame({'Col1': ['1']})
+    widget = _tickcross_table(value=df, selectable=False)
+    edits = []
+    widget.on_edit(lambda e: edits.append((e.old, e.value)))
+
+    serve_component(page, widget)
+
+    box = _tickcross_cell(page).locator('input[type="checkbox"]')
+    expect(box).to_have_count(1)
+    assert box.is_checked()
+    _tickcross_cell(page).click()
+    wait_until(lambda: len(edits) == 1, page)
+    assert edits == [('1', '0')]
+    assert widget.value.at[0, 'Col1'] == '0'
+    assert isinstance(widget.value['Col1'].dtype, pd.StringDtype)
+    assert not _tickcross_cell(page).locator('input[type="checkbox"]').is_checked()
+
+    # Toggling back on keeps the string vocabulary.
+    _tickcross_cell(page).click()
+    wait_until(lambda: len(edits) == 2, page)
+    assert edits[1] == ('0', '1')
+    assert widget.value.at[0, 'Col1'] == '1'
+    assert isinstance(widget.value['Col1'].dtype, pd.StringDtype)
+
+
+def test_tabulator_tickcross_selection_and_toggle(page):
+    df = pd.DataFrame({'Col1': [False, True], 'Col2': ['A', 'B']})
+    widget = Tabulator(
+        df,
+        editors={'Col1': {'type': 'tickCross'}},
+        formatters={'Col1': {'type': 'tickCross'}},
+        show_index=True,
+        selectable=True,
+    )
+    edits = []
+    clicks = []
+    widget.on_edit(lambda e: edits.append((e.row, e.column, e.value)))
+    widget.on_click(lambda e: clicks.append((e.row, e.column)))
+
+    serve_component(page, widget)
+
+    _tickcross_cell(page, row=0).click()
+    wait_until(lambda: len(edits) == 1, page)
+    assert edits == [(0, 'Col1', True)]
+    assert widget.value.at[0, 'Col1'] == True
+    wait_until(lambda: widget.selection == [0], page)
+    page.wait_for_timeout(300)
+    assert clicks == [(0, 'Col1')]
+    selection_after_checkbox = list(widget.selection)
+
+    page.locator('.tabulator-cell[tabulator-field="index"]').nth(1).click()
+    wait_until(lambda: widget.selection == [1], page)
+    assert widget.value.at[1, 'Col2'] == 'B'
+
+    _tickcross_cell(page, row=1).click()
+    wait_until(lambda: len(edits) == 2, page)
+    assert edits == [(0, 'Col1', True), (1, 'Col1', False)]
+    assert list(widget.value['Col1']) == [True, False]
+    page.wait_for_timeout(300)
+    # Clicking the checkbox selects its row like any other cell click.
+    assert selection_after_checkbox == [0]
+    assert widget.selection == [1]
+    assert clicks == [(0, 'Col1'), (1, 'index'), (1, 'Col1')]
+
+
+def test_tabulator_tickcross_stock_fallback_selection(page):
+    df = pd.DataFrame({'Col1': [False, True], 'Col2': ['A', 'B']})
+    widget = Tabulator(
+        df,
+        editors={'Col1': {'type': 'tickCross'}},
+        formatters={'Col1': {'type': 'tickCross', 'allowEmpty': True}},
+        show_index=True,
+        selectable=True,
+    )
+
+    serve_component(page, widget)
+
+    expect(page.locator('.tabulator-cell[tabulator-field="Col1"] input[type="checkbox"]')).to_have_count(0)
+    _tickcross_cell(page, row=0).click()
+    page.wait_for_timeout(300)
+    stock_selection = list(widget.selection)
+
+    page.locator('.tabulator-cell[tabulator-field="index"]').nth(1).click()
+    wait_until(lambda: widget.selection == [1], page)
+    assert stock_selection == [0]
+
+
+def test_tabulator_tickcross_highlight_validation(page):
+    df = pd.DataFrame({'Col1': [False]})
+    widget = _tickcross_table(
+        value=df,
+        selectable=False,
+        configuration={
+            'validationMode': 'highlight',
+            'columns': [{
+                'field': 'Col1',
+                'validator': [{
+                    'type': JSCode('function(cell, value) { return value !== true }'),
+                }],
+            }],
+        },
+    )
+    edits = []
+    widget.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+
+    serve_component(page, widget)
+
+    cell = _tickcross_cell(page)
+    cell.click()
+    wait_until(lambda: widget.value.at[0, 'Col1'] == True, page)
+    wait_until(lambda: len(edits) == 1, page)
+    assert edits == [('Col1', 0, False, True)]
+    expect(cell).to_have_class(re.compile(r'.*tabulator-validation-fail.*'))
+    expect(cell).not_to_have_class(re.compile(r'.*tabulator-editing.*'))
+    assert _tickcross_cell(page).locator('input[type="checkbox"]').is_checked()
+
+
+def test_tabulator_tickcross_two_tables(page):
+    widget_a = _tickcross_table(value=pd.DataFrame({'Col1': [False, True]}), selectable=False)
+    widget_b = _tickcross_table(value=pd.DataFrame({'Col1': [True, False]}), selectable=False)
+    edits_a = []
+    edits_b = []
+    widget_a.on_edit(lambda e: edits_a.append((e.row, e.value)))
+    widget_b.on_edit(lambda e: edits_b.append((e.row, e.value)))
+
+    serve_component(page, Column(widget_a, widget_b))
+
+    tables = page.locator('.tabulator')
+    expect(tables).to_have_count(2)
+    cell_a = tables.nth(0).locator('.tabulator-cell[tabulator-field="Col1"]')
+    cell_b = tables.nth(1).locator('.tabulator-cell[tabulator-field="Col1"]')
+
+    cell_a.nth(0).click()
+    wait_until(lambda: len(edits_a) == 1, page)
+    assert edits_a == [(0, True)]
+    assert list(widget_a.value['Col1']) == [True, True]
+    assert list(widget_b.value['Col1']) == [True, False]
+    assert edits_b == []
+
+    cell_b.nth(1).click()
+    wait_until(lambda: len(edits_b) == 1, page)
+    assert edits_b == [(1, True)]
+    assert list(widget_b.value['Col1']) == [True, True]
+    assert list(widget_a.value['Col1']) == [True, True]
+
+    cell_a.nth(0).focus()
+    page.keyboard.press('Space')
+    wait_until(lambda: len(edits_a) == 2, page)
+    assert edits_a == [(0, True), (0, False)]
+    assert list(widget_a.value['Col1']) == [False, True]
+    assert list(widget_b.value['Col1']) == [True, True]
+    assert edits_b == [(1, True)]
+
+    cell_b.nth(0).focus()
+    page.keyboard.press('Space')
+    wait_until(lambda: len(edits_b) == 2, page)
+    assert edits_b == [(1, True), (0, False)]
+    assert list(widget_b.value['Col1']) == [False, True]
+    assert list(widget_a.value['Col1']) == [False, True]
+
+    cell_a.nth(1).click()
+    wait_until(lambda: len(edits_a) == 3, page)
+    cell_b.nth(1).click()
+    wait_until(lambda: len(edits_b) == 3, page)
+    assert list(widget_a.value['Col1']) == [False, False]
+    assert list(widget_b.value['Col1']) == [False, False]
+
+
 def test_tabulator_edit_event_abort(page, df_mixed):
     widget = Tabulator(df_mixed)
 
