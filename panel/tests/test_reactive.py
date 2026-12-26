@@ -636,6 +636,40 @@ def test_reactive_html_child_config_data_model_name():
 
     assert ChildConfigNaming._data_model.__name__.startswith('ChildConfigNaming')
 
+def test_reactive_html_string_params_not_html_escaped(document, comm):
+
+    class TestStringParams(ReactiveHTML):
+
+        js = param.String("let x = 0\nif (x < 10 && y > 1) return '&'")
+
+        _template = '<div id="div"></div>'
+
+        _scripts = {'render': 'console.log(data.js)'}
+
+    component = TestStringParams()
+    model = component.get_root(document, comm)
+    assert model.data.js == component.js
+
+    component.js = "let y = 0\nif (y > 1 && y < 10) return '&'"
+    assert model.data.js == component.js
+
+def test_reactive_html_literal_child_is_html_sanitized(document, comm):
+
+    class TestLiteralChild(ReactiveHTML):
+
+        html = param.String('<span>icon</span><script>alert(1)</script>')
+
+        _child_config = {'html': 'literal'}
+
+        _template = '<div id="div">${html}</div>'
+
+    component = TestLiteralChild()
+    model = component.get_root(document, comm)
+    assert model.data.html == '<span>icon</span>'
+
+    component.html = '<b>updated</b><script>alert(2)</script>'
+    assert model.data.html == '<b>updated</b>'
+
 def test_reactive_html_basic():
 
     class Test(ReactiveHTML):
