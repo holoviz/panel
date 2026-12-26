@@ -8,6 +8,7 @@ import threading
 import warnings
 import weakref
 
+from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
 from zoneinfo import ZoneInfo
@@ -382,6 +383,11 @@ class Shape:
         return self.wkt
 
 
+@dataclass
+class Price:
+    amount: object
+
+
 def warns_displayed_as_text(column):
     return pytest.warns(PanelUserWarning, match=f"The '{column}' column contains values Bokeh cannot serialize")
 
@@ -403,7 +409,9 @@ def editor_types(model):
     ([[1], [Decimal('2')]], ['[1]', "[Decimal('2')]"]),
     ([{'a': 1}, {'a': [Decimal('2')]}], ["{'a': 1}", "{'a': [Decimal('2')]}"]),
     ([1j, 2j], ['1j', '2j']),
-], ids=['cut', 'interval', 'decimal', 'enum', 'object', 'list', 'dict', 'complex'])
+    ([Price(1), Price(Decimal('2'))], ['Price(amount=1)', "Price(amount=Decimal('2'))"]),
+    ([np.array([1]), np.array([Decimal('2')])], ['[1]', "[Decimal('2')]"]),
+], ids=['cut', 'interval', 'decimal', 'enum', 'object', 'list', 'dict', 'complex', 'dataclass', 'array'])
 def test_table_unserializable_values_displayed_as_text(document, comm, widget, values, text):
     df = pd.DataFrame({'n': [1, 2], 'col': values})
     original = df.copy()
@@ -417,6 +425,11 @@ def test_table_unserializable_values_displayed_as_text(document, comm, widget, v
     pd.testing.assert_frame_equal(table.value, original)
     document.add_root(model)
     document.to_json()
+
+
+def test_tabulator_unserializable_values_warning_names_types():
+    with pytest.warns(PanelUserWarning, match=r"cannot serialize \(Decimal, Status\)\. It is displayed as text"):
+        Tabulator(pd.DataFrame({'col': [Status.OPEN, Decimal('1.5'), 'a']}))
 
 
 def test_tabulator_unserializable_index_displayed_as_text(document, comm):
@@ -484,6 +497,18 @@ def test_tabulator_stream_unserializable_values(document, comm):
     assert list(model.source.data['price']) == ['1.50']
     assert table.value['price'].tolist() == [Decimal('1.50')]
     assert editor_types(model)['price'] == 'CellEditor'
+
+
+def test_tabulator_stream_to_read_only_column_keeps_columns(document, comm):
+    with warns_displayed_as_text('price'):
+        table = Tabulator(pd.DataFrame({'price': [Decimal('1.50')]}))
+    model = table.get_root(document, comm)
+    column = model.columns[-1]
+
+    table.stream({'price': [Decimal('2')]})
+
+    # New columns would make the frontend rebuild the table
+    assert model.columns[-1] is column
 
 
 def test_tabulator_stream_unserializable_values_to_multiple_views():
