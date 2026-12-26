@@ -33,7 +33,7 @@ from ..models import (
     RadioButtonGroup as _BkRadioButtonGroup, SingleSelect as _BkSingleSelect,
 )
 from ..util import (
-    PARAM_NAME_PATTERN, indexOf, isIn, unique_iterator,
+    PARAM_NAME_PATTERN, edit_readonly, indexOf, isIn, unique_iterator,
 )
 from ._mixin import TooltipMixin
 from .base import CompositeWidget, Widget, WidgetBase
@@ -83,9 +83,14 @@ class SingleSelectBase(SelectBase):
 
     value = param.Parameter(default=None)
 
+    value_label = param.String(default=None, readonly=True, doc="""
+        The label corresponding to the currently selected value.""")
+
     _allows_values: t.ClassVar[bool] = True
 
     _allows_none: t.ClassVar[bool] = False
+
+    _rename: t.ClassVar[Mapping[str, str | None]] = {'value_label': None}
 
     _supports_embed: bool = True
     _restrict: bool = True
@@ -97,6 +102,19 @@ class SingleSelectBase(SelectBase):
         values = self.values
         if self.value is None and None not in values and values and not self._allows_none:
             self.value = values[0]
+
+    @param.depends('value', 'options', watch=True, on_init=True)
+    def _update_value_label(self, *events):
+        if isinstance(self.param['value'], param.List):
+            return
+        if isIn(self.value, self.values):
+            idx = indexOf(self.value, self.values)
+            label = self.labels[idx]
+        else:
+            label = None
+        if self.value_label != label:
+            with edit_readonly(self):
+                self.value_label = label
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
@@ -231,6 +249,10 @@ class Select(SingleSelectBase):
             self.param.watch(
                 self._validate_disabled_options,
                 ['options', 'disabled_options', 'value']
+            ),
+            self.param.watch(
+                self._update_value_label,
+                'groups'
             ),
         ])
         self._validate_options_groups()
