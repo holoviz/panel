@@ -125,6 +125,85 @@ def test_select(document, comm):
     select.value = opts['A']
     assert widget.value == str(opts['A'])
 
+
+@pytest.mark.parametrize('options', [[10, 20], dict(A=10, B=20)], ids=['list', 'dict'])
+def test_select_init_invalid_value_raises(options):
+    with pytest.raises(ValueError, match='is not one of the options'):
+        Select(options=options, value=30)
+
+
+def test_select_groups_init_invalid_value_raises():
+    with pytest.raises(ValueError, match='is not one of the options'):
+        Select(groups={'A': [10, 20], 'B': [30]}, value=40)
+
+
+@pytest.mark.parametrize('options', [[10, 20], dict(A=10, B=20)], ids=['list', 'dict'])
+def test_select_set_invalid_value_raises(options):
+    select = Select(options=options)
+    with pytest.raises(ValueError, match='is not one of the options'):
+        select.value = 30
+    assert select.value == 10
+
+
+def test_select_set_invalid_value_keeps_rendered_value(document, comm):
+    select = Select(options=['a', 'b'], value='b')
+    widget = select.get_root(document, comm=comm)
+
+    with pytest.raises(ValueError, match='is not one of the options'):
+        select.value = 'c'
+
+    assert select.value == 'b'
+    assert widget.value == 'b'
+
+
+def test_select_value_before_options():
+    select = Select(value='a')
+    assert select.value == 'a'
+
+    select.options = ['a', 'b']
+    assert select.value == 'a'
+
+    select.value = 'b'
+    assert select.value == 'b'
+
+
+def test_select_param_update_value_before_options():
+    select = Select(options=['a', 'b'], value='a')
+
+    select.param.update(value='x', options=['x', 'y'])
+
+    assert select.value == 'x'
+    assert select.options == ['x', 'y']
+
+
+def test_select_param_update_options_before_value():
+    select = Select(options=['a', 'b'], value='a')
+
+    select.param.update(options=['x', 'y'], value='x')
+
+    assert select.value == 'x'
+    assert select.options == ['x', 'y']
+
+
+def test_select_param_update_invalid_value_raises():
+    select = Select(options=['a', 'b'], value='a')
+
+    with pytest.raises(ValueError, match='is not one of the options'):
+        select.param.update(value='c')
+
+    assert select.value == 'a'
+
+
+def test_select_param_update_invalid_value_with_options_raises():
+    select = Select(options=['a', 'b'], value='a')
+
+    with pytest.raises(ValueError, match='is not one of the options'):
+        select.param.update(value='c', options=['a', 'b'])
+
+    assert select.value == 'a'
+    assert select.options == ['a', 'b']
+
+
 def test_autocomplete(document, comm):
     opts = {'A': 'a', '1': 1}
     select = AutocompleteInput(options=opts, value=opts['1'], label='Autocomplete')
