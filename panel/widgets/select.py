@@ -95,7 +95,7 @@ class SingleSelectBase(SelectBase):
     def __init__(self, **params):
         super().__init__(**params)
         values = self.values
-        if self.value is None and None not in values and values and not self._allows_none:
+        if self.value is None and not isIn(None, values) and values and not self._allows_none:
             self.value = values[0]
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
