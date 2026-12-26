@@ -1,3 +1,19 @@
+:host {
+  position: static !important;
+}
+
+.float-panel {
+  position: absolute;
+  inset: 0;
+  width: auto !important;
+  height: auto !important;
+  pointer-events: none;
+}
+
+.float-panel > .jsPanel {
+  pointer-events: auto;
+}
+
 .jsPanel .jsPanel-content {
   background-color: var(
     --design-background-color,
