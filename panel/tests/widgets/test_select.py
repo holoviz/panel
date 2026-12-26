@@ -1043,6 +1043,42 @@ def test_select_disabled_options_set_value_and_disabled_options(options, size, d
     assert widget.disabled_options == [10]
 
 
+@pytest.mark.parametrize('options', [
+    {'2024': pd.DataFrame({'a': [1, 2]}), '2025': pd.DataFrame({'a': [3, 4]})},
+    {'2024': np.array([1, 2]), '2025': np.array([3, 4])},
+], ids=['DataFrame', 'array'])
+def test_select_disabled_options_ambiguous_options(options, document, comm):
+    first, second = options.values()
+    select = Select(options=options, value=first, disabled_options=[second])
+
+    widget = select.get_root(document, comm=comm)
+
+    assert len(widget.disabled_options) == 1
+    assert widget.disabled_options[0] is second
+
+    with pytest.raises(ValueError, match='as it is a disabled option'):
+        Select(options=options, value=first, disabled_options=[second]).value = second
+
+    with pytest.raises(ValueError, match='Cannot set disabled_options'):
+        select.disabled_options = [first]
+
+    with pytest.raises(ValueError, match='All the options'):
+        Select(options=options, value=first, disabled_options=[second, first])
+
+    with pytest.raises(ValueError, match='as it is one of the disabled options'):
+        Select(options=options, value=second, disabled_options=[second])
+
+
+@pytest.mark.parametrize('options,invalid', [
+    ({'2024': pd.DataFrame({'a': [1, 2]}), '2025': pd.DataFrame({'a': [3, 4]})}, pd.DataFrame({'a': [5, 6]})),
+    ({'2024': np.array([1, 2]), '2025': np.array([3, 4])}, np.array([5, 6])),
+], ids=['DataFrame', 'array'])
+def test_select_disabled_options_ambiguous_non_existing(options, invalid):
+    first, _ = options.values()
+    with pytest.raises(ValueError, match='Cannot disable non existing options'):
+        Select(options=options, value=first, disabled_options=[invalid])
+
+
 def test_multi_select_from_list():
     select = MultiSelect.from_values(['A', 'B', 'A', 'B', 'C'])
 
