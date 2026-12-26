@@ -50,6 +50,8 @@ class GridStack(_BundledJSComponent, GridSpec):  # type: ignore[misc, override]
         Current state of the grid (updated as items are resized and
         dragged).""")  # type: ignore[assignment, ty:invalid-assignment]
 
+    _item_ids = param.List(item_type=str)
+
     _items = Children()
 
     _bundle = DIST_DIR / 'gridstack.bundle.js'
@@ -77,6 +79,13 @@ class GridStack(_BundledJSComponent, GridSpec):  # type: ignore[misc, override]
             props['css_bundle'] = f'@import url("{config.npm_cdn}/gridstack@{GRIDSTACK_VERSION}/dist/gridstack.min.css");'
         return props
 
+    def _process_param_change(self, params):
+        props = super()._process_param_change(params)
+        # A stale or duplicate state may already have been rejected by _update_objects.
+        if 'state' in props:
+            props['state'] = self.state
+        return props
+
     def _positions(self):
         return [
             dict(id=str(id(obj)), x0=x0 or 0, y0=y0 or 0, x1=x1 or self.ncols, y1=y1 or self.nrows)
@@ -90,7 +99,7 @@ class GridStack(_BundledJSComponent, GridSpec):  # type: ignore[misc, override]
             return
         objects = {str(id(obj)): obj for obj in self}
         # A drag can arrive after another session has replaced a cell.
-        if {p['id'] for p in self.state} != objects.keys():
+        if len(self.state) != len(objects) or {p['id'] for p in self.state} != objects.keys():
             self.state = positions
             return
         self.objects = {
@@ -103,11 +112,11 @@ class GridStack(_BundledJSComponent, GridSpec):  # type: ignore[misc, override]
         if self._updating:
             return
         positions = self._positions()
-        if positions != self.state:
-            self.state = positions
         items = list(self)
         if items != self._items:
-            self._items = items
+            self.param.update(_item_ids=[p['id'] for p in positions], _items=items, state=positions)
+        elif positions != self.state:
+            self.state = positions
         for pos, obj in zip(positions, items):
             width = pos['x1'] - pos['x0']
             height = pos['y1'] - pos['y0']

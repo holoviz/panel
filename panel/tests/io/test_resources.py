@@ -13,7 +13,7 @@ from bokeh.models import ImportedStyleSheet
 from packaging.version import Version
 
 from panel.config import config, panel_extension as extension
-from panel.custom import JSComponent
+from panel.custom import JSComponent, _BundledJSComponent
 from panel.io.resources import (
     CDN_DIST, DIST_DIR, JS_RESOURCES, JS_VERSION, PANEL_DIR, Resources,
     bundle_resources, component_resource_path, imported_stylesheet,
@@ -313,10 +313,11 @@ def test_gridstack_notebook(document, comm, monkeypatch, jupyter_endpoint):
 
 
 @pytest.mark.parametrize('mode', ['inline', 'cdn'])
-def test_gridstack_save(mode, monkeypatch, jupyter_endpoint):
+@pytest.mark.parametrize('inline', [True, False])
+def test_gridstack_save(mode, inline, monkeypatch, jupyter_endpoint):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     output = StringIO()
-    with config.set(inline=False):
+    with config.set(inline=inline):
         GridStack().save(output, resources=mode)
     html = output.getvalue()
     for suffix in ('js', 'css'):
@@ -324,6 +325,34 @@ def test_gridstack_save(mode, monkeypatch, jupyter_endpoint):
     assert ('--gs-cell-height' in html) == (mode == 'inline')
     assert 'gridstack@' not in html
     assert '/panel-preview/static/extensions/panel/gridstack.bundle' not in html
+
+
+def test_gridstack_notebook_inline(document, comm, monkeypatch, jupyter_endpoint):
+    monkeypatch.setenv('BOKEH_RESOURCES', 'inline')
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'cdn')
+    with config.set(inline=True):
+        model = GridStack().get_root(document, comm)
+    assert model.bundle != 'url'
+    assert model.esm.source == GridStack._bundle.read_text(encoding='utf-8')
+    assert '--gs-cell-height' in model.css_bundle
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_js_only_bundle(document, tmp_path, mode):
+    class JSOnly(_BundledJSComponent):
+        _bundle = tmp_path / 'js-only.bundle.js'
+        _esm = 'export function render() {}'
+
+    JSOnly._bundle.write_text(JSOnly._esm, encoding='utf-8')
+    assert JSOnly._render_esm('compiling') == JSOnly._esm
+    with set_resource_mode(mode):
+        model = JSOnly().get_root(document)
+    assert model.css_bundle is None
+    if mode == 'cdn':
+        assert model.esm == f'{CDN_DIST}js-only.bundle.js'
+    else:
+        assert model.esm.source == JSOnly._esm
 
 
 def test_gridstack_source(document, monkeypatch, tmp_path):

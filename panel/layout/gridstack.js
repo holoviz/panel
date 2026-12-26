@@ -16,6 +16,8 @@ export function render({model, el, view}) {
   const grid = GridStack.init({
     column: model.ncols || 1, row: model.nrows || 1, cellHeight: cellHeight(),
     disableResize: !model.allow_resize, disableDrag: !model.allow_drag,
+    // GridStack's default drag guard can't see controls inside shadow roots.
+    draggable: {cancel: 'input,textarea,button,select,option,[contenteditable="true"]'},
     margin: 0, mode: "float",
   }, container)
 
@@ -25,29 +27,33 @@ export function render({model, el, view}) {
   }
 
   let nodes = new Map()
-  function load() {
-    grid.load(model.state.map(({id, x0, y0, x1, y1}) => ({id, x: x0, y: y0, w: x1-x0, h: y1-y0})))
-    nodes = new Map(grid.engine.nodes.map(node => [node.id, node]))
-    layout()
-  }
-
+  let children = new Map()
   function mount() {
-    load()
-    const children = model.get_child("_items")
-    model.state.forEach(({id}, i) => {
-      const content = nodes.get(id).el.querySelector(".grid-stack-item-content")
-      if (content.firstChild !== children[i]) content.replaceChildren(children[i])
-    })
+    const items = model.get_child("_items")
+    children = new Map(model._item_ids.map((id, i) => [id, items[i]]))
+    update()
   }
 
   function update() {
-    // New views aren't ready until the child callback. Local drags already moved their nodes.
-    if (model.state.length !== nodes.size || model.state.some(({id}) => !nodes.has(id))) return
-    const moved = model.state.some(({id, x0, y0, x1, y1}) => {
+    // The positions and child views can arrive in either order.
+    if (model.state.length !== children.size || model.state.some(({id}) => !children.get(id))) return
+    const changed = model.state.length !== nodes.size || model.state.some(({id, x0, y0, x1, y1}) => {
+      if (!nodes.has(id)) return true
       const {x, y, w, h} = nodes.get(id)
       return x !== x0 || y !== y0 || x+w !== x1 || y+h !== y1
     })
-    if (moved) load()
+    if (changed) load()
+    layout()
+  }
+
+  function load() {
+    grid.load(model.state.map(({id, x0, y0, x1, y1}) => ({id, x: x0, y: y0, w: x1-x0, h: y1-y0})))
+    nodes = new Map(grid.engine.nodes.map(node => [node.id, node]))
+    for (const [id, node] of nodes) {
+      const content = node.el.querySelector(".grid-stack-item-content")
+      const child = children.get(id)
+      if (content.firstChild !== child) content.replaceChildren(child)
+    }
   }
 
   function sync() {
@@ -55,7 +61,6 @@ export function render({model, el, view}) {
       const {x, y, w, h} = nodes.get(id)
       return {id, x0: x, y0: y, x1: x+w, y1: y+h}
     })
-    layout()
   }
 
   mount()
@@ -64,10 +69,13 @@ export function render({model, el, view}) {
   model.on("state", update)
   model.on("allow_drag", () => grid.enableMove(model.allow_drag))
   model.on("allow_resize", () => grid.enableResize(model.allow_resize))
-  model.on(["ncols", "nrows"], () => {
-    grid.updateOptions({column: model.ncols || 1, row: model.nrows || 1})
+  model.on("ncols", () => {
+    grid.column(model.ncols || 1, "none")
     update()
-    layout()
+  })
+  model.on("nrows", () => {
+    grid.updateOptions({row: model.nrows || 1})
+    update()
   })
   const observer = new ResizeObserver(layout)
   observer.observe(el)

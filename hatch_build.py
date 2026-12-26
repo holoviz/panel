@@ -5,6 +5,7 @@ import os
 import sys
 import typing as t
 
+from collections import defaultdict
 from pathlib import Path
 
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
@@ -52,7 +53,10 @@ def build_component_bundles():
     sys.path.insert(0, str(BASE_DIR))
     from panel.compiler import ESM_COMPONENTS
 
-    build_bundles({component._bundle: [component] for component in ESM_COMPONENTS})
+    bundles = defaultdict(list)
+    for component in ESM_COMPONENTS:
+        bundles[component._bundle].append(component)
+    build_bundles(bundles)
 
 
 def build_ui_bundle():

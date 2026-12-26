@@ -17,6 +17,7 @@ from weakref import WeakKeyDictionary, WeakValueDictionary
 
 import param
 
+from bokeh.settings import settings as _settings
 from param.parameterized import ParameterizedMetaclass
 
 from .config import config
@@ -26,7 +27,7 @@ from .io.model import apply_changes_without_dispatch
 from .io.resource_spec import resource_spec
 from .io.resources import (
     CDN_DIST, component_resource_path, get_resource_mode,
-    notebook_extension_url, use_cdn,
+    notebook_extension_url,
 )
 from .io.state import state
 from .io.watcher import get_path_watcher
@@ -1019,7 +1020,7 @@ class _BundledJSComponent(JSComponent):
     __abstract = True
 
     _bundle: t.ClassVar[pathlib.Path]
-    _esm_css: t.ClassVar[str]
+    _esm_css: t.ClassVar[str | None] = None
 
     @classmethod
     def _resolve_bundle_path(cls):
@@ -1030,27 +1031,32 @@ class _BundledJSComponent(JSComponent):
     @classmethod
     def _notebook_bundle_url(cls, esm_path):
         # An explicit export from Jupyter must work outside the notebook server.
-        if use_cdn():
+        if _settings.resources(default='server') in ('cdn', 'inline'):
             return None
         return super()._notebook_bundle_url(esm_path)
 
     @classmethod
     def _render_esm(cls, compiled=True, server=False):
         if compiled == 'compiling':
-            return f'import "{cls._esm_css}"\n' + super()._render_esm(compiled)
+            esm = super()._render_esm(compiled)
+            return f'import "{cls._esm_css}"\n' + esm if cls._esm_css else esm
         if (
             compiled and not server and cls._bundle_path and get_resource_mode() == 'cdn'
-            and (not config.inline or use_cdn())
+            and (not config.inline or _settings.resources(default='server') == 'cdn')
         ):
             return f'{CDN_DIST}{cls._bundle.name}'
         return super()._render_esm(compiled, server)
 
     def _get_properties(self, doc):
         props = super()._get_properties(doc)
-        if props['esm'].startswith(CDN_DIST):
-            props.update(bundle='url', css_bundle=f'{CDN_DIST}{self._bundle.stem}.css', importmap={})
-        elif self._bundle_path and props['bundle'] != 'url':
-            props.update(css_bundle=_read_esm_source(self._bundle.with_suffix('.css')), importmap={})
+        if self._bundle_path and props['bundle'] != 'url':
+            props['importmap'] = {}
+            cdn = props['esm'].startswith(CDN_DIST)
+            if cdn:
+                props['bundle'] = 'url'
+            if styles := self._bundle_css:
+                css = styles[0]
+                props['css_bundle'] = f'{CDN_DIST}{css.name}' if cdn else _read_esm_source(css)
         return props
 
 

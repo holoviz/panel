@@ -9,6 +9,7 @@ from bokeh.model import Model
 
 from panel import compiler
 from panel.config import config
+from panel.custom import JSComponent
 from panel.io.resources import CDN_DIST
 from panel.layout.gridstack import GRIDSTACK_VERSION
 from panel.models.tabulator import TABULATOR_VERSION
@@ -236,6 +237,7 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     inside the wheel without the terms it is licensed under.
     """
     monkeypatch.setattr(compiler, 'BUNDLE_DIR', tmp_path)
+    monkeypatch.setattr(compiler, 'ESM_COMPONENTS', (*compiler.ESM_COMPONENTS, JSComponent))
     # Templates and designs defined by other test modules (e.g. test_server's
     # CustomBootstrapTemplate) are BasicTemplate/Design subclasses too, and
     # linger in the process for the rest of the session. They are not part of

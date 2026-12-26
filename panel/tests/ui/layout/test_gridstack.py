@@ -7,7 +7,7 @@ from bokeh.plotting import figure
 from playwright.sync_api import expect
 
 from panel import (
-    Card, Column, Row, Spacer, Tabs, config,
+    Card, Column, Spacer, Tabs, config,
 )
 from panel.layout.gridstack import GridStack
 from panel.tests.util import serve_component, wait_until
@@ -64,7 +64,7 @@ def _check_gridstack(page, gspec):
         gspec[1, 1] = Spacer(styles=dict(background='black'))
 
     add.on_click(add_cell)
-    serve_component(page, Column(gspec, add, max_width=800, height=660))
+    serve_component(page, Column(Column(gspec, max_width=800, max_height=600), add))
     children = page.locator(".grid-stack > div > div > div")
     expect(children).to_have_count(5)
     wait_until(lambda: _assert_layout(page, LAYOUT), page)
@@ -83,7 +83,7 @@ def test_gridstack(page):
 
 
 def test_gridstack_stretch(page):
-    gspec = GridStack(sizing_mode='stretch_both', max_height=600)
+    gspec = GridStack(sizing_mode='stretch_both')
     _populate(gspec)
 
     _check_gridstack(page, gspec)
@@ -121,26 +121,64 @@ def test_gridstack_drag_resize(page):
     assert changes == [[first], [dict(first, x1=3, y1=2)]]
 
 
+def test_gridstack_reorder_state(page):
+    grid = GridStack(width=600, height=200, ncols=3, nrows=1)
+    grid[0, 0] = first = Spacer(css_classes=['first'])
+    grid[0, 1] = second = Spacer(css_classes=['second'])
+    swap = Button(label='Swap')
+
+    def swap_cells(event):
+        a, b = grid.state
+        grid.state = [dict(a, id=b['id']), dict(b, id=a['id'])]
+
+    swap.on_click(swap_cells)
+    serve_component(page, Column(grid, swap))
+    first_cell = page.locator('.first')
+    second_cell = page.locator('.second')
+    page.get_by_role('button', name='Swap').click()
+    wait_until(lambda: first_cell.bounding_box()['x'] == 200 and second_cell.bounding_box()['x'] == 0, page)
+    _drag(page, first_cell, 200, 0)
+    wait_until(lambda: grid.objects.get((0, 2, 1, 3)) is first, page)
+    assert grid[0, 0] is second
+
+
+def test_gridstack_select_text(page):
+    grid = GridStack(width=600, height=200, ncols=2, nrows=1)
+    grid[0, 0] = field = TextInput(value='Select this text')
+    serve_component(page, grid)
+    textbox = page.get_by_role('textbox')
+    box = textbox.bounding_box()
+    y = box['y'] + box['height']/2
+    page.mouse.move(box['x'] + 6, y)
+    page.mouse.down()
+    page.mouse.move(box['x'] + 230, y, steps=12)
+    page.mouse.up()
+    expect(textbox).to_be_focused()
+    assert textbox.evaluate('el => el.selectionEnd > el.selectionStart')
+    assert page.locator('.grid-stack-item').bounding_box()['x'] == 0
+    assert grid[0, 0] is field
+
+
 def test_gridstack_replace_remove_preserves_input(page):
     grid = GridStack(width=600, height=300, ncols=2, mode='override')
-    grid[0, 0] = TextInput()
+    grid[0, 0] = child = TextInput()
     grid[0, 1] = 'Before'
-    replace = Button(label='Replace')
     remove = Button(label='Remove')
+
     def replace_cell(event):
         grid[0, 1] = 'After'
 
     def remove_cell(event):
         del grid[0, 1]
 
-    replace.on_click(replace_cell)
+    child.param.watch(replace_cell, 'value_input')
     remove.on_click(remove_cell)
-    serve_component(page, Column(grid, Row(replace, remove)))
+    serve_component(page, Column(grid, remove))
     field = page.get_by_role('textbox')
     original = field.element_handle()
     field.fill('unfinished')
-    page.get_by_role('button', name='Replace').click()
     expect(page.get_by_text('After', exact=True)).to_be_visible()
+    expect(field).to_be_focused()
     expect(page.get_by_text('Before', exact=True)).to_have_count(0)
     page.get_by_role('button', name='Remove').click()
     expect(page.locator('.grid-stack-item')).to_have_count(1)
@@ -150,18 +188,22 @@ def test_gridstack_replace_remove_preserves_input(page):
 
 def test_gridstack_options(page):
     grid = GridStack(width=600, height=400, ncols=2, nrows=2)
-    grid[0, 0] = Spacer()
+    grid[0, 0] = first = Spacer()
+    grid[1:, :] = span = Spacer()
     change = Button(label='Change')
     change.on_click(lambda e: grid.param.update(ncols=3, nrows=4, allow_drag=False, allow_resize=False))
     serve_component(page, Column(grid, change))
-    cell = page.locator('.grid-stack-item')
+    cell = page.locator(f'[gs-id="{id(first)}"]')
+    spanning = page.locator(f'[gs-id="{id(span)}"]')
     expect(cell).to_have_css('width', '300px')
     expect(cell).to_have_css('height', '200px')
     page.get_by_role('button', name='Change').click()
     expect(cell).to_have_css('width', '200px')
     expect(cell).to_have_css('height', '100px')
-    expect(page.locator('.grid-stack-item.ui-draggable-disabled.ui-resizable-disabled')).to_be_visible()
-    expect(page.locator('.grid-stack-item-content > div')).to_have_css('width', '200px')
+    expect(spanning).to_have_css('width', '600px')
+    expect(spanning).to_have_css('height', '300px')
+    expect(page.locator('.grid-stack-item.ui-draggable-disabled.ui-resizable-disabled')).to_have_count(2)
+    expect(cell.locator('.grid-stack-item-content > div')).to_have_css('width', '200px')
 
 
 def test_gridstack_stretch_width_cards(page):

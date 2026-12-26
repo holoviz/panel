@@ -524,7 +524,7 @@ def bundle_models(verbose=False, external=True, download_list=None):
         return
 
     for component in ESM_COMPONENTS:
-        for url in component._importmap['imports'].values():
+        for url in component._importmap.get('imports', {}).values():
             _register_license(url)
 
     # Extract Model dependencies
