@@ -16,7 +16,7 @@ import zipfile
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache, partial
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -198,7 +198,7 @@ def _license_spec(url):
     """
     for prefix in (config.npm_cdn.rstrip('/') + '/', 'https://esm.sh/'):
         if url.startswith(prefix):
-            parts = url[len(prefix):].split('/')
+            parts = urlsplit(url[len(prefix):]).path.split('/')
             return '/'.join(parts[:2]) if parts[0].startswith('@') else parts[0]
     tarball = _NPM_TARBALL_RE.match(url)
     if tarball:

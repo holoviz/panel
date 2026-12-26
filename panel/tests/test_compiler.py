@@ -175,6 +175,8 @@ def test_bundled_resource_tarballs_have_a_cdn_dir():
     (f'{NPM_CDN}/filepond@^4/dist/filepond.esm.min.js', 'filepond@^4'),
     (f'{NPM_CDN}/luxon/build/global/luxon.min.js', 'luxon'),
     (f'{NPM_CDN}/vega@6.1.2', 'vega@6.1.2'),
+    ('https://esm.sh/gridstack@14.1.1?bundle', 'gridstack@14.1.1'),
+    ('https://esm.sh/@scope/pkg@1.2.3#module', '@scope/pkg@1.2.3'),
     ('https://registry.npmjs.org/bootstrap/-/bootstrap-5.3.0-alpha1.tgz', 'bootstrap@5.3.0-alpha1'),
     ('https://registry.npmjs.org/@microsoft/fast-components/-/fast-components-2.30.6.tgz',
      '@microsoft/fast-components@2.30.6'),

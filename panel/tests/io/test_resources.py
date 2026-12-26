@@ -362,7 +362,27 @@ def test_js_only_bundle(document, tmp_path, monkeypatch, mode):
         assert model.esm.source == JSOnly._esm
 
 
-def test_gridstack_source(document, monkeypatch, tmp_path):
+def test_gridstack_notebook_cdn(document, comm, monkeypatch):
+    monkeypatch.delenv('BOKEH_RESOURCES', raising=False)
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', False)
+    monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'cdn')
+    with config.set(inline=False):
+        model = GridStack().get_root(document, comm)
+    assert model.bundle == 'url'
+    assert model.esm == f'{CDN_DIST}gridstack.bundle.js'
+    assert model.css_bundle == f'{CDN_DIST}gridstack.bundle.css'
+
+
+def test_gridstack_subclass_esm(document):
+    class CustomGridStack(GridStack):
+        _esm = 'export function render({el}) { el.textContent = "Custom" }'
+
+    model = CustomGridStack().get_root(document)
+    assert model.bundle is None
+    assert model.esm == CustomGridStack._esm
+
+
+def test_gridstack_source(document, tmp_path):
     class SourceGrid(GridStack):
         _bundle = tmp_path / 'missing.bundle.js'
 

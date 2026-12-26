@@ -1023,9 +1023,15 @@ class _BundledJSComponent(JSComponent):
     _esm_css: t.ClassVar[str | None] = None
 
     @classmethod
+    def _bundle_owner(cls):
+        # A subclass with its own ESM needs a matching bundle.
+        return next(base for base in cls.__mro__ if '_bundle' in vars(base) or '_esm' in vars(base))
+
+    @classmethod
     def _resolve_bundle_path(cls):
-        if cls._bundle and cls._bundle.is_file() and not config.autoreload:
-            return cls._bundle
+        bundle = vars(cls._bundle_owner()).get('_bundle')
+        if bundle and bundle.is_file() and not config.autoreload:
+            return bundle
         return None
 
     @classmethod
@@ -1048,7 +1054,10 @@ class _BundledJSComponent(JSComponent):
 
     def _get_properties(self, doc):
         props = super()._get_properties(doc)
-        if self._bundle_path and props['bundle'] != 'url':
+        if not self._bundle_path:
+            return props
+        props['class_name'] = self._bundle_owner().__name__
+        if props['bundle'] != 'url':
             props['importmap'] = _external_importmap([type(self)])
             cdn = props['esm'].startswith(CDN_DIST)
             if cdn:

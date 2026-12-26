@@ -102,10 +102,14 @@ class GridStack(_BundledJSComponent, GridSpec):  # type: ignore[misc, override]
         if len(self.state) != len(objects) or {p['id'] for p in self.state} != objects.keys():
             self.state = positions
             return
-        self.objects = {
+        new_objects = {
             (p['y0'], p['x0'], p['y1'], p['x1']): objects[p['id']]
             for p in self.state
         }
+        if len(new_objects) != len(objects):
+            self.state = positions
+            return
+        self.objects = new_objects
 
     @param.depends('objects', 'ncols', 'nrows', 'width', 'height', 'sizing_mode', watch=True)
     def _update_sizing(self):

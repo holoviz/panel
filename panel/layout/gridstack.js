@@ -28,15 +28,19 @@ export function render({model, el, view}) {
     view.schedule_layout()
   }
 
+  let stateAtStart = null
   let nodes = new Map()
   let children = new Map()
   function mount() {
     const items = model.get_child("_items")
     children = new Map(model._item_ids.map((id, i) => [id, items[i]]))
-    update()
+    // ReactiveESM renders attached children after this callback.
+    update(false)
   }
 
-  function update() {
+  function update(renderChildren = true) {
+    // During a drag or resize GridStack replaces the cell with a placeholder.
+    if (stateAtStart) return
     // The positions and child views can arrive in either order.
     if (model.state.length !== children.size || model.state.some(({id}) => !children.get(id))) return
     const changed = model.state.length !== nodes.size || model.state.some(({id, x0, y0, x1, y1}) => {
@@ -44,7 +48,10 @@ export function render({model, el, view}) {
       const {x, y, w, h} = nodes.get(id)
       return x !== x0 || y !== y0 || x+w !== x1 || y+h !== y1
     })
-    if (changed) load()
+    if (changed) {
+      load()
+      if (renderChildren) view.render_children()
+    }
     layout()
   }
 
@@ -54,12 +61,17 @@ export function render({model, el, view}) {
     for (const [id, node] of nodes) {
       const content = node.el.querySelector(".grid-stack-item-content")
       const child = children.get(id)
-      if (content.firstChild !== child) content.replaceChildren(child)
+      if (content && content.firstChild !== child) content.replaceChildren(child)
     }
   }
 
   function sync() {
-    if (model.state.length !== nodes.size || model.state.some(({id}) => !nodes.has(id))) return
+    const stale = stateAtStart !== model.state
+    stateAtStart = null
+    if (stale || model.state.length !== nodes.size || model.state.some(({id}) => !nodes.has(id))) {
+      update()
+      return
+    }
     model.state = model.state.map(({id}) => {
       const {x, y, w, h} = nodes.get(id)
       return {id, x0: x, y0: y, x1: x+w, y1: y+h}
@@ -67,6 +79,7 @@ export function render({model, el, view}) {
   }
 
   mount()
+  grid.on("dragstart resizestart", () => { stateAtStart = model.state })
   grid.on("dragstop resizestop", sync)
   model.on("_items", mount)
   model.on("state", update)

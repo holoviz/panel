@@ -34,6 +34,17 @@ def test_gridstack_rejects_duplicate_ids(document, comm):
     assert grid.state == root.data.state == original
 
 
+def test_gridstack_rejects_duplicate_positions(document, comm):
+    grid = GridStack(ncols=2, nrows=1)
+    grid[0, 0] = first = Spacer()
+    grid[0, 1] = second = Spacer()
+    root = grid.get_root(document, comm)
+    original = grid.state
+    grid.state = [original[0], dict(original[0], id=str(id(second)))]
+    assert grid.objects == {(0, 0, 1, 1): first, (0, 1, 1, 2): second}
+    assert grid.state == root.data.state == original
+
+
 def test_gridstack_state_and_children(document, comm):
     grid = GridStack(width=600, height=400, ncols=3, nrows=2)
     grid[0, 0] = child = Spacer()

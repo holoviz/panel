@@ -122,7 +122,18 @@ def test_gridstack_drag_resize(page):
     assert changes == [[first], [dict(first, x1=3, y1=2)]]
 
 
-def test_gridstack_drag_while_adding_child(page):
+def test_gridstack_subclass(page):
+    class CustomGridStack(GridStack):
+        allow_drag = False
+
+    grid = CustomGridStack(width=300, height=200)
+    grid[0, 0] = 'Custom cell'
+    serve_component(page, grid)
+    expect(page.locator('.ui-draggable-disabled').get_by_text('Custom cell')).to_be_visible()
+
+
+@pytest.mark.parametrize('load_during_drag', [True, False])
+def test_gridstack_drag_while_adding_child(page, load_during_drag):
     class SlowChild(JSComponent):
         _esm = """
         await new Promise(resolve => { window.finishLoading = resolve })
@@ -138,7 +149,7 @@ def test_gridstack_drag_while_adding_child(page):
 
     add.on_click(add_cell)
     errors = []
-    page.on('pageerror', errors.append)
+    page.on('pageerror', lambda error: errors.append(str(error)))
     serve_component(page, Column(grid, add))
     page.locator('.grid-stack-item-content').hover()
     page.mouse.down()
@@ -146,8 +157,14 @@ def test_gridstack_drag_while_adding_child(page):
     expect(page.locator('.ui-draggable-dragging')).to_be_visible()
     page.get_by_role('button', name='Add').evaluate('button => button.click()')
     page.wait_for_function("typeof window.finishLoading === 'function'")
+    if load_during_drag:
+        page.evaluate("""async () => {
+            window.finishLoading()
+            await Object.values(Bokeh.index)[0].child_views[0]._update_children_chain
+        }""")
     page.mouse.up()
-    page.evaluate('window.finishLoading()')
+    if not load_during_drag:
+        page.evaluate('window.finishLoading()')
     expect(page.get_by_text('Loaded')).to_be_visible()
     assert not errors
     cell = page.locator(f'[gs-id="{id(first)}"]')
