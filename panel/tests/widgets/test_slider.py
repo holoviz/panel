@@ -623,6 +623,30 @@ def test_discrete_date_slider(document, comm):
         assert widget.value == 1
 
 
+@pytest.mark.parametrize('options', [
+    {'2024': pd.DataFrame({'a': [1, 2]}), '2025': pd.DataFrame({'a': [3, 4]})},
+    {'2024': np.array([1, 2]), '2025': np.array([3, 4])},
+], ids=['DataFrame', 'array'])
+def test_discrete_slider_ambiguous_options(options, document, comm):
+    first, second = options.values()
+    discrete_slider = DiscreteSlider(options=options)
+
+    label, widget = discrete_slider.get_root(document, comm=comm).children
+
+    assert discrete_slider.value is first
+    assert label.text == '<b>2024</b>'
+    assert widget.value == 0
+
+    discrete_slider.value = second
+    assert label.text == '<b>2025</b>'
+    assert widget.value == 1
+
+    discrete_slider._slider._process_events({'value': 0})
+    assert discrete_slider.value is first
+    discrete_slider._slider._process_events({'value_throttled': 1})
+    assert discrete_slider.value_throttled is second
+
+
 def test_discrete_slider_options_dict(document, comm):
     options = {'0.1': 0.1, '1': 1, '10': 10, '100': 100}
     discrete_slider = DiscreteSlider(label='DiscreteSlider', value=1,

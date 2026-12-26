@@ -7,7 +7,8 @@ from panel.pane import panel
 from panel.tests.util import mpl_available
 from panel.widgets import (
     AutocompleteInput, ColorMap, CrossSelector, DiscreteSlider, MultiChoice,
-    MultiSelect, NestedSelect, Select, ToggleGroup,
+    MultiSelect, NestedSelect, RadioBoxGroup, RadioButtonGroup, Select,
+    ToggleGroup,
 )
 
 
@@ -345,6 +346,26 @@ def test_select_non_hashable_options(widget, document, comm):
     select.options = opts
     assert select.value is ('' if select._allows_none else opts['1'])
     assert widget.value == (str(opts['1']) if select._allows_values else '')
+
+@pytest.mark.parametrize('widget', [RadioBoxGroup, RadioButtonGroup])
+@pytest.mark.parametrize('options', [
+    {'2024': pd.DataFrame({'a': [1, 2]}), '2025': pd.DataFrame({'a': [3, 4]})},
+    {'2024': np.array([1, 2]), '2025': np.array([3, 4])},
+], ids=['DataFrame', 'array'])
+def test_radio_group_ambiguous_options(widget, options, document, comm):
+    first, second = options.values()
+    group = widget(options=options, value=second)
+
+    model = group.get_root(document, comm=comm)
+
+    assert model.active == 1
+
+    group.value = first
+    assert model.active == 0
+
+    group._process_events({'active': 1})
+    assert group.value is second
+    assert model.active == 1
 
 def test_select_mutables(document, comm):
     opts = {'A': [1,2,3], 'B': [2,4,6], 'C': dict(a=1,b=2)}
