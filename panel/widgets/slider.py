@@ -125,6 +125,17 @@ class ContinuousSlider(_SliderBase):
         if 'value' not in params:
             params['value'] = params.get('start', self.start)
         super().__init__(**params)
+        self._update_value_softbounds()
+        # Register internally so link conversion in embed can still detect
+        # that the slider has no external watchers.
+        self._internal_callbacks.append(
+            self.param.watch(self._update_value_softbounds, ['start', 'end'])
+        )
+
+    def _update_value_softbounds(self, *events):
+        self.param.value.softbounds = (self.start, self.end)
+        if 'value_throttled' in self.param:
+            self.param.value_throttled.softbounds = (self.start, self.end)
 
     def _get_embed_state(self, root, values=None, max_opts=3):
         ref = root.ref['id']
