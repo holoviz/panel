@@ -10,8 +10,9 @@ from bokeh.model import Model
 from panel import compiler
 from panel.config import config
 from panel.custom import JSComponent
+from panel.io.compile import extract_dependencies
 from panel.io.resources import CDN_DIST
-from panel.layout.gridstack import GRIDSTACK_VERSION
+from panel.layout.gridstack import GRIDSTACK_VERSION, GridStack
 from panel.models.tabulator import TABULATOR_VERSION
 from panel.theme.bootstrap import Bootstrap
 
@@ -261,6 +262,11 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     # A stale entry is as bad as a missing one, since it pins a version that
     # nothing is bundled from any more.
     assert set(compiler.LICENSE_PACKAGES.values()) <= set(compiler._LICENSE_SOURCES)
+
+
+def test_gridstack_bundle_matches_license_version():
+    _, dependencies = extract_dependencies(GridStack)
+    assert dependencies['gridstack'] == GRIDSTACK_VERSION
 
 
 def test_unminified_duplicates():

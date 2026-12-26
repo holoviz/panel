@@ -327,11 +327,12 @@ def test_gridstack_save(mode, inline, monkeypatch, jupyter_endpoint):
     assert '/panel-preview/static/extensions/panel/gridstack.bundle' not in html
 
 
-def test_gridstack_notebook_inline(document, comm, monkeypatch, jupyter_endpoint):
+@pytest.mark.parametrize('inline', [True, False])
+def test_gridstack_notebook_inline(document, comm, monkeypatch, jupyter_endpoint, inline):
     monkeypatch.setenv('BOKEH_RESOURCES', 'inline')
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'cdn')
-    with config.set(inline=True):
+    with config.set(inline=inline):
         model = GridStack().get_root(document, comm)
     assert model.bundle != 'url'
     assert model.esm.source == GridStack._bundle.read_text(encoding='utf-8')
@@ -339,18 +340,24 @@ def test_gridstack_notebook_inline(document, comm, monkeypatch, jupyter_endpoint
 
 
 @pytest.mark.parametrize('mode', ['inline', 'cdn'])
-def test_js_only_bundle(document, tmp_path, mode):
+def test_js_only_bundle(document, tmp_path, monkeypatch, mode):
+    monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
+
     class JSOnly(_BundledJSComponent):
-        _bundle = tmp_path / 'js-only.bundle.js'
+        _bundle = tmp_path / 'subdir' / 'js-only.bundle.js'
+        _esm_externals = ['shared']
+        _importmap = {'imports': {'shared': 'https://esm.sh/shared', 'local': 'https://esm.sh/local'}}
         _esm = 'export function render() {}'
 
+    JSOnly._bundle.parent.mkdir()
     JSOnly._bundle.write_text(JSOnly._esm, encoding='utf-8')
     assert JSOnly._render_esm('compiling') == JSOnly._esm
     with set_resource_mode(mode):
         model = JSOnly().get_root(document)
+    assert model.importmap == {'imports': {'shared': 'https://esm.sh/shared'}}
     assert model.css_bundle is None
     if mode == 'cdn':
-        assert model.esm == f'{CDN_DIST}js-only.bundle.js'
+        assert model.esm == f'{CDN_DIST}subdir/js-only.bundle.js'
     else:
         assert model.esm.source == JSOnly._esm
 

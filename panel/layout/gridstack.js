@@ -17,7 +17,9 @@ export function render({model, el, view}) {
     column: model.ncols || 1, row: model.nrows || 1, cellHeight: cellHeight(),
     disableResize: !model.allow_resize, disableDrag: !model.allow_drag,
     // GridStack's default drag guard can't see controls inside shadow roots.
-    draggable: {cancel: 'input,textarea,button,select,option,[contenteditable="true"]'},
+    draggable: {
+      cancel: 'input,textarea,button,select,option,[contenteditable="true"],[role="slider"],[role="combobox"],.MuiSlider-root',
+    },
     margin: 0, mode: "float",
   }, container)
 
@@ -57,6 +59,7 @@ export function render({model, el, view}) {
   }
 
   function sync() {
+    if (model.state.length !== nodes.size || model.state.some(({id}) => !nodes.has(id))) return
     model.state = model.state.map(({id}) => {
       const {x, y, w, h} = nodes.get(id)
       return {id, x0: x, y0: y, x1: x+w, y1: y+h}
@@ -67,6 +70,7 @@ export function render({model, el, view}) {
   grid.on("dragstop resizestop", sync)
   model.on("_items", mount)
   model.on("state", update)
+  model.on(["height", "min_height", "sizing_mode"], layout)
   model.on("allow_drag", () => grid.enableMove(model.allow_drag))
   model.on("allow_resize", () => grid.enableResize(model.allow_resize))
   model.on("ncols", () => {

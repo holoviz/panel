@@ -26,7 +26,7 @@ from .io.document import freeze_doc, hold
 from .io.model import apply_changes_without_dispatch
 from .io.resource_spec import resource_spec
 from .io.resources import (
-    CDN_DIST, component_resource_path, get_resource_mode,
+    CDN_DIST, DIST_DIR, component_resource_path, get_resource_mode,
     notebook_extension_url,
 )
 from .io.state import state
@@ -1040,23 +1040,21 @@ class _BundledJSComponent(JSComponent):
         if compiled == 'compiling':
             esm = super()._render_esm(compiled)
             return f'import "{cls._esm_css}"\n' + esm if cls._esm_css else esm
-        if (
-            compiled and not server and cls._bundle_path and get_resource_mode() == 'cdn'
-            and (not config.inline or _settings.resources(default='server') == 'cdn')
-        ):
-            return f'{CDN_DIST}{cls._bundle.name}'
+        if compiled and not server and cls._bundle_path and get_resource_mode() == 'cdn':
+            resources = _settings.resources(default='server')
+            if resources != 'inline' and (not config.inline or resources == 'cdn'):
+                return f'{CDN_DIST}{cls._bundle.relative_to(DIST_DIR).as_posix()}'
         return super()._render_esm(compiled, server)
 
     def _get_properties(self, doc):
         props = super()._get_properties(doc)
         if self._bundle_path and props['bundle'] != 'url':
-            props['importmap'] = {}
+            props['importmap'] = _external_importmap([type(self)])
             cdn = props['esm'].startswith(CDN_DIST)
             if cdn:
                 props['bundle'] = 'url'
             if styles := self._bundle_css:
-                css = styles[0]
-                props['css_bundle'] = f'{CDN_DIST}{css.name}' if cdn else _read_esm_source(css)
+                props['css_bundle'] = props['esm'].removesuffix('.js') + '.css' if cdn else _read_esm_source(styles[0])
         return props
 
 

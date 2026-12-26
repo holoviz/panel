@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 from panel import (
     Card, Column, Spacer, Tabs, config,
 )
+from panel.custom import JSComponent
 from panel.layout.gridstack import GridStack
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import Button, TextInput
@@ -121,6 +122,40 @@ def test_gridstack_drag_resize(page):
     assert changes == [[first], [dict(first, x1=3, y1=2)]]
 
 
+def test_gridstack_drag_while_adding_child(page):
+    class SlowChild(JSComponent):
+        _esm = """
+        await new Promise(resolve => { window.finishLoading = resolve })
+        export function render({el}) { el.textContent = "Loaded" }
+        """
+
+    grid = GridStack(width=600, height=200, ncols=3, nrows=1)
+    grid[0, 0] = first = Spacer()
+    add = Button(label='Add')
+
+    def add_cell(event):
+        grid[0, 2] = SlowChild()
+
+    add.on_click(add_cell)
+    errors = []
+    page.on('pageerror', errors.append)
+    serve_component(page, Column(grid, add))
+    page.locator('.grid-stack-item-content').hover()
+    page.mouse.down()
+    page.mouse.move(300, 100, steps=12)
+    expect(page.locator('.ui-draggable-dragging')).to_be_visible()
+    page.get_by_role('button', name='Add').evaluate('button => button.click()')
+    page.wait_for_function("typeof window.finishLoading === 'function'")
+    page.mouse.up()
+    page.evaluate('window.finishLoading()')
+    expect(page.get_by_text('Loaded')).to_be_visible()
+    assert not errors
+    cell = page.locator(f'[gs-id="{id(first)}"]')
+    expect(cell).to_have_css('left', '0px')
+    _drag(page, cell, 200, 0)
+    wait_until(lambda: grid.objects.get((0, 1, 1, 2)) is first, page)
+
+
 def test_gridstack_reorder_state(page):
     grid = GridStack(width=600, height=200, ncols=3, nrows=1)
     grid[0, 0] = first = Spacer(css_classes=['first'])
@@ -140,6 +175,16 @@ def test_gridstack_reorder_state(page):
     _drag(page, first_cell, 200, 0)
     wait_until(lambda: grid.objects.get((0, 2, 1, 3)) is first, page)
     assert grid[0, 0] is second
+
+
+def test_gridstack_drag_slider(page, panel_ui):
+    grid = panel_ui.GridStack(width=600, height=300, ncols=2, nrows=2)
+    grid[0, 0] = slider = panel_ui.FloatSlider(start=0, end=1, value=0.25)
+    serve_component(page, grid)
+    _drag(page, page.locator('.MuiSlider-thumb'), 120, 150)
+    wait_until(lambda: slider.value > 0.5, page)
+    expect(page.locator('.grid-stack-item')).to_have_attribute('gs-y', '0')
+    assert grid[0, 0] is slider
 
 
 def test_gridstack_select_text(page):
@@ -204,6 +249,19 @@ def test_gridstack_options(page):
     expect(spanning).to_have_css('height', '300px')
     expect(page.locator('.grid-stack-item.ui-draggable-disabled.ui-resizable-disabled')).to_have_count(2)
     expect(cell.locator('.grid-stack-item-content > div')).to_have_css('width', '200px')
+
+
+def test_gridstack_shrink_min_height(page):
+    grid = GridStack(sizing_mode='stretch_width', min_height=400, ncols=2, nrows=2)
+    grid[0, 0] = Spacer()
+    shrink = Button(label='Shrink')
+    shrink.on_click(lambda e: grid.param.update(min_height=200))
+    serve_component(page, Column(grid, shrink))
+    cell = page.locator('.grid-stack-item')
+    expect(cell).to_have_css('height', '200px')
+    page.get_by_role('button', name='Shrink').click()
+    expect(cell).to_have_css('height', '100px')
+    expect(page.locator('.grid-stack')).to_have_css('height', '200px')
 
 
 def test_gridstack_stretch_width_cards(page):
