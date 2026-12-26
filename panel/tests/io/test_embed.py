@@ -7,6 +7,7 @@ import typing as t
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 
+import pandas as pd
 import pytest
 
 from bokeh.models import CustomJS, Div
@@ -17,7 +18,8 @@ from panel.io.embed import always_changed, embed_state
 from panel.pane import Str
 from panel.param import Param
 from panel.widgets import (
-    Checkbox, EditableFloatSlider, FloatSlider, IntSlider, Select, StaticText,
+    Checkbox, DiscreteSlider, EditableFloatSlider, FloatSlider, IntSlider,
+    RadioBoxGroup, Select, StaticText,
 )
 
 
@@ -212,6 +214,25 @@ def test_embed_select_explicit_values(document, comm):
         assert event['attr'] == 'text'
         assert event['model'] == model.children[1].ref
         assert event['new'] == f'&lt;pre&gt;{k}&lt;/pre&gt;'
+
+
+@pytest.mark.parametrize('widget', [DiscreteSlider, RadioBoxGroup, Select])
+def test_embed_ambiguous_options_explicit_values(widget, document, comm):
+    options = {'A': pd.DataFrame({'x': [1]}), 'B': pd.DataFrame({'x': [2]})}
+    select = widget(options=options, value=options['A'])
+    string = Str()
+    def link(target, event):
+        target.object = str(event.new.x.sum())
+    select.link(string, callbacks={'value': link})
+    panel = Row(select, string)
+    with config.set(embed=True):
+        model = panel.get_root(document, comm)
+    embed_state(panel, model, document, states={select: [options['B']]})
+    _, state = document.roots
+    [saved] = state.state.values()
+    events = json.loads(saved['content'])['events']
+    [event] = [e for e in events if e['model'] == model.children[1].ref]
+    assert event['new'] == '&lt;pre&gt;2&lt;/pre&gt;'
 
 
 def test_embed_select_str_explicit_values_not_found(document, comm):

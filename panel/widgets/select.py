@@ -159,7 +159,7 @@ class SingleSelectBase(SelectBase):
     def _get_embed_state(self, root, values=None, max_opts=3):
         if values is None:
             values = self.values
-        elif any(v not in self.values for v in values):
+        elif any(not isIn(v, self.values) for v in values):
             raise ValueError("Supplied embed states were not found "
                              f"in the {type(self).__name__} widgets values list.")
         return (self, self._models[root.ref['id']][0], values,
@@ -1060,7 +1060,7 @@ class _RadioGroupBase(SingleSelectBase):
         values = self.values
         if 'active' in props:
             value = props['active']
-            if value in values:
+            if isIn(value, values):
                 props['active'] = indexOf(value, values)
             else:
                 if self.value is not None:
@@ -1087,7 +1087,7 @@ class _RadioGroupBase(SingleSelectBase):
     def _get_embed_state(self, root, values=None, max_opts=3):
         if values is None:
             values = self.values
-        elif any(v not in self.values for v in values):
+        elif any(not isIn(v, self.values) for v in values):
             raise ValueError("Supplied embed states were not found in "
                              f"the {type(self).__name__} widgets values list.")
         return (self, self._models[root.ref['id']][0], values,
