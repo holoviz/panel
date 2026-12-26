@@ -144,7 +144,13 @@ class ContinuousSlider(_SliderBase):
             dtype = int if isinstance(step, int) else float
             if (span/step) > (max_opts-1):
                 step = dtype(span/(max_opts-1))
-            values = [dtype(v) for v in np.arange(start, end+step, step)]
+            values = []
+            for v in np.arange(start, end+step, step):
+                if v > end:
+                    if not np.isclose(v, end, rtol=1e-12, atol=1e-12):
+                        break
+                    v = end
+                values.append(dtype(v))
         elif any(v < start or v > end for v in values):
             raise ValueError(f'Supplied embed states for {type(self).__name__} widget outside '
                              'of valid range.')
