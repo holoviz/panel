@@ -194,6 +194,25 @@ def test_autocomplete_unrestricted_non_string_value(document, comm):
     assert autocomplete.value == 1399
     assert model.value == '1399'
 
+@pytest.mark.parametrize('options', [['a', 'b'], {'A': 'a', 'B': 'b'}, [1, 2]], ids=['list', 'dict', 'int'])
+def test_autocomplete_unrestricted_clear(options, document, comm):
+    values = list(options.values()) if isinstance(options, dict) else options
+    select = AutocompleteInput(options=options, value=values[1], restrict=False)
+    widget = select.get_root(document, comm=comm)
+
+    select._process_events({'value': ''})
+    assert select.value == ''
+    assert widget.value == ''
+
+
+def test_autocomplete_unrestricted_clear_selects_empty_label(document, comm):
+    select = AutocompleteInput(options={'A': 'a', '': 'none'}, value='a', restrict=False)
+    select.get_root(document, comm=comm)
+
+    select._process_events({'value': ''})
+    assert select.value == 'none'
+
+
 def test_autocomplete_restricted_reset_on_new_options(document, comm):
     opts = {'A': 'a', '1': 1}
     select = AutocompleteInput(options=opts, value=1, label='Autocomplete', restrict=True)

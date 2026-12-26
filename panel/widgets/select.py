@@ -145,7 +145,7 @@ class SingleSelectBase(SelectBase):
         if 'value' in params:
             if not self.values:
                 pass
-            elif params['value'] == '':
+            elif params['value'] == '' and self._restrict:
                 params['value'] = self.values[0] if self.values else None
             else:
                 if isIn(params['value'], self.unicode_values):
