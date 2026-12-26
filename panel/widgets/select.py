@@ -106,7 +106,12 @@ class SingleSelectBase(SelectBase):
             val = props['value']
             if isIn(val, values):
                 unicode_values = self.unicode_values if unique else labels
-                props['value'] = unicode_values[indexOf(val, values)]
+                idx = indexOf(val, values)
+                prop_label = getattr(self, '_property_value_label', None)
+                if prop_label is not None and prop_label in labels and self._items.get(prop_label, object()) == val:
+                    props['value'] = unicode_values[indexOf(prop_label, labels)]
+                else:
+                    props['value'] = unicode_values[idx]
             elif values:
                 self.value = self.param['value'].default if self._allows_none else self.values[0]
                 if not self._allows_none:
@@ -152,6 +157,7 @@ class SingleSelectBase(SelectBase):
                     idx = indexOf(params['value'], self.unicode_values)
                 else:
                     idx = indexOf(params['value'], self.labels)
+                self._property_value_label = self.labels[idx]
                 params['value'] = self.values[idx]
         params.pop('options', None)
         return params
@@ -808,8 +814,21 @@ class _MultiSelectBase(SingleSelectBase):
         props = super(SingleSelectBase, self)._process_param_change(params)
         labels, values = self.labels, self.values
         if 'value' in props:
-            props['value'] = [labels[indexOf(v, values)] for v in props['value']
-                            if isIn(v, values)]
+            selected = list(getattr(self, '_property_value_labels', []) or [])
+            mapped = []
+            for v in props['value']:
+                if not isIn(v, values):
+                    continue
+                match = None
+                for label in selected:
+                    if label in labels and self._items.get(label, object()) == v:
+                        match = label
+                        selected.remove(label)
+                        break
+                if match is None:
+                    match = labels[indexOf(v, values)]
+                mapped.append(match)
+            props['value'] = mapped
 
         if 'options' in props:
             props['options'] = labels
@@ -821,6 +840,7 @@ class _MultiSelectBase(SingleSelectBase):
         params = super(SingleSelectBase, self)._process_property_change(props)
         if 'value' in params:
             labels = self.labels
+            self._property_value_labels = [v for v in params['value'] if v in labels]
             params['value'] = [self._items[v] for v in params['value']
                                if v in labels]
         params.pop('options', None)
