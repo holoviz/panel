@@ -1,6 +1,7 @@
 import os
 import re
 
+from io import StringIO
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -20,6 +21,7 @@ from panel.io.resources import (
     set_resource_mode, stylesheet_scope,
 )
 from panel.io.state import set_curdoc, state
+from panel.layout import GridStack
 from panel.models.tabulator import TABULATOR_VERSION
 from panel.theme.native import Native
 from panel.util import edit_readonly
@@ -265,43 +267,75 @@ def test_resources_model_inline(document):
             assert resources.css_raw == [(DIST_DIR / tabulator_cssfile).read_text(encoding='utf-8')]
 
 def test_resources_reactive_html_server(document):
-    resources = Resources(mode='server')
-    with set_resource_mode('server'):
-        with set_curdoc(document):
-            extension('gridstack')
-            assert resources.js_files[-1:] == [
-                'static/extensions/panel/bundled/gridstack/gridstack@7.2.3/dist/gridstack-all.js'
-            ]
-            assert resources.css_files == [
-                f'static/extensions/panel/bundled/gridstack/gridstack@7.2.3/dist/gridstack.min.css?v={JS_VERSION}',
-                f'static/extensions/panel/bundled/gridstack/gridstack@7.2.3/dist/gridstack-extra.min.css?v={JS_VERSION}'
-            ]
+    with set_resource_mode('server'), set_curdoc(document):
+        extension('floatpanel')
+        resources = Resources(mode='server')
+        base = 'static/extensions/panel/bundled/floatpanel/jspanel4@4.12.0/dist'
+        assert f'{base}/jspanel.js' in resources.js_files
+        assert resources.css_files == [f'{base}/jspanel.css?v={JS_VERSION}']
+
 
 def test_resources_reactive_html_cdn(document):
-    resources = Resources(mode='cdn')
-    with set_resource_mode('cdn'):
-        with set_curdoc(document):
-            extension('gridstack')
-            assert resources.js_files[-1:] == [
-                f'{CDN_DIST}bundled/gridstack/gridstack@7.2.3/dist/gridstack-all.js'
-            ]
-            assert resources.css_files == [
-                f'{CDN_DIST}bundled/gridstack/gridstack@7.2.3/dist/gridstack.min.css',
-                f'{CDN_DIST}bundled/gridstack/gridstack@7.2.3/dist/gridstack-extra.min.css'
-            ]
+    with set_resource_mode('cdn'), set_curdoc(document):
+        extension('floatpanel')
+        resources = Resources(mode='cdn')
+        base = f'{CDN_DIST}bundled/floatpanel/jspanel4@4.12.0/dist'
+        assert f'{base}/jspanel.js' in resources.js_files
+        assert resources.css_files == [f'{base}/jspanel.css']
+
 
 def test_resources_reactive_html_inline(document):
-    resources = Resources(mode='inline')
-    with set_resource_mode('inline'):
-        with set_curdoc(document):
-            extension('gridstack')
-            assert resources.js_raw[-1:] == [
-                (DIST_DIR / 'bundled/gridstack/gridstack@7.2.3/dist/gridstack-all.js').read_text(encoding='utf-8')
-            ]
-            assert resources.css_raw == [
-                (DIST_DIR / 'bundled/gridstack/gridstack@7.2.3/dist/gridstack.min.css').read_text(encoding='utf-8'),
-                (DIST_DIR / 'bundled/gridstack/gridstack@7.2.3/dist/gridstack-extra.min.css').read_text(encoding='utf-8')
-            ]
+    with set_resource_mode('inline'), set_curdoc(document):
+        extension('floatpanel')
+        resources = Resources(mode='inline')
+        base = DIST_DIR / 'bundled/floatpanel/jspanel4@4.12.0/dist'
+        assert (base / 'jspanel.js').read_text(encoding='utf-8') in resources.js_raw
+        assert resources.css_raw == [(base / 'jspanel.css').read_text(encoding='utf-8')]
+
+
+def test_gridstack_server(server_document):
+    extension('gridstack')
+    model = GridStack().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm == './static/extensions/panel/gridstack.bundle.js'
+    assert model.css_bundle == 'static/extensions/panel/gridstack.bundle.css'
+    resources = Resources(mode='server')
+    assert not any('gridstack' in url for url in resources.js_files + resources.css_files)
+
+
+def test_gridstack_notebook(document, comm, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    with config.set(inline=False):
+        model = GridStack().get_root(document, comm)
+    assert model.bundle == 'url'
+    assert model.esm == '/panel-preview/static/extensions/panel/gridstack.bundle.js'
+    assert model.css_bundle == '/panel-preview/static/extensions/panel/gridstack.bundle.css'
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_gridstack_save(mode, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    output = StringIO()
+    with config.set(inline=False):
+        GridStack().save(output, resources=mode)
+    html = output.getvalue()
+    for suffix in ('js', 'css'):
+        assert (f'{CDN_DIST}gridstack.bundle.{suffix}' in html) == (mode == 'cdn')
+    assert ('--gs-cell-height' in html) == (mode == 'inline')
+    assert 'gridstack@' not in html
+    assert '/panel-preview/static/extensions/panel/gridstack.bundle' not in html
+
+
+def test_gridstack_source(document, monkeypatch, tmp_path):
+    class SourceGrid(GridStack):
+        _bundle = tmp_path / 'missing.bundle.js'
+
+    model = SourceGrid().get_root(document)
+    assert model.bundle is None
+    assert model.importmap['imports']['gridstack'].startswith('https://esm.sh/gridstack@14.')
+    assert 'from "gridstack"' in model.esm
+    assert 'gridstack.min.css' in model.css_bundle
+
 
 def test_resources_design_server(document):
     resources = Resources(mode='server')

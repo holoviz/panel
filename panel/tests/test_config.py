@@ -262,11 +262,11 @@ def test_extension_repeated_across_documents(extension, monkeypatch):
     with patch('panel.config._descendents', wraps=_descendents) as scan:
         for _ in range(3):
             with set_curdoc(Document()):
-                extension('gridstack', 'tabulator', 'gridstack', apply_signatures=True)
-                extension('tabulator', 'gridstack')
-                assert state._extensions == ['gridstack', 'tabulator']
+                extension('floatpanel', 'tabulator', 'floatpanel', apply_signatures=True)
+                extension('tabulator', 'floatpanel')
+                assert state._extensions == ['floatpanel', 'tabulator']
         scan.assert_called_once_with(ReactiveHTML, concrete=True)
-    assert extension._loaded_extensions == ['gridstack', 'tabulator']
+    assert extension._loaded_extensions == ['floatpanel', 'tabulator']
     assert applied == [True] * 6
 
 
@@ -284,14 +284,14 @@ def test_extension_notebook_repeats(extension, monkeypatch, caplog):
 def test_extension_restores_registration(extension, monkeypatch):
     from panel.models.tabulator import DataTabulator
 
-    extension('tabulator', 'gridstack')
+    extension('tabulator', 'floatpanel')
     name = DataTabulator.__qualified_model__
     monkeypatch.delitem(_default_resolver._known_models, name)
     ReactiveHTMLMetaclass._loaded_extensions.clear()
-    extension('tabulator', 'gridstack')
+    extension('tabulator', 'floatpanel')
     assert _default_resolver.known_models[name] is DataTabulator
-    assert 'gridstack' in ReactiveHTMLMetaclass._loaded_extensions
-    assert extension._loaded_extensions == ['tabulator', 'gridstack']
+    assert 'floatpanel' in ReactiveHTMLMetaclass._loaded_extensions
+    assert extension._loaded_extensions == ['tabulator', 'floatpanel']
 
 
 def test_extension_concurrent_model_registration(extension, monkeypatch):

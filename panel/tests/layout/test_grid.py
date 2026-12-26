@@ -3,8 +3,46 @@ import pytest
 from bokeh.models import Div
 
 from panel.depends import depends
-from panel.layout import GridBox, GridSpec, Spacer
+from panel.layout import (
+    GridBox, GridSpec, GridStack, Spacer,
+)
 from panel.widgets import IntSlider
+
+
+def test_gridstack_indexing():
+    grid = GridStack(ncols=3, mode='error')
+    grid[0:2, :] = child = Spacer()
+    grid[2, 0] = 'Text'
+    assert isinstance(grid, GridSpec)
+    assert grid[1, 2] is child
+    assert grid.select(Spacer) == [child]
+    assert list(grid[:2, :]) == [child]
+    with pytest.raises(IndexError, match='overlaps'):
+        grid[1, 0] = Spacer()
+    del grid[2, 0]
+    assert grid.nrows == 2
+    assert grid.state == [dict(id=str(id(child)), x0=0, y0=0, x1=3, y1=2)]
+
+
+def test_gridstack_state_and_children(document, comm):
+    grid = GridStack(width=600, height=400, ncols=3, nrows=2)
+    grid[0, 0] = child = Spacer()
+    first = grid.get_root(document, comm)
+    second = grid.get_root()
+    views = [child._models[root.id][0] for root in (first, second)]
+    grid.state = [dict(id=str(id(child)), x0=1, y0=0, x1=3, y1=1)]
+    assert grid.objects == {(0, 1, 1, 3): child}
+    assert (child.width, child.height) == (400, 200)
+    grid[1, 0] = 'Next'
+    for root, view in zip((first, second), views):
+        assert root.data._items[0] is view
+        assert root.data.state == grid.state
+    grid._cleanup(first)
+    assert first.id not in child._models
+    assert second.id in child._models
+    del grid[0, 1]
+    assert second.id not in child._models
+    assert len(second.data._items) == 1
 
 
 def test_gridspec_cleanup(document, comm):

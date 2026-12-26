@@ -2,19 +2,22 @@ from __future__ import annotations
 
 import typing as t
 
+from pathlib import Path
+
 import param
 
 from ..config import config
-from ..io.resources import CDN_DIST, bundled_files
-from ..reactive import ReactiveHTML
-from ..util import classproperty
+from ..custom import Children, _BundledJSComponent
+from ..io.resources import CDN_DIST, DIST_DIR
 from .grid import GridSpec
 
 if t.TYPE_CHECKING:
     from collections.abc import Mapping
 
+GRIDSTACK_VERSION = '14.1.1'
 
-class GridStack(ReactiveHTML, GridSpec):  # type: ignore[misc, override]
+
+class GridStack(_BundledJSComponent, GridSpec):  # type: ignore[misc, override]
     """
     The `GridStack` layout allows arranging multiple Panel objects in a grid
     using a simple API to assign objects to individual grid cells or to a grid
@@ -28,7 +31,7 @@ class GridStack(ReactiveHTML, GridSpec):  # type: ignore[misc, override]
 
     :Example:
 
-    >>> pn.extension('gridstack')
+    >>> pn.extension()
     >>> gstack = GridStack(sizing_mode='stretch_both')
     >>> gstack[ : , 0: 3] = pn.Spacer(styles=dict(background='red'))
     >>> gstack[0:2, 3: 9] = pn.Spacer(styles=dict(background='green'))
@@ -37,174 +40,85 @@ class GridStack(ReactiveHTML, GridSpec):  # type: ignore[misc, override]
     >>> gstack[0:2, 9:12] = pn.Spacer(styles=dict(background='purple'))
     """
 
-    allow_resize = param.Boolean(default=True, doc="""
-        Allow resizing the grid cells.""")
-
     allow_drag = param.Boolean(default=True, doc="""
         Allow dragging the grid cells.""")
+
+    allow_resize = param.Boolean(default=True, doc="""
+        Allow resizing the grid cells.""")
 
     state: list[dict[str, t.Any]] = param.List(item_type=dict, doc="""
         Current state of the grid (updated as items are resized and
         dragged).""")  # type: ignore[assignment, ty:invalid-assignment]
 
-    width = param.Integer(default=None)
+    _items = Children()
 
-    height = param.Integer(default=None)
-
-    _extension_name = 'gridstack'
-
-    _template = """
-    <div id="grid" class="grid-stack" style="width: 100%; height: 100%">
-    {% for key, obj in objects.items() %}
-      <div data-id="{{ id(obj) }}" class="grid-stack-item" gs-h="{{ (key[2] or nrows)-(key[0] or 0) }}" gs-w="{{ (key[3] or ncols)-(key[1] or 0) }}" gs-y="{{ (key[0] or 0) }}" gs-x="{{ (key[1] or 0) }}">
-        <div id="content" class="grid-stack-item-content">${obj}</div>
-      </div>
-    {% endfor %}
-    </div>
-    """ # noqa
-
-    _scripts = {
-        'render': """
-        const options = {
-          column: data.ncols,
-          disableResize: !data.allow_resize,
-          disableDrag: !data.allow_drag,
-          margin: 0
-        }
-        if (data.nrows) {
-          options.row = data.nrows
-          const height = model.height || grid.offsetHeight;
-          options.cellHeight = Math.floor(height/data.nrows);
-        }
-        const gridstack = GridStack.init(options, grid);
-        function sync_state(load=false) {
-          const items = []
-          for (const node of gridstack.engine.nodes) {
-            items.push({id: node.el.getAttribute('data-id'), x0: node.x, y0: node.y, x1: node.x+node.w, y1: node.y+node.h})
-          }
-          data.state = items
-        }
-        gridstack.on('resizestop', (event, el) => {
-          sync_state()
-          view.invalidate_layout()
-        })
-        gridstack.on('dragstop', (event, el) => {
-          sync_state()
-        })
-        sync_state()
-        state.gridstack = gridstack
-        state.init = false
-        """,
-        'after_layout': """
-        self.nrows()
-        if (!state.init) {
-          state.init = true
-          view.invalidate_layout()
-        }
-        state.gridstack.engine._notify()
-        """,
-        'allow_drag':   "state.gridstack.enableMove(data.allow_drag)",
-        'allow_resize': "state.gridstack.enableResize(data.allow_resize)",
-        'ncols':        "state.gridstack.column(data.ncols)",
-        'nrows': """
-        state.gridstack.opts.row = data.nrows
-        if (data.nrows) {
-          const height = model.height || grid.offsetHeight || model.min_height;
-          state.gridstack.cellHeight(Math.floor(height/data.nrows))
-        } else {
-          state.gridstack.cellHeight('auto')
-        }
-        """,
-        "remove": "state.gridstack.destroy()"
-    }
-
-    __css_raw__ = [
-        f'{config.npm_cdn}/gridstack@7.2.3/dist/gridstack.min.css',
-        f'{config.npm_cdn}/gridstack@7.2.3/dist/gridstack-extra.min.css'
-    ]
-
-    __javascript_raw__ = [
-        f'{config.npm_cdn}/gridstack@7.2.3/dist/gridstack-all.js'
-    ]
-
-    __js_require__ = {
-        'paths': {
-            'gridstack': f'{config.npm_cdn}/gridstack@7.2.3/dist/gridstack-all'
-        },
-        'exports': {
-            'gridstack': 'GridStack'
-        },
-        'shim': {
-            'gridstack': {
-                'exports': 'GridStack'
-            }
-        }
-    }
+    _bundle = DIST_DIR / 'gridstack.bundle.js'
+    _esm = Path(__file__).with_suffix('.js')
+    _esm_css = 'gridstack/dist/gridstack.min.css'
+    _importmap = {'imports': {'gridstack': f'https://esm.sh/gridstack@{GRIDSTACK_VERSION}'}}
+    _render_policy = 'manual'
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
-        'nrows': 'nrows', 'ncols': 'ncols', 'objects': 'objects'
+        'nrows': 'nrows', 'ncols': 'ncols', 'objects': None,
     }
 
-    _stylesheets: t.ClassVar[list[str]] = [
-        f'{CDN_DIST}css/gridstack.css'
-    ]
+    _stylesheets: t.ClassVar[list[str]] = [f'{CDN_DIST}css/gridstack.css']
 
-    @classproperty
-    def __js_skip__(cls):
-        return {
-            'GridStack': cls.__javascript__[0:1],
-        }
+    # GridSpec already traverses the children exposed to JS through _items.
+    select = GridSpec.select
 
-    @classproperty
-    def __javascript__(cls):
-        return bundled_files(cls)
+    def __init__(self, **params):
+        super().__init__(**params)
+        self._update_sizing()
 
-    @classproperty
-    def __css__(cls):
-        return bundled_files(cls, 'css')
+    def _get_properties(self, doc):
+        props = super()._get_properties(doc)
+        if not self._bundle_path:
+            props['css_bundle'] = f'@import url("{config.npm_cdn}/gridstack@{GRIDSTACK_VERSION}/dist/gridstack.min.css");'
+        return props
+
+    def _positions(self):
+        return [
+            dict(id=str(id(obj)), x0=x0 or 0, y0=y0 or 0, x1=x1 or self.ncols, y1=y1 or self.nrows)
+            for (y0, x0, y1, x1), obj in self.objects.items()
+        ]
 
     @param.depends('state', watch=True)
     def _update_objects(self):
-        objects = {}
-        object_ids = {str(id(obj)): obj for obj in self}
-        for p in self.state:
-            objects[(p['y0'], p['x0'], p['y1'], p['x1'])] = object_ids[p['id']]
-        self.objects.clear()
-        self.objects.update(objects)
-        self._update_sizing()
+        positions = self._positions()
+        if self.state == positions:
+            return
+        objects = {str(id(obj)): obj for obj in self}
+        # A drag can arrive after another session has replaced a cell.
+        if {p['id'] for p in self.state} != objects.keys():
+            self.state = positions
+            return
+        self.objects = {
+            (p['y0'], p['x0'], p['y1'], p['x1']): objects[p['id']]
+            for p in self.state
+        }
 
-    @param.depends('objects', watch=True)
+    @param.depends('objects', 'ncols', 'nrows', 'width', 'height', 'sizing_mode', watch=True)
     def _update_sizing(self):
-        if self.ncols and self.width:
-            width = self.width/self.ncols
-        else:
-            width = 0
-
-        if self.nrows and self.height:
-            height = self.height/self.nrows
-        else:
-            height = 0
-
-        for (y0, x0, y1, x1), obj in self.objects.items():
-            x0 = 0 if x0 is None else x0
-            x1 = (self.ncols) if x1 is None else x1
-            y0 = 0 if y0 is None else y0
-            y1 = (self.nrows) if y1 is None else y1
-            h, w = y1-y0, x1-x0
-
+        if self._updating:
+            return
+        positions = self._positions()
+        if positions != self.state:
+            self.state = positions
+        items = list(self)
+        if items != self._items:
+            self._items = items
+        for pos, obj in zip(positions, items):
+            width = pos['x1'] - pos['x0']
+            height = pos['y1'] - pos['y0']
             properties = {}
-            if self.sizing_mode in ['fixed', None]:
-                if width:
-                    properties['width'] = int(w*width)
-                if height:
-                    properties['height'] = int(h*height)
-            else:
+            if self.sizing_mode not in ('fixed', None):
                 properties['sizing_mode'] = self.sizing_mode
-                if 'width' in self.sizing_mode and height:
-                    properties['height'] = int(h*height)
-                elif 'height' in self.sizing_mode and width:
-                    properties['width'] = int(w*width)
+            if self.width and self.ncols and self.sizing_mode in (None, 'fixed', 'stretch_height', 'scale_height'):
+                properties['width'] = int(width * self.width / self.ncols)
+            if self.height and self.nrows and self.sizing_mode in (None, 'fixed', 'stretch_width', 'scale_width'):
+                properties['height'] = int(height * self.height / self.nrows)
             obj.param.update(**{
                 k: v for k, v in properties.items()
-                if not obj.param[k].readonly
+                if not obj.param[k].readonly and getattr(obj, k) != v
             })
