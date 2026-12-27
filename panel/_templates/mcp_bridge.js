@@ -87,11 +87,13 @@
     if (!patch) {
       return;
     }
-    for (var key in patch) {
-      if (Object.prototype.hasOwnProperty.call(patch, key)) {
-        bridge.hostContext[key] = patch[key];
-      }
+    if (patch.styles) {
+      var styles = bridge.hostContext.styles || {};
+      patch.styles = Object.assign({}, styles, patch.styles, {
+        variables: Object.assign({}, styles.variables, patch.styles.variables)
+      });
     }
+    bridge.hostContext = Object.assign({}, bridge.hostContext, patch);
   }
 
   function dispatchNotification(method, params) {
@@ -191,35 +193,21 @@
   /* Theming                                                              */
   /* -------------------------------------------------------------------- */
 
-  var styleEl = null;
   var fontEl = null;
 
   function applyHostStyles() {
     var styles = bridge.hostContext.styles || {};
-    var variables = styles.variables;
-    if (variables) {
-      var decls = [];
-      for (var key in variables) {
-        if (Object.prototype.hasOwnProperty.call(variables, key) && variables[key] != null) {
-          decls.push(key + ": " + variables[key] + ";");
-        }
+    var variables = styles.variables || {};
+    Object.keys(variables).forEach(function(key) {
+      if (key.startsWith("--")) {
+        document.documentElement.style.setProperty(key, variables[key]);
       }
-      if (decls.length) {
-        if (!styleEl) {
-          styleEl = document.createElement("style");
-          styleEl.setAttribute("data-panel-mcp", "host-variables");
-          document.head.appendChild(styleEl);
-        }
-        styleEl.textContent = ":root, :host {\n  " + decls.join("\n  ") + "\n}";
-      }
-    }
+    });
     var css = styles.css;
     if (css && css.fonts) {
       if (!fontEl) {
         fontEl = document.createElement("style");
         fontEl.setAttribute("data-panel-mcp", "host-fonts");
-        // @import must precede other rules, so fonts get their own element
-        // inserted ahead of the variables block.
         document.head.insertBefore(fontEl, document.head.firstChild);
       }
       fontEl.textContent = css.fonts;
@@ -265,6 +253,7 @@
         root.style.maxWidth = dims.maxWidth + "px";
       }
     }
+    document.body.style.height = fixedHeight ? "100%" : "";
     // Only report our own size when the host lets the View drive at least one
     // dimension; otherwise the host already controls the box.
     if (fixedHeight && fixedWidth) {

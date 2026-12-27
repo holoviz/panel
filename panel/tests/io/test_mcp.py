@@ -1,6 +1,7 @@
 import asyncio
 import typing as t
 
+from datetime import date
 from enum import Enum
 
 import pytest
@@ -19,6 +20,9 @@ from panel.io.state import state
 from panel.models.mcp import MCPMessageEvent, MCPReplyEvent
 from panel.tests.util import serve_and_request
 from panel.util import edit_readonly
+
+if t.TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 @pytest.fixture
@@ -72,6 +76,18 @@ def test_mcp_connect_syncs_host_context(mcp_app):
     assert mcp.container_dimensions == {'maxHeight': 600}
     assert mcp.host_capabilities == {'openLinks': {}}
     assert mcp.host_info == {'name': 'test-host', 'version': '1.0'}
+
+
+def test_mcp_connect_preserves_unknown_host_values(mcp_app):
+    mcp, model, _ = mcp_app
+    context = {'theme': 'high-contrast', 'displayMode': 'sidebar', 'platform': 'tv', 'locale': 'de-DE'}
+    connect(mcp, model, context, {'openLinks': {}}, {'name': 'test-host'})
+    assert mcp.connected
+    assert mcp.host_context == context
+    assert mcp.theme is mcp.display_mode is mcp.platform is None
+    assert mcp.locale == 'de-DE'
+    assert mcp.host_capabilities == {'openLinks': {}}
+    assert mcp.host_info == {'name': 'test-host'}
 
 
 def test_mcp_tool_input(mcp_app):
@@ -153,6 +169,26 @@ def test_mcp_tool_registration_infers_schema(mcp_app):
             'required': ['start', 'end', 'count'],
         }
     }]
+
+
+def test_mcp_tool_ignores_return_annotation(mcp_app):
+    mcp, model, _ = mcp_app
+
+    @mcp.tool
+    def lookup(key: 'str') -> 'Mapping[str, int]':
+        return {key: 1}
+
+    assert model.tools[0]['inputSchema']['properties'] == {'key': {'type': 'string'}}
+
+
+def test_mcp_explicit_schema_still_requires_supported_hints(mcp_app):
+    mcp, _, _ = mcp_app
+
+    def lookup(day: date):
+        return day.isoformat()
+
+    with pytest.raises(TypeError, match='Unsupported MCP tool argument type'):
+        mcp.tool(lookup, input_schema={'type': 'object'})
 
 
 def test_mcp_tool_registration_explicit_metadata(mcp_app):
@@ -512,16 +548,13 @@ def test_state_mcp_from_config(server_document):
 def test_init_mcp_doc(server_document):
     request = server_document.session_context.request
     request.arguments = {'mcp': [b'1'], 'year': [b'2024']}
-    request.protocol = 'http'
-    request.host = 'localhost:5006'
-    request.uri = '/app?mcp=1&year=2024'
     pn.panel('Hello').server_doc(server_document)
     mcp = init_mcp_doc(server_document)
     assert mcp is state.mcp
     roots = {root.name: root for root in server_document.roots}
     assert 'mcp' in roots
     assert server_document.template is MCP_TEMPLATE
-    assert server_document.template_variables['mcp_app_url'] == 'http://localhost:5006/app?year=2024'
+    assert 'mcp_app_url' not in server_document.template_variables
     assert server_document.template_variables['mcp_timeout'] == 15000
     assert 'window.__panelMCP__' in server_document.template_variables['mcp_bridge_js']
 
@@ -529,15 +562,13 @@ def test_init_mcp_doc(server_document):
     assert [root.name for root in server_document.roots].count('mcp') == 1
 
 
-def test_init_mcp_doc_fallback_url_disables_mcp(server_document):
-    request = server_document.session_context.request
-    request.arguments = {}
-    request.protocol = 'https'
-    request.host = 'example.com'
-    request.uri = '/app'
-    with config.set(mcp=True):
-        init_mcp_doc(server_document)
-        assert server_document.template_variables['mcp_app_url'] == 'https://example.com/app?mcp=0'
+@pytest.mark.parametrize('origin', [
+    '*', 'null', 'https://*.example.org', 'https://example.org/', 'https://example.org/path',
+    'https://EXAMPLE.org', 'https://example.org:443', 'https://example.org:bad', 'https://user@example.org',
+])
+def test_mcp_rejects_invalid_origins(origin):
+    with pytest.raises(ValueError, match='mcp_allowed_origins'), config.set(mcp_allowed_origins=[origin]):
+        pass
 
 
 def test_regular_document_skips_mcp_setup(server_document, monkeypatch):
@@ -603,4 +634,4 @@ def test_serve_mcp_config(server_implementation):
     with config.set(mcp=True):
         html = serve_and_request(pn.panel('Hello')).text
     assert 'window.__panelMCP__' in html
-    assert '?mcp=0' in html
+    assert 'pn-mcp-link' in html

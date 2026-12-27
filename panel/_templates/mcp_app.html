@@ -9,10 +9,13 @@ Extends the base template with:
     blocks the WebSocket back to the Panel server
 
 :param mcp_bridge_js: contents of _templates/mcp_bridge.js
-:param mcp_app_url: absolute URL of the app, for the fallback link
 :param mcp_timeout: ms to wait for a render before showing the error state
 #}
 {% extends "base.html" %}
+
+{% block loader_css %}{% endblock %}
+{% block loader %}{% endblock %}
+{% block loader_script %}{% endblock %}
 
 {% block preamble %}
 {{ super() }}
@@ -22,10 +25,6 @@ Extends the base template with:
 {% block resources %}
 {{ super() }}
 <style>
-  /* Fall back to sensible values when the host provides no style variables:
-     the spec requires Views to degrade gracefully rather than render unstyled.
-     Layered so the host's own variables, which the bridge injects unlayered,
-     always win regardless of where in <head> they land. */
   @layer pn-mcp-fallback {
     :root {
       color-scheme: light dark;
@@ -37,6 +36,7 @@ Extends the base template with:
   }
 
   html, body {
+    height: auto;
     background: var(--color-background-primary);
     color: var(--color-text-primary);
     font-family: var(--font-sans);
@@ -122,43 +122,29 @@ Extends the base template with:
     var overlay = document.getElementById("pn-mcp-overlay");
     var message = document.getElementById("pn-mcp-message");
     var link = document.getElementById("pn-mcp-link");
-    var appUrl = {{ mcp_app_url | tojson }};
-    var timeoutMs = {{ mcp_timeout | default(15000) }};
-    var settled = false;
-    var timer = null;
+    var deadline = Date.now() + {{ mcp_timeout | default(15000) }};
 
     function hide() {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
+      clearInterval(timer);
       overlay.classList.add("pn-mcp-fading");
       setTimeout(function() { overlay.hidden = true; }, 150);
     }
 
-    function fail(text) {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      overlay.classList.add("pn-mcp-error");
-      message.textContent = text;
-      if (appUrl) {
-        link.href = appUrl;
-        link.hidden = false;
-      }
+    window.addEventListener("pn-mcp-rendered", hide, {once: true});
+
+    var bridge = window.__panelMCP__;
+    if (bridge) {
+      bridge.ready.catch(function() {
+        if (!overlay.classList.contains("pn-mcp-error")) {
+          message.textContent = "Loading (no host connection)…";
+        }
+      });
     }
 
-    // The MCPApp view dispatches this once it renders, which only happens after
-    // the WebSocket delivered the document. That is the real "the user can see
-    // something" signal; the HTML shell arriving is not.
-    window.addEventListener("pn-mcp-rendered", hide);
-
-    timer = setTimeout(function() {
-      // The app may have painted without the MCP root ever rendering (an app
-      // error, say). Anything on screen beats a spinner over a live app.
+    var timer = setInterval(function() {
+      if (!window._panelConnectionError && Date.now() < deadline) {
+        return;
+      }
       var docs = (window.Bokeh && window.Bokeh.documents) || [];
       for (var i = 0; i < docs.length; i++) {
         if (docs[i].roots().length) {
@@ -166,21 +152,15 @@ Extends the base template with:
           return;
         }
       }
-      fail(
-        "The app could not be reached. The host may block connections to this " +
-        "server's origin."
-      );
-    }, timeoutMs);
-
-    var bridge = window.__panelMCP__;
-    if (bridge && bridge.ready) {
-      bridge.ready.catch(function() {
-        // Handshake failure alone is not fatal, the app may still render.
-        if (!settled) {
-          message.textContent = "Loading (no host connection)…";
-        }
-      });
-    }
+      clearInterval(timer);
+      overlay.classList.add("pn-mcp-error");
+      message.textContent = "The app could not be reached. The host may block connections to this server's origin.";
+      // A warmed or reused document has no URL specific to this visitor.
+      var appUrl = new URL(window.location.href);
+      appUrl.searchParams.set("mcp", "0");
+      link.href = appUrl.href;
+      link.hidden = false;
+    }, 100);
   })();
 </script>
 {{ super() }}

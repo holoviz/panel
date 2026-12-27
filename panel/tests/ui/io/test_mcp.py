@@ -12,8 +12,13 @@ try:
 except ImportError:
     pytestmark = pytest.mark.skip("playwright not available")
 
+from bokeh.application.handlers import FunctionHandler
+from bokeh.models import Div
+
 import panel as pn
 
+from panel.io.application import Application
+from panel.io.session import generate_session
 from panel.io.state import state
 from panel.tests.util import serve_and_wait, wait_until
 
@@ -76,6 +81,7 @@ def test_mcp_rejects_unlisted_parent(page, origins):
     page.goto(f'http://localhost:{port}/mcp-host/mcp_host.html#{quote(json.dumps(config))}')
     frame = page.frame_locator('#view')
     expect(frame.locator('.markdown')).to_have_text('Local only')
+    expect(frame.locator('#pn-mcp-overlay')).to_be_hidden()
     assert [msg.get('method') for msg in host_messages(page)] == (['ui/initialize'] if origins else [])
     assert not page.evaluate('() => window.host.isInitialized')
     assert not sessions[0].connected
@@ -86,6 +92,7 @@ def test_mcp_handshake(page, server_implementation):
     mcp, frame = serve_in_host(page, lambda: pn.pane.Markdown('# Hello MCP'))
 
     expect(frame.locator('h1')).to_contain_text('Hello MCP')
+    expect(frame.locator('#loader')).to_have_count(0)
     expect(frame.locator('#pn-mcp-overlay')).to_be_hidden()
 
     wait_until(lambda: mcp.tool_input == TOOL_INPUT, page)
@@ -132,6 +139,18 @@ def test_mcp_host_context_theme(page):
     assert mcp.display_mode == 'inline'
     expect(frame.locator('html')).to_have_attribute('data-mcp-theme', 'dark')
     expect(frame.locator('body')).to_have_css('background-color', 'rgb(1, 2, 3)')
+
+
+def test_mcp_host_style_patch(page):
+    initial = {'--color-background-primary': 'rgb(1, 2, 3)'}
+    mcp, frame = serve_in_host(page, lambda: pn.pane.Markdown('Theme'), {'styles': {'variables': initial}})
+    patch = {'--color-text-primary': 'rgb(4, 5, 6)', 'display': 'none'}
+    page.evaluate('variables => window.host.setHostContext({styles: {variables}})', patch)
+    body = frame.locator('body')
+    expect(body).to_have_css('color', 'rgb(4, 5, 6)')
+    expect(body).to_have_css('background-color', 'rgb(1, 2, 3)')
+    expect(body).to_be_visible()
+    wait_until(lambda: mcp.host_context['styles']['variables'] == {**initial, **patch}, page)
 
 
 def test_mcp_host_context_changed(page):
@@ -205,14 +224,18 @@ def test_mcp_call_server_tool(page):
     assert page.evaluate('() => window.serverToolCalls') == [{'name': 'fetch', 'arguments': {'id': 1}}]
 
 
-def test_mcp_host_calls_view_tool(page):
+@pytest.mark.parametrize('bokeh', [False, True])
+def test_mcp_host_calls_view_tool(page, bokeh):
     def app():
-        text = pn.pane.Str('Waiting for a message')
+        text = Div(text='Waiting for a message') if bokeh else pn.pane.Str('Waiting for a message')
 
         @state.mcp.tool
         def set_text(message: str) -> str:
             """Replace the text in the View."""
-            text.object = message
+            if bokeh:
+                text.text = message
+            else:
+                text.object = message
             return 'Updated'
 
         return text
@@ -236,6 +259,21 @@ def test_mcp_host_calls_view_tool(page):
     expect(frame.get_by_text('Hello')).to_be_visible()
 
 
+def test_mcp_async_tool_can_await_host(page):
+    def app():
+        @state.mcp.tool
+        async def save():
+            await state.mcp.update_model_context(content=[{'type': 'text', 'text': 'Saved'}], timeout=3)
+            return 'Done'
+
+        return pn.pane.Markdown('Save')
+
+    serve_in_host(page, app)
+    result = page.evaluate("() => window.host.callTool('save', {})")
+    assert result == {'content': [{'type': 'text', 'text': 'Done'}]}
+    assert page.evaluate('() => window.modelContext.content[0].text') == 'Saved'
+
+
 def test_mcp_host_calls_failing_view_tool(page):
     def app():
         @state.mcp.tool
@@ -253,7 +291,11 @@ def test_mcp_teardown(page):
     reasons = []
 
     def app():
-        state.mcp.on_teardown(reasons.append)
+        async def flush(reason):
+            await state.mcp.update_model_context(content=[{'type': 'text', 'text': reason}], timeout=3)
+            reasons.append(reason)
+
+        state.mcp.on_teardown(flush)
         return pn.pane.Markdown('Teardown')
 
     serve_in_host(page, app)
@@ -263,15 +305,25 @@ def test_mcp_teardown(page):
 
 
 def test_mcp_size_changed(page):
-    serve_in_host(page, lambda: pn.Column(*(pn.pane.Markdown(f'Row {i}') for i in range(10))))
+    def app():
+        toggle = pn.widgets.Toggle(label='More rows')
+        rows = pn.Column(*(pn.pane.Markdown(f'Row {i}') for i in range(10)))
+        extra = pn.Column(*(pn.pane.Markdown(f'Extra {i}') for i in range(10)), visible=toggle.param.value)
+        return pn.Column(toggle, rows, extra)
 
-    def size_changed():
-        msgs = [msg for msg in host_messages(page) if msg.get('method') == 'ui/notifications/size-changed']
-        return msgs and msgs[-1]['params']['height'] > 100
+    _, frame = serve_in_host(page, app)
 
-    wait_until(size_changed, page)
-    height = host_messages(page)[-1]['params']['height']
-    wait_until(lambda: page.evaluate("() => document.getElementById('view').style.height") == f'{height}px', page)
+    def height():
+        sizes = [msg['params'] for msg in host_messages(page) if msg.get('method') == 'ui/notifications/size-changed']
+        return sizes[-1]['height'] if sizes else 0
+
+    wait_until(lambda: height() > 200, page)
+    initial = height()
+    frame.get_by_text('More rows').click()
+    wait_until(lambda: height() > initial + 200, page)
+    frame.get_by_text('More rows').click()
+    wait_until(lambda: height() == initial, page)
+    expect(page.locator('#view')).to_have_css('height', f'{initial}px')
 
 
 def test_mcp_container_dimensions_follow_display_mode(page):
@@ -291,6 +343,29 @@ def test_mcp_container_dimensions_follow_display_mode(page):
         "containerDimensions: {width: 736, maxHeight: 5000}})"
     )
     wait_until(lambda: root_style() == ['', '5000px'], page)
+
+
+@pytest.mark.parametrize('warm', [False, True])
+def test_mcp_fallback_uses_current_url(page, reuse_sessions, warm):
+    with pn.config.set(mcp=True):
+        if warm:
+            app = Application(FunctionHandler(lambda doc: doc.add_root(Div(text='Hello'))))
+            state._sessions['/', 'default', True] = generate_session(app)
+        port = serve_and_wait(lambda: pn.pane.Markdown('Hello'))
+        url = f'http://127.0.0.1:{port}/'
+        if not warm:
+            assert page.request.get(url + '?year=2023').ok
+        session = state._sessions['/', 'default', True]
+        current = url + '?year=2024&mcp=1'
+        response = page.request.get(current)
+        assert state._sessions['/', 'default', True] is session
+        assert 'year=2023' not in response.text()
+        headers = {**response.headers, 'content-security-policy': "connect-src 'none'"}
+        page.route(current, lambda route: route.fulfill(response=response, headers=headers))
+        page.goto(current)
+        link = page.get_by_role('link', name='Open in browser')
+        expect(link).to_be_visible()
+        expect(link).to_have_attribute('href', url + '?year=2024&mcp=0')
 
 
 def test_mcp_view_opened_top_level(page):

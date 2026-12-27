@@ -25,7 +25,7 @@ Run `panel serve app.py`. The ordinary page at `http://localhost:5006/app` has n
 
 To serve Views by default, run `panel serve app.py --mcp` or set `pn.config.mcp = True` before starting the server. Use `?mcp=0` to open the ordinary page, including with `--server fastapi` or `--server asgi`. Opening the View directly in a tab renders the app, but `pn.state.mcp.connected` stays false because there's no parent host.
 
-Panel infers the tool's input schema from its type hints and checks arguments before running the function. Use JSON scalars, lists, dictionaries with string keys, unions (including `Optional`), `Literal` or enums with scalar values. A default makes an argument optional; `str | None` permits JSON `null` but doesn't let the caller omit the argument. An explicit `input_schema` changes what the host sees. Check any constraints beyond the type hints in the function.
+Panel infers the tool's input schema from its type hints and checks arguments before running the function. Use JSON scalars, lists, dictionaries with string keys, unions (including `Optional`), `Literal` or enums with scalar values. A default makes an argument optional; `str | None` permits JSON `null` but doesn't let the caller omit the argument. An explicit `input_schema` changes what the host sees, but the same argument types are required. For example, accept a date as a `str` and parse it in the function. Check any constraints beyond the type hints there too.
 
 ## Choose which host to trust
 
@@ -35,7 +35,7 @@ By default only a parent on the View's own origin can exchange MCP messages with
 pn.config.mcp_allowed_origins = ['https://sandbox.example.org']
 ```
 
-Use the scheme, host and non-default port, without a path or trailing slash. This list replaces the default. A host may use a sandbox on a different origin from its chat page. Wildcards and opaque origins aren't supported. If the sandbox origin changes on each conversation, you'll need a stable parent origin or a different deployment.
+Use a lowercase HTTP or HTTPS origin with no path or trailing slash. Include the port only if it differs from the default. This list replaces the default. A host may use a sandbox on a different origin from its chat page. Wildcards and opaque origins aren't supported. If the sandbox origin changes on each conversation, you'll need a stable parent origin or a different deployment.
 
 Anyone who can reach the app can request `?mcp=1`. Without a parent check, any site framing a public View could read tool results and invoke registered Python functions. The origin list limits the browser bridge; it doesn't authenticate the user or protect a public app from a direct client. Use [authentication](../authentication/index.md) and check the user's permissions inside tools that access private data or change state. Treat host input as untrusted, just like widget input.
 

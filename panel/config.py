@@ -649,6 +649,21 @@ class _config(_base_config):
             return self.param.template.names[value]
         return value
 
+    def _mcp_allowed_origins_hook(self, value):
+        from .io.server import _origin_host
+        for origin in value:
+            host = _origin_host(origin) if isinstance(origin, str) else None
+            if host and not any(c in host for c in '*%\\'):
+                if origin == f'http://{host}' and not host.endswith(':80'):
+                    continue
+                if origin == f'https://{host}' and not host.endswith(':443'):
+                    continue
+            raise ValueError(
+                f'Invalid mcp_allowed_origins entry {origin!r}. Expected an exact origin '
+                'such as https://host.example.org without a path, trailing slash or default port.'
+            )
+        return value
+
     def _page_config_hook(self, value):
         from .io.pages import load_page_config
         return load_page_config(value)

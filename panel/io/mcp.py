@@ -9,13 +9,13 @@ import asyncio
 import inspect
 import logging
 import pathlib
+import sys
 import types
 import typing as t
 import uuid
 
 from enum import Enum
 from functools import partial
-from urllib.parse import urlencode, urlsplit
 
 import param
 
@@ -28,9 +28,12 @@ from ..models.mcp import (
 from ..reactive import Syncable
 from ..util import edit_readonly
 from ..util.warnings import warn
-from .document import create_doc_if_none_exists, with_lock
+from .document import create_doc_if_none_exists, unlocked
 from .resources import BASE_TEMPLATE, JS_VERSION, _env
 from .state import set_curdoc, state
+
+if sys.version_info >= (3, 14):
+    from annotationlib import Format
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -186,16 +189,13 @@ class MCPApp(Syncable):
         merged = dict(self.host_context or {})
         merged.update(context)
         params: dict[str, t.Any] = {'host_context': merged}
-        if 'theme' in context:
-            params['theme'] = context['theme']
-        if 'displayMode' in context:
-            params['display_mode'] = context['displayMode']
+        for key, name in (('theme', 'theme'), ('displayMode', 'display_mode'), ('platform', 'platform')):
+            if key in context and (context[key] is None or context[key] in self.param[name].objects):
+                params[name] = context[key]
         if 'locale' in context:
             params['locale'] = context['locale']
         if 'timeZone' in context:
             params['time_zone'] = context['timeZone']
-        if 'platform' in context:
-            params['platform'] = context['platform']
         if 'containerDimensions' in context:
             params['container_dimensions'] = context['containerDimensions']
         with edit_readonly(self):
@@ -428,6 +428,7 @@ class MCPApp(Syncable):
         input_schema: dict
             JSON Schema advertised to the host. Panel uses the function's
             type hints to validate arguments and infer the default schema.
+            An explicit schema still requires supported argument types.
             Check any additional constraints in the function.
 
         Examples
@@ -479,13 +480,13 @@ class MCPApp(Syncable):
             })
             return
 
-        # Locked so that _respond may dispatch the reply event directly.
-        @with_lock
+        # Host replies need the document lock while the callback awaits them.
         async def run():
             try:
                 if not isinstance(arguments, dict):
                     raise TypeError('Tool arguments must be an object')
-                result = callback(**arguments)
+                with unlocked():
+                    result = callback(**arguments)
                 if inspect.isawaitable(result):
                     result = await result
             except Exception as e:
@@ -512,11 +513,11 @@ class MCPApp(Syncable):
         self._teardown_callbacks.append(callback)
 
     def _handle_teardown(self, params: dict[str, t.Any], request_id) -> None:
-        @with_lock
         async def run():
             for cb in self._teardown_callbacks:
                 try:
-                    result = cb(params.get('reason', ''))
+                    with unlocked():
+                        result = cb(params.get('reason', ''))
                     if inspect.isawaitable(result):
                         await result
                 except Exception:
@@ -603,11 +604,19 @@ def _tool_type(hint: t.Any) -> tuple[dict[str, t.Any], Callable]:
 
 
 def _tool_spec(func: Callable) -> tuple[dict[str, t.Any], Callable]:
-    hints = t.get_type_hints(func)
+    if sys.version_info >= (3, 14):
+        signature = inspect.signature(func, annotation_format=Format.FORWARDREF)
+    else:
+        signature = inspect.signature(func)
+    # Return types may only be imported under TYPE_CHECKING.
+    annotations = {name: p.annotation for name, p in signature.parameters.items() if p.annotation is not p.empty}
+    hints = t.get_type_hints(
+        types.SimpleNamespace(__annotations__=annotations), globalns=inspect.unwrap(func).__globals__
+    )
     properties: dict[str, t.Any] = {}
     converters: dict[str, Callable] = {}
     required = []
-    for name, parameter in inspect.signature(func).parameters.items():
+    for name, parameter in signature.parameters.items():
         if parameter.kind == parameter.POSITIONAL_ONLY:
             raise TypeError('MCP tools require named arguments')
         if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
@@ -631,26 +640,6 @@ def _tool_spec(func: Callable) -> tuple[dict[str, t.Any], Callable]:
     return schema, call
 
 
-def _fallback_url(request) -> str | None:
-    """
-    Absolute URL of the app rendered as a regular page, offered by the MCP
-    template when the View cannot reach the server.
-    """
-    try:
-        path = urlsplit(request.uri).path
-        url = f'{request.protocol}://{request.host}{path}'
-    except (AttributeError, TypeError):
-        return None
-    query = [
-        (key, value.decode('utf-8', 'replace') if isinstance(value, bytes) else value)
-        for key, values in request.arguments.items() if key != 'mcp'
-        for value in values
-    ]
-    if config.mcp:
-        query.append(('mcp', '0'))
-    return f'{url}?{urlencode(query)}' if query else url
-
-
 def init_mcp_doc(doc: Document) -> MCPApp | None:
     """
     Renders a session Document as an MCP App View if one was requested,
@@ -671,13 +660,11 @@ def init_mcp_doc(doc: Document) -> MCPApp | None:
             model = mcp.get_root(doc)
             model.name = 'mcp'
             doc.add_root(model)
-        request = doc.session_context.request if doc.session_context else None
         doc.template = MCP_TEMPLATE
         doc.template_variables.update(
             mcp_bridge_js=MCP_BRIDGE_JS,
             mcp_allowed_origins=config.mcp_allowed_origins,
             mcp_version=JS_VERSION,
-            mcp_app_url=None if request is None else _fallback_url(request),
             mcp_timeout=MCP_RENDER_TIMEOUT * 1000,
         )
     return mcp

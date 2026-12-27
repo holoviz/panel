@@ -129,25 +129,12 @@ export class MCPAppView extends View {
     this._has_finished = true
     this.notify_finished()
 
-    if (this._bridge == null) {
-      // Not embedded in an MCP host, e.g. the MCP view opened top-level: stay
-      // inert, leaving `pn.state.mcp.connected` False on the Python side.
-      this._signal_rendered()
-      return
-    }
-
-    // The bridge completed (or is completing) the handshake on its own. Attach
-    // once it resolves so buffered notifications replay into the session.
-    this._bridge.ready.then(
-      () => this._attach(),
-      () => this._signal_rendered(),
-    )
-  }
-
-  private _signal_rendered(): void {
-    // Tells the MCP template's overlay that the document arrived and the app is
-    // live, whether or not the handshake succeeded.
+    // A non-MCP parent may never answer the handshake.
     window.dispatchEvent(new Event("pn-mcp-rendered"))
+    this._bridge?.ready.then(
+      () => this._attach(),
+      () => { this._bridge = null },
+    )
   }
 
   private _attach(): void {
@@ -170,8 +157,6 @@ export class MCPAppView extends View {
       (method, params) => this._on_notification(method, params),
       (method, params) => this._on_request(method, params),
     )
-
-    this._signal_rendered()
   }
 
   override connect_signals(): void {
