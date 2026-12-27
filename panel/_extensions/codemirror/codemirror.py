@@ -243,3 +243,7 @@ class CodeMirrorDiff(CodeMirror):
 
     original = param.String(default='', doc="""
         Read-only base text for the comparison.""")
+
+    # Panel attaches the diff-specific parameter signature to the constructor.
+    def __init__(self, **params):
+        super().__init__(**params)

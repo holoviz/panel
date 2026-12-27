@@ -15,11 +15,17 @@ def test_editor_imports_are_lazy():
     import sys
 
     subprocess.run([sys.executable, '-c', """
+import inspect
 import sys
 import panel as pn
 
 assert 'CodeEditor' in dir(pn.widgets)
 assert 'panel._extensions.codemirror' not in sys.modules
+pn.extension(apply_signatures=True)
+for cls in (pn.widgets.CodeEditor, pn.widgets.CodeMirror, pn.widgets.CodeMirrorDiff):
+    params = inspect.signature(cls.__init__).parameters
+    assert params['language'].kind == inspect.Parameter.KEYWORD_ONLY
+    assert ('original' in params) == (cls is pn.widgets.CodeMirrorDiff)
 assert pn.widgets.CodeEditor is pn.widgets.codeeditor.CodeEditor
 assert pn.ui.CodeMirror is pn.widgets.CodeMirror
 assert pn.ui.CodeMirrorDiff is pn.widgets.CodeMirrorDiff
@@ -32,7 +38,6 @@ def test_ace_compatibility(document):
     from panel.models.ace import AcePlot, ace_themes
     from panel.widgets.codeeditor import CodeEditor as Editor
 
-    pn.extension('ace', 'codeeditor')
     assert Editor is pn.widgets.CodeEditor
     assert Editor.param.theme.objects == list(ace_themes)
     assert isinstance(Editor().get_root(document), AcePlot)

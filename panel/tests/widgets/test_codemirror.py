@@ -16,7 +16,7 @@ from panel.widgets.base import Widget
 
 @pytest.mark.parametrize('cls', [CodeMirror, CodeMirrorDiff, CodeEditor])
 def test_widget(cls, document, comm):
-    widget = cls(value='alpha', label='Code')
+    widget = cls(value='alpha', label='Code', disabled=True)
     assert isinstance(widget, Widget)
     model = widget.get_root(document, comm=comm)
     assert model.data.label == 'Code'
@@ -26,8 +26,9 @@ def test_widget(cls, document, comm):
     assert widget.name == model.data.label == 'Formula'
     model.data.value = 'beta'
     assert widget.value == 'beta'
-    widget.disabled = True
-    assert model.data.disabled
+    assert model.disabled and model.data.disabled
+    widget.disabled = False
+    assert not model.disabled and not model.data.disabled
 
 
 def test_default_palette_without_pygments(document, monkeypatch):

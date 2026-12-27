@@ -62,13 +62,21 @@ export function validChanges(changes, length) {
 }
 
 const plugins = new Map()
+const retries = new Map()
 
 export function loadPlugin(model, name) {
   const path = `codemirror/chunks/${name}.js`
   const url = model.esm.files?.[path] ?? new URL(path, import.meta.url).href
   if (!plugins.has(url)) {
     // Extensions must share the editor's state, view and language singletons.
-    plugins.set(url, import(url).then(m => m.default(id => imports[id])))
+    const attempt = retries.get(url) ?? 0
+    // Browsers cache module evaluation errors by URL, including the fragment.
+    const source = attempt ? `${url}#retry-${attempt}` : url
+    plugins.set(url, import(source).then(m => m.default(id => imports[id])).catch(error => {
+      plugins.delete(url)
+      retries.set(url, attempt + 1)
+      throw error
+    }))
   }
   return plugins.get(url)
 }

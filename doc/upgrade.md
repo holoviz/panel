@@ -8,7 +8,7 @@ Welcome to the Upgrade Guide for Panel! When we make backward-incompatible chang
 
 `CodeEditor` now uses [CodeMirror 6](https://codemirror.net/). You can remove `'ace'` or `'codeeditor'` from `pn.extension()`. All 44 Ace theme names still work, but token colors can differ. Panel maps language aliases such as `c_cpp` to the closest parser. Modes without a match, such as `abap` and `terraform`, display plain text and log a browser warning.
 
-Ace plugins, workers and CSS selectors for internal elements no longer apply. Use `.cm-lineNumbers .cm-gutterElement` for gutter styles and remove `position: absolute` from line markers. Both `screenLine` and `fullLine` cover the whole logical line. JavaScript callbacks can still use `target.code` and `target.code_input`. For new callbacks use `target.data.value` and `target.data.value_input` on the model. The Python Bokeh model is now `ReactiveESM`.
+Ace plugins, workers and CSS selectors for internal elements no longer apply. Use `.cm-lineNumbers .cm-gutterElement` for gutter styles and remove `position: absolute` from line markers. Both `screenLine` and `fullLine` cover the whole logical line. JavaScript callbacks can still use `target.code`, `target.code_input` and `target.disabled`. For new callbacks use `target.data.value`, `target.data.value_input` and `target.data.disabled` on the model. The Python Bokeh model is now `ReactiveESM`.
 
 For selections, custom completion sources and lint fixes, see [CodeMirror](reference/widgets/CodeMirror.md). To compare two documents, see [CodeMirrorDiff](reference/widgets/CodeMirrorDiff.md).
 

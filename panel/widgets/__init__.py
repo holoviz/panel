@@ -32,6 +32,7 @@ How to use Panel widgets in 4 simple steps
 For more detail see the Getting Started Guide
 https://panel.holoviz.org/getting_started/index.html
 """
+from importlib import import_module as _import_module
 from typing import TYPE_CHECKING
 
 from .base import CompositeWidget, Widget, WidgetBase  # noqa
@@ -79,9 +80,12 @@ def __dir__():
 
 def __getattr__(name: str):
     if name in ('CodeEditor', 'CodeMirror', 'CodeMirrorDiff', 'codeeditor'):
-        from importlib import import_module
-        module = import_module('.codeeditor', __name__)
-        return module if name == 'codeeditor' else getattr(module, name)
+        module = _import_module('.codeeditor', __name__)
+        if name == 'codeeditor':
+            return module
+        widget = getattr(module, name)
+        globals()[name] = widget
+        return widget
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 

@@ -194,6 +194,7 @@ class EditorBase(_BundledJSComponent, Widget):
 
     def _get_properties(self, doc):
         props = super()._get_properties(doc)
+        props['disabled'] = self.disabled
         if self.filename and self._infer_language:
             props['data'].esm_constants = dict(self._constants, detect_filename=True)
         if self.sizing_mode not in ('stretch_width', 'stretch_both', 'scale_width', 'scale_both'):
@@ -225,6 +226,11 @@ class EditorBase(_BundledJSComponent, Widget):
             if css:
                 props['stylesheets'] = [*props['stylesheets'], css]
         return props
+
+    def _update_model(self, events, msg, root, model, doc, comm):
+        super()._update_model(events, msg, root, model, doc, comm)
+        if 'disabled' in msg:
+            model.disabled = model.data.disabled
 
     def _set_on_model(self, msg, root, model):
         # CodeEditor mirrors a Python replacement locally on both sides. Only

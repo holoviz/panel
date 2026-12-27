@@ -17,6 +17,7 @@ import warnings
 
 from contextlib import contextmanager
 from importlib import import_module
+from inspect import Parameter, Signature
 from weakref import WeakKeyDictionary
 
 import param
@@ -1145,13 +1146,13 @@ class panel_extension(_pyviz_extension):
             self._ignore_bokeh_warnings()
             return
 
-    def _apply_signatures(self):
-        from inspect import Parameter, Signature
-
+    @staticmethod
+    def _apply_signatures(classes=None):
         from .viewable import Viewable
 
-        descendants = _descendents(Viewable, concrete=True)
-        for cls in reversed(descendants):
+        if classes is None:
+            classes = _descendents(Viewable, concrete=True)
+        for cls in reversed(classes):
             if cls.__doc__ is None:
                 pass
             elif cls.__doc__.startswith('params'):

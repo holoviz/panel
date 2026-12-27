@@ -338,6 +338,21 @@ def test_codeeditor_legacy_callback(page, code):
     wait_until(lambda: editor.value == 'x = 1', page)
 
 
+def test_codeeditor_legacy_disabled_callback(page):
+    editor = CodeEditor(readonly=True)
+    lock = pn.widgets.Checkbox(value=True, label='Lock')
+    lock.jslink(editor, code={'value': 'target.disabled = source.active'})
+    serve_component(page, pn.Column(lock, editor))
+    content = page.locator('.cm-content')
+    expect(content).to_have_attribute('contenteditable', 'false')
+    page.get_by_role('checkbox').uncheck()
+    expect(content).to_have_attribute('contenteditable', 'true')
+    wait_until(lambda: not editor.disabled and not editor.readonly, page)
+    page.get_by_role('checkbox').check()
+    expect(content).to_have_attribute('contenteditable', 'false')
+    wait_until(lambda: editor.disabled and editor.readonly, page)
+
+
 def test_extension_and_jscallback(page, tmp_path):
     path = tmp_path / 'test.js'
     path.write_text('''export default modules => {
@@ -428,20 +443,30 @@ def test_lazy_bindings_and_filename(page, keymap):
 
 
 def test_failed_lazy_imports(page, check_page):
-    editor = CodeMirror(value='abc')
-    load = pn.widgets.Button(label='Load')
-    load.on_click(lambda event: editor.param.update(language='rust', keymap='vim'))
+    editor = CodeMirror(value=' fn main() {}')
+    load = pn.widgets.Checkbox(label='Load')
+    load.jslink(editor, code={'value': """
+        target.data.language = source.active ? 'rust' : 'text'
+        target.data.keymap = source.active ? 'vim' : 'default'
+    """})
     serve_component(page, pn.Column(editor, load))
     page.locator('.cm-content').wait_for()
     page.route('**/chunks/*.js', lambda route: route.fulfill(content_type='application/javascript', body='throw Error("missing chunk")'))
-    page.get_by_role('button', name='Load').click()
+    checkbox = page.get_by_role('checkbox')
+    checkbox.check()
     wait_until(lambda: len(check_page) >= 2, page)
     assert any('language' in error and 'missing chunk' in error for error in check_page)
     assert any('keymap' in error and 'missing chunk' in error for error in check_page)
     check_page.clear()
     page.locator('.cm-content').focus()
     page.keyboard.type('x')
-    wait_until(lambda: editor.value == 'xabc', page)
+    wait_until(lambda: editor.value == 'x fn main() {}', page)
+
+    page.unroute('**/chunks/*.js')
+    checkbox.uncheck()
+    checkbox.check()
+    expect(page.locator('.cm-keyword').first).to_have_text('fn')
+    expect(page.locator('.cm-vimMode')).to_be_visible()
 
 
 def test_inline_offline(page, tmp_path):

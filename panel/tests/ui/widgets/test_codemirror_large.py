@@ -13,7 +13,7 @@ pytestmark = pytest.mark.ui
 
 
 @pytest.mark.parametrize('cls', [CodeMirror, CodeEditor])
-def test_large_document(page, cls, record_property):
+def test_large_document(page, cls, record_testsuite_property):
     """Measure keydown to next animation frame and check the websocket uses patches."""
     text = ('x' * 49 + '\n') * 100_000
     editor = cls(value=text)
@@ -36,9 +36,9 @@ def test_large_document(page, cls, record_property):
     wait_until(lambda: editor.value == keys + text, page, timeout=15000)
     assert max(frames) < 10_000
     latencies = page.evaluate('window.latencies')
-    record_property('median_ms', statistics.median(latencies))
-    record_property('p95_ms', statistics.quantiles(latencies, n=20)[-1])
-    record_property('largest_frame', max(frames))
+    record_testsuite_property(f'{cls.__name__}.median_ms', statistics.median(latencies))
+    record_testsuite_property(f'{cls.__name__}.p95_ms', statistics.quantiles(latencies, n=20)[-1])
+    record_testsuite_property(f'{cls.__name__}.largest_frame', max(frames))
     if cls is CodeEditor:
         assert editor.value_input == editor.value
 

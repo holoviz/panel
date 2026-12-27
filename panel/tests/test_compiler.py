@@ -8,6 +8,7 @@ import requests
 from bokeh.model import Model
 
 from panel import compiler
+from panel._extensions.codemirror._base import _PACKAGES
 from panel.config import config
 from panel.custom import JSComponent
 from panel.io.compile import extract_dependencies
@@ -261,6 +262,7 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     compiler.bundle_templates(download_list=download_list)
     compiler.bundle_themes(download_list=download_list)
 
+    assert f"@codemirror/view@{_PACKAGES['@codemirror/view']}" in compiler._LICENSE_SOURCES
     assert f'vizzu@{VIZZU_VERSION}' in compiler._LICENSE_SOURCES
     assert f'gridstack@{GRIDSTACK_VERSION}' in compiler._LICENSE_SOURCES
     assert f'jspanel4@{JSPANEL_VERSION}' in compiler._LICENSE_SOURCES
