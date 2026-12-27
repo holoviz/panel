@@ -45,9 +45,15 @@ def _restore(page, config, nth=0):
 
 
 def _view_data(page, nth=0):
+    # The viewer has no view for a moment while it switches tables
     return page.locator('perspective-viewer').nth(nth).evaluate("""async (viewer) => {
-      const view = await viewer.getView()
-      return await view.to_columns()
+      try {
+        const view = await viewer.getView()
+        return await view.to_columns()
+      } catch (e) {
+        if (String(e).includes('No View')) { return null }
+        throw e
+      }
     }""")
 
 
