@@ -7,7 +7,8 @@ from panel.pane import panel
 from panel.tests.util import mpl_available
 from panel.widgets import (
     AutocompleteInput, ColorMap, CrossSelector, DiscreteSlider, MultiChoice,
-    MultiSelect, NestedSelect, Select, ToggleGroup,
+    MultiSelect, NestedSelect, RadioBoxGroup, RadioButtonGroup, Select,
+    ToggleGroup,
 )
 
 
@@ -194,6 +195,25 @@ def test_autocomplete_unrestricted_non_string_value(document, comm):
     assert autocomplete.value == 1399
     assert model.value == '1399'
 
+@pytest.mark.parametrize('options', [['a', 'b'], {'A': 'a', 'B': 'b'}, [1, 2]], ids=['list', 'dict', 'int'])
+def test_autocomplete_unrestricted_clear(options, document, comm):
+    values = list(options.values()) if isinstance(options, dict) else options
+    select = AutocompleteInput(options=options, value=values[1], restrict=False)
+    widget = select.get_root(document, comm=comm)
+
+    select._process_events({'value': ''})
+    assert select.value == ''
+    assert widget.value == ''
+
+
+def test_autocomplete_unrestricted_clear_selects_empty_label(document, comm):
+    select = AutocompleteInput(options={'A': 'a', '': 'none'}, value='a', restrict=False)
+    select.get_root(document, comm=comm)
+
+    select._process_events({'value': ''})
+    assert select.value == 'none'
+
+
 def test_autocomplete_restricted_reset_on_new_options(document, comm):
     opts = {'A': 'a', '1': 1}
     select = AutocompleteInput(options=opts, value=1, label='Autocomplete', restrict=True)
@@ -329,6 +349,13 @@ def test_select_change_options(widget, document, comm):
     select.options = {}
     assert select.value is select.param['value'].default
     assert widget.value == select.param['value'].default
+
+@pytest.mark.parametrize('widget', [Select, RadioButtonGroup, RadioBoxGroup])
+@pytest.mark.parametrize('option', [np.array([1, 2, 3]), pd.DataFrame({'a': [1]})])
+def test_select_non_scalar_options_default_value(widget, option):
+    opts = {'A': option, 'B': option.copy()}
+    select = widget(options=opts)
+    assert select.value is opts['A']
 
 @pytest.mark.parametrize('widget', [AutocompleteInput, Select])
 def test_select_non_hashable_options(widget, document, comm):
@@ -884,6 +911,18 @@ def test_nested_select_layout_listlike(document, comm):
     )
     assert isinstance(select._composite, Row)
 
+@pytest.mark.parametrize("layout_name", ["Row", "Column"])
+def test_nested_select_layout_ui(layout_name, panel_ui):
+    import panel.ui as ui
+
+    layout = getattr(ui, layout_name)
+    select = ui.NestedSelect(
+        options={"A": ["x"]},
+        layout=layout,
+    )
+
+    assert isinstance(select._composite[0], layout)
+    assert select.value == {0: "A", 1: "x"}
 
 def test_nested_select_layout_dict(document, comm):
     options = {

@@ -5,14 +5,17 @@ on a running bokeh server.
 import asyncio
 import inspect
 import logging
+import threading
 import time
 import uuid
 
+from contextlib import contextmanager
+from contextvars import Context
 from functools import partial
 
 import param
 
-from ..util import function_name
+from ..util import cancel_task, function_name
 from .logging import LOG_PERIODIC_END, LOG_PERIODIC_START
 from .state import curdoc_locked, set_curdoc, state
 
@@ -60,10 +63,14 @@ class PeriodicCallback(param.Parameterized):
     def __init__(self, **params):
         self._background = params.pop('background', False)
         super().__init__(**params)
+        self._run = None
         self._start_time = None
         self._cb = None
         self._updating = False
         self._doc = None
+        # Serialises start, stop and counting runs, since threaded runs
+        # of one callback may overlap
+        self._lock = threading.RLock()
 
     @param.depends('running', watch=True)
     def _start(self):
@@ -79,9 +86,9 @@ class PeriodicCallback(param.Parameterized):
 
     @param.depends('period', watch=True)
     def _update_period(self):
-        if self._cb:
-            # stop() zeroes the counter and start() re-stamps the start time,
-            # so both are carried across the restart.
+        with self._lock:
+            if not self._cb:
+                return
             counter, start_time = self.counter, self._start_time
             self.stop()
             self.start()
@@ -89,82 +96,78 @@ class PeriodicCallback(param.Parameterized):
                 self.counter = counter
             self._start_time = start_time
 
-    def _begin_callback(self):
-        doc = self._doc
-        counter = self.counter
-        if self.running:
-            self.counter += 1
-            counter = self.counter
-            if self.count is not None and self.counter > self.count:
+    @contextmanager
+    def _callback_context(self, tick):
+        with self._lock:
+            run, callback, doc = tick or (self._run, self.callback, self._doc)
+            active = run is self._run and self.running
+            if active and self.count is not None and self.counter >= self.count:
                 self.stop()
-        if not self.running:
-            return None, None
-        if doc and self.log:
-            _periodic_logger.info(
-                LOG_PERIODIC_START, id(doc), function_name(self.callback), counter
-            )
-            return counter, doc
-        return counter, None
+                active = False
+            if active:
+                self.counter += 1
+                counter = self.counter
+        if not active:
+            yield None
+            return
 
-    def _exec_callback(self, post=False, busy_event_id=None):
-        counter = log_doc = None
+        log_callback = doc and self.log
+        if log_callback:
+            _periodic_logger.info(LOG_PERIODIC_START, id(doc), function_name(callback), counter)
         try:
-            with set_curdoc(self._doc):
-                counter, log_doc = self._begin_callback()
-                cb = self.callback() if counter is not None else None
+            with set_curdoc(doc):
+                yield callback
         finally:
-            if post:
-                self._post_callback(busy_event_id, counter=counter, doc=log_doc)
-        return cb
+            if log_callback:
+                _periodic_logger.info(LOG_PERIODIC_END, id(doc), function_name(callback), counter)
+            with self._lock:
+                if run is self._run and (
+                    (self.count is not None and self.counter >= self.count) or
+                    (self.timeout is not None and (time.time() - self._start_time) * 1000 > self.timeout)
+                ):
+                    self.stop()
 
-    def _post_callback(self, busy_event_id=None, counter=None, doc=None):
-        if doc and self.log:
-            _periodic_logger.info(
-                LOG_PERIODIC_END,
-                id(doc),
-                function_name(self.callback),
-                self.counter if counter is None else counter,
-            )
-        if not self._background and busy_event_id is not None:
-            state._remove_busy_event(busy_event_id)
-        if self.timeout is not None:
-            dt = (time.time() - self._start_time) * 1000
-            if dt > self.timeout:
-                self.stop()
-        if self.counter == self.count:
-            self.stop()
+    def _exec_callback(self, tick=None):
+        with self._callback_context(tick) as callback:
+            if callback is not None:
+                return callback()
 
-    async def _periodic_callback(self):
+    async def _periodic_callback(self, run=None):
+        with self._lock:
+            if run is not None and run is not self._run:
+                return
+            callback, doc = self.callback, self._doc
+            tick = self._run, callback, doc
         busy_event_id = None
         if not self._background:
             busy_event_id = f'periodic-{uuid.uuid4().hex}'
             state._add_busy_event(busy_event_id)
-        is_async = (
-            inspect.isasyncgenfunction(self.callback) or
-            inspect.iscoroutinefunction(self.callback)
-        )
+        is_async = inspect.isasyncgenfunction(callback) or inspect.iscoroutinefunction(callback)
         if state._thread_pool and not is_async:
             try:
-                future = state._thread_pool.submit(self._exec_callback, True, busy_event_id)
+                future = state._thread_pool.submit(self._exec_callback, tick)
             except Exception:
                 if busy_event_id is not None:
                     state._remove_busy_event(busy_event_id)
                 raise
-            future.add_done_callback(partial(state._handle_future_exception, doc=self._doc))
+
+            def done(future):
+                if busy_event_id is not None:
+                    state._remove_busy_event(busy_event_id)
+                if not future.cancelled():
+                    state._handle_future_exception(future, doc=doc)
+
+            future.add_done_callback(done)
             return
-        counter = log_doc = None
         try:
-            with set_curdoc(self._doc):
-                counter, log_doc = self._begin_callback()
-                cb = self.callback() if counter is not None else None
-            if inspect.isawaitable(cb):
-                if self._doc:
-                    with set_curdoc(self._doc):
-                        await cb
-                else:
-                    await cb
+            with self._callback_context(tick) as callback:
+                if callback is not None:
+                    result = callback()
+                    if inspect.isawaitable(result):
+                        await result
         finally:
-            self._post_callback(busy_event_id, counter=counter, doc=log_doc)
+            if busy_event_id is not None:
+                state._remove_busy_event(busy_event_id)
 
     async def _async_repeat(self, func):
         """
@@ -188,7 +191,11 @@ class PeriodicCallback(param.Parameterized):
         """
         Starts running the periodic callback.
         """
-        if self._cb is not None:
+        with self._lock:
+            self._start_callback()
+
+    def _start_callback(self):
+        if self._cb is not None or self._run is not None:
             raise RuntimeError('Periodic callback has already started.')
         if not self.running:
             try:
@@ -197,30 +204,48 @@ class PeriodicCallback(param.Parameterized):
             finally:
                 self._updating = False
         self._start_time = time.time()
+        run = object()
         if state.curdoc and state.curdoc.session_context and not state._is_pyodide and self.session_scoped:
             self._doc = state.curdoc
             # Bokeh schedules periodic callbacks in a threadsafe manner so we
             # can register directly even when initialization runs on a worker
             # thread rather than the server event loop thread.
-            self._cb = self._doc.add_periodic_callback(self._periodic_callback, self.period)
+            self._cb = self._doc.add_periodic_callback(partial(self._periodic_callback, run), self.period)
         elif not state._on_loop_thread:
             # Bokeh may run locked document callbacks on an executor thread
             loop = state._document_loop(state.curdoc)
-            getattr(loop, 'asyncio_loop', loop).call_soon_threadsafe(self.start)
+            getattr(loop, 'asyncio_loop', loop).call_soon_threadsafe(self._start_on_loop, run)
         else:
+            self._run = run
+            self._start_on_loop(run)
+            return
+        # A failed registration must leave start() retryable.
+        self._run = run
+
+    def _start_on_loop(self, run):
+        with self._lock:
+            if run is not self._run:
+                return
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
-                loop = None
-            if loop and loop.is_running():
-                self._cb = asyncio.create_task(
-                    self._async_repeat(self._periodic_callback)
-                )
+                self._run = None
+                return
+            # Global callbacks must not retain the session that started them.
+            self._cb = loop.create_task(
+                self._async_repeat(partial(self._periodic_callback, run)),
+                context=None if self.session_scoped else Context()
+            )
 
     def stop(self):
         """
         Stops running the periodic callback.
         """
+        with self._lock:
+            self._stop_callback()
+
+    def _stop_callback(self):
+        self._run = None
         if self.running:
             try:
                 self._updating = True
@@ -229,19 +254,16 @@ class PeriodicCallback(param.Parameterized):
                 self._updating = False
         with param.discard_events(self):
             self.counter = 0
-        self._timeout = None
         if self._doc and self._cb and not state._is_pyodide:
             if self._doc._session_context:
                 self._doc.callbacks.remove_session_callback(self._cb)
             elif self._cb in self._doc.callbacks.session_callbacks:
                 self._doc.callbacks._session_callbacks.remove(self._cb)
         elif self._cb:
-            self._cb.cancel()
+            cancel_task(self._cb)
         self._cb = None
         doc = self._doc or curdoc_locked()
         if doc and self.session_scoped:
-            doc.callbacks.session_destroyed_callbacks = {
-                cb for cb in doc.callbacks.session_destroyed_callbacks
-                if cb is not self._cleanup
-            }
+            # Replacing the set could lose callbacks registered concurrently.
+            doc.session_destroyed_callbacks.discard(self._cleanup)
             self._doc = None

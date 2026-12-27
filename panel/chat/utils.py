@@ -81,6 +81,31 @@ def build_avatar_pane(
     return avatar_pane
 
 
+def _find_stream_target(
+    obj: t.Any,
+    object_panel: Viewable | None = None,
+    attr: str = "object",
+) -> tuple[t.Any, str, str] | None:
+    """Recursively find the last non-image text target inside ``obj``."""
+    if obj is None:
+        return object_panel, attr, ""
+    if isinstance(obj, str):
+        return object_panel, attr, obj
+    if isinstance(obj, ImageBase):
+        return None
+    if hasattr(obj, "objects"):
+        for child in reversed(obj.objects):
+            found = _find_stream_target(child, object_panel=obj, attr="objects")
+            if found is not None:
+                return found
+        return None
+    if hasattr(obj, "object"):
+        return _find_stream_target(obj.object, object_panel=obj, attr="object")
+    if hasattr(obj, "value"):
+        return _find_stream_target(obj.value, object_panel=obj, attr="value")
+    return None
+
+
 def stream_to(obj, token: str, replace: bool = False, object_panel: Viewable | None = None):
     """
     Updates the message with the new token traversing the object to
@@ -96,32 +121,13 @@ def stream_to(obj, token: str, replace: bool = False, object_panel: Viewable | N
     replace: bool (default=False)
         Whether to replace the existing text.
     """
-    i = -1
-    parent_panel = None
-    attr = "object"
-    if obj is None:
-        obj = ""
-
-    while not isinstance(obj, str) or isinstance(object_panel, ImageBase):
-        object_panel = obj
-        if hasattr(obj, "objects"):
-            parent_panel = obj
-            attr = "objects"
-            obj = obj.objects[i]
-            i = -1
-        elif hasattr(obj, "object"):
-            attr = "object"
-            obj = obj.object
-        elif hasattr(obj, "value"):
-            attr = "value"
-            obj = obj.value
-        elif parent_panel is not None:
-            obj = parent_panel
-            parent_panel = None
-            i -= 1
-    contents = token if replace else str(obj) + token
-    setattr(object_panel, attr, contents)
-    return object_panel
+    target = _find_stream_target(obj, object_panel=object_panel, attr="object")
+    if target is None:
+        raise ValueError(f"Could not find a text-compatible object to stream to in {obj!r}")
+    target_panel, attr, current = target
+    contents = token if replace else str(current) + token
+    setattr(target_panel, attr, contents)
+    return target_panel
 
 
 def get_obj_label(obj):
@@ -151,7 +157,8 @@ def serialize_recursively(
     """
     Recursively serialize the object to a string.
     """
-    if isinstance(obj, Iterable) and not isinstance(obj, str):
+    # byte-like objects are iterable, but must reach the placeholder below
+    if isinstance(obj, Iterable) and not isinstance(obj, (str, bytes, bytearray, BytesIO)):
         content = tuple(
             serialize_recursively(
                 o,
@@ -185,7 +192,7 @@ def serialize_recursively(
     if hasattr(string, "decode") or isinstance(string, BytesIO):
         param.main.param.warning(
             f"Serializing byte-like objects are not supported yet; "
-            f"using the label of the object as a placeholder for {obj}"
+            f"using the label of the object as a placeholder for {type(obj).__name__}"
         )
         return get_obj_label(obj)
 

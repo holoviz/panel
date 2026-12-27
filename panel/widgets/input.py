@@ -177,6 +177,8 @@ class PasswordInput(_TextInputBase):
 
     _widget_type: t.ClassVar[type[Model]] = _BkPasswordInput
 
+    _log_redacted: t.ClassVar[tuple[str, ...]] = ('value', 'value_input')
+
 
 class TextAreaInput(_TextInputBase):
     """
@@ -655,10 +657,7 @@ class DateRangePicker(Widget):
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
         if 'value' in props and props['value'] is not None:
-            props['value'] = tuple(
-                v if v is None else self._convert_date_to_string(v)
-                for v in props['value']
-            )
+            props['value'] = tuple(self._convert_date_to_string(v) for v in props['value'])
         if 'min_date' in props:
             props['min_date'] = self._convert_date_to_string(props['min_date'])
         if 'max_date' in props:
@@ -671,7 +670,7 @@ class DateRangePicker(Widget):
 
     @staticmethod
     def _convert_date_to_string(v):
-        return v.strftime('%Y-%m-%d')
+        return None if v is None else v.strftime('%Y-%m-%d')
 
 
 class _DatetimePickerBase(Widget):

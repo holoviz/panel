@@ -45,3 +45,17 @@ In a threaded context on the other hand the two clicks will be processed concurr
 ```{note}
 Note that the global ThreadPool is used to dispatch events triggered by changes in parameters, events (such as click events), [`defer_load`](../callbacks/defer_load) callbacks and optionally [`onload` callbacks](../callbacks/load).
 ```
+
+## Serve sessions on multiple event loops (experimental)
+
+If one Tornado event loop is busy handling messages even after you move blocking callbacks to threads, try running several loops in the same process:
+
+```bash
+panel serve app.py --num-loops 4
+```
+
+Each loop runs on a separate thread. The server sends a new page to a lightly loaded loop and routes the session's websocket, reconnects and subsequent session requests back to that loop. Setup hooks and the admin dashboard run on the first loop. The default is one loop.
+
+You can add `--num-threads 8` for blocking callbacks. All four loops share those eight threads. Unlike [separate processes](processes), the loops share memory, so protect mutable data shared between sessions even without a callback pool. CPU-bound Python callbacks still contend for the GIL on standard Python builds.
+
+With more than one loop, terminate TLS at a reverse proxy and allow a fresh upstream connection per request. Panel closes HTTP connections after each response except websocket upgrades because it routes connections only once. This mode requires the Tornado server and cannot be combined with `--ssl-certfile`, `--unix-socket`, multiple processes (`--num-procs`), `--reuse-sessions`, `--autoreload` or `--dev`.

@@ -774,6 +774,10 @@ class Markdown(HTMLBasePane):
         except Exception:
             pass
         parser.options['highlight'] = hilite
+        # The rule chains compile lazily on first use, so compile them
+        # before the cached parser is shared between threads
+        for ruler in (parser.core.ruler, parser.block.ruler, parser.inline.ruler, parser.inline.ruler2):
+            ruler.getRules('')
         return parser
 
     def __init__(self, object=None, **params):
@@ -960,7 +964,9 @@ class JSON(HTMLBasePane):
             data = json.loads(obj)
         except Exception:
             data = obj
-        text = json.dumps(data or {}, cls=self.encoder)
+        if data is None or (isinstance(data, str) and not data):
+            data = {}
+        text = json.dumps(data, cls=self.encoder)
         return dict(object=text)
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:

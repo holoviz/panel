@@ -603,6 +603,17 @@ def test_json_pane(document, comm):
     pane._cleanup(model)
     assert pane._models == {}
 
+@pytest.mark.parametrize('obj, text', [
+    ([], '[]'), ('[]', '[]'), (0, '0'), ('0', '0'), (False, 'false'),
+    ({}, '{}'), (None, '{}'), ('', '{}'),
+])
+def test_json_pane_falsy_object(document, comm, obj, text):
+    pane = JSON(obj)
+
+    model = pane.get_root(document, comm=comm)
+
+    assert model.text == text
+
 def test_json_pane_rerenders_on_depth_change(document, comm):
     pane = JSON({'a': 2}, depth=2)
 
@@ -822,3 +833,9 @@ def test_html_base_pane_subclass_without_transform(document, comm, enable_stream
     assert model.text == '&lt;b&gt;a&lt;/b&gt;'
     pane.object = Text('&lt;b&gt;ab&lt;/b&gt;')
     assert model.text == '&lt;b&gt;ab&lt;/b&gt;'
+
+
+def test_markdown_cached_parser_rules_compiled_before_sharing():
+    parser = Markdown._get_parser('markdown-it', ())
+    rulers = (parser.core.ruler, parser.block.ruler, parser.inline.ruler, parser.inline.ruler2)
+    assert all(ruler.__cache__ is not None for ruler in rulers)

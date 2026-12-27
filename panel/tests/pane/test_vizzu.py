@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from panel.pane import Vizzu
@@ -39,3 +40,10 @@ def test_vizzu_indexless_stream_and_patch(frame, document, comm):
     assert type(vizzu.object) is type(frame)
     np.testing.assert_array_equal(model.source.data['y'], [10.0, 2.0, 3.0])
     np.testing.assert_array_equal(model.source.data['x'], ['a', 'b', 'c'])
+
+
+def test_vizzu_empty_list_column_is_dimension():
+    vizzu = Vizzu(pd.DataFrame({'tags': [[], ['a', 'b']], 'val': [1, 2]}))
+    columns = {col['name']: col['type'] for col in vizzu._get_columns()}
+    assert columns['tags'] == 'dimension'
+    assert columns['val'] == 'measure'

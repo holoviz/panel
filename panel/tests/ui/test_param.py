@@ -8,7 +8,7 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
-from panel import Column, Row
+from panel import Column, Row, bind
 from panel.pane import panel
 from panel.param import ParamFunction
 from panel.tests.util import serve_component
@@ -56,6 +56,21 @@ def test_param_generator_progress_is_not_loading(page, panel_ui, generator_type)
     finally:
         first.set()
         finish.set()
+
+
+def test_param_function_displays_svg_after_text(page):
+    button = Button(label='Next')
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8"/></svg>'
+    values = ['Ready', svg, 42]
+    pane = ParamFunction(bind(values.__getitem__, button.param.clicks))
+    serve_component(page, Column(button, pane))
+
+    expect(page.get_by_text('Ready', exact=True)).to_be_visible()
+    next_button = page.get_by_role('button', name='Next', exact=True)
+    next_button.click()
+    expect(page.locator('img[src^="data:image/svg+xml"]')).to_be_visible()
+    next_button.click()
+    expect(page.locator('pre')).to_have_text('42')
 
 
 def test_param_defer_load(page):

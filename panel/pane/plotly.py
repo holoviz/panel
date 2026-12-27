@@ -369,9 +369,9 @@ class Plotly(ModelPane):
         if 'layout' in props or 'stylesheets' in props:
             if 'layout' in props:
                 layout = props['layout']
-            elif self._models:
+            elif models := list(self._models.values()):
                 # Improve lookup of current layout
-                layout = list(self._models.values())[0][0].layout
+                layout = models[0][0].layout
             else:
                 return props
             btn_color = layout.get('template', {}).get('layout', {}).get('font', {}).get('color', 'black')

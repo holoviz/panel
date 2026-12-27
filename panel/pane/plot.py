@@ -21,6 +21,7 @@ from bokeh.util.callback_manager import _nargs
 
 from ..io import remove_root, state
 from ..io.notebook import push
+from ..util import thread_local_flag
 from ..viewable import Layoutable
 from .base import Pane
 from .image import (
@@ -66,11 +67,13 @@ class _BokehNotebookCallback:
             if self.owners:
                 self._replace(self.callback, self)
             # push consumes the held patch events, so it must precede unhold.
-            push(self.doc, self.comm)
-            if hold is None:
-                self.doc.unhold()
-            else:
-                self.doc.hold(hold)
+            try:
+                push(self.doc, self.comm)
+            finally:
+                if hold is None:
+                    self.doc.unhold()
+                else:
+                    self.doc.hold(hold)
 
     def release(self) -> None:
         self.owners -= 1
@@ -110,9 +113,12 @@ class Bokeh(Pane):
         p for p in Layoutable.param if p != 'design'
     )
 
+    # Whether layout properties are being synced from the Bokeh model
+    # rather than set by the user
+    _syncing_props = thread_local_flag()
+
     def __init__(self, object=None, **params):
         super().__init__(object, **params)
-        self._syncing_props = False
         self._callback_wrappers: dict[str, list[_BokehNotebookCallback]] = {}
         self._overrides = [
             p for p, v in params.items()
@@ -219,9 +225,9 @@ class Bokeh(Pane):
     def _update_theme(self):
         if not self.theme:
             return
-        for (model, _) in self._models.values():
-            if model.document:
-                model.document.theme = self.theme
+        for (model, _) in self._models.copy().values():
+            if (doc := model.document):
+                self._update_document(doc, partial(setattr, doc, 'theme', self.theme))
 
 _width_regex = re.compile(rb'width="[\d\.]+pt"')
 _height_regex = re.compile(rb'height="[\d\.]+pt"')
@@ -305,6 +311,11 @@ class Matplotlib(Image, IPyWidget):
     def __init__(self, object=None, **params):
         super().__init__(object, **params)
         self._managers = {}
+
+    def _cleanup(self, root: Model | None = None) -> None:
+        super()._cleanup(root)
+        if root is not None:
+            self._managers.pop(root.ref['id'], None)
 
     def _get_widget(self, fig):
         import matplotlib.backends

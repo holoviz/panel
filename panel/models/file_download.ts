@@ -190,10 +190,17 @@ export class FileDownloadView extends InputWidgetView {
   }
 
   _update_href(): void {
-    if (this.model.data) {
-      const blob = dataURItoBlob(this.model.data)
-      this.anchor_el.href = (URL as any).createObjectURL(blob)
+    const {data, _file_bytes} = this.model
+    let blob: Blob
+    if (data) {
+      blob = dataURItoBlob(data)
+    } else if (_file_bytes != null) {
+      const [bytes, type] = _file_bytes
+      blob = new Blob([bytes], {type})
+    } else {
+      return
     }
+    this.anchor_el.href = URL.createObjectURL(blob)
   }
 
   _update_download(): void {
@@ -232,6 +239,7 @@ export namespace FileDownload {
     icon: p.Property<Icon | null>
     label: p.Property<string>
     filename: p.Property<string | null>
+    _file_bytes: p.Property<[ArrayBuffer, string] | null>
     _transfers: p.Property<number>
   }
 }
@@ -250,7 +258,7 @@ export class FileDownload extends InputWidget {
   static {
     this.prototype.default_view = FileDownloadView
 
-    this.define<FileDownload.Props>(({Bool, Int, Nullable, Ref, Str}) => ({
+    this.define<FileDownload.Props>(({Bool, Bytes, Int, Nullable, Ref, Str, Tuple}) => ({
       auto:         [ Bool,          false ],
       clicks:       [ Int,                  0 ],
       data:         [ Nullable(Str),  null ],
@@ -259,6 +267,7 @@ export class FileDownload extends InputWidget {
       label:        [ Str,      "Download" ],
       filename:     [ Nullable(Str),  null ],
       button_type:  [ ButtonType,   "default" ], // TODO (bev)
+      _file_bytes:  [ Nullable(Tuple(Bytes, Str)), null ],
       _transfers:   [ Int,                  0 ],
     }))
 

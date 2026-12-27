@@ -213,7 +213,6 @@ def _token_styles(style_name: str) -> dict[str, tuple[str, dict[str, t.Any]]]:
     return styles
 
 
-@functools.cache
 def pygments_palette(style_name: str) -> Palette:
     """
     Returns the color of every token in a Pygments style.
@@ -222,6 +221,11 @@ def pygments_palette(style_name: str) -> Palette:
     black or white, whichever suits its background, if the text has
     none either.
     """
+    return _pygments_palette(style_name).copy()
+
+
+@functools.cache
+def _pygments_palette(style_name: str) -> Palette:
     style = _pygments_style(style_name)
     styles = _token_styles(style_name)
     background = style.background_color
@@ -253,7 +257,7 @@ def _source(name: str, scheme: int) -> str | Palette:
 @functools.cache
 def _palette(name: str, scheme: int) -> Palette:
     source = _source(name, scheme)
-    return resolve_palette(source) if isinstance(source, dict) else pygments_palette(source)
+    return resolve_palette(source) if isinstance(source, dict) else _pygments_palette(source)
 
 
 def _theme_names(theme: str | tuple[str, str]) -> tuple[str, str]:

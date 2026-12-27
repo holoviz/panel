@@ -7,6 +7,7 @@ go to `doc.add_periodic_callback` instead and are covered in `panel/tests/test_s
 
 import asyncio
 import logging
+import threading
 import time
 
 from concurrent.futures import ThreadPoolExecutor
@@ -16,7 +17,8 @@ import pytest
 from bokeh.document import Document
 
 from panel.io.callbacks import PeriodicCallback, _periodic_logger
-from panel.io.state import state
+from panel.io.document import MockSessionContext
+from panel.io.state import set_curdoc, state
 
 
 class _Stop(Exception):
@@ -74,6 +76,137 @@ async def _run_until_stopped(cb, limit=400):
         if not cb.running:
             return
         await asyncio.sleep(0.01)
+
+
+async def test_stop_before_deferred_start(monkeypatch):
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(state, '_document_loop', lambda doc: loop)
+    cb = PeriodicCallback(callback=lambda: None, session_scoped=False)
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(cb.start).result(timeout=5)
+        with pytest.raises(RuntimeError, match='already started'):
+            pool.submit(cb.start).result(timeout=5)
+        cb.stop()
+    await asyncio.sleep(0)
+    try:
+        assert not cb.running
+        assert cb._cb is None
+    finally:
+        cb.stop()
+
+
+@pytest.mark.parametrize('closed', [False, True])
+async def test_start_retries_after_unavailable_loop(monkeypatch, closed):
+    cb = PeriodicCallback(callback=lambda: None, count=1)
+    if closed:
+        loop = asyncio.new_event_loop()
+        loop.close()
+        with monkeypatch.context() as patch:
+            patch.setattr(state, '_document_loop', lambda doc: loop)
+            with pytest.raises(RuntimeError, match='closed'):
+                await asyncio.to_thread(cb.start)
+    else:
+        await asyncio.to_thread(cb.start)
+    assert cb._cb is None
+    cb.start()
+    await asyncio.sleep(0)
+    assert not cb.running
+
+
+async def test_lowering_count_during_callback_stops_on_same_tick():
+    def lower_count():
+        cb.count = 0
+
+    cb = PeriodicCallback(callback=lower_count, count=2)
+    cb.start()
+    try:
+        await asyncio.sleep(0)
+        assert not cb.running
+    finally:
+        cb.stop()
+
+
+async def test_stop_sleeping_callback_from_worker(monkeypatch):
+    loop = asyncio.get_running_loop()
+    debug = loop.get_debug()
+    cb = PeriodicCallback(callback=lambda: None, period=60000)
+    try:
+        loop.set_debug(True)
+        cb.start()
+        task = cb._cb
+        cancel = task.cancel
+
+        def check_cancel():
+            # Fail before an off-loop cancellation can strand the sleeping task.
+            assert asyncio.get_running_loop() is loop
+            return cancel()
+
+        monkeypatch.setattr(task, 'cancel', check_cancel)
+        await asyncio.sleep(0)
+        await asyncio.to_thread(cb.stop)
+        assert cb._cb is None
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        loop.set_debug(debug)
+        cb.stop()
+
+
+@pytest.mark.parametrize('in_flight', [False, True])
+async def test_restart_ignores_old_threaded_tick(monkeypatch, in_flight):
+    doc = Document()
+    doc._session_context = lambda: MockSessionContext(doc)
+    started = threading.Event()
+    release = threading.Event()
+    finish = asyncio.Event()
+    calls = []
+
+    def old():
+        calls.append('old')
+        started.set()
+        assert release.wait(5)
+
+    async def new():
+        calls.append('new')
+        await finish.wait()
+
+    cb = PeriodicCallback(callback=old, count=1)
+    with set_curdoc(doc), ThreadPoolExecutor(1) as pool, monkeypatch.context() as patch:
+        patch.setattr(state, '_thread_pool', pool)
+        cb.start()
+        old_tick = cb._cb.callback
+        try:
+            if not in_flight:
+                pool.submit(release.wait, 5)
+            await old_tick()
+            if in_flight:
+                assert started.wait(5)
+            cb.stop()
+            cb.callback = new if in_flight else lambda: calls.append('new')
+            cb.start()
+            if in_flight:
+                tick = asyncio.create_task(cb._cb.callback())
+                await asyncio.sleep(0)
+            release.set()
+            pool.submit(lambda: None).result(timeout=5)
+            assert cb.running
+            assert cb.counter == int(in_flight)
+            if in_flight:
+                finish.set()
+                await tick
+            else:
+                assert not state.busy
+                await old_tick()
+                assert calls == []
+                await cb._cb.callback()
+                pool.submit(lambda: None).result(timeout=5)
+            assert not cb.running
+            assert not state.busy
+            assert calls == (['old', 'new'] if in_flight else ['new'])
+        finally:
+            release.set()
+            finish.set()
+            cb.stop()
 
 
 async def test_period_change_keeps_the_count_budget():

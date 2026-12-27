@@ -57,6 +57,7 @@ options:
   --mem-log-frequency MILLISECONDS
                         How often to log memory usage information
   --use-xheaders        Trust the X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host and X-Forwarded-Prefix (or X-Script-Name) headers set by a reverse proxy to determine the client IP and the public URL of the server.
+  --use-forwarded-uri   With --use-xheaders, trust X-Forwarded-Uri for login redirects when a reverse proxy renames the app.
   --ssl-certfile CERTFILE
                         Absolute path to a certificate file for SSL termination
   --ssl-keyfile KEYFILE
@@ -146,6 +147,15 @@ options:
   --autoreload          Whether to autoreload source when script changes.
   --num-threads NUM_THREADS
                         Whether to start a thread pool which events are dispatched to.
+  --num-loops NUM_LOOPS
+                        Experimental: serve sessions on N Tornado event loops in one process
+                        (default: 1). Each session stays on one loop. Combine with --num-threads
+                        for blocking callbacks. Terminate TLS at a reverse proxy.
+  --num-procs-mode {sticky,shared}
+                        How connections reach the --num-procs workers. 'sticky' (default) keeps
+                        the listening socket in a dispatcher process that hands each connection to
+                        a worker chosen by a worker cookie or the Bokeh session. 'shared' lets all
+                        workers accept from the shared socket.
   --setup SETUP         Path to a setup script to run before server starts.
   --liveness            Whether to add a liveness endpoint.
   --liveness-endpoint LIVENESS_ENDPOINT
@@ -175,7 +185,7 @@ Both ASGI implementations require `uvicorn` to be installed (and `fastapi` addit
 pip install uvicorn fastapi
 ```
 
-When the server runs behind a reverse proxy, `--prefix`, `--root-path`, `--use-xheaders` and `--oauth-redirect-uri` determine the public URL Panel redirects to. See [Configuring a reverse proxy](proxy) for how they fit together.
+When the server runs behind a reverse proxy, `--prefix`, `--root-path`, `--use-xheaders`, `--use-forwarded-uri` and `--oauth-redirect-uri` determine the public URL Panel redirects to. See [Configuring a reverse proxy](proxy) for how they fit together.
 
 The ASGI implementations support the same options as the Tornado server, with the exception of a few options that are implemented as Tornado request handlers or rely on Tornado specific functionality, and will error out if you supply them:
 

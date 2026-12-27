@@ -211,7 +211,7 @@ def test_app_error_renders_material_traceback(page, panel_ui):
     def app():
         raise ValueError('bad value')
 
-    with config.set(design=panel_ui.MaterialUIDesign):
+    with config.set(design=panel_ui.MaterialUIDesign, autoreload=True):
         serve_component(page, app)
 
         expect(page.locator('.MuiAlertTitle-root')).to_have_text('ValueError: bad value')

@@ -16,6 +16,8 @@ import weakref
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from unittest.mock import patch
+from urllib.parse import urljoin
 
 import param
 import pytest
@@ -272,8 +274,6 @@ def test_server_doc_page_is_not_cached():
     assert r.headers.get('Cache-Control') == 'no-store'
 
 def test_warn_if_ws_token_too_large():
-    from unittest.mock import patch
-
     from panel.io import server as _server
 
     _server._ws_token_size_warned.clear()
@@ -425,6 +425,40 @@ def test_session_authorize_callback_applies_to_websocket(port):
     token = _page_token(port, 'user')
     assert asyncio.run(_ws_open(port, 'admin', token)) is None
     assert asyncio.run(_ws_open(port, 'user', token)) == 'ACK'
+
+
+@pytest.mark.parametrize('websocket_nodelay,expected', [
+    (None, False),
+    (False, False),
+    (True, True),
+])
+def test_server_websocket_tcp_nodelay(port, websocket_nodelay, expected):
+    """Ensure TCP_NODELAY stays off by default and is enabled when opted in."""
+    from tornado.httpclient import HTTPRequest
+    from tornado.websocket import websocket_connect
+
+    server_id = f'test-ws-nodelay-{port}'
+    kwargs = {} if websocket_nodelay is None else {'websocket_nodelay': websocket_nodelay}
+    serve_and_wait({'app': Markdown('# App')}, port=port, server_id=server_id, **kwargs)
+    server = state._servers[server_id][0]
+    token = _page_token(port, 'app')
+
+    async def _check():
+        ws = await websocket_connect(
+            HTTPRequest(f"ws://127.0.0.1:{port}/app/ws", connect_timeout=10),
+            subprotocols=['bokeh', token],
+        )
+        try:
+            header = await asyncio.wait_for(ws.read_message(), 10)
+            assert header is not None and json.loads(header)['msgtype'] == 'ACK'
+            clients = list(server._tornado._clients)
+            assert len(clients) == 1
+            sock = clients[0]._socket.ws_connection.stream.socket
+            return sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+        finally:
+            ws.close()
+
+    assert bool(asyncio.run(_check())) is expected
 
 
 def test_server_static_dirs_index():
@@ -775,6 +809,18 @@ def _login(port):
     )
     assert r.status_code == 200
     return session
+
+
+@pytest.mark.parametrize('endpoint', ['metadata', 'autoload.js'])
+def test_server_app_endpoint_login_redirect_with_prefix(endpoint):
+    port = serve_and_wait(
+        {'app': Markdown('# App')}, prefix='/prefix', basic_auth='secret-password',
+        cookie_secret='cookie-secret', use_xheaders=True
+    )
+    url = f'http://127.0.0.1:{port}/prefix/app/{endpoint}'
+    response = requests.get(url, headers={'X-Forwarded-Prefix': '/proxy'}, allow_redirects=False, timeout=10)
+    assert response.status_code == 302
+    assert response.headers['Location'] == f'/proxy/prefix/login?next=%2Fproxy%2Fprefix%2Fapp%2F{endpoint}'
 
 
 def test_autoload_js_credentials_follow_websocket_allowlist(port, server_implementation):
@@ -1165,10 +1211,11 @@ def test_server_session_is_not_bound_without_auth():
 
 
 def test_server_guest_session_reconnects():
-    port = _serve_with_auth(oauth_optional=True)
-    guest = requests.Session()
-    token = _page_token(port, 'app', guest)
-    assert asyncio.run(_ws_open(port, 'app', token, guest)) == 'ACK'
+    with config.set():
+        port = _serve_with_auth(oauth_optional=True)
+        guest = requests.Session()
+        token = _page_token(port, 'app', guest)
+        assert asyncio.run(_ws_open(port, 'app', token, guest)) == 'ACK'
 
 
 FORGED_CONTEXT = {
@@ -1546,28 +1593,33 @@ def test_server_schedule_at_callable(server_implementation):
 
 
 def test_server_schedule_from_thread_while_loop_idle(server_implementation):
-    state.cache['at'] = []
-    def periodic_cb():
-        state.cache['at'].append(dt.datetime.now())
-
-    scheduled = []
+    docs = []
+    fired = {}
 
     def app():
-        doc = state.curdoc
-
-        def schedule():
-            time.sleep(0.5)
-            with set_curdoc(doc):
-                scheduled.append(dt.datetime.now() + dt.timedelta(seconds=0.3))
-                state.schedule_task('periodic', periodic_cb, at=scheduled[0])
-
-        threading.Thread(target=schedule, daemon=True).start()
+        docs.append(state.curdoc)
         return '# state.schedule test'
 
     serve_and_request(app)
 
-    wait_until(lambda: len(state.cache['at']) == 1)
-    assert abs(state.cache['at'][0] - scheduled[0]) < dt.timedelta(seconds=0.2)
+    def record(name):
+        fired[name] = time.monotonic()
+
+    with set_curdoc(docs[0]):
+        loop = state._ioloop
+        if isinstance(loop, IOLoop):
+            loop = loop.asyncio_loop
+        delay = 0.3
+        deadline = loop.time() + delay
+        at = dt.datetime.now() + dt.timedelta(seconds=delay)
+        # The reference timer must not supply a wakeup that Panel missed.
+        with patch.object(loop, 'call_soon_threadsafe', wraps=loop.call_soon_threadsafe) as wakeup:
+            state.schedule_task('periodic', partial(record, 'panel'), at=at)
+            wakeup.assert_called()
+        loop.call_soon_threadsafe(loop.call_at, deadline, record, 'reference')
+
+    wait_until(lambda: len(fired) == 2)
+    assert abs(fired['panel'] - fired['reference']) < 0.2
 
 
 @pytest.mark.xdist_group(name="server")
@@ -2071,6 +2123,28 @@ def test_threaded_server_stop_does_not_leave_unstarted_tasks(monkeypatch):
     gc.collect()
 
     assert [u.object for u in unraisable] == []
+
+
+@pytest.mark.parametrize('server_implementation', ['fastapi'], indirect=True)
+def test_threaded_server_finishes_transport_close_on_last_loop_turn(server_implementation, monkeypatch):
+    """A transport closed as serve() finishes still needs its connection_lost callback."""
+    serve_and_wait(Markdown('# Title'), server_id='last-turn')
+    thread = state._threads['last-turn']
+    server = state._servers['last-turn'][0]
+    shutdown = server.shutdown
+    loop = thread.asyncio_loop
+    sock, peer = socket.socketpair()
+    with sock, peer:
+        connection = loop.create_connection(asyncio.Protocol, sock=sock)
+        transport, _ = asyncio.run_coroutine_threadsafe(connection, loop).result(5)
+
+        async def close_on_shutdown(*args, **kwargs):
+            await shutdown(*args, **kwargs)
+            loop.call_soon(transport.close)
+
+        monkeypatch.setattr(server, 'shutdown', close_on_shutdown)
+        thread.stop()
+        assert sock.fileno() == -1
 
 
 def test_threaded_server_stop_closes_tornado_loop():
@@ -3054,15 +3128,28 @@ def test_server_sync_path_not_found_status(server_implementation):
     assert [get(p) for p in ('/app', '/app/tasks', '/app/nonsense', '/app/tasks/extra')] == [200, 200, 404, 404]
 
 
-def test_server_subpaths_metadata_reports_display_route(server_implementation):
-    import requests
-
-    from panel.tests.util import serve_and_wait
-
-    port = serve_and_wait({'/app': lambda: 'app'}, subpaths=True)
-    metadata = requests.get(f'http://127.0.0.1:{port}/app/x/metadata', timeout=10)
+@pytest.mark.parametrize('route', ['/sales-q4', '/sales.q4'])
+def test_server_subpaths_metadata_reports_display_route(server_implementation, route):
+    port = serve_and_wait({route: lambda: 'app'}, subpaths=True)
+    metadata = requests.get(f'http://127.0.0.1:{port}{route}/x/metadata', timeout=10)
     assert metadata.status_code == 200
-    assert metadata.json() == {'url': '/app', 'data': {}}
+    assert metadata.json() == {'url': route, 'data': {}}
+
+
+@pytest.mark.parametrize('route', ['/sales-q4', '/sales.q4'])
+def test_server_subpaths_root_redirect(route):
+    port = serve_and_wait({route: lambda: 'app'}, subpaths=True)
+    response = requests.get(f'http://127.0.0.1:{port}/', allow_redirects=False, timeout=10)
+    assert response.status_code == 302
+    assert response.headers['Location'] == f'.{route}'
+
+
+def test_server_subpaths_index_links():
+    with config.set(index_titles={'/sales.q4': 'Quarterly sales'}):
+        response = serve_and_request({'/sales-q4': Markdown('A'), '/sales.q4': Markdown('B')}, subpaths=True)
+    assert 'href="./sales-q4"' in response.text
+    assert 'href="./sales.q4"' in response.text
+    assert '<h2 class="pn-card-title">Quarterly sales</h2>' in response.text
 
 
 def test_server_uri_with_two_question_marks(server_implementation):
@@ -3100,6 +3187,18 @@ def test_set_response_status_validates():
                 state.set_response_status(bodyless)
         state.set_response_status(404)
     assert state._response_status[doc] == 404
+
+
+@pytest.mark.parametrize('routes', [
+    ('/sales', '/sales/{subpath:path}'),
+    ('/sales/{subpath:path}', '/sales'),
+])
+def test_subpath_routes_reject_collisions(routes):
+    from panel.io.server import subpath_routes
+
+    with pytest.raises(ValueError) as exc:
+        subpath_routes({route: object() for route in routes}, True)
+    assert all(repr(route) in str(exc.value) for route in routes)
 
 
 def test_subpath_routes_selects_apps_and_their_index():
@@ -3178,6 +3277,72 @@ def test_subpath_directory_app_serves_its_static_files(server_implementation, tm
     for path in ('/dirapp', '/dirapp/a/b'):
         response = get(path)
         assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
+
+
+def _assert_bokeh_js_served(port, path):
+    root = f'http://127.0.0.1:{port}'
+    page = requests.get(f'{root}{path}', timeout=10, allow_redirects=False)
+    assert page.status_code == 200 and 'text/html' in page.headers['Content-Type']
+    src = re.search(r'src="([^"]*static/js/bokeh\.min\.js[^"]*)"', page.text)
+    assert src is not None
+    bokeh_js = urljoin(page.url, src.group(1))
+    assert bokeh_js.partition('?')[0] == f'{root}/static/js/bokeh.min.js'
+    response = requests.get(bokeh_js, timeout=10)
+    assert response.status_code == 200 and 'javascript' in response.headers['Content-Type']
+
+
+@pytest.mark.parametrize('path', ['/asset/abc', '/asset/abc/', '/asset/abc//'])
+def test_subpath_app_resolves_resources_against_trailing_slash(path, server_implementation):
+    port = serve_and_wait({'/': lambda: 'app'}, subpaths=True)
+    _assert_bokeh_js_served(port, path)
+
+
+def test_tornado_app_resolves_resources_against_trailing_slash():
+    port = serve_and_wait({'/app': lambda: 'app'})
+    _assert_bokeh_js_served(port, '/app/')
+
+
+@pytest.mark.parametrize('page', ['/components', '/components/', '/components/x'])
+def test_subpath_app_serves_the_components_page_endpoints(page, server_implementation):
+    served = []
+
+    def app():
+        served.append(dict(state.route_params))
+        return 'app'
+
+    port = serve_and_wait({'/': app}, subpaths=True)
+    root = f'http://127.0.0.1:{port}'
+    url = f'{root}{page.rstrip("/")}'
+    response = requests.get(f'{root}{page}', timeout=10)
+    assert response.status_code == 200 and 'text/html' in response.headers['Content-Type']
+    assert served[0] == {'subpath': page.lstrip('/')}
+    assert requests.get(f'{url}/metadata', timeout=10).json() == {'url': '/', 'data': {}}
+    autoload = requests.get(
+        f'{url}/autoload.js', params={'bokeh-autoload-element': 'x', 'bokeh-absolute-url': url}, timeout=10
+    )
+    assert autoload.status_code == 200 and 'javascript' in autoload.headers['Content-Type']
+
+    resource = f'{root}/components/panel.tests.test_server/CustomComponent/__css__'
+    css = requests.get(f'{resource}/assets/custom.css', timeout=10)
+    assert css.status_code == 200 and 'text/css' in css.headers['Content-Type']
+    expected = (pathlib.Path(__file__).parent / 'assets' / 'custom.css').read_text(encoding='utf-8')
+    assert css.text.replace('\r\n', '\n') == expected
+    assert requests.get(f'{resource}/test_server.py', timeout=10).status_code == 403
+
+
+@pytest.mark.parametrize('page', ['/components', '/components/x'])
+def test_subpath_app_connects_the_components_page_websocket(page):
+    port = serve_and_wait({'/': lambda: 'app'}, subpaths=True)
+
+    def pull_roots():
+        with pull_session(url=f'http://127.0.0.1:{port}{page}') as session:
+            return session.document.roots
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        assert executor.submit(pull_roots).result(timeout=30)
+    finally:
+        executor.shutdown(wait=False)
 
 
 def test_server_reuse_sessions_with_subpaths(reuse_sessions, server_implementation):

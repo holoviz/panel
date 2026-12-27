@@ -2,20 +2,26 @@ from __future__ import annotations
 
 import sys
 import typing as t
+import weakref
 
 from functools import partial
+from itertools import chain
 from weakref import WeakKeyDictionary
 
 import bokeh.core.properties as bp
 import param as pm
 
 from bokeh.core.property.bases import Property
+from bokeh.document.events import ModelChangedEvent
 from bokeh.model import DataModel, Model
 from bokeh.models import ColumnDataSource
 
 from ..reactive import Syncable
 from ..viewable import Child, Children, Viewable
-from .document import unlocked
+from .document import (
+    _IN_THREADED_HOLD, _document_hold, _is_destroyed, unlocked,
+)
+from .model import comparable_array
 from .notebook import push
 from .state import set_curdoc, state
 
@@ -240,57 +246,113 @@ def create_linked_datamodel(obj, root=None):
         _DATA_MODELS[cls] = model = construct_data_model(obj)
     properties = model.properties()
     props = {k: v for k, v in obj.param.values().items() if k in properties}
-    if root:
-        props['name'] = f"{root.ref['id']}-{id(obj)}"
+    root_id = root.id if root else None
+    if root_id:
+        props['name'] = f"{root_id}-{id(obj)}"
     model = model(**props)
-    _changing = []
+    changing = []
+    outgoing = {}
+    missing = object()
 
     def cb_bokeh(attr, old, new):
-        if attr in _changing:
-            return
+        if attr in outgoing:
+            expected_old, expected_new = outgoing[attr]
+            # monkeypatch_events wraps the event value but not the callback argument.
+            while isinstance(expected_new, comparable_array) and expected_new is not new:
+                expected_new = expected_new.base
+            if old is expected_old or new is expected_new:
+                del outgoing[attr]
+                return
         try:
-            _changing.append(attr)
+            changing.append(attr)
             obj.param.update(**{attr: new})
         finally:
-            _changing.remove(attr)
+            changing.remove(attr)
+
+    def dispatch(attr, callback, *args, old=missing, new=missing):
+        # Bokeh may convert the new value during setattr. Held events only expose new.
+        previous = outgoing.get(attr)
+        outgoing[attr] = (old, new)
+        try:
+            callback(*args)
+        finally:
+            if previous is None:
+                outgoing.pop(attr, None)
+            else:
+                outgoing[attr] = previous
+
+    def guard_held_events(doc, entry, model, attr):
+        # A Python write supersedes earlier edits even if Bokeh emits no new event.
+        for event in chain(doc.callbacks._held_events, entry.suspended or ()):
+            if not isinstance(event, ModelChangedEvent) or event.model is not model or event.attr != attr:
+                continue
+            invoker = event.callback_invoker
+            if invoker is None or (isinstance(invoker, partial) and invoker.func is dispatch):
+                continue
+            event.callback_invoker = partial(dispatch, event.attr, invoker, new=event.new)
+
+    def set_property(model, attr, value):
+        doc = model.document
+        if doc is None:
+            setattr(model, attr, value)
+            return
+        if _is_destroyed(doc):
+            return
+        entry = _document_hold(doc)
+        with entry.lock:
+            if doc.callbacks.hold_value or (entry.count and doc in _IN_THREADED_HOLD.get()):
+                setattr(model, attr, value)
+                guard_held_events(doc, entry, model, attr)
+                return
+            if entry.suspended is not None:
+                guard_held_events(doc, entry, model, attr)
+
+        # Run user callbacks outside the lock. A hold can start during the write.
+        setattr(model, attr, value)
+        if attr in outgoing:
+            with entry.lock:
+                guard_held_events(doc, entry, model, attr)
+
+    def update_model(update):
+        model = model_ref()
+        if model is None:
+            return
+        for attr, value in update.items():
+            dispatch(attr, set_property, model, attr, value, old=getattr(model, attr))
 
     def cb_param(*events):
         update = {
             event.name: event.new for event in events
-            if event.name not in _changing
+            if event.name not in changing
         }
-        try:
-            _changing.extend(list(update))
+        model = model_ref()
+        if not update or model is None:
+            return
+        ref = root_id or next((
+            tag.removeprefix('__ref:') for tag in model.tags if tag.startswith('__ref:')
+        ), None)
 
-            tags = [tag for tag in model.tags if tag.startswith('__ref:')]
-            if root:
-                ref = root.ref['id']
-            elif tags:
-                ref = tags[0].split('__ref:')[-1]
-            else:
-                ref = None
+        view = state._views.get(ref) if ref else None
+        if view is None:
+            update_model(update)
+            return
+        _, root_model, doc, comm = view
+        if _is_destroyed(doc):
+            return
+        if comm or state._unblocked(doc) or not doc.session_context:
+            with unlocked():
+                update_model(update)
+            if comm and 'embedded' not in root_model.tags:
+                push(doc, comm)
+        else:
+            with set_curdoc(doc):
+                state.execute(partial(update_model, update), schedule=True)
 
-            if ref and ref in state._views:
-                _, root_model, doc, comm = state._views[ref]
-                if comm or state._unblocked(doc) or not doc.session_context:
-                    with unlocked():
-                        model.update(**update)
-                    if comm and 'embedded' not in root_model.tags:
-                        push(doc, comm)
-                else:
-                    cb = partial(model.update, **update)
-                    with set_curdoc(doc):
-                        state.execute(cb, schedule=True)
-            else:
-                model.update(**update)
-        finally:
-            for attr in update:
-                _changing.remove(attr)
+    linked = [p for p in obj.param if p in properties]
+    for p in linked:
+        model.on_change(p, cb_bokeh)
 
-    for p in obj.param:
-        if p in properties:
-            model.on_change(p, cb_bokeh)
-
-    obj.param.watch(cb_param, list(set(properties) & set(obj.param)))
+    watcher = obj.param.watch(cb_param, linked)
+    model_ref = weakref.ref(model, lambda _: obj.param.unwatch(watcher))
 
     return model

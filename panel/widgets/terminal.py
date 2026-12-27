@@ -333,7 +333,7 @@ class Terminal(Widget):
         return len(self.output)
 
     def _has_held_output(self) -> bool:
-        for model, _ in self._models.values():
+        for model, _ in self._models.copy().values():
             doc = model.document
             if doc is None or doc.callbacks.hold_value != 'combine':
                 continue

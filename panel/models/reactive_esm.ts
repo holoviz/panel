@@ -19,7 +19,7 @@ import {Model} from "@bokehjs/model"
 
 import {serializeEvent} from "./event-to-object"
 import {DOMEvent} from "./html"
-import {HTMLBox, HTMLBoxView, prepare_nested_layouts, rerender_view, reset_size, set_size} from "./layout"
+import {HTMLBox, HTMLBoxView, discard_if_removed, prepare_nested_layouts, rerender_view, reset_size, set_size} from "./layout"
 import {resource_url, resources} from "./resources"
 import {convertUndefined, formatError} from "./util"
 
@@ -783,6 +783,9 @@ export class ReactiveESMView extends HTMLBoxView {
 
   protected async _update_children_pass(): Promise<void> {
     const created_children = new Set(await this.build_child_views())
+    if (discard_if_removed(this, created_children)) {
+      return
+    }
 
     const all_views = this.child_views
     if (this.model.render_policy !== "manual") {
