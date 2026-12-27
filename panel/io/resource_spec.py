@@ -211,7 +211,7 @@ def _build_libs(cls: type, entries: list[_Entry], skip: dict[str, list[str]]) ->
     ``__js_skip__`` maps a global name to the subset of urls providing it,
     which is exactly the grouping wanted. Urls no global claims become one
     anonymous group loaded in declared order (deck.gl's loaders, filepond's
-    plugins, echarts-gl).
+    plugins).
     """
     index_of: dict[str, int] = {}
     for i, entry in enumerate(entries):

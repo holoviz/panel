@@ -14,7 +14,6 @@ from panel.io.resources import (
     CDN_DIST, JS_VERSION, Resources, set_resource_mode,
 )
 from panel.io.state import set_curdoc, state
-from panel.models.echarts import ECharts
 from panel.models.esm import ReactiveESM
 from panel.models.perspective import Perspective
 from panel.models.plotly import PlotlyPlot
@@ -133,14 +132,16 @@ def test_resource_spec_grouped_by_global():
     ]
 
 
+class WithPlugin:
+    __javascript__ = ['https://example.com/chart.js', 'https://example.com/plugin.js']
+    __js_skip__ = {'Chart': __javascript__[:1]}
+
+
 def test_resource_spec_unclaimed_urls_grouped_separately():
-    """
-    echarts-gl has no global of its own but has to load after echarts, so
-    it ends up in an anonymous group ordered behind it.
-    """
-    spec = resource_spec(ECharts, 'cdn')
+    """The plugin has no global and must load after the chart library."""
+    spec = resource_spec(WithPlugin, 'cdn')
     names = [lib['name'] for lib in spec['libs']]
-    assert names == ['echarts', 'echarts:extra']
+    assert names == ['Chart', 'withplugin:extra']
     assert 'probe' not in spec['libs'][1]
 
 
@@ -303,7 +304,7 @@ def test_declared_specs_covers_declared_extension(document):
         declared = declared_specs('cdn')
     names = {lib['name'] for lib in declared['libs']}
     assert {'Tabulator', 'luxon'} <= names
-    assert 'echarts' not in names
+    assert 'Plotly' not in names
 
 
 def test_declared_specs_matches_resource_spec(document):
@@ -327,10 +328,10 @@ def test_declared_specs_omits_empty_keys(monkeypatch):
     An empty ``css`` or ``libs`` key would make the declare payload bigger
     for no reason, and the registry treats a missing key the same way.
     """
-    _patch_resource_classes(monkeypatch, [ECharts])
+    _patch_resource_classes(monkeypatch, [WithPlugin])
     declared = declared_specs('cdn')
     assert set(declared) == {'libs'}
-    assert [lib['name'] for lib in declared['libs']] == ['echarts', 'echarts:extra']
+    assert [lib['name'] for lib in declared['libs']] == ['Chart', 'withplugin:extra']
 
 
 @pytest.mark.parametrize('mode', MODES)

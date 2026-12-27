@@ -574,7 +574,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             doc = view[2]
             is_session = doc.session_context and doc.session_context.server_context
             esm = self._render_esm(not config.autoreload, server=is_session)
-            esm = self._bundle_esm(doc, model.bundle, esm)
+            esm = self._bundle_esm(doc, model.bundle, esm, model.data)
             if esm == model.esm:
                 continue
             self._apply_update({}, {'esm': esm}, model, ref)
@@ -749,7 +749,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
     ) -> Model:
         props = self._get_properties(doc)
         if 'esm' in props:
-            props['esm'] = self._bundle_esm(doc, props.get('bundle'), props['esm'])
+            props['esm'] = self._bundle_esm(doc, props.get('bundle'), props['esm'], props['data'])
         properties = drop_default_properties(self._bokeh_model, props)
         # The Bokeh model is shared across all ESM components, so the resource
         # spec has to be derived from the Panel class that declares them. It
@@ -769,7 +769,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         return model
 
     @classmethod
-    def _bundle_esm(cls, doc: Document, bundle: str | None, esm: str) -> str | ESMBundle:
+    def _bundle_esm(cls, doc: Document, bundle: str | None, esm: str, data: Model) -> str | ESMBundle:
         # Extensions can return a module URL and select URL mode after
         # super()._get_model(). Only share the actual compiled file contents.
         if bundle in (None, 'url') or not esm or esm.startswith(('https://', 'http://')):
@@ -785,15 +785,22 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         files = {}
         if issubclass(cls, _BundledJSComponent):
             for name, mime in cls._bundle_files.items():
+                if isinstance(mime, tuple):
+                    continue
                 asset = pathlib.Path(path).parent / name
                 files[name] = _inline_bundle_file(asset, mime, asset.stat().st_mtime_ns)
-        key = (esm, tuple(files.items()))
+        key = (esm, pathlib.Path(path).parent, tuple(files.items()))
         bundles = _INLINE_BUNDLES.get(doc)
         if bundles is None:
             _INLINE_BUNDLES[doc] = bundles = WeakValueDictionary()
         shared = bundles.get(key)
-        if shared is None or shared.document not in (None, doc) or shared.source != esm or shared.files != files:
+        if (
+            shared is None or shared.document not in (None, doc) or shared.source != esm or
+            not files.items() <= shared.files.items()
+        ):
             bundles[key] = shared = ESMBundle(source=esm, files=files)
+        if issubclass(cls, _BundledJSComponent):
+            cls._include_optional_files(shared, lambda flag: getattr(data, flag, False))
         return shared
 
     def _process_event(self, event: Event) -> None:
@@ -1030,8 +1037,26 @@ class _BundledJSComponent(JSComponent):
     __abstract = True
 
     _bundle: t.ClassVar[pathlib.Path]
-    _bundle_files: t.ClassVar[dict[str, str]] = {}
+    _bundle_files: t.ClassVar[dict[str, str | tuple[str, str]]] = {}
     _esm_css: t.ClassVar[str | None] = None
+
+    @classmethod
+    def _include_optional_files(cls, bundle, enabled):
+        # A document shares one bundle, even if only one view needs the plugin.
+        for name, spec in cls._bundle_files.items():
+            if not isinstance(spec, tuple):
+                continue
+            mime, flag = spec
+            if enabled(flag):
+                asset = cls._bundle.parent / name
+                url = _inline_bundle_file(asset, mime, asset.stat().st_mtime_ns)
+                if bundle.files.get(name) != url:
+                    bundle.files[name] = url
+
+    def _update_model(self, events, msg, root, model, doc, comm):
+        if isinstance(model.esm, ESMBundle):
+            self._include_optional_files(model.esm, msg.get)
+        super()._update_model(events, msg, root, model, doc, comm)
 
     @classmethod
     def _bundle_owner(cls):

@@ -6,6 +6,8 @@ Keep a component's Python, JavaScript and CSS together under `panel/_extensions/
 
 For files such as Vizzu's WebAssembly module, import the file in JavaScript and list its filename and MIME type in `_bundle_files`. The build places it beside the bundle in `panel/dist`. Read the inline URL from `model.esm.files?.[filename]` or, for URL bundles, resolve the imported path with `new URL(path, import.meta.url)`.
 
+For an optional file, use a (MIME type, data parameter) pair, e.g. `_bundle_files = {'echarts-gl.js': ('text/javascript', '_gl')}`. Panel embeds the file once per document when the parameter first becomes true. For files esbuild cannot emit directly, define a static `_prepare_bundle(modules, dist)` method to prepare the installed npm modules or write files beside the bundle before esbuild runs.
+
 To keep existing JavaScript callbacks working, set `props['_data_aliases']` in `_get_properties` to the old model's parameter names. The aliases forward reads, writes and change signals to `model.data`. Names already on the model, such as `name` and `data`, take precedence. List any such conflicts in the upgrade guide.
 
 ## Plugin support

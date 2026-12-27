@@ -30,10 +30,10 @@ from panel.layout import (
     FloatPanel, GridStack, Row, Swipe,
 )
 from panel.models.tabulator import TABULATOR_VERSION
-from panel.pane import Vizzu
+from panel.pane import ECharts, Vizzu
 from panel.theme.native import Native
 from panel.util import edit_readonly
-from panel.widgets import Button
+from panel.widgets import Button, Gauge
 
 from ..conftest import TEST_DIR
 
@@ -326,19 +326,21 @@ def test_vizzu_save(mode, monkeypatch, jupyter_endpoint):
     assert 'vizzu@' not in html
 
 
-def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path):
+@pytest.mark.parametrize('component', [Vizzu, ECharts, Gauge])
+def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path, component):
     monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
     monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
-    monkeypatch.setattr(Vizzu, '_bundle', tmp_path / 'vizzu.bundle.js')
+    name = component._bundle.name
+    monkeypatch.setattr(component._bundle_owner(), '_bundle', tmp_path / name)
 
-    class CustomVizzu(Vizzu):
+    class Custom(component):
         pass
 
     with set_resource_mode('cdn'):
-        model = CustomVizzu().get_root(document)
+        model = Custom().get_root(document)
     assert model.bundle == 'url'
-    assert model.class_name == 'Vizzu'
-    assert model.esm == f'{CDN_DIST}vizzu.bundle.js'
+    assert model.class_name == component.__name__
+    assert model.esm == f'{CDN_DIST}{name}'
     assert not model.importmap
 
 
@@ -349,6 +351,45 @@ def test_vizzu_notebook(document, comm, monkeypatch, jupyter_endpoint):
     assert model.bundle == 'url'
     assert model.esm == '/panel-preview/static/extensions/panel/vizzu.bundle.js'
     assert 'files' not in model.data.esm_constants
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+@pytest.mark.parametrize('gl', [False, True])
+def test_echarts_save(mode, gl, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    output = StringIO()
+    option = {'grid3D': {}} if gl else {'title': {'text': '2D'}}
+    Row(Gauge(), ECharts(), ECharts(option), ECharts(option)).save(output, resources=mode)
+    html = output.getvalue()
+    assert (f'{CDN_DIST}echarts.bundle.js' in html) == (mode == 'cdn')
+    assert ('--x_x--0_0--' in html) == (mode == 'inline')
+    plugin = base64.b64encode((DIST_DIR / 'echarts-gl.js').read_bytes()).decode('ascii')
+    assert html.count(plugin) == (1 if gl and mode == 'inline' else 0)
+
+
+def test_echarts_notebook(document, comm, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    with config.set(inline=False):
+        model = ECharts({'grid3D': {}}).get_root(document, comm)
+    assert model.bundle == 'url'
+    assert model.esm == '/panel-preview/static/extensions/panel/echarts.bundle.js'
+    assert model.data._gl
+    assert not model.importmap
+
+
+@pytest.mark.parametrize('autoreload', [False, True])
+def test_optional_bundle_file(document, autoreload):
+    with set_resource_mode('inline'), config.set(autoreload=autoreload):
+        pane = ECharts()
+        model = pane.get_root(document)
+        assert model.esm.files == {}
+        pane.object = {'grid3D': {}}
+        assert model.esm.files['echarts-gl.js'].startswith('data:text/javascript;base64,')
+        assert ECharts({'globe': {}}).get_root(document).esm is model.esm
+        assert Gauge().get_root(document).esm is model.esm
+        pane.object = {}
+        assert not model.data._gl
+        assert ECharts().get_root(Document()).esm.files == {}
 
 
 def test_inline_bundle_files(tmp_path, document):

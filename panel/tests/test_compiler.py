@@ -8,6 +8,7 @@ import requests
 from bokeh.model import Model
 
 from panel import compiler
+from panel._extensions.echarts.echarts import ECHARTS_VERSION, ECharts
 from panel.config import config
 from panel.custom import JSComponent
 from panel.io.compile import extract_dependencies
@@ -261,6 +262,8 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     compiler.bundle_templates(download_list=download_list)
     compiler.bundle_themes(download_list=download_list)
 
+    assert f'echarts@{ECHARTS_VERSION}' in compiler._LICENSE_SOURCES
+    assert 'echarts-gl@2.1.0' in compiler._LICENSE_SOURCES
     assert f'vizzu@{VIZZU_VERSION}' in compiler._LICENSE_SOURCES
     assert f'gridstack@{GRIDSTACK_VERSION}' in compiler._LICENSE_SOURCES
     assert f'jspanel4@{JSPANEL_VERSION}' in compiler._LICENSE_SOURCES
@@ -269,6 +272,11 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     # A stale entry is as bad as a missing one, since it pins a version that
     # nothing is bundled from any more.
     assert set(compiler.LICENSE_PACKAGES.values()) <= set(compiler._LICENSE_SOURCES)
+
+
+def test_echarts_bundle_matches_license_versions():
+    _, dependencies = extract_dependencies(ECharts)
+    assert dependencies == {'echarts': ECHARTS_VERSION, 'echarts-gl': '2.1.0'}
 
 
 def test_vizzu_bundle_matches_license_version():

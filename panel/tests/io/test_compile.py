@@ -162,6 +162,30 @@ def test_generate_project_leaves_externals_to_the_import_map(tmp_path, external_
     assert '"dependencies": {}' in (tmp_path / 'package.json').read_text(encoding='utf-8')
 
 
+def test_prepare_shared_bundle_once(tmp_path):
+    calls = []
+
+    class Chart(_BundledJSComponent):
+        _esm = 'export function render() {}'
+        _bundle_files = {'plugin.js': ('text/javascript', 'use_plugin')}
+
+        @staticmethod
+        def _prepare_bundle(modules, dist):
+            calls.append((modules, dist))
+            (dist / 'plugin.js').write_text('export default {}')
+
+    class OtherChart(Chart):
+        pass
+
+    modules = tmp_path / 'node_modules'
+    modules.mkdir()
+    bundle = tmp_path / 'chart.bundle.js'
+    compile_components([Chart, OtherChart], build_dir=tmp_path, outfile=bundle, skip_npm=True, verbose=False)
+    assert calls == [(modules, tmp_path)]
+    assert (tmp_path / 'plugin.js').read_text() == 'export default {}'
+    assert 'Chart' in bundle.read_text()
+
+
 @pytest.mark.parametrize('outfile', [True, False])
 def test_minified_shared_bundle_importmap(tmp_path, external_esm, outfile):
     class First(ReactiveESM):
