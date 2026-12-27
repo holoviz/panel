@@ -45,7 +45,7 @@ from ..util.dataframe import (
     ROW_INDEX, add_row_index, all_of, coerce_frame, column_names,
     column_to_numpy, concat_rows, drop_row_index, dtype_kind, evaluate_mask,
     filter_expr, frame_from_columns, has_index, header_filter_exprs,
-    indexed_column_data, is_date, is_indexless, is_scalar_filter,
+    indexed_column_data, is_date, is_indexless, is_missing, is_scalar_filter,
     numeric_header_filter, patch_rows, row_dict, row_position_array,
     row_positions, set_values, sort_frame, take_rows, to_column_data,
     to_narwhals,
@@ -107,23 +107,10 @@ def _convert_datetime_array_ignore_list(v):
         return convert_datetime_array(v)
     return v
 
-def _is_missing(value) -> bool:
-    if value is None:
-        return True
-    # pd.NA and pd.NaT can only exist once pandas was imported, and Tabulator
-    # must work on polars or pyarrow data without importing it.
-    pd = sys.modules.get('pandas')
-    if pd is not None and pd.api.types.is_scalar(value):
-        return bool(pd.isna(value))
-    try:
-        return bool(value != value)
-    except (TypeError, ValueError):
-        return False
-
 def _values_equal(a, b) -> bool:
     # A cleared cell may come back as NaN, None, NaT or pd.NA depending on
     # the dtype, and none of these compare equal to each other.
-    a_missing, b_missing = _is_missing(a), _is_missing(b)
+    a_missing, b_missing = is_missing(a), is_missing(b)
     if a_missing or b_missing:
         return a_missing and b_missing
     try:

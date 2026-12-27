@@ -11,7 +11,7 @@ import bokeh
 import pytest
 
 from bokeh.document import Document
-from bokeh.models import ImportedStyleSheet
+from bokeh.models import GlobalImportedStyleSheet, ImportedStyleSheet
 from bokeh.settings import _Unset, settings
 from packaging.version import Version
 
@@ -25,7 +25,7 @@ from panel.io.resources import (
     stylesheet_scope,
 )
 from panel.io.state import set_curdoc, state
-from panel.layout import GridStack
+from panel.layout import FloatPanel, GridStack, Swipe
 from panel.models.tabulator import TABULATOR_VERSION
 from panel.theme.native import Native
 from panel.util import edit_readonly
@@ -272,29 +272,67 @@ def test_resources_model_inline(document):
 
 def test_resources_reactive_html_server(document):
     with set_resource_mode('server'), set_curdoc(document):
-        extension('floatpanel')
+        extension('notifications')
         resources = Resources(mode='server')
-        base = 'static/extensions/panel/bundled/floatpanel/jspanel4@4.12.0/dist'
-        assert f'{base}/jspanel.js' in resources.js_files
-        assert resources.css_files == [f'{base}/jspanel.css?v={JS_VERSION}']
+        base = 'static/extensions/panel/bundled/notificationarea/notyf@3'
+        assert f'{base}/notyf.min.js' in resources.js_files
+        assert f'{base}/notyf.min.css?v={JS_VERSION}' in resources.css_files
 
 
 def test_resources_reactive_html_cdn(document):
     with set_resource_mode('cdn'), set_curdoc(document):
-        extension('floatpanel')
+        extension('notifications')
         resources = Resources(mode='cdn')
-        base = f'{CDN_DIST}bundled/floatpanel/jspanel4@4.12.0/dist'
-        assert f'{base}/jspanel.js' in resources.js_files
-        assert resources.css_files == [f'{base}/jspanel.css']
+        base = f'{CDN_DIST}bundled/notificationarea/notyf@3'
+        assert f'{base}/notyf.min.js' in resources.js_files
+        assert f'{base}/notyf.min.css' in resources.css_files
 
 
 def test_resources_reactive_html_inline(document):
     with set_resource_mode('inline'), set_curdoc(document):
-        extension('floatpanel')
+        extension('notifications')
         resources = Resources(mode='inline')
-        base = DIST_DIR / 'bundled/floatpanel/jspanel4@4.12.0/dist'
-        assert (base / 'jspanel.js').read_text(encoding='utf-8') in resources.js_raw
-        assert resources.css_raw == [(base / 'jspanel.css').read_text(encoding='utf-8')]
+        base = DIST_DIR / 'bundled/notificationarea/notyf@3'
+        assert (base / 'notyf.min.js').read_text(encoding='utf-8') in resources.js_raw
+        assert (base / 'notyf.min.css').read_text(encoding='utf-8') in resources.css_raw
+
+
+def test_swipe_server(server_document):
+    model = Swipe().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm == './static/extensions/panel/swipe.bundle.js'
+    assert model.css_bundle is None
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_swipe_save(mode):
+    output = StringIO()
+    Swipe().save(output, resources=mode)
+    html = output.getvalue()
+    assert (f'{CDN_DIST}swipe.bundle.js' in html) == (mode == 'cdn')
+    assert ('swipe-container' in html) == (mode == 'inline')
+    assert 'swipe.bundle.css' not in html
+
+
+def test_floatpanel_server(server_document):
+    extension('floatpanel')
+    model = FloatPanel().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm == './static/extensions/panel/floatpanel.bundle.js'
+    assert model.css_bundle == 'static/extensions/panel/floatpanel.bundle.css'
+    resources = Resources(mode='server')
+    assert not any('jspanel' in url for url in resources.js_files + resources.css_files)
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_floatpanel_save(mode):
+    output = StringIO()
+    FloatPanel().save(output, resources=mode)
+    html = output.getvalue()
+    for suffix in ('js', 'css'):
+        assert (f'{CDN_DIST}floatpanel.bundle.{suffix}' in html) == (mode == 'cdn')
+    assert ('jsPanel-titlebar' in html) == (mode == 'inline')
+    assert 'jspanel4@' not in html
 
 
 @pytest.mark.parametrize('mode', ['server', 'inline'])
@@ -331,13 +369,15 @@ def test_gridstack_server(server_document):
     assert not any('gridstack' in url for url in resources.js_files + resources.css_files)
 
 
-def test_gridstack_notebook(document, comm, monkeypatch, jupyter_endpoint):
+@pytest.mark.parametrize('layout', [GridStack, FloatPanel])
+def test_bundled_layout_notebook(document, comm, monkeypatch, jupyter_endpoint, layout):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     with config.set(inline=False):
-        model = GridStack().get_root(document, comm)
+        model = layout().get_root(document, comm)
     assert model.bundle == 'url'
-    assert model.esm == '/panel-preview/static/extensions/panel/gridstack.bundle.js'
-    assert model.css_bundle == '/panel-preview/static/extensions/panel/gridstack.bundle.css'
+    prefix = f'/panel-preview/static/extensions/panel/{layout.__name__.lower()}.bundle'
+    assert model.esm == f'{prefix}.js'
+    assert model.css_bundle == f'{prefix}.css'
 
 
 @pytest.mark.parametrize('mode', ['inline', 'cdn'])
@@ -411,15 +451,28 @@ def test_gridstack_subclass_esm(document):
     assert model.esm == CustomGridStack._esm
 
 
-def test_gridstack_external_bundle_cdn(document, tmp_path):
-    class ExternalGrid(GridStack):
+@pytest.mark.parametrize('layout', [GridStack, FloatPanel])
+def test_layout_external_bundle_cdn(document, tmp_path, layout):
+    class ExternalLayout(layout):
         _bundle = tmp_path / 'external.bundle.js'
 
     source = 'export function render() {}'
-    ExternalGrid._bundle.write_text(source, encoding='utf-8')
+    ExternalLayout._bundle.write_text(source, encoding='utf-8')
     with set_resource_mode('cdn'):
-        model = ExternalGrid().get_root(document)
+        model = ExternalLayout().get_root(document)
     assert model.esm.source == source
+    assert model.css_bundle is None
+
+
+def test_floatpanel_source(document, tmp_path):
+    class SourceFloat(FloatPanel):
+        _bundle = tmp_path / 'missing.bundle.js'
+
+    model = SourceFloat().get_root(document)
+    assert model.bundle is None
+    assert 'jspanel4' in model.importmap['imports']
+    sheets = [s for s in model.stylesheets if isinstance(s, ImportedStyleSheet) and 'jspanel.min.css' in s.url]
+    assert {type(s) for s in sheets} == {ImportedStyleSheet, GlobalImportedStyleSheet}
 
 
 def test_gridstack_source(document, tmp_path):

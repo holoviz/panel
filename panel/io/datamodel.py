@@ -196,6 +196,8 @@ def construct_data_model(parameterized, name=None, ignore=[], types={}, extras={
             continue
         nullable = getattr(p, 'allow_None', False)
         default = p.default
+        if ptype is pm.String and not isinstance(p, pm.String) and default is not None:
+            default = str(default)
         kwargs = {'default': default, 'help': p.doc}
         if prop is None:
             bk_prop, accepts = bp.Any(**kwargs), []

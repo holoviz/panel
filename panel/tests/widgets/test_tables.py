@@ -5,6 +5,7 @@ import gc
 import random
 import string
 import threading
+import time
 import warnings
 import weakref
 
@@ -4233,6 +4234,91 @@ def test_edit_with_datetime_aware_column():
     wait_until(lambda: len(events) == 1)
     assert events[0].value == 'new'
     assert events[0].old == 'b'
+
+
+@pytest.fixture
+def us_eastern_server(monkeypatch):
+    if not hasattr(time, 'tzset'):  # Windows
+        yield
+        return
+    monkeypatch.setenv('TZ', 'US/Eastern')
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def _edit_dates(df, row, value, **params):
+    """
+    Sends the 'date' column back the way the client does after a cell edit.
+    """
+    table = Tabulator(df, **params)
+    model = table.get_root()
+    values = np.array(model.source.data['date'])
+    values[row] = np.nan if value is None else pd.Timestamp(value, tz='UTC').timestamp() * 1000
+    table._process_events({'data': {'date': values}})
+    return list(table.value['date'])
+
+
+@pytest.mark.usefixtures('us_eastern_server')
+def test_edit_date_column_on_server_behind_utc():
+    df = pd.DataFrame({'date': [dt.date(2024, 1, 1), dt.date(2024, 1, 2)]})
+
+    assert _edit_dates(df, 1, '2024-05-05') == [dt.date(2024, 1, 1), dt.date(2024, 5, 5)]
+
+
+def test_edit_date_column_before_epoch():
+    df = pd.DataFrame({'date': [dt.date(1950, 3, 1), dt.date(2024, 1, 2)]})
+
+    assert _edit_dates(df, 1, '1949-05-05') == [dt.date(1950, 3, 1), dt.date(1949, 5, 5)]
+
+
+@pytest.mark.parametrize('missing', [None, np.nan, pd.NaT, pd.NA])
+def test_edit_date_column_with_missing_value(missing):
+    dates = pd.Series([dt.date(2024, 1, 1), missing, dt.date(2024, 1, 3)], dtype=object)
+
+    edited = _edit_dates(pd.DataFrame({'date': dates}), 2, '2024-05-05')
+    assert edited[::2] == [dt.date(2024, 1, 1), dt.date(2024, 5, 5)]
+    assert pd.isna(edited[1])
+
+
+def test_clear_cell_in_date_column():
+    df = pd.DataFrame({'date': [dt.date(2024, 1, 1), dt.date(2024, 1, 2)]})
+
+    assert _edit_dates(df, 1, None) == [dt.date(2024, 1, 1), None]
+
+
+def test_edit_object_datetime_column_keeps_time():
+    times = [dt.datetime(2024, 1, 1, 10, 30), dt.datetime(2024, 1, 2)]
+    df = pd.DataFrame({'date': pd.Series(times, dtype=object)})
+
+    assert _edit_dates(df, 1, '2024-05-05 12:00') == [times[0], dt.datetime(2024, 5, 5, 12)]
+
+
+@pytest.mark.parametrize('index', [None, ['x', 'y', 'z'], [5, 6, 7]])
+@pytest.mark.parametrize('params', [{}, {'pagination': 'remote', 'page_size': 3}])
+def test_edit_tz_aware_column_keeps_other_rows(index, params):
+    # 07:30 UTC on 10 March 2024 falls into the DST gap if read as local time
+    times = pd.to_datetime(
+        ['2024-01-01 15:00', '2024-03-10 07:30', '2024-03-10 02:30'], utc=True
+    ).tz_convert('US/Eastern')
+    df = pd.DataFrame({'date': times}, index=index)
+
+    # Tabulator displays tz-aware columns in UTC
+    expected = [times[0], times[1], pd.Timestamp('2024-05-05 12:00', tz='UTC')]
+    assert _edit_dates(df, 2, '2024-05-05 12:00', **params) == expected
+
+
+def test_tz_aware_column_sent_back_unchanged_does_not_trigger():
+    times = pd.date_range('2024-01-01 10:00', periods=2, tz='US/Eastern')
+    table = Tabulator(pd.DataFrame({'date': times}, index=['x', 'y']))
+    model = table.get_root()
+    events = []
+    table.param.watch(events.append, 'value')
+
+    table._process_events({'data': {'date': np.array(model.source.data['date'])}})
+
+    assert events == []
 
 def test_tabulator_cell_click_event():
     df = makeMixedDataFrame()
