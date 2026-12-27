@@ -4,6 +4,12 @@ Welcome to the Upgrade Guide for Panel! When we make backward-incompatible chang
 
 ## Version 1.13
 
+### Terminal, Textual and Debugger
+
+Panel loads xterm.js on demand for `Terminal`, `Textual` and `Debugger`. You can remove `'terminal'` from `pn.extension()`. Existing JavaScript callbacks can still use `target.output` and `target.history`, but Panel no longer sets `window.Terminal`. If you inspect the Bokeh model from Python, use `model.data.history` for the transcript.
+
+Only Python can start a command with `Terminal.subprocess.run()`. On Unix, Panel stops the process group when the last view closes. On Windows, `run()` raises `NotImplementedError`. Displaying logs and handling keyboard input still work on Windows.
+
 ### Vizzu
 
 Panel now loads Vizzu on demand. You can remove `'vizzu'` from `pn.extension()`. Existing calls, including `jslink` and JavaScript callbacks such as `target.tooltip = source.value`, still work.

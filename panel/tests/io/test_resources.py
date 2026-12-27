@@ -33,7 +33,8 @@ from panel.models.tabulator import TABULATOR_VERSION
 from panel.pane import Vizzu
 from panel.theme.native import Native
 from panel.util import edit_readonly
-from panel.widgets import Button
+from panel.widgets import Button, Terminal
+from panel.widgets.debugger import DebuggerButtons
 
 from ..conftest import TEST_DIR
 
@@ -438,6 +439,30 @@ def test_overlapping_server_resource_modes(monkeypatch, mode):
     assert active_modes == ('server', 'server')
 
 
+@pytest.mark.parametrize('component', [Terminal, DebuggerButtons])
+def test_terminal_server(server_document, component):
+    extension('terminal')
+    model = component().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm == './static/extensions/panel/terminal.bundle.js'
+    assert model.css_bundle == 'static/extensions/panel/terminal.bundle.css'
+    assert not model.importmap
+    resources = Resources(mode='server')
+    assert not any('xterm' in url for url in resources.js_files + resources.css_files)
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+@pytest.mark.parametrize('component', [Terminal, DebuggerButtons])
+def test_terminal_save(mode, component):
+    output = StringIO()
+    component().save(output, resources=mode)
+    html = output.getvalue()
+    for suffix in ('js', 'css'):
+        assert (f'{CDN_DIST}terminal.bundle.{suffix}' in html) == (mode == 'cdn')
+    assert ('terminal-container' in html) == (mode == 'inline')
+    assert ('.xterm-screen' in html) == (mode == 'inline')
+
+
 def test_gridstack_server(server_document):
     extension('gridstack')
     model = GridStack().get_root(server_document)
@@ -448,13 +473,13 @@ def test_gridstack_server(server_document):
     assert not any('gridstack' in url for url in resources.js_files + resources.css_files)
 
 
-@pytest.mark.parametrize('layout', [GridStack, FloatPanel])
-def test_bundled_layout_notebook(document, comm, monkeypatch, jupyter_endpoint, layout):
+@pytest.mark.parametrize('component', [GridStack, FloatPanel, Terminal, DebuggerButtons])
+def test_bundled_component_notebook(document, comm, monkeypatch, jupyter_endpoint, component):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     with config.set(inline=False):
-        model = layout().get_root(document, comm)
+        model = component().get_root(document, comm)
     assert model.bundle == 'url'
-    prefix = f'/panel-preview/static/extensions/panel/{layout.__name__.lower()}.bundle'
+    prefix = f'/panel-preview/static/extensions/panel/{component._bundle.stem}'
     assert model.esm == f'{prefix}.js'
     assert model.css_bundle == f'{prefix}.css'
 

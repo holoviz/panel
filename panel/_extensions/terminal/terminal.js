@@ -11,7 +11,8 @@ export function initialize({model}) {
     // Legacy callbacks read the last write from output, even for repeated text.
     data.setv({history, output: chunk}, {sync: false, check_eq: false})
   }
-  if (!data._ready && data._output[0]) update()
+  if (!data._output[0]) data.setv({output: data.history}, {sync: false})
+  else if (!data._ready) update()
   data.properties._output.change.connect(update)
   data._ready = true
   return () => data.properties._output.change.disconnect(update)

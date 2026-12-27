@@ -19,7 +19,7 @@ import param
 from panel.io.state import state
 from panel.util.warnings import deprecated
 
-if sys.platform != "win32":
+if hasattr(os, 'openpty'):
     import termios
 
 
@@ -109,6 +109,8 @@ class TerminalSubprocess(param.Parameterized):
         """
         if sys.platform == "win32":
             raise NotImplementedError("Terminal.subprocess is not supported on Windows. It requires a Unix pseudo-terminal.")
+        if not hasattr(os, 'openpty'):
+            raise NotImplementedError('Terminal.subprocess requires a Unix pseudo-terminal.')
         thread = None
         try:
             with self._run_lock:
