@@ -88,7 +88,7 @@ export function render({model, el, view}) {
       if (child.parentElement?.parentElement === content) return child.parentElement
       const item = document.createElement("div")
       if (["stretch_both", "stretch_height", "scale_both", "scale_height"].includes(model.objects[i].sizing_mode)) {
-        item.style.flex = "1 1 0"
+        item.style.flex = "1 1 auto"
         item.style.minHeight = "0"
       }
       item.append(child)
@@ -135,7 +135,6 @@ export function render({model, el, view}) {
   }
 
   function create() {
-    config = options(model.config)
     panel = jsPanel.create({
       headerTitle: clean(model._title), content, theme: model.theme,
       container: model.contained ? el : "window", position: position(),
@@ -201,8 +200,19 @@ export function render({model, el, view}) {
     updating = false
   }
 
+  function configure() {
+    dispose()
+    // jsPanel must measure the normalized window before applying its initial status.
+    const {setStatus, ...settings} = options(model.config)
+    config = settings
+    if (["normalized", "minimized", "maximized", "smallified", "smallifiedmax", "closed"].includes(setStatus)) {
+      model.status = setStatus
+    }
+    status()
+  }
+
   mount()
-  status()
+  configure()
   model.on("objects", mount)
   model.on("status", status)
   model.on(["width", "height"], resize)
@@ -220,7 +230,8 @@ export function render({model, el, view}) {
     panel.options.position = position()
     layout()
   })
-  model.on(["config", "contained"], () => {
+  model.on("config", configure)
+  model.on("contained", () => {
     dispose()
     status()
   })

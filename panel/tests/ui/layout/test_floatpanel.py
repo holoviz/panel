@@ -41,6 +41,23 @@ def test_float_panel_status_set_on_init(page):
         float_container.bounding_box()['y'] + float_container.bounding_box()['height']
     ) == page.viewport_size['height'], page)
 
+
+@pytest.mark.parametrize('status', ['minimized', 'maximized'])
+def test_float_panel_config_initial_status(page, status):
+    panel = FloatPanel('Content', width=300, height=200, config={'setStatus': status})
+    serve_component(page, Column(panel, Spacer(height=20, css_classes=['below'])))
+    wait_until(lambda: panel.status == status, page)
+    sibling = page.locator('.below')
+    if status == 'minimized':
+        expect(page.locator('.jsPanel-replacement')).to_be_visible()
+        assert sibling.bounding_box()['y'] < 40
+    else:
+        assert page.locator('.jsPanel').bounding_box()['height'] >= 200
+    page.locator('.jsPanel-btn-normalize:visible').click()
+    wait_until(lambda: panel.status == 'normalized', page)
+    assert sibling.bounding_box()['y'] >= 200
+
+
 def test_float_panel_resize(page):
     float_panel = FloatPanel(
         Row(
@@ -88,6 +105,16 @@ def test_float_panel_auto_size_fits_content(page, contained):
         wait_until(lambda: content.bounding_box()['height'] != normal, page)
         page.locator('.jsPanel-btn-normalize').click()
         wait_until(lambda: content.bounding_box()['height'] == normal, page)
+
+
+@pytest.mark.parametrize('contained', [True, False])
+def test_float_panel_auto_height_fits_stretch_child(page, contained):
+    plot = figure(sizing_mode='stretch_both', min_height=200)
+    plot.line([1, 2], [1, 2])
+    serve_component(page, FloatPanel(TextInput(), plot, width=400, contained=contained))
+    canvas = page.locator('.bk-Canvas')
+    expect(canvas).to_be_in_viewport(ratio=1)
+    assert canvas.bounding_box()['height'] >= 200
 
 
 def test_float_panel_stretch_both_fills_content(page):
