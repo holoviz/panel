@@ -58,6 +58,50 @@ def test_float_panel_config_initial_status(page, status):
     assert sibling.bounding_box()['y'] >= 200
 
 
+@pytest.mark.parametrize('contained', [True, False])
+@pytest.mark.parametrize('status', ['maximized', 'smallified', 'smallifiedmax'])
+def test_float_panel_initial_geometry(page, contained, status):
+    panel = FloatPanel('Content', width=300, height=200, contained=contained, status=status)
+    serve_component(page, Column(panel, sizing_mode='stretch_both'))
+    window = page.locator('.jsPanel')
+    content = page.locator('.jsPanel-content')
+
+    def check_geometry():
+        width = 300 if status == 'smallified' else page.viewport_size['width']
+        expect(window).to_have_css('width', f'{width}px')
+        if status == 'maximized':
+            expect(window).to_have_css('height', f"{page.viewport_size['height']}px")
+        else:
+            expect(content).to_have_css('height', '0px')
+            assert window.bounding_box()['height'] == page.locator('.jsPanel-headerbar').bounding_box()['height']
+
+    check_geometry()
+    page.set_viewport_size({'width': 800, 'height': 500})
+    check_geometry()
+
+    if status != 'maximized':
+        page.locator('.jsPanel-btn-smallify').click()
+    if status != 'smallified':
+        page.locator('.jsPanel-btn-normalize').click()
+    wait_until(lambda: panel.status == 'normalized', page)
+    expect(content).to_have_css('width', '300px')
+    expect(content).to_have_css('height', '200px')
+
+
+@pytest.mark.parametrize('status', ['minimized', 'maximized'])
+def test_float_panel_restore_auto_width(page, status):
+    panel = FloatPanel('Content', config={'setStatus': status, 'maximizedMargin': [10, 20, 30, 40]})
+    serve_component(page, Column(panel, width=800, height=600))
+    window = page.locator('.jsPanel')
+    if status == 'maximized':
+        expect(window).to_have_css('width', '740px')
+        expect(window).to_have_css('height', '560px')
+    page.locator('.jsPanel-btn-normalize:visible').click()
+    wait_until(lambda: panel.status == 'normalized', page)
+    controls = page.locator('.jsPanel-controlbar')
+    assert window.bounding_box()['width'] >= controls.bounding_box()['width']
+
+
 def test_float_panel_resize(page):
     float_panel = FloatPanel(
         Row(

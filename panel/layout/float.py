@@ -10,7 +10,7 @@ from bokeh.models import GlobalImportedStyleSheet, GlobalInlineStyleSheet
 
 from ..config import config as pn_config
 from ..custom import _BundledJSComponent
-from ..io.resources import CDN_DIST, DIST_DIR
+from ..io.resources import CDN_DIST, DIST_DIR, imported_stylesheet
 from ..util import HTML_SANITIZER
 from .base import ListLike
 
@@ -132,12 +132,15 @@ class FloatPanel(ListLike, _BundledJSComponent):
 
     def _get_properties(self, doc):
         props = super()._get_properties(doc)
-        if not self._bundle_path:
-            props['css_bundle'] = f'@import url("{pn_config.npm_cdn}/jspanel4@{JSPANEL_VERSION}/es6module/jspanel.min.css");'
         # Free windows and minimized replacements live outside the shadow root.
-        if not (css := props['css_bundle']):
+        if not self._bundle_path:
+            # The view can wait for stylesheet links, but not inline @imports.
+            url = f'{pn_config.npm_cdn}/jspanel4@{JSPANEL_VERSION}/es6module/jspanel.min.css'
+            props['stylesheets'].append(imported_stylesheet(url))
+            sheet = GlobalImportedStyleSheet(url=url)
+        elif not (css := props['css_bundle']):
             return props
-        if props['bundle'] == 'url':
+        elif props['bundle'] == 'url':
             sheet = GlobalImportedStyleSheet(url=css)
         else:
             sheet = GlobalInlineStyleSheet(css=css)

@@ -64,7 +64,12 @@ export function render({model, el, view}) {
   observer.observe(el)
 
   function layout() {
-    if (panel?.status !== "normalized") return
+    if (panel?.status === "normalized") saveSize()
+    else if (panel?.status !== "smallified") return
+    if (!moved && panel.options.position) panel.reposition()
+  }
+
+  function saveSize() {
     if (panel.parentElement === el) {
       // Embedded roots can also have an auto-sized containing block.
       const parent = view.parent?.model
@@ -76,10 +81,8 @@ export function render({model, el, view}) {
         view.el.style.setProperty(`--float-${axis}`, `${size}px`)
       }
     }
-    // jsPanel may cache the initial dimensions before the header stylesheet loads.
     panel.saveCurrentDimensions()
     if (!panel.style.height || panel.style.height === "auto") panel.currentData.height = "auto"
-    if (!moved && panel.options.position) panel.reposition()
   }
 
   function mount() {
@@ -122,6 +125,12 @@ export function render({model, el, view}) {
   function sync() {
     if (this !== panel) return
     view.el.toggleAttribute("data-minimized", this.status === "minimized")
+    // Keep jsPanel's margins without freezing the container size in pixels.
+    if (this.status === "maximized") {
+      const [top, right, bottom, left] = jsPanel.pOcontainment(this.options.maximizedMargin)
+      this.style.width = `calc(100% - ${left}px - ${right}px)`
+      this.style.height = `calc(100% - ${top}px - ${bottom}px)`
+    }
     if (pendingSize && this.status === "normalized") resize()
     if (!updating && model.status !== this.status) model.status = this.status
   }
@@ -150,6 +159,7 @@ export function render({model, el, view}) {
     })
     if (!panel) return
     observer.observe(panel)
+    if (panel.parentElement === document.body) window.addEventListener("resize", layout)
     panel.controlbar.addEventListener("click", activateControl)
     applyColors()
     // An empty title would otherwise leave no draggable area.
@@ -168,6 +178,7 @@ export function render({model, el, view}) {
   function dispose() {
     if (!panel) return
     observer.unobserve(panel)
+    window.removeEventListener("resize", layout)
     view.el.removeAttribute("data-minimized")
     view.el.style.removeProperty("--float-width")
     view.el.style.removeProperty("--float-height")
@@ -182,6 +193,7 @@ export function render({model, el, view}) {
   }
 
   function status() {
+    if (view.is_destroyed || !view.stylesheets_settled) return
     if (model.status === "closed") {
       dispose()
       return
@@ -211,6 +223,9 @@ export function render({model, el, view}) {
     status()
   }
 
+  // jsPanel measures both the header and the restore size when applying a status.
+  view.style_redraw = status
+  view.watch_stylesheets()
   mount()
   configure()
   model.on("objects", mount)

@@ -11,7 +11,7 @@ import bokeh
 import pytest
 
 from bokeh.document import Document
-from bokeh.models import ImportedStyleSheet
+from bokeh.models import GlobalImportedStyleSheet, ImportedStyleSheet
 from bokeh.settings import _Unset, settings
 from packaging.version import Version
 
@@ -462,6 +462,17 @@ def test_layout_external_bundle_cdn(document, tmp_path, layout):
         model = ExternalLayout().get_root(document)
     assert model.esm.source == source
     assert model.css_bundle is None
+
+
+def test_floatpanel_source(document, tmp_path):
+    class SourceFloat(FloatPanel):
+        _bundle = tmp_path / 'missing.bundle.js'
+
+    model = SourceFloat().get_root(document)
+    assert model.bundle is None
+    assert 'jspanel4' in model.importmap['imports']
+    sheets = [s for s in model.stylesheets if isinstance(s, ImportedStyleSheet) and 'jspanel.min.css' in s.url]
+    assert {type(s) for s in sheets} == {ImportedStyleSheet, GlobalImportedStyleSheet}
 
 
 def test_gridstack_source(document, tmp_path):
