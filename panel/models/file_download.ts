@@ -44,6 +44,7 @@ export class FileDownloadView extends InputWidgetView {
   _click_listener: any
   _prev_href: string | null = ""
   _prev_download: string | null = ""
+  _object_url: string | null = null
 
   override *children(): IterViews {
     yield* super.children()
@@ -68,10 +69,28 @@ export class FileDownloadView extends InputWidgetView {
   }
 
   override remove(): void {
+    this._revoke_object_url()
+
     if (this.icon_view != null) {
       this.icon_view.remove()
     }
     super.remove()
+  }
+
+  private _revoke_object_url(url: string | null = this._object_url): void {
+    if (url == null) {
+      return
+    }
+
+    URL.revokeObjectURL(url)
+
+    if (this._object_url === url) {
+      this._object_url = null
+    }
+
+    if (this._prev_href === url) {
+      this._prev_href = null
+    }
   }
 
   override async lazy_initialize(): Promise<void> {
@@ -200,7 +219,13 @@ export class FileDownloadView extends InputWidgetView {
     } else {
       return
     }
-    this.anchor_el.href = URL.createObjectURL(blob)
+    const old_url = this._object_url
+    const new_url = URL.createObjectURL(blob)
+    this._object_url = new_url
+    this.anchor_el.href = new_url
+    if (old_url != null && old_url !== new_url) {
+      this._revoke_object_url(old_url)
+    }
   }
 
   _update_download(): void {
