@@ -17,6 +17,7 @@ from weakref import WeakKeyDictionary, WeakValueDictionary
 
 import param
 
+from bokeh.settings import settings as _settings
 from param.parameterized import ParameterizedMetaclass
 
 from .config import config
@@ -24,7 +25,10 @@ from .io.datamodel import construct_data_model
 from .io.document import freeze_doc, hold
 from .io.model import apply_changes_without_dispatch
 from .io.resource_spec import resource_spec
-from .io.resources import component_resource_path, notebook_extension_url
+from .io.resources import (
+    CDN_DIST, DIST_DIR, component_resource_path, get_resource_mode,
+    notebook_extension_url,
+)
 from .io.state import state
 from .io.watcher import get_path_watcher
 from .layout.base import _batch_update
@@ -1008,6 +1012,62 @@ class JSComponent(ReactiveESM):
     '''
 
     __abstract = True
+
+
+class _BundledJSComponent(JSComponent):
+    """JS component shipped in Panel's dist directory."""
+
+    __abstract = True
+
+    _bundle: t.ClassVar[pathlib.Path]
+    _esm_css: t.ClassVar[str | None] = None
+
+    @classmethod
+    def _bundle_owner(cls):
+        # A subclass with its own ESM needs a matching bundle.
+        return next(base for base in cls.__mro__ if '_bundle' in vars(base) or '_esm' in vars(base))
+
+    @classmethod
+    def _resolve_bundle_path(cls):
+        bundle = vars(cls._bundle_owner()).get('_bundle')
+        if bundle and bundle.is_file() and not config.autoreload:
+            return bundle
+        return None
+
+    @classmethod
+    def _notebook_bundle_url(cls, esm_path):
+        # An explicit export from Jupyter must work outside the notebook server.
+        if _settings.resources(default='server') in ('cdn', 'inline'):
+            return None
+        return super()._notebook_bundle_url(esm_path)
+
+    @classmethod
+    def _render_esm(cls, compiled=True, server=False):
+        if compiled == 'compiling':
+            esm = super()._render_esm(compiled)
+            return f'import "{cls._esm_css}"\n' + esm if cls._esm_css else esm
+        if (
+            compiled and not server and cls._bundle_path and
+            cls._bundle.is_relative_to(DIST_DIR) and get_resource_mode() == 'cdn'
+        ):
+            resources = _settings.resources(default='server')
+            if resources != 'inline' and (not config.inline or resources == 'cdn'):
+                return f'{CDN_DIST}{cls._bundle.relative_to(DIST_DIR).as_posix()}'
+        return super()._render_esm(compiled, server)
+
+    def _get_properties(self, doc):
+        props = super()._get_properties(doc)
+        if not self._bundle_path:
+            return props
+        props['class_name'] = self._bundle_owner().__name__
+        if props['bundle'] != 'url':
+            props['importmap'] = _external_importmap([type(self)])
+            cdn = props['esm'].startswith(CDN_DIST)
+            if cdn:
+                props['bundle'] = 'url'
+            if styles := self._bundle_css:
+                props['css_bundle'] = props['esm'].removesuffix('.js') + '.css' if cdn else _read_esm_source(styles[0])
+        return props
 
 
 class ReactComponent(ReactiveESM):

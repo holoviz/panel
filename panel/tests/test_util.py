@@ -24,6 +24,7 @@ from panel.depends import bind
 from panel.io.notebook import render_mimebundle
 from panel.models.markup import HTML
 from panel.pane import PaneBase
+from panel.reactive import Reactive
 from panel.tests.util import mpl_available
 from panel.util import (
     abbreviated_repr, edit_readonly, extract_dependencies, get_method_owner,
@@ -312,6 +313,30 @@ class _Locked(param.Parameterized):
     fixed = param.Integer(default=2, readonly=True)
 
 
+def test_edit_readonly_class():
+    class Locked(param.Parameterized):
+        fixed = param.Integer(default=1, readonly=True)
+
+    with edit_readonly(Locked):
+        Locked.fixed = 2
+    assert Locked().fixed == 2
+    assert Locked.param.fixed.readonly and Locked.param.fixed.constant
+
+
+def test_edit_readonly_before_super():
+    class Locked(_Locked):
+        def __init__(self):
+            with edit_readonly(self):
+                assert type(self).param.fixed.readonly
+                assert type(self).param.frozen.constant
+                super().__init__(fixed=3)
+                self.frozen = 4
+
+    obj = Locked()
+    assert (obj.fixed, obj.frozen) == (3, 4)
+    assert obj.param.fixed.readonly and obj.param.frozen.constant
+
+
 def test_edit_readonly_unlocks_and_restores_locked_parameters():
     obj = _Locked()
     with edit_readonly(obj):
@@ -416,9 +441,10 @@ def test_edit_readonly_does_not_write_unlocked_parameters(monkeypatch):
     assert obj.plain == 5
 
 
-def test_edit_readonly_reference_keeps_syncing():
+@pytest.mark.parametrize('base', [param.Parameterized, Reactive])
+def test_edit_readonly_reference_keeps_syncing(base):
     # Mirrors how panel-material-ui<0.17 links Page.busy to state.busy
-    class Linked(param.Parameterized):
+    class Linked(base):
         source = param.Boolean(default=False)
         busy = param.Boolean(default=False, readonly=True, allow_refs=True)
 

@@ -9,7 +9,10 @@ from bokeh.model import Model
 
 from panel import compiler
 from panel.config import config
+from panel.custom import JSComponent
+from panel.io.compile import extract_dependencies
 from panel.io.resources import CDN_DIST
+from panel.layout.gridstack import GRIDSTACK_VERSION, GridStack
 from panel.models.tabulator import TABULATOR_VERSION
 from panel.theme.bootstrap import Bootstrap
 
@@ -172,6 +175,8 @@ def test_bundled_resource_tarballs_have_a_cdn_dir():
     (f'{NPM_CDN}/filepond@^4/dist/filepond.esm.min.js', 'filepond@^4'),
     (f'{NPM_CDN}/luxon/build/global/luxon.min.js', 'luxon'),
     (f'{NPM_CDN}/vega@6.1.2', 'vega@6.1.2'),
+    ('https://esm.sh/gridstack@14.1.1?bundle', 'gridstack@14.1.1'),
+    ('https://esm.sh/@scope/pkg@1.2.3#module', '@scope/pkg@1.2.3'),
     ('https://registry.npmjs.org/bootstrap/-/bootstrap-5.3.0-alpha1.tgz', 'bootstrap@5.3.0-alpha1'),
     ('https://registry.npmjs.org/@microsoft/fast-components/-/fast-components-2.30.6.tgz',
      '@microsoft/fast-components@2.30.6'),
@@ -235,6 +240,7 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     inside the wheel without the terms it is licensed under.
     """
     monkeypatch.setattr(compiler, 'BUNDLE_DIR', tmp_path)
+    monkeypatch.setattr(compiler, 'ESM_COMPONENTS', (*compiler.ESM_COMPONENTS, JSComponent))
     # Templates and designs defined by other test modules (e.g. test_server's
     # CustomBootstrapTemplate) are BasicTemplate/Design subclasses too, and
     # linger in the process for the rest of the session. They are not part of
@@ -253,10 +259,16 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     compiler.bundle_templates(download_list=download_list)
     compiler.bundle_themes(download_list=download_list)
 
+    assert f'gridstack@{GRIDSTACK_VERSION}' in compiler._LICENSE_SOURCES
     assert len(compiler._LICENSE_SOURCES) > 40
     # A stale entry is as bad as a missing one, since it pins a version that
     # nothing is bundled from any more.
     assert set(compiler.LICENSE_PACKAGES.values()) <= set(compiler._LICENSE_SOURCES)
+
+
+def test_gridstack_bundle_matches_license_version():
+    _, dependencies = extract_dependencies(GridStack)
+    assert dependencies['gridstack'] == GRIDSTACK_VERSION
 
 
 def test_unminified_duplicates():
@@ -264,7 +276,7 @@ def test_unminified_duplicates():
         'tabulator.js', 'tabulator.min.js',
         'bootstrap.css', 'bootstrap.min.css',
         # Only one build published, so there is nothing to drop.
-        'quill.js', 'gridstack.min.css',
+        'quill.js', 'example.min.css',
         # Not a build of the same file.
         'perspective.wasm', 'LICENSE',
     ]
