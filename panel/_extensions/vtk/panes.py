@@ -137,13 +137,17 @@ class AbstractVTK(_BundledJSComponent, Pane):
     def _synced_params(self) -> list[str]:
         # Private parameters carry the serialized scene to the frontend, so
         # unlike other panes they must be synced.
-        ignored = ['name', 'default_layout', 'loading', 'background', 'object']
+        ignored = {'name', 'default_layout', 'loading', 'background', 'object', *self._rename}
         return [p for p in self.param if p not in ignored]
+
+    @property
+    def _linkable_params(self) -> list[str]:
+        return [p for p in super()._linkable_params if not p.startswith('_')]
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         props = super()._get_properties(doc)
         props['_data_aliases'] = [
-            name for name in self.param if not name.startswith('_') and name in props['data'].properties()
+            name for name in type(self)._esm_spec().data if name != 'name' and not name.startswith('_')
         ]
         sizing_mode = props.get('sizing_mode') or self.sizing_mode
         if props.get('width') is None and sizing_mode not in _STRETCH_WIDTH:
@@ -159,6 +163,9 @@ class AbstractVTK(_BundledJSComponent, Pane):
         if props.get('color_mappers') is not None:
             props['color_mappers'] = [_serialize_color_mapper(cm) for cm in props['color_mappers']]
         return props
+
+    def _update(self, ref: str | None = None, model: Model | None = None) -> None:
+        raise NotImplementedError
 
     def _update_pane(self, *events) -> None:
         self._update()
@@ -774,7 +781,7 @@ class VTKJS(AbstractVTK):
 
     def __init__(self, object=None, **params):
         self._vtkjs = None
-        self._loaded = False
+        self._vtkjs_loaded = False
         super().__init__(object=object, **params)
 
     @classmethod
@@ -805,17 +812,18 @@ class VTKJS(AbstractVTK):
         self, doc: Document, root: Model | None = None,
         parent: Model | None = None, comm: Comm | None = None
     ) -> Model:
-        if not self._loaded:
+        if not self._vtkjs_loaded:
             self._update()
         return super()._get_model(doc, root, parent, comm)
 
     def _update(self, ref: str | None = None, model: Model | None = None) -> None:
         self._vtkjs = None
-        self._loaded = True
+        self._vtkjs_loaded = False
         # The frontend fetches URLs itself, so the file is only read
         # server-side when it is a local path or file-like object.
         data_url, vtkjs = self._get_vtkjs(fetch=False)
         self.param.update(_data_url=data_url, _data=vtkjs)
+        self._vtkjs_loaded = True
 
     def export_vtkjs(self, filename: str | t.IO ='vtk_panel.vtkjs'):
         """

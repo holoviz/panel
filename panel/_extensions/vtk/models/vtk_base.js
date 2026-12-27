@@ -44,7 +44,10 @@ vtkObjectManager.setTypeMapping("vtkOpenGLGlyph3DMapper", vtkGlyph3DMapper.newIn
 
 const TEXT_POSITIONS = ["LowerLeft", "LowerRight", "UpperLeft", "UpperRight", "LowerEdge", "RightEdge", "LeftEdge", "UpperEdge"]
 
-const INFO_DIV_STYLE = {
+const COLORBAR_STYLE = {
+  border: "none",
+  cursor: "pointer",
+  fontSize: "20px",
   padding: "0px 2px 0px 2px",
   maxHeight: "150px",
   height: "auto",
@@ -599,6 +602,7 @@ export class VTKBaseView {
   teardown() {
     this._unsubscribe_camera_cb()
     this._unbind_key_events()
+    this._delete_axes()
     if (this._vtk_renwin == null) {
       return
     }
@@ -633,42 +637,29 @@ export class VTKBaseView {
   }
 
   _add_colorbars() {
-    const old_info_div = this.root.querySelector(".vtk_info")
-    if (old_info_div) {
-      old_info_div.remove()
-    }
+    this.root.querySelector(".vtk_info")?.remove()
     const color_mappers = this.model.color_mappers || []
     if (color_mappers.length < 1) {
       return
     }
 
-    const info_div = document.createElement("div")
-    const expand_width = "350px"
-    const collapsed_width = "30px"
-    info_div.classList.add("vtk_info")
-    applyStyle(info_div, INFO_DIV_STYLE)
-    applyStyle(info_div, {width: expand_width})
-    this.root.appendChild(info_div)
+    const toggle = document.createElement("button")
+    toggle.type = "button"
+    toggle.classList.add("vtk_info")
+    toggle.setAttribute("aria-label", "Colorbars")
+    applyStyle(toggle, COLORBAR_STYLE)
+    toggle.style.width = "350px"
+    this.root.appendChild(toggle)
 
-    const colorbars = color_mappers.map((mapper) => new VTKColorBar(info_div, mapper))
-
-    const dots = document.createElement("div")
-    applyStyle(dots, {textAlign: "center", fontSize: "20px"})
-    dots.innerText = "..."
-
-    info_div.addEventListener("click", () => {
-      if (info_div.style.width === collapsed_width) {
-        info_div.removeChild(dots)
-        applyStyle(info_div, {height: "auto", width: expand_width})
-        colorbars.forEach((cb) => info_div.appendChild(cb.canvas))
-      } else {
-        colorbars.forEach((cb) => info_div.removeChild(cb.canvas))
-        applyStyle(info_div, {height: collapsed_width, width: collapsed_width})
-        info_div.appendChild(dots)
-      }
-    })
-
-    info_div.click()
+    const canvases = color_mappers.map((mapper) => new VTKColorBar(toggle, mapper).canvas)
+    const setExpanded = (expanded) => {
+      toggle.setAttribute("aria-expanded", String(expanded))
+      toggle.style.height = expanded ? "auto" : "30px"
+      toggle.style.width = expanded ? "350px" : "30px"
+      toggle.replaceChildren(...(expanded ? canvases : ["..."]))
+    }
+    setExpanded(false)
+    toggle.addEventListener("click", () => setExpanded(toggle.getAttribute("aria-expanded") !== "true"))
   }
 
   _init_annotations_container() {

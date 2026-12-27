@@ -130,7 +130,7 @@ def make_image_data():
     return image_data
 
 
-@pytest.mark.parametrize("factory", [VTKJS, VTK])
+@pytest.mark.parametrize("factory", (VTKJS, VTK))
 def test_vtkjs_object_cannot_sync_with_url(factory):
     pane = factory("https://example.com/scene.vtkjs")
     with pytest.raises(ValueError, match="Cannot sync.*'object'"):
@@ -262,9 +262,30 @@ def test_vtkjs_local_file_is_sent_to_the_frontend(document, comm, tmp_path):
 
 
 def test_vtkjs_missing_local_file_raises_on_render(document, comm, tmp_path):
-    pane = VTK(str(tmp_path / 'missing.vtkjs'))
+    path = tmp_path / 'missing.vtkjs'
+    pane = VTK(str(path))
     with pytest.raises(FileNotFoundError):
         pane.get_root(document, comm=comm)
+
+    path.write_bytes(b'local')
+    assert pane.get_root(document, comm=comm).data._data == b'local'
+    assert pane._loaded() == VTKJS._loaded()
+
+
+@pytest.mark.parametrize('factory', (VTKJS, VTKVolume, pytest.param(VTKRenderWindow, marks=vtk_available)))
+def test_vtk_controls_exclude_scene_data(factory, document, comm):
+    pane = factory()
+    controls = pane.controls(jslink=True)
+    labels = {widget.name for widget in controls[0]}
+    assert pane.param.camera.label in labels
+    for name in pane.param:
+        if name.startswith('_'):
+            assert name not in pane._linkable_params
+            assert pane.param[name].label not in labels
+    assert not set(pane._rename).intersection(pane._synced_params)
+    aliases = pane.get_root(document, comm=comm)._data_aliases
+    assert 'camera' in aliases
+    assert not {'name', 'tags'}.intersection(aliases)
 
 
 @vtk_available
@@ -703,9 +724,12 @@ def test_vtk_subclass_uses_bundled_component(document, comm):
     class CustomVolume(VTKVolume):
         extra = param.Boolean(default=False)
 
+        __abstract = True
+
     pane = CustomVolume(np.random.rand(5, 5, 5))
     model = pane.get_root(document, comm=comm)
     assert model.class_name == 'VTKVolume'
+    assert PaneBase.get_pane_type(pane.object) is VTKVolume
 
 
 def test_vtk_pane_in_layout(document, comm):

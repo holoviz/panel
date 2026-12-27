@@ -122,8 +122,15 @@ def test_vtkvolume_slices_follow_python(page):
     wait_until(lambda: canvas.screenshot() != before, page)
 
 
-def test_vtkjs_file_renders_and_syncs_camera(page, vtkjs_file):
-    pane = VTK(str(vtkjs_file), width=400, height=400, orientation_widget=True)
+@pytest.mark.parametrize("remote", [False, True])
+def test_vtkjs_file_renders_and_syncs_camera(page, vtkjs_file, remote):
+    source = str(vtkjs_file)
+    if remote:
+        source = "https://example.com/cone.vtkjs"
+        page.route(source, lambda route: route.fulfill(
+            path=vtkjs_file, headers={"Access-Control-Allow-Origin": "*"},
+        ))
+    pane = VTK(source, width=400, height=400, orientation_widget=True)
     assert isinstance(pane, VTKJS)
     serve_component(page, pane)
 
@@ -132,6 +139,60 @@ def test_vtkjs_file_renders_and_syncs_camera(page, vtkjs_file):
     position = list(pane.camera["position"])
     drag(page, canvas)
     wait_until(lambda: list(pane.camera["position"]) != position, page)
+
+
+def test_vtkjs_keybindings(page, vtkjs_file):
+    pane = VTK(str(vtkjs_file), enable_keybindings=True)
+    serve_component(page, pane)
+    canvas = expect_rendered(page, min_colors=10)
+    wait_until(lambda: pane.camera is not None, page)
+    canvas.hover()
+    representation = "Bokeh.documents[0].get_model_by_name('VTKJS').getActors()[0].getProperty().getRepresentation()"
+    surface = page.evaluate(representation)
+    page.keyboard.press("w")
+    assert page.evaluate(representation) != surface
+    page.keyboard.press("s")
+    assert page.evaluate(representation) == surface
+
+
+def test_vtkjs_camera_jslink(page, vtkjs_file):
+    left = VTK(str(vtkjs_file), css_classes=["left"])
+    right = VTK(str(vtkjs_file), css_classes=["right"])
+    left.jslink(right, camera="camera", bidirectional=True)
+    serve_component(page, pn.Row(left, right))
+    wait_until(lambda: left.camera is not None and right.camera is not None, page)
+
+    def check_link(source, target):
+        before = target.screenshot()
+        drag(page, source)
+        wait_until(lambda: target.screenshot() != before, page)
+        wait_until(lambda: left.camera["position"] == right.camera["position"], page)
+
+    left_canvas = page.locator(".left canvas").first
+    right_canvas = page.locator(".right canvas").first
+    check_link(left_canvas, right_canvas)
+    check_link(right_canvas, left_canvas)
+
+
+def test_vtk_snapshot_annotations_and_colorbars(page):
+    pv = pytest.importorskip("pyvista")
+    plotter = pv.Plotter(off_screen=True)
+    sphere = pv.Sphere()
+    plotter.add_mesh(sphere, scalars=sphere.points[:, 2])
+    plotter.add_text("Elevation", position="upper_left")
+    pane = VTK(plotter.ren_win, serialize_on_instantiation=True, width=400, height=400)
+    plotter.close()
+    serve_component(page, pane)
+    expect_rendered(page)
+    expect(page.get_by_text("Elevation")).to_be_visible()
+    toggle = page.get_by_role("button", name="Colorbars")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.press("Enter")
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    expect(toggle.locator("canvas")).to_be_visible()
+    toggle.press("Space")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(toggle.locator("canvas")).not_to_be_visible()
 
 
 def test_vtkjs_camera_set_from_python(page, vtkjs_file):
@@ -158,7 +219,9 @@ plotter.add_mesh(pv.Sphere(), scalars=pv.Sphere().points[:, 2], cmap="viridis")
 cube = plotter.add_mesh(pv.Cube(center=(1.5, 0, 0)), color="tomato")
 plotter.camera_position = "iso"
 
-pane = VTK(plotter.ren_win, width=400, height=400, orientation_widget=True)
+ticks = {"ticks": [-1, 0, 1]}
+axes = dict(origin=[-1, -1, -1], xticker=ticks, yticker=ticks, zticker=ticks)
+pane = VTK(plotter.ren_win, width=400, height=400, orientation_widget=True, axes=axes)
 camera = pn.pane.Str(pn.bind(lambda c: repr(c and c["position"]), pane.param.camera), name="camera")
 
 def recolor(event):
@@ -202,8 +265,15 @@ def test_synchronized_pyvista_renders_and_syncs_camera(page, tmp_path):
         drag(page, canvas)
         expect(camera).not_to_have_text(position, timeout=10000)
 
+        actor_count = "Bokeh.documents[0].get_model_by_name('VTKRenderWindowSynchronized').getActors().length"
         before = canvas.screenshot()
+        count = page.evaluate(actor_count)
+        old_axes = page.locator(".axes-canvas").element_handle()
         page.get_by_role("button", name="Recolor").click()
-        wait_until(lambda: canvas.screenshot() != before, page, timeout=10000)
+        old_axes.wait_for_element_state("hidden")
+        expect(page.locator(".axes-canvas")).to_be_visible()
+        expect_rendered(page)
+        assert canvas.screenshot() != before
+        assert page.evaluate(actor_count) == count
         page.get_by_role("button", name="Outline").click()
         expect(page.locator("pre").last).to_have_text("(15, False)")

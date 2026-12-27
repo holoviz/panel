@@ -345,7 +345,7 @@ def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path, pane, nam
     monkeypatch.setattr(pane, '_bundle', tmp_path / f'{name}.bundle.js')
 
     class CustomPane(pane):
-        pass
+        __abstract = True  # Keep the test subclass out of automatic pane selection.
 
     with set_resource_mode('cdn'):
         model = CustomPane().get_root(document)

@@ -14,8 +14,6 @@ If you access the underlying Bokeh model directly, use `model.data._source` and 
 
 Panel loads vtk.js on demand for `VTK` and `VTKVolume`. You can remove `'vtk'` from `pn.extension()`. Existing JavaScript callbacks can still use `target.camera`, `target.orientation_widget` and `target.renderer_el`.
 
-The browser now fetches remote `.vtkjs` files, so the host must allow cross-origin requests. Use a local file to embed the scene for offline viewing.
-
 The panes use `JSComponent` instead of `panel.models.vtk` and no longer set `window.vtk`. If you read the underlying model directly, use `model.data._scene` for a render window, `model.data._volume_data` for a volume and `model.data._data` for a local `.vtkjs` file.
 
 ## Version 1.11
