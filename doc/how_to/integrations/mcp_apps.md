@@ -1,23 +1,20 @@
-# Render Panel objects in AI chat clients (MCP Apps)
+# Show a Panel snapshot in an MCP tool result
 
-[MCP Apps](https://github.com/modelcontextprotocol/ext-apps) let an [MCP](https://modelcontextprotocol.io) server return an interactive view that chat clients such as Claude render inline in the conversation. Panel can turn the objects your [FastMCP](https://gofastmcp.com) tools return into such views without running a Panel server: the object is serialized into a Bokeh document, sent to the client with the tool result and rendered entirely in the browser.
+Use `pn.io.mcp_app` to show a plot or table in a chat client that supports [MCP Apps](https://github.com/modelcontextprotocol/ext-apps). The client renders the result in the conversation. You don't need to run a Panel server.
 
-This guide shows how to use the `pn.io.mcp_app` decorator, how documents reach the client and what the limits are.
+A snapshot supports browser interactions such as zooming a plot, sorting a table and updating a widget with `jslink`. Python callbacks won't run when the user interacts with it. For work that needs Python, add a link to the full app.
 
-## Setup
+## Register a tool
 
-You need FastMCP 3 or later in addition to Panel:
+Install Panel and [FastMCP](https://gofastmcp.com) in the environment your client will use:
 
 ```bash
-pip install panel fastmcp
+pip install panel 'fastmcp>=4'
 ```
 
-## Decorate a tool
-
-Write a function that returns any object Panel can display and decorate it with `pn.io.mcp_app`, passing the FastMCP server:
+Save this as `sales.py` and configure your client to run `python /path/to/sales.py` as a local stdio server. Ask it to show sales of at least 30 units.
 
 ```python
-import numpy as np
 import pandas as pd
 import panel as pn
 
@@ -25,94 +22,62 @@ from bokeh.plotting import figure
 from fastmcp import FastMCP
 
 mcp = FastMCP('sales')
+sales = pd.DataFrame({'price': [35, 40, 15, 20], 'units': [25, 30, 50, 45]})
 
-df = pd.DataFrame({
-    'price': np.random.gamma(2, 20, 500),
-    'units': np.random.randint(1, 200, 500),
-})
-
-@pn.io.mcp_app(mcp)
-def explore_sales(min_units: int = 0):
-    """Plots price against units sold and lists the matching sales."""
-    data = df[df.units >= min_units]
-    plot = figure(title='Price vs units', sizing_mode='stretch_width', height=300)
-    plot.scatter(data.price, data.units)
-    size = pn.ui.IntSlider(label='Marker size', start=2, end=20, value=6)
-    size.jslink(plot.renderers[0].glyph, value='size')
-    return pn.ui.Column(size, plot, pn.ui.Tabulator(data, page_size=10))
+@pn.io.mcp_app(mcp, summary=lambda data, view: f'{len(data[1].value)} matching orders.')
+def show_sales(min_units: int = 0):
+    """Show prices and quantities for orders of at least min_units."""
+    data = sales[sales.units >= min_units]
+    plot = figure(title='Price vs units', sizing_mode='stretch_width', height=250)
+    plot.scatter(data.price, data.units, size=10)
+    table = pn.widgets.Tabulator(data, show_index=False, disabled=True)
+    return pn.Column(plot, table, sizing_mode='stretch_width')
 
 if __name__ == '__main__':
     mcp.run()
 ```
 
-The decorator registers `explore_sales` as a tool, keeping the function's signature and docstring so FastMCP derives the same input schema and description it would for a plain tool. It works with both regular and `async` functions.
+The decorator accepts regular and async functions. It keeps the function's arguments and docstring for FastMCP and passes tool options such as `name`, `description` and `annotations` to `mcp.tool`.
 
-The first decorated tool on a server also registers two things all Panel tools share:
+- `summary` is the text the model sees. Pass a string or a function of the returned object and the component Panel made from it. By default Panel describes the component and lists table dimensions and column names.
+- `link=('Sales', 'https://example.org/sales')` adds an **Open in Sales** button. A URL alone labels it **Open in app**. You can also pass a function of the same two arguments as `summary`. The button asks the host to open the URL with `ui/open-link`. Use a trusted URL and check permissions in the destination app.
+- Clients that don't advertise MCP Apps get the summary without a document. Pass `fallback` to add content for those clients, for example a function returning an MCP `ImageContent` with a PNG.
 
-- a `ui://panel/app.html` resource, the *shell* that contains BokehJS, Panel's JavaScript and a small renderer
-- an app-only `panel_document` tool the shell uses to fetch documents that are too large to send with the result
+## Return a snapshot from an existing tool
 
-Since the result is rendered without a Python process behind it, interactivity is limited to what runs in the browser: `jslink`, `jscallback`, Bokeh `CustomJS` callbacks and the built-in behaviour of the components (zooming and hovering in plots, sorting and paging in tables, and so on). Python callbacks such as `pn.bind` or `.param.watch` run once, when the tool builds the object, and not when the user interacts with it.
-
-## How documents reach the client
-
-Chat clients fetch every `ui://` resource a server declares once per connection and cache it, so the shell is the same for every call and never contains a document. The document travels with each tool result instead, in the result's `_meta` field, which clients pass to the view but not to the model:
-
-- If the result fits under `threshold` (900 KB by default) the document is inlined. Documents are gzipped and base64 encoded when that is smaller (`compress=True`). Inlined views keep working when a conversation is reopened later because the client re-renders them from the stored result.
-- Larger documents are written to a document store and the result carries a handle that the view exchanges for the document by calling `panel_document`. Calls made by the view are not subject to the size limit that applies to results of calls the model makes (1 MB including `_meta` on Claude).
-
-Because clients re-render old views from the conversation history, stored documents should outlive the server process. The default `DiskDocumentStore` keeps them in the user cache directory for 30 days. Use `store=DiskDocumentStore(directory, expiry=...)` to change that or `store='memory'` to keep them in memory only. When a handle is no longer available the view shows "This view has expired, re-run the tool to see it again."
-
-The model only sees the text content of the result. By default this is a short description of what was rendered (for tables, the number of rows and the column names). Pass `summary` with a string or a function `summary(obj, viewable)` to provide your own.
-
-## Options
+If you register tools yourself, call `register_mcp` once at startup. It registers the shared HTML resource and the `panel_document` tool for large results. The function it returns builds a `ToolResult` for each call.
 
 ```python
-@pn.io.mcp_app(
-    mcp,
-    name='explore',            # tool name, defaults to the function name
-    description='...',         # defaults to the docstring
-    summary=None,              # text the model sees
-    threshold=900_000,         # max inline result size in bytes
-    store=None,                # DiskDocumentStore() by default
-    resources='inline',        # or 'cdn'
-    extensions=('tabulator',), # Panel extensions included in the shell
-    theme='auto',              # or 'default' / 'dark'
-    height=None,               # inline height for layouts that stretch in height
-    fallback=None,             # content for clients without MCP Apps support
-)
-def explore(...): ...
+from panel.io.mcp_static import SHELL_URI, register_mcp
+
+snapshot = register_mcp(mcp, extensions=['tabulator', 'vega'])
+
+@mcp.tool(meta={'ui': {'resourceUri': SHELL_URI}})
+def orders():
+    """Show the orders table."""
+    return snapshot(pn.widgets.Tabulator(sales), summary=f'{len(sales)} orders.')
 ```
 
-Any other keyword arguments are passed to `mcp.tool`.
+If you provide your own shell and delivery mechanism, `pn.io.mcp_result(obj)` builds an inline result without a server. Use `panel.io.mcp_static.render_shell()` with the same `extensions` and `resources` options. For results over `threshold`, use the registered builder so the client can retrieve the document.
 
-### Resources and extensions
+## Choose what to send and store
 
-With `resources='inline'` (the default) the shell contains BokehJS, Panel's JavaScript and stylesheets and the extensions it includes, so rendering a view does not depend on any CDN and the shell always matches the Panel version of the server. It weighs about 4 MB, but clients fetch it once per connection. With `resources='cdn'` the shell loads the same files from their CDNs and declares those origins in the resource's CSP, which makes it tiny but depends on the client honouring the declaration. Development builds of Panel (versions with a `+` local part) are not published on the CDN, so their own files stay inline in either mode.
+```{warning}
+Everything in the tool result, including `_meta`, reaches the client. A chart can carry unplotted columns, and a table with remote pagination switches to local pagination and sends all rows. Check permissions, select columns and limit rows **before** constructing the object. Only return trusted components: a snapshot can contain executable JavaScript.
+```
 
-The Material UI (`pn.ui`) components are the exception: their bundle (about 1.4 MB) is never inlined, neither in the shell nor in documents, and always loads from the panel-material-ui CDN, which the shell declares in its CSP (both `resourceDomains` and `connectDomains`, since the bundle is fetched as an ES module). Browsers cache it, so it is downloaded once rather than with every view. Set the `PANEL_MATERIAL_UI_CDN_ROOT` environment variable to serve it from elsewhere.
+Panel compresses documents with gzip and base64 when that reduces their size. Set `compress=False` to inspect the JSON. The default `threshold` of 900,000 bytes leaves room for host metadata under Claude Desktop's 1 MB tool result limit. Limits vary by client.
 
-All Panel tools on a server share one shell, so it includes the union of the `extensions` passed to the decorators and any extension loaded with `pn.extension(...)` before the shell is first fetched. When a document uses an extension the shell lacks, its JavaScript is sent with every result instead and Panel warns, so add frequently used extensions such as `'plotly'` or `'vega'` to `extensions`. Other components built on `JSComponent` or `ReactComponent` are supported but carry their compiled code in every document.
+Above the threshold the result carries a random handle that the view exchanges for the document through `panel_document`. Set `threshold=0` to always use handles. Expiration prevents later fetches but cannot remove a copy the client has already saved.
 
-### Theming and sizing
+- By default each tool keeps up to 256 snapshots in memory for one hour. Restarting the process clears them. Re-run the tool if a snapshot expires.
+- Set `store='disk'` to keep snapshots across restarts in a private user cache directory. `DiskDocumentStore(directory, expiry=3600, max_bytes=64*1024**2)` lets you set the directory, lifetime in seconds and byte budget. Use a dedicated directory accessible only to the server user (0700 on POSIX). Files are not encrypted. Expired snapshots are removed on access or the next write, and writes evict the oldest snapshots to stay within the budget.
+- Local stdio assumes one trusted user. Over HTTP, handles require FastMCP authentication and the same verified access token on both calls. Use distinct credentials per user. Rotating a token invalidates access to earlier handles. An unauthenticated HTTP server can return inline snapshots only.
 
-The server does not know the client's theme when the tool runs, so with `theme='auto'` the view styles itself from the client's theme and style variables in the browser, so that it reads as part of the conversation rather than an embedded dashboard:
+## Configure the view
 
-- Bokeh plots get transparent backgrounds, subtle grid lines and axes, labels and titles in the client's text colors and font, no outline and no logo, and their toolbar moves inside the plot and only appears on hover.
-- Material UI (`pn.ui`) components switch to dark or light mode and take their background, text and divider colors, font and corner radius from the client.
-- Classic Panel components switch between the light and dark variants of their stylesheets, with backgrounds following the client's.
+Clients can cache `ui://panel/app.html`, so all tools on a server share one HTML shell. With `resources='inline'` (the default) it includes BokehJS, Panel and Tabulator. Pass `extensions=['tabulator', 'vega']` for tools that often return Vega charts. Panel combines extensions across tools and includes those loaded by `pn.extension` before registration. A missing extension can increase the size of every result because Panel sends its code with the document.
 
-Anything you set explicitly in Python, such as a plot's `background_fill_color` or a `theme_config` on a Material UI component, is kept. A theme change in the client re-renders the view. Pass `theme='dark'` or `theme='default'` to fix the theme instead, in which case Panel's own light or dark styling applies.
+`resources='cdn'` loads published libraries from their CDNs. Development builds keep Panel's own files inline. `pn.ui` components load the Material UI bundle from its CDN even in inline mode. Panel declares the origins in the resource's content security policy (CSP). A host can still block these requests, JavaScript evaluation for Vega or blob modules for bundled components. FastMCP 2.14.7 only reports the CSP when listing resources, so use FastMCP 3.4 or later if your host reads it from `resources/read`.
 
-Views are as wide as the chat column and as tall as their content, and the outermost component has no margin so it lines up with the conversation. Use `sizing_mode='stretch_width'` so plots fill the width. Layouts that stretch in height have no natural height inline, so they get `height` pixels (500 by default). When the client supports it, a button in the bottom right corner of the view switches it to fullscreen, where layouts that stretch in height fill the screen.
-
-### Clients without MCP Apps support
-
-Clients that do not advertise the MCP Apps extension only receive the text summary. Pass `fallback=callable` to add content for them, for example an `ImageContent` with a PNG you rendered yourself.
-
-## Limitations
-
-- Templates cannot be returned; return their components instead.
-- Tabulator's `pagination='remote'` needs a server, so it is rendered with local pagination.
-- A view re-rendered from history uses the shell of the server version the client is connected to now. Documents created with a different Panel or Bokeh version may fail to render.
-- Client behaviour varies: the size limits and caching described here were measured with Claude Desktop, and other clients may differ.
+With `theme='auto'`, plots and widgets follow the client's light or dark theme. A theme change renders the original snapshot again, resetting browser interactions. Use `theme='dark'` or `theme='default'` to choose a fixed theme. To fit the chat column, return a layout with `sizing_mode='stretch_width'` rather than a template. Layouts that stretch vertically default to 500 pixels high; set `height` on the decorator to change that.

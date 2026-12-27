@@ -13,7 +13,7 @@ try:
 except ImportError:
     pytestmark = pytest.mark.skip("playwright not available")
 
-fastmcp = pytest.importorskip("fastmcp")
+pytest.importorskip("fastmcp", minversion="4.0.0b1")
 
 from bokeh.plotting import figure
 from fastmcp import Client, FastMCP
@@ -32,47 +32,7 @@ HOST_JS = (HERE / 'mcp_host.js').read_text(encoding='utf-8')
 # The View lives in a sandboxed srcdoc iframe, giving it an opaque origin like
 # the sandbox origins real hosts mint, while the host proxies the View's
 # tools/call requests to the FastMCP server through an exposed function.
-HOST_HTML = """<!DOCTYPE html>
-<html>
-<head>
-<style>
-  body { margin: 0; }
-  iframe { display: block; width: 736px; height: 200px; border: 0; }
-</style>
-</head>
-<body>
-<iframe id="view" sandbox="allow-scripts"></iframe>
-<script>__HOST_JS__</script>
-<script>
-  window.serverToolCalls = [];
-  window.startView = function(html, hostContext, toolInput, toolResult) {
-    var iframe = document.getElementById("view");
-    var host = new MCPAppHost(iframe, {
-      hostInfo: {name: "panel-test-host", version: "1.0.0"},
-      hostCapabilities: {serverTools: {}},
-      hostContext: hostContext
-    });
-    window.host = host;
-    window.opened = null;
-    host.onRequest("ui/open-link", ({url}) => { window.opened = url; return {}; });
-    host.onRequest("tools/call", function(params) {
-      window.serverToolCalls.push(params);
-      return window.callServerTool(params.name, params.arguments || {});
-    });
-    host.onRequest("ui/request-display-mode", function(params) {
-      host.setHostContext({displayMode: params.mode});
-      return {mode: params.mode};
-    });
-    host.initialized.then(function() {
-      host.sendToolInput(toolInput);
-      host.sendToolResult(toolResult);
-    });
-    iframe.srcdoc = html;
-  };
-</script>
-</body>
-</html>
-""".replace('__HOST_JS__', HOST_JS)
+HOST_HTML = (HERE / 'mcp_host.html').read_text(encoding='utf-8').replace('__HOST_JS__', HOST_JS)
 
 # A subset of the style variables Claude Desktop sends.
 CLAUDE_VARIABLES = {
@@ -147,21 +107,20 @@ def server():
         srv.close()
 
 
-def open_view(page, srv, tool, arguments=None, host_context=None, result=None):
+def open_view(page, srv, tool, arguments=None, host_context=None, result=None, csp=None):
     page.expose_function('callServerTool', srv.call)
     page.route('https://host.test/', lambda route: route.fulfill(content_type='text/html', body=HOST_HTML))
     page.goto('https://host.test/')
     if result is None:
         result = srv.call(tool, arguments)
+    html = srv.shell()
+    if csp:
+        html = html.replace('<head>', f'<head><meta http-equiv="Content-Security-Policy" content="{csp}">', 1)
     page.evaluate(
         '([html, ctx, input, result]) => window.startView(html, ctx, input, result)',
-        [srv.shell(), host_context or HOST_CONTEXT, arguments or {}, result]
+        [html, host_context or HOST_CONTEXT, arguments or {}, result]
     )
     return page.frame_locator('#view')
-
-
-def view_state(page):
-    return page.frame_locator('#view').locator('html').get_attribute('data-pn-mcp-state')
 
 
 def figure_server(threshold=900_000, **kwargs):
@@ -227,6 +186,80 @@ def test_mcp_static_vega(page, server):
     expect(frame.locator('.role-axis-label text').first).to_have_css('fill', 'rgb(250, 249, 245)')
     frame.get_by_role('button', name='Open in Lumen').click()
     wait_until(lambda: page.evaluate('window.opened') == 'https://example.org/chart', page)
+
+
+def test_mcp_static_vega_csp_error(page, server):
+    frame = open_view(page, server(vega_server()), 'chart', csp="script-src 'unsafe-inline' blob:")
+    expect(frame.locator('html')).to_have_attribute('data-pn-mcp-state', 'error')
+    expect(frame.get_by_role('status')).to_contain_text('could not be rendered')
+
+
+def test_mcp_static_bundles_offline(page, server):
+    mcp = FastMCP('test')
+
+    @mcp_app(mcp)
+    def dashboard():
+        grid = pn.GridStack(ncols=1, nrows=1, width=350, height=120)
+        grid[0, 0] = pn.pane.Markdown('In the grid')
+        floating = pn.layout.FloatPanel('Floating content', width=300, height=100)
+        chart = pn.pane.Vizzu(
+            {'name': ['A', 'B'], 'sales': [10, 20]}, width=350, height=200,
+            config={'x': 'name', 'y': 'sales', 'geometry': 'rectangle'}, duration=0,
+        )
+        return pn.Column(grid, chart, floating)
+
+    frame = open_view(page, server(mcp), 'dashboard', csp=(
+        "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; "
+        "style-src 'unsafe-inline'; connect-src data: blob:; img-src data: blob:"
+    ))
+    expect(frame.get_by_text('In the grid')).to_be_visible()
+    expect(frame.get_by_text('Floating content')).to_be_visible()
+    canvas = frame.locator('canvas')
+    expect(canvas).to_be_visible()
+    wait_until(lambda: canvas.evaluate('''canvas => {
+      const {width, height} = canvas
+      const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data
+      return pixels.some((v, i) => i % 4 === 0 && Math.abs(v - pixels[i + 2]) > 30)
+    }'''), page)
+
+
+def test_mcp_static_external_bundle(page, server, tmp_path):
+    from panel.custom import JSComponent
+
+    bundle = tmp_path / 'Greeting.bundle.js'
+    bundle.write_text('export default {Greeting: {render({el}) { el.textContent = "Hello!" }}}')
+
+    class Greeting(JSComponent):
+        _bundle = bundle
+        _esm = 'export function render() {}'
+
+        def _get_properties(self, doc):
+            props = super()._get_properties(doc)
+            props.update(bundle='url', esm='./static/extensions/example/Greeting.bundle.js?v=1')
+            return props
+
+    mcp = FastMCP('test')
+
+    @mcp_app(mcp)
+    def greet():
+        return Greeting()
+
+    frame = open_view(page, server(mcp), 'greet')
+    expect(frame.get_by_text('Hello!')).to_be_visible()
+
+
+def test_mcp_static_text_stays_in_document(page, server):
+    mcp = FastMCP('test')
+    value = '</ScRiPt><script>window.injected=true</script>'
+
+    @mcp_app(mcp, summary=value, compress=False, link=(value, 'https://example.org/'))
+    def greeting():
+        return pn.widgets.TextInput(value=value)
+
+    frame = open_view(page, server(mcp), 'greeting')
+    expect(frame.locator('input')).to_have_value(value)
+    expect(frame.locator('#pn-mcp-link')).to_have_text(f'Open in {value}')
+    assert frame.locator('html').evaluate('() => !window.injected')
 
 
 def test_mcp_static_stretch_width_fills_container(page, server):
@@ -421,6 +454,18 @@ def test_mcp_static_material_ui_follows_host(page, server, panel_ui):
         ".map(m => m.data.dark_theme) }"
     )
     assert data and all(data)
+
+
+def test_mcp_static_denied_material_bundle(page, server, panel_ui):
+    mcp = FastMCP('test')
+
+    @mcp_app(mcp)
+    def controls():
+        return panel_ui.Button(label='Go')
+
+    page.route('https://cdn.holoviz.org/**', lambda route: route.abort())
+    frame = open_view(page, server(mcp), 'controls')
+    expect(frame.locator('html')).to_have_attribute('data-pn-mcp-state', 'error')
 
 
 def test_mcp_static_fullscreen_fixed_height(page, server):

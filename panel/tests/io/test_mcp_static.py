@@ -8,18 +8,19 @@ import numpy as np
 import pandas as pd
 import pytest
 
-fastmcp = pytest.importorskip("fastmcp")
+pytest.importorskip("fastmcp", minversion="4.0.0b1")
 
 from bokeh.plotting import figure
 from fastmcp import Client, FastMCP
-from fastmcp.apps import UI_EXTENSION_ID
+from fastmcp.apps import UI_EXTENSION_ID, AppConfig
 from mcp.client import advertise
 
 import panel as pn
 
 from panel.io.mcp_static import (
     _UNRELEASED, DOCUMENT_TOOL, SHELL_URI, DiskDocumentStore,
-    MemoryDocumentStore, _dark_variant, _dist_key, mcp_app, render_shell,
+    MemoryDocumentStore, _dark_variant, _dist_key, mcp_app, register_mcp,
+    render_shell,
 )
 from panel.io.resources import CDN_DIST
 
@@ -236,6 +237,78 @@ async def test_mcp_app_document_tool_expired_handle(store):
     assert 're-run the tool' in result.content[0].text
 
 
+def test_mcp_result_without_server():
+    result = pn.io.mcp_result(make_figure(), summary='Sales', link='https://example.org/')
+    assert result.content[0].text == 'Sales'
+    payload = decode(result.meta['panel']['document'])
+    assert payload['link'] == {'label': 'app', 'url': 'https://example.org/'}
+    with pytest.raises(ValueError, match='absolute HTTP'):
+        pn.io.mcp_result(make_figure(), link='javascript:void(0)')
+
+
+def test_mcp_result_releases_roots():
+    before = set(pn.state._views)
+    plot = make_figure()
+    for _ in range(2):
+        pn.io.mcp_result(plot)
+        assert plot.document is None
+        assert set(pn.state._views) == before
+
+
+def test_mcp_snapshot_has_local_config():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from panel.io.resources import get_resource_mode
+
+    original = pn.config.theme, pn.config.inline, get_resource_mode()
+
+    class Capture(pn.Column):
+        def get_root(self, *args, **kwargs):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                other = pool.submit(lambda: (pn.config.theme, pn.config.inline, get_resource_mode()))
+                assert other.result() == original
+            assert pn.config.theme != original[0]
+            return super().get_root(*args, **kwargs)
+
+    pn.io.mcp_result(Capture('Test'), theme='default' if original[0] == 'dark' else 'dark')
+
+
+@pytest.mark.parametrize('authenticated', [False, True])
+async def test_mcp_app_http_isolation(authenticated):
+    import httpx2
+
+    from fastmcp.client.transports import StreamableHttpTransport
+    from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
+
+    auth = StaticTokenVerifier(tokens={
+        key: {'client_id': 'same-client', 'scopes': []} for key in ('alice', 'bob')
+    })
+    mcp = FastMCP('test', auth=auth if authenticated else None)
+    snapshot = register_mcp(mcp)
+
+    @mcp.tool(app=AppConfig(resource_uri=SHELL_URI))
+    def plot():
+        return snapshot(make_figure(), threshold=0)
+
+    app = mcp.http_app(json_response=True)
+
+    def connect(token):
+        return ui_client(StreamableHttpTransport(
+            'http://localhost/mcp', headers={'Authorization': f'Bearer {token}'},
+            httpx_client_factory=lambda **kw: httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), **kw),
+        ))
+
+    async with app.router.lifespan_context(app), connect('alice') as alice, connect('bob') as bob:
+        result = await alice.call_tool_mcp('plot', {})
+        if not authenticated:
+            assert result.is_error
+            assert 'authentication' in result.content[0].text
+            return
+        args = {'handle': result.meta['panel']['handle']}
+        assert (await bob.call_tool_mcp(DOCUMENT_TOOL, args)).is_error
+        assert 'document' in (await alice.call_tool_mcp(DOCUMENT_TOOL, args)).meta['panel']
+
+
 async def test_mcp_app_async_tool(store):
     mcp = FastMCP('test')
 
@@ -249,7 +322,11 @@ async def test_mcp_app_async_tool(store):
     assert 'document' in result.meta['panel']
 
 
-async def test_mcp_app_without_ui_support_returns_summary(store):
+async def test_mcp_app_without_ui_support_returns_summary(store, monkeypatch):
+    def fail(*args, **kwargs):
+        pytest.fail('A text-only client should not serialize the document.')
+
+    monkeypatch.setattr('panel.io.mcp_static._serialize', fail)
     mcp = FastMCP('test')
 
     @mcp_app(mcp, store=store)
@@ -261,7 +338,7 @@ async def test_mcp_app_without_ui_support_returns_summary(store):
 
     assert 'panel' not in (result.meta or {})
     (content,) = result.content
-    assert content.text.startswith('Rendered an interactive Panel view')
+    assert content.text.startswith('Panel snapshot:')
 
 
 async def test_mcp_app_without_ui_support_fallback(store):
@@ -407,12 +484,8 @@ async def test_mcp_app_stretch_height_default(store):
 
 
 def test_mcp_app_rejects_templates(store):
-    from panel.io.mcp_static import _serialize
     with pytest.raises(TypeError, match='Templates cannot be rendered'):
-        _serialize(
-            pn.template.BootstrapTemplate(), mode='inline', theme='auto',
-            extensions=[], stylesheets=set(), height=None
-        )
+        pn.io.mcp_result(pn.template.BootstrapTemplate())
 
 
 def test_dark_variant():
@@ -458,6 +531,23 @@ def test_memory_store_max_items():
 def test_disk_store_persists_across_instances(tmp_path):
     handle = DiskDocumentStore(tmp_path).put('{"doc": 1}')
     assert DiskDocumentStore(tmp_path).get(handle) == '{"doc": 1}'
+
+
+def test_disk_store_budget_and_permissions(tmp_path):
+    store = DiskDocumentStore(tmp_path / 'cache', max_bytes=4)
+    first = store.put('123')
+    second = store.put('é')
+    assert first != second
+    assert store.get(first) is None
+    assert store.get(second) == 'é'
+    with pytest.raises(ValueError, match='byte limit'):
+        store.put('ééé')
+    if os.name == 'posix':
+        assert store.directory.stat().st_mode & 0o777 == 0o700
+        assert (store.directory / f'{second}.json').stat().st_mode & 0o777 == 0o600
+        store.directory.chmod(0o755)
+        with pytest.raises(PermissionError):
+            store.put('a')
 
 
 def test_disk_store_expiry(tmp_path):

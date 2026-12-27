@@ -75,10 +75,14 @@ body {
 }
 
 #pn-mcp-link {
-  font-size: 0.85rem;
+  background: transparent;
   color: inherit;
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  font: inherit;
+  padding: 6px 12px;
+  margin: 6px;
+  border: 1px solid currentColor;
+  border-radius: var(--border-radius-md, 6px);
+  cursor: pointer;
 }
 
 #pn-mcp-overlay.pn-mcp-error #pn-mcp-spinner {

@@ -1,59 +1,40 @@
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
-  <meta charset="utf-8">
-  <title>MCP Apps test host</title>
-  <style>
-    body { margin: 0; font-family: sans-serif; }
-    iframe { display: block; width: 600px; height: 200px; border: 0; }
-  </style>
+<style>
+  body { margin: 0; }
+  iframe { display: block; width: 736px; height: 200px; border: 0; }
+</style>
 </head>
 <body>
-  <iframe id="view"></iframe>
-  <script src="mcp_host.js"></script>
-  <script>
-    (function() {
-      var config = JSON.parse(decodeURIComponent(location.hash.slice(1)));
-      var iframe = document.getElementById("view");
-      var host = new MCPAppHost(iframe, {
-        hostInfo: {name: "panel-test-host", version: "1.0.0"},
-        hostCapabilities: {openLinks: {}, serverTools: {}, logging: {}, updateModelContext: {text: {}}, message: {text: {}}},
-        hostContext: config.hostContext || {}
-      });
-
-      window.host = host;
-      window.modelContext = null;
-      window.chatMessages = [];
-      window.serverToolCalls = [];
-
-      host.onRequest("ui/update-model-context", function(params) {
-        window.modelContext = params;
-        return {};
-      });
-      host.onRequest("ui/message", function(params) {
-        window.chatMessages.push(params);
-        return {};
-      });
-      host.onRequest("tools/call", function(params) {
-        window.serverToolCalls.push(params);
-        return {content: [{type: "text", text: "server ran " + params.name}]};
-      });
-      host.onRequest("ui/request-display-mode", function(params) {
-        host.setHostContext({displayMode: params.mode});
-        return {mode: params.mode};
-      });
-
-      host.initialized.then(function() {
-        if (config.toolInput) {
-          host.sendToolInput(config.toolInput);
-        }
-        if (config.toolResult) {
-          host.sendToolResult(config.toolResult);
-        }
-      });
-
-      iframe.src = config.app;
-    })();
-  </script>
+<iframe id="view" sandbox="allow-scripts"></iframe>
+<script>__HOST_JS__</script>
+<script>
+  window.serverToolCalls = [];
+  window.startView = function(html, hostContext, toolInput, toolResult) {
+    var iframe = document.getElementById("view");
+    var host = new MCPAppHost(iframe, {
+      hostInfo: {name: "panel-test-host", version: "1.0.0"},
+      hostCapabilities: {serverTools: {}},
+      hostContext: hostContext
+    });
+    window.host = host;
+    window.opened = null;
+    host.onRequest("ui/open-link", ({url}) => { window.opened = url; return {}; });
+    host.onRequest("tools/call", function(params) {
+      window.serverToolCalls.push(params);
+      return window.callServerTool(params.name, params.arguments || {});
+    });
+    host.onRequest("ui/request-display-mode", function(params) {
+      host.setHostContext({displayMode: params.mode});
+      return {mode: params.mode};
+    });
+    host.initialized.then(function() {
+      host.sendToolInput(toolInput);
+      host.sendToolResult(toolResult);
+    });
+    iframe.srcdoc = html;
+  };
+</script>
 </body>
 </html>

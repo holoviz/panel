@@ -14,21 +14,20 @@ from __future__ import annotations
 import base64
 import functools
 import gzip
+import hashlib
 import importlib
-import importlib.util
 import inspect
 import json
 import os
-import pathlib
 import re
 import secrets
-import sys
 import threading
 import time
 import typing as t
 import weakref
 
 from contextlib import ExitStack
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import bokeh
@@ -42,12 +41,16 @@ from .. import __version__
 from ..config import config, panel_extension
 from ..util.warnings import warn
 from .resources import (
-    CDN_DIST, DIST_DIR, JS_VERSION, LOCAL_DIST, _env, _extension_modules,
+    CDN_DIST, DIST_DIR, JS_VERSION, LOCAL_DIST, Resources, _env,
+    _extension_modules, _resource_key, extension_cdn_map,
 )
-from .state import set_curdoc
+from .state import set_curdoc, state
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable, Iterable
+
+    from bokeh.document.json import DocJson
+    from bokeh.resources import Component
 
     from ..viewable import Viewable
 
@@ -58,41 +61,26 @@ __all__ = (
     'default_summary',
     'mcp_app',
     'mcp_result',
+    'register_mcp',
     'render_shell',
 )
 
-#: URI of the shared shell resource every Panel tool on a server renders into.
 SHELL_URI = 'ui://panel/app.html'
-
-#: Name of the app-only tool the shell calls to fetch large documents.
 DOCUMENT_TOOL = 'panel_document'
-
-#: Key under which the document travels in the tool result ``_meta``.
 META_KEY = 'panel'
-
-#: Version of the payload format, bumped on incompatible changes.
 PAYLOAD_VERSION = 1
 
-#: Claude rejects results of model-initiated calls above 1 MB including
-#: ``_meta``; the margin leaves room for the host's own additions.
+# Leave room for host metadata under Claude Desktop's 1 MB limit.
 DEFAULT_THRESHOLD = 900_000
-
-#: Extensions included in the shell by default, in addition to anything
-#: loaded with ``pn.extension`` in the server process.
 DEFAULT_EXTENSIONS = ('tabulator',)
 
-DEFAULT_EXPIRY = 30 * 24 * 3600
-
-THEME_CSS_DIR = pathlib.Path(__file__).parent.parent / 'theme' / 'css'
-
-_TEMPLATES = pathlib.Path(__file__).parent.parent / '_templates'
+THEME_CSS_DIR = Path(__file__).parent.parent / 'theme' / 'css'
+_TEMPLATES = Path(__file__).parent.parent / '_templates'
 
 MCP_BRIDGE_JS = (_TEMPLATES / 'mcp_bridge.js').read_text(encoding='utf-8')
 _RENDERER_JS = (_TEMPLATES / 'mcp_static.js').read_text(encoding='utf-8')
 
 _SHELL_TEMPLATE = _env.get_template('mcp_static.html')
-
-_BOKEH_COMPONENTS = ('bokeh', 'bokeh-gl', 'bokeh-widgets', 'bokeh-tables')
 
 _UNSUPPORTED_EXTENSIONS = {'ipywidgets'}
 
@@ -100,169 +88,156 @@ _UNSUPPORTED_EXTENSIONS = {'ipywidgets'}
 # not on the CDN (or is an older build of the same pre-release there).
 _UNRELEASED = '+' in __version__
 
-_HANDLE_RE = re.compile(r'[A-Za-z0-9_-]{16,128}')
+_HANDLE_RE = re.compile(r'[A-Za-z0-9_-]{32}')
 
 ResourceMode = t.Literal['inline', 'cdn']
 ThemeMode = t.Literal['auto', 'default', 'dark']
 
 
-# ---------------------------------------------------------------------------
-# Document stores
-# ---------------------------------------------------------------------------
-
 class DocumentStore:
-    """
-    Holds documents too large to inline in a tool result until the View
-    fetches them through the app-only document tool.
-
-    Hosts re-render past Views from the conversation history, possibly long
-    after the call that produced them, so documents should outlive the server
-    process; use :class:`DiskDocumentStore` unless that is not a concern.
-    """
+    """Storage for snapshots too large to include in a tool result."""
 
     def put(self, data: str) -> str:
-        """
-        Stores a serialized document and returns the handle to fetch it by.
-        """
+        """Return an unpredictable handle for the serialized document."""
         raise NotImplementedError
 
     def get(self, handle: str) -> str | None:
-        """
-        Returns the serialized document or None if it is unknown or expired.
-        """
+        """Return None for unknown and expired handles."""
         raise NotImplementedError
-
-    @staticmethod
-    def _new_handle() -> str:
-        return secrets.token_urlsafe(24)
 
 
 class MemoryDocumentStore(DocumentStore):
-    """
-    Keeps documents in memory, so they are lost when the server restarts.
+    """Keep the most recent snapshots until expiry (seconds) or server shutdown."""
 
-    Parameters
-    ----------
-    expiry: float
-        Seconds after which a document expires.
-    max_items: int
-        Maximum number of documents to keep, evicting the oldest first.
-    """
-
-    def __init__(self, expiry: float = 24 * 3600, max_items: int = 256):
+    def __init__(self, expiry: float = 3600, max_items: int = 256):
+        if expiry <= 0 or max_items < 1:
+            raise ValueError('expiry and max_items must be positive.')
         self.expiry = expiry
         self.max_items = max_items
         self._items: dict[str, tuple[float, str]] = {}
         self._lock = threading.Lock()
 
     def put(self, data: str) -> str:
-        handle = self._new_handle()
-        now = time.time()
+        handle = secrets.token_urlsafe(24)
         with self._lock:
-            self._items[handle] = (now, data)
-            expired = [h for h, (ts, _) in self._items.items() if now - ts > self.expiry]
-            for h in expired:
-                del self._items[h]
-            while len(self._items) > self.max_items:
-                del self._items[next(iter(self._items))]
+            now = time.monotonic()
+            self._items[handle] = (now + self.expiry, data)
+            while self._items:
+                first = next(iter(self._items))
+                if len(self._items) <= self.max_items and self._items[first][0] > now:
+                    break
+                del self._items[first]
         return handle
 
     def get(self, handle: str) -> str | None:
         with self._lock:
             item = self._items.get(handle)
-        if item is None or time.time() - item[0] > self.expiry:
+            if item and item[0] > time.monotonic():
+                return item[1]
+            self._items.pop(handle, None)
             return None
-        return item[1]
-
-
-def _user_cache_dir() -> pathlib.Path:
-    if sys.platform == 'darwin':
-        base = pathlib.Path.home() / 'Library' / 'Caches'
-    elif sys.platform == 'win32':
-        base = pathlib.Path(os.environ.get('LOCALAPPDATA') or pathlib.Path.home() / 'AppData' / 'Local')
-    else:
-        base = pathlib.Path(os.environ.get('XDG_CACHE_HOME') or pathlib.Path.home() / '.cache')
-    return base / 'panel' / 'mcp-documents'
 
 
 class DiskDocumentStore(DocumentStore):
-    """
-    Keeps documents as files on disk so they survive server restarts.
+    """Keep snapshots across restarts in a private directory, for up to an hour by default.
 
-    Parameters
-    ----------
-    directory: str | os.PathLike | None
-        Directory to store documents in, defaults to a ``panel/mcp-documents``
-        folder in the user's cache directory.
-    expiry: float
-        Seconds after which a document expires and is deleted.
+    The byte budget applies to all documents in this store. Writes evict
+    expired documents first, then the oldest remaining ones.
     """
 
-    _CLEANUP_INTERVAL = 3600
+    _lock = threading.Lock()
 
-    def __init__(self, directory: str | os.PathLike | None = None, expiry: float = DEFAULT_EXPIRY):
-        self.directory = pathlib.Path(directory) if directory is not None else _user_cache_dir()
+    def __init__(self, directory: str | os.PathLike | None = None, expiry: float = 3600,
+                 max_bytes: int = 64 * 1024**2):
+        if expiry <= 0 or max_bytes < 1:
+            raise ValueError('expiry and max_bytes must be positive.')
+        if directory is None:
+            from platformdirs import user_cache_path
+            directory = user_cache_path('panel') / 'mcp-documents'
+        self.directory = Path(directory)
         self.expiry = expiry
-        self._last_cleanup = 0.0
+        self.max_bytes = max_bytes
 
-    def _path(self, handle: str) -> pathlib.Path | None:
-        if not _HANDLE_RE.fullmatch(handle):
-            return None
-        return self.directory / f'{handle}.json'
+    def _check_directory(self) -> None:
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self.directory.is_symlink() or (os.name == 'posix' and self.directory.stat().st_mode & 0o077):
+            raise PermissionError('Use a private directory (mode 0700) for Panel snapshots.')
 
     def put(self, data: str) -> str:
-        self.directory.mkdir(parents=True, exist_ok=True)
-        handle = self._new_handle()
+        encoded = data.encode()
+        if len(encoded) > self.max_bytes:
+            raise ValueError('Snapshot exceeds the document store byte limit.')
+        self._check_directory()
+        handle = secrets.token_urlsafe(24)
         path = self.directory / f'{handle}.json'
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(data, encoding='utf-8')
-        tmp.replace(path)
-        self._cleanup()
+        with self._lock:
+            # Never expose a partial document to another process.
+            tmp = path.with_suffix('.tmp')
+            try:
+                with os.fdopen(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as f:
+                    f.write(encoded)
+                tmp.replace(path)
+            finally:
+                tmp.unlink(missing_ok=True)
+            remaining = self.max_bytes - len(encoded)
+            cutoff = time.time() - self.expiry
+            files = []
+            for entry in self.directory.glob('*.json'):
+                if entry == path or not _HANDLE_RE.fullmatch(entry.stem):
+                    continue
+                try:
+                    stat = entry.lstat()
+                except FileNotFoundError:
+                    continue
+                files.append((stat.st_mtime_ns, entry, stat.st_size))
+            for modified, entry, size in sorted(files, reverse=True):
+                remaining -= size
+                if modified < cutoff * 1e9 or remaining < 0:
+                    entry.unlink(missing_ok=True)
         return handle
 
     def get(self, handle: str) -> str | None:
-        path = self._path(handle)
-        if path is None:
+        if not _HANDLE_RE.fullmatch(handle):
             return None
+        self._check_directory()
+        path = self.directory / f'{handle}.json'
         try:
-            if time.time() - path.stat().st_mtime > self.expiry:
+            if path.is_symlink():
+                return None
+            if time.time() - path.stat().st_mtime >= self.expiry:
                 path.unlink(missing_ok=True)
                 return None
             return path.read_text(encoding='utf-8')
-        except OSError:
+        except FileNotFoundError:
             return None
 
-    def _cleanup(self) -> None:
-        now = time.time()
-        if now - self._last_cleanup < self._CLEANUP_INTERVAL:
-            return
-        self._last_cleanup = now
-        for path in self.directory.glob('*.json'):
-            try:
-                if now - path.stat().st_mtime > self.expiry:
-                    path.unlink(missing_ok=True)
-            except OSError:
-                pass
 
+def _owner() -> str | None:
+    from fastmcp.server.dependencies import (
+        get_access_token, get_context, get_http_request,
+    )
 
-def _local_transport() -> bool:
-    from fastmcp.server.dependencies import get_context, get_http_request
     try:
         get_http_request()
     except RuntimeError:
         try:
-            return get_context().transport in (None, 'stdio')
+            transport = getattr(get_context(), 'transport', None)
         except RuntimeError:
-            return True
-    return False
+            transport = None
+        if transport in (None, 'stdio'):
+            return 'local'
+    # App-only visibility is not an authorization boundary. Require the
+    # same verified credential at fetch time, not a caller-supplied ID.
+    token = get_access_token()
+    return hashlib.sha256(token.token.encode()).hexdigest() if token and token.token else None
 
 
 def _resolve_store(store: DocumentStore | str | os.PathLike | None) -> DocumentStore:
     if isinstance(store, DocumentStore):
         return store
-    if store is None or store == 'disk':
+    if store == 'disk':
         return DiskDocumentStore()
-    if store == 'memory':
+    if store is None or store == 'memory':
         return MemoryDocumentStore()
     return DiskDocumentStore(store)
 
@@ -276,7 +251,7 @@ def _dist_key(url: str) -> str | None:
     Path of a Panel dist resource relative to the dist directory, which is
     the key the shell's stylesheet map uses irrespective of version or CDN.
     """
-    url = url.split('?')[0]
+    url = url.split('?')[0].removeprefix('./')
     for prefix in (CDN_DIST, LOCAL_DIST):
         if url.startswith(prefix):
             return url[len(prefix):]
@@ -290,10 +265,7 @@ def _read_dist(key: str) -> str | None:
         return None
     if not path.is_file() and key.startswith('bundled/theme/'):
         path = THEME_CSS_DIR / key.rsplit('/', 1)[-1]
-    try:
-        return path.read_text(encoding='utf-8')
-    except OSError:
-        return None
+    return path.read_text(encoding='utf-8') if path.is_file() else None
 
 
 def _origin(url: str) -> str | None:
@@ -314,84 +286,46 @@ def _extension_models(name: str) -> list[type[Model]]:
     ]
 
 
-def _as_list(value) -> list[str]:
-    if not value:
-        return []
-    if isinstance(value, str):
-        return [value]
-    return [str(v) for v in value]
-
-
 class _Resources:
-    """
-    Ordered JS and CSS for a shell or a document, either inlined or
-    referenced by URL.
-    """
+    """Collect only the extensions in this shell, not all imported models."""
 
     def __init__(self, mode: ResourceMode):
-        self.mode = mode
+        self.inline = mode == 'inline' or _UNRELEASED
         self.js: list[tuple[str, str]] = []
         self.css: list[tuple[str, str]] = []
         self.stylesheets: dict[str, str] = {}
         self.domains: set[str] = set()
         self._seen: set[str] = set()
+        self._cdn = Resources(mode='cdn')
 
-    @property
-    def _inline_dist(self) -> bool:
-        return self.mode == 'inline' or _UNRELEASED
-
-    def _normalize(self, url: str) -> str:
-        # Model resources resolve to server-relative paths when Panel is
-        # imported outside a server context.
-        if url.startswith(LOCAL_DIST):
-            return CDN_DIST + url[len(LOCAL_DIST):]
-        return url
-
-    def add_js(self, url: str) -> None:
-        url = self._normalize(url)
-        if url in self._seen:
+    def add(self, url: str, kind: str = 'js') -> None:
+        url = url.removeprefix('./')
+        for prefix, cdn in extension_cdn_map():
+            if url.startswith(prefix):
+                url = cdn + url.removeprefix(prefix)
+                break
+        url, = self._cdn.adjust_paths([url])
+        identifier = _resource_key(url)
+        if identifier in self._seen:
             return
-        self._seen.add(url)
+        self._seen.add(identifier)
+        entries = self.css if kind == 'css' else self.js
         key = _dist_key(url)
-        text = _read_dist(key) if key and self._inline_dist else None
-        if text is not None:
-            self.js.append(('raw', text))
+        if key and self.inline and kind != 'module' and (source := _read_dist(key)) is not None:
+            entries.append(('raw', source))
+            if kind == 'css':
+                self.stylesheets[key] = source
         else:
-            self.js.append(('url', url))
-            if origin := _origin(url):
-                self.domains.add(origin)
-
-    def add_css(self, url: str) -> None:
-        url = self._normalize(url)
-        if url in self._seen:
-            return
-        self._seen.add(url)
-        key = _dist_key(url)
-        text = _read_dist(key) if key and self._inline_dist else None
-        if text is not None:
-            self.css.append(('raw', text))
-            # Extension models also reference their CSS as stylesheets
-            # inside shadow roots, which the renderer maps by key.
-            self.stylesheets[key] = text  # type: ignore[index]
-        else:
-            self.css.append(('url', url))
+            entries.append(('module' if kind == 'module' else 'url', url))
             if origin := _origin(url):
                 self.domains.add(origin)
 
     def add_models(self, models: Iterable[type[Model]]) -> None:
         for cls in models:
-            for url in _as_list(getattr(cls, '__javascript__', None)):
-                self.add_js(url)
-            for url in _as_list(getattr(cls, '__css__', None)):
-                self.add_css(url)
-            for url in _as_list(getattr(cls, '__javascript_modules__', None)):
-                # Modules resolve their own imports relative to their URL, so
-                # they are always loaded from where they live.
-                if url not in self._seen:
-                    self._seen.add(url)
-                    self.js.append(('module', url))
-                    if origin := _origin(url):
-                        self.domains.add(origin)
+            for kind, attr in [('js', '__javascript__'), ('css', '__css__'), ('module', '__javascript_modules__')]:
+                urls = getattr(cls, attr, None) or []
+                for url in [urls] if isinstance(urls, str) else urls:
+                    self.add(str(url), kind)
 
 
 def _dark_variant(key: str) -> str | None:
@@ -430,18 +364,15 @@ def _bokeh_dark_theme() -> dict[str, t.Any]:
 
 class _Shell(t.NamedTuple):
     html: str
-    #: Origins the shell loads resources from, declared in the CSP.
+    extensions: tuple[str, ...]
     domains: set[str]
-    #: Keys of the stylesheets the renderer substitutes for imported ones.
     stylesheets: frozenset[str]
 
 
 def _build_shell(mode: ResourceMode, extensions: Iterable[str]) -> _Shell:
-    """
-    Renders the shell HTML for the given resources mode and extensions.
-    """
-    extensions = list(dict.fromkeys(extensions))
-    components = list(_BOKEH_COMPONENTS)
+    if mode not in ('inline', 'cdn'):
+        raise ValueError(f"resources must be 'inline' or 'cdn', got {mode!r}.")
+    components: list[Component] = ['bokeh', 'bokeh-gl', 'bokeh-widgets', 'bokeh-tables']
     if 'mathjax' in extensions:
         components.append('bokeh-mathjax')
     resources = _Resources(mode)
@@ -451,7 +382,7 @@ def _build_shell(mode: ResourceMode, extensions: Iterable[str]) -> _Shell:
     bk_files, bk_raw, _ = BkResources(mode=mode, components=components)._resolve('js')
     resources.js.extend(('raw', js) for js in bk_raw)
     for url in bk_files:
-        resources.add_js(url)
+        resources.add(url)
 
     # ESM components (JSComponent, ReactComponent, AnyWidgetComponent and
     # libraries built on them) import their code through es-module-shims.
@@ -461,36 +392,29 @@ def _build_shell(mode: ResourceMode, extensions: Iterable[str]) -> _Shell:
     for name in extensions:
         resources.add_models(_extension_models(name))
 
-    panel_js = DIST_DIR / 'panel.min.js'
-    if (mode == 'inline' or _UNRELEASED) and panel_js.is_file():
-        resources.js.append(('raw', panel_js.read_text(encoding='utf-8')))
-    else:
-        resources.add_js(f'{CDN_DIST}panel.min.js')
-
-    stylesheets = _panel_stylesheets() if resources._inline_dist else {}
+    resources.add(f'{CDN_DIST}panel.min.js')
+    stylesheets = _panel_stylesheets() if resources.inline else {}
     stylesheets.update(_with_dark_variants(dict(resources.stylesheets)))
-    if mode == 'cdn':
-        resources.domains.add(_origin(CDN_DIST) or CDN_DIST)
+    if mode == 'cdn' and (origin := _origin(CDN_DIST)):
+        resources.domains.add(origin)
 
     static_config = {
         'stylesheets': stylesheets,
         'bokehThemes': {'dark': _bokeh_dark_theme()},
-        'extensions': extensions,
-        'versions': {'panel': __version__, 'bokeh': bokeh.__version__},
     }
     html = _SHELL_TEMPLATE.render(
         version=JS_VERSION,
         bridge_js=_script_safe(MCP_BRIDGE_JS),
         renderer_js=_script_safe(_RENDERER_JS),
-        static_config=json.dumps(static_config, separators=(',', ':')).replace('<', r'<'),
+        static_config=static_config,
         js=[(kind, _script_safe(value) if kind == 'raw' else value) for kind, value in resources.js],
-        css=[(kind, value.replace('</style', '<\\/style') if kind == 'raw' else value) for kind, value in resources.css],
+        css=[(kind, _script_safe(value) if kind == 'raw' else value) for kind, value in resources.css],
     )
-    return _Shell(html, resources.domains, frozenset(stylesheets))
+    return _Shell(html, tuple(extensions), resources.domains, frozenset(stylesheets))
 
 
 def _script_safe(text: str) -> str:
-    return re.sub(r'</(?=script)', r'<\\/', text, flags=re.IGNORECASE)
+    return re.sub(r'</(?=script|style)', r'<\\/', text, flags=re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -509,13 +433,11 @@ def _walk_objects(obj: t.Any) -> Iterable[dict[str, t.Any]]:
             stack.extend(item)
 
 
-def _inline_stylesheets(doc_json: dict[str, t.Any], known: Iterable[str], mode: ResourceMode) -> None:
+def _inline_stylesheets(doc_json: DocJson, known: Iterable[str], mode: ResourceMode) -> None:
     """
     Inlines stylesheets the shell does not carry, so that the document does
     not depend on origins the View's CSP does not allow.
     """
-    if mode != 'inline' and not _UNRELEASED:
-        return
     known = set(known)
     for obj in _walk_objects(doc_json):
         if obj['name'] != 'ImportedStyleSheet':
@@ -524,14 +446,36 @@ def _inline_stylesheets(doc_json: dict[str, t.Any], known: Iterable[str], mode: 
         if not isinstance(url, str):
             continue
         key = _dist_key(url)
-        if key is None or key in known:
+        if key is None:
             continue
-        if (text := _read_dist(key)) is not None:
+        if mode == 'cdn' and not _UNRELEASED:
+            obj['attributes']['url'] = CDN_DIST + key
+        elif key not in known and (text := _read_dist(key)) is not None:
             obj['name'] = 'InlineStyleSheet'
             obj['attributes'] = {'css': text}
 
 
-def _missing_extensions(doc_json: dict[str, t.Any], included: Iterable[str]) -> list[str]:
+def _inline_bundles(viewable: Viewable, root: Model, doc: Document) -> None:
+    from ..custom import ReactiveESM, _bundle_hash, _read_esm_source
+
+    for component in viewable.select(ReactiveESM):
+        if root.id not in component._models:
+            continue
+        model, _ = component._models[root.id]
+        if model.bundle != 'url' or not isinstance(model.esm, str):
+            continue
+        if not (model.esm.removeprefix('./').startswith('static/extensions/') or model.esm.startswith(CDN_DIST)):
+            continue
+        # Only read the file declared by the Python class, never a path from tool data.
+        if not (path := component._bundle_path):
+            raise ValueError(f'No compiled bundle for {type(component).__name__}.')
+        model.bundle = _bundle_hash(str(path))
+        model.esm = component._bundle_esm(doc, model.bundle, _read_esm_source(Path(path)))
+        if styles := component._bundle_css:
+            model.css_bundle = _read_esm_source(styles[0])
+
+
+def _missing_extensions(doc_json: DocJson, included: Iterable[str]) -> list[str]:
     included = set(included)
     missing = []
     for obj in _walk_objects(doc_json):
@@ -548,32 +492,29 @@ _STRETCH_HEIGHT = ('stretch_height', 'stretch_both', 'scale_height', 'scale_both
 
 
 def _serialize(
-    obj: t.Any, *, mode: ResourceMode, theme: ThemeMode, extensions: Iterable[str],
-    stylesheets: Iterable[str], height: int | None,
-) -> tuple[dict[str, t.Any], Viewable]:
+    viewable: Viewable, *, mode: ResourceMode, theme: ThemeMode, shell: _Shell, height: int | None,
+) -> dict[str, t.Any]:
     from pyviz_comms import Comm
 
-    from ..pane import panel as as_panel
-    from ..template.base import BaseTemplate
     from ..widgets.tables import Tabulator
 
-    if isinstance(obj, BaseTemplate):
-        raise TypeError(
-            'Templates cannot be rendered as MCP App Views, return the '
-            'components (e.g. a pn.Column) instead.'
-        )
     doc = Document()
     theme_name = 'default' if theme == 'auto' else theme
     with ExitStack() as stack:
         stack.enter_context(set_curdoc(doc))
-        config._session_overrides(doc).update(theme=theme_name, inline=False)
-        viewable = as_panel(obj)
+        config._session_overrides(doc).update(theme=theme_name, inline=False, lazy_resources=False)
         # Remote pagination needs a server to page through the data.
         for table in viewable.select(Tabulator):
             if table.pagination == 'remote':
                 stack.enter_context(table.param.update(pagination='local'))
         model = viewable.get_root(doc, Comm())
+        # get_root may have introduced a design wrapper that owns the models.
+        root_view = state._views[model.id][0]
+        stack.callback(state._views.pop, model.id, None)
+        stack.callback(root_view._cleanup, model)
+        _inline_bundles(viewable, model, doc)
         doc.add_root(model)
+        stack.callback(doc.remove_root, model)
         # The View is laid out by the host, so the outermost component sits
         # flush with the chat column; children keep their own margins.
         if hasattr(model, 'margin'):
@@ -581,18 +522,13 @@ def _serialize(
         design = viewable._design
         if design and design.theme.bokeh_theme:
             doc.theme = design.theme.bokeh_theme
-        try:
-            docs_json, _ = standalone_docs_json_and_render_items(
-                doc.roots, suppress_callback_warning=True
-            )
-        finally:
-            viewable._cleanup(model)
+        docs_json, _ = standalone_docs_json_and_render_items(doc.roots, suppress_callback_warning=True)
     (doc_json,) = docs_json.values()
-    _inline_stylesheets(doc_json, stylesheets, mode)
+    _inline_stylesheets(doc_json, shell.stylesheets, mode)
 
     payload: dict[str, t.Any] = {
         'doc': doc_json,
-        'roots': [m.id for m in doc.roots],
+        'roots': [model.id],
         'theme': theme,
         'versions': {'panel': __version__, 'bokeh': bokeh.__version__},
     }
@@ -602,15 +538,12 @@ def _serialize(
     if height is not None:
         payload['height'] = height
 
-    missing = _missing_extensions(doc_json, extensions)
+    missing = _missing_extensions(doc_json, shell.extensions)
     if missing:
         extra = _Resources('inline')
         for name in missing:
             extra.add_models(_extension_models(name))
-        payload['resources'] = {
-            'js': [[kind, value] for kind, value in extra.js],
-            'css': [[kind, value] for kind, value in extra.css],
-        }
+        payload['resources'] = {'js': extra.js, 'css': extra.css}
         warn(
             f'The returned object uses the {missing} Panel extension(s), which '
             'the shared MCP App shell does not include, so their resources are '
@@ -618,7 +551,7 @@ def _serialize(
             'call pn.extension(...) before the server starts to include them '
             'in the shell instead.', UserWarning
         )
-    return payload, viewable
+    return payload
 
 
 def _encode(payload: dict[str, t.Any], compress: bool) -> dict[str, t.Any]:
@@ -637,10 +570,7 @@ def _encode(payload: dict[str, t.Any], compress: bool) -> dict[str, t.Any]:
 def _describe_data(viewable: Viewable) -> list[str]:
     lines = []
     seen: set[int] = set()
-    try:
-        import pandas as pd
-    except ImportError:
-        return lines
+    import pandas as pd
     for obj in viewable.select():
         df = None
         for attr in ('value', 'object'):
@@ -677,181 +607,116 @@ def _describe(viewable: Viewable) -> str:
 
 def default_summary(obj: t.Any, viewable: Viewable) -> str:
     """
-    The model-facing text for a rendered View: what was rendered and, for
-    data components, the shape of the data. The document itself never
-    reaches the model.
+    Describe the snapshot and the shape of its data for the model.
     """
-    lines = [f'Rendered an interactive Panel view: {_describe(viewable)}.']
-    lines.extend(_describe_data(viewable))
-    lines.append('The user can see and interact with it in the chat.')
-    return ' '.join(lines)
+    return ' '.join([f'Panel snapshot: {_describe(viewable)}.', *_describe_data(viewable)])
 
 
 # ---------------------------------------------------------------------------
 # Server registration
 # ---------------------------------------------------------------------------
 
+def _extensions(extensions: Iterable[str]) -> tuple[str, ...]:
+    loaded = (n for n in panel_extension._loaded_extensions if n in panel_extension._imports)
+    names = tuple(dict.fromkeys([*extensions, *loaded]))
+    for name in names:
+        if name not in panel_extension._imports or name in _UNSUPPORTED_EXTENSIONS:
+            raise ValueError(f'{name!r} is not a Panel extension supported by MCP Apps.')
+    return names
+
+
+def _tool_result_class():
+    from fastmcp import tools
+    if hasattr(tools, 'ToolResult'):
+        return tools.ToolResult
+    # FastMCP 2 exports ToolResult only from the tool module.
+    return importlib.import_module('fastmcp.tools.tool').ToolResult
+
+
 class _ServerApps:
-    """
-    Per-server state shared by all Panel tools: the shell resource and the
-    document tool are registered once no matter how many tools use them.
-    """
-
-    def __init__(self, mcp, mode: ResourceMode):
-        self.mcp = mcp
-        self.mode = mode
-        self.extensions: list[str] = []
-        self.stores: list[DocumentStore] = []
-        self.document_tool = DOCUMENT_TOOL
-        self._shell: tuple[tuple[str, ...], _Shell] | None = None
-        self._lock = threading.Lock()
-        self._resource = self._register_resource()
-        self._register_document_tool()
-
-    def all_extensions(self) -> list[str]:
-        names = list(self.extensions)
-        for name in panel_extension._loaded_extensions:
-            if name in panel_extension._imports and name not in names:
-                names.append(name)
-        return names
-
-    def add_extensions(self, extensions: Iterable[str]) -> None:
-        for name in extensions:
-            if name not in panel_extension._imports:
-                raise ValueError(
-                    f'{name!r} is not a Panel extension, available extensions '
-                    f'include: {sorted(panel_extension._imports)}.'
-                )
-            if name not in self.extensions:
-                self.extensions.append(name)
-
-    def add_store(self, store: DocumentStore) -> None:
-        if not any(s is store for s in self.stores):
-            self.stores.append(store)
-
-    def shell(self) -> _Shell:
-        extensions = tuple(self.all_extensions())
-        with self._lock:
-            if self._shell is None or self._shell[0] != extensions:
-                shell = _build_shell(self.mode, extensions)
-                if self.mode == 'cdn':
-                    shell.domains.update(_cdn_domains())
-                self._shell = (extensions, shell)
-                self._update_csp(shell.domains)
-            return self._shell[1]
-
-    def _csp(self, domains: Iterable[str]) -> dict[str, t.Any]:
-        from fastmcp.apps import ResourceCSP
-        resource_domains = sorted(set(domains) | _material_domains())
-        # es-module-shims fetches module source, so the Material UI bundle's
-        # origin must be allowed for connections as well as scripts.
-        connect_domains = sorted(_material_domains())
-        if not resource_domains:
-            return {}
-        csp = ResourceCSP(
-            resource_domains=resource_domains,
-            connect_domains=connect_domains or None,
-        )
-        return {'csp': csp.model_dump(by_alias=True, exclude_none=True)}
-
-    def _update_csp(self, domains: set[str]) -> None:
-        if self._resource is None:
-            return
-        meta = dict(self._resource.meta or {})
-        ui = dict(meta.get('ui') or {})
-        ui.pop('csp', None)
-        ui.update(self._csp(domains))
-        if ui:
-            meta['ui'] = ui
-        else:
-            meta.pop('ui', None)
-        self._resource.meta = meta or None
-
-    def _register_resource(self):
+    def __init__(self, mcp, mode: ResourceMode, extensions: tuple[str, ...]):
         from fastmcp.resources import Resource
 
+        ToolResult = _tool_result_class()
+
+        self.mode = mode
+        self.stores: list[DocumentStore] = []
+
         def panel_app() -> str:
-            return self.shell().html
-
-        domains = _cdn_domains() if self.mode == 'cdn' else set()
-        csp = self._csp(domains)
-        resource = Resource.from_function(
-            panel_app, SHELL_URI, name='panel_app',
-            description='Renders Panel and Bokeh documents returned by Panel tools.',
-            meta={'ui': csp} if csp else None,
-        )
-        self.mcp.add_resource(resource)
-        return resource
-
-    def _register_document_tool(self) -> None:
-        from fastmcp.apps import AppConfig
-        from fastmcp.tools import ToolResult
+            return self.shell.html
 
         def panel_document(handle: str):
-            """Fetches a Panel document too large to inline in a tool result."""
-            for store in self.stores if _local_transport() else []:
+            """Fetch a large Panel snapshot for this view."""
+            owner = _owner()
+            for store in self.stores if owner else ():
                 data = store.get(handle)
-                if data is not None:
-                    return ToolResult(
-                        content=f'Panel document {handle}.',
-                        meta={META_KEY: {'version': PAYLOAD_VERSION, 'document': json.loads(data)}},
-                    )
+                if data is None:
+                    continue
+                stored_owner, _, encoded = data.partition(':')
+                if stored_owner == owner:
+                    return ToolResult(content='Panel snapshot.', meta={META_KEY: {
+                        'version': PAYLOAD_VERSION, 'document': json.loads(encoded),
+                    }})
             return ToolResult(
-                content=f'The Panel document {handle} has expired, re-run the tool to view it again.',
+                content='The Panel snapshot has expired, re-run the tool to view it again.',
                 meta={META_KEY: {'version': PAYLOAD_VERSION, 'expired': True}},
-                is_error=True,
+                **({'is_error': True} if 'is_error' in inspect.signature(ToolResult).parameters else {}),
             )
 
-        self.mcp.tool(
-            panel_document, name=self.document_tool,
-            app=AppConfig(visibility=['app']), output_schema=None,
-        )
+        self.resource = Resource.from_function(panel_app, SHELL_URI, mime_type='text/html;profile=mcp-app')
+        self.configure(extensions)
+        mcp.add_resource(self.resource)
+        mcp.tool(panel_document, meta={'ui': {'visibility': ['app']}}, output_schema=None)
 
-
-def _material_domains() -> set[str]:
-    """
-    Origins Material UI (pn.ui) components load their bundle from. The bundle
-    is never inlined: it is large, versioned and cached by the browser.
-    """
-    if importlib.util.find_spec('panel_material_ui') is None:
-        return set()
-    root = os.environ.get('PANEL_MATERIAL_UI_CDN_ROOT', 'https://cdn.holoviz.org/panel-material-ui/v')
-    origin = _origin(root)
-    return {origin} if origin else set()
-
-
-def _cdn_domains() -> set[str]:
-    bk_files, _, _ = BkResources(mode='cdn', components=['bokeh'])._resolve('js')
-    domains = {_origin(CDN_DIST), _origin(config.npm_cdn), *(_origin(url) for url in bk_files)}
-    return {d for d in domains if d}
+    def configure(self, extensions: tuple[str, ...]) -> None:
+        # Hosts can cache the CSP from resources/list before reading any HTML.
+        self.shell = _build_shell(self.mode, extensions)
+        domains = self.shell.domains.copy()
+        root = os.environ.get('PANEL_MATERIAL_UI_CDN_ROOT', 'https://cdn.holoviz.org')
+        if origin := _origin(root):
+            domains.add(origin)
+        self.resource.meta = {'ui': {'csp': {
+            'resourceDomains': sorted(domains), 'connectDomains': sorted(domains),
+        }}}
 
 
 _SERVERS: weakref.WeakKeyDictionary[t.Any, _ServerApps] = weakref.WeakKeyDictionary()
-_SERVERS_LOCK = threading.Lock()
 
 
-def _server_apps(mcp, mode: ResourceMode) -> _ServerApps:
-    with _SERVERS_LOCK:
-        apps = _SERVERS.get(mcp)
-        if apps is None:
-            apps = _SERVERS[mcp] = _ServerApps(mcp, mode)
-        elif apps.mode != mode:
-            raise ValueError(
-                f'The Panel MCP App shell of this server already uses '
-                f'resources={apps.mode!r}; all Panel tools on a server share '
-                'one shell and must use the same resources mode.'
-            )
-    return apps
+def register_mcp(
+    mcp, *, store: DocumentStore | str | os.PathLike | None = None,
+    resources: ResourceMode = 'inline', extensions: Iterable[str] = DEFAULT_EXTENSIONS,
+) -> Callable:
+    """Register the shared shell and document tool and return a bound mcp_result.
+
+    Call this at startup for tools registered with FastMCP directly. Set
+    their app resource URI to ``ui://panel/app.html``.
+    """
+    names = _extensions(extensions)
+    apps = _SERVERS.get(mcp)
+    if apps is None:
+        apps = _SERVERS[mcp] = _ServerApps(mcp, resources, names)
+    elif apps.mode != resources:
+        raise ValueError('All Panel tools on a server must use the same resources mode.')
+    elif not set(names).issubset(apps.shell.extensions):
+        apps.configure(_extensions((*apps.shell.extensions, *names)))
+    doc_store = _resolve_store(store)
+    if doc_store not in apps.stores:
+        apps.stores.append(doc_store)
+    return functools.partial(mcp_result, _apps=apps, store=doc_store, resources=resources)
 
 
 def _supports_ui() -> bool:
-    from fastmcp.apps import UI_EXTENSION_ID
     from fastmcp.server.dependencies import get_context
     try:
         ctx = get_context()
     except RuntimeError:
         return True
-    return ctx.client_supports_extension(UI_EXTENSION_ID)
+    extension = 'io.modelcontextprotocol/ui'
+    if hasattr(ctx, 'client_supports_extension'):
+        return ctx.client_supports_extension(extension)
+    params = ctx.session.client_params
+    return bool(params and extension in (getattr(params.capabilities, 'extensions', None) or {}))
 
 
 def _fallback_content(fallback, obj, viewable) -> list[t.Any]:
@@ -866,19 +731,30 @@ def _fallback_content(fallback, obj, viewable) -> list[t.Any]:
 
 
 def mcp_result(
-    obj, *, summary=None, link=None, threshold=DEFAULT_THRESHOLD, store=None,
-    resources='inline', extensions=DEFAULT_EXTENSIONS, compress=True,
-    theme='auto', height=None, fallback=None, _apps=None,
+    obj: t.Any, *, summary: str | Callable | None = None,
+    link: str | tuple[str, str] | Callable | None = None,
+    threshold: int = DEFAULT_THRESHOLD, store: DocumentStore | None = None,
+    resources: ResourceMode = 'inline', extensions: Iterable[str] = DEFAULT_EXTENSIONS,
+    compress: bool = True, theme: ThemeMode = 'auto', height: int | None = None,
+    fallback: Callable | None = None, _apps: _ServerApps | None = None,
 ):
-    """Build a snapshot for an existing tool without decorating its function."""
-    from fastmcp.tools import ToolResult
+    """Build a FastMCP ToolResult from an object Panel can display.
+
+    Use with :func:`render_shell` for inline snapshots, or call the
+    builder returned by :func:`register_mcp` to enable handle retrieval.
+    The remaining options are the same as for :func:`mcp_app`.
+    """
     from mcp.types import TextContent
 
     from ..pane import panel as as_panel
+    from ..template.base import BaseTemplate
 
+    ToolResult = _tool_result_class()
     if isinstance(obj, ToolResult):
         return obj
-    viewable = as_panel(obj)
+    if isinstance(obj, BaseTemplate):
+        raise TypeError('Templates cannot be rendered as MCP App Views. Return a layout instead.')
+    viewable = t.cast('Viewable', as_panel(obj))
     text = summary(obj, viewable) if callable(summary) else summary
     if text is None:
         text = default_summary(obj, viewable)
@@ -886,32 +762,31 @@ def mcp_result(
         return ToolResult(content=[
             TextContent(type='text', text=text), *_fallback_content(fallback, obj, viewable)
         ])
-    if _apps is not None:
-        extensions = _apps.all_extensions()
-        stylesheets = _apps.shell().stylesheets
-    else:
-        stylesheets = _build_shell(resources, extensions).stylesheets
-    payload, _ = _serialize(
-        viewable, mode=resources, theme=theme, extensions=extensions,
-        stylesheets=stylesheets, height=height,
-    )
-    if callable(link):
-        link = link(obj, viewable)
-    if link:
-        label, url = ('app', link) if isinstance(link, str) else link
+    if theme not in ('auto', 'default', 'dark'):
+        raise ValueError(f'Unsupported snapshot theme: {theme!r}.')
+    shell = _apps.shell if _apps else _build_shell(resources, _extensions(extensions))
+    payload = _serialize(viewable, mode=resources, theme=theme, shell=shell, height=height)
+    target = link(obj, viewable) if callable(link) else link
+    if target:
+        label, url = ('app', target) if isinstance(target, str) else target
         if not _origin(url):
             raise ValueError('link must be an absolute HTTP or HTTPS URL.')
         payload['link'] = {'label': label, 'url': url}
     document = _encode(payload, compress)
     meta = {'version': PAYLOAD_VERSION, 'tool': DOCUMENT_TOOL, 'document': document}
-    wire = {'content': [{'type': 'text', 'text': text}], '_meta': {META_KEY: meta}}
-    size = len(json.dumps(wire, ensure_ascii=False, separators=(',', ':')).encode())
+    result = ToolResult(content=text, meta={META_KEY: meta})
+    wire = result.to_mcp_result().model_dump_json(by_alias=True, exclude_none=True)
+    size = len(wire.encode())
     if size > threshold:
-        if not _local_transport():
-            raise ValueError('Snapshot too large for inline delivery over HTTP.')
-        handle = _resolve_store(store).put(json.dumps(document, separators=(',', ':')))
+        owner = _owner()
+        if owner is None:
+            raise ValueError('Large snapshots over HTTP require FastMCP authentication.')
+        if not isinstance(store, DocumentStore):
+            raise ValueError('Use register_mcp to enable large snapshot retrieval.')
+        handle = store.put(owner + ':' + json.dumps(document, separators=(',', ':')))
         meta = {'version': PAYLOAD_VERSION, 'tool': DOCUMENT_TOOL, 'handle': handle, 'size': size}
-    return ToolResult(content=text, meta={META_KEY: meta})
+        return ToolResult(content=text, meta={META_KEY: meta})
+    return result
 
 
 def mcp_app(
@@ -932,17 +807,11 @@ def mcp_app(
     **tool_kwargs,
 ) -> Callable:
     """
-    Registers a function returning a Panel object as a FastMCP tool whose
-    result renders as an interactive MCP App View, without a Panel server.
+    Register a FastMCP tool that displays a snapshot in the chat.
 
-    The object is serialized into a static document rendered entirely in the
-    browser, so Python callbacks do not run; interactivity comes from
-    ``jslink``, ``jscallback``, ``CustomJS`` and the components' own
-    client-side behaviour.
-
-    The first Panel tool on a server also registers the shared shell
-    resource (``ui://panel/app.html``) and an app-only ``panel_document``
-    tool through which the View fetches documents too large to inline.
+    Browser interactions such as jslink work without a Panel server.
+    Python callbacks cannot run in the snapshot. Everything serialized
+    in the document reaches the client, including hidden data.
 
     Parameters
     ----------
@@ -966,8 +835,8 @@ def mcp_app(
         larger documents are put in the store and fetched by the View. Hosts
         cap results of model-initiated calls (Claude at 1 MB).
     store: DocumentStore | 'disk' | 'memory' | path
-        Where documents above the threshold are kept, defaults to a
-        :class:`DiskDocumentStore` in the user cache directory.
+        Defaults to memory. Use 'disk' or a private directory for snapshots
+        that should survive a server restart.
     resources: 'inline' | 'cdn'
         Whether the shell inlines BokehJS, Panel and the extensions or loads
         them from their CDNs (declared in the resource CSP).
@@ -992,31 +861,17 @@ def mcp_app(
 
     Examples
     --------
-    >>> mcp = FastMCP('sales')
+    >>> import panel as pn
+    >>> from fastmcp import FastMCP
+    >>> mcp = FastMCP('reports')
     >>> @pn.io.mcp_app(mcp)
-    ... def explore_sales(region: str):
-    ...     return pn.Column(df.hvplot.scatter(...), pn.widgets.Tabulator(df))
+    ... def status():
+    ...     return pn.indicators.Number(name='Orders', value=42)
     """
-    try:
-        from fastmcp.apps import AppConfig
-    except ImportError as e:
-        raise ImportError(
-            'pn.io.mcp_app requires fastmcp>=3, install it with `pip install fastmcp`.'
-        ) from e
-
-    if resources not in ('inline', 'cdn'):
-        raise ValueError(f"resources must be 'inline' or 'cdn', got {resources!r}.")
-    if theme not in ('auto', 'default', 'dark'):
-        raise ValueError(f"theme must be 'auto', 'default' or 'dark', got {theme!r}.")
-
-    apps = _server_apps(mcp, resources)
-    apps.add_extensions(extensions)
-    doc_store = _resolve_store(store)
-    apps.add_store(doc_store)
-
+    build = register_mcp(mcp, store=store, resources=resources, extensions=extensions)
     render = functools.partial(
-        mcp_result, _apps=apps, summary=summary, link=link, threshold=threshold, store=doc_store,
-        resources=resources, compress=compress, theme=theme, height=height, fallback=fallback,
+        build, summary=summary, link=link, threshold=threshold, compress=compress,
+        theme=theme, height=height, fallback=fallback,
     )
 
     def decorator(f: Callable) -> Callable:
@@ -1036,9 +891,10 @@ def mcp_app(
         tool.__annotations__ = {k: v for k, v in getattr(f, '__annotations__', {}).items() if k != 'return'}
         del tool.__wrapped__  # type: ignore[attr-defined]
 
+        tool_kwargs['meta'] = {**(tool_kwargs.get('meta') or {}), 'ui': {'resourceUri': SHELL_URI}}
         mcp.tool(
             tool, name=name or f.__name__, title=title, description=description,
-            app=AppConfig(resource_uri=SHELL_URI), output_schema=None, **tool_kwargs
+            output_schema=None, **tool_kwargs,
         )
         return f
 
@@ -1051,7 +907,4 @@ def render_shell(resources: ResourceMode = 'inline', extensions: Iterable[str] =
     """
     Renders the shell HTML for the given resources mode and extensions.
     """
-    names = list(dict.fromkeys([*extensions, *(
-        n for n in panel_extension._loaded_extensions if n in panel_extension._imports
-    )]))
-    return _build_shell(resources, names).html
+    return _build_shell(resources, _extensions(extensions)).html

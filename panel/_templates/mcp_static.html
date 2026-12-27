@@ -78,21 +78,6 @@ the document arrives with each tool result and is embedded by mcp_static.js.
     min-height: 120px;
   }
 
-  #pn-mcp-overlay.pn-mcp-expired #pn-mcp-spinner {
-    display: none;
-  }
-
-  #pn-mcp-link {
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    padding: 6px 12px;
-    margin: 6px;
-    border: 1px solid currentColor;
-    border-radius: var(--border-radius-md, 6px);
-    cursor: pointer;
-  }
-
   #pn-mcp-fullscreen {
     position: fixed;
     right: 6px;
@@ -136,7 +121,7 @@ the document arrives with each tool result and is embedded by mcp_static.js.
 {% for kind, value in js %}
 {% if kind == 'raw' %}<script>{{ value }}</script>{% elif kind == 'module' %}<script type="module" src="{{ value | e }}"></script>{% else %}<script src="{{ value | e }}"></script>{% endif %}
 {% endfor %}
-<script>window.__panelMCPStatic__ = {{ static_config }};</script>
+<script>window.__panelMCPStatic__ = {{ static_config | tojson }};</script>
 </head>
 <body>
 <div id="pn-mcp-overlay" role="status" aria-live="polite">

@@ -1,14 +1,4 @@
-/*
- * Minimal MCP Apps (SEP-1865) client for the Panel document.
- *
- * This runs before Bokeh/Panel JS so the `ui/initialize` handshake completes as
- * early as possible: hosts send `ui/notifications/tool-input` immediately after
- * initialize resolves, which is long before the Panel session has a WebSocket.
- * Notifications received before Python attaches are buffered and replayed.
- *
- * Deliberately dependency-free vanilla ES5-ish JS: the View runs under a strict
- * CSP without `unsafe-eval`, which rules out the SDK's Zod JIT paths.
- */
+// The host can send the result before the rendering libraries have loaded.
 (function() {
   "use strict";
 
@@ -16,8 +6,6 @@
   var parent = window.parent;
 
   if (!parent || parent === window) {
-    // Not embedded, so there is no host to talk to. Leave the bridge undefined
-    // so the Panel model knows to stay inert rather than wait for a handshake.
     return;
   }
 
@@ -133,16 +121,13 @@
       }
       return;
     }
-    // Defaults for requests that arrive before Python attaches. Teardown is
-    // acknowledged so the host is never left waiting on a session that may
-    // never connect; tools/list is empty until the app registers any.
     if (msg.method === "ui/resource-teardown") {
       respond(msg.id, {});
     } else if (msg.method === "tools/list") {
       toolsRequested = true;
       respond(msg.id, {tools: []});
     } else {
-      respondError(msg.id, -32000, "Panel session is not ready");
+      respondError(msg.id, -32000, "The view is not ready");
     }
   }
 
@@ -301,16 +286,12 @@
   }
 
   /* -------------------------------------------------------------------- */
-  /* Public surface consumed by panel/models/mcp.ts                       */
+  /* Renderer                                                             */
   /* -------------------------------------------------------------------- */
 
   bridge.request = request;
   bridge.notify = notify;
 
-  /*
-   * Called by the Bokeh model once the Panel session is connected. Registers
-   * the live handlers and replays everything buffered during startup.
-   */
   bridge.attach = function(notificationHandler, requestHandler) {
     handlers.notification = notificationHandler || null;
     handlers.request = requestHandler || null;
