@@ -111,6 +111,23 @@ def test_daterange_picker(document, comm):
         date_range_picker._process_events({'value': ('2018-09-10', '2018-09-11')})
 
 
+@pytest.mark.parametrize('bound,prop', [('start', 'min_date'), ('end', 'max_date')])
+def test_daterange_picker_unset_bound(document, comm, bound, prop):
+    date_range_picker = DateRangePicker(
+        value=(date(2018, 9, 2), date(2018, 9, 3)),
+        start=date(2018, 9, 1), end=date(2018, 9, 10)
+    )
+    widget = date_range_picker.get_root(document, comm=comm)
+
+    date_range_picker.param.update(**{bound: None})
+    assert getattr(widget, prop) is None
+    assert widget.value == ('2018-09-02', '2018-09-03')
+
+    limit = date(2018, 9, 1) if bound == 'start' else date(2018, 9, 10)
+    date_range_picker.param.update(**{bound: limit})
+    assert getattr(widget, prop) == limit.isoformat()
+
+
 def test_datetime_picker(document, comm):
     datetime_picker = DatetimePicker(
         label='DatetimePicker', value=datetime(2018, 9, 2, 1, 5),

@@ -430,10 +430,13 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         self.param.watch(self._update_value, 'value')
         self.param.watch(self._update_value, 'value_throttled')
         self.param.watch(self._update_style, self._style_params)
+        self.param.watch(self._update_slider_params, self._slider_style_params)
 
     def _update_options(self, *events):
         values, labels = self.values, self.labels
-        if not self.options and self.value is None:
+        if not values:
+            if self.value is not None:
+                self.value = None
             value = 0
             label = (f'{self.label}: ' if self.label else '') + '<b>-</b>'
         elif self.value not in values:
@@ -459,7 +462,6 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         self._jslink = self._slider.jslink(self._text, code={'value': js_code})
         self._slider.param.watch(self._sync_value, 'value')
         self._slider.param.watch(self._sync_value, 'value_throttled')
-        self.param.watch(self._update_slider_params, self._slider_style_params)
         self._text.value = label
         self._composite[1] = self._slider
 
@@ -476,7 +478,7 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         values = self.values
         if getattr(self, event.name) not in values:
             with param.edit_constant(self):
-                setattr(self, event.name, values[0])
+                setattr(self, event.name, values[0] if values else None)
             return
         index = self.values.index(getattr(self, event.name))
         if event.name == 'value':
