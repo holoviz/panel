@@ -756,8 +756,92 @@ def test_filedropper_text_file(page):
 
     page.set_input_files('input[type="file"]', _text_payload(file))
 
-    wait_until(lambda: len(widget.value) == 1, page)
+    # FilePond queues processing until its animations settle.
+    expect(page.locator('.filepond--file-status-main')).to_have_text('Upload complete', timeout=20000)
     assert widget.value == {file.name: file.read_bytes().decode()}
+    assert widget.mime_type == {file.name: 'text/x-python'}
+
+def test_filedropper_keyboard_upload_and_remove(page):
+    widget = pn.widgets.FileDropper(chunk_size=2, accepted_filetypes=['.txt'])
+    serve_component(page, widget)
+    browse = page.get_by_role('button', name='Browse', exact=True)
+    expect(browse).to_be_visible()
+    page.keyboard.press('Tab')
+    expect(browse).to_be_focused()
+    with page.expect_file_chooser(timeout=5000) as chooser:
+        page.keyboard.press('Enter')
+    chooser.value.set_files({'name': 'a.txt', 'mimeType': 'text/plain', 'buffer': b'abcd'})
+    expect(page.locator('.filepond--file-status-main')).to_have_text('Upload complete', timeout=20000)
+    assert widget.value == {'a.txt': 'abcd'}
+    remove = page.get_by_role('button', name='Remove')
+    expect(remove).to_be_enabled()
+    expect(page.locator('.filepond--action-abort-item-processing')).to_be_disabled()
+    page.keyboard.press('Tab')
+    expect(remove).to_be_focused()
+    page.keyboard.press('Space')
+    wait_until(lambda: not widget.value and not widget.mime_type, page)
+
+
+def test_filedropper_pdf_preview_is_per_widget(page):
+    with_preview = pn.widgets.FileDropper()
+    without_preview = pn.widgets.FileDropper(previews=[])
+    serve_component(page, pn.Column(with_preview, without_preview))
+    roots = page.locator('.filepond--root')
+    for i in range(2):
+        roots.nth(i).locator('input[type=file]').set_input_files({
+            'name': 'a.pdf', 'mimeType': 'application/pdf', 'buffer': b'%PDF-1.4',
+        })
+    expect(page.locator('.filepond--file-status-main')).to_have_text(['Upload complete'] * 2, timeout=20000)
+    expect(roots.first.locator('object')).to_have_count(1)
+    expect(roots.last.locator('object')).to_have_count(0)
+
+
+@pytest.mark.parametrize('action', ['cancel', 'replace'])
+def test_filedropper_cancel(page, monkeypatch, action):
+    widget = pn.widgets.FileDropper(chunk_size=2)
+    send = widget._send_msg
+    monkeypatch.setattr(widget, '_send_msg', lambda msg: None)
+    serve_component(page, widget)
+    page.set_input_files('input[type=file]', {'name': 'a.txt', 'mimeType': 'text/plain', 'buffer': b'abcd'})
+    wait_until(lambda: bool(widget._uploads), page, timeout=20000)
+    if action == 'cancel':
+        page.get_by_role('button', name='Cancel').click()
+        wait_until(lambda: not widget._uploads, page)
+        assert not widget.value and not widget.mime_type
+    else:
+        monkeypatch.setattr(widget, '_send_msg', send)
+        page.set_input_files('input[type=file]', {'name': 'b.txt', 'mimeType': 'text/plain', 'buffer': b'ef'})
+        expect(page.locator('.filepond--file-status-main')).to_have_text(['Upload complete'], timeout=20000)
+        assert widget.value == {'b.txt': 'ef'}
+        assert not widget._uploads
+
+
+def test_filedropper_clear_and_replace(page):
+    widget = pn.widgets.FileDropper(layout='compact')
+    clear = pn.widgets.Button(label='Clear selected')
+    clear.on_click(lambda event: widget.param.update(value={}))
+    serve_component(page, pn.Column(widget, clear))
+    field = page.locator('input[type=file]')
+    for name in ['a.txt', 'b.txt']:
+        field.set_input_files({'name': name, 'mimeType': 'text/plain', 'buffer': b'abcd'})
+        expect(page.locator('.filepond--file-status-main')).to_have_text('Upload complete', timeout=20000)
+        assert widget.value == {name: 'abcd'}
+        page.get_by_role('button', name='Clear selected').click()
+        expect(page.locator('.filepond--item')).to_have_count(0)
+        assert widget.value == widget.mime_type == {}
+
+
+def test_filedropper_server_limit_survives_js_callback(page):
+    widget = pn.widgets.FileDropper(max_file_size='1KB')
+    change = pn.widgets.Button(label='Change browser limit')
+    change.jscallback(clicks='target.max_file_size = "2KB"', args={'target': widget})
+    serve_component(page, pn.Column(widget, change))
+    page.get_by_role('button', name='Change browser limit').click()
+    page.set_input_files('input[type=file]', {'name': 'a.txt', 'mimeType': 'text/plain', 'buffer': b'a' * 1001})
+    expect(page.locator('.filepond--file-status-main')).to_have_text('Error during upload', timeout=20000)
+    assert widget.max_file_size == '1KB'
+    assert not widget.value and not widget.mime_type
+
 
 def test_filedropper_wrong_filetype_error(page):
     widget = pn.widgets.FileDropper(accepted_filetypes=["png"])
@@ -787,7 +871,7 @@ def test_filedropper_multiple_files(page):
 
     page.set_input_files('input[type="file"]', [_text_payload(file1), _text_payload(file2)])
 
-    wait_until(lambda: len(widget.value) == 2)
+    expect(page.locator('.filepond--file-status-main')).to_have_text(['Upload complete'] * 2, timeout=20000)
     assert widget.value == {
         file1.name: file1.read_bytes().decode(),
         file2.name: file2.read_bytes().decode(),

@@ -34,11 +34,12 @@ from .reactive import ReactiveHTML
 from .template.base import BasicTemplate
 from .theme import Design
 from .util import _descendents
+from .widgets.file_dropper import FileDropper
 
 BASE_DIR = pathlib.Path(__file__).parent
 BUNDLE_DIR = pathlib.Path(__file__).parent / 'dist' / 'bundled'
 LICENSE_DIR = BUNDLE_DIR / 'licenses'
-ESM_COMPONENTS = (FloatPanel, GridStack, Swipe, Vizzu)
+ESM_COMPONENTS = (FileDropper, FloatPanel, GridStack, Swipe, Vizzu)
 
 # npm mandates no filename for license text, so each conventional spelling is
 # tried in turn.

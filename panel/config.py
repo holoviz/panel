@@ -900,7 +900,6 @@ class panel_extension(_pyviz_extension):
         'codeeditor': 'panel.models.ace',
         'deckgl': 'panel.models.deckgl',
         'echarts': 'panel.models.echarts',
-        'filedropper': 'panel.models.file_dropper',
         'floatpanel': 'panel.layout.float',
         'gridstack': 'panel.layout.gridstack',
         'ipywidgets': 'panel.io.ipywidget',
@@ -923,7 +922,6 @@ class panel_extension(_pyviz_extension):
     _globals: t.ClassVar[dict[str, list[str]]] = {
         'deckgl': ['deck'],
         'echarts': ['echarts'],
-        'filedropper': ['FilePond'],
         'katex': ['katex'],
         'mathjax': ['MathJax'],
         'modal': ['A11yDialog'],
@@ -961,7 +959,7 @@ class panel_extension(_pyviz_extension):
             params['notifications'] = True
         if params.get('notifications', config.notifications) and 'notifications' not in args:
             args += ('notifications',)
-        args = tuple(arg for arg in args if arg != 'vizzu')
+        args = tuple(arg for arg in args if arg not in ('filedropper', 'vizzu'))
         unknown = set(args).difference(self._imports, self._loaded_extensions)
         if unknown:
             unknown.difference_update(cls._extension_name for cls in _descendents(ReactiveHTML, concrete=True))

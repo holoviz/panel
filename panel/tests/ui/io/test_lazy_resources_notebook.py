@@ -64,4 +64,4 @@ def test_notebook_declared_extensions_load_each_module_once(page, jupyter_previe
     globals_defined = page.evaluate(
         """() => ({perspective: window.perspective != null, filepond: window.FilePond != null})"""
     )
-    assert globals_defined == {'perspective': True, 'filepond': True}
+    assert globals_defined == {'perspective': True, 'filepond': False}

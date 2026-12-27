@@ -16,8 +16,9 @@ from panel.models.widgets import EnterEvent
 from panel.widgets import (
     ArrayInput, Checkbox, ColorPicker, DatePicker, DateRangePicker,
     DatetimeInput, DatetimePicker, DatetimeRangeInput, DatetimeRangePicker,
-    DatetimeRangeSlider, FileInput, FloatInput, IntInput, LiteralInput,
-    PasswordInput, StaticText, TextAreaInput, TextInput, TimePicker,
+    DatetimeRangeSlider, FileDropper, FileInput, FloatInput, IntInput,
+    LiteralInput, PasswordInput, StaticText, TextAreaInput, TextInput,
+    TimePicker,
 )
 
 
@@ -336,6 +337,82 @@ def test_time_picker_str(document, comm):
     assert time_picker.format == 'H:i'
     assert time_picker.start == "00:00"
     assert time_picker.end == "12:00"
+
+
+def _chunk(widget, name, data, chunk=1, total=1, mime='text/plain'):
+    widget._handle_msg(dict(
+        id=name, name=name, type=mime, data=data, chunk=chunk, total_chunks=total,
+    ))
+
+
+def test_filedropper_disabled(document, comm):
+    widget = FileDropper(disabled=True)
+    model = widget.get_root(document, comm=comm)
+    assert model.disabled and 'disabled' not in model.data.properties()
+    widget.disabled = False
+    assert not model.disabled
+
+
+def test_filedropper_interleaved_chunks():
+    widget = FileDropper(multiple=True, chunk_size=2)
+    changes = []
+    widget.param.watch(lambda e: changes.append(dict(e.new)), 'value')
+    _chunk(widget, 'one', b'a\xc3', total=2)
+    _chunk(widget, 'two', b'\xff', total=2)
+    assert not widget.value and not widget.mime_type
+    _chunk(widget, 'one', b'\xa9', 2, 2)
+    _chunk(widget, 'two', b'b', 2, 2)
+    assert changes == [{'one': 'aé'}, {'one': 'aé', 'two': b'\xffb'}]
+    assert widget.mime_type == {'one': 'text/plain', 'two': 'text/plain'}
+    assert not widget._uploads
+
+
+@pytest.mark.parametrize('limits', [
+    {'max_files': 1}, {'max_file_size': '1 KB'}, {'max_total_file_size': '1kb'},
+])
+def test_filedropper_enforces_limits(document, limits):
+    widget = FileDropper(multiple=True, **limits)
+    model = widget.get_root(document)
+    for key in limits:
+        setattr(model.data, key, None)
+    _chunk(widget, 'one', b'a' * 500, total=2)
+    _chunk(widget, 'two', b'x' * 501, total=2)
+    _chunk(widget, 'two', b'y' * 500, 2, 2)
+    _chunk(widget, 'one', b'b' * 500, 2, 2)
+    assert widget.value == {'one': 'a' * 500 + 'b' * 500}
+    assert widget.mime_type == {'one': 'text/plain'}
+    assert not widget._uploads
+
+
+def test_filedropper_total_counts_utf8_bytes_and_releases_removed_files():
+    widget = FileDropper(multiple=True, max_total_file_size='1KB')
+    _chunk(widget, 'one', 'é'.encode() * 500)
+    _chunk(widget, 'two', b'a')
+    assert widget.value == {'one': 'é' * 500}
+    widget._handle_msg(dict(id='one', name='one', remove=True))
+    _chunk(widget, 'two', b'a')
+    assert widget.value == {'two': 'a'}
+    assert widget.mime_type == {'two': 'text/plain'}
+
+
+@pytest.mark.parametrize('interrupt', ['cancel', 'cleanup', 'out-of-order', 'oversized'])
+def test_filedropper_interrupted_upload(document, interrupt):
+    widget = FileDropper(chunk_size=2)
+    model = widget.get_root(document)
+    _chunk(widget, 'one', b'ab', total=3)
+    if interrupt == 'cancel':
+        widget._handle_msg(dict(id='one', name='one', remove=True))
+    elif interrupt == 'cleanup':
+        widget._cleanup(model)
+    elif interrupt == 'out-of-order':
+        _chunk(widget, 'one', b'e', 3, 3)
+    else:
+        _chunk(widget, 'one', b'cde', 2, 3)
+    _chunk(widget, 'one', b'cd', 2, 3)
+    _chunk(widget, 'one', b'e', 3, 3)
+    assert not widget.value and not widget.mime_type and not widget._uploads
+    _chunk(widget, 'one', b'', mime='application/octet-stream')
+    assert widget.value == {'one': b''}
 
 
 def test_file_input(document, comm):
