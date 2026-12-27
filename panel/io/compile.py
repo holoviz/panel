@@ -18,8 +18,8 @@ from contextlib import contextmanager
 from bokeh.application.handlers.code_runner import CodeRunner
 
 from ..custom import (
-    _IMPORTMAP_HEADER, ReactComponent, ReactiveESM, _external_importmap,
-    _is_external,
+    _IMPORTMAP_HEADER, ReactComponent, ReactiveESM, _BundledJSComponent,
+    _external_importmap, _is_external,
 )
 
 if t.TYPE_CHECKING:
@@ -363,6 +363,9 @@ def extract_dependencies(component: type[ReactiveESM]) -> tuple[str, dict[str, t
     )
     esm, packages = packages_from_code(esm)
     dependencies.update(packages)
+    if issubclass(component, _BundledJSComponent):
+        # Panel ships licenses for the exact versions in its import maps.
+        dependencies = {name: version.removeprefix('^') for name, version in dependencies.items()}
     return esm, dependencies
 
 
