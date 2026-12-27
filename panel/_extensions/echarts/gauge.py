@@ -75,6 +75,7 @@ class Gauge(_Chart, ValueIndicator):
     _spec = param.Dict(doc="""The ECharts gauge option dictionary.""")
 
     _linked_properties = ValueIndicator._linked_properties
+    _model_props = ('disabled', 'height', 'width')
 
     # Only the computed series goes to the browser, not a second set of inputs.
     _rename = dict.fromkeys((
@@ -86,6 +87,10 @@ class Gauge(_Chart, ValueIndicator):
     def __init__(self, **params):
         super().__init__(**params)
         self._update_value_bounds()
+
+    @property
+    def _linkable_params(self) -> list[str]:
+        return [p for p in super()._linkable_params if not p.startswith('_')]
 
     @param.depends('bounds', watch=True)
     def _update_value_bounds(self):

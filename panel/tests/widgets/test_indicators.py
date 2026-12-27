@@ -145,6 +145,23 @@ def test_gauge_bounds():
         dial.value = 100
 
 
+def test_gauge_layout_properties(document):
+    gauge = Gauge()
+    model = gauge.get_root(document)
+    assert not {'disabled', 'height', 'width'}.intersection(model.data.properties())
+    gauge.param.update(disabled=True, height=230, width=320)
+    assert model.disabled
+    assert (model.height, model.width) == (230, 320)
+    gauge.disabled = False
+    assert not model.disabled
+
+
+def test_gauge_linkable_params():
+    gauge = Gauge()
+    assert 'width' in gauge._linkable_params
+    assert not {'_dark', '_spec'}.intersection(gauge._linkable_params)
+
+
 def test_gauge_creation():
     gauge = Gauge(label="Test", value=50, bounds=(0, 100))
     assert gauge.value == 50

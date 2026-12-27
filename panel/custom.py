@@ -289,7 +289,7 @@ class ReactiveESMMetaclass(ReactiveMetaBase):
             state.curdoc and state.curdoc.session_context and state._connected.get(state.curdoc, None)
         )
         mcs._data_model = construct_data_model(
-            mcs, name=model_name, ignore=ignored, extras={'esm_constants': param.Dict}
+            mcs, name=model_name, ignore=[*ignored, *mcs._model_props], extras={'esm_constants': param.Dict}
         )
 
 
@@ -336,6 +336,9 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
     '''
 
     _bokeh_model = _BkReactiveESM
+
+    # Parameters that must use an existing Bokeh property rather than shadow it in data.
+    _model_props: t.ClassVar[tuple[str, ...]] = ()
 
     _esm_child_params: t.ClassVar[tuple[dict[str, param.Parameter], tuple[str, ...]] | None] = None
 
@@ -602,7 +605,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                 popped.append(k)
                 if viewable and mapping.get(k, "") is not None:
                     children.append(k)
-            elif k in ignored:
+            elif k in ignored or k in cls._model_props:
                 # The model is named after the class, the name parameter
                 # is neither an ESM nor a data model property.
                 if k == 'name':
@@ -825,7 +828,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         model_msg, data_msg, data_resets = {}, {}, {}
         spec = type(self)._esm_spec()
         for prop, value in msg.items():
-            if prop in _ESM_MODEL_PROPERTIES:
+            if prop in _ESM_MODEL_PROPERTIES or prop in self._model_props:
                 model_msg[prop] = value
                 continue
             elif prop in model.children:
@@ -860,6 +863,8 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         prev_changing = self._changing.get(ref, [])
         try:
             with _batch_update() as outermost, hold(doc):
+                if isinstance(self, _BundledJSComponent) and isinstance(model.esm, ESMBundle):
+                    self._include_optional_files(model.esm, data_msg.get)
                 changing = []
                 # The children live on the data model, so that is what is
                 # frozen, with the resolved child models, for the document to
@@ -1048,15 +1053,10 @@ class _BundledJSComponent(JSComponent):
                 continue
             mime, flag = spec
             if enabled(flag):
-                asset = cls._bundle.parent / name
+                asset = pathlib.Path(cls._bundle_path or cls._bundle).parent / name
                 url = _inline_bundle_file(asset, mime, asset.stat().st_mtime_ns)
                 if bundle.files.get(name) != url:
                     bundle.files[name] = url
-
-    def _update_model(self, events, msg, root, model, doc, comm):
-        if isinstance(model.esm, ESMBundle):
-            self._include_optional_files(model.esm, msg.get)
-        super()._update_model(events, msg, root, model, doc, comm)
 
     @classmethod
     def _bundle_owner(cls):

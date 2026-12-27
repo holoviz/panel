@@ -9,6 +9,7 @@ from threading import Event
 from urllib.parse import urljoin
 
 import bokeh
+import param
 import pytest
 
 from bokeh.document import Document
@@ -382,14 +383,37 @@ def test_optional_bundle_file(document, autoreload):
     with set_resource_mode('inline'), config.set(autoreload=autoreload):
         pane = ECharts()
         model = pane.get_root(document)
+        document.add_root(model)
         assert model.esm.files == {}
+        changes = []
+        document.on_change(lambda event: changes.append((event.attr, model.data._gl)))
         pane.object = {'grid3D': {}}
+        assert ('files', True) in changes
         assert model.esm.files['echarts-gl.js'].startswith('data:text/javascript;base64,')
         assert ECharts({'globe': {}}).get_root(document).esm is model.esm
         assert Gauge().get_root(document).esm is model.esm
         pane.object = {}
         assert not model.data._gl
         assert ECharts().get_root(Document()).esm.files == {}
+
+
+def test_optional_file_relative_to_resolved_bundle(tmp_path, document):
+    class Local(_BundledJSComponent):
+        use_plugin = param.Boolean(default=False)
+        _bundle = tmp_path / 'original' / 'local.bundle.js'
+        _bundle_files = {'plugin.js': ('text/javascript', 'use_plugin')}
+
+        @classmethod
+        def _resolve_bundle_path(cls):
+            return tmp_path / 'local.bundle.js'
+
+    (tmp_path / 'local.bundle.js').write_text('export function render() {}', encoding='utf-8')
+    (tmp_path / 'plugin.js').write_bytes(b'js')
+    with set_resource_mode('inline'):
+        component = Local()
+        model = component.get_root(document)
+        component.use_plugin = True
+        assert model.esm.files == {'plugin.js': 'data:text/javascript;base64,anM='}
 
 
 def test_inline_bundle_files(tmp_path, document):
