@@ -679,6 +679,11 @@ def test_discrete_slider_formatter_applies_to_dates():
     assert discrete_slider.labels == ['<b>on 2024-01-01</b>', '<b>on 2024-02-01</b>']
 
 
+def test_discrete_slider_invalid_number_format_raises():
+    with pytest.raises(TypeError, match='not enough arguments'):
+        DiscreteSlider(options=[0.5, 1], formatter='%.2f to %.2f')
+
+
 def test_discrete_slider_options_dict(document, comm):
     options = {'0.1': 0.1, '1': 1, '10': 10, '100': 100}
     discrete_slider = DiscreteSlider(label='DiscreteSlider', value=1,
