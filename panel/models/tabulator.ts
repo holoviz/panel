@@ -1230,6 +1230,8 @@ export class DataTabulatorView extends HTMLBoxView {
     if (table == null) {
       return
     }
+    // `expanded` and `children` often change together, so wait until both did.
+    await Promise.resolve()
     await this.build_child_views()
     if (table !== this.tabulator) {
       return
@@ -1244,6 +1246,11 @@ export class DataTabulatorView extends HTMLBoxView {
     }
   }
 
+  /** Like `has_finished` but ignores the row content, which may only finish once it is drawn. */
+  _table_finished(): boolean {
+    return this._has_finished && (!this.is_layout_root || (this as any)._layout_computed)
+  }
+
   _render_row(row: any, resize: boolean = true): void {
     const index = row._row?.data._index
     if (!as_set(this.model.expanded).has(index)) {
@@ -1256,10 +1263,11 @@ export class DataTabulatorView extends HTMLBoxView {
     }
     const table = this.tabulator
     schedule_when(() => {
-      if (table !== this.tabulator) {
+      const rowEl = row.getElement()
+      // The row or its content may have been replaced since this was scheduled.
+      if (table !== this.tabulator || !rowEl || model !== this.get_child(index)) {
         return
       }
-      const rowEl = row.getElement()
       const neg_margin = rowEl.style.paddingLeft ? `-${rowEl.style.paddingLeft}` : "0"
       const prev_child = rowEl.children[rowEl.children.length-1]
       let viewEl
@@ -1282,7 +1290,7 @@ export class DataTabulatorView extends HTMLBoxView {
         this._update_children()
         this.resize_table()
       }
-    }, () => this.has_finished())
+    }, () => this._table_finished())
   }
 
   resize_table(): void {

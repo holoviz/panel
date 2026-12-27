@@ -2488,7 +2488,7 @@ class Tabulator(BaseTable):
 
     def _get_children(self):
         if self.row_content is None or self.value is None:
-            return {}, [], []
+            return {}, []
         df = self._processed
         if is_indexless(df):
             return self._get_indexless_children(df)
@@ -2514,23 +2514,21 @@ class Tabulator(BaseTable):
         else:
             expanded = []
             for i in self.expanded:
+                if i >= len(self.value):
+                    continue
                 idx = self.value.index[i]
-                if idx in self._indexed_children:
-                    child = self._indexed_children[idx]
-                else:
-                    child = self._get_row_content_panel(self.value.iloc[i])
                 try:
                     loc = df.index.get_loc(idx)
                 except KeyError:
                     continue
+                if idx in self._indexed_children:
+                    child = self._indexed_children[idx]
+                else:
+                    child = self._get_row_content_panel(self.value.iloc[i])
                 expanded.append(loc)
                 indexed_children[idx] = children[loc] = child
-        removed = [
-            child for idx, child in self._indexed_children.items()
-            if idx not in indexed_children
-        ]
         self._indexed_children = indexed_children
-        return children, removed, expanded
+        return children, expanded
 
     def _get_indexless_children(self, df):
         """
@@ -2558,23 +2556,17 @@ class Tabulator(BaseTable):
             expanded = []
             locs = {idx: i for i, idx in enumerate(positions)}
             for idx in self.expanded:
-                if idx >= len(self.value):
+                if idx not in locs:
                     continue
                 elif idx in self._indexed_children:
                     child = self._indexed_children[idx]
                 else:
                     child = self._get_row_content_panel(row_dict(self.value, idx))
-                if idx not in locs:
-                    continue
                 loc = locs[idx]
                 expanded.append(loc)
                 indexed_children[idx] = children[loc] = child
-        removed = [
-            child for idx, child in self._indexed_children.items()
-            if idx not in indexed_children
-        ]
         self._indexed_children = indexed_children
-        return children, removed, expanded
+        return children, expanded
 
     def _get_model_children(self, doc, root, parent, comm=None):
         ref = root.ref['id']
@@ -2589,21 +2581,28 @@ class Tabulator(BaseTable):
         return models
 
     def _update_children(self, *events):
-        page_event = all(e.name in ('page', 'page_size', 'pagination', 'sorters') for e in events)
-        if (page_event and self.pagination != 'remote'):
+        page_event = events and all(e.name in ('page', 'page_size', 'sorters') for e in events)
+        if page_event and self.pagination != 'remote':
             return
         for event in events:
-            if event.name == 'value' and self._indexes_changed(event.old, event.new):
-                self.expanded = []
-                self._indexed_children.clear()
+            if event.name == 'value' and event.type == 'triggered' and self._updating:
+                # _stream updates the children once it has processed the new rows
                 return
+            elif event.name == 'value' and self._indexes_changed(event.old, event.new):
+                self._indexed_children.clear()
+                self.expanded = []
             elif event.name == 'row_content':
                 self._indexed_children.clear()
-        self._child_panels, removed, expanded = self._get_children()
+        if not self._models:
+            return
+        old = self._child_panels
+        self._child_panels, expanded = self._get_children()
+        changed = self._child_panels != old
+        removed = set(old.values()) - set(self._child_panels.values())
         for ref, (m, _) in self._models.copy().items():
             msg = {'expanded': expanded}
-            if not self.embed_content or any(e.name == 'row_content' for e in events):
-                root, doc, comm = state._views[ref][1:]
+            if changed and (view := self._get_live_view(ref)):
+                _, root, doc, comm = view
                 for child_panel in removed:
                     child_panel._cleanup(root)
                 msg['children'] = self._get_model_children(doc, root, m, comm)
@@ -2629,6 +2628,7 @@ class Tabulator(BaseTable):
         super()._stream(stream, rollover)
         self._update_style()
         self._update_selectable()
+        self._update_children()
 
     def stream(self, stream_value, rollover=None, reset_index=True, follow=True):
         for ref, (model, _) in self._models.copy().items():
@@ -2745,6 +2745,9 @@ class Tabulator(BaseTable):
         self._update_selected()
         self._update_style(recompute)
         self._update_selectable()
+        if not any(e.obj is self and e.name in self._content_params for e in events):
+            # Filters added with add_filter do not trigger _update_children
+            self._update_children()
 
     def _update_selectable(self):
         selectable = self._get_selectable()
@@ -2940,7 +2943,7 @@ class Tabulator(BaseTable):
         )
         model = super()._get_model(doc, root, parent, comm)
         root = root or model
-        self._child_panels, removed, expanded = self._get_children()
+        self._child_panels, expanded = self._get_children()
         model.expanded = expanded
         model.children = self._get_model_children(doc, root, parent, comm)
         self._link_props(model, ['page', 'sorters', 'expanded', 'filters', 'page_size'], doc, root, comm)

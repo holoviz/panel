@@ -957,6 +957,25 @@ def test_tabulator_row_content(frame, embed_content, document, comm):
     assert model.children[0].text == '&lt;p&gt;C&lt;/p&gt;\n'
 
 
+@pytest.mark.parametrize('embed_content', [True, False])
+def test_tabulator_row_content_matches_rows(frame, embed_content, document, comm):
+    table = Tabulator(
+        frame, row_content=lambda row: row['int'], embed_content=embed_content,
+        expanded=[0, 2], pagination='remote', page_size=2
+    )
+    model = table.get_root(document, comm)
+
+    table.page = 2
+    assert model.expanded == [0]
+    assert {i: child.text for i, child in model.children.items()} == {0: '&lt;pre&gt;3&lt;/pre&gt;'}
+
+    table.pagination = None
+    table.add_filter([2, 3], 'int')
+    assert model.expanded == [1]
+    assert model.children[1].text == '&lt;pre&gt;3&lt;/pre&gt;'
+    assert len(model.children) == (2 if embed_content else 1)
+
+
 # Param integration
 
 def test_tabulator_from_param(backend):
