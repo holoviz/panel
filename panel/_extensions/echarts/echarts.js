@@ -6,6 +6,11 @@ const cleanup = new WeakMap()
 
 function loadGL(model) {
   if (!glReady) {
+    const canvas = document.createElement("canvas")
+    const context = canvas.getContext("webgl") || canvas.getContext("experimental-webgl")
+    if (!context) return null
+    // Browsers limit the number of live contexts per page.
+    context.getExtension("WEBGL_lose_context")?.loseContext()
     const url = model.esm.files?.["echarts-gl.js"] ?? new URL("./echarts-gl.js", import.meta.url).href
     glReady = import(url).then(module => module.default(echarts)).catch(error => {
       glReady = null
@@ -122,7 +127,15 @@ export function render({model, el, view}) {
     // Panel updates object and its GL resource in the same patch.
     await Promise.resolve()
     if (current !== revision || removed) return
-    if (model._gl) await loadGL(model)
+    if (model._gl) {
+      const ready = loadGL(model)
+      if (!ready) {
+        dispose()
+        el.textContent = "This browser can't draw this chart: WebGL is unavailable"
+        return
+      }
+      await ready
+    }
     if (removed || current !== revision || !el.clientWidth || !el.clientHeight) return
     const next = chartTheme(model, el)
     if (!chart || renderer !== model.renderer || theme !== next || gl !== !!model._gl) {
@@ -132,6 +145,7 @@ export function render({model, el, view}) {
       dispose()
       theme = next
       renderer = model.renderer
+      el.replaceChildren()
       chart = echarts.init(el, theme, {renderer})
       if (base) chart.setOption(base, {silent: true, lazyUpdate: true})
       listen()

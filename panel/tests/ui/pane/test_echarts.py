@@ -8,6 +8,7 @@ from playwright.sync_api import expect
 import panel as pn
 
 from panel.pane import ECharts
+from panel.tests.ui.webgl import browser as browser
 from panel.tests.util import serve_component, wait_until
 from panel.widgets.indicators import Gauge
 
@@ -587,6 +588,31 @@ def test_gl_lazy_update(page):
     page.get_by_role('button', name='3D').click()
     page.wait_for_function(f'window.chart.getOption()?.grid3D && !{GL_CONTEXT}.isContextLost()')
     assert len(urls) == 1
+
+
+def test_gl_unavailable(page):
+    page.add_init_script("""
+        const getContext = HTMLCanvasElement.prototype.getContext
+        HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+            if (type.includes('webgl')) return null
+            return getContext.call(this, type, ...args)
+        }
+    """)
+    pane = surface()
+    pane.options = {'notMerge': True}
+    toggle = pn.widgets.Toggle(label='2D')
+    toggle.param.watch(lambda event: pane.param.update(object=BAR if event.new else SURFACE), 'value')
+    serve_component(page, pn.Column(toggle, pane))
+
+    message = page.get_by_text("This browser can't draw this chart: WebGL is unavailable")
+    expect(message).to_be_visible()
+    button = page.get_by_role('button', name='2D')
+    button.click()
+    page.wait_for_function('window.chart?.getOption()?.series?.[0]?.type === "bar"')
+    expect(message).to_have_count(0)
+    button.click()
+    expect(message).to_be_visible()
+    expect(page.locator('canvas')).to_have_count(0)
 
 
 def test_gl_offline(page, tmp_path):
