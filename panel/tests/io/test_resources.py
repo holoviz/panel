@@ -1,3 +1,4 @@
+import base64
 import os
 import re
 
@@ -27,6 +28,7 @@ from panel.io.resources import (
 from panel.io.state import set_curdoc, state
 from panel.layout import FloatPanel, GridStack, Swipe
 from panel.models.tabulator import TABULATOR_VERSION
+from panel.pane import Vizzu
 from panel.theme.native import Native
 from panel.util import edit_readonly
 from panel.widgets import Button
@@ -295,6 +297,62 @@ def test_resources_reactive_html_inline(document):
         base = DIST_DIR / 'bundled/notificationarea/notyf@3'
         assert (base / 'notyf.min.js').read_text(encoding='utf-8') in resources.js_raw
         assert (base / 'notyf.min.css').read_text(encoding='utf-8') in resources.css_raw
+
+
+@pytest.mark.parametrize('autoreload', [False, True])
+def test_vizzu_server(server_document, autoreload):
+    with config.set(autoreload=autoreload):
+        model = Vizzu().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm.split('?')[0] == './static/extensions/panel/vizzu.bundle.js'
+    assert not model.importmap
+    assert 'files' not in model.data.esm_constants
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_vizzu_save(mode, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    output = StringIO()
+    Vizzu().save(output, resources=mode)
+    html = output.getvalue()
+    assert (f'{CDN_DIST}vizzu.bundle.js' in html) == (mode == 'cdn')
+    wasm = base64.b64encode((DIST_DIR / 'cvizzu.wasm').read_bytes()).decode('ascii')
+    assert (wasm in html) == (mode == 'inline')
+    assert '/panel-preview/static/extensions/panel/vizzu.bundle' not in html
+    assert 'vizzu@' not in html
+
+
+def test_vizzu_notebook(document, comm, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    with config.set(inline=False):
+        model = Vizzu().get_root(document, comm)
+    assert model.bundle == 'url'
+    assert model.esm == '/panel-preview/static/extensions/panel/vizzu.bundle.js'
+    assert 'files' not in model.data.esm_constants
+
+
+def test_inline_bundle_files(tmp_path):
+    class Local(_BundledJSComponent):
+        _bundle = tmp_path / 'local.bundle.js'
+        _bundle_files = {'a.wasm': 'application/wasm', 'b.js': 'text/javascript'}
+        _constants = {'title': 'Chart'}
+
+    Local._bundle.write_text('export function render() {}', encoding='utf-8')
+    wasm = tmp_path / 'a.wasm'
+    wasm.write_bytes(b'first')
+    (tmp_path / 'b.js').write_bytes(b'js')
+    with set_resource_mode('inline'):
+        constants = Local().get_root().data.esm_constants
+        assert constants['title'] == 'Chart'
+        assert constants['files'] == {
+            'a.wasm': 'data:application/wasm;base64,Zmlyc3Q=',
+            'b.js': 'data:text/javascript;base64,anM=',
+        }
+        assert Local().get_root().data.esm_constants['files']['a.wasm'] is constants['files']['a.wasm']
+        mtime = wasm.stat().st_mtime + 1
+        wasm.write_bytes(b'second')
+        os.utime(wasm, (mtime, mtime))
+        assert Local().get_root().data.esm_constants['files']['a.wasm'].endswith('c2Vjb25k')
 
 
 def test_swipe_server(server_document):

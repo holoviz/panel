@@ -2,6 +2,14 @@
 
 Welcome to the Upgrade Guide for Panel! When we make backward-incompatible changes, we will provide a detailed guide on how you can update your application to be compatible with the latest changes.
 
+## Version 1.13
+
+### Vizzu
+
+Panel now loads Vizzu on demand. You can remove `'vizzu'` from `pn.extension()`. Existing calls, including `jslink` and JavaScript callbacks such as `target.tooltip = source.value`, still work.
+
+If you access the underlying Bokeh model directly, use `model.data._source` and `model.data._columns` instead of `model.source` and `model.columns`. The pane uses a `JSComponent` instead of `VizzuChart` and no longer sets `window.Vizzu`.
+
 ## Version 1.11
 
 Panel 1.11 makes pandas an optional dependency, lets the data components work with any DataFrame library supported by [Narwhals](https://narwhals-dev.github.io/narwhals/), and speeds up how updates and resources reach the browser. Most applications need no changes, but the sections below describe the changes in behavior you may notice.

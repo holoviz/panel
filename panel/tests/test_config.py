@@ -256,6 +256,12 @@ def extension(monkeypatch):
         yield panel_extension
 
 
+def test_vizzu_extension_is_noop(extension, caplog):
+    extension('vizzu')
+    assert 'vizzu' not in extension._loaded_extensions
+    assert 'vizzu' not in caplog.text
+
+
 def test_extension_repeated_across_documents(extension, monkeypatch):
     applied = []
     monkeypatch.setattr(extension, '_apply_signatures', lambda self: applied.append(True))

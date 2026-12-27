@@ -37,6 +37,8 @@ class ESMBundle(Model):
 
 class ReactiveESM(HTMLBox):
 
+    _data_aliases = bp.List(bp.String)
+
     _defs = bp.List(bp.Any)
 
     css_bundle = bp.Nullable(bp.String)
@@ -65,6 +67,11 @@ class ReactiveESM(HTMLBox):
     __javascript_raw__ = [
         f"{config.npm_cdn}/es-module-shims@^1.10.0/dist/es-module-shims.min.js"
     ]
+
+    def js_on_change(self, event, *callbacks):
+        if event in self._data_aliases and event not in self.properties():
+            event = f'change:{event}'
+        super().js_on_change(event, *callbacks)
 
     @classproperty
     def __javascript__(cls):

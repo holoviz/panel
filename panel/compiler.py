@@ -29,6 +29,7 @@ from .io.resources import CDN_DIST, RESOURCE_URLS
 from .layout.float import FloatPanel
 from .layout.gridstack import GridStack
 from .layout.swipe import Swipe
+from .pane.vizzu import Vizzu
 from .reactive import ReactiveHTML
 from .template.base import BasicTemplate
 from .theme import Design
@@ -37,7 +38,7 @@ from .util import _descendents
 BASE_DIR = pathlib.Path(__file__).parent
 BUNDLE_DIR = pathlib.Path(__file__).parent / 'dist' / 'bundled'
 LICENSE_DIR = BUNDLE_DIR / 'licenses'
-ESM_COMPONENTS = (FloatPanel, GridStack, Swipe)
+ESM_COMPONENTS = (FloatPanel, GridStack, Swipe, Vizzu)
 
 # npm mandates no filename for license text, so each conventional spelling is
 # tried in turn.
@@ -517,6 +518,12 @@ def bundle_themes(verbose=False, external=True, download_list=None):
     for design_css in glob.glob(str(BASE_DIR / 'theme' / 'css' / '*.css')):
         shutil.copyfile(design_css, theme_bundle_dir / os.path.basename(design_css))
 
+def register_component_licenses(components):
+    for component in components:
+        for url in component._importmap.get('imports', {}).values():
+            _register_license(url)
+
+
 def bundle_models(verbose=False, external=True, download_list=None):
     for imp in panel_extension._imports.values():
         if imp.startswith('panel.models'):
@@ -525,9 +532,7 @@ def bundle_models(verbose=False, external=True, download_list=None):
     if not external:
         return
 
-    for component in ESM_COMPONENTS:
-        for url in component._importmap.get('imports', {}).values():
-            _register_license(url)
+    register_component_licenses(ESM_COMPONENTS)
 
     # Extract Model dependencies
     js_files, css_files, resource_files = {}, {}, {}

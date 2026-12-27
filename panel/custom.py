@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib
 import inspect
@@ -38,7 +39,6 @@ from .models import (
 )
 from .models.esm import DataEvent, ESMBundle, ESMEvent
 from .models.reactive_html import DOMEvent
-from .pane.base import PaneBase  # noqa
 from .reactive import (  # noqa
     Reactive, ReactiveCustomBase, ReactiveHTML, ReactiveMetaBase,
     drop_default_properties,
@@ -48,7 +48,6 @@ from .util.checks import import_available
 from .viewable import (  # noqa
     Child, Children, Layoutable, Viewable, Viewer, is_viewable_param,
 )
-from .widgets.base import WidgetBase  # noqa
 
 if t.TYPE_CHECKING:
     from collections.abc import (
@@ -106,6 +105,11 @@ def _read_esm_source(path: pathlib.Path) -> str:
     source = textwrap.dedent(path.read_text(encoding='utf-8'))
     _ESM_SOURCES[key] = (mtime, source)
     return source
+
+
+@lru_cache(maxsize=16)
+def _inline_bundle_file(path: pathlib.Path, mime: str, mtime_ns: int) -> str:
+    return f'data:{mime};base64,{base64.b64encode(path.read_bytes()).decode("ascii")}'
 
 
 def _is_external(key: str, externals: list[str] | set[str]) -> bool:
@@ -526,7 +530,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
     @classmethod
     def _render_esm(cls, compiled: bool | t.Literal['compiling'] = True, server: bool = False):
-        esm_path = cls._esm_path(compiled=compiled is True)
+        esm_path = cls._esm_path(compiled=compiled)
         if esm_path:
             if esm_path == cls._bundle_path and cls.__module__ in sys.modules and server:
                 # Generate relative path to handle apps served on subpaths
@@ -1020,6 +1024,7 @@ class _BundledJSComponent(JSComponent):
     __abstract = True
 
     _bundle: t.ClassVar[pathlib.Path]
+    _bundle_files: t.ClassVar[dict[str, str]] = {}
     _esm_css: t.ClassVar[str | None] = None
 
     @classmethod
@@ -1030,9 +1035,16 @@ class _BundledJSComponent(JSComponent):
     @classmethod
     def _resolve_bundle_path(cls):
         bundle = vars(cls._bundle_owner()).get('_bundle')
-        if bundle and bundle.is_file() and not config.autoreload:
+        if bundle and bundle.is_file() and (cls._bundle_files or not config.autoreload):
             return bundle
         return None
+
+    @classmethod
+    def _esm_path(cls, compiled=True):
+        # Browsers cannot resolve esbuild file imports, even in dev mode.
+        if cls._bundle_files and compiled is False:
+            compiled = True
+        return super()._esm_path(compiled)
 
     @classmethod
     def _notebook_bundle_url(cls, esm_path):
@@ -1065,6 +1077,12 @@ class _BundledJSComponent(JSComponent):
             cdn = props['esm'].startswith(CDN_DIST)
             if cdn:
                 props['bundle'] = 'url'
+            elif self._bundle_files:
+                files = {}
+                for name, mime in self._bundle_files.items():
+                    path = self._bundle.parent / name
+                    files[name] = _inline_bundle_file(path, mime, path.stat().st_mtime_ns)
+                props['data'].esm_constants = {**self._constants, 'files': files}
             if styles := self._bundle_css:
                 props['css_bundle'] = props['esm'].removesuffix('.js') + '.css' if cdn else _read_esm_source(styles[0])
         return props
@@ -1246,3 +1264,8 @@ class AnyWidgetComponent(ReactComponent):
         props = super()._get_properties(doc)
         del props['use_shadow_dom']
         return props
+
+
+# Panes and widgets can themselves subclass JSComponent.
+from .pane.base import PaneBase as PaneBase
+from .widgets.base import WidgetBase as WidgetBase

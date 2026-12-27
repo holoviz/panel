@@ -15,6 +15,7 @@ from panel.io.resources import CDN_DIST
 from panel.layout.float import DOMPURIFY_VERSION, JSPANEL_VERSION, FloatPanel
 from panel.layout.gridstack import GRIDSTACK_VERSION, GridStack
 from panel.models.tabulator import TABULATOR_VERSION
+from panel.pane.vizzu import VIZZU_VERSION, Vizzu
 from panel.theme.bootstrap import Bootstrap
 
 NPM_CDN = config.npm_cdn.rstrip('/')
@@ -260,6 +261,7 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     compiler.bundle_templates(download_list=download_list)
     compiler.bundle_themes(download_list=download_list)
 
+    assert f'vizzu@{VIZZU_VERSION}' in compiler._LICENSE_SOURCES
     assert f'gridstack@{GRIDSTACK_VERSION}' in compiler._LICENSE_SOURCES
     assert f'jspanel4@{JSPANEL_VERSION}' in compiler._LICENSE_SOURCES
     assert f'dompurify@{DOMPURIFY_VERSION}' in compiler._LICENSE_SOURCES
@@ -267,6 +269,12 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     # A stale entry is as bad as a missing one, since it pins a version that
     # nothing is bundled from any more.
     assert set(compiler.LICENSE_PACKAGES.values()) <= set(compiler._LICENSE_SOURCES)
+
+
+def test_vizzu_bundle_matches_license_version():
+    source, dependencies = extract_dependencies(Vizzu)
+    assert dependencies['vizzu'] == VIZZU_VERSION
+    assert source == Vizzu._esm.read_text(encoding='utf-8')
 
 
 def test_gridstack_bundle_matches_license_version():

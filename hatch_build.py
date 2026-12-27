@@ -49,12 +49,16 @@ def bundle_resources():
         print(f"{GREEN}[PANEL]{RESET} Failed bundling custom model resources", flush=True)
         raise e
 
-def build_component_bundles():
+def build_component_bundles(lite=False):
     sys.path.insert(0, str(BASE_DIR))
-    from panel.compiler import ESM_COMPONENTS
+    from panel import compiler
 
     bundles = defaultdict(list)
-    for component in ESM_COMPONENTS:
+    components = [c for c in compiler.ESM_COMPONENTS if not lite or c._bundle_files]
+    if lite and not (compiler.LICENSE_DIR / "index.json").exists():
+        compiler.register_component_licenses(components)
+        compiler.write_license_index(compiler.bundle_licenses())
+    for component in components:
         bundles[component._bundle].append(component)
     build_bundles(bundles)
 
@@ -97,9 +101,11 @@ def build_bundles(bundles):
             errors += 1
         # compile_components reports some build failures on stdout without
         # signalling them in its return value, so check the artifact itself.
-        if not (bundle.is_file() and bundle.stat().st_size):
-            print(f"{RED}[PANEL]{RESET} {bundle} was not written", flush=True)
-            errors += 1
+        assets = [bundle.parent / name for c in components for name in getattr(c, '_bundle_files', {})]
+        for path in [bundle, *assets]:
+            if not (path.is_file() and path.stat().st_size):
+                print(f"{RED}[PANEL]{RESET} {path} was not written", flush=True)
+                errors += 1
     reset_stdout()
 
     if errors:
@@ -138,7 +144,10 @@ class BuildHook(BuildHookInterface):
 
         validate_js_version(self.metadata.version)
 
-        if "PANEL_LITE" not in os.environ:
+        if "PANEL_LITE" in os.environ:
+            # File imports need esbuild even in a source-only Pyodide wheel.
+            build_component_bundles(lite=True)
+        else:
             build_models()
             bundle_resources()
             build_component_bundles()

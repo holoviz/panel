@@ -863,6 +863,7 @@ export namespace ReactiveESM {
   export type Attrs = p.AttrsOf<Props>
 
   export type Props = HTMLBox.Props & {
+    _data_aliases: p.Property<string[]>
     _defs: p.Property<any[]>
     css_bundle: p.Property<string | null>
     bundle: p.Property<string | null>
@@ -899,6 +900,17 @@ export class ReactiveESM extends HTMLBox {
 
   override initialize(): void {
     super.initialize()
+    for (const name of this._data_aliases) {
+      if (name in this || !(name in this.data.properties)) {
+        continue
+      }
+      // Like Bokeh aliases, these share a change signal but aren't serialized twice.
+      Object.defineProperty(this.properties, name, {get: () => this.data.properties[name]})
+      Object.defineProperty(this, name, {
+        get: () => this.data[name],
+        set: (value) => { this.data[name] = value },
+      })
+    }
     this.model_proxy = new Proxy(this, {
       get: init_model_getter,
       set: init_model_setter,
@@ -1232,6 +1244,7 @@ export class ReactiveESM extends HTMLBox {
   static {
     this.prototype.default_view = ReactiveESMView
     this.define<ReactiveESM.Props>(({Any, Array, Bool, Nullable, Or, Ref, Str}) => ({
+      _data_aliases: [ Array(Str),        [] ],
       _defs:       [ Array(Any),          [] ],
       css_bundle:  [ Nullable(Str),     null ],
       bundle:      [ Nullable(Str),     null ],
