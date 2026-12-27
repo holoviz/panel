@@ -27,6 +27,19 @@
   inset: 0 -10px;
 }
 
+.swipe-container .slider:focus-visible {
+  outline: none;
+}
+
+.swipe-container .slider:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0 -4px;
+  outline: 2px solid Highlight;
+  outline-offset: -3px;
+  box-shadow: inset 0 0 0 4px white;
+}
+
 .swipe-container .inner {
   width: 100%;
   height: 100%;

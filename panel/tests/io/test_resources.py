@@ -25,7 +25,7 @@ from panel.io.resources import (
     stylesheet_scope,
 )
 from panel.io.state import set_curdoc, state
-from panel.layout import FloatPanel, GridStack
+from panel.layout import FloatPanel, GridStack, Swipe
 from panel.models.tabulator import TABULATOR_VERSION
 from panel.theme.native import Native
 from panel.util import edit_readonly
@@ -295,6 +295,23 @@ def test_resources_reactive_html_inline(document):
         base = DIST_DIR / 'bundled/notificationarea/notyf@3'
         assert (base / 'notyf.min.js').read_text(encoding='utf-8') in resources.js_raw
         assert (base / 'notyf.min.css').read_text(encoding='utf-8') in resources.css_raw
+
+
+def test_swipe_server(server_document):
+    model = Swipe().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm == './static/extensions/panel/swipe.bundle.js'
+    assert model.css_bundle is None
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_swipe_save(mode):
+    output = StringIO()
+    Swipe().save(output, resources=mode)
+    html = output.getvalue()
+    assert (f'{CDN_DIST}swipe.bundle.js' in html) == (mode == 'cdn')
+    assert ('swipe-container' in html) == (mode == 'inline')
+    assert 'swipe.bundle.css' not in html
 
 
 def test_floatpanel_server(server_document):

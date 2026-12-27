@@ -79,6 +79,20 @@ def test_swipe_resize_and_endpoints(page):
     wait_until(lambda: swipe.value == 0, page)
 
 
+def test_swipe_zero_width_keyboard_focus(page):
+    swipe = Swipe(Spacer(width=400, height=200), Spacer(width=400, height=200), slider_width=0)
+    serve_component(page, swipe)
+    slider = page.get_by_role('slider')
+    for key in ('Home', 'End'):
+        slider.press(key)
+        expect(slider).to_be_focused()
+        assert slider.evaluate('''el => {
+            const ring = getComputedStyle(el, '::after')
+            return ring.outlineStyle !== 'none' && parseFloat(ring.outlineOffset) < 0 &&
+                parseFloat(ring.left) < 0 && parseFloat(ring.right) < 0
+        }''')
+
+
 def test_swipe_fixed_width(page):
     before = Spacer(styles={'background': "red"}, height=400, width=800)
     after = Spacer(styles={'background': "green"}, height=400, width=800)
