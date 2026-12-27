@@ -186,6 +186,9 @@ class DiscretePlayer(PlayerBase, SelectBase):
             params['end'] = len(values) - 1
             if values and not isIn(self.value, values):
                 self.value = values[0]
+            if values:
+                # The model holds the index of the value, which depends on the options
+                params.setdefault('value', self.value)
             params['options'] = self.labels
         if 'value' in params:
             value = params['value']

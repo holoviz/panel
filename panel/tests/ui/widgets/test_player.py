@@ -5,7 +5,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect
 
 from panel.tests.util import serve_component, wait_until
-from panel.widgets import Player
+from panel.widgets import DiscretePlayer, Player
 
 pytestmark = pytest.mark.ui
 
@@ -113,6 +113,17 @@ def test_player_visible_loop_options(page):
     expect(page.locator(".reflect")).to_be_visible()
     expect(page.locator(".loop")).to_be_hidden()
     expect(page.locator(".once")).to_be_hidden()
+
+
+def test_discrete_player_reorder_options(page):
+    player = DiscretePlayer(options=['Jan', 'Feb', 'Mar'], value='Feb')
+    serve_component(page, player)
+
+    slider = page.locator('input[type="range"]')
+    expect(slider).to_have_value('1')
+
+    player.options = ['Dec', 'Mar', 'Jan', 'Feb']
+    expect(slider).to_have_value('3')
 
 
 def test_player_scale_buttons(page):
