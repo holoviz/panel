@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 try:
@@ -253,3 +254,55 @@ def test_deckgl_nested_path_columns_keep_row_structure_issue_3953(document, comm
     assert column.shape == (len(paths),)
     for row, path in zip(column, paths):
         assert np.array_equal(row, path)
+
+
+def _path_layer(kind, *paths):
+    data = [{'path': path} for path in paths]
+    return {'layers': [{'data': pd.DataFrame(data) if kind == 'dataframe' else data}]}
+
+
+@pytest.mark.parametrize('kind', ['records', 'dataframe'])
+@pytest.mark.parametrize('path', [
+    np.array([[0., 0.], [1., 5.]]),
+    np.array([[0., 0.], [1., 5.], [2., 2.]]),
+    [np.array([0., 0.]), np.array([1., 5.])],
+    [np.array([[0., 0.], [1., 5.]]), np.array([[2., 2.]])],
+], ids=['array', 'longer_array', 'list_of_arrays', 'ragged_polygon'])
+def test_deckgl_numpy_paths_are_sent_as_lists(document, comm, kind, path):
+    other = np.array([[2., 2.], [3., 3.]])
+    pane = DeckGL(_path_layer(kind, np.array([[0., 0.], [1., 1.]]), other))
+    model = pane.get_root(document, comm)
+    cds, = model.data_sources
+    assert list(cds.data['path']) == [[[0, 0], [1, 1]], [[2, 2], [3, 3]]]
+
+    pane.object = _path_layer(kind, path, other)
+
+    expected = path.tolist() if isinstance(path, np.ndarray) else [p.tolist() for p in path]
+    assert list(cds.data['path']) == [expected, [[2, 2], [3, 3]]]
+
+
+@pytest.mark.parametrize('kind', ['records', 'dataframe'])
+def test_deckgl_unchanged_numpy_paths_are_not_resent(document, comm, kind):
+    path = np.array([[0., 0.], [1., 1.]])
+    pane = DeckGL(_path_layer(kind, path, path))
+    model = pane.get_root(document, comm)
+    cds, = model.data_sources
+    events = []
+    cds.on_change('data', lambda attr, old, new: events.append(new))
+
+    pane.object = dict(_path_layer(kind, path.copy(), path), initialViewState={'zoom': 5})
+
+    assert model.initialViewState == {'zoom': 5}
+    assert events == []
+
+
+def test_deckgl_update_numpy_coordinates_in_geometry(document, comm):
+    def spec(lat):
+        return {'layers': [{'data': [{'geometry': {'coordinates': np.array([0, lat])}}]}]}
+    pane = DeckGL(spec(1))
+    model = pane.get_root(document, comm)
+
+    pane.object = spec(2)
+
+    cds, = model.data_sources
+    assert list(cds.data['geometry']) == [{'coordinates': [0, 2]}]
