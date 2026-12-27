@@ -782,6 +782,50 @@ def test_filedropper_keyboard_upload_and_remove(page):
     wait_until(lambda: not widget.value and not widget.mime_type, page)
 
 
+def test_filedropper_browse_label(page):
+    widget = pn.widgets.FileDropper(label='Documents')
+    rename = pn.widgets.Button(label='Rename')
+    rename.on_click(lambda event: widget.param.update(name='Photos'))
+    serve_component(page, pn.Column(widget, rename))
+    browse = page.locator('.filepond--label-action')
+    expect(browse).to_have_accessible_name('Browse Documents')
+    page.get_by_role('button', name='Rename').click()
+    expect(browse).to_have_accessible_name('Browse Photos')
+
+
+def test_filedropper_enable_label(page):
+    widget = pn.widgets.FileDropper(label='Documents', disabled=True)
+    enable = pn.widgets.Button(label='Enable')
+    enable.on_click(lambda event: widget.param.update(disabled=False))
+    serve_component(page, pn.Column(widget, enable))
+    browse = page.locator('.filepond--label-action')
+    expect(browse).to_be_disabled()
+    page.get_by_role('button', name='Enable').click()
+    expect(browse).to_be_enabled()
+    expect(page.locator('input[type=file]')).to_be_attached()
+    with page.expect_file_chooser(timeout=5000):
+        page.get_by_text('Documents', exact=True).click()
+
+
+def test_filedropper_missing_browse_action(page):
+    widget = pn.widgets.FileDropper(label='Documents')
+    rename = pn.widgets.Button(label='Rename')
+    rename.jscallback(clicks='target.title = "Photos"; target.title = "Images"', args={'target': widget})
+    serve_component(page, pn.Column(widget, rename))
+    page.locator('.filepond--label-action').evaluate('el => el.remove()')
+    page.get_by_role('button', name='Rename').click()
+    expect(page.get_by_text('Images', exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize('limits', [{'max_file_size': ' 1KB '}, {'max_total_file_size': '1  KB'}])
+def test_filedropper_size_limit_whitespace(page, limits):
+    widget = pn.widgets.FileDropper(**limits)
+    serve_component(page, widget)
+    page.set_input_files('input[type=file]', {'name': 'a.txt', 'mimeType': 'text/plain', 'buffer': b'a' * 1000})
+    expect(page.locator('.filepond--file-status-main')).to_have_text('Upload complete', timeout=20000)
+    assert widget.value == {'a.txt': 'a' * 1000}
+
+
 def test_filedropper_pdf_preview_is_per_widget(page):
     with_preview = pn.widgets.FileDropper()
     without_preview = pn.widgets.FileDropper(previews=[])

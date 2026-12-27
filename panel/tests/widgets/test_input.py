@@ -345,12 +345,43 @@ def _chunk(widget, name, data, chunk=1, total=1, mime='text/plain'):
     ))
 
 
+def test_filedropper_name_updates_label(document, comm):
+    widget = FileDropper()
+    model = widget.get_root(document, comm=comm)
+    widget.name = 'Upload'
+    assert widget.label == model.data.title == 'Upload'
+
+
+def test_filedropper_width(document, comm):
+    widget = FileDropper(width=450)
+    model = widget.get_root(document, comm=comm)
+    assert 'width' not in model.data.properties()
+    assert model.width == 450
+    widget.width = 500
+    assert model.width == 500
+
+
 def test_filedropper_disabled(document, comm):
     widget = FileDropper(disabled=True)
     model = widget.get_root(document, comm=comm)
     assert model.disabled and 'disabled' not in model.data.properties()
     widget.disabled = False
     assert not model.disabled
+
+
+def test_filedropper_disabled_remove():
+    widget = FileDropper(multiple=True)
+    _chunk(widget, 'complete', b'a')
+    _chunk(widget, 'partial', b'b', total=2)
+    widget.disabled = True
+    for name in ('complete', 'partial'):
+        widget._handle_msg(dict(id=name, name=name, remove=True))
+    assert not widget._uploads
+    assert widget.value == {'complete': 'a'}
+    assert widget.mime_type == {'complete': 'text/plain'}
+    widget.disabled = False
+    widget._handle_msg(dict(id='complete', name='complete', remove=True))
+    assert not widget.value and not widget.mime_type
 
 
 def test_filedropper_interleaved_chunks():

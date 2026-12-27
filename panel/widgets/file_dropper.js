@@ -169,8 +169,8 @@ function options(model) {
     allowMultiple: model.multiple,
     disabled: model.disabled,
     maxFiles: model.max_files,
-    maxFileSize: model.max_file_size,
-    maxTotalFileSize: model.max_total_file_size,
+    maxFileSize: model.max_file_size?.replace(/\s/g, "") ?? null,
+    maxTotalFileSize: model.max_total_file_size?.replace(/\s/g, "") ?? null,
     stylePanelLayout: model.layout,
   }
 }
@@ -264,9 +264,16 @@ export function render({model, el}) {
   function updateLabel() {
     label.textContent = model.title
     label.hidden = !model.title
-    const browser = pond.element.querySelector(".filepond--browser")
-    if (browser) label.htmlFor = browser.id
-    const browse = pond.element.querySelector(".filepond--label-action")
+    // FilePond creates the file input asynchronously when enabled.
+    const dropLabel = pond.element.querySelector(".filepond--drop-label label")
+    if (!dropLabel) return
+    label.htmlFor = dropLabel.htmlFor
+    label.id = dropLabel.id + "-title"
+    const browse = dropLabel.querySelector(".filepond--label-action")
+    if (!browse) return
+    browse.id = dropLabel.id + "-browse"
+    if (model.title) browse.setAttribute("aria-labelledby", browse.id + " " + label.id)
+    else browse.removeAttribute("aria-labelledby")
     browse.tabIndex = model.disabled ? -1 : 0
     browse.setAttribute("aria-disabled", model.disabled)
   }

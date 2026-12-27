@@ -92,6 +92,9 @@ class FileDropper(_BundledJSComponent, Widget):
     multiple = param.Boolean(default=False, doc="""
         Whether to allow uploading multiple files.""")
 
+    name = param.String(default='', constant=False, doc="""
+        Alias for label.""")
+
     previews = param.ListSelector(default=["image", "pdf"],
         objects=["image", "pdf"], doc="""
         List of previews to enable in the FileDropper.
@@ -114,7 +117,7 @@ class FileDropper(_BundledJSComponent, Widget):
     _importmap = {'imports': {
         pkg: f'https://esm.sh/{pkg}@{version}' for pkg, version in FILEPOND_PACKAGES.items()
     }}
-    _model_props = ('disabled',)
+    _model_props = ('disabled', 'width')
     _rename = {'value': None}
     _stylesheets: t.ClassVar[list[str]] = [f'{CDN_DIST}css/filedropper.css']
 
@@ -166,6 +169,8 @@ class FileDropper(_BundledJSComponent, Widget):
             return
         if data.get('remove'):
             self._uploads.pop(uid, None)
+            if self.disabled:
+                return
             name = data.get('name')
             if isinstance(name, str) and name in self._files and self._files[name][0] == uid:
                 del self._files[name]
