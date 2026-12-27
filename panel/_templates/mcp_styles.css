@@ -1,0 +1,86 @@
+/* Fall back to sensible values when the host provides no style variables:
+     the spec requires Views to degrade gracefully rather than render unstyled.
+     Layered so the host's own variables, which the bridge injects unlayered,
+     always win regardless of where in <head> they land. */
+@layer pn-mcp-fallback {
+  :root {
+    color-scheme: light dark;
+    --color-background-primary: light-dark(#ffffff, #171717);
+    --color-text-primary: light-dark(#171717, #fafafa);
+    --color-text-secondary: light-dark(#525252, #a3a3a3);
+    --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  }
+}
+
+html,
+body {
+  background: var(--color-background-primary);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+}
+
+#pn-mcp-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 1rem;
+  box-sizing: border-box;
+  text-align: center;
+  background: var(--color-background-primary);
+  transition: opacity 150ms ease-out;
+}
+
+#pn-mcp-overlay[hidden] {
+  display: none;
+}
+
+#pn-mcp-overlay.pn-mcp-fading {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#pn-mcp-spinner {
+  width: 2rem;
+  height: 2rem;
+  border: 2px solid
+    color-mix(in srgb, var(--color-text-primary) 20%, transparent);
+  border-top-color: var(--color-text-primary);
+  border-radius: 50%;
+  animation: pn-mcp-spin 700ms linear infinite;
+}
+
+@keyframes pn-mcp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #pn-mcp-spinner {
+    animation-duration: 2s;
+  }
+}
+
+#pn-mcp-message {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  max-width: 34rem;
+  color: var(--color-text-secondary);
+}
+
+#pn-mcp-link {
+  font-size: 0.85rem;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+#pn-mcp-overlay.pn-mcp-error #pn-mcp-spinner {
+  display: none;
+}

@@ -1,6 +1,6 @@
 # Server Integrations
 
-These guides will cover how to integrate Panel applications with various external frameworks such as Django, FastAPI and Flask.
+These guides will cover how to integrate Panel applications with various external frameworks such as Django, FastAPI and Flask, and with AI chat clients through MCP Apps.
 
 ::::{grid} 1 3 3 3
 :gutter: 1 1 1 2
@@ -42,6 +42,13 @@ Discover to run Panel applications alongside an existing Flask server.
 :::
 
 
+:::{grid-item-card} MCP Apps
+:link: mcp_apps
+:link-type: doc
+
+Discover how to render Panel objects returned by FastMCP tools inside AI chat clients.
+:::
+
 ::::
 
 ```{toctree}
@@ -53,4 +60,5 @@ FastAPI
 FastAPI_Tornado
 flask
 Django
+mcp_apps
 ```
