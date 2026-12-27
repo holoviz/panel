@@ -11,8 +11,13 @@ function clean(value) {
 }
 
 function options(config) {
-  const {config: defaults, ...settings} = clean(config)
-  const result = {...defaults, ...settings}
+  let result = clean(config)
+  // Resolve all defaults before installing the sanitized content loaders.
+  while (result.config && typeof result.config === "object") {
+    const {config: defaults, ...settings} = result
+    result = {...defaults, ...settings}
+  }
+  delete result.config
   // jsPanel's default loaders insert the response as executable markup.
   for (const [key, url] of [["contentFetch", "resource"], ["contentAjax", "url"]]) {
     const option = result[key]
@@ -21,11 +26,19 @@ function options(config) {
     request.done = (response, target) => {
       const html = key === "contentAjax" ? response.responseText : response
       const fragment = DOMPurify.sanitize(html, {RETURN_DOM_FRAGMENT: true})
-      target.content.replaceChildren(request.urlSelector ? fragment.querySelector(request.urlSelector) : fragment)
+      const node = request.urlSelector ? fragment.querySelector(request.urlSelector) : fragment
+      if (node) target.content.replaceChildren(node)
+      else target.content.replaceChildren()
     }
     result[key] = request
   }
   return result
+}
+
+function activateControl(event) {
+  // jsPanel listens for pointerup, but keyboard activation only fires click.
+  const button = event.target.closest(".jsPanel-btn")
+  if (button && event.detail === 0) button.dispatchEvent(new PointerEvent("pointerup"))
 }
 
 export function render({model, el, view}) {
@@ -35,24 +48,42 @@ export function render({model, el, view}) {
     padding: "8px 30px 8px 8px", boxSizing: "border-box", height: "100%",
     display: "flex", flexDirection: "column",
   })
-  let panel
+  let panel, config
   let updating = false
   let moved = false
+  let pendingSize = false
   const observer = new ResizeObserver(() => {
-    if (!moved && panel?.status === "normalized" && panel.options.position) {
-      panel.reposition(panel.options.position)
-    }
+    layout()
     view.schedule_layout()
   })
   observer.observe(content)
   observer.observe(el)
+
+  function layout() {
+    if (panel?.status !== "normalized") return
+    const parent = view.parent?.model
+    if (panel.parentElement === el && parent) {
+      // Only an auto-sized parent needs a placeholder for the window.
+      const mode = parent.sizing_mode ?? ""
+      const rect = panel.getBoundingClientRect()
+      for (const axis of ["width", "height"]) {
+        const fixed = parent[axis] != null || mode.endsWith(axis) || mode.endsWith("both")
+        const size = fixed ? 0 : Math.ceil(rect[axis])
+        view.el.style.setProperty(`--float-${axis}`, `${size}px`)
+      }
+    }
+    // jsPanel may cache the initial dimensions before the header stylesheet loads.
+    panel.saveCurrentDimensions()
+    if (!panel.style.height || panel.style.height === "auto") panel.currentData.height = "auto"
+    if (!moved && panel.options.position) panel.reposition()
+  }
 
   function mount() {
     const children = model.get_child("objects")
     const wrappers = children.map((child, i) => {
       if (child.parentElement?.parentElement === content) return child.parentElement
       const item = document.createElement("div")
-      if (["stretch_both", "stretch_height"].includes(model.objects[i].sizing_mode)) {
+      if (["stretch_both", "stretch_height", "scale_both", "scale_height"].includes(model.objects[i].sizing_mode)) {
         item.style.flex = "1 1 0"
         item.style.minHeight = "0"
       }
@@ -66,11 +97,28 @@ export function render({model, el, view}) {
     return {
       at: model.position, my: model.position,
       offsetX: model.offsetx, offsetY: model.offsety,
+      ...(model.contained ? {minLeft: "0px", minTop: "0px"} : {}),
     }
   }
 
+  function contentSize() {
+    return `${model.width ?? "auto"} ${model.height ?? "auto"}`
+  }
+
+  function resize() {
+    if (!panel || config.panelSize || config.contentSize) return
+    pendingSize = panel.status !== "normalized"
+    if (pendingSize) return
+    panel.options.contentSize = contentSize()
+    panel.style.height = ""
+    panel.setSize()
+    layout()
+  }
+
   function sync() {
-    if (!updating && this === panel && model.status !== this.status) model.status = this.status
+    if (this !== panel) return
+    if (pendingSize && this.status === "normalized") resize()
+    if (!updating && model.status !== this.status) model.status = this.status
   }
 
   function applyColors() {
@@ -82,23 +130,26 @@ export function render({model, el, view}) {
   }
 
   function create() {
-    const config = options(model.config)
+    config = options(model.config)
     panel = jsPanel.create({
       headerTitle: clean(model._title), content, theme: model.theme,
       container: model.contained ? el : "window", position: position(),
-      contentSize: `${model.width ?? "auto"} ${model.height ?? "auto"}`,
-      ...config, onstatuschange: sync, onclosed: sync,
+      contentSize: contentSize(), ...config, onstatuschange: sync, onclosed: sync,
+      onminimized() {
+        document.getElementById(`${this.id}-min`)?.addEventListener("click", activateControl)
+      },
     })
+    if (!panel) return
+    observer.observe(panel)
+    panel.controlbar.addEventListener("click", activateControl)
     applyColors()
     // An empty title would otherwise leave no draggable area.
     panel.titlebar.style.minHeight = "1em"
     moved = false
-    panel.addEventListener("pointerdown", markMoved)
-    const size = config.panelSize
-    if (model.height == null && (typeof size === "object" ? size?.height == null : size == null)) {
-      panel.style.height = ""
-      panel.currentData.height = "auto"
-    }
+    pendingSize = false
+    // jsPanel stops propagation on the resize handles.
+    panel.addEventListener("pointerdown", markMoved, true)
+    layout()
   }
 
   function markMoved(event) {
@@ -107,7 +158,11 @@ export function render({model, el, view}) {
 
   function dispose() {
     if (!panel) return
-    panel.removeEventListener("pointerdown", markMoved)
+    observer.unobserve(panel)
+    view.el.style.removeProperty("--float-width")
+    view.el.style.removeProperty("--float-height")
+    panel.controlbar.removeEventListener("click", activateControl)
+    panel.removeEventListener("pointerdown", markMoved, true)
     panel.options.onstatuschange = panel.options.onclosed = null
     panel.options.content = null
     panel.options.animateOut = false
@@ -122,7 +177,7 @@ export function render({model, el, view}) {
       return
     }
     if (!panel) create()
-    if (panel.status === model.status) return
+    if (!panel || panel.status === model.status) return
     // The intermediate maximize/normalize must not overwrite the requested status.
     updating = true
     switch (model.status) {
@@ -139,19 +194,20 @@ export function render({model, el, view}) {
   status()
   model.on("objects", mount)
   model.on("status", status)
+  model.on(["width", "height"], resize)
   model.on("_title", () => {
-    if (model.config.headerTitle == null) panel?.setHeaderTitle(clean(model._title))
+    if (panel && config.headerTitle == null) panel.setHeaderTitle(clean(model._title))
   })
   model.on("theme", () => {
-    if (!panel || model.config.theme != null) return
+    if (!panel || config.theme != null) return
     panel.setTheme(model.theme)
     applyColors()
   })
   model.on(["position", "offsetx", "offsety"], () => {
-    if (!panel || model.config.position != null) return
+    if (!panel || config.position != null) return
     moved = false
     panel.options.position = position()
-    if (panel.status === "normalized") panel.reposition()
+    layout()
   })
   model.on(["config", "contained"], () => {
     dispose()

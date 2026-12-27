@@ -14,6 +14,7 @@ from ..io.resources import CDN_DIST, DIST_DIR
 from ..util import HTML_SANITIZER
 from .base import ListLike
 
+DOMPURIFY_VERSION = '3.5.2'
 JSPANEL_VERSION = '4.16.1'
 
 POSITIONS = [
@@ -113,7 +114,7 @@ class FloatPanel(ListLike, _BundledJSComponent):
     _esm_css = 'jspanel4/es6module/jspanel.min.css'
     _importmap = {'imports': {
         'jspanel4': f'https://esm.sh/jspanel4@{JSPANEL_VERSION}',
-        'dompurify': 'https://esm.sh/dompurify@3.5.2',
+        'dompurify': f'https://esm.sh/dompurify@{DOMPURIFY_VERSION}',
     }}
     _rename = {'name': '_title'}
     _render_policy = 'manual'
@@ -134,7 +135,8 @@ class FloatPanel(ListLike, _BundledJSComponent):
         if not self._bundle_path:
             props['css_bundle'] = f'@import url("{pn_config.npm_cdn}/jspanel4@{JSPANEL_VERSION}/es6module/jspanel.min.css");'
         # Free windows and minimized replacements live outside the shadow root.
-        css = props['css_bundle']
+        if not (css := props['css_bundle']):
+            return props
         if props['bundle'] == 'url':
             sheet = GlobalImportedStyleSheet(url=css)
         else:

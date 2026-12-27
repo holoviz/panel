@@ -47,11 +47,15 @@ def test_float_panel_resize(page):
             Spacer(styles=dict(background='red'), css_classes=['red'], height=200, sizing_mode='stretch_width'),
             Spacer(styles=dict(background='green'), css_classes=['green'], height=200, sizing_mode='stretch_width'),
             Spacer(styles=dict(background='blue'), css_classes=['blue'], height=200, sizing_mode='stretch_width'),
-        )
+        ),
+        position='center',
     )
 
     serve_component(page, float_panel)
 
+    window = page.locator('.jsPanel')
+    wait_until(lambda: window.bounding_box()['x'] > 0, page)
+    initial = window.bounding_box()
     resize_handle = page.locator('.jsPanel-resizeit-se')
 
     resize_handle.drag_to(resize_handle, target_position={'x': 510, 'y': 300}, force=True)
@@ -59,6 +63,7 @@ def test_float_panel_resize(page):
     wait_until(lambda: int(page.locator('.red').bounding_box()['width']) == 200, page)
     wait_until(lambda: int(page.locator('.green').bounding_box()['width']) == 200, page)
     wait_until(lambda: int(page.locator('.blue').bounding_box()['width']) == 200, page)
+    assert window.bounding_box()['x'] == initial['x']
 
 
 @pytest.mark.parametrize('contained', [True, False])
@@ -174,21 +179,22 @@ def test_float_panel_contained_position(page):
     panel = FloatPanel('Content', offsetx=-10, offsety=20, width=320)
     serve_component(page, Column(panel, sizing_mode='stretch_both'))
     window = page.locator('.jsPanel')
+    expect(window).to_have_css('left', f"{page.viewport_size['width'] - 330}px")
+    expect(window).to_have_css('top', '20px')
     box = window.bounding_box()
-    assert box['x'] + box['width'] == page.viewport_size['width'] - 10
-    assert box['y'] == 20
     handle = page.locator('.jsPanel-titlebar')
     handle.drag_to(handle, target_position={'x': -100, 'y': 80}, force=True)
     assert window.bounding_box()['x'] < box['x'] - 50
     assert window.bounding_box()['y'] > box['y'] + 40
 
 
-def test_float_panel_plot_resize_and_restore(page):
+@pytest.mark.parametrize('contained', [False, True])
+def test_float_panel_plot_resize_and_restore(page, contained):
     """The plot follows both dimensions of the content area without replacing views (#6157)."""
     plot = figure(sizing_mode='stretch_both')
     plot.line([1, 2], [1, 2])
-    panel = FloatPanel(TextInput(), plot, width=400, height=320, contained=False, position='left-top')
-    serve_component(page, panel)
+    panel = FloatPanel(TextInput(), plot, width=400, height=320, contained=contained, position='left-top')
+    serve_component(page, Column(panel, sizing_mode='stretch_both') if contained else panel)
     field = page.get_by_role('textbox')
     field.fill('draft')
     element = field.element_handle()
@@ -210,14 +216,118 @@ def test_float_panel_plot_resize_and_restore(page):
 
 
 @pytest.mark.parametrize('option', ['contentFetch', 'contentAjax'])
-def test_float_panel_config_content(page, option):
+@pytest.mark.parametrize('nested', [False, True])
+def test_float_panel_config_content(page, option, nested):
     page.route('**/fragment', lambda route: route.fulfill(
         content_type='text/html', body='<b>Loaded</b><img src=x onerror="window.ranHandler=true">',
     ))
-    serve_component(page, FloatPanel(config={option: '/fragment'}))
+    config = {option: '/fragment'}
+    if nested:
+        config = {'config': {'config': config}}
+    serve_component(page, FloatPanel(config=config))
     expect(page.locator('.jsPanel-content b')).to_have_text('Loaded')
     expect(page.locator('.jsPanel [onerror]')).to_have_count(0)
     assert not page.evaluate('window.ranHandler')
+
+
+def test_float_panel_missing_selector(page):
+    page.route('**/fragment', lambda route: route.fulfill(content_type='text/html', body='<b>Loaded</b>'))
+    config = {'contentFetch': {'resource': '/fragment', 'urlSelector': 'section'}}
+    serve_component(page, FloatPanel('Loading', config=config))
+    expect(page.locator('.jsPanel-content')).to_be_empty()
+
+
+def test_float_panel_invalid_container(page):
+    errors = []
+    page.on('pageerror', errors.append)
+    panel = FloatPanel('Content', config={'container': '#missing'})
+    retry = Button(label='Retry', on_click=lambda _: panel.param.update(config={}))
+    messages, _ = serve_component(page, Column(retry, panel, sizing_mode='stretch_both'))
+    page.get_by_text('Retry').click()
+    expect(page.get_by_text('Content', exact=True)).to_be_visible()
+    assert not errors
+    assert not any('TypeError' in msg.text for msg in messages)
+
+
+@pytest.mark.parametrize('params', [{}, dict(width=300, height=200, position='center')])
+def test_float_panel_contained_auto_parent(page, params):
+    panel = FloatPanel('Hello', **params)
+    serve_component(page, Column(panel, css_classes=['parent']))
+    window = page.locator('.jsPanel')
+    parent = page.locator('.parent')
+    expect(window).to_be_in_viewport(ratio=1)
+    box = window.bounding_box()
+    for axis in ('width', 'height'):
+        assert parent.bounding_box()[axis] >= box[axis] - 1
+    page.locator('.jsPanel-btn-maximize').click()
+    wait_until(lambda: panel.status == 'maximized', page)
+    assert window.bounding_box()['height'] >= box['height'] - 1
+
+
+def test_float_panel_contained_small_parent(page):
+    panel = FloatPanel('Hello', width=300, height=200, position='center')
+    serve_component(page, Column(panel, width=220, height=180))
+    window = page.locator('.jsPanel')
+    expect(window).to_have_css('left', '0px')
+    expect(window).to_have_css('top', '0px')
+
+
+@pytest.mark.parametrize(('params', 'sizing_mode'), [
+    (dict(contained=False), None), (dict(status='closed'), None), ({}, 'stretch_both'),
+])
+def test_float_panel_overlay_does_not_move_siblings(page, params, sizing_mode):
+    panel = FloatPanel('Content', width=400, height=300, **params)
+    layout = Column(Spacer(height=20), panel, Spacer(height=20, css_classes=['below']), sizing_mode=sizing_mode)
+    serve_component(page, layout)
+    assert page.locator('.below').bounding_box()['y'] < 40
+
+
+def test_float_panel_keyboard_controls(page):
+    panel = FloatPanel(TextInput(), width=320, height=200, contained=False)
+    serve_component(page, panel)
+    field = page.get_by_role('textbox')
+    field.fill('draft')
+    for action, status in [
+        ('smallify', 'smallified'), ('smallify', 'normalized'), ('maximize', 'maximized'),
+        ('smallify', 'smallifiedmax'), ('smallify', 'maximized'), ('normalize', 'normalized'),
+        ('minimize', 'minimized'), ('normalize', 'normalized'), ('close', 'closed'),
+    ]:
+        page.locator(f'.jsPanel-btn-{action}:visible').press('Space' if action == 'smallify' else 'Enter')
+        wait_until(lambda status=status: panel.status == status, page)
+        if status == 'normalized':
+            expect(field).to_have_value('draft')
+    expect(page.locator('.jsPanel')).to_have_count(0)
+
+
+@pytest.mark.parametrize(('config', 'status'), [
+    ({}, 'normalized'), ({}, 'maximized'), ({'config': {'contentSize': '420 260'}}, 'normalized'),
+])
+def test_float_panel_change_size(page, config, status):
+    resize = Button(label='Resize')
+    panel = FloatPanel(TextInput(), resize, width=320, height=200, contained=False, config=config, status=status)
+    resize.on_click(lambda _: panel.param.update(width=500, height=350))
+    serve_component(page, panel)
+    field = page.get_by_role('textbox').element_handle()
+    page.get_by_text('Resize').click()
+    wait_until(lambda: panel.height == 350, page)
+    if status == 'maximized':
+        page.locator('.jsPanel-btn-normalize').click()
+    content = page.locator('.jsPanel-content')
+    width, height = (420, 260) if config else (500, 350)
+    expect(content).to_have_css('width', f'{width}px')
+    expect(content).to_have_css('height', f'{height}px')
+    page.locator('.jsPanel-btn-maximize').click()
+    page.locator('.jsPanel-btn-normalize').click()
+    expect(content).to_have_css('height', f'{height}px')
+    assert field.evaluate('el => el.isConnected')
+
+
+@pytest.mark.parametrize('sizing_mode', ['scale_height', 'scale_both'])
+def test_float_panel_scale_child(page, sizing_mode):
+    child = Spacer(sizing_mode=sizing_mode, aspect_ratio=1, css_classes=['scaled'])
+    serve_component(page, FloatPanel(child, width=400, height=300, contained=False))
+    box = page.locator('.scaled').bounding_box()
+    assert 0 < box['height'] <= page.locator('.jsPanel-content').bounding_box()['height']
 
 
 @pytest.mark.parametrize('contained', [True, False])

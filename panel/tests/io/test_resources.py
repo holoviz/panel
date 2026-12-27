@@ -369,13 +369,15 @@ def test_gridstack_server(server_document):
     assert not any('gridstack' in url for url in resources.js_files + resources.css_files)
 
 
-def test_gridstack_notebook(document, comm, monkeypatch, jupyter_endpoint):
+@pytest.mark.parametrize('layout', [GridStack, FloatPanel])
+def test_bundled_layout_notebook(document, comm, monkeypatch, jupyter_endpoint, layout):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     with config.set(inline=False):
-        model = GridStack().get_root(document, comm)
+        model = layout().get_root(document, comm)
     assert model.bundle == 'url'
-    assert model.esm == '/panel-preview/static/extensions/panel/gridstack.bundle.js'
-    assert model.css_bundle == '/panel-preview/static/extensions/panel/gridstack.bundle.css'
+    prefix = f'/panel-preview/static/extensions/panel/{layout.__name__.lower()}.bundle'
+    assert model.esm == f'{prefix}.js'
+    assert model.css_bundle == f'{prefix}.css'
 
 
 @pytest.mark.parametrize('mode', ['inline', 'cdn'])
@@ -449,15 +451,17 @@ def test_gridstack_subclass_esm(document):
     assert model.esm == CustomGridStack._esm
 
 
-def test_gridstack_external_bundle_cdn(document, tmp_path):
-    class ExternalGrid(GridStack):
+@pytest.mark.parametrize('layout', [GridStack, FloatPanel])
+def test_layout_external_bundle_cdn(document, tmp_path, layout):
+    class ExternalLayout(layout):
         _bundle = tmp_path / 'external.bundle.js'
 
     source = 'export function render() {}'
-    ExternalGrid._bundle.write_text(source, encoding='utf-8')
+    ExternalLayout._bundle.write_text(source, encoding='utf-8')
     with set_resource_mode('cdn'):
-        model = ExternalGrid().get_root(document)
+        model = ExternalLayout().get_root(document)
     assert model.esm.source == source
+    assert model.css_bundle is None
 
 
 def test_gridstack_source(document, tmp_path):

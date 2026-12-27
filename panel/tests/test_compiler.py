@@ -12,6 +12,7 @@ from panel.config import config
 from panel.custom import JSComponent
 from panel.io.compile import extract_dependencies
 from panel.io.resources import CDN_DIST
+from panel.layout.float import DOMPURIFY_VERSION, JSPANEL_VERSION, FloatPanel
 from panel.layout.gridstack import GRIDSTACK_VERSION, GridStack
 from panel.models.tabulator import TABULATOR_VERSION
 from panel.theme.bootstrap import Bootstrap
@@ -260,6 +261,8 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     compiler.bundle_themes(download_list=download_list)
 
     assert f'gridstack@{GRIDSTACK_VERSION}' in compiler._LICENSE_SOURCES
+    assert f'jspanel4@{JSPANEL_VERSION}' in compiler._LICENSE_SOURCES
+    assert f'dompurify@{DOMPURIFY_VERSION}' in compiler._LICENSE_SOURCES
     assert len(compiler._LICENSE_SOURCES) > 40
     # A stale entry is as bad as a missing one, since it pins a version that
     # nothing is bundled from any more.
@@ -269,6 +272,12 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
 def test_gridstack_bundle_matches_license_version():
     _, dependencies = extract_dependencies(GridStack)
     assert dependencies['gridstack'] == GRIDSTACK_VERSION
+
+
+def test_floatpanel_bundle_matches_license_versions():
+    _, dependencies = extract_dependencies(FloatPanel)
+    assert dependencies['jspanel4'] == JSPANEL_VERSION
+    assert dependencies['dompurify'] == DOMPURIFY_VERSION
 
 
 def test_unminified_duplicates():
