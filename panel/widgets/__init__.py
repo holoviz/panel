@@ -32,9 +32,10 @@ How to use Panel widgets in 4 simple steps
 For more detail see the Getting Started Guide
 https://panel.holoviz.org/getting_started/index.html
 """
+from typing import TYPE_CHECKING
+
 from .base import CompositeWidget, Widget, WidgetBase  # noqa
 from .button import Button, MenuButton, Toggle  # noqa
-from .codeeditor import CodeEditor, CodeMirror, CodeMirrorDiff  # noqa
 from .debugger import Debugger  # noqa
 from .file_selector import FileSelector  # noqa
 from .icon import ButtonIcon, ToggleIcon  # noqa
@@ -67,6 +68,22 @@ from .terminal import Terminal  # noqa
 from .text_to_speech import TextToSpeech, Utterance, Voice  # noqa
 from .texteditor import TextEditor  # noqa
 from .widget import widget  # noqa
+
+if TYPE_CHECKING:
+    from .codeeditor import CodeEditor, CodeMirror, CodeMirrorDiff
+
+
+def __dir__():
+    return sorted(set(globals()).union(__all__, {'codeeditor'}))
+
+
+def __getattr__(name: str):
+    if name in ('CodeEditor', 'CodeMirror', 'CodeMirrorDiff', 'codeeditor'):
+        from importlib import import_module
+        module = import_module('.codeeditor', __name__)
+        return module if name == 'codeeditor' else getattr(module, name)
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
 
 __all__ = (
     "ArrayInput",

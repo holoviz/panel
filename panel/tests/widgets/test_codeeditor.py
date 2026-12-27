@@ -10,6 +10,22 @@ from panel.models.esm import DataEvent
 from panel.widgets import CodeEditor
 
 
+def test_editor_imports_are_lazy():
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, '-c', """
+import sys
+import panel as pn
+
+assert 'CodeEditor' in dir(pn.widgets)
+assert 'panel._extensions.codemirror' not in sys.modules
+assert pn.widgets.CodeEditor is pn.widgets.codeeditor.CodeEditor
+assert pn.ui.CodeMirror is pn.widgets.CodeMirror
+assert pn.ui.CodeMirrorDiff is pn.widgets.CodeMirrorDiff
+"""], check=True)
+
+
 def test_ace_compatibility(document):
     import panel as pn
 
