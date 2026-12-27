@@ -1738,9 +1738,7 @@ class ReactiveData(SyncableData):
                     if isinstance(old_col.dtype, pd.DatetimeTZDtype):
                         if values.dtype.kind == 'M':
                             edits = pd.to_datetime(edits, utc=True).tz_convert(old_col.dtype.tz)
-                        edits = edits.astype(old_col.dtype)
-                        if hasattr(edits, 'array'):
-                            edits = edits.array
+                        edits = pd.Series(edits, dtype=old_col.dtype).array
                     converted: t.Any = old_col.array.copy()
                     converted[changed] = edits
                 except (TypeError, ValueError):
