@@ -26,6 +26,7 @@ import typing as t
 
 from html import escape
 from math import pi
+from string import Formatter
 
 import numpy as np
 import param
@@ -61,6 +62,19 @@ except ImportError:
 RED   = "#d9534f"
 GREEN = "#5cb85c"
 BLUE  = "#428bca"
+
+
+class _NaNFormatter(Formatter):
+    """
+    Replaces nan in the formatted value but not in the text around it.
+    """
+
+    def __init__(self, nan_format: str):
+        self._nan_format = nan_format
+
+    def format_field(self, value: t.Any, format_spec: str) -> str:
+        return super().format_field(value, format_spec).replace('nan', self._nan_format)
+
 
 class Indicator(Widget):
     """
@@ -413,7 +427,7 @@ class Number(ValueIndicator):
                 color = clr
         if value is None:
             value = float('nan')
-        value = format.format(value=value).replace('nan', nan_format)
+        value = _NaNFormatter(nan_format).format(format, value=value)
         text = f'<div style="font-size: {font_size}; color: {color}">{value}</div>'
         if self.label:
             title_font_size = props.pop('title_size', self.title_size)
@@ -856,7 +870,7 @@ class Dial(ValueIndicator):
             'hub_radius': np.array([max(0.05, needle_base*0.7)])
         }
 
-        value = self.format.format(value=value).replace('nan', self.nan_format)
+        value = _NaNFormatter(self.nan_format).format(self.format, value=value)
         min_value = self.format.format(value=vmin)
         max_value = self.format.format(value=vmax)
         (tminx, tminy, tmin_align), (tmaxx, tmaxy, tmax_align) = self._tick_anchors(start, end)
@@ -1133,7 +1147,7 @@ class LinearGauge(ValueIndicator):
             colors.append(color)
             values.append(val)
             prev = val
-        formatted = self.format.format(value=value).replace('nan', self.nan_format)
+        formatted = _NaNFormatter(self.nan_format).format(self.format, value=value)
         return (
             {'y0': values[:-1], 'y1': values[1:], 'color': colors},
             {'y': [value], 'text': [formatted]}
