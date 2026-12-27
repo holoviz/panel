@@ -914,7 +914,6 @@ class panel_extension(_pyviz_extension):
         'terminal': 'panel.models.terminal',
         'texteditor': 'panel.models.quill',
         'vega': 'panel.models.vega',
-        'vtk': 'panel.models.vtk'
     }
 
     # Check whether these are loaded before rendering (if any item
@@ -932,7 +931,6 @@ class panel_extension(_pyviz_extension):
         'tabulator': ['Tabulator'],
         'terminal': ['Terminal', 'xtermjs'],
         'vega': ['vega'],
-        'vtk': ['vtk']
     }
 
     _loaded_extensions: list[str] = []
@@ -961,7 +959,7 @@ class panel_extension(_pyviz_extension):
             params['notifications'] = True
         if params.get('notifications', config.notifications) and 'notifications' not in args:
             args += ('notifications',)
-        args = tuple(arg for arg in args if arg != 'vizzu')
+        args = tuple(arg for arg in args if arg not in ('vizzu', 'vtk'))
         unknown = set(args).difference(self._imports, self._loaded_extensions)
         if unknown:
             unknown.difference_update(cls._extension_name for cls in _descendents(ReactiveHTML, concrete=True))
@@ -1019,13 +1017,6 @@ class panel_extension(_pyviz_extension):
         with self._registration_lock:
             loaded = self._loaded
             panel_extension._loaded = True
-
-            # Short circuit pyvista extension load if VTK is already initialized
-            if loaded and args == ('vtk',) and 'vtk' in self._loaded_extensions:
-                curframe = inspect.currentframe()
-                calframe = inspect.getouterframes(curframe, 2)
-                if len(calframe) >= 3 and 'pyvista' in calframe[2].filename:
-                    return
 
             if hv is not None:
                 loaded = loaded or getattr(hv.extension, '_loaded', False)

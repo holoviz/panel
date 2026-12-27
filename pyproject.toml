@@ -199,7 +199,7 @@ unfixable = [
 "panel/tests/ui/jupyter_server_test_config.py" = ["F821"]
 "panel/compiler.py" = ["T201"]
 "panel/io/convert.py" = ["T201"]
-"panel/pane/vtk/synchronizable_*.py" = ["T201"]
+"panel/_extensions/vtk/synchronizable_*.py" = ["T201"]
 "scripts/*.py" = ["T201"]
 "hatch_build.py" = ["T201"]
 

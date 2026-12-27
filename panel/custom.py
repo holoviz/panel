@@ -1034,6 +1034,11 @@ class _BundledJSComponent(JSComponent):
     _esm_css: t.ClassVar[str | None] = None
 
     @classmethod
+    def _requires_bundle(cls):
+        # Relative imports of shared modules and assets need esbuild's output.
+        return bool(cls._esm_shared or cls._bundle_files)
+
+    @classmethod
     def _bundle_owner(cls):
         # A subclass with its own ESM needs a matching bundle.
         return next(base for base in cls.__mro__ if '_bundle' in vars(base) or '_esm' in vars(base))
@@ -1041,14 +1046,13 @@ class _BundledJSComponent(JSComponent):
     @classmethod
     def _resolve_bundle_path(cls):
         bundle = vars(cls._bundle_owner()).get('_bundle')
-        if bundle and bundle.is_file() and (cls._bundle_files or not config.autoreload):
+        if bundle and bundle.is_file() and (cls._requires_bundle() or not config.autoreload):
             return bundle
         return None
 
     @classmethod
     def _esm_path(cls, compiled=True):
-        # Browsers cannot resolve esbuild file imports, even in dev mode.
-        if cls._bundle_files and compiled is False:
+        if cls._requires_bundle() and compiled is False:
             compiled = True
         return super()._esm_path(compiled)
 
@@ -1066,8 +1070,8 @@ class _BundledJSComponent(JSComponent):
             return f'import "{cls._esm_css}"\n' + esm if cls._esm_css else esm
         if compiled and not server and get_resource_mode() == 'cdn':
             bundle = cls._bundle_path
-            if not bundle and state._is_pyodide and cls._bundle_files:
-                # Lite wheels omit compiled assets, but file imports still need esbuild's output.
+            if not bundle and state._is_pyodide and cls._requires_bundle():
+                # Lite wheels omit compiled assets.
                 bundle = vars(cls._bundle_owner()).get('_bundle')
             resources = _settings.resources(default='server')
             if (
