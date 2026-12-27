@@ -80,7 +80,10 @@ def test_textual_in_dynamic_tabs(page):
         clicks = 0
 
         def compose(self):
-            yield Button('Count: 0')
+            button = Button('Count: 0')
+            # Textual ignores clicks during the press animation.
+            button.active_effect_duration = 0
+            yield button
 
         def on_button_pressed(self, event):
             self.clicks += 1
