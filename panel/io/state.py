@@ -1833,7 +1833,8 @@ class _state(param.Parameterized):
     @staticmethod
     def _mcp_request(request: t.Any) -> bool:
         from ..config import config
-        values = request.arguments.get('mcp') if request is not None else None
+        arguments = getattr(request, 'arguments', None)
+        values = arguments.get('mcp') if arguments else None
         if not values:
             return bool(config.mcp)
         value = values[-1]

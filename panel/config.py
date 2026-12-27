@@ -189,6 +189,11 @@ class _config(_base_config):
         default, making the host available as ``pn.state.mcp``. Individual
         requests can override this with the ``mcp`` query parameter.""")
 
+    mcp_allowed_origins = param.List(default=[], item_type=str, doc="""
+        Exact parent origins allowed to communicate with a served MCP View,
+        e.g. ['https://host.example.org']. An empty list allows only the
+        View's own origin. This does not authenticate users or tools.""")
+
     notifications = param.Boolean(default=False, doc="""
         Whether to enable notifications functionality.""")
 
@@ -618,7 +623,7 @@ class _config(_base_config):
 
         curdoc = state.curdoc
         overrides = super().__getattribute__('_session_overrides')(curdoc) if curdoc else None
-        if (attr in ('raw_css', 'global_css', 'css_files', 'js_files', 'js_modules') and
+        if (attr in ('raw_css', 'global_css', 'css_files', 'js_files', 'js_modules', 'mcp_allowed_origins') and
             overrides is not None and attr not in overrides):
             # Copied on first access so that mutating it in place only
             # affects this session; setdefault keeps the first copy if

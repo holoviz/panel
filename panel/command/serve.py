@@ -660,12 +660,11 @@ class Serve(_BkServe):
                 if config.session_key_func:
                     reuse_sessions = False
                 else:
-                    state._session_key_funcs[path] = lambda r: r.path
-                    state._sessions[path] = session
+                    state._sessions[path, 'default', config.mcp] = session
                     if index and index.endswith('.py'):
                         index_path, _ = os.path.splitext(os.path.basename(index))
                         if path == f'/{index_path}':
-                            state._sessions['/'] = session
+                            state._sessions['/', 'default', config.mcp] = session
                     session.block_expiration()
                 state._on_load(None)
             _cleanup_doc(session.document, destroy=not reuse_sessions)

@@ -27,10 +27,12 @@ TOOL_RESULT = {
 }
 
 
-def serve_in_host(page, app, host_context=None, tool_input=TOOL_INPUT, tool_result=TOOL_RESULT):
+def serve_in_host(page, app, host_context=None, tool_input=TOOL_INPUT, tool_result=TOOL_RESULT, *, same_origin=False):
     sessions = []
 
     def view():
+        if not same_origin:
+            pn.config.mcp_allowed_origins = [f'http://localhost:{port}']
         sessions.append(state.mcp)
         return app()
 
@@ -44,7 +46,8 @@ def serve_in_host(page, app, host_context=None, tool_input=TOOL_INPUT, tool_resu
         'toolInput': tool_input,
         'toolResult': tool_result,
     }
-    page.goto(f'http://localhost:{port}/mcp-host/mcp_host.html#{quote(json.dumps(config))}')
+    host = '127.0.0.1' if same_origin else 'localhost'
+    page.goto(f'http://{host}:{port}/mcp-host/mcp_host.html#{quote(json.dumps(config))}')
     wait_until(lambda: len(sessions) == 1, page)
     mcp = sessions[0]
     assert mcp is not None
@@ -59,7 +62,27 @@ def host_messages(page, direction='in'):
     ]
 
 
-def test_mcp_handshake(page):
+@pytest.mark.parametrize('origins', [[], ['https://one.example.org', 'https://two.example.org']])
+def test_mcp_rejects_unlisted_parent(page, origins):
+    sessions = []
+
+    def app():
+        pn.config.mcp_allowed_origins = origins
+        sessions.append(state.mcp)
+        return pn.pane.Markdown('Local only')
+
+    port = serve_and_wait(app, static_dirs={'mcp-host': str(HERE)})
+    config = {'app': f'http://127.0.0.1:{port}/?mcp=1'}
+    page.goto(f'http://localhost:{port}/mcp-host/mcp_host.html#{quote(json.dumps(config))}')
+    frame = page.frame_locator('#view')
+    expect(frame.locator('.markdown')).to_have_text('Local only')
+    assert [msg.get('method') for msg in host_messages(page)] == (['ui/initialize'] if origins else [])
+    assert not page.evaluate('() => window.host.isInitialized')
+    assert not sessions[0].connected
+
+
+@pytest.mark.filterwarnings("ignore:remove second argument of ws_handler:DeprecationWarning")
+def test_mcp_handshake(page, server_implementation):
     mcp, frame = serve_in_host(page, lambda: pn.pane.Markdown('# Hello MCP'))
 
     expect(frame.locator('h1')).to_contain_text('Hello MCP')
@@ -73,8 +96,26 @@ def test_mcp_handshake(page):
     methods = [msg.get('method') for msg in host_messages(page)]
     assert methods[:2] == ['ui/initialize', 'ui/notifications/initialized']
     initialize = host_messages(page)[0]
+    assert initialize['params']['protocolVersion'] == '2026-01-26'
     assert initialize['params']['appInfo']['name'] == 'panel'
     assert initialize['params']['appCapabilities']['tools'] == {'listChanged': True}
+
+
+def test_mcp_bundled_components(page, panel_ui):
+    def app():
+        grid = pn.GridStack(width=480, height=150)
+        grid[0, 0] = panel_ui.Button(label='Grid button')
+        floating = pn.layout.FloatPanel('Floating content', width=250, height=120, contained=True)
+        chart = pn.pane.Vizzu(
+            {'Year': ['2024', '2025'], 'Count': [2, 4]},
+            config={'x': 'Year', 'y': 'Count', 'title': 'Annual count'}, width=400, height=240
+        )
+        return pn.Column(grid, floating, chart)
+
+    _, frame = serve_in_host(page, app, same_origin=True)
+    expect(frame.get_by_role('button', name='Grid button')).to_be_visible()
+    expect(frame.get_by_text('Floating content')).to_be_visible()
+    expect(frame.get_by_role('img', name='Annual count').locator('canvas')).to_be_visible()
 
 
 def test_mcp_host_context_theme(page):
@@ -101,6 +142,7 @@ def test_mcp_host_context_changed(page):
     wait_until(lambda: mcp.theme == 'dark', page)
     assert mcp.display_mode == 'fullscreen'
     assert mcp.host_context['theme'] == 'dark'
+    expect(page.frame_locator('#view').locator('html')).to_have_attribute('data-mcp-theme', 'dark')
 
 
 def test_mcp_update_model_context_from_callback(page):
@@ -165,30 +207,33 @@ def test_mcp_call_server_tool(page):
 
 def test_mcp_host_calls_view_tool(page):
     def app():
-        md = pn.pane.Markdown('Initial')
+        text = pn.pane.Str('Waiting for a message')
 
         @state.mcp.tool
-        def set_text(text: str) -> str:
-            """Replace the displayed text."""
-            md.object = text
-            return f'Showing {text}'
+        def set_text(message: str) -> str:
+            """Replace the text in the View."""
+            text.object = message
+            return 'Updated'
 
-        return md
+        return text
 
     _, frame = serve_in_host(page, app)
 
     tools = page.evaluate('() => window.host.listTools()')
     assert tools == {'tools': [{
         'name': 'set_text',
-        'description': 'Replace the displayed text.',
+        'description': 'Replace the text in the View.',
         'inputSchema': {
-            'type': 'object', 'properties': {'text': {'type': 'string'}}, 'required': ['text']
+            'type': 'object', 'properties': {'message': {'type': 'string'}}, 'required': ['message']
         }
     }]}
 
-    result = page.evaluate("() => window.host.callTool('set_text', {text: 'From the agent'})")
-    assert result == {'content': [{'type': 'text', 'text': 'Showing From the agent'}]}
-    expect(frame.locator('.markdown')).to_have_text('From the agent')
+    invalid = page.evaluate("() => window.host.callTool('set_text', {message: 1})")
+    assert invalid['isError']
+    expect(frame.get_by_text('Waiting for a message')).to_be_visible()
+    result = page.evaluate("() => window.host.callTool('set_text', {message: 'Hello'})")
+    assert result == {'content': [{'type': 'text', 'text': 'Updated'}]}
+    expect(frame.get_by_text('Hello')).to_be_visible()
 
 
 def test_mcp_host_calls_failing_view_tool(page):

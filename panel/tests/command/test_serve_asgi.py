@@ -121,6 +121,17 @@ def test_serve_asgi_rejects_rest_provider(invoke_asgi, capsys):
     assert '--plugins' in err
 
 
+@pytest.mark.parametrize('server', ['asgi', 'fastapi'])
+def test_serve_asgi_mcp_views(invoke_asgi, server, reuse_sessions):
+    with config.set(mcp=False):
+        app = invoke_asgi('--mcp', '--reuse-sessions', '--warm', server=server).app
+        with TestClient(app) as client:
+            for path in ('/app', '/app?mcp=0', '/app'):
+                response = client.get(path)
+                assert response.status_code == 200
+                assert ('pn-mcp-overlay' in response.text) == (path == '/app')
+
+
 def test_serve_asgi_session_info(invoke_asgi):
     asgi = _panel_asgi(invoke_asgi('--rest-session-info', '--session-history', '5'))
     with TestClient(asgi) as client:

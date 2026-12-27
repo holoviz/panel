@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import pathlib
+import types
 import typing as t
 import uuid
 
+from enum import Enum
 from functools import partial
 from urllib.parse import urlencode, urlsplit
 
@@ -26,7 +29,7 @@ from ..reactive import Syncable
 from ..util import edit_readonly
 from ..util.warnings import warn
 from .document import create_doc_if_none_exists, with_lock
-from .resources import BASE_TEMPLATE, _env
+from .resources import BASE_TEMPLATE, JS_VERSION, _env
 from .state import set_curdoc, state
 
 if t.TYPE_CHECKING:
@@ -37,6 +40,8 @@ if t.TYPE_CHECKING:
     from pyviz_comms import Comm
 
 __all__ = ('MCPApp', 'MCPError')
+
+logger = logging.getLogger(__name__)
 
 DisplayMode = t.Literal['inline', 'fullscreen', 'pip']
 
@@ -372,8 +377,10 @@ class MCPApp(Syncable):
         params: dict[str, t.Any] = {}
         if content is not None:
             params['content'] = content
+        supported = self.host_capabilities.get('updateModelContext')
+        if self.connected and supported is None:
+            self.param.warning('The host does not advertise updateModelContext support.')
         if structured_content is not None:
-            supported = (self.host_capabilities or {}).get('updateModelContext')
             if supported is not None and 'structuredContent' not in supported:
                 self.param.warning(
                     'The host does not advertise structured content support '
@@ -419,8 +426,9 @@ class MCPApp(Syncable):
         description: str
             Tool description; defaults to the function docstring.
         input_schema: dict
-            JSON Schema for the arguments. Inferred from type hints when
-            omitted.
+            JSON Schema advertised to the host. Panel uses the function's
+            type hints to validate arguments and infer the default schema.
+            Check any additional constraints in the function.
 
         Examples
         --------
@@ -431,13 +439,13 @@ class MCPApp(Syncable):
         """
         def decorator(f: Callable) -> Callable:
             tool_name = name or f.__name__
-            schema = input_schema or _schema_from_signature(f)
+            schema, callback = _tool_spec(f)
             self._tools[tool_name] = {
                 'name': tool_name,
                 'description': description or (inspect.getdoc(f) or ''),
-                'inputSchema': schema,
+                'inputSchema': schema if input_schema is None else input_schema,
             }
-            self._tool_callbacks[tool_name] = f
+            self._tool_callbacks[tool_name] = callback
             self._sync_tools()
             return f
 
@@ -462,8 +470,8 @@ class MCPApp(Syncable):
 
     def _handle_tool_call(self, params: dict[str, t.Any], request_id) -> None:
         name = params.get('name', '')
-        arguments = params.get('arguments') or {}
-        callback = self._tool_callbacks.get(name)
+        arguments = params.get('arguments', {})
+        callback = self._tool_callbacks.get(name) if isinstance(name, str) else None
         if callback is None:
             self._respond(request_id, {
                 'content': [{'type': 'text', 'text': f'Unknown tool: {name}'}],
@@ -475,6 +483,8 @@ class MCPApp(Syncable):
         @with_lock
         async def run():
             try:
+                if not isinstance(arguments, dict):
+                    raise TypeError('Tool arguments must be an object')
                 result = callback(**arguments)
                 if inspect.isawaitable(result):
                     result = await result
@@ -510,7 +520,7 @@ class MCPApp(Syncable):
                     if inspect.isawaitable(result):
                         await result
                 except Exception:
-                    pass
+                    logger.exception('MCP teardown callback %r failed', cb)
             self._respond(request_id, {})
         state.execute(run)
 
@@ -530,34 +540,95 @@ class MCPError(Exception):
     """
 
 
-_JSON_TYPES: dict[t.Any, str] = {
+_JSON_TYPES = {
     str: 'string', int: 'integer', float: 'number', bool: 'boolean',
-    list: 'array', dict: 'object',
+    list: 'array', dict: 'object', types.NoneType: 'null',
 }
 
 
-def _schema_from_signature(func: Callable) -> dict[str, t.Any]:
-    """
-    Derives a JSON Schema from a callable's type hints.
-    """
-    try:
-        hints = t.get_type_hints(func)
-    except Exception:
-        hints = {}
-    signature = inspect.signature(func)
+def _tool_type(hint: t.Any) -> tuple[dict[str, t.Any], Callable]:
+    """Build the advertised schema and its Python converter together."""
+    origin, args = t.get_origin(hint), t.get_args(hint)
+    if hint is t.Any:
+        return {}, lambda value: value
+    if origin in (types.UnionType, t.Union):
+        choices = [_tool_type(arg) for arg in args]
+
+        def union(value):
+            for _, convert in choices:
+                try:
+                    return convert(value)
+                except ValueError:
+                    continue
+            raise ValueError(f'Expected {hint}')
+
+        return {'anyOf': [schema for schema, _ in choices]}, union
+    if origin is t.Literal or (isinstance(hint, type) and issubclass(hint, Enum)):
+        items = args if origin is t.Literal else list(hint)
+        values = [item.value if isinstance(item, Enum) else item for item in items]
+        if any(type(value) not in (str, int, float, bool, types.NoneType) for value in values):
+            raise TypeError('MCP tool choices must be JSON scalars')
+
+        def choice(value):
+            for option, item in zip(values, items, strict=True):
+                if type(value) is type(option) and value == option:
+                    return item
+            raise ValueError(f'Expected one of {values}')
+
+        return {'enum': values}, choice
+
+    kind = origin or hint
+    if kind not in _JSON_TYPES:
+        raise TypeError(f'Unsupported MCP tool argument type: {hint}')
+    schema: dict[str, t.Any] = {'type': _JSON_TYPES[kind]}
+    if args and kind is list:
+        schema['items'], convert_item = _tool_type(args[0])
+    elif args and kind is dict:
+        if args[0] not in (str, t.Any):
+            raise TypeError('MCP tool object keys must be strings')
+        schema['additionalProperties'], convert_item = _tool_type(args[1])
+
+    def validate(value):
+        if kind is float and type(value) is int:
+            return float(value)
+        if type(value) is not kind:
+            raise ValueError(f'Expected {schema["type"]}')
+        if args and kind is list:
+            return [convert_item(item) for item in value]
+        if args and kind is dict:
+            return {key: convert_item(item) for key, item in value.items()}
+        return value
+
+    return schema, validate
+
+
+def _tool_spec(func: Callable) -> tuple[dict[str, t.Any], Callable]:
+    hints = t.get_type_hints(func)
     properties: dict[str, t.Any] = {}
-    required: list[str] = []
-    for pname, parameter in signature.parameters.items():
+    converters: dict[str, Callable] = {}
+    required = []
+    for name, parameter in inspect.signature(func).parameters.items():
+        if parameter.kind == parameter.POSITIONAL_ONLY:
+            raise TypeError('MCP tools require named arguments')
         if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
             continue
-        annotation = hints.get(pname)
-        properties[pname] = {'type': _JSON_TYPES.get(annotation, 'string')}
+        properties[name], converters[name] = _tool_type(hints.get(name, t.Any))
         if parameter.default is parameter.empty:
-            required.append(pname)
+            required.append(name)
     schema: dict[str, t.Any] = {'type': 'object', 'properties': properties}
     if required:
         schema['required'] = required
-    return schema
+
+    def call(**kwargs):
+        for name, convert in converters.items():
+            if name in kwargs:
+                try:
+                    kwargs[name] = convert(kwargs[name])
+                except ValueError as exc:
+                    raise ValueError(f'Invalid argument {name!r}: {exc}') from exc
+        return func(**kwargs)
+
+    return schema, call
 
 
 def _fallback_url(request) -> str | None:
@@ -571,7 +642,7 @@ def _fallback_url(request) -> str | None:
     except (AttributeError, TypeError):
         return None
     query = [
-        (key, value.decode('utf-8') if isinstance(value, bytes) else value)
+        (key, value.decode('utf-8', 'replace') if isinstance(value, bytes) else value)
         for key, values in request.arguments.items() if key != 'mcp'
         for value in values
     ]
@@ -604,6 +675,8 @@ def init_mcp_doc(doc: Document) -> MCPApp | None:
         doc.template = MCP_TEMPLATE
         doc.template_variables.update(
             mcp_bridge_js=MCP_BRIDGE_JS,
+            mcp_allowed_origins=config.mcp_allowed_origins,
+            mcp_version=JS_VERSION,
             mcp_app_url=None if request is None else _fallback_url(request),
             mcp_timeout=MCP_RENDER_TIMEOUT * 1000,
         )

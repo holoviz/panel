@@ -203,13 +203,11 @@
         return;
       }
       this.messages.push({direction: "out", message: msg});
-      // Views are typically served from a sandbox origin the host cannot
-      // predict, and the View checks event.source rather than the origin.
-      target.postMessage(msg, "*");
+      target.postMessage(msg, new URL(this.iframe.src).origin);
     },
 
     _receive: function(event) {
-      if (event.source !== this.iframe.contentWindow) {
+      if (event.source !== this.iframe.contentWindow || event.origin !== new URL(this.iframe.src).origin) {
         return;
       }
       var msg = event.data;

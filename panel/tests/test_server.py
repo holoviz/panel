@@ -1640,16 +1640,13 @@ def test_server_reuse_sessions(reuse_sessions):
     assert session.token not in r2.content.decode('utf-8')
 
 @pytest.mark.xdist_group(name="server")
-def test_server_reuse_sessions_separates_mcp_views(port, reuse_sessions):
-    def app(counts=[0]):
-        content = f'# Count {counts[0]}'
-        counts[0] += 1
-        return content
-
-    serve_and_wait(app, port=port)
+def test_server_reuse_sessions_separates_mcp_views(port, reuse_sessions, server_implementation):
+    serve_and_wait(lambda: 'Hello', port=port)
 
     for suffix in ('', '?mcp=1', '', '?mcp=1'):
-        requests.get(f"http://127.0.0.1:{port}/{suffix}", timeout=30)
+        response = requests.get(f"http://127.0.0.1:{port}/{suffix}", timeout=30)
+        assert response.status_code == 200
+        assert ('pn-mcp-overlay' in response.text) == bool(suffix)
 
     assert set(state._sessions) == {('/', 'default', False), ('/', 'default', True)}
 
@@ -2025,8 +2022,8 @@ def test_server_reuse_sessions_with_session_key_func(port, reuse_sessions):
     r2 = requests.get(f"http://localhost:{port}/?arg=bar", timeout=30)
 
     assert len(state._sessions) == 2
-    assert ('/', b'foo') in state._sessions
-    assert ('/', b'bar') in state._sessions
+    assert (('/', b'foo'), False) in state._sessions
+    assert (('/', b'bar'), False) in state._sessions
 
     session1, session2 = state._sessions.values()
     assert session1.token in r1.content.decode('utf-8')

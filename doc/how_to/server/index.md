@@ -92,6 +92,13 @@ Discover how to add custom endpoints to your Panel server.
 Serve session data and functions over HTTP, and read the OpenAPI docs.
 :::
 
+:::{grid-item-card} {octicon}`plug;2.5em;sd-mr-1` Serve an MCP App View
+:link: mcp
+:link-type: doc
+
+Connect a running Panel app to an MCP Apps host.
+:::
+
 :::{grid-item-card} {octicon}`package;2.5em;sd-mr-1` Configure the Websocket
 :link: websockets
 :link-type: doc
@@ -117,5 +124,6 @@ static_files
 page_config
 endpoints
 rest_api
+mcp
 websockets
 ```

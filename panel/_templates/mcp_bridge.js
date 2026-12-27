@@ -21,8 +21,14 @@
     return;
   }
 
+  var origins = JSON.parse(document.currentScript.dataset.origins);
+  if (!origins.length) {
+    origins = [window.origin];
+  }
+  var hostOrigin = null;
   var nextId = 1;
-  var pending = {};
+  var pending = Object.create(null);
+  var toolsRequested = false;
   var buffered = [];
   var handlers = {notification: null, request: null};
 
@@ -49,9 +55,12 @@
   }
 
   function send(msg) {
-    // The host origin is not knowable ahead of time (hosts mint per-conversation
-    // sandbox origins), and the spec's own reference client uses "*" here.
-    parent.postMessage(msg, "*");
+    if (hostOrigin) {
+      parent.postMessage(msg, hostOrigin);
+    } else if (msg.method === "ui/initialize") {
+      // Only public protocol metadata may leave before the parent is verified.
+      parent.postMessage(msg, origins.length === 1 ? origins[0] : "*");
+    }
   }
 
   function request(method, params) {
@@ -102,6 +111,10 @@
       respond(msg.id, {});
       return;
     }
+    if (!["tools/list", "tools/call", "ui/resource-teardown"].includes(msg.method)) {
+      respondError(msg.id, -32601, "Method not found: " + msg.method);
+      return;
+    }
     if (handlers.request) {
       var result;
       try {
@@ -126,14 +139,16 @@
     if (msg.method === "ui/resource-teardown") {
       respond(msg.id, {});
     } else if (msg.method === "tools/list") {
+      toolsRequested = true;
       respond(msg.id, {tools: []});
     } else {
-      respondError(msg.id, -32601, "Method not found: " + msg.method);
+      respondError(msg.id, -32000, "Panel session is not ready");
     }
   }
 
   window.addEventListener("message", function(event) {
-    if (event.source !== parent) {
+    if (event.source !== parent || event.origin === "null" || !origins.includes(event.origin) ||
+        (hostOrigin && event.origin !== hostOrigin)) {
       return;
     }
     var msg = event.data;
@@ -150,11 +165,12 @@
       if (msg.error) {
         entry.reject(msg.error);
       } else {
+        hostOrigin = event.origin;
         entry.resolve(msg.result);
       }
       return;
     }
-    if (msg.method === undefined) {
+    if (!bridge.protocolVersion || msg.method === undefined) {
       return;
     }
     if (hasId) {
@@ -179,10 +195,7 @@
   var fontEl = null;
 
   function applyHostStyles() {
-    var styles = bridge.hostContext.styles;
-    if (!styles) {
-      return;
-    }
+    var styles = bridge.hostContext.styles || {};
     var variables = styles.variables;
     if (variables) {
       var decls = [];
@@ -254,7 +267,13 @@
     }
     // Only report our own size when the host lets the View drive at least one
     // dimension; otherwise the host already controls the box.
-    if (!(fixedHeight && fixedWidth)) {
+    if (fixedHeight && fixedWidth) {
+      clearTimeout(resizeTimer);
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = null;
+      }
+    } else {
       lastWidth = -1;
       lastHeight = -1;
       startSizeReporting();
@@ -318,6 +337,10 @@
         }
       }
     }
+    if (toolsRequested) {
+      notify("notifications/tools/list_changed", {});
+      toolsRequested = false;
+    }
     setState("attached");
     return {
       hostContext: bridge.hostContext,
@@ -340,14 +363,16 @@
 
   bridge.ready = request("ui/initialize", {
     protocolVersion: PROTOCOL_VERSION,
-    appInfo: {name: "panel", version: window.__panelMCPVersion__ || "unknown"},
+    appInfo: {name: "panel", version: document.currentScript.dataset.version},
     appCapabilities: {
       tools: {listChanged: true},
       availableDisplayModes: ["inline", "fullscreen"]
     }
   }).then(function(result) {
-    result = result || {};
-    bridge.protocolVersion = result.protocolVersion || null;
+    if (!result || result.protocolVersion !== PROTOCOL_VERSION) {
+      throw new Error("Unsupported MCP Apps protocol version");
+    }
+    bridge.protocolVersion = result.protocolVersion;
     bridge.hostCapabilities = result.hostCapabilities || {};
     bridge.hostInfo = result.hostInfo || null;
     mergeHostContext(result.hostContext);
@@ -360,7 +385,7 @@
       document.addEventListener("DOMContentLoaded", applyContainerDimensions);
     }
     return result;
-  }, function(err) {
+  }).catch(function(err) {
     // A host that does not speak MCP Apps is not fatal: the app still renders,
     // just without host context.
     setState("error", String((err && err.message) || err));

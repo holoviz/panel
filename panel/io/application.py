@@ -169,7 +169,7 @@ class Application(BkApplication):
             template = state._templates[doc]
             with set_curdoc(doc):
                 template.server_doc(title=template.title, location=True, doc=doc)
-        if doc.session_context and doc.roots:
+        if doc.session_context and doc.roots and state._mcp_requested(doc):
             from .mcp import init_mcp_doc
             init_mcp_doc(doc)
         def _log_session_destroyed(session_context):

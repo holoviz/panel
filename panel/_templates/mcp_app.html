@@ -16,7 +16,7 @@ Extends the base template with:
 
 {% block preamble %}
 {{ super() }}
-<script>{{ mcp_bridge_js }}</script>
+<script data-origins='{{ mcp_allowed_origins | tojson }}' data-version="{{ mcp_version | e }}">{{ mcp_bridge_js }}</script>
 {% endblock %}
 
 {% block resources %}

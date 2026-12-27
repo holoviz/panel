@@ -1,4 +1,7 @@
 import asyncio
+import typing as t
+
+from enum import Enum
 
 import pytest
 
@@ -7,8 +10,10 @@ from bokeh.document.events import MessageSentEvent
 import panel as pn
 
 from panel.config import config
+from panel.io.application import Application
+from panel.io.logging import panel_logger
 from panel.io.mcp import (
-    MCP_TEMPLATE, MCPApp, MCPError, _schema_from_signature, init_mcp_doc,
+    MCP_TEMPLATE, MCPApp, MCPError, init_mcp_doc,
 )
 from panel.io.state import state
 from panel.models.mcp import MCPMessageEvent, MCPReplyEvent
@@ -161,14 +166,64 @@ def test_mcp_tool_registration_explicit_metadata(mcp_app):
     assert model.tools == [{'name': 'search', 'description': 'Search the data', 'inputSchema': schema}]
 
 
-def test_mcp_schema_skips_varargs():
+def test_mcp_schema_skips_varargs(mcp_app):
+    mcp, model, _ = mcp_app
+
+    @mcp.tool
     def func(a: list, b: dict, *args, **kwargs):
         pass
-    assert _schema_from_signature(func) == {
+
+    assert model.tools[0]['inputSchema'] == {
         'type': 'object',
         'properties': {'a': {'type': 'array'}, 'b': {'type': 'object'}},
         'required': ['a', 'b'],
     }
+
+
+class Colour(Enum):
+    RED = 'red'
+    BLUE = 'blue'
+
+
+def test_mcp_tool_nested_arguments(mcp_app):
+    mcp, model, sent = mcp_app
+    calls = []
+
+    @mcp.tool
+    def style(tags: list[str], sizes: dict[str, int | float], colour: Colour,
+              mode: t.Literal['line', 'bar'], title: str | None = None):
+        calls.append((tags, sizes, colour, mode, title))
+
+    schema = model.tools[0]['inputSchema']
+    assert schema['required'] == ['tags', 'sizes', 'colour', 'mode']
+    assert schema['properties'] == {
+        'tags': {'type': 'array', 'items': {'type': 'string'}},
+        'sizes': {'type': 'object', 'additionalProperties': {'anyOf': [{'type': 'integer'}, {'type': 'number'}]}},
+        'colour': {'enum': ['red', 'blue']},
+        'mode': {'enum': ['line', 'bar']},
+        'title': {'anyOf': [{'type': 'string'}, {'type': 'null'}]},
+    }
+    args = {'tags': ['a'], 'sizes': {'a': 1.5}, 'colour': 'red', 'mode': 'line', 'title': None}
+    mcp._handle_tool_call({'name': 'style', 'arguments': args}, 'valid')
+    assert calls == [(['a'], {'a': 1.5}, Colour.RED, 'line', None)]
+    for key, value in [('tags', [1]), ('sizes', {'a': True}), ('colour', 'pink'), ('mode', 'pie'), ('title', 0)]:
+        mcp._handle_tool_call({'name': 'style', 'arguments': {**args, key: value}}, key)
+        assert sent[-1]['params']['isError']
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('arguments', [[], None, {'count': True}, {'count': '2'}, {'extra': 1}])
+def test_mcp_rejects_bad_tool_arguments(mcp_app, arguments):
+    mcp, _, sent = mcp_app
+    calls = []
+
+    @mcp.tool
+    def run(count: int = 0):
+        calls.append(count)
+
+    mcp._handle_tool_call({'name': 'run', 'arguments': arguments}, 'invalid')
+    assert not calls
+    assert sent[0]['params']['isError']
 
 
 def test_mcp_tools_list_responds(mcp_app):
@@ -272,7 +327,8 @@ def test_mcp_tool_call_unknown_tool(mcp_app):
     }
 
 
-def test_mcp_teardown_callbacks(mcp_app):
+def test_mcp_teardown_callbacks(mcp_app, caplog, monkeypatch):
+    monkeypatch.setattr(panel_logger, 'propagate', True)
     mcp, model, sent = mcp_app
     reasons = []
 
@@ -288,6 +344,7 @@ def test_mcp_teardown_callbacks(mcp_app):
     mcp.on_teardown(flush)
     mcp._process_message(message(model, 'ui/resource-teardown', {'reason': 'closed'}, 'teardown-0'))
     assert reasons == ['closed', 'closed']
+    assert 'Should not prevent other callbacks' in caplog.text
     assert sent == [{'kind': 'respond', 'method': '', 'params': {}, 'msg_id': 'teardown-0'}]
 
 
@@ -361,6 +418,13 @@ async def test_mcp_request_display_mode_unavailable(mcp_app):
     connect(mcp, model, host_context={'availableDisplayModes': ['inline']})
     with pytest.raises(ValueError):
         await mcp.request_display_mode('pip')
+
+
+async def test_mcp_update_model_context_warns_without_capability(mcp_app, caplog):
+    mcp, model, sent = mcp_app
+    connect(mcp, model)
+    await _await_request(mcp, model, sent, mcp.update_model_context(content=[]), result={})
+    assert 'does not advertise updateModelContext' in caplog.text
 
 
 async def test_mcp_update_model_context_warns_without_structured_support(mcp_app, caplog):
@@ -474,6 +538,17 @@ def test_init_mcp_doc_fallback_url_disables_mcp(server_document):
     with config.set(mcp=True):
         init_mcp_doc(server_document)
         assert server_document.template_variables['mcp_app_url'] == 'https://example.com/app?mcp=0'
+
+
+def test_regular_document_skips_mcp_setup(server_document, monkeypatch):
+    def unexpected(doc):
+        pytest.fail('A regular session initialized the MCP bridge')
+
+    monkeypatch.setattr('panel.io.mcp.init_mcp_doc', unexpected)
+    server_document.session_context.server_context = None
+    server_document.session_context.request.arguments = {}
+    pn.panel('Hello').server_doc(server_document)
+    Application().initialize_document(server_document)
 
 
 def test_init_mcp_doc_without_flag(server_document):
