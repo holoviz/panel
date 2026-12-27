@@ -439,15 +439,16 @@ class MCPApp(Syncable):
         ...     return f"Highlighted {start} to {end}"
         """
         def decorator(f: Callable) -> Callable:
-            tool_name = name or f.__name__
-            schema, callback = _tool_spec(f)
+            target = f.func if isinstance(f, partial) else f
+            tool_name = name or getattr(target, '__name__', None) or type(target).__name__
+            schema, callback = _tool_spec(f, target)
             self._tools[tool_name] = {
                 'name': tool_name,
-                'description': description or (inspect.getdoc(f) or ''),
+                'description': description or (inspect.getdoc(target) or ''),
                 'inputSchema': schema if input_schema is None else input_schema,
             }
             self._tool_callbacks[tool_name] = callback
-            self._sync_tools()
+            self._notify_tools_changed()
             return f
 
         if func is not None:
@@ -460,12 +461,9 @@ class MCPApp(Syncable):
         """
         self._tools.pop(name, None)
         self._tool_callbacks.pop(name, None)
-        self._sync_tools()
+        self._notify_tools_changed()
 
-    def _sync_tools(self) -> None:
-        tools = list(self._tools.values())
-        for model, _ in self._models.values():
-            model.tools = tools
+    def _notify_tools_changed(self) -> None:
         if self.connected:
             self._notify('notifications/tools/list_changed', {})
 
@@ -603,15 +601,16 @@ def _tool_type(hint: t.Any) -> tuple[dict[str, t.Any], Callable]:
     return schema, validate
 
 
-def _tool_spec(func: Callable) -> tuple[dict[str, t.Any], Callable]:
+def _tool_spec(func: Callable, target: Callable) -> tuple[dict[str, t.Any], Callable]:
     if sys.version_info >= (3, 14):
         signature = inspect.signature(func, annotation_format=Format.FORWARDREF)
     else:
         signature = inspect.signature(func)
     # Return types may only be imported under TYPE_CHECKING.
     annotations = {name: p.annotation for name, p in signature.parameters.items() if p.annotation is not p.empty}
+    source = inspect.unwrap(target if inspect.isroutine(target) else type(target).__call__)
     hints = t.get_type_hints(
-        types.SimpleNamespace(__annotations__=annotations), globalns=inspect.unwrap(func).__globals__
+        types.SimpleNamespace(__annotations__=annotations), globalns=getattr(source, '__globals__', None)
     )
     properties: dict[str, t.Any] = {}
     converters: dict[str, Callable] = {}
@@ -656,6 +655,8 @@ def init_mcp_doc(doc: Document) -> MCPApp | None:
                 'page and pn.state.mcp will never connect.', UserWarning
             )
             return mcp
+        # In-place edits to a list bypass Param's assignment validation.
+        origins = config._mcp_allowed_origins_hook(config.mcp_allowed_origins.copy())
         if doc not in mcp._documents:
             model = mcp.get_root(doc)
             model.name = 'mcp'
@@ -663,7 +664,7 @@ def init_mcp_doc(doc: Document) -> MCPApp | None:
         doc.template = MCP_TEMPLATE
         doc.template_variables.update(
             mcp_bridge_js=MCP_BRIDGE_JS,
-            mcp_allowed_origins=config.mcp_allowed_origins,
+            mcp_allowed_origins=origins,
             mcp_version=JS_VERSION,
             mcp_timeout=MCP_RENDER_TIMEOUT * 1000,
         )

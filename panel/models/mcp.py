@@ -3,7 +3,7 @@ Defines a Bokeh MCPApp model bridging the MCP Apps (SEP-1865) postMessage
 protocol into the Panel session.
 """
 from bokeh.core.properties import (
-    Any, Bool, Dict, List, Nullable, String,
+    Any, Bool, Dict, Nullable, String,
 )
 from bokeh.events import ModelEvent
 from bokeh.models import Model
@@ -89,6 +89,3 @@ class MCPApp(Model):
     host_info = Nullable(Dict(String, Any), default=None)
 
     protocol_version = Nullable(String(), default=None)
-
-    # Tool declarations served to the host via `tools/list`.
-    tools = List(Dict(String, Any), default=[])

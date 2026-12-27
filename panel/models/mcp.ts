@@ -167,6 +167,11 @@ export class MCPAppView extends View {
 
   override remove(): void {
     this._bridge?.detach()
+    this._bridge = null
+    for (const settle of this._pending_requests.values()) {
+      settle({error: new Error("Panel View was removed")})
+    }
+    this._pending_requests.clear()
     super.remove()
   }
 
@@ -255,7 +260,6 @@ export namespace MCPApp {
     host_capabilities: p.Property<Record<string, unknown>>
     host_info: p.Property<Record<string, unknown> | null>
     protocol_version: p.Property<string | null>
-    tools: p.Property<Record<string, unknown>[]>
   }
 }
 
@@ -273,13 +277,12 @@ export class MCPApp extends Model {
   static {
     this.prototype.default_view = MCPAppView
 
-    this.define<MCPApp.Props>(({Any, Bool, List, Nullable, Str}) => ({
+    this.define<MCPApp.Props>(({Any, Bool, Nullable, Str}) => ({
       connected:         [ Bool, false ],
       host_context:      [ Any, {} ],
       host_capabilities: [ Any, {} ],
       host_info:         [ Nullable(Any), null ],
       protocol_version:  [ Nullable(Str), null ],
-      tools:             [ List(Any), [] ],
     }))
   }
 }

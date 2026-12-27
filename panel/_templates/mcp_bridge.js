@@ -278,7 +278,8 @@
     var rect = body.getBoundingClientRect();
     var width = Math.ceil(rect.width);
     var height = Math.ceil(rect.height);
-    if (width === lastWidth && height === lastHeight) {
+    // The fixed loading overlay has no layout height. Keep the host viewport until content renders.
+    if (height === 0 || (width === lastWidth && height === lastHeight)) {
       return;
     }
     lastWidth = width;
@@ -371,7 +372,7 @@
     if (document.body) {
       applyContainerDimensions();
     } else {
-      document.addEventListener("DOMContentLoaded", applyContainerDimensions);
+      document.addEventListener("DOMContentLoaded", applyContainerDimensions, {once: true});
     }
     return result;
   }).catch(function(err) {

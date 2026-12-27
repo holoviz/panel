@@ -125,6 +125,12 @@ def test_mcp_bundled_components(page, panel_ui):
     expect(frame.get_by_role('img', name='Annual count').locator('canvas')).to_be_visible()
 
 
+def test_mcp_page_keeps_host_viewport(page, panel_ui):
+    _, frame = serve_in_host(page, lambda: panel_ui.Page(main=[panel_ui.Button(label='Click me')]))
+    expect(frame.get_by_role('button', name='Click me')).to_be_in_viewport()
+    assert page.locator('#view').bounding_box()['height'] > 0
+
+
 def test_mcp_host_context_theme(page):
     mcp, frame = serve_in_host(
         page, lambda: pn.pane.Markdown('Themed'),
@@ -304,6 +310,41 @@ def test_mcp_teardown(page):
     assert reasons == ['closed']
 
 
+def test_mcp_remove_before_handshake(page):
+    page.add_init_script("""
+      window.addEventListener('pn-mcp-rendered', () => {
+        const bridge = window.__panelMCP__
+        bridge.ready = new Promise(resolve => window.finishHandshake = resolve)
+      })
+    """)
+    port = serve_and_wait(lambda: pn.pane.Markdown('Waiting'), static_dirs={'mcp-host': str(HERE)})
+    config = {'app': '/?mcp=1'}
+    page.goto(f'http://127.0.0.1:{port}/mcp-host/mcp_host.html#{quote(json.dumps(config))}')
+    frame = page.frame_locator('#view')
+    expect(frame.locator('#pn-mcp-overlay')).to_be_hidden()
+    page.evaluate('() => window.host.initialized')
+    assert frame.locator('body').evaluate("""async () => {
+      const view = Bokeh.index.roots.find(v => v.model.name === 'mcp')
+      view.remove()
+      window.finishHandshake()
+      await window.__panelMCP__.ready
+      return view.model.connected
+    }""") is False
+
+
+def test_mcp_remove_rejects_pending_request(page):
+    _, frame = serve_in_host(page, lambda: pn.pane.Markdown('Connected'))
+    frame.locator('body').evaluate("""() => {
+      const view = Bokeh.index.roots.find(v => v.model.name === 'mcp')
+      view.model.trigger_event = () => view.remove()
+    }""")
+    error = page.evaluate("""() => {
+      window.host.requestTimeout = 3000
+      return window.host.listTools().catch(error => error.message)
+    }""")
+    assert error == 'Panel View was removed'
+
+
 def test_mcp_size_changed(page):
     def app():
         toggle = pn.widgets.Toggle(label='More rows')
@@ -351,7 +392,7 @@ def test_mcp_fallback_uses_current_url(page, reuse_sessions, warm):
         if warm:
             app = Application(FunctionHandler(lambda doc: doc.add_root(Div(text='Hello'))))
             state._sessions['/', 'default', True] = generate_session(app)
-        port = serve_and_wait(lambda: pn.pane.Markdown('Hello'))
+        port = serve_and_wait(lambda: pn.pane.Markdown('Hello'), static_dirs={'mcp-host': str(HERE)})
         url = f'http://127.0.0.1:{port}/'
         if not warm:
             assert page.request.get(url + '?year=2023').ok
@@ -360,12 +401,21 @@ def test_mcp_fallback_uses_current_url(page, reuse_sessions, warm):
         response = page.request.get(current)
         assert state._sessions['/', 'default', True] is session
         assert 'year=2023' not in response.text()
-        headers = {**response.headers, 'content-security-policy': "connect-src 'none'"}
+        policy = "connect-src 'none'; sandbox allow-scripts allow-same-origin"
+        headers = {**response.headers, 'content-security-policy': policy}
         page.route(current, lambda route: route.fulfill(response=response, headers=headers))
-        page.goto(current)
-        link = page.get_by_role('link', name='Open in browser')
+        host = url + 'mcp-host/mcp_host.html#' + quote(json.dumps({'app': current}))
+        page.goto(host)
+        page.evaluate('() => window.host.initialized')
+        link = page.frame_locator('#view').get_by_role('link', name='Open in browser')
         expect(link).to_be_visible()
-        expect(link).to_have_attribute('href', url + '?year=2024&mcp=0')
+        assert page.locator('#view').bounding_box()['height'] > 0
+        expect(link).to_be_in_viewport()
+        fallback = url + '?year=2024&mcp=0'
+        expect(link).to_have_attribute('href', fallback)
+        page.evaluate("() => window.host.onRequest('ui/open-link', params => { window.opened = params.url; return {} })")
+        link.click()
+        wait_until(lambda: page.evaluate('() => window.opened') == fallback, page)
 
 
 def test_mcp_view_opened_top_level(page):

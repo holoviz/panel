@@ -650,6 +650,8 @@ class _config(_base_config):
         return value
 
     def _mcp_allowed_origins_hook(self, value):
+        if not isinstance(value, list):
+            return value
         from .io.server import _origin_host
         for origin in value:
             host = _origin_host(origin) if isinstance(origin, str) else None

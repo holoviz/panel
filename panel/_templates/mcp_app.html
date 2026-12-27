@@ -134,6 +134,20 @@ Extends the base template with:
 
     var bridge = window.__panelMCP__;
     if (bridge) {
+      link.addEventListener("click", function(event) {
+        if (!bridge.hostCapabilities.openLinks) {
+          return;
+        }
+        event.preventDefault();
+        function openDirectly() {
+          window.open(link.href, "_blank", "noopener");
+        }
+        bridge.request("ui/open-link", {url: link.href}).then(function(result) {
+          if (result && result.isError) {
+            openDirectly();
+          }
+        }, openDirectly);
+      });
       bridge.ready.catch(function() {
         if (!overlay.classList.contains("pn-mcp-error")) {
           message.textContent = "Loading (no host connection)…";

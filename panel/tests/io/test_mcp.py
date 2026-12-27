@@ -3,10 +3,11 @@ import typing as t
 
 from datetime import date
 from enum import Enum
+from functools import partial
 
 import pytest
 
-from bokeh.document.events import MessageSentEvent
+from bokeh.document.events import MessageSentEvent, ModelChangedEvent
 
 import panel as pn
 
@@ -147,14 +148,20 @@ def test_mcp_on_message_callbacks(mcp_app):
     ]
 
 
+def list_tools(mcp_app):
+    mcp, model, sent = mcp_app
+    mcp._process_message(message(model, 'tools/list', {}, request_id='list'))
+    return sent[-1]['params']['tools']
+
+
 def test_mcp_tool_registration_infers_schema(mcp_app):
-    mcp, model, _ = mcp_app
+    mcp, _, _ = mcp_app
 
     @mcp.tool
     def highlight(start: str, end: str, count: int, scale: float = 1.0, active: bool = True):
         """Highlight a range."""
 
-    assert model.tools == [{
+    assert list_tools(mcp_app) == [{
         'name': 'highlight',
         'description': 'Highlight a range.',
         'inputSchema': {
@@ -172,13 +179,13 @@ def test_mcp_tool_registration_infers_schema(mcp_app):
 
 
 def test_mcp_tool_ignores_return_annotation(mcp_app):
-    mcp, model, _ = mcp_app
+    mcp, _, _ = mcp_app
 
     @mcp.tool
     def lookup(key: 'str') -> 'Mapping[str, int]':
         return {key: 1}
 
-    assert model.tools[0]['inputSchema']['properties'] == {'key': {'type': 'string'}}
+    assert list_tools(mcp_app)[0]['inputSchema']['properties'] == {'key': {'type': 'string'}}
 
 
 def test_mcp_explicit_schema_still_requires_supported_hints(mcp_app):
@@ -192,24 +199,24 @@ def test_mcp_explicit_schema_still_requires_supported_hints(mcp_app):
 
 
 def test_mcp_tool_registration_explicit_metadata(mcp_app):
-    mcp, model, _ = mcp_app
+    mcp, _, _ = mcp_app
     schema = {'type': 'object', 'properties': {'q': {'type': 'string'}}}
 
     @mcp.tool(name='search', description='Search the data', input_schema=schema)
     def _search(q):
         return q
 
-    assert model.tools == [{'name': 'search', 'description': 'Search the data', 'inputSchema': schema}]
+    assert list_tools(mcp_app) == [{'name': 'search', 'description': 'Search the data', 'inputSchema': schema}]
 
 
 def test_mcp_schema_skips_varargs(mcp_app):
-    mcp, model, _ = mcp_app
+    mcp, _, _ = mcp_app
 
     @mcp.tool
     def func(a: list, b: dict, *args, **kwargs):
         pass
 
-    assert model.tools[0]['inputSchema'] == {
+    assert list_tools(mcp_app)[0]['inputSchema'] == {
         'type': 'object',
         'properties': {'a': {'type': 'array'}, 'b': {'type': 'object'}},
         'required': ['a', 'b'],
@@ -221,8 +228,25 @@ class Colour(Enum):
     BLUE = 'blue'
 
 
+def test_mcp_callable_tools(mcp_app):
+    mcp, _, sent = mcp_app
+
+    def label(prefix, colour: 'Colour'):
+        return prefix + colour.value
+
+    class Label:
+        def __call__(self, colour: 'Colour'):
+            return colour.value
+
+    mcp.tool(partial(label, 'Colour: '))
+    mcp.tool(Label())
+    for name, expected in [('label', 'Colour: red'), ('Label', 'red')]:
+        mcp._handle_tool_call({'name': name, 'arguments': {'colour': 'red'}}, name)
+        assert sent[-1]['params'] == {'content': [{'type': 'text', 'text': expected}]}
+
+
 def test_mcp_tool_nested_arguments(mcp_app):
-    mcp, model, sent = mcp_app
+    mcp, _, sent = mcp_app
     calls = []
 
     @mcp.tool
@@ -230,7 +254,7 @@ def test_mcp_tool_nested_arguments(mcp_app):
               mode: t.Literal['line', 'bar'], title: str | None = None):
         calls.append((tags, sizes, colour, mode, title))
 
-    schema = model.tools[0]['inputSchema']
+    schema = list_tools(mcp_app)[0]['inputSchema']
     assert schema['required'] == ['tags', 'sizes', 'colour', 'mode']
     assert schema['properties'] == {
         'tags': {'type': 'array', 'items': {'type': 'string'}},
@@ -280,9 +304,12 @@ def test_mcp_tools_list_responds(mcp_app):
     }]
 
 
-def test_mcp_tool_registration_notifies_when_connected(mcp_app):
+def test_mcp_tool_registration_notifies_when_connected(mcp_app, document):
     mcp, model, sent = mcp_app
     connect(mcp, model)
+    document.add_root(model)
+    changes = []
+    document.on_change(changes.append)
 
     @mcp.tool
     def ping():
@@ -294,8 +321,9 @@ def test_mcp_tool_registration_notifies_when_connected(mcp_app):
     }]
 
     mcp.remove_tool('ping')
-    assert model.tools == []
+    assert not any(isinstance(event, ModelChangedEvent) for event in changes)
     assert len(sent) == 2
+    assert list_tools(mcp_app) == []
 
 
 def test_mcp_tool_call_success(mcp_app):
@@ -569,6 +597,19 @@ def test_init_mcp_doc(server_document):
 def test_mcp_rejects_invalid_origins(origin):
     with pytest.raises(ValueError, match='mcp_allowed_origins'), config.set(mcp_allowed_origins=[origin]):
         pass
+
+
+@pytest.mark.parametrize('origins', [None, 'https://host.example.org'])
+def test_mcp_requires_origin_list(origins):
+    with pytest.raises(ValueError, match='List parameter'), config.set(mcp_allowed_origins=origins):
+        pass
+
+
+def test_mcp_revalidates_mutated_origins(server_document):
+    server_document.session_context.request.arguments = {'mcp': [b'1']}
+    config.mcp_allowed_origins.append('https://host.example.org/')
+    with pytest.raises(ValueError, match='mcp_allowed_origins'):
+        init_mcp_doc(server_document)
 
 
 def test_regular_document_skips_mcp_setup(server_document, monkeypatch):
