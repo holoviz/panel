@@ -653,6 +653,32 @@ def test_discrete_date_slider(document, comm):
         assert widget.value == 1
 
 
+@pytest.mark.parametrize('options', [
+    [date(2024, 1, 1), date(2024, 2, 1)],
+    [datetime(2024, 1, 1, 12), datetime(2024, 2, 1)],
+    list(pd.date_range('2024-01-01', periods=2)),
+    list(np.array(['2024-01-01', '2024-02-01'], dtype='datetime64[D]')),
+    [(1, 2), (3, 4)],
+    [0.5, None],
+], ids=['date', 'datetime', 'timestamp', 'datetime64', 'tuple', 'none'])
+def test_discrete_slider_options_without_number_format(options, document, comm):
+    discrete_slider = DiscreteSlider(label='Day', options=options, value=options[0])
+
+    label, widget = discrete_slider.get_root(document, comm=comm).children
+    assert label.text == f'Day: <b>{options[0]}</b>'
+
+    discrete_slider._slider._process_events({'value': 1})
+    assert discrete_slider.value == options[1]
+    assert label.text == f'Day: <b>{options[1]}</b>'
+
+
+def test_discrete_slider_formatter_applies_to_dates():
+    discrete_slider = DiscreteSlider(
+        options=[date(2024, 1, 1), date(2024, 2, 1)], formatter='on %s'
+    )
+    assert discrete_slider.labels == ['<b>on 2024-01-01</b>', '<b>on 2024-02-01</b>']
+
+
 def test_discrete_slider_options_dict(document, comm):
     options = {'0.1': 0.1, '1': 1, '10': 10, '100': 100}
     discrete_slider = DiscreteSlider(label='DiscreteSlider', value=1,
