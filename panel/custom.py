@@ -21,7 +21,7 @@ import param
 from bokeh.settings import settings as _settings
 from param.parameterized import ParameterizedMetaclass
 
-from .config import config
+from .config import config, panel_extension
 from .io.datamodel import construct_data_model
 from .io.document import freeze_doc, hold
 from .io.model import apply_changes_without_dispatch
@@ -1036,6 +1036,12 @@ class _BundledJSComponent(JSComponent):
     _bundle: t.ClassVar[pathlib.Path]
     _bundle_files: t.ClassVar[dict[str, str]] = {}
     _esm_css: t.ClassVar[str | None] = None
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        bundle = vars(cls).get('_bundle')
+        if isinstance(bundle, pathlib.Path) and bundle.parent == DIST_DIR:
+            panel_extension._bundled[bundle.name.removesuffix('.bundle.js')] = cls
 
     @classmethod
     def _bundle_owner(cls):

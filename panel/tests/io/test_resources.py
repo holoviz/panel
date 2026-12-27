@@ -329,8 +329,21 @@ def test_bundle_preloads_match_server_models(server_document, mode, autoreload):
         assert head.count(f'<link rel="preload" as="style" href="{grid.css_bundle}">') == 1
 
 
+def test_bundle_declared_before_component_import(server_document, monkeypatch):
+    monkeypatch.delitem(extension._bundled, 'swipe')
+    extension('swipe')
+
+    class LateSwipe(_BundledJSComponent):
+        _bundle = Swipe._bundle
+
+    html = server_html_page_for_session(
+        Mock(document=server_document), Resources(mode='server'), 'App', token='test',
+    )
+    assert 'rel="preload" as="fetch" crossorigin="anonymous" href="./static/extensions/panel/swipe.bundle.js"' in html
+
+
 def test_bundle_preloads_inherit_module_declarations():
-    with config.set(_bundle_preloads={}):
+    with config.set(_bundle_preloads=[]):
         extension('swipe')
         with set_curdoc(Document()):
             extension('vizzu')
