@@ -398,6 +398,43 @@ def test_tabulator_movable_rows_refused(page, params):
     expect(page.locator('.tabulator-moving')).to_have_count(0)
 
 
+@pytest.mark.parametrize('pagination', [None, 'remote'])
+def test_tabulator_movable_rows_header_filter(page, pagination):
+    widget = Tabulator(
+        pd.DataFrame({'A': ['r0', 'r1', 'r2', 'r3'], 'B': ['x', 'y', 'x', 'x']}),
+        header_filters={'B': {'type': 'input', 'func': 'like'}}, movable_rows=True,
+        pagination=pagination
+    )
+
+    serve_component(page, widget)
+    wait_for_table(page)
+    apply_header_filter(page, widget, page.locator('input[type="search"]'), 'x')
+    assert tabulator_column_values(page, 'A') == ['r0', 'r2', 'r3']
+
+    grab_row(page, 0)
+    drag_below_row(page, 0)
+    page.mouse.up()
+
+    wait_until(lambda: widget.value.A.tolist() == ['r1', 'r2', 'r0', 'r3'], page)
+    wait_for_data_synced(page, widget)
+    assert tabulator_column_values(page, 'A') == ['r2', 'r0', 'r3']
+
+
+def test_tabulator_movable_rows_duplicate_index(page):
+    widget = Tabulator(pd.DataFrame({'A': ['r0', 'r1', 'r2']}, index=[0, 0, 1]), movable_rows=True)
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    grab_row(page, 0)
+    drag_below_row(page, 1)
+    page.mouse.up()
+
+    # The row cannot be identified in Python, so it is put back
+    wait_until(lambda: tabulator_column_values(page, 'A') == ['r0', 'r1', 'r2'], page)
+    assert widget.value.A.tolist() == ['r0', 'r1', 'r2']
+
+
 def test_tabulator_movable_rows_released_off_handle(page):
     widget = movable_rows_table()
 
@@ -500,7 +537,7 @@ def test_tabulator_movable_rows_drag_while_move_is_processed(page):
 
     def slow_move_row(start, end):
         release.wait(10)
-        move_row(start, end)
+        return move_row(start, end)
 
     widget._move_row = slow_move_row
 

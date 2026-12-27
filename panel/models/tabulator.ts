@@ -522,7 +522,7 @@ export class DataTabulatorView extends HTMLBoxView {
       configuration, layout, columns, groupby, visible, download,
       children, expanded, cell_styles, hidden_columns, page_size,
       page, max_page, frozen_rows, movable_columns, sorters, theme_classes,
-      page_size_options, placeholder, row_count,
+      page_size_options, placeholder, reset_rows, row_count,
     } = this.model.properties
 
     this.on_change([configuration, layout, groupby, movable_columns, page_size_options, placeholder], debounce(() => {
@@ -602,6 +602,10 @@ export class DataTabulatorView extends HTMLBoxView {
       this.restore_scroll()
     })
     this.on_change(row_count, () => this.setRowCount())
+    this.on_change(reset_rows, () => {
+      this._moved = false
+      this.model.source.properties.data.change.emit()
+    })
 
     this.on_change(this.model.source.properties.data, () => {
       if (this.tabulator == null || this._reindex_moved()) {
@@ -2267,6 +2271,7 @@ export namespace DataTabulator {
     page_size_options: p.Property<number[]>
     pagination: p.Property<string | null>
     placeholder: p.Property<string | null>
+    reset_rows: p.Property<boolean>
     row_count: p.Property<number>
     select_mode: p.Property<any>
     selectable_rows: p.Property<number[] | null>
@@ -2319,6 +2324,7 @@ export class DataTabulator extends HTMLBox {
       page_size:      [ Nullable(Float),       null ],
       page_size_options: [ List(Float),        [] ],
       placeholder:    [ Nullable(Str),      null ],
+      reset_rows:     [ Bool,              false ],
       row_count:      [ Float,                   0 ],
       select_mode:    [ Any,                   true ],
       selectable_rows: [ Nullable(List(Float)), null ],

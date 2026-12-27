@@ -1859,14 +1859,11 @@ class _ListValidateWithCallable(param.List):
         self._validate_callable(val)
 
     def _validate_callable(self, val):
-        if self.callable is not None:
-            selectable = self.callable()
-            if selectable and val:
-                if set(val) - set(selectable):
-                    raise ValueError(
-                        "Values in 'selection' must not have values "
-                        "which are not available with 'selectable_rows'."
-                  )
+        if self.callable is not None and val and self.callable(val):
+            raise ValueError(
+                "Values in 'selection' must not have values "
+                "which are not available with 'selectable_rows'."
+            )
 
 
 class _PageSizeList(param.List):
@@ -2111,6 +2108,7 @@ class Tabulator(BaseTable):
         self._on_edit_callbacks = []
         self._on_click_callbacks = {}
         self._pending_edits = {}
+        self._moving_row = False
         super().__init__(value=value, **params)
         self._configuration = configuration
         self.param.watch(self._update_children, self._content_params)
@@ -2122,7 +2120,7 @@ class Tabulator(BaseTable):
             self.on_edit(edit_handler)
         if style is not None:
             self.style._todo = style._todo
-        self.param.selection.callable = self._get_selectable
+        self.param.selection.callable = self._get_unselectable
 
     def __copy__(self):
         copied = super().__copy__()
@@ -2213,7 +2211,14 @@ class Tabulator(BaseTable):
                 self._update_selection(event)
             return
         elif event.event_name == 'row-move':
-            self._move_row(event.start, event.end)
+            moved = False
+            try:
+                moved = self._move_row(event.start, event.end)
+            finally:
+                if not moved:
+                    # The frontend already shows the row at its new position
+                    for ref, (m, _) in self._models.copy().items():
+                        self._apply_update({}, {'reset_rows': not m.reset_rows}, m, ref)
             return
 
         event_col = self._renamed_cols.get(event.column, event.column)
@@ -2295,14 +2300,15 @@ class Tabulator(BaseTable):
         for cb in self._on_click_callbacks.get(event_col, []):
             state.execute(partial(cb, event), schedule=False)
 
-    def _move_row(self, start: int, end: int) -> None:
+    def _move_row(self, start: int, end: int) -> bool:
         """
         Moves a row to the position of another row in the value, while
-        the same rows stay selected and expanded.
+        the same rows stay selected and expanded. Returns whether both
+        rows were found.
         """
         ilocs = self._map_indexes([start, end])
         if len(ilocs) != 2:
-            return
+            return False
         row, target = ilocs
         order = np.insert(np.delete(np.arange(len(self.value)), row), target, row).tolist()
         positions = {old: new for new, old in enumerate(order)}
@@ -2323,13 +2329,18 @@ class Tabulator(BaseTable):
                 self._indexed_children = dict(zip(moved(children), children.values()))
             # The selection is validated against the processed data
             self._processed, _ = self._get_data()
-            if selectable := self._get_selectable():
-                new['selection'] = [iloc for iloc in new['selection'] if iloc in selectable]
+            unselectable = self._get_unselectable(new['selection'])
+            new['selection'] = [iloc for iloc in new['selection'] if iloc not in unselectable]
             self.param.update(**new)
-        self.param.trigger('value')
+        self._moving_row = True
+        try:
+            self.param.trigger('value')
+        finally:
+            self._moving_row = False
         for name, ilocs in new.items():
             if ilocs != old[name]:
                 self.param.trigger(name)
+        return True
 
     def _edit_applied(self, event: TableEditEvent, column: str, indexed: bool) -> bool:
         if _values_equal(event.old, event.value) or not (0 <= event.row < len(self.value)):
@@ -2519,6 +2530,21 @@ class Tabulator(BaseTable):
             df = df.iloc[start:(start+nrows)]
         return self.selectable_rows(df)
 
+    def _get_unselectable(self, selection: list[int]) -> list[int]:
+        """
+        Returns the rows of a selection which selectable_rows excludes.
+        With remote pagination it is only given the current page, so
+        rows on other pages cannot be checked.
+        """
+        selectable = self._get_selectable()
+        if not selectable:
+            return []
+        selectable = set(selectable)
+        displayed = dict(self._map_to_displayed(selection))
+        if self.pagination == 'remote':
+            selection = list(displayed)
+        return [iloc for iloc in selection if displayed.get(iloc) not in selectable]
+
     def _update_style(self, recompute=True):
         styles = self._get_style_data(recompute)
         msg = {'cell_styles': styles}
@@ -2661,7 +2687,7 @@ class Tabulator(BaseTable):
         self._child_panels, removed, expanded = self._get_children()
         for ref, (m, _) in self._models.copy().items():
             msg = {'expanded': expanded}
-            if not self.embed_content or any(e.name in ('row_content', 'value') for e in events):
+            if not self.embed_content or self._moving_row or any(e.name == 'row_content' for e in events):
                 root, doc, comm = state._views[ref][1:]
                 for child_panel in removed:
                     child_panel._cleanup(root)
@@ -2823,37 +2849,33 @@ class Tabulator(BaseTable):
         if not self._updating and self.selection and event.new is not event.old and self.pagination == 'remote':
             self.selection = []
 
+    def _map_to_displayed(self, ilocs: list[int]) -> list[tuple[int, int]]:
+        """
+        Pairs positions in the value with positions on the displayed
+        page, dropping rows which are not displayed.
+        """
+        displayed = []
+        if has_index(self.value):
+            for iloc, ind in zip(ilocs, self.value.iloc[ilocs].index.values):
+                try:
+                    pos = self._processed.index.get_loc(ind)
+                except KeyError:
+                    continue
+                self._validate_iloc(ind, pos)
+                displayed.append((iloc, pos))
+        else:
+            locs = {iloc: pos for pos, iloc in enumerate(row_positions(self._processed))}
+            displayed = [(iloc, locs[iloc]) for iloc in ilocs if iloc in locs]
+        if self.pagination != 'remote':
+            return displayed
+        nrows = self.page_size or self.initial_page_size
+        start = (self.page - 1) * nrows
+        return [(iloc, pos - start) for iloc, pos in displayed if start <= pos < start + nrows]
+
     def _update_selected(self, *events: param.parameterized.Event, indices=None):
         kwargs = {}
         if self.value is not None:
-            # Compute integer indexes of the selected rows
-            # on the displayed page
-            indexed = has_index(self.value)
-            indices = []
-            if indexed:
-                index = self.value.iloc[self.selection].index
-                for ind in index.values:
-                    try:
-                        iloc = self._processed.index.get_loc(ind)
-                        self._validate_iloc(ind, iloc)
-                        indices.append((ind, iloc))
-                    except KeyError:
-                        continue
-                processed_index = self._processed.index
-            else:
-                processed_index = row_positions(self._processed)
-                locs = {pos: i for i, pos in enumerate(processed_index)}
-                indices = [(ind, locs[ind]) for ind in self.selection if ind in locs]
-            if self.pagination == 'remote':
-                nrows = self.page_size or self.initial_page_size
-                start = (self.page - 1) * nrows
-                end = start+nrows
-                p_range = processed_index[start:end]
-                indices = [iloc - start for ind, iloc in indices
-                           if ind in p_range]
-            else:
-                indices = [iloc for _, iloc in indices]
-            kwargs['indices'] = indices
+            kwargs['indices'] = [pos for _, pos in self._map_to_displayed(self.selection)]
         super()._update_selected(*events, **kwargs)
 
     def _update_column(self, column: str, array: TDataColumn) -> None:

@@ -224,6 +224,8 @@ class DataTabulator(HTMLBox):
 
     placeholder = Nullable(String)
 
+    reset_rows = Bool(default=False)
+
     row_count = Int(default=0)
 
     sorters = List(Dict(String, String))
