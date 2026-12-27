@@ -159,6 +159,19 @@ jobs:
         with:
           environments: ${{ matrix.environment }}
           opengl: true
+        id: install
+        continue-on-error: true
+      # Package downloads can drop midway, which the install action does not recover from
+      - name: Retry pixi install
+        if: steps.install.outcome == 'failure'
+        run: |
+          attempt=1
+          until pixi install -e "${ENV}" --locked; do
+            if [[ $attempt -ge 3 ]]; then exit 1; fi
+            attempt=$((attempt + 1))
+            sleep 15
+          done
+          pixi run -e "${ENV}" install -v
       - name: Test unit
         run: |
           pixi run -e "${ENV}" test-unit $COV
@@ -209,6 +222,18 @@ jobs:
         with:
           environments: ${{ matrix.environment }}
         id: install
+        continue-on-error: true
+      # Package downloads can drop midway, which the install action does not recover from
+      - name: Retry pixi install
+        if: steps.install.outcome == 'failure'
+        run: |
+          attempt=1
+          until pixi install -e "${ENV}" --locked; do
+            if [[ $attempt -ge 3 ]]; then exit 1; fi
+            attempt=$((attempt + 1))
+            sleep 15
+          done
+          pixi run -e "${ENV}" install -v
       - name: Build pyodide wheels
         run: pixi run -e test-ui "python ./scripts/build_pyodide_wheels.py"
       - name: Launch JupyterLab
