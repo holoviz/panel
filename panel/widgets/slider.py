@@ -567,7 +567,7 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         if isinstance(option, str):
             return option
         try:
-            return self.formatter % (option,)
+            return self.formatter % option
         except TypeError:
             if isinstance(option, Number):
                 raise
