@@ -41,6 +41,7 @@ if t.TYPE_CHECKING:
     from bokeh.document import Document
     from bokeh.events import Event
     from bokeh.model import Model
+    from bokeh.models.sources import DataDict
 
 DECKGL_VERSION = "9.4.2"
 MAPLIBRE_VERSION = "5.24.1"
@@ -791,11 +792,12 @@ class DeckGL(_BundledJSComponent, Pane):
                 unprocessed.append((layer, columns, binary_meta))
 
         for layer, columns, binary_meta in unprocessed:
+            source_data = t.cast("DataDict", columns)
             if unused:
                 cds = unused.pop()
-                cds.data = columns
+                cds.data = source_data
             else:
-                cds = ColumnDataSource(columns)
+                cds = ColumnDataSource(source_data)
                 sources.append(cds)
             idx = sources.index(cds)
             if binary_meta is not None:
@@ -1194,7 +1196,7 @@ class DeckGL(_BundledJSComponent, Pane):
         # Bokeh's stream only accepts 1D columns, but binary attributes have one vector per row.
         if updates.keys() != cds.data.keys():
             raise ValueError("Must stream updates to all existing binary attributes.")
-        columns = {}
+        columns: DataDict = {}
         for name, column in cds.data.items():
             current = np.asarray(column)
             values = updates[name]
