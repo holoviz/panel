@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 from panel.pane import Markdown
 from panel.template import MaterialTemplate
 from panel.tests.util import serve_component
+from panel.widgets import Select
 
 pytestmark = [pytest.mark.ui, pytest.mark.internet]
 
@@ -35,6 +36,17 @@ def test_material_template_updates(page):
     expect(page.locator(".markdown").locator("div")).to_have_text('Initial\n')
     md.object = 'Updated'
     expect(page.locator(".markdown").locator("div")).to_have_text('Updated\n')
+
+
+def test_material_template_dark_select_options_are_readable(page):
+    tmpl = MaterialTemplate(theme='dark')
+    tmpl.main.append(Select(options=['A', 'B']))
+
+    serve_component(page, tmpl)
+
+    option = page.locator('select.bk-input option').first
+    expect(option).to_have_css('background-color', 'rgb(33, 37, 41)')
+    expect(option).to_have_css('color', 'rgb(255, 255, 255)')
 
 
 def test_material_template_stretch_both_plot_stays_in_viewport_after_stream(page):
