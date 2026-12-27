@@ -335,6 +335,12 @@ select.bk-input:focus {
   box-shadow: unset;
 }
 
+/* The select is transparent, so the native dropdown would fall back to a white background. */
+select.bk-input option {
+  background-color: var(--mdc-theme-background);
+  color: var(--mdc-theme-on-background);
+}
+
 select[multiple].bk-input option:checked {
   background-color: var(--mdc-theme-primary);
   color: var(--mdc-theme-on-primary);
