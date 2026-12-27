@@ -528,14 +528,36 @@ def test_tabulator_flattened_remote_patch_precision(document, comm, timestamps):
     expected.iloc[0, 1] = 99
     pd.testing.assert_frame_equal(df, expected, check_exact=True)
 
-    replacement = (
-        int((values[2].tz_localize(None) - pd.Timestamp('1970-01-01')) // pd.Timedelta('1ms'))
-        if timestamps else 42
-    )
+    replacement = values[2].timestamp() * 1000 if timestamps else 42
     model.source.patch({'value_A': [(1, replacement)]})
     expected.iloc[1, 0] = values[2] if timestamps else 42
     pd.testing.assert_frame_equal(df, expected, check_exact=True)
     pd.testing.assert_frame_equal(table._processed, expected, check_exact=True)
+
+
+@pytest.mark.filterwarnings("ignore:DataCube is deprecated")
+def test_dataframe_widget_flattened_aggregator_fields(document, comm):
+    df = pd.DataFrame(
+        [[1, 2], [3, 4]], columns=[('value', 'A'), 'normal'],
+        index=pd.MultiIndex.from_tuples([('a', 'x'), ('a', 'y')], names=['i', 'j'])
+    )
+    table = DataFrame(df, hierarchical=True, aggregators={'j': 'sum'})
+    model = table.get_root(document, comm)
+
+    fields = {agg.field_ for agg in model.grouping[0].aggregators}
+    assert fields == {'value_A', 'normal'} <= set(model.source.data)
+
+
+def test_tabulator_flattened_copy_keeps_field_names():
+    df = pd.DataFrame([[1, 2]], columns=[('value', 'A'), 'value_A'])
+    table = Tabulator(df)
+    fields = dict(table._renamed_cols)
+
+    copied = copy.copy(table)
+    copied.value = pd.DataFrame({'x': [1]})
+
+    assert table._field_name(('value', 'A')) == 'value_A_'
+    assert table._renamed_cols == fields
 
 
 def test_tabulator_flattened_remote_header_filter_patch(document, comm):

@@ -431,6 +431,7 @@ class BaseTable(ReactiveData, Widget):
         state['_filter_watchers'] = {}
         state['_data'] = self._data.copy()
         state['_renamed_cols'] = self._renamed_cols.copy()
+        state['_tuple_fields'] = self._tuple_fields.copy()
         state['_edited_indexes'] = list(self._edited_indexes)
         for attr in (
             '_models', '_documents', '_comms', '_kernels', '_model_parents',
@@ -1834,7 +1835,7 @@ class DataFrame(BaseTable):
                 if isinstance(agg, str):
                     agg = self._aggregators.get(agg)
                 if issubclass(agg, RowAggregator):
-                    expanded_aggs.append(agg(field_=str(col)))
+                    expanded_aggs.append(agg(field_=self._field_name(col)))
         return expanded_aggs
 
     def _get_properties(self, doc: Document | None = None) -> dict[str, t.Any]:
