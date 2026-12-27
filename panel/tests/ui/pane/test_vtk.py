@@ -1,6 +1,7 @@
 """UI tests rendering the VTK panes in a browser."""
 
 import io
+import subprocess
 import sys
 import textwrap
 import zipfile
@@ -21,7 +22,18 @@ PIL = pytest.importorskip("PIL.Image")
 
 from playwright.sync_api import expect
 
-pytestmark = pytest.mark.ui
+pytestmark = [pytest.mark.ui, pytest.mark.xdist_group("vtk")]
+
+
+@pytest.fixture(scope="module")
+def browser(launch_browser, browser_name, browser_type_launch_args):
+    # Headless Chromium on Linux doesn't reliably fall back to software WebGL.
+    args = list(browser_type_launch_args.get("args", []))
+    if browser_name == "chromium":
+        args.extend(["--use-gl=angle", "--use-angle=swiftshader"])
+    instance = launch_browser(args=args)
+    yield instance
+    instance.close()
 
 
 def count_colors(locator):
@@ -58,17 +70,16 @@ def vtkjs_file(tmp_path):
     actor.GetProperty().SetColor(0.9, 0.4, 0.2)
     renderer = vtk.vtkRenderer()
     renderer.AddActor(actor)
-    render_window = vtk.vtkRenderWindow()
-    render_window.SetOffScreenRendering(True)
+    # The exporter needs camera bounds, not a native OpenGL context.
+    render_window = vtk.vtkGenericOpenGLRenderWindow()
     render_window.AddRenderer(renderer)
-    render_window.Render()
+    renderer.ResetCamera()
 
     scene_dir = tmp_path / "scene"
     exporter = vtk.vtkJSONSceneExporter()
     exporter.SetFileName(str(scene_dir))
     exporter.SetRenderWindow(render_window)
     exporter.Write()
-    render_window.Finalize()
 
     path = tmp_path / "cone.vtkjs"
     with zipfile.ZipFile(path, "w") as zf:
@@ -174,8 +185,25 @@ def test_vtkjs_camera_jslink(page, vtkjs_file):
     check_link(right_canvas, left_canvas)
 
 
-def test_vtk_snapshot_annotations_and_colorbars(page):
-    pv = pytest.importorskip("pyvista")
+@pytest.fixture(scope="module")
+def pv():
+    pyvista = pytest.importorskip("pyvista")
+    # VTK can segfault rather than raise if there is no off-screen OpenGL backend.
+    probe = """
+import pyvista as pv
+plotter = pv.Plotter(off_screen=True)
+plotter.add_mesh(pv.Sphere())
+plotter.ren_win.Render()
+plotter.close()
+"""
+    result = subprocess.run([sys.executable, "-c", probe], timeout=30)
+    if result.returncode < 0 or result.returncode > 128:
+        pytest.skip(f"VTK off-screen rendering crashed (exit code {result.returncode})")
+    result.check_returncode()
+    return pyvista
+
+
+def test_vtk_snapshot_annotations_and_colorbars(page, pv):
     plotter = pv.Plotter(off_screen=True)
     sphere = pv.Sphere()
     plotter.add_mesh(sphere, scalars=sphere.points[:, 2])
@@ -246,12 +274,12 @@ pn.Column(pane, camera, button, outline, pn.pane.Str(state)).servable()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="panel serve subprocess handling")
+@pytest.mark.usefixtures("pv")
 def test_synchronized_pyvista_renders_and_syncs_camera(page, tmp_path):
     """
     Served from a subprocess because VTK render windows must be
     rendered on the main thread on macOS.
     """
-    pytest.importorskip("pyvista")
     app = tmp_path / "app.py"
     app.write_text(textwrap.dedent(SYNCHRONIZED_APP))
     with run_panel_serve(["--port", "0", app]) as p:
