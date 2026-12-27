@@ -168,7 +168,7 @@ class TerminalSubprocess(param.Parameterized):
         return _Run(self, process, master)
 
     def _set_winsize(self, fd):
-        import termios
+        import termios  # cleanup: ignore[deferred-stdlib-import] Unix PTYs only.
 
         rows, cols = self._terminal.nrows, self._terminal.ncols
         if 0 < rows <= 65535 and 0 < cols <= 65535:
@@ -182,7 +182,7 @@ class TerminalSubprocess(param.Parameterized):
     def _flush_input(self, run):
         size = self._terminal.nrows, self._terminal.ncols
         if run.size != size:
-            import termios
+            import termios  # cleanup: ignore[deferred-stdlib-import] Unix PTYs only.
 
             run.size = size
             with suppress(termios.error):  # The slave may already have closed.
