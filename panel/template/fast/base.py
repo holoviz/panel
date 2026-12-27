@@ -89,8 +89,8 @@ class FastBaseTemplate(BasicTemplate):
         theme_arg = state.session_args.get("theme", None)
         if not theme_arg:
             return
-        theme_arg = theme_arg[0].decode("utf-8")
-        return theme_arg.strip("'").strip('"')
+        theme_arg = theme_arg[0].decode("utf-8", "replace").strip("'").strip('"')
+        return theme_arg if theme_arg in THEMES else None
 
     def resolve_resources(
         self,

@@ -4,6 +4,9 @@ A module containing testing utilities and fixtures.
 import asyncio
 import atexit
 import datetime as dt
+import errno
+import hashlib
+import json
 import os
 import pathlib
 import re
@@ -15,7 +18,7 @@ import tempfile
 import time
 import unittest
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import cache
 from subprocess import PIPE, Popen
 
@@ -41,8 +44,10 @@ from panel.io.resources import (
 from panel.io.state import set_curdoc, state
 from panel.pane import HTML, Markdown
 from panel.tests.util import (
-    get_open_ports, global_design, import_panel_ui, restore_classic_globals,
-    reverse_proxy as reverse_proxy_ctx, serve_and_wait, set_global_design,
+    CDN_DIST_PATTERN, REMOTE_PATTERN, RemoteRequests, get_open_ports,
+    global_design, import_panel_ui, restore_classic_globals,
+    reverse_proxy as reverse_proxy_ctx, serve_and_wait, serve_local_dist,
+    set_global_design,
 )
 from panel.theme import Design
 
@@ -54,6 +59,14 @@ config.apply_signatures = False
 JUPYTER_PORT = 8887
 JUPYTER_TIMEOUT = 15 # s
 JUPYTER_PROCESS = None
+
+PROACTOR_SHUTDOWN_BUG = (
+    sys.platform == 'win32' and sys.implementation.name == 'cpython' and
+    (sys.version_info < (3, 14, 12) or (3, 15) <= sys.version_info < (3, 15, 4))
+)
+
+if PROACTOR_SHUTDOWN_BUG:
+    from asyncio.proactor_events import _ProactorBasePipeTransport
 
 if os.name != 'nt':
     import resource
@@ -126,8 +139,8 @@ def cleanup_jupyter():
 @pytest.fixture
 def jupyter_preview(request):
     path = pathlib.Path(request.fspath.dirname)
-    rel = path.relative_to(pathlib.Path(request.config.invocation_dir).absolute())
-    return f'http://127.0.0.1:{JUPYTER_PORT}/panel-preview/render/{str(rel)}'
+    rel = str(path.relative_to(pathlib.Path(request.config.invocation_dir).absolute())).replace(os.sep, "/")
+    return f'http://127.0.0.1:{JUPYTER_PORT}/panel-preview/render/{rel}'
 
 atexit.register(cleanup_jupyter)
 
@@ -167,15 +180,52 @@ def pytest_addoption(parser):
     parser.addoption('--repeat', action='store',
         help='Number of times to repeat each test')
 
+
+# Backport https://github.com/python/cpython/pull/163649 so wait_closed() can finish.
+def _proactor_connection_lost(self, exc):
+    if self._called_connection_lost:
+        return
+    try:
+        self._protocol.connection_lost(exc)
+    finally:
+        try:
+            if hasattr(self._sock, 'shutdown') and self._sock.fileno() != -1:
+                try:
+                    self._sock.shutdown(socket.SHUT_RDWR)
+                except OSError as err:
+                    if not isinstance(err, ConnectionError) and err.errno != errno.ENOTCONN:
+                        raise
+        finally:
+            self._sock.close()
+            self._sock = None
+            if self._server is not None:
+                if sys.version_info < (3, 13):
+                    self._server._detach()
+                else:
+                    self._server._detach(self)
+                self._server = None
+            self._called_connection_lost = True
+
+
 def pytest_configure(config):
     for marker, info in optional_markers.items():
         config.addinivalue_line("markers",
                                 "{}: {}".format(marker, info['marker-descr']))
+    if config.option.ui and PROACTOR_SHUTDOWN_BUG:
+        patch = pytest.MonkeyPatch()
+        patch.setattr(_ProactorBasePipeTransport, '_call_connection_lost', _proactor_connection_lost)
+        config.add_cleanup(patch.undo)
     if config.option.jupyter and not port_open(JUPYTER_PORT):
         start_jupyter()
 
     config.addinivalue_line("markers", "internet: mark test as requiring an internet connection")
     config.addinivalue_line("markers", "panel_ui: mark test as importing panel.ui")
+
+
+def pytest_sessionfinish(session):
+    is_xdist_worker = hasattr(session.config, 'workerinput')
+    if not is_xdist_worker and (cache_dir := _remote_cache_dir(session.config)) is not None:
+        _prune_remote_cache(cache_dir)
 
 
 def pytest_generate_tests(metafunc):
@@ -250,10 +300,101 @@ def browser_type_launch_args(browser_type_launch_args, browser_name):
     return {**browser_type_launch_args, "args": args}
 
 
+_REMOTE_RESPONSES: dict[str, tuple[int, dict[str, str], bytes]] = {}
+
+# Playwright hands back the decoded body
+_DROPPED_HEADERS = ('content-encoding', 'content-length', 'transfer-encoding')
+
+# Entries no test has read for this long belong to dependency versions the
+# tests no longer load.
+REMOTE_CACHE_MAX_AGE = dt.timedelta(days=14)
+
+# Package index pages list every release, so a cached copy would hide releases
+# published since and lock micropip to older versions. They are only served
+# from the cache when the index can't be reached.
+_LIVE_FIRST_PATTERN = re.compile(r'^https://pypi\.org/(simple|pypi)/')
+
+
+def _remote_cache_dir(config):
+    cache = getattr(config, 'cache', None)
+    return None if cache is None else cache.mkdir('remote-requests')
+
+
+def _read_remote_cache(cache_dir, url):
+    key = hashlib.sha256(url.encode()).hexdigest()
+    meta_path = cache_dir / f'{key}.json'
+    try:
+        meta = json.loads(meta_path.read_text())
+        body = (cache_dir / f'{key}.body').read_bytes()
+    except (OSError, ValueError):
+        return None
+    if meta.get('url') != url:
+        return None
+    with suppress(OSError):
+        os.utime(meta_path)
+    return meta['status'], meta['headers'], body
+
+
+def _write_remote_cache(cache_dir, url, status, headers, body):
+    key = hashlib.sha256(url.encode()).hexdigest()
+    # Written to a temporary file and renamed, so another xdist worker never
+    # reads a partial entry; the metadata goes last since readers look it up first.
+    for suffix, data in (('body', body), ('json', json.dumps({'url': url, 'status': status, 'headers': headers}).encode())):
+        tmp = cache_dir / f'{key}.{suffix}.{os.getpid()}.tmp'
+        with suppress(OSError):
+            tmp.write_bytes(data)
+            os.replace(tmp, cache_dir / f'{key}.{suffix}')
+
+
+def _prune_remote_cache(cache_dir):
+    cutoff = time.time() - REMOTE_CACHE_MAX_AGE.total_seconds()
+    for meta_path in cache_dir.glob('*.json'):
+        with suppress(OSError):
+            if meta_path.stat().st_mtime < cutoff:
+                meta_path.unlink()
+                meta_path.with_suffix('.body').unlink(missing_ok=True)
+
+
+def _serve_cached(route, remote_requests, cache_dir):
+    request = route.request
+    if request.method != 'GET':
+        route.fallback()
+        return
+    url = request.url
+    live_first = bool(_LIVE_FIRST_PATTERN.match(url))
+    if url not in _REMOTE_RESPONSES and cache_dir is not None and not live_first:
+        if (cached := _read_remote_cache(cache_dir, url)) is not None:
+            _REMOTE_RESPONSES[url] = cached
+    if url not in _REMOTE_RESPONSES:
+        try:
+            response = route.fetch()
+        except Exception as e:
+            if live_first and cache_dir is not None and (cached := _read_remote_cache(cache_dir, url)) is not None:
+                _REMOTE_RESPONSES[url] = cached
+                route.fulfill(status=cached[0], headers=cached[1], body=cached[2])
+                return
+            remote_requests.fetch_failed(request, e)
+            # Fail the request as the browser would on a network error
+            with suppress(Exception):
+                route.abort()
+            return
+        if response.status != 200:
+            route.fulfill(response=response)
+            return
+        headers = {k: v for k, v in response.headers.items() if k.lower() not in _DROPPED_HEADERS}
+        _REMOTE_RESPONSES[url] = (response.status, headers, response.body())
+        if cache_dir is not None:
+            _write_remote_cache(cache_dir, url, *_REMOTE_RESPONSES[url])
+    status, headers, body = _REMOTE_RESPONSES[url]
+    route.fulfill(status=status, headers=headers, body=body)
+
+
 @pytest.fixture
 def context(context, request):
     # Set the default timeout to 20 secs
     context.set_default_timeout(20_000)
+    context.route(CDN_DIST_PATTERN, serve_local_dist)
+    request.node._remote_requests = RemoteRequests(context)
     if ON_WINDOWS:
         # A script or websocket that fails to load surfaces only as a timeout
         errors = request.node._windows_socket_errors = []
@@ -272,11 +413,35 @@ def context(context, request):
     yield context
 
 
+@pytest.fixture
+def cache_remote_requests(context, request):
+    """
+    Serves remote GET requests from a cache kept in the pytest cache
+    directory, which CI restores between runs.
+
+    Every test gets a fresh browser context, which otherwise downloads CDN
+    resources such as the Pyodide runtime and esm.sh modules again, and an
+    outage of one of these hosts would fail every test that loads from it.
+    Requests are only answered while the test is in a Playwright call, so
+    tests that block in time.sleep while the page loads must not use it.
+    """
+    remote_requests = request.node._remote_requests
+    cache_dir = _remote_cache_dir(request.config)
+    context.route(REMOTE_PATTERN, lambda route: _serve_cached(route, remote_requests, cache_dir))
+    yield
+    # A fetch still in flight would fail the next test's context
+    context.unroute_all(behavior='ignoreErrors')
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item):
     try:
         return (yield)
     except Exception as e:
+        remote = getattr(item, '_remote_requests', None)
+        if remote is not None and (report := remote.report()):
+            # A note also reaches the CI annotations of failures that pass on rerun
+            e.add_note(f"Remote requests:\n{report}")
         errors = getattr(item, '_windows_socket_errors', None)
         if errors and not re.search('|'.join(WINDOWS_SOCKET_ERRORS), str(e)):
             raise RuntimeError(f"The browser hit {errors[0]!r}, then: {e}") from e
@@ -608,7 +773,7 @@ def jupyter_endpoint(monkeypatch):
 @pytest.fixture(autouse=True)
 def cache_cleanup():
     state.clear_caches()
-    Design._resolve_modifiers.cache_clear()
+    Design._resolve_modifiers_cached.cache_clear()
     Design._cache.clear()
     # Their keys cover the global state a request depends on but not what
     # tests monkeypatch, e.g. the list of classes with resources.

@@ -11,10 +11,12 @@ import copy
 import inspect
 import os
 import sys
+import threading
 import typing as t
 import warnings
 
 from contextlib import contextmanager
+from importlib import import_module
 from weakref import WeakKeyDictionary
 
 import param
@@ -48,17 +50,8 @@ def validate_config(config, parameter, value):
     """
     Validates parameter setting on a hidden config parameter.
     """
-    if config._validating:
-        return
-    config._validating = True
-    orig = getattr(config, parameter)
-    try:
-        setattr(config, parameter, value)
-    except Exception as e:
-        raise e
-    finally:
-        setattr(config, parameter, orig)
-        config._validating = False
+    # Even a temporary assignment would expose the value to other sessions.
+    config.param[parameter]._validate(value)
 
 
 class _base_config(param.Parameterized):
@@ -117,7 +110,12 @@ class _config(_base_config):
         which is the requested path the user is making. If the user
         is authenticated and has explicit access to the path, then
         the callback should return True otherwise it should return
-        False.""")
+        False. The path is the full path of the request, including any
+        prefix, any subpath below an app served with --subpaths or on a
+        {name:path} route, and any trailing slash, e.g. '/admin/users/'
+        for an app served on '/admin', so compare it with the route of
+        the app by prefix, e.g. path == '/admin' or
+        path.startswith('/admin/'), rather than for equality.""")
 
     auth_template = param.Path(default=None, doc="""
         A jinja2 template rendered when the authorize_callback determines
@@ -380,7 +378,9 @@ class _config(_base_config):
         The key in the ID JWT token to consider the user.""")
 
     _oauth_redirect_uri = param.String(default=None, doc="""
-        A redirect URI to provide to the OAuth provider.""")
+        A redirect URI to provide to the OAuth provider. Defaults to
+        the public URL of the server, including the root path it is
+        proxied on and its prefix.""")
 
     _oauth_encryption_key = param.ClassSelector(default=None, class_=bytes, doc="""
         A random string used to encode OAuth related user information.""")
@@ -389,7 +389,9 @@ class _config(_base_config):
         Additional parameters required for OAuth provider.""")
 
     _oauth_guest_endpoints = param.List(default=None, item_type=str, doc="""
-        List of endpoints that can be accessed as a guest without authenticating.""")
+        List of endpoints that can be accessed as a guest without
+        authenticating. End an endpoint with `/*` to also cover the paths
+        below it.""")
 
     _oauth_optional = param.Boolean(default=False, doc="""
         Whether the user will be forced to go through login flow or if
@@ -436,7 +438,6 @@ class _config(_base_config):
 
     def __init__(self, **params):
         super().__init__(**params)
-        self._validating = False
         for p in self._parameter_set:
             if p.startswith('_') and p[1:] not in _config._globals:
                 setattr(self, p+'_', None)
@@ -518,6 +519,7 @@ class _config(_base_config):
         try:
             yield
         finally:
+            theme = self.theme
             new = {p: getattr(self, p) for p in self.param}
             restore = {k: v for k, v in values if v is not new.get(k)}
             self.param.update(**restore)
@@ -525,6 +527,14 @@ class _config(_base_config):
             self.notifications = dict(values)['notifications']
             for k, v in overrides:
                 setattr(self, k+'_', v)
+            self._notify_theme_watchers(theme, self.theme)
+
+    def _session_overrides(self, doc: Document) -> dict[str, t.Any]:
+        session_config = type(self)._session_config
+        overrides = session_config.get(doc)
+        if overrides is None:
+            overrides = session_config.setdefault(doc, {})
+        return overrides
 
     def __setattr__(self, attr, value):
         from .io.state import state
@@ -534,7 +544,7 @@ class _config(_base_config):
             init = getattr(self._param__private, 'initialized', False)
         else:
             init = getattr(self, 'initialized', False)
-        if not init or (attr.startswith('_') and attr.endswith('_')) or attr == '_validating':
+        if not init or (attr.startswith('_') and attr.endswith('_')):
             return super().__setattr__(attr, value)
         value = getattr(self, f'_{attr}_hook', lambda x: x)(value)
         if (
@@ -550,17 +560,35 @@ class _config(_base_config):
                 validate_config(self, f'_{attr}', value)
             else:
                 raise AttributeError(f'{attr!r} is not a valid config parameter.')
-            if state.curdoc not in self._session_config:
-                self._session_config[state.curdoc] = {}
-            self._session_config[state.curdoc][attr] = value
+            old = self.theme if attr == 'theme' else None
+            self._session_overrides(state.curdoc)[attr] = value
             watchers = self.param.watchers.get(attr, {}).get('value', [])
             for w in watchers:
                 w.fn()
+            if attr == 'theme':
+                self._notify_theme_watchers(old, value)
         elif f'_{attr}' in _config._parameter_set and hasattr(self, f'_{attr}_'):
             validate_config(self, f'_{attr}', value)
+            old = self.theme if attr == 'theme' else None
             super().__setattr__(f'_{attr}_', value)
+            if attr == 'theme':
+                self._notify_theme_watchers(old, value)
         else:
             super().__setattr__(attr, value)
+
+    def _notify_theme_watchers(self, old: t.Any, new: t.Any) -> None:
+        """
+        Calls the watchers of the hidden ``_theme`` parameter, which
+        libraries such as Lumen use to follow theme changes. A session or
+        default theme is stored without setting the parameter, so param
+        does not call them itself.
+        """
+        event = param.parameterized.Event(
+            'value', '_theme', self, type(self), old, new, 'changed'
+        )
+        for watcher in list(self.param.watchers.get('_theme', {}).get('value', [])):
+            if not watcher.onlychanged or self.param._changed(event):
+                self.param._execute_watcher(watcher, (event,))
 
     @param.depends('_log_level', watch=True)
     def _update_log_level(self):
@@ -588,18 +616,18 @@ class _config(_base_config):
 
         from .io.state import state
 
-        session_config = super().__getattribute__('_session_config')
         curdoc = state.curdoc
-        if curdoc and curdoc not in session_config:
-            session_config[curdoc] = {}
+        overrides = super().__getattribute__('_session_overrides')(curdoc) if curdoc else None
         if (attr in ('raw_css', 'global_css', 'css_files', 'js_files', 'js_modules') and
-            curdoc and attr not in session_config[curdoc]):
-            new_obj = copy.copy(super().__getattribute__(attr))
-            setattr(self, attr, new_obj)
+            overrides is not None and attr not in overrides):
+            # Copied on first access so that mutating it in place only
+            # affects this session; setdefault keeps the first copy if
+            # two threads of the session get here at once.
+            overrides.setdefault(attr, copy.copy(super().__getattribute__(attr)))
         if attr == 'theme':
             return super().__getattribute__(attr)
-        elif curdoc and curdoc in session_config and attr in session_config[curdoc]:
-            return session_config[curdoc][attr]
+        elif overrides is not None and attr in overrides:
+            return overrides[attr]
         elif f'_{attr}' in _config._parameter_set and getattr(self, f'_{attr}_') is not None:
             return super().__getattribute__(f'_{attr}_')
         return super().__getattribute__(attr)
@@ -820,7 +848,7 @@ class _config(_base_config):
         elif self._theme_:
             return self._theme_
         elif isinstance(state.session_args, dict) and state.session_args:
-            theme = state.session_args.get('theme', [b'default'])[0].decode('utf-8')
+            theme = state.session_args.get('theme', [b'default'])[0].decode('utf-8', 'replace')
             if theme in self.param._theme.objects:
                 return theme
         return 'default'
@@ -869,6 +897,7 @@ class panel_extension(_pyviz_extension):
     """
 
     _loaded: bool = False
+    _registration_lock: t.ClassVar[threading.RLock] = threading.RLock()
 
     _imports: t.ClassVar[dict[str, str]] = {
         'ace': 'panel.models.ace',
@@ -877,6 +906,8 @@ class panel_extension(_pyviz_extension):
         'deckgl': 'panel.models.deckgl',
         'echarts': 'panel.models.echarts',
         'filedropper': 'panel.models.file_dropper',
+        'floatpanel': 'panel.layout.float',
+        'gridstack': 'panel.layout.gridstack',
         'ipywidgets': 'panel.io.ipywidget',
         'jsoneditor': 'panel.models.jsoneditor',
         'katex': 'panel.models.katex',
@@ -887,7 +918,6 @@ class panel_extension(_pyviz_extension):
         'tabulator': 'panel.models.tabulator',
         'terminal': 'panel.models.terminal',
         'texteditor': 'panel.models.quill',
-        'vizzu': 'panel.models.vizzu',
         'vega': 'panel.models.vega',
         'vtk': 'panel.models.vtk'
     }
@@ -899,8 +929,6 @@ class panel_extension(_pyviz_extension):
         'deckgl': ['deck'],
         'echarts': ['echarts'],
         'filedropper': ['FilePond'],
-        'floatpanel': ['jsPanel'],
-        'gridstack': ['GridStack'],
         'katex': ['katex'],
         'mathjax': ['MathJax'],
         'modal': ['A11yDialog'],
@@ -909,7 +937,6 @@ class panel_extension(_pyviz_extension):
         'tabulator': ['Tabulator'],
         'terminal': ['Terminal', 'xtermjs'],
         'vega': ['vega'],
-        'vizzu': ['Vizzu'],
         'vtk': ['vtk']
     }
 
@@ -933,17 +960,17 @@ class panel_extension(_pyviz_extension):
         from .reactive import ReactiveHTML, ReactiveHTMLMetaclass
 
         _in_ipython = hasattr(builtins, '__IPYTHON__')
-        reactive_exts = {
-            v._extension_name: v for v in _descendents(ReactiveHTML, concrete=True)
-        }
-        newly_loaded = [arg for arg in args if arg not in panel_extension._loaded_extensions]
-        if state.curdoc and state.curdoc not in state._extensions_:
-            state._extensions_[state.curdoc] = []
+        doc = state.curdoc
+        doc_extensions = state._extensions_.setdefault(doc, []) if doc else None
         if params.get('ready_notification') or params.get('disconnect_notification'):
             params['notifications'] = True
         if params.get('notifications', config.notifications) and 'notifications' not in args:
             args += ('notifications',)
-        for arg in args:
+        args = tuple(arg for arg in args if arg != 'vizzu')
+        unknown = set(args).difference(self._imports, self._loaded_extensions)
+        if unknown:
+            unknown.difference_update(cls._extension_name for cls in _descendents(ReactiveHTML, concrete=True))
+        for arg in dict.fromkeys(args):
             if arg == 'notifications' and 'notifications' not in params:
                 params['notifications'] = True
             if arg == 'ipywidgets':
@@ -953,28 +980,28 @@ class panel_extension(_pyviz_extension):
                 if arg == 'ipywidgets' and _in_ipython and "PANEL_IPYWIDGET" not in os.environ:
                     continue
 
-                # Ensure all models are registered
+                # Bokeh can clear its resolver independently of Panel's loaded extensions.
                 module = self._imports[arg]
-                if module in sys.modules:
-                    for model in sys.modules[module].__dict__.values():
+                # Another session may still be importing a module visible in sys.modules.
+                imported = import_module(module)
+                with self._registration_lock:
+                    for model in vars(imported).values():
                         if isinstance(model, type) and issubclass(model, Model):
                             qual = getattr(model, '__qualified_model__', None)
                             if qual and qual not in _default_resolver.known_models:
                                 _default_resolver.add(model)
-                else:
-                    __import__(module)
-                self._loaded_extensions.append(arg)
-
-                if state.curdoc:
-                    state._extensions_[state.curdoc].append(arg)
-
-            elif arg in reactive_exts:
-                if state.curdoc:
-                    state._extensions.append(arg)
-                ReactiveHTMLMetaclass._loaded_extensions.add(arg)
-            else:
+            elif arg in unknown:
                 self.param.warning(f'{arg} extension not recognized and '
                                    'will be skipped.')
+                continue
+            else:
+                ReactiveHTMLMetaclass._loaded_extensions.add(arg)
+
+            with self._registration_lock:
+                if arg not in self._loaded_extensions:
+                    self._loaded_extensions.append(arg)
+                if doc_extensions is not None and arg not in doc_extensions:
+                    doc_extensions.append(arg)
 
         for k, v in params.items():
             if k in ('css_files', 'raw_css', 'global_css'):
@@ -988,35 +1015,45 @@ class panel_extension(_pyviz_extension):
             else:
                 setattr(config, k, v)
 
-        if config.apply_signatures:
-            self._apply_signatures()
-
-        loaded = self._loaded
-        panel_extension._loaded = True
-
-        # Short circuit pyvista extension load if VTK is already initialized
-        if loaded and args == ('vtk',) and 'vtk' in self._loaded_extensions:
-            curframe = inspect.currentframe()
-            calframe = inspect.getouterframes(curframe, 2)
-            if len(calframe) >= 3 and 'pyvista' in calframe[2].filename:
-                return
-
         if 'holoviews' in sys.modules:
             import holoviews as hv
             import holoviews.plotting.bokeh  # noqa
-            loaded = loaded or getattr(hv.extension, '_loaded', False)
+        else:
+            hv = None
 
-            if hv.Store.current_backend in hv.Store.renderers:
-                backend = hv.Store.current_backend
-            else:
-                backend = 'bokeh'
-            if not loaded or (loaded and backend != hv.Store.current_backend) and hasattr(hv.Store, 'set_current_backend'):
-                hv.Store.set_current_backend(backend)
-            else:
-                hv.Store.current_backend = backend
+        with self._registration_lock:
+            loaded = self._loaded
+            panel_extension._loaded = True
 
-        if not loaded and config.load_entry_points:
-            self._load_entry_points()
+            # Short circuit pyvista extension load if VTK is already initialized
+            if loaded and args == ('vtk',) and 'vtk' in self._loaded_extensions:
+                curframe = inspect.currentframe()
+                calframe = inspect.getouterframes(curframe, 2)
+                if len(calframe) >= 3 and 'pyvista' in calframe[2].filename:
+                    return
+
+            if hv is not None:
+                loaded = loaded or getattr(hv.extension, '_loaded', False)
+
+                if hv.Store.current_backend in hv.Store.renderers:
+                    backend = hv.Store.current_backend
+                else:
+                    backend = 'bokeh'
+                if not loaded or (loaded and backend != hv.Store.current_backend) and hasattr(hv.Store, 'set_current_backend'):
+                    hv.Store.set_current_backend(backend)
+                else:
+                    hv.Store.current_backend = backend
+
+            if not loaded and config.load_entry_points:
+                try:
+                    self._load_entry_points()
+                except BaseException:
+                    panel_extension._loaded = False
+                    raise
+
+            # Entry points can define classes that need signatures too.
+            if config.apply_signatures:
+                self._apply_signatures()
 
         # Abort if IPython not found
         if not (_in_ipython or 'ip' in params):
@@ -1028,8 +1065,6 @@ class panel_extension(_pyviz_extension):
 
         from .io.notebook import load_notebook
         self._detect_comms(params)
-
-        panel_extension._loaded_extensions += newly_loaded
 
         if hasattr(ip, 'kernel') and not loaded and not config._doc_build:
             # TODO: JLab extension and pyviz_comms should be changed
@@ -1043,7 +1078,7 @@ class panel_extension(_pyviz_extension):
             __import__(self._imports['ipywidgets'])
 
         nb_loaded = published = getattr(self, '_repeat_execution_in_cell', False)
-        if 'holoviews' in sys.modules:
+        if hv is not None:
             if getattr(hv.extension, '_loaded', False):
                 nb_loaded = True
             else:
@@ -1129,6 +1164,8 @@ class panel_extension(_pyviz_extension):
             elif cls.__doc__.startswith('params'):
                 prefix = cls.__doc__.split('\n')[0]
                 cls.__doc__ = cls.__doc__.replace(prefix, '')
+            if getattr(cls.__init__, '__signature__', None) is not None:
+                continue
             sig = inspect.signature(cls.__init__)
             sig_params = list(sig.parameters.values())
             if not sig_params or sig_params[-1] != Parameter('params', Parameter.VAR_KEYWORD):
@@ -1150,8 +1187,7 @@ class panel_extension(_pyviz_extension):
                 for kws in reversed(keyword_groups) for name in kws
                 if name not in sig.parameters
             ]
-            kwarg_name = '_kwargs' if 'kwargs' in processed_kws else 'kwargs'
-            parameters.append(Parameter(kwarg_name, Parameter.VAR_KEYWORD))
+            parameters.append(sig_params[-1].replace(annotation='t.Any'))
             cls.__init__.__signature__ = Signature(
                 parameters, return_annotation=sig.return_annotation
             )
@@ -1180,9 +1216,10 @@ def _cleanup_panel(msg_id):
     """
     A cleanup action which is called when a plot is deleted in the notebook
     """
-    if msg_id not in state._views:
+    view = state._views.pop(msg_id, None)
+    if view is None:
         return
-    viewable, model, _, _ = state._views.pop(msg_id)
+    viewable, model, _, _ = view
     viewable._cleanup(model)
 
 

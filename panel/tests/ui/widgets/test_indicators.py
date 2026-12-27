@@ -220,3 +220,82 @@ def test_dial_stretch_width_respects_max_width(page):
     canvas = page.locator('.bk-Canvas canvas').first
     expect(canvas).to_have_count(1)
     assert canvas.bounding_box()['width'] <= 151
+
+
+TQDM_TEXT = ' 45%|####5     | 45/100 [00:04<00:05, 10.00it/s]'
+
+# Composites each colour over the first opaque background up the tree,
+# crossing shadow roots, and returns the WCAG contrast ratio.
+TEXT_CONTRAST = """el => {
+  const parse = c => c.match(/[\\d.]+/g).map(Number)
+  const blend = (fg, bg) => {
+    const a = fg.length > 3 ? fg[3] : 1
+    return [0, 1, 2].map(i => fg[i] * a + bg[i] * (1 - a))
+  }
+  const layers = []
+  let node = el
+  while (node) {
+    const bg = parse(getComputedStyle(node).backgroundColor)
+    if (bg.length < 4 || bg[3] > 0) {
+      layers.push(bg)
+      if (bg.length < 4 || bg[3] === 1) { break }
+    }
+    const root = node.getRootNode()
+    node = node.parentElement || (root instanceof ShadowRoot ? root.host : null)
+  }
+  const bg = layers.reverse().reduce((acc, layer) => blend(layer, acc), [255, 255, 255])
+  const fg = blend(parse(getComputedStyle(el).color), bg)
+  const lum = rgb => {
+    const [r, g, b] = rgb.map(v => {
+      v /= 255
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a)
+  return (hi + 0.05) / (lo + 0.05)
+}"""
+
+
+def _tqdm_text_contrast(page):
+    text = page.locator('pre', has_text='45/100')
+    expect(text).to_have_count(1)
+    return text.evaluate(TEXT_CONTRAST)
+
+
+@pytest.mark.parametrize('theme', ['default', 'dark'])
+def test_tqdm_text_contrast_classic(page, theme):
+    def app():
+        pn.config.theme = theme
+        tqdm = pn.widgets.Tqdm(value=45, text=TQDM_TEXT)
+        return pn.Column(tqdm, styles={'background': 'var(--panel-background-color)'})
+
+    serve_component(page, app)
+
+    assert _tqdm_text_contrast(page) >= 4.5
+
+
+def _material_page(panel_ui, tqdm_type, **kwargs):
+    # panel_ui reverts the global design, so the session selects it.
+    pn.config.design = panel_ui.MaterialUIDesign
+    tqdm_cls = pn.widgets.Tqdm if tqdm_type == 'classic' else panel_ui.Tqdm
+    return panel_ui.Page(main=[tqdm_cls(value=45, text=TQDM_TEXT)], **kwargs)
+
+
+@pytest.mark.parametrize('dark', [False, True], ids=['light', 'dark'])
+@pytest.mark.parametrize('tqdm_type', ['classic', 'material'])
+def test_tqdm_text_contrast_material_page(page, panel_ui, dark, tqdm_type):
+    serve_component(page, lambda: _material_page(panel_ui, tqdm_type, dark_theme=dark))
+
+    assert _tqdm_text_contrast(page) >= 4.5
+
+
+def test_tqdm_text_contrast_material_page_toggled(page, panel_ui):
+    serve_component(page, lambda: _material_page(panel_ui, 'material'))
+    text = page.locator('pre', has_text='45/100')
+    light_color = text.evaluate('el => getComputedStyle(el).color')
+    assert _tqdm_text_contrast(page) >= 4.5
+
+    page.get_by_label('Toggle theme').click()
+    wait_until(lambda: text.evaluate('el => getComputedStyle(el).color') != light_color, page)
+    assert _tqdm_text_contrast(page) >= 4.5

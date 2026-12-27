@@ -6,6 +6,8 @@ from __future__ import annotations
 import textwrap
 import typing as t
 
+from contextlib import contextmanager
+
 import numpy as np
 
 from bokeh.core.serialization import Serializer
@@ -22,7 +24,9 @@ from bokeh.protocol.messages.patch_doc import patch_doc
 from .state import state
 
 if t.TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import (
+        Callable, Iterable, Iterator, Sequence,
+    )
 
     from bokeh.protocol.message import Message
 
@@ -179,17 +183,33 @@ def bokeh_repr(obj: Model, depth: int = 0, ignored: Iterable[str] | None = None)
         r += f'{cls}({props_repr})'
     return r
 
+@contextmanager
+def _discard_events(
+    doc: Document, discard: Callable[[DocumentChangedEvent], bool] | None = None
+) -> Iterator[None]:
+    from .document import _document_hold  # document imports monkeypatch_events
+
+    with _document_hold(doc).lock:
+        callbacks = doc.callbacks
+        held = callbacks.hold_value
+        start = len(callbacks._held_events)
+        callbacks._hold = 'collect'
+        try:
+            yield
+        finally:
+            callbacks._hold = held
+            events = callbacks._held_events
+            if discard is None:
+                del events[start:]
+            else:
+                events[start:] = [e for e in events[start:] if not discard(e)]
+
 def apply_changes_without_dispatch(doc, model, changes):
-    hold_value = doc.callbacks.hold_value
-    doc.callbacks._hold = 'collect'
-    try:
+    def matches(event):
+        return (
+            isinstance(event, ModelChangedEvent) and event.model is model and
+            event.attr in changes and event.new is changes[event.attr]
+        )
+
+    with _discard_events(doc, matches):
         model.update(**changes)
-    finally:
-        doc.callbacks._held_events = [
-            e for e in doc.callbacks._held_events
-            if not isinstance(e, ModelChangedEvent) or
-            e.model is not model or
-            e.attr not in changes or
-            e.new is not changes[e.attr]
-        ]
-        doc.callbacks._hold = hold_value

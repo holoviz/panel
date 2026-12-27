@@ -10,6 +10,9 @@ import param
 from panel_material_ui.layout import Dialog
 from panel_material_ui.widgets import Button
 
+if t.TYPE_CHECKING:
+    from collections.abc import Mapping
+
 
 class Modal(Dialog):
     """
@@ -32,7 +35,8 @@ class Modal(Dialog):
     show_close_button = param.Boolean(default=True, doc="""
         Whether to show a close button in the modal.""")
 
-    _rename = {'background_close': None}
+    # panel-material-ui leaves _rename unannotated, narrowing it to dict[str, str].
+    _rename: t.ClassVar[Mapping[str, str | None]] = {'background_close': None}  # type: ignore[assignment]
 
     def __init__(self, *objects, **params):
         params.setdefault('width_option', False)

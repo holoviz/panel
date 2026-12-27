@@ -9,6 +9,7 @@ import asyncio
 import traceback
 import typing as t
 
+from dataclasses import dataclass, field
 from enum import Enum
 from functools import partial
 from inspect import (
@@ -16,8 +17,11 @@ from inspect import (
     iscoroutinefunction, isgenerator, isgeneratorfunction, ismethod,
 )
 from io import BytesIO
+from uuid import uuid4
 
 import param
+
+from param.parameterized import _syncing
 
 from .._param import Margin
 from ..io.resources import CDN_DIST
@@ -27,12 +31,12 @@ from ..layout import (
 from ..layout.card import Card
 from ..pane.image import SVG, ImageBase
 from ..pane.markup import HTML, Markdown
-from ..util import to_async_gen
+from ..util import _UpdateLock, on_loop, to_async_gen
 from ..viewable import Children, Viewable
 from ..widgets.button import Button
 from ._param import CallbackException
 from .icon import ChatReactionIcons
-from .message import ChatMessage
+from .message import ChatMessage, _MessageParts, _render_text
 from .step import ChatStep
 
 if t.TYPE_CHECKING:
@@ -44,6 +48,13 @@ if t.TYPE_CHECKING:
 
     from ..layout.base import ListLike
     from ..widgets import Widget
+
+
+def _render_exception(text: str) -> Viewable:
+    from ..theme.base import resolve_role
+    if text.startswith('Traceback (most recent call last)'):
+        return resolve_role('traceback')(traceback=text)
+    return resolve_role('traceback')(message=text)
 
 
 PLACEHOLDER_SVG = """
@@ -65,6 +76,60 @@ class CallbackState(Enum):
 
 class StopCallback(Exception):
     pass
+
+
+@dataclass
+class QueuedMessage:
+    """
+    A message sent while the `ChatFeed` was busy with `when_busy="queue"`,
+    waiting to be sent once the running callback finishes.
+    """
+
+    id: str
+    value: t.Any
+    user: str | None = None
+    avatar: str | bytes | BytesIO | None = None
+    message_params: dict[str, t.Any] = field(default_factory=dict)
+    trigger_post_hook: bool = True
+
+    @property
+    def text(self) -> str:
+        """
+        The text of the message, without any attachments.
+        """
+        return "\n\n".join(part for part in _value_parts(self.value) if isinstance(part, str))
+
+
+def _value_parts(value: t.Any) -> list[t.Any]:
+    """
+    Flattens a message value into its text and non-text parts.
+    """
+    if isinstance(value, ChatMessage):
+        value = value.object
+    elif isinstance(value, dict):
+        value = value.get("object", value.get("value"))
+    if isinstance(value, Markdown) and isinstance(value.object, str):
+        return [value.object]
+    elif isinstance(value, Column):
+        return [part for obj in value.objects for part in _value_parts(obj)]
+    return [value]
+
+
+def _merge_values(values: list[t.Any]) -> t.Any:
+    """
+    Merges several message values into one, joining text with a blank
+    line and keeping attachments and other objects in order.
+    """
+    parts: list[t.Any] = []
+    for value in values:
+        for part in _value_parts(value):
+            if isinstance(part, str) and parts and isinstance(parts[-1], str):
+                parts[-1] = f"{parts[-1]}\n\n{part}"
+            else:
+                parts.append(part)
+    if len(parts) == 1:
+        return parts[0]
+    return _MessageParts([Markdown(part) if isinstance(part, str) else part for part in parts])
 
 
 def _stretches_height(obj: Viewable) -> param.rx:
@@ -100,8 +165,7 @@ class ChatFeed(ListPanel):
     adaptive = param.Boolean(default=False, doc="""
         Whether to allow interrupting and restarting the callback when
         new messages are sent while a callback is already running.
-        When True, sending a new message will cancel the current callback
-        and start a new one with the latest message.""")
+        Equivalent to `when_busy="interrupt"` and kept in sync with it.""")
 
     auto_scroll_limit = param.Integer(default=200, bounds=(0, None), doc="""
         Max pixel distance from the latest object in the Column to
@@ -148,6 +212,11 @@ class ChatFeed(ListPanel):
 
     disabled = param.Boolean(default=False, doc="""
        Whether the feed is disabled.""")
+
+    merge_queued = param.Boolean(default=True, doc="""
+        Whether messages queued with `when_busy="queue"` are merged into a
+        single message and answered in one turn. If False, each queued
+        message is sent and answered in a turn of its own.""")
 
     message_params = param.Dict(default={}, doc="""
         Params to pass to each ChatMessage, like `reaction_icons`, `timestamp_format`,
@@ -202,6 +271,11 @@ class ChatFeed(ListPanel):
         this callback on every call. The signature must include the
         `message` and `instance` arguments.""")
 
+    queued = param.List(default=[], item_type=QueuedMessage, constant=True, doc="""
+        Messages waiting to be sent while a callback is running with
+        `when_busy="queue"`. Use `queue`, `update_queued` and
+        `remove_queued` to change it.""")
+
     renderers = param.HookList(doc="""
         A callable or list of callables that accept the value and return a
         Panel object to render the value. If a list is provided, will
@@ -222,6 +296,17 @@ class ChatFeed(ListPanel):
         Whether to scroll to the latest object on init. If not
         enabled the view will be on the first object.""")
 
+    when_busy: t.Literal["block", "interrupt", "queue"] = param.Selector(  # type: ignore[assignment, ty:invalid-assignment]
+        default="block", objects=["block", "interrupt", "queue"], doc="""
+        What happens to a message sent while a callback is running:
+
+        - "block": the input is disabled until the callback finishes.
+        - "interrupt": the running callback is cancelled and restarted
+          with the new message; same as `adaptive=True`.
+        - "queue": the message is held in `queued` and sent once the
+          callback finishes; see `merge_queued`. Stopping the callback
+          keeps the queue, which is then sent along with the next message.""")
+
     _placeholder = param.ClassSelector(class_=ChatMessage, allow_refs=False, doc="""
         The placeholder wrapped in a ChatMessage object;
         primarily to prevent recursion error in _update_placeholder.""")
@@ -235,7 +320,8 @@ class ChatFeed(ListPanel):
     _callback_trigger = param.Event(doc="Triggers the callback to respond.")
 
     _disabled_stack = param.List(item_type=bool, doc="""
-        The previous disabled state of the feed.""")
+        Material ChatInterface reads the state before the first active
+        response to keep the input usable in queue and interrupt modes.""")
 
     _card_type: t.ClassVar[type[Card]] = Card
     _feed_type: t.ClassVar[type[ListLike]] = Feed
@@ -250,6 +336,18 @@ class ChatFeed(ListPanel):
         self._callback_future = None
         self._callback_task = None
         self._current_callback_id = None
+        self._pending_responses = 0
+        self._dispatching = False
+        self._syncing_busy_mode = False
+
+        has_when_busy = "when_busy" in params
+        has_adaptive = "adaptive" in params
+        if has_when_busy:
+            params.pop("adaptive", None)
+
+        self._disabling_responses: set[object] = set()
+        self._disabled_lock = _UpdateLock()
+        self._callback_token: object | None = None
 
         if params.get("renderers") and not isinstance(params["renderers"], list):
             params["renderers"] = [params["renderers"]]
@@ -264,6 +362,15 @@ class ChatFeed(ListPanel):
         params["message_params"] = message_params
 
         super().__init__(*objects, **params)
+
+        if has_when_busy:
+            self._sync_adaptive()
+        elif has_adaptive:
+            self._sync_when_busy()
+        elif self.when_busy != "block":
+            self._sync_adaptive()
+        elif self.adaptive:
+            self._sync_when_busy()
 
         if self.help_text:
             self.objects = [
@@ -334,9 +441,61 @@ class ChatFeed(ListPanel):
         # handle async callbacks using this trick
         self.param.watch(self._prepare_response, '_callback_trigger')
 
+    @param.depends("adaptive", watch=True)
+    def _sync_when_busy(self):
+        if self._syncing_busy_mode:
+            return
+        self._syncing_busy_mode = True
+        try:
+            with _syncing(self, ["when_busy"]):
+                if self.adaptive:
+                    if self.when_busy != "interrupt":
+                        self.when_busy = "interrupt"
+                elif self.when_busy == "interrupt":
+                    self.when_busy = "block"
+        finally:
+            self._syncing_busy_mode = False
+
+    @param.depends("when_busy", watch=True)
+    def _sync_adaptive(self):
+        if self._syncing_busy_mode:
+            return
+        self._syncing_busy_mode = True
+        try:
+            adaptive = self.when_busy == "interrupt"
+            if self.adaptive != adaptive:
+                with _syncing(self, ["adaptive"]):
+                    self.adaptive = adaptive
+        finally:
+            self._syncing_busy_mode = False
+
+    def _is_busy(self) -> bool:
+        task = self._callback_task
+        return self._pending_responses > 0 or (task is not None and not task.done())
+
+    def _set_queued(self, queued: list[QueuedMessage]) -> None:
+        with param.edit_constant(self):
+            self.queued = queued
+
     def _is_current_task(self, callback_id: int) -> bool:
         """Check if the given task ID is the current active task."""
         return callback_id == self._current_callback_id
+
+    def _disable_for_response(self, token: object) -> None:
+        with self._disabled_lock:
+            if not self._disabling_responses:
+                self._disabled_stack.append(self.disabled)
+            self._disabling_responses.add(token)
+
+    def _restore_disabled(self, token: object | None) -> None:
+        # A response may be both stopped and cleaned up, but must only
+        # restore the state once, and not while another one is running
+        with self._disabled_lock:
+            if token not in self._disabling_responses:
+                return
+            self._disabling_responses.discard(token)
+            if not self._disabling_responses:
+                self.disabled = self._disabled_stack.pop()
 
     def _cleanup_callback_ids(self, callback_id: int) -> None:
         """Remove messages created by a cancelled task."""
@@ -641,16 +800,16 @@ class ChatFeed(ListPanel):
 
         Improved with proper task cancellation and cleanup.
         """
+        self._pending_responses = max(self._pending_responses - 1, 0)
         if self.callback is None:
             return
 
-        self._disabled_stack.append(self.disabled)
         old_callback_id = self._current_callback_id
         callback_id = (self._current_callback_id or 0) + 1
         self._callback_ids.add(callback_id)
         self._current_callback_id = callback_id
-        # Cancel any existing callback task if in adaptive mode
-        if self.adaptive and self._callback_task is not None and not self._callback_task.done():
+        # Cancel any existing callback task if in interrupt mode
+        if self.when_busy == "interrupt" and self._callback_task is not None and not self._callback_task.done():
             self._callback_task.cancel()
             try:
                 await self._callback_task
@@ -661,6 +820,9 @@ class ChatFeed(ListPanel):
             if old_callback_id is not None:
                 self._cleanup_callback_ids(old_callback_id)
 
+        stopped = False
+        token = object()
+        self._disable_for_response(token)
         try:
             with param.parameterized.batch_call_watchers(self):
                 self.disabled = True
@@ -675,16 +837,20 @@ class ChatFeed(ListPanel):
             task = loop.create_task(self._handle_callback(message, loop, callback_id))
             self._callback_task = task
             self._callback_future = task
+            self._callback_token = token
 
             await asyncio.gather(
                 self._schedule_placeholder(task, num_entries, callback_id), task,
             )
         except (StopCallback, asyncio.CancelledError):
+            stopped = True
             self._cleanup_callback_ids(callback_id)
-            if not self.adaptive or len(self._callback_ids) == 0:
+            if self.when_busy != "interrupt" or len(self._callback_ids) == 0:
                 self._callback_state = CallbackState.STOPPED
         except Exception as e:
-            send_kwargs: dict[str, t.Any] = dict(user="Exception", respond=False)
+            send_kwargs: dict[str, t.Any] = dict(
+                user="Exception", respond=False, renderers=[_render_exception]
+            )
             if callable(self.callback_exception):
                 if iscoroutinefunction(self.callback_exception):
                     await self.callback_exception(e, self)
@@ -692,18 +858,21 @@ class ChatFeed(ListPanel):
                     self.callback_exception(e, self)
             elif self.callback_exception == "summary":
                 self.send(
-                    f"Encountered `{e!r}`. "
-                    f"Set `callback_exception='verbose'` to see the full traceback.",
+                    f"Encountered {e!r}. "
+                    f"Set callback_exception='verbose' to see the full traceback.",
                     **send_kwargs
                 )
             elif self.callback_exception in ("verbose", "traceback"):
-                self.send(f"```python\n{traceback.format_exc()}\n```", **send_kwargs)
+                self.send(traceback.format_exc(), **send_kwargs)
             elif self.callback_exception == "ignore":
                 return
             else:
                 raise e
         finally:
             await self._cleanup_response()
+            self._restore_disabled(token)
+            if not stopped:
+                self.dispatch_queued()
 
     async def _cleanup_response(self):
         """
@@ -711,10 +880,9 @@ class ChatFeed(ListPanel):
         """
         with param.parameterized.batch_call_watchers(self):
             self._replace_placeholder(None)
-            # In adaptive mode, only reset to idle if we're not already starting a new callback
-            if not (self.adaptive and self._callback_state in (CallbackState.RUNNING, CallbackState.GENERATING, CallbackState.STOPPING)):
+            # In interrupt mode, only reset to idle if we're not already starting a new callback
+            if not (self.when_busy == "interrupt" and self._callback_state in (CallbackState.RUNNING, CallbackState.GENERATING, CallbackState.STOPPING)):
                 self._callback_state = CallbackState.IDLE
-                self.disabled = self._disabled_stack.pop() if self._disabled_stack else False
 
     # Public API
     def scroll_to(self, index: int):
@@ -759,11 +927,18 @@ class ChatFeed(ListPanel):
 
         Returns
         -------
-        The message that was created.
+        The message that was created, or None if the message was queued.
         """
-        if (self.adaptive and respond and self.callback is not None and
+        if (self.when_busy == "interrupt" and respond and self.callback is not None and
             self._callback_state in (CallbackState.RUNNING, CallbackState.GENERATING)):
             self.stop()
+        elif (self.when_busy == "queue" and respond and self.callback is not None and
+              (self._dispatching or self.queued or self._is_busy())):
+            self.queue(
+                value, user=user, avatar=avatar,
+                trigger_post_hook=trigger_post_hook, **message_params
+            )
+            return self.dispatch_queued()
 
         if isinstance(value, ChatMessage):
             if user is not None or avatar is not None:
@@ -1096,18 +1271,29 @@ class ChatFeed(ListPanel):
         Typically called after streaming is completed, i.e. after a for loop where `stream` is called multiple times.
         If not streaming, use the `respond` keyword argument inside the `send` method instead.
         """
+        if self.callback is not None:
+            self._pending_responses += 1
         self.param.trigger("_callback_trigger")
 
     def stop(self) -> bool:
         """
         Cancels the current callback task if possible.
 
-        Improved to properly cancel asyncio tasks.
-
         Returns
         -------
-        Whether the task was successfully stopped or done.
+        bool
+            True if cancellation was requested, False otherwise. From
+            another thread, True means the request was scheduled on the
+            callback's event loop, not that the callback has stopped.
         """
+        task = self._callback_task
+        if task is not None and not task.done():
+            loop = task.get_loop()
+            if loop.is_running() and not on_loop(loop):
+                # The task and the callback bookkeeping belong to the loop
+                # running the callback, e.g. stop was called from a thread
+                loop.call_soon_threadsafe(self.stop)
+                return True
         if self._callback_task is None:
             cancelled = False
         elif self._callback_task.done():
@@ -1125,11 +1311,172 @@ class ChatFeed(ListPanel):
                     self._cleanup_callback_ids(old_callback_id)
 
         if cancelled:
-            # In adaptive mode, don't restore disabled state immediately
-            if not self.adaptive or self._callback_state != CallbackState.STOPPING:
-                self.disabled = self._disabled_stack.pop() if self._disabled_stack else False
+            # In interrupt mode, don't restore disabled state immediately
+            if self.when_busy != "interrupt" or self._callback_state != CallbackState.STOPPING:
+                self._restore_disabled(self._callback_token)
             self._replace_placeholder(None)
         return cancelled
+
+    def queue(
+        self,
+        value: ChatMessage | dict | t.Any,
+        user: str | None = None,
+        avatar: str | bytes | BytesIO | None = None,
+        index: int | None = None,
+        trigger_post_hook: bool = True,
+        **message_params
+    ) -> QueuedMessage:
+        """
+        Adds a message to `queued` without sending it.
+
+        Queued messages are sent when the running callback finishes or
+        fails, or together with the next message that is sent. This is
+        what `send` does with a message sent while a callback is running
+        and `when_busy="queue"`.
+
+        Parameters
+        ----------
+        value : ChatMessage | dict | Any
+            The message contents to queue.
+        user : str | None
+            The user to send as; overrides the message's user if provided.
+        avatar : str | bytes | BytesIO | None
+            The avatar to use; overrides the message's avatar if provided.
+        index : int | None
+            The position in the queue; appended to the end if None.
+        trigger_post_hook: bool
+            Whether to trigger the post hook after sending.
+        message_params : dict
+            Additional parameters to pass to the ChatMessage.
+
+        Returns
+        -------
+        The queued message.
+        """
+        if isinstance(value, ChatMessage) and (user is not None or avatar is not None):
+            raise ValueError(
+                "Cannot set user or avatar when explicitly sending "
+                "a ChatMessage. Set them directly on the ChatMessage."
+            )
+        entry = QueuedMessage(
+            id=uuid4().hex, value=value, user=user, avatar=avatar,
+            message_params=message_params, trigger_post_hook=trigger_post_hook,
+        )
+        queued = list(self.queued)
+        queued.insert(len(queued) if index is None else index, entry)
+        self._set_queued(queued)
+        return entry
+
+    def update_queued(self, id: str, value: t.Any) -> QueuedMessage | None:
+        """
+        Replaces the value of a queued message.
+
+        Parameters
+        ----------
+        id : str
+            The id of the queued message.
+        value : Any
+            The new message contents.
+
+        Returns
+        -------
+        The updated message, or None if no message with that id is queued.
+        """
+        queued = list(self.queued)
+        for i, entry in enumerate(queued):
+            if entry.id == id:
+                queued[i] = QueuedMessage(
+                    id=entry.id, value=value, user=entry.user, avatar=entry.avatar,
+                    message_params=entry.message_params,
+                    trigger_post_hook=entry.trigger_post_hook,
+                )
+                self._set_queued(queued)
+                return queued[i]
+        return None
+
+    def remove_queued(self, id: str) -> QueuedMessage | None:
+        """
+        Removes a message from the queue.
+
+        Parameters
+        ----------
+        id : str
+            The id of the queued message.
+
+        Returns
+        -------
+        The removed message, or None if no message with that id is queued.
+        """
+        for entry in self.queued:
+            if entry.id == id:
+                self._set_queued([e for e in self.queued if e is not entry])
+                return entry
+        return None
+
+    def dispatch_queued(self) -> ChatMessage | None:
+        """
+        Sends the queued messages if no callback is running.
+
+        With `merge_queued` the queued messages are merged and answered in
+        a single turn, otherwise only the oldest one is sent and the rest
+        follow one at a time as each callback finishes.
+
+        Returns
+        -------
+        The last message that was sent, if any.
+        """
+        if self._dispatching or not self.queued or self._is_busy():
+            return None
+        entries = list(self.queued) if self.merge_queued else self.queued[:1]
+
+        # Consecutive messages from the same user are merged; ChatMessage
+        # and dict values carry their own parameters, so they stay separate.
+        groups: list[list[QueuedMessage]] = []
+        for entry in entries:
+            mergeable = not isinstance(entry.value, (ChatMessage, dict))
+            previous = groups[-1][-1] if groups else None
+            if (
+                mergeable and previous is not None and
+                not isinstance(previous.value, (ChatMessage, dict)) and
+                (previous.user, previous.avatar) == (entry.user, entry.avatar)
+            ):
+                groups[-1].append(entry)
+            else:
+                groups.append([entry])
+
+        message = None
+        sent = 0
+        self._dispatching = True
+        try:
+            self._set_queued(self.queued[len(entries):])
+            for group in groups:
+                first = group[0]
+                value = first.value if len(group) == 1 else _merge_values([e.value for e in group])
+                message_params = dict(first.message_params)
+                if len(group) > 1 and any(
+                    _render_text in (e.message_params.get("renderers") or ())
+                    for e in group
+                ):
+                    renderers = list(message_params.get("renderers") or self.renderers)
+                    if _render_text not in renderers:
+                        renderers.append(_render_text)
+                    message_params["renderers"] = renderers
+                message = self.send(
+                    value, user=first.user, avatar=first.avatar,
+                    respond=False, trigger_post_hook=False, **message_params
+                )
+                # A failing hook must not put an already appended message back in the queue.
+                sent += len(group)
+                if any(e.trigger_post_hook for e in group):
+                    self._run_post_hook(message)
+        finally:
+            try:
+                if sent < len(entries):
+                    self._set_queued(entries[sent:] + self.queued)
+            finally:
+                self._dispatching = False
+        self.respond()
+        return message
 
     def undo(self, count: int = 1) -> list[t.Any]:
         """

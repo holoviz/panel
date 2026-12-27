@@ -12,9 +12,20 @@ from panel import config
 from panel.widgets import (
     DateRangeSlider, DateSlider, DatetimeRangeSlider, DatetimeSlider,
     DiscretePlayer, DiscreteSlider, EditableFloatSlider, EditableIntSlider,
-    EditableRangeSlider, FloatInput, FloatSlider, IntInput, IntSlider, Player,
-    RangeSlider, StaticText,
+    EditableRangeSlider, FloatInput, FloatSlider, IntInput, IntRangeSlider,
+    IntSlider, Player, RangeSlider, StaticText,
 )
+
+
+@pytest.mark.parametrize('widget', [
+    FloatSlider, IntSlider, RangeSlider, IntRangeSlider, DateRangeSlider,
+    DatetimeRangeSlider, EditableFloatSlider, EditableIntSlider,
+    EditableRangeSlider, FloatInput, IntInput, Player,
+])
+@pytest.mark.parametrize('step', [0, -1])
+def test_widget_step_must_be_positive(widget, step):
+    with pytest.raises(ValueError, match='step'):
+        widget(step=step)
 
 
 def test_float_slider_from_list():
@@ -480,6 +491,18 @@ def test_discrete_slider(document, comm):
         assert widget.value == 1
 
 
+def test_discrete_slider_options_do_not_accumulate_watchers():
+    slider = DiscreteSlider(options=[1, 2])
+    initial_count = len(slider.param.watchers['disabled']['value'])
+
+    slider.options = [1, 2, 3]
+    slider.options = [1, 3]
+
+    assert len(slider.param.watchers['disabled']['value']) == initial_count
+    slider.disabled = True
+    assert slider._slider.disabled
+
+
 def test_discrete_slider_label_update(document, comm):
     discrete_slider = DiscreteSlider(label='DiscreteSlider', value=1,
                                      options=[0.1, 1, 10, 100])
@@ -521,6 +544,24 @@ def test_discrete_slider_no_options(document, comm):
     assert not box.children[1].disabled
     assert box.children[1].start == 0
     assert box.children[1].end == 1
+
+
+def test_discrete_slider_clear_options(document, comm):
+    discrete_slider = DiscreteSlider(label='DiscreteSlider', options=[0, 1, 2], value=1)
+
+    box = discrete_slider.get_root(document, comm=comm)
+
+    discrete_slider.options = []
+
+    assert discrete_slider.value is None
+    assert box.children[0].text == 'DiscreteSlider: <b>-</b>'
+    assert box.children[1].disabled
+
+    discrete_slider.options = [0, 1]
+
+    assert discrete_slider.value == 0
+    assert box.children[0].text == 'DiscreteSlider: <b>0</b>'
+    assert not box.children[1].disabled
 
 
 def test_discrete_slider_single_option(document, comm):
@@ -901,6 +942,17 @@ def test_editable_slider_fixed_novalue(editableslider, fixed_start, fixed_end):
 
     slider = editableslider(fixed_end=fixed_end)
     assert slider.value == fixed_end - 1
+
+
+@pytest.mark.parametrize(
+    "editableslider", [EditableFloatSlider, EditableIntSlider, EditableRangeSlider]
+)
+@pytest.mark.parametrize("bound", ["fixed_start", "fixed_end"])
+def test_editable_slider_fixed_bound_none(editableslider, bound):
+    slider = editableslider(**{bound: None})
+    default = editableslider()
+    assert getattr(slider, bound) is None
+    assert (slider.start, slider.end, slider.value) == (default.start, default.end, default.value)
 
 
 def test_editable_rangeslider_fixed_novalue():

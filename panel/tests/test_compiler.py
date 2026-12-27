@@ -1,12 +1,21 @@
 import json
 
+from unittest import mock
+
 import pytest
+import requests
 
 from bokeh.model import Model
 
 from panel import compiler
 from panel.config import config
+from panel.custom import JSComponent
+from panel.io.compile import extract_dependencies
 from panel.io.resources import CDN_DIST
+from panel.layout.float import DOMPURIFY_VERSION, JSPANEL_VERSION, FloatPanel
+from panel.layout.gridstack import GRIDSTACK_VERSION, GridStack
+from panel.models.tabulator import TABULATOR_VERSION
+from panel.pane.vizzu import VIZZU_VERSION, Vizzu
 from panel.theme.bootstrap import Bootstrap
 
 NPM_CDN = config.npm_cdn.rstrip('/')
@@ -24,6 +33,55 @@ def clean_licenses():
     compiler._LICENSE_SOURCES.clear()
     yield
     compiler._LICENSE_SOURCES.clear()
+
+
+@pytest.fixture
+def session(monkeypatch):
+    session = mock.Mock()
+    monkeypatch.setattr(compiler, '_session', lambda: session)
+    return session
+
+
+def test_download_returns_response(monkeypatch, session):
+    monkeypatch.delenv('PANEL_BUNDLE_INSECURE', raising=False)
+    response, error = compiler._download('https://example.com/a.js')
+    assert response is session.get.return_value
+    assert error is None
+    session.get.assert_called_once_with('https://example.com/a.js', timeout=10)
+
+
+def test_download_does_not_retry_without_verification(monkeypatch, session):
+    monkeypatch.delenv('PANEL_BUNDLE_INSECURE', raising=False)
+    exc = requests.exceptions.SSLError('certificate verify failed')
+    session.get.side_effect = exc
+    response, error = compiler._download('https://example.com/a.js')
+    assert response is None
+    assert error is exc
+    session.get.assert_called_once_with('https://example.com/a.js', timeout=10)
+
+
+@pytest.mark.parametrize('value', ['', '0', 'false', 'no', 'off'])
+def test_download_verifies_for_falsy_insecure_env(monkeypatch, session, value):
+    monkeypatch.setenv('PANEL_BUNDLE_INSECURE', value)
+    compiler._download('https://example.com/a.js')
+    session.get.assert_called_once_with('https://example.com/a.js', timeout=10)
+
+
+@pytest.mark.parametrize('value', ['1', 'true', 'True', 'YES'])
+def test_download_insecure_env_disables_verification(monkeypatch, session, value):
+    monkeypatch.setenv('PANEL_BUNDLE_INSECURE', value)
+    with pytest.warns(UserWarning, match='certificate verification is disabled'):
+        response, error = compiler._download('https://example.com/a.js')
+    assert response is session.get.return_value
+    assert error is None
+    session.get.assert_called_once_with('https://example.com/a.js', timeout=10, verify=False)
+
+
+def test_write_bundled_files_hints_at_ca_bundle_on_ssl_error(monkeypatch):
+    error = requests.exceptions.SSLError('certificate verify failed')
+    monkeypatch.setattr(compiler, '_download', lambda url: (None, error))
+    with pytest.raises(ConnectionError, match='REQUESTS_CA_BUNDLE.*PANEL_BUNDLE_INSECURE'):
+        compiler._write_bundled_files('Bootstrap', [f'{NPM_CDN}/jquery@3.7.1/dist/jquery.min.js'])
 
 
 def test_write_bundled_files_skips_panel_cdn(no_download):
@@ -112,13 +170,15 @@ def test_bundled_resource_tarballs_have_a_cdn_dir():
 
 
 @pytest.mark.parametrize('url, expected', [
-    (f'{NPM_CDN}/tabulator-tables@6.4.0/dist/js/tabulator.min.js', 'tabulator-tables@6.4.0'),
-    (f'{NPM_CDN}/@finos/perspective@3.8.0/dist/cdn/perspective.js', '@finos/perspective@3.8.0'),
+    (f'{NPM_CDN}/tabulator-tables@{TABULATOR_VERSION}/dist/js/tabulator.min.js', f'tabulator-tables@{TABULATOR_VERSION}'),
+    (f'{NPM_CDN}/@perspective-dev/client@5.12.0/dist/cdn/perspective.js', '@perspective-dev/client@5.12.0'),
     # A range or a bare name is left as declared, so the license comes from
     # whichever release the CDN resolves the code from.
     (f'{NPM_CDN}/filepond@^4/dist/filepond.esm.min.js', 'filepond@^4'),
     (f'{NPM_CDN}/luxon/build/global/luxon.min.js', 'luxon'),
     (f'{NPM_CDN}/vega@6.1.2', 'vega@6.1.2'),
+    ('https://esm.sh/gridstack@14.1.1?bundle', 'gridstack@14.1.1'),
+    ('https://esm.sh/@scope/pkg@1.2.3#module', '@scope/pkg@1.2.3'),
     ('https://registry.npmjs.org/bootstrap/-/bootstrap-5.3.0-alpha1.tgz', 'bootstrap@5.3.0-alpha1'),
     ('https://registry.npmjs.org/@microsoft/fast-components/-/fast-components-2.30.6.tgz',
      '@microsoft/fast-components@2.30.6'),
@@ -182,6 +242,7 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     inside the wheel without the terms it is licensed under.
     """
     monkeypatch.setattr(compiler, 'BUNDLE_DIR', tmp_path)
+    monkeypatch.setattr(compiler, 'ESM_COMPONENTS', (*compiler.ESM_COMPONENTS, JSComponent))
     # Templates and designs defined by other test modules (e.g. test_server's
     # CustomBootstrapTemplate) are BasicTemplate/Design subclasses too, and
     # linger in the process for the rest of the session. They are not part of
@@ -200,10 +261,31 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     compiler.bundle_templates(download_list=download_list)
     compiler.bundle_themes(download_list=download_list)
 
+    assert f'vizzu@{VIZZU_VERSION}' in compiler._LICENSE_SOURCES
+    assert f'gridstack@{GRIDSTACK_VERSION}' in compiler._LICENSE_SOURCES
+    assert f'jspanel4@{JSPANEL_VERSION}' in compiler._LICENSE_SOURCES
+    assert f'dompurify@{DOMPURIFY_VERSION}' in compiler._LICENSE_SOURCES
     assert len(compiler._LICENSE_SOURCES) > 40
     # A stale entry is as bad as a missing one, since it pins a version that
     # nothing is bundled from any more.
     assert set(compiler.LICENSE_PACKAGES.values()) <= set(compiler._LICENSE_SOURCES)
+
+
+def test_vizzu_bundle_matches_license_version():
+    source, dependencies = extract_dependencies(Vizzu)
+    assert dependencies['vizzu'] == VIZZU_VERSION
+    assert source == Vizzu._esm.read_text(encoding='utf-8')
+
+
+def test_gridstack_bundle_matches_license_version():
+    _, dependencies = extract_dependencies(GridStack)
+    assert dependencies['gridstack'] == GRIDSTACK_VERSION
+
+
+def test_floatpanel_bundle_matches_license_versions():
+    _, dependencies = extract_dependencies(FloatPanel)
+    assert dependencies['jspanel4'] == JSPANEL_VERSION
+    assert dependencies['dompurify'] == DOMPURIFY_VERSION
 
 
 def test_unminified_duplicates():
@@ -211,7 +293,7 @@ def test_unminified_duplicates():
         'tabulator.js', 'tabulator.min.js',
         'bootstrap.css', 'bootstrap.min.css',
         # Only one build published, so there is nothing to drop.
-        'quill.js', 'gridstack.min.css',
+        'quill.js', 'example.min.css',
         # Not a build of the same file.
         'perspective.wasm', 'LICENSE',
     ]

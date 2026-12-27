@@ -7,6 +7,7 @@ import pytest
 
 pytest.importorskip("playwright")
 
+from bokeh.models import SizeBar
 from bokeh.plotting import figure
 from playwright.sync_api import expect
 
@@ -15,12 +16,14 @@ from panel.custom import (
     AnyWidgetComponent, Child, Children, JSComponent, ReactComponent,
 )
 from panel.io.compile import compile_components
+from panel.io.document import hold
 from panel.layout import Column, Row
 from panel.layout.base import ListLike
 from panel.pane import Bokeh, Markdown
 from panel.tests.util import serve_component, wait_until
+from panel.widgets import Button
 
-pytestmark = pytest.mark.ui
+pytestmark = [pytest.mark.ui, pytest.mark.usefixtures('cache_remote_requests')]
 
 INIT = "A Markdown pane!"
 ALT = "A different Markdown pane!"
@@ -83,8 +86,7 @@ class AnyWidgetReactUpdate(AnyWidgetComponent):
 
     _importmap = {
         "imports": {
-            "@anywidget/react": "https://esm.sh/@anywidget/react?deps=react@18.2.0,react-dom@18.2.0",
-            "react": "https://esm.sh/react@18.2.0",
+            "@anywidget/react": "https://esm.sh/@anywidget/react@0.2.2",
         }
     }
 
@@ -114,6 +116,559 @@ def test_update(page, component):
     example.text = "Foo!"
 
     expect(page.locator('h1')).to_have_text('Foo!')
+
+
+@pytest.mark.parametrize('prefix', [{}, {'./': 'https://cdn.example.org/app/'}], ids=['plain', 'remapped'])
+def test_import_map_skips_equivalent_targets_and_keeps_new_entries(page, prefix):
+    class First(JSUpdate):
+        _importmap = {
+            'imports': {
+                **prefix, './a.js': '/a.js', 'root': '/lib.js', 'relative': './lib.js',
+                'version': '/v1.js', 'same': 'https://example.org/lib.js',
+            },
+            'scopes': {'./app/': {'scoped': '../lib.js'}},
+        }
+
+    class Second(JSUpdate):
+        _importmap = {
+            'imports': {
+                './a.js': '/a.js', 'root': '/lib.js', 'relative': './lib.js', 'version': '/v2.js',
+                'same': 'https://example.org/lib.js', 'added': '/added.js',
+            },
+            'scopes': {'./app/': {'scoped': '../lib.js', 'extra': './extra.js'}},
+            'integrity': {'/added.js': 'sha256-test'},
+        }
+
+    def app():
+        col = Column(First(text='First'))
+        col.append(Button(label='Add', on_click=lambda event: col.append(Second(text='Second'))))
+        return col
+
+    messages, _ = serve_component(page, app)
+    expect(page.locator('h1')).to_have_text('First')
+    page.evaluate("""() => {
+      history.pushState(null, '', '/another/page')
+      const add = importShim.addImportMap
+      window.maps = []
+      importShim.addImportMap = map => { window.maps.push(map); add(map) }
+    }""")
+    page.get_by_role('button', name='Add').click()
+    expect(page.locator('h1')).to_have_text(['First', 'Second'])
+    warnings = [m.text for m in messages if 'keeping the existing import map' in m.text]
+    assert len(warnings) == 1
+    assert '"version"' in warnings[0]
+    assert '"root"' not in warnings[0] and '"relative"' not in warnings[0] and '"scoped"' not in warnings[0]
+    assert page.evaluate('window.maps') == [{
+        'imports': {'added': '/added.js'},
+        'scopes': {'./app/': {'extra': './extra.js'}},
+        'integrity': {'/added.js': 'sha256-test'},
+    }]
+    imports = page.evaluate('importShim.getImportMap().imports')
+    origin = page.evaluate('location.origin')
+    assert imports['version'] == origin + '/v1.js'
+    assert imports['added'] == prefix.get('./', origin + '/') + 'added.js'
+
+
+class AnyWidgetConflictingImportMap(AnyWidgetComponent):
+
+    _importmap = {
+        "imports": {
+            "react": "https://esm.sh/react@18.2.0",
+            "greeting": "data:text/javascript,export default 'Conflict'",
+        }
+    }
+
+    _esm = """
+    import greeting from "greeting"
+
+    function render({ el }) {
+      const h1 = document.createElement("h1")
+      h1.textContent = greeting
+      el.append(h1)
+    }
+
+    export default { render }
+    """
+
+@pytest.mark.internet
+def test_anywidget_import_map_conflict_keeps_other_entries(page):
+    # Every AnyWidgetComponent maps react, so a later component mapping
+    # it to another version conflicts; its other entries must still be
+    # added and components sharing the page's React keep working.
+    col = Column(AnyWidgetUpdate(text='Plain'))
+    serve_component(page, col)
+
+    expect(page.locator('h1')).to_have_text('Plain')
+
+    col.append(AnyWidgetConflictingImportMap())
+
+    expect(page.locator('h1').nth(1)).to_have_text('Conflict')
+
+    col.append(AnyWidgetReactUpdate(text='React'))
+
+    expect(page.locator('h1').nth(2)).to_have_text('React')
+
+
+# The sizes of the element a component renders into and of its host.
+SIZES = """
+(el) => {
+  while (!(el.parentNode instanceof ShadowRoot)) {
+    el = el.parentElement
+  }
+  const container = el.getBoundingClientRect()
+  const host = el.getRootNode().host.getBoundingClientRect()
+  return {width: container.width, height: container.height, host_width: host.width}
+}
+"""
+
+
+def _sizes(page):
+    return page.locator('h1').evaluate(SIZES)
+
+
+@pytest.mark.parametrize('component', [JSUpdate, ReactUpdate, AnyWidgetUpdate])
+def test_resize_updates_container(page, component):
+    example = component(text='Hello World!', width=100)
+
+    serve_component(page, example)
+
+    expect(page.locator('h1')).to_have_text('Hello World!')
+    wait_until(lambda: _sizes(page)['width'] == 100, page)
+
+    example.width = 300
+
+    wait_until(lambda: _sizes(page)['width'] == 300, page)
+
+
+@pytest.mark.parametrize('component', [JSUpdate, ReactUpdate, AnyWidgetUpdate])
+def test_resize_updates_container_height(page, component):
+    example = component(text='Hello World!', width=200, height=50)
+
+    serve_component(page, example)
+
+    expect(page.locator('h1')).to_have_text('Hello World!')
+    wait_until(lambda: _sizes(page)['height'] == 50, page)
+
+    example.height = 150
+
+    wait_until(lambda: _sizes(page)['height'] == 150, page)
+
+
+@pytest.mark.parametrize('component', [JSUpdate, ReactUpdate, AnyWidgetUpdate])
+def test_resize_clears_unset_max_width(page, component):
+    example = component(text='Hello World!', sizing_mode='stretch_width')
+
+    serve_component(page, Column(example, width=600))
+
+    expect(page.locator('h1')).to_have_text('Hello World!')
+    wait_until(lambda: _sizes(page)['width'] == 600, page)
+
+    example.max_width = 250
+
+    wait_until(lambda: _sizes(page)['width'] == 250, page)
+
+    example.max_width = None
+
+    wait_until(lambda: _sizes(page)['width'] == 600, page)
+
+
+@pytest.mark.parametrize('component', [JSUpdate, ReactUpdate, AnyWidgetUpdate])
+def test_resize_min_width_resizes_host_and_container(page, component):
+    example = component(text='Hello World!', sizing_mode='stretch_width')
+
+    serve_component(page, Column(example, width=600))
+
+    expect(page.locator('h1')).to_have_text('Hello World!')
+    wait_until(lambda: _sizes(page)['width'] == 600, page)
+
+    example.min_width = 700
+
+    wait_until(lambda: (sizes := _sizes(page))['width'] == sizes['host_width'] == 700, page)
+
+    example.min_width = None
+
+    wait_until(lambda: (sizes := _sizes(page))['width'] == sizes['host_width'] == 600, page)
+
+
+class ReactToggle(ReactComponent):
+
+    child = Child()
+
+    mounted = param.Boolean(default=False)
+
+    text = param.String()
+
+    _esm = """
+    export function render({ model }) {
+      const [mounted] = model.useState("mounted")
+      const [text] = model.useState("text")
+      const child = model.get_child("child")
+      return <div><h2>{text}</h2>{mounted ? child : null}</div>
+    }
+    """
+
+
+def test_resize_unmounted_child_does_not_abort_patch(page):
+    child = ReactUpdate(text='Child', width=100)
+    parent = ReactToggle(child=child, text='Before')
+
+    serve_component(page, parent)
+
+    expect(page.locator('h2')).to_have_text('Before')
+    expect(page.locator('h1')).to_have_count(0)
+
+    # One patch, in which the size change reaches the child's view before it rendered
+    doc = next(iter(parent._documents))
+
+    def update():
+        with hold(doc):
+            child.width = 200
+            parent.text = 'After'
+
+    doc.add_next_tick_callback(update)
+
+    expect(page.locator('h2')).to_have_text('After')
+
+    parent.mounted = True
+
+    expect(page.locator('h1')).to_have_text('Child')
+    wait_until(lambda: _sizes(page)['width'] == 200, page)
+
+
+def test_resize_unmounted_no_shadow_dom_child_does_not_abort_patch(page):
+    child = ReactUpdate(text='Child', width=100, use_shadow_dom=False)
+    parent = ReactToggle(child=child, text='Before')
+
+    serve_component(page, parent)
+
+    expect(page.locator('h2')).to_have_text('Before')
+
+    doc = next(iter(parent._documents))
+
+    def update():
+        with hold(doc):
+            child.width = 200
+            parent.text = 'After'
+
+    doc.add_next_tick_callback(update)
+
+    expect(page.locator('h2')).to_have_text('After')
+
+    parent.mounted = True
+
+    expect(page.locator('h1')).to_have_text('Child')
+    wait_until(lambda: page.locator('h1').evaluate(
+        "(el) => el.parentElement.getBoundingClientRect().width"
+    ) == 200, page)
+
+
+def test_resize_unmounted_markdown_child_does_not_abort_patch(page):
+    child = Markdown('Child', width=100)
+    parent = ReactToggle(child=child, text='Before')
+
+    serve_component(page, parent)
+
+    expect(page.locator('h2')).to_have_text('Before')
+
+    doc = next(iter(parent._documents))
+
+    def update():
+        with hold(doc):
+            child.width = 200
+            parent.text = 'After'
+
+    doc.add_next_tick_callback(update)
+
+    expect(page.locator('h2')).to_have_text('After')
+
+    parent.mounted = True
+
+    expect(page.locator('.markdown')).to_have_text('Child')
+    wait_until(lambda: page.locator('.markdown').evaluate(
+        "(el) => el.getBoundingClientRect().width"
+    ) == 200, page)
+
+
+def test_restyle_unmounted_plotly_child_does_not_abort_patch(page):
+    go = pytest.importorskip('plotly.graph_objs')
+    from panel.pane import Plotly
+
+    fig = go.Figure([go.Scatter(x=[0, 1, 2], y=[1, 2, 3])])
+    parent = ReactToggle(child=Plotly(fig), text='Before')
+
+    serve_component(page, parent)
+
+    expect(page.locator('h2')).to_have_text('Before')
+
+    doc = next(iter(parent._documents))
+
+    def update():
+        with hold(doc):
+            fig.data[0].marker.color = 'red'
+            fig.layout.title = 'Relayout'
+            parent.text = 'After'
+
+    doc.add_next_tick_callback(update)
+
+    expect(page.locator('h2')).to_have_text('After')
+
+    parent.mounted = True
+
+    expect(page.locator('.js-plotly-plot')).to_have_count(1)
+    expect(page.locator('.js-plotly-plot .gtitle')).to_have_text('Relayout')
+
+
+def test_react_use_state_update_before_effect_not_reverted(page):
+    class ReactSlowUpdate(ReactComponent):
+        text = param.String()
+
+        # A render over React's 5ms time slice makes the scheduler yield
+        # between the commit and the passive effects.
+        _esm = """
+        export function render({ model }) {
+          const [text, setText ] = model.useState("text")
+          if (text === "first") {
+            const end = performance.now() + 20
+            while (performance.now() < end) {}
+          }
+          return <h1>{text}</h1>
+        }
+        """
+
+
+    example = ReactSlowUpdate(text='initial')
+    values = []
+    example.param.watch(lambda e: values.append(e.new), 'text')
+
+    serve_component(page, example)
+
+    expect(page.locator('h1')).to_have_text('initial')
+
+    # The MutationObserver fires after React commits the DOM but before its
+    # passive effects run.
+    update_between_render_and_effect_js = """() => {
+        const data = [...Bokeh.documents[0]._all_models.values()].find(
+            (m) => m.data && 'text' in m.data.properties
+        ).data
+        function find(root) {
+            const h1 = root.querySelector('h1')
+            if (h1) return h1
+            for (const el of root.querySelectorAll('*')) {
+                const found = el.shadowRoot && find(el.shadowRoot)
+                if (found) return found
+            }
+            return null
+        }
+        const h1 = find(document)
+        return new Promise((resolve) => {
+            const observer = new MutationObserver(() => {
+                observer.disconnect()
+                data.setv({text: 'second'})
+                resolve()
+            })
+            observer.observe(h1, {childList: true, subtree: true, characterData: true})
+            data.setv({text: 'first'})
+        })
+    }"""
+    page.evaluate(update_between_render_and_effect_js)
+
+    expect(page.locator('h1')).to_have_text('second')
+    wait_until(lambda: example.text == 'second', page)
+    page.wait_for_timeout(200)
+    # Client changes may be coalesced, but none may follow the newest value.
+    assert values[values.index('second'):] == ['second']
+
+
+def test_react_use_state_model_change_before_subscription(page):
+    class ReactMountUpdate(ReactComponent):
+        text = param.String()
+
+        # A layout effect runs after the first commit but before the passive
+        # effects in which subscriptions are registered.
+        _esm = """
+        export function render({ model }) {
+          const [text] = model.useState("text")
+          React.useLayoutEffect(() => {
+            model.text = "changed"
+          }, [])
+          return <h1>{text}</h1>
+        }
+        """
+
+    example = ReactMountUpdate(text='initial')
+
+    serve_component(page, example)
+
+    expect(page.locator('h1')).to_have_text('changed')
+    wait_until(lambda: example.text == 'changed', page)
+
+
+def test_react_use_state_set_value(page):
+    class ReactSetValue(ReactComponent):
+        count = param.Integer(default=0)
+
+        _esm = """
+        export function render({ model }) {
+          const [count, setCount] = model.useState("count")
+          return (
+            <div>
+              <h1>{count}</h1>
+              <button id="set" onClick={() => setCount(10)}>set</button>
+              <button id="increment" onClick={() => { setCount(c => c + 1); setCount(c => c + 1) }}>+2</button>
+            </div>
+          )
+        }
+        """
+
+    example = ReactSetValue()
+
+    serve_component(page, example)
+
+    expect(page.locator('h1')).to_have_text('0')
+
+    page.locator('#set').click()
+    expect(page.locator('h1')).to_have_text('10')
+    wait_until(lambda: example.count == 10, page)
+
+    page.locator('#increment').click()
+    expect(page.locator('h1')).to_have_text('12')
+    wait_until(lambda: example.count == 12, page)
+
+
+def test_react_use_state_shared_property(page):
+    class ReactSharedState(ReactComponent):
+        count = param.Integer(default=0)
+
+        _esm = """
+        function Counter({ model, id }) {
+          const [count, setCount] = model.useState("count")
+          return <button id={id} onClick={() => setCount(c => c + 1)}>{count}</button>
+        }
+
+        export function render({ model }) {
+          return <div><Counter model={model} id="a"/><Counter model={model} id="b"/></div>
+        }
+        """
+
+    example = ReactSharedState()
+
+    serve_component(page, example)
+
+    page.locator('#a').click()
+    expect(page.locator('#a')).to_have_text('1')
+    expect(page.locator('#b')).to_have_text('1')
+
+    page.locator('#b').click()
+    expect(page.locator('#a')).to_have_text('2')
+    expect(page.locator('#b')).to_have_text('2')
+    wait_until(lambda: example.count == 2, page)
+
+
+def test_react_use_state_unchanged_value_does_not_rerender(page):
+    class ReactRenderCount(ReactComponent):
+        text = param.String()
+
+        _esm = """
+        export function render({ model }) {
+          const [text, setText] = model.useState("text")
+          const commits = React.useRef(0)
+          const ref = React.useRef(null)
+          React.useLayoutEffect(() => {
+            commits.current += 1
+            ref.current.dataset.commits = String(commits.current)
+          })
+          return (
+            <div>
+              <h1 ref={ref}>{text}</h1>
+              <button id="set" onClick={() => setText("user")}>set</button>
+            </div>
+          )
+        }
+        """
+
+    example = ReactRenderCount(text='initial')
+
+    serve_component(page, example)
+
+    h1 = page.locator('h1')
+    expect(h1).to_have_text('initial')
+    expect(h1).to_have_attribute('data-commits', '1')
+
+    page.locator('#set').click()
+    expect(h1).to_have_text('user')
+    wait_until(lambda: example.text == 'user', page)
+    expect(h1).to_have_attribute('data-commits', '2')
+
+    page.locator('#set').click()
+    example.text = 'user'
+    page.wait_for_timeout(200)
+    expect(h1).to_have_attribute('data-commits', '2')
+
+    example.text = 'server'
+    expect(h1).to_have_text('server')
+    expect(h1).to_have_attribute('data-commits', '3')
+
+
+def test_react_use_state_model_change_after_set_value_not_reverted(page):
+    class ReactSlowSetValue(ReactComponent):
+        text = param.String()
+
+        # React flushes the effects of updates from discrete events like
+        # clicks synchronously, so the update is made from a timer. A render
+        # over React's 5ms time slice makes the scheduler yield between the
+        # commit and the passive effects.
+        _esm = """
+        export function render({ model }) {
+          const [text, setText] = model.useState("text")
+          if (text === "user") {
+            const end = performance.now() + 20
+            while (performance.now() < end) {}
+          }
+          return (
+            <div>
+              <h1>{text}</h1>
+              <button id="set" onClick={() => setTimeout(() => setText("user"))}>set</button>
+            </div>
+          )
+        }
+        """
+
+    example = ReactSlowSetValue(text='initial')
+    values = []
+    example.param.watch(lambda e: values.append(e.new), 'text')
+
+    serve_component(page, example)
+
+    expect(page.locator('h1')).to_have_text('initial')
+
+    # The MutationObserver fires after React commits the user value but
+    # before its passive effects run.
+    page.evaluate("""() => {
+        const data = [...Bokeh.documents[0]._all_models.values()].find(
+            (m) => m.data && 'text' in m.data.properties
+        ).data
+        function find(root) {
+            const h1 = root.querySelector('h1')
+            if (h1) return h1
+            for (const el of root.querySelectorAll('*')) {
+                const found = el.shadowRoot && find(el.shadowRoot)
+                if (found) return found
+            }
+            return null
+        }
+        const h1 = find(document)
+        const observer = new MutationObserver(() => {
+            observer.disconnect()
+            data.setv({text: 'model'})
+        })
+        observer.observe(h1, {childList: true, subtree: true, characterData: true})
+    }""")
+    page.locator('#set').click()
+
+    expect(page.locator('h1')).to_have_text('model')
+    wait_until(lambda: example.text == 'model', page)
+    page.wait_for_timeout(200)
+    assert values[values.index('model'):] == ['model']
 
 
 class JSEventUpdate(JSComponent):
@@ -452,6 +1007,7 @@ class JSInput(JSComponent):
       const inp = document.createElement('input')
       inp.id = 'input'
       inp.value = model.text
+      model.on('text', () => { inp.value = model.text })
       inp.addEventListener('change', (event) => {
         model.text = event.target.value;
       })
@@ -510,6 +1066,44 @@ def test_gather_input(page, component):
     inp.press('Enter')
 
     wait_until(lambda: example.text == 'Foo!', page)
+
+
+def test_js_input_restores_validated_value(page):
+    component = JSInput()
+    status = JSUpdate()
+
+    def validate(event):
+        if not event.old:
+            component.text = 'checking'
+            component.text = event.new
+            status.text = 'validated'
+
+    component.param.watch(validate, 'text')
+    serve_component(page, Column(component, status))
+    inp = page.locator('#input')
+    inp.fill('accepted')
+    inp.press('Enter')
+
+    expect(page.locator('h1')).to_have_text('validated')
+    expect(inp).to_have_value('accepted', timeout=5000)
+    assert component.text == 'accepted'
+
+
+def test_react_use_state_controlled_input_keeps_caret(page):
+    example = ReactInput(text='Hello')
+
+    serve_component(page, example)
+
+    inp = page.locator('#input')
+    inp.click()
+    inp.press('End')
+    for _ in range(2):
+        inp.press('ArrowLeft')
+    inp.press_sequentially('XY')
+
+    expect(inp).to_have_value('HelXYlo')
+    assert inp.evaluate('(el) => el.selectionStart') == 5
+    wait_until(lambda: example.text == 'HelXYlo', page)
 
 
 class JSNestedInput(JSComponent):
@@ -618,7 +1212,7 @@ def test_send_event(page, component):
 
     page.locator('#button').click()
 
-    wait_until(lambda: button.clicks, page)
+    wait_until(lambda: button.clicks > 0, page)
 
 
 class JSSendMsg(JSComponent):
@@ -667,7 +1261,7 @@ def test_send_msg(page, component):
 
     page.locator('#button').click()
 
-    wait_until(lambda: button.clicks, page)
+    wait_until(lambda: button.clicks > 0, page)
     assert button.msg == 'click'
 
 
@@ -906,6 +1500,102 @@ document.addEventListener('DOMContentLoaded', () => {
 })
 """
 
+class ReactTall(ReactComponent):
+
+    label = param.String()
+
+    _esm = """
+    export function render({ model }) {
+      const [label] = model.useState("label")
+      return <div style={{height: "300px"}}>{label}</div>
+    }"""
+
+# Records the height of the element every frame, overridden by the last size
+# the ResizeObserver reported before the next frame, i.e. the painted layout.
+_SAMPLE_PAINTED_HEIGHTS = """
+(el) => {
+  const s = window._heights = {frames: [], sampling: true}
+  const sample = () => {
+    s.frames.push(el.getBoundingClientRect().height)
+    if (s.sampling) { requestAnimationFrame(sample) }
+  }
+  requestAnimationFrame(sample)
+  new ResizeObserver((entries) => {
+    const frame = s.frames.length - 1
+    if (frame >= 0) { s.frames[frame] = entries.at(-1).borderBoxSize[0].blockSize }
+  }).observe(el)
+}
+"""
+
+@pytest.mark.internet
+def test_react_children_replaced_child_mounts_before_paint(page):
+    example = ReactChildren(objects=[ReactTall(label='A')])
+
+    serve_component(page, example)
+    container = page.locator('#container')
+    expect(container).to_have_text('A')
+    container.evaluate(_SAMPLE_PAINTED_HEIGHTS)
+
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Emulation.setCPUThrottlingRate", {"rate": 6})
+    example.objects = [ReactTall(label='B')]
+    expect(container).to_have_text('B')
+    page.wait_for_timeout(500)
+    heights = page.evaluate("() => { window._heights.sampling = false; return window._heights.frames }")
+    cdp.send("Emulation.setCPUThrottlingRate", {"rate": 1})
+
+    # The replacement is a React root of its own; its container must not be
+    # painted before the root has mounted into it.
+    assert min(heights) == 300
+
+@pytest.mark.internet
+def test_react_children_swap_after_busy_mount_mounts_before_paint(page):
+    example = ReactChildren(objects=[ReactTall(label='A', name='a')], name='parent')
+    spare = Column(ReactTall(label='B', name='b'), styles={'display': 'none'})
+    other = ReactChildren(objects=[], name='other')
+
+    # Deferring a mount to the next task takes longer than a frame.
+    page.add_init_script("""
+      const Channel = window.MessageChannel
+      window.MessageChannel = function() {
+        const channel = new Channel()
+        const post = channel.port2.postMessage.bind(channel.port2)
+        channel.port2.postMessage = (message) => { setTimeout(() => post(message), 25) }
+        return channel
+      }
+    """)
+    serve_component(page, Column(example, other, spare))
+    container = page.locator('#container').first
+    expect(container).to_have_text('A')
+    page.wait_for_function('Bokeh.index.roots[0].is_idle')
+    container.evaluate(_SAMPLE_PAINTED_HEIGHTS)
+
+    # A swap scheduled from a frame callback right after a task that spent the
+    # whole mount budget must not inherit that spent budget. The models are
+    # swapped in the page so the swap lands in the frame, not in a websocket
+    # task, and the timer that resets the budget is held back so a frame runs
+    # before it.
+    page.evaluate("""() => {
+      const set_timeout = window.setTimeout
+      window.setTimeout = (fn, delay, ...args) => {
+        const reset = String(fn).replace(/[\\s;{}()]|=>/g, '').match(/^[\\w$]+=null$/) != null
+        return set_timeout(fn, reset && !delay ? 2000 : delay, ...args)
+      }
+      const doc = Bokeh.documents[0]
+      const [parent, b] = ['parent', 'b'].map((n) => doc.get_model_by_name(n))
+      const component = (data) => [...doc.all_models].find((m) => m.data === data)
+      window.__on_busy_mount = () => {
+        window.__on_busy_mount = null
+        requestAnimationFrame(() => { parent.objects = [component(b)] })
+      }
+    }""")
+    other.objects = [ReactBusyMount(delay=60)]
+    expect(container).to_have_text('B')
+    page.wait_for_timeout(500)
+    heights = page.evaluate("() => { window._heights.sampling = false; return window._heights.frames }")
+
+    assert min(heights) >= 300, sorted(set(heights))
+
 @pytest.mark.internet
 @pytest.mark.parametrize('component', [JSChildren, ReactChildren])
 def test_children_initial_render_layout_passes_independent_of_count(page, component):
@@ -934,6 +1624,81 @@ def test_children_bokeh_plot_laid_out_after_mount(page, component):
     expect(canvas).to_be_visible()
     wait_until(lambda: (canvas.bounding_box() or {}).get('width') == 300, page)
     assert canvas.bounding_box()['height'] == 200
+
+
+# Lays out the whole page right after an ESM component builds new children,
+# before it mounts them, as a resize landing in that window does.
+LAYOUT_BEFORE_MOUNT = """
+const timer = setInterval(() => {
+  let view_classes
+  try {
+    view_classes = ['panel.models.esm.ReactiveESM', 'panel.models.esm.ReactComponent'].map(
+      (name) => Bokeh.Models.get(name).prototype.default_view
+    )
+  } catch {
+    return
+  }
+  clearInterval(timer)
+  for (const view_cls of view_classes) {
+    const build_child_views = view_cls.prototype.build_child_views
+    view_cls.prototype.build_child_views = async function(...args) {
+      const created = await build_child_views.apply(this, args)
+      if (created.length) {
+        queueMicrotask(() => this.root.compute_layout())
+      }
+      return created
+    }
+  }
+}, 1)
+"""
+
+@pytest.mark.internet
+@pytest.mark.parametrize('component', [JSChildren, ReactChildren])
+def test_children_bokeh_plot_added_with_layout_before_mount(page, component):
+    page.add_init_script(LAYOUT_BEFORE_MOUNT)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    example = component(objects=['<div class="item">A</div>'])
+
+    serve_component(page, example)
+    expect(page.locator('.item')).to_have_count(1)
+
+    plot = figure(width=300, height=200)
+    plot.line([0, 1], [0, 1])
+    example.append(Bokeh(plot))
+
+    canvas = page.locator('.bk-Canvas').first
+    expect(canvas).to_be_visible()
+    wait_until(lambda: (canvas.bounding_box() or {}).get('width') == 300, page)
+    assert errors == []
+
+
+@pytest.mark.internet
+@pytest.mark.parametrize('component', [JSChildren, ReactChildren])
+def test_children_bokeh_plot_with_size_bar(page, component):
+    errors, msgs = [], []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('console', lambda msg: msgs.append(msg))
+    plot = figure(height=300, sizing_mode='stretch_width')
+    renderer = plot.circle([1, 2, 3], [1, 2, 3], radius=[0.1, 0.2, 0.3])
+    plot.add_layout(SizeBar(renderer=renderer), 'right')
+    example = component(objects=[Bokeh(plot, sizing_mode='stretch_width')], sizing_mode='stretch_width')
+
+    page.set_viewport_size({'width': 900, 'height': 500})
+    serve_component(page, example)
+
+    size_bar = page.locator('.bk-SizeBar .bk-Canvas')
+    expect(size_bar).to_be_visible()
+    wait_until(lambda: (box := size_bar.bounding_box()) is not None and box['width'] > 0 and box['height'] > 0, page)
+    x = size_bar.bounding_box()['x']
+
+    page.set_viewport_size({'width': 600, 'height': 500})
+
+    wait_until(lambda: size_bar.bounding_box()['x'] <= x - 250, page)
+    box = size_bar.bounding_box()
+    assert box['width'] > 0 and box['height'] > 0
+    assert errors == []
+    assert [msg for msg in msgs if msg.type == 'error' and 'favicon' not in msg.location['url']] == []
 
 
 JS_CODE_BEFORE = """
@@ -1338,6 +2103,36 @@ def test_esm_compile_simple(page, component):
     expect(page.locator('h1')).to_have_text('1')
 
 
+def test_shared_bundle_resolves_externals_on_first_load(page, tmp_path, monkeypatch):
+    from bokeh.embed.bundle import extension_dirs
+
+    bundle = tmp_path / 'shared.bundle.js'
+    monkeypatch.setitem(extension_dirs, 'panel-test-ext', tmp_path)
+
+    class First(JSComponent):
+        _bundle = bundle
+        _esm = """
+        export function render({el}) {
+          el.textContent = 'Loaded shared bundle'
+        }
+        """
+
+    class Second(JSComponent):
+        _bundle = bundle
+        _esm_externals = ['external']
+        _importmap = {'imports': {'external/sub': 'data:text/javascript,export default 42'}}
+        _esm = 'import value from "external/sub"; export function render({el}) { el.textContent = value }'
+
+    compile_components([First, Second], outfile=bundle)
+    button = Button(label='Load second')
+    layout = Column(First(), button)
+    button.on_click(lambda event: layout.append(Second()))
+    serve_component(page, layout)
+    expect(page.get_by_text('Loaded shared bundle')).to_be_visible()
+    page.get_by_role('button', name='Load second').click()
+    expect(page.get_by_text('42', exact=True)).to_be_visible()
+
+
 class JSBase(JSComponent):
 
     _bundle = 'js.bundle.js'
@@ -1356,6 +2151,34 @@ class JS1(JSBase):
 
 class JS2(JSBase):
     pass
+
+
+def test_saved_inline_bundle_resolves_each_export_offline(page, tmp_path, monkeypatch):
+    from bokeh.embed.bundle import extension_dirs
+
+    bundle = tmp_path / 'shared.bundle.js'
+    bundle.write_text("""
+    function component(label) {
+      return {render: () => Object.assign(document.createElement('span'), {textContent: label})}
+    }
+    export default {First: component('First export'), Second: component('Second export')}
+    """)
+    # The temporary directory may be on a different drive from this module.
+    monkeypatch.setitem(extension_dirs, 'panel-test-ext', tmp_path)
+
+    class First(JSComponent):
+        _bundle = bundle
+
+    class Second(First):
+        pass
+
+    path = tmp_path / 'components.html'
+    with config.set(inline=True):
+        Row(First(), Second()).save(path, resources='inline')
+    page.context.set_offline(True)
+    page.goto(path.as_uri())
+    expect(page.get_by_text('First export', exact=True)).to_be_visible()
+    expect(page.get_by_text('Second export', exact=True)).to_be_visible()
 
 
 class AnyWidgetBase(AnyWidgetComponent):
@@ -1658,6 +2481,39 @@ def test_react_root_ready_after_children_append(page):
             return new Promise(r => setTimeout(() => r(resolved), 100))
         }
     """, timeout=10000)
+
+
+# Re-renders the React child of a JS parent and has it removed before it can
+# mount, in either order, the way a component re-rendering its children from
+# an async callback can race a change to its children.
+RERENDER_REMOVED_CHILD = """
+async (order) => {
+    const root = Object.values(Bokeh.index)[0]
+    const child_view = root.get_child_view(root.model.data.objects[0])
+    if (order === 'remove_first') {
+        root.model.data.objects = []
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        child_view.rerender_()
+    } else {
+        child_view.rerender_()
+        root.model.data.objects = []
+        await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    const timeout = new Promise((resolve) => setTimeout(() => resolve('timeout'), 2000))
+    const ready = root.ready.then(() => 'ready')
+    return [child_view.is_destroyed, await Promise.race([ready, timeout])]
+}
+"""
+
+@pytest.mark.internet
+@pytest.mark.parametrize('order', ['remove_first', 'rerender_first'])
+def test_react_child_rerendered_and_removed_before_mount_settles_root_ready(page, order):
+    example = JSChildren(objects=[ReactChildInner(text='child')])
+
+    serve_component(page, example)
+    expect(page.locator('.inner')).to_have_text('child')
+
+    assert page.evaluate(RERENDER_REMOVED_CHILD, order) == [True, 'ready']
 
 
 class ReactChildrenRace(ReactComponent):
@@ -2106,3 +2962,193 @@ def test_append_does_not_rerender_unmoved_siblings(page):
     page.wait_for_timeout(300)
 
     assert page.evaluate('window.__renders') == renders + 1
+
+
+class ReactSlowMount(ReactComponent):
+
+    _esm = """
+    export function render() {
+      React.useEffect(() => { (window.__mount_frames ??= []).push(window.__frame) }, [])
+      const start = performance.now()
+      while (performance.now() - start < 2) {}
+      return <div className="slow-mount">mounted</div>
+    }
+    """
+
+
+@pytest.mark.internet
+def test_many_react_roots_mount_in_few_frames(page):
+    layout = Column(ReactSlowMount())
+
+    serve_component(page, layout)
+
+    expect(page.locator('.slow-mount')).to_have_count(1)
+    page.evaluate("""() => {
+      window.__frame = 0
+      window.__mount_frames = []
+      const tick = () => { window.__frame++; requestAnimationFrame(tick) }
+      requestAnimationFrame(tick)
+    }""")
+
+    layout.objects = [ReactSlowMount() for _ in range(100)]
+
+    expect(page.locator('.slow-mount')).to_have_count(100)
+    frames = page.evaluate('window.__mount_frames')
+    assert len(frames) == 100
+    # Unbatched, React yields to the browser every 5ms, so the 200ms of
+    # rendering would be spread over about 40 frames.
+    assert max(frames) - min(frames) < 15
+
+
+class ReactThrows(ReactComponent):
+
+    _esm = """
+    export function render() {
+      throw new Error("render failed")
+    }
+    """
+
+
+@pytest.mark.internet
+def test_react_root_failing_to_render_does_not_block_other_roots(page):
+    layout = Column(ReactUpdate(text='before'))
+
+    serve_component(page, layout)
+
+    expect(page.locator('h1')).to_have_text('before')
+
+    layout.objects = [ReactThrows(), ReactUpdate(text='after'), ReactThrows(), ReactUpdate(text='last')]
+
+    expect(page.locator('h1')).to_have_text(['after', 'last'])
+
+
+class ReactBusyMount(ReactComponent):
+
+    delay = param.Integer(default=1)
+
+    _esm = """
+    export function render({ model }) {
+      window.__on_busy_mount?.()
+      const start = performance.now()
+      while (performance.now() - start < model.delay) {}
+      return <div className="busy-mount">mounted</div>
+    }
+    """
+
+
+@pytest.mark.internet
+def test_nested_react_roots_mount_without_long_tasks(page):
+    layout = Column(ReactBusyMount())
+
+    serve_component(page, layout)
+
+    expect(page.locator('.busy-mount')).to_have_count(1)
+    page.wait_for_function('Bokeh.index.roots[0].is_idle')
+    if not page.evaluate("PerformanceObserver.supportedEntryTypes.includes('longtask')"):
+        pytest.skip('longtask entries are not supported')
+    page.evaluate("""() => {
+      window.__long_tasks = []
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) { window.__long_tasks.push(entry.duration) }
+      }).observe({type: 'longtask'})
+    }""")
+
+    # Each level's roots are queued from the mount of the level above it.
+    tree = ReactChildren(objects=[ReactBusyMount(delay=5) for _ in range(4)])
+    for _ in range(12):
+        tree = ReactChildren(objects=[*(ReactBusyMount(delay=5) for _ in range(4)), tree])
+    layout.objects = [tree]
+
+    expect(page.locator('.busy-mount')).to_have_count(52)
+    page.wait_for_timeout(200)
+    long_tasks = page.evaluate('window.__long_tasks')
+
+    # The ~260ms of mounting must yield to the browser every MOUNT_BUDGET
+    # (50ms), not only between the batches of a single nesting level.
+    assert max(long_tasks, default=0) < 150, long_tasks
+
+
+class GatedModule(JSComponent):
+
+    # Its module resolves only once the page calls openGate(), so the view
+    # building it, and the parent waiting for it, stay initializing until then.
+    _esm = """
+    await new Promise((resolve) => { window.openGate = resolve })
+    export function render({ el }) { el.textContent = "Gated" }
+    """
+
+
+class ReactObjects(ReactComponent):
+
+    objects = Children()
+
+    _esm = """
+    export function render({ model }) {
+      return <div>{model.get_child("objects")}</div>
+    }
+    """
+
+
+def _change_while_gated(page, root, obj, objects):
+    page.wait_for_function("typeof window.openGate === 'function'")
+    doc = next(iter(root._documents))
+    doc.add_next_tick_callback(lambda: setattr(obj, 'objects', objects))
+    page.wait_for_function("""() => [...Bokeh.documents[0].all_models].some(
+      (m) => typeof m.text === 'string' && m.text.includes('After')
+    )""")
+    page.evaluate("window.openGate()")
+
+
+def test_children_change_while_a_later_sibling_initializes(page):
+    column = Column(Markdown('Before'))
+    parent = ReactObjects(objects=[column, GatedModule()])
+
+    serve_component(page, parent, wait=False)
+    _change_while_gated(page, parent, column, [Markdown('After')])
+
+    expect(page.get_by_text('Gated')).to_be_visible()
+    expect(page.get_by_text('After')).to_be_visible()
+    expect(page.get_by_text('Before')).to_have_count(0)
+
+
+def test_children_change_while_the_view_initializes(page):
+    gated = GatedModule()
+    inner = ReactObjects(objects=[Markdown('Before'), gated])
+    parent = ReactObjects(objects=[inner])
+
+    serve_component(page, parent, wait=False)
+    _change_while_gated(page, parent, inner, [Markdown('After'), gated])
+
+    expect(page.get_by_text('Gated')).to_be_visible()
+    expect(page.get_by_text('After')).to_be_visible()
+    expect(page.get_by_text('Before')).to_have_count(0)
+
+
+def test_react_child_replaced_while_parent_removed_releases_views(page):
+    old, new = JSUpdate(text='Old'), JSUpdate(text='New')
+    holder = ReactChild(child=old)
+    layout = Column(holder, new, old)
+
+    serve_component(page, layout)
+    expect(page.locator('h1')).to_have_count(3)
+
+    ids = {
+        name: next(iter(obj._models.values()))[0].ref['id']
+        for name, obj in [('holder', holder), ('old', old), ('new', new), ('root', layout)]
+    }
+    page.evaluate(f"""async () => {{
+      const get = (id) => Bokeh.documents[0].get_model_by_id(id)
+      window.__old = get('{ids['old']}')
+      window.__new = get('{ids['new']}')
+      window.__old_views = [...window.__old._event_views]
+      get('{ids['holder']}').data.child = window.__new
+      // Removes the holder while it is still building the new child's view.
+      await Promise.resolve()
+      const root = get('{ids['root']}')
+      root.children = root.children.slice(1)
+    }}""")
+
+    wait_until(lambda: page.evaluate(
+        '[window.__old._event_views.size, window.__new._event_views.size]'
+    ) == [1, 1], page)
+    assert page.evaluate('window.__old_views.map((view) => view.is_destroyed).sort()') == [False, True]

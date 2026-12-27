@@ -6,6 +6,8 @@ import {html_decode} from "./html"
 export class PDFView extends PanelMarkupView {
   declare model: PDF
 
+  private _object_url: string | null = null
+
   override connect_signals(): void {
     super.connect_signals()
     const {text, width, height, embed, start_page} = this.model.properties
@@ -17,15 +19,35 @@ export class PDFView extends PanelMarkupView {
     this.update()
   }
 
-  update(): void {
-    if (this.model.embed) {
-      const blob = this.convert_base64_to_blob()
-      const url = URL.createObjectURL(blob)
-      this.container.innerHTML = `<embed src="${url}#page=${this.model.start_page}" type="application/pdf" width="100%" height="100%"></embed>`
-    } else {
-      const html = html_decode(this.model.text)
-      this.container.innerHTML = html || ""
+  override remove(): void {
+    super.remove()
+    this._revoke_object_url()
+  }
+
+  private _revoke_object_url(): void {
+    if (this._object_url != null) {
+      URL.revokeObjectURL(this._object_url)
+      this._object_url = null
     }
+  }
+
+  update(): void {
+    if (this.container == null) {
+      return
+    }
+    const {embed, text, start_page} = this.model
+    let url: string | null = null
+    if (!embed) {
+      this.container.innerHTML = html_decode(text) || ""
+    } else if (!text || text.startsWith("<") || text.startsWith("&")) {
+      // Clearing the pane or switching from a URL can leave HTML instead of base64.
+      this.container.replaceChildren()
+    } else {
+      url = URL.createObjectURL(this.convert_base64_to_blob())
+      this.container.innerHTML = `<embed src="${url}#page=${start_page}" type="application/pdf" width="100%" height="100%"></embed>`
+    }
+    this._revoke_object_url()
+    this._object_url = url
   }
 
   protected convert_base64_to_blob(): Blob {

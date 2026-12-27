@@ -3,6 +3,8 @@ Miscellaneous widgets which do not fit into the other main categories.
 """
 from __future__ import annotations
 
+import os
+import sys
 import typing as t
 
 from base64 import b64encode
@@ -31,8 +33,6 @@ from .button import (
 from .indicators import Progress  # noqa
 
 if t.TYPE_CHECKING:
-    import os
-
     from collections.abc import Mapping
 
     from bokeh.model import Model
@@ -146,7 +146,17 @@ class FileDownload(IconMixin):
 
     _clicks = param.Integer(default=0, doc="Internal counter for button clicks.")
 
+    _file_bytes = param.Tuple(default=None, length=2)
+
     _transfers = param.Integer(default=0)
+
+    # Declared by each class whose model reads _file_bytes. It is deliberately
+    # not inherited: a subclass with its own frontend may only read data.
+    _supports_bytes: t.ClassVar[bool] = True
+
+    _location_unsyncable_params: t.ClassVar[frozenset[str]] = frozenset({
+        'file', 'embed', 'callback', 'data', '_clicks', '_transfers'
+    })
 
     _mime_types = {
         'application': {
@@ -198,6 +208,13 @@ class FileDownload(IconMixin):
         if "filename" not in params:
             self._update_filename()
 
+    def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
+        # Neither is sent by the frontend model; both are only ever set from Python.
+        props = dict(props)
+        props.pop('embed', None)
+        props.pop('disabled', None)
+        return super()._process_property_change(props)
+
     def _process_param_change(self, params):
         params = dict(params)
         _merge_button_appearance_aliases_in_param_change(params)
@@ -213,11 +230,11 @@ class FileDownload(IconMixin):
 
     @property
     def _is_file_path(self) -> bool:
-        return isinstance(self.file, (str, Path))
+        return isinstance(self.file, (str, os.PathLike))
 
     @property
     def _file_path(self) -> Path | None:
-        if isinstance(self.file, (str, Path)):
+        if isinstance(self.file, (str, os.PathLike)):
             return Path(self.file)
         return None
 
@@ -249,12 +266,21 @@ class FileDownload(IconMixin):
 
     def _sync_data(self, fileobj):
         filename = self.filename
-        if isinstance(fileobj, (str, Path)):
+        data: bytes | str
+        if isinstance(fileobj, (str, os.PathLike)):
             fileobj = Path(fileobj)
             if not fileobj.exists():
                 raise FileNotFoundError(f'File "{fileobj}" not found.')
             with open(fileobj, 'rb') as f:
-                b64 = b64encode(f.read()).decode("utf-8")
+                if (
+                    type(self).__dict__.get('_supports_bytes', False)
+                    and state._is_pyodide
+                    and 'pyodide_kernel' not in sys.modules
+                    and not self.embed
+                ):
+                    data = f.read()
+                else:
+                    data = b64encode(f.read()).decode("utf-8")
             if filename is None:
                 filename = fileobj.name
         elif hasattr(fileobj, 'read'):
@@ -263,7 +289,7 @@ class FileDownload(IconMixin):
             bdata = fileobj.read()
             if not isinstance(bdata, bytes):
                 bdata = bdata.encode("utf-8")
-            b64 = b64encode(bdata).decode("utf-8")
+            data = b64encode(bdata).decode("utf-8")
             if filename is None:
                 raise ValueError('Must provide filename if file-like '
                                  'object is provided.')
@@ -282,9 +308,11 @@ class FileDownload(IconMixin):
         else:
             mime = f'{mtype}/{stype}'
 
-        data = f"data:{mime};base64,{b64}"
         self._synced = True
-        self.param.update(data=data, filename=filename)
+        if isinstance(data, bytes):
+            self.param.update(data=None, _file_bytes=(data, mime.partition(';')[0]), filename=filename)
+        else:
+            self.param.update(data=f"data:{mime};base64,{data}", _file_bytes=None, filename=filename)
         self._update_label()
         self._transfers += 1
 
@@ -293,6 +321,10 @@ class FileDownload(IconMixin):
         self._sync_data(fileobj)
 
     @param.depends('_clicks', watch=True)
+    def _on_click(self):
+        if not self.disabled:
+            self._transfer()
+
     def _transfer(self):
         if self.file is None and self.callback is None:
             if self.embed:

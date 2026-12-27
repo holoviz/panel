@@ -1,5 +1,13 @@
 # Extensions
 
+## Bundled components
+
+Keep a component's Python, JavaScript and CSS together under `panel/_extensions/<name>/`. Use relative imports within the folder and absolute `panel` imports otherwise. Re-export the component from its public module, subclass `_BundledJSComponent` and add it to `ESM_COMPONENTS` in `panel/compiler.py`.
+
+For files such as Vizzu's WebAssembly module, import the file in JavaScript and list its filename and MIME type in `_bundle_files`. The build places it beside the bundle in `panel/dist`. Read the inline URL from `model.esm.files?.[filename]` or, for URL bundles, resolve the imported path with `new URL(path, import.meta.url)`.
+
+To keep existing JavaScript callbacks working, set `props['_data_aliases']` in `_get_properties` to the old model's parameter names. The aliases forward reads, writes and change signals to `model.data`. Names already on the model, such as `name` and `data`, take precedence. List any such conflicts in the upgrade guide.
+
 ## Plugin support
 
 Panel supports a number of entrypoint groups which can be used by external packages to extend its functionality.

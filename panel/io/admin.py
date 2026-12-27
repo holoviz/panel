@@ -276,7 +276,10 @@ def get_timeline(doc=None):
             }
             cds.patch(patch)
         elif new.msg == LOG_SESSION_CREATED:
-            index = cds.data['msg'].index(LOG_SESSION_LAUNCHING % sid)
+            try:
+                index = cds.data['msg'].index(LOG_SESSION_LAUNCHING % sid)
+            except ValueError:
+                return
             etype = 'initializing'
             patch = {
                 'x1': [(index, new.created*1000)],
@@ -288,7 +291,13 @@ def get_timeline(doc=None):
         elif 'finished executing periodic callback' in new.msg:
             etype = 'periodic'
             msg = new.getMessage()
-            index = cds.data['msg'].index(msg.replace('finished executing', 'executing'))
+            start_msg = msg.replace('finished executing', 'executing')
+            msgs = cds.data['msg']
+            try:
+                # Search from the end because a restarted callback reuses counter values.
+                index = len(msgs) - 1 - msgs[::-1].index(start_msg)
+            except ValueError:
+                return
             patch = {
                 'x1': [(index, new.created*1000)],
                 'color': [(index, EVENT_TYPES[etype])],
@@ -357,7 +366,11 @@ def get_timeline(doc=None):
             return
         new = event.new[-1]
         if doc:
-            doc.add_next_tick_callback(partial(update_cds, new))
+            try:
+                doc.add_next_tick_callback(partial(update_cds, new))
+            except RuntimeError:
+                # The server was stopped without destroying the session
+                log_data_handler._data.param.unwatch(watcher)
         else:
             update_cds(new, nb=True)
 
@@ -575,7 +588,12 @@ def log_component(doc: Document | None = None) -> Viewable:
             unwatch(None)
             return
         if doc:
-            doc.add_next_tick_callback(partial(add_records, records))
+            try:
+                doc.add_next_tick_callback(partial(add_records, records))
+            except RuntimeError:
+                # The server was stopped without destroying the session,
+                # which must not break flushing records to other sessions.
+                unwatch(None)
         else:
             add_records(records)
 

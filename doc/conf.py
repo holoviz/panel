@@ -152,18 +152,32 @@ gallery_endpoint = 'panel-gallery-dev' if is_dev else 'panel-gallery'
 gallery_url = f'https://{gallery_endpoint}.holoviz-demo.anaconda.com'
 jlite_url = 'https://holoviz-dev.github.io/panelite-dev/lab' if is_dev else 'https://panelite.holoviz.org/lab'
 
+CUSTOM_COMPONENTS = pathlib.Path(__file__).parent.parent / 'examples' / 'reference' / 'custom_components'
+
 rediraffe_redirects = {
+    # The custom component reference moved from the classic gallery to the pn.ui gallery
+    **{
+        f'reference/classic/custom_components/{name}': f'reference/custom_components/{name}'
+        for name in ['index', *sorted(nb.stem for nb in CUSTOM_COMPONENTS.glob('*.ipynb'))]
+    },
     # Removal of the developer testing page
     'developer_guide/testing': 'developer_guide/index',
     'user_guide/APIs': 'explanation/api/index',
     'user_guide/Pipelines': 'how_to/pipeline/index',
     'user_guide/Templates': 'how_to/templates/index',
     'user_guide/Server_Configuration': 'how_to/server/index',
+    # The JSComponent and AnyWidgetComponent tutorials were merged
+    'tutorials/expert/custom_js_components': 'tutorials/expert/custom_components',
+    'tutorials/expert/custom_anywidget_components': 'tutorials/expert/custom_components',
 }
 
 nbsite_analytics = {
     'goatcounter_holoviz': True,
 }
+
+# nbsite looks up thumbnails of linked items by their title with underscores,
+# but these assets are named with hyphens.
+EXTENSION_THUMBNAILS = 'https://assets.holoviz.org/panel/thumbnails/reference/extensions'
 
 nbsite_gallery_conf = {
     'github_org': 'holoviz',
@@ -183,26 +197,36 @@ nbsite_gallery_conf = {
                 'global',
                 'indicators',
                 'templates',
-                'custom_components',
                 {
                     'path': 'extensions',
                     'title': 'Extensions',
                     'items': [
                         {
-                            'title': 'panel-material-ui',
-                            'url': 'https://panel-material-ui.holoviz.org',
-                        },
-                        {
                             'title': 'panel-graphic-walker',
                             'url': 'https://github.com/panel-extensions/panel-graphic-walker',
+                            'thumbnail': f'{EXTENSION_THUMBNAILS}/panel-graphic-walker.png',
+                        },
+                        {
+                            'title': 'panel-agents',
+                            'url': 'https://github.com/panel-extensions/panel-agents',
                         },
                         {
                             'title': 'panel-reactflow',
                             'url': 'https://panel-extensions.github.io/panel-reactflow/',
+                            'thumbnail': f'{EXTENSION_THUMBNAILS}/panel-reactflow.png',
+                        },
+                        {
+                            'title': 'panel-mde',
+                            'url': 'https://github.com/panel-extensions/panel-mde',
                         },
                         {
                             'title': 'panel-splitjs',
                             'url': 'https://github.com/panel-extensions/panel-splitjs',
+                            'thumbnail': f'{EXTENSION_THUMBNAILS}/panel-splitjs.png',
+                        },
+                        {
+                            'title': 'panel-tiles',
+                            'url': 'https://panel-extensions.github.io/panel-tiles/',
                         },
                         {
                             'title': 'panel-web-llm',
@@ -220,7 +244,6 @@ nbsite_gallery_conf = {
                 'DeckGL': 'PyDeck & Deck.gl',
                 'ECharts': 'PyEcharts & ECharts',
                 'IPyWidget': 'ipywidgets',
-                'PanelCallbackHandler': 'LangChain CallbackHandler',
             },
             'as_pyodide': True,
             'normalize_titles': False,
@@ -357,8 +380,8 @@ def update_versions(app, docname, source):
     from panel.models.plotly import PLOTLY_VERSION
     from panel.models.tabulator import TABULATOR_VERSION
     from panel.models.vega import VEGA_LITE_VERSION, VEGA_VERSION
-    from panel.models.vizzu import VIZZU_VERSION
     from panel.models.vtk import VTK_VERSION
+    from panel.pane.vizzu import VIZZU_VERSION
 
     # Inspired by: https://stackoverflow.com/questions/8821511
     version_replace = {

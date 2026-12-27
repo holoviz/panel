@@ -33,6 +33,7 @@ table.panel-df {
       transparent
     );
   font-weight: 500;
+  text-align: inherit;
   white-space: nowrap;
 }
 

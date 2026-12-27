@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import threading
 import typing as t
 
 from contextlib import contextmanager
@@ -27,7 +28,7 @@ from .embed import embed_state
 from .model import add_to_doc
 from .resources import (
     BASE_TEMPLATE, CDN_DIST, DEFAULT_TITLE, Resources, bundle_resources,
-    set_resource_mode,
+    dedupe_template_resources, set_resource_mode,
 )
 from .state import state
 
@@ -42,7 +43,7 @@ if t.TYPE_CHECKING:
 
     from ..template.base import BaseTemplate
     from ..viewable import Viewable
-    from .resources import MODES
+    from .resources import MODES, ResourcesType
 
 #---------------------------------------------------------------------
 # Private API
@@ -62,6 +63,10 @@ if (doc.is_idle)
 else
   doc.idle.connect(done);
 """
+
+# save_png shares state.webdriver and patches Bokeh's export modules, so
+# concurrent exports would drive one browser and see each other's page.
+_SAVE_PNG_LOCK = threading.Lock()
 
 @contextmanager
 def _patch_export_html(get_layout_html: t.Callable[..., str]) -> Iterator[None]:
@@ -112,21 +117,6 @@ def save_png(
       (the ``BOKEH_EXPORT_BACKEND`` setting, else Selenium if installed,
       else Playwright).
     """
-    if backend is None and state.webdriver is None:
-        # Bokeh's own resolution order, so a Selenium driver is only created
-        # (and cached on state) when Bokeh would have picked Selenium anyway.
-        configured = bk_settings.export_backend()
-        if configured not in ("selenium", "playwright"):
-            configured = "selenium" if importlib.util.find_spec("selenium") else "playwright"
-        backend = t.cast("ExportBackendType", configured)
-    if backend == "playwright":
-        # Bokeh's Playwright backend launches and reuses its own browser.
-        webdriver = None
-    else:
-        if state.webdriver is None:
-            state.webdriver = bk_webdriver.webdriver_control.create()
-        webdriver = state.webdriver
-
     if template is None:
         template = r"""\
         {% block preamble %}
@@ -152,10 +142,26 @@ def save_png(
             _always_new=True
         )
 
-    with _patch_export_html(get_layout_html):
-        img = get_screenshot_as_png(
-            model, driver=webdriver, timeout=timeout, resources=resources, backend=backend
-        )
+    with _SAVE_PNG_LOCK:
+        if backend is None and state.webdriver is None:
+            # Bokeh's own resolution order, so a Selenium driver is only created
+            # (and cached on state) when Bokeh would have picked Selenium anyway.
+            configured = bk_settings.export_backend()
+            if configured not in ("selenium", "playwright"):
+                configured = "selenium" if importlib.util.find_spec("selenium") else "playwright"
+            backend = t.cast("ExportBackendType", configured)
+        if backend == "playwright":
+            # Bokeh's Playwright backend launches and reuses its own browser.
+            webdriver = None
+        else:
+            if state.webdriver is None:
+                state.webdriver = bk_webdriver.webdriver_control.create()
+            webdriver = state.webdriver
+
+        with _patch_export_html(get_layout_html):
+            img = get_screenshot_as_png(
+                model, driver=webdriver, timeout=timeout, resources=resources, backend=backend
+            )
 
     if img.width == 0 or img.height == 0:
         raise ValueError("unable to save an empty image")
@@ -175,6 +181,21 @@ def _title_from_models(models: Iterable[Model], title: str) -> str:
             return p.document.title
 
     return DEFAULT_TITLE
+
+def _absolute_template_resources(template_resources: ResourcesType) -> ResourcesType:
+    """
+    A saved file may be opened from disk, where a scheme-relative url
+    resolves against file:// and fails to load, so give it https.
+    """
+    resources = t.cast('ResourcesType', dict(template_resources))
+    for rtype in ('js', 'js_modules', 'css'):
+        urls = template_resources.get(rtype)
+        if urls:
+            resources[rtype] = {  # type: ignore
+                name: f'https:{url}' if str(url).startswith('//') else url
+                for name, url in urls.items()  # type: ignore
+            }
+    return resources
 
 def file_html(
     models: Model | Document | list[Model],
@@ -204,6 +225,10 @@ def file_html(
         )
         title = _title_from_models(models_seq, title or 'Panel Application')
         bundle = bundle_resources(models_seq, resources)
+        if template_resources := template_variables.get('template_resources'):
+            template_variables['template_resources'] = _absolute_template_resources(
+                dedupe_template_resources(template_resources, bundle)
+            )
         return html_page_for_render_items(
             bundle, docs_json, render_items, title=title, template=template,
             template_variables=template_variables

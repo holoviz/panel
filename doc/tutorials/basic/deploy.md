@@ -38,10 +38,10 @@ The "Files Tab" makes it incredibly easy to update your project:
 
 ### Check the Dockerfile
 
-Take a look at the `Dockerfile`. It should look something like this:
+Take a look at the `Dockerfile`. It should look like this:
 
-```bash
-FROM python:3.11
+```dockerfile
+FROM python:3.13-slim
 
 WORKDIR /code
 
@@ -51,25 +51,32 @@ RUN python3 -m pip install --no-cache-dir --upgrade -r /code/requirements.txt
 
 COPY . .
 
-CMD ["panel", "serve", "/code/app.py", "--address", "0.0.0.0", "--port", "7860",  "--allow-websocket-origin", "*", "--num-procs", "2", "--num-threads", "0", "--index", "app"]
-
 RUN mkdir /.cache
 RUN chmod 777 /.cache
+
+CMD panel serve /code/app.py --address 0.0.0.0 --port 7860 --allow-websocket-origin "$SPACE_HOST" --num-procs 2 --num-threads 0 --index app
 ```
+
+If your copy still passes `"--allow-websocket-origin", "*"`, replace its `CMD` line with the one above.
 
 :::{note}
 Here's a breakdown of the `Dockerfile`:
 
-- `FROM python:3.11`: Starts from a Python 3.11 image.
+- `FROM python:3.13-slim`: Starts from a small Python 3.13 image.
 - `WORKDIR /code`: Executes commands from the `/code` folder.
 - `pip install ...`: Installs the requirements.
 - `COPY . .`: Copies the repository files to the current `WORKDIR`.
-- `CMD [...]`: Runs the specified command when the Docker container starts.
-- `"--address", "0.0.0.0", "--port", "7860"`: Serves the app at `http://0.0.0.0:7860/app`.
-- `"--allow-websocket-origin", "*"`: Allows requests from any domain, including `huggingface.co`.
-- `"--num-procs", "2"`: Starts 2 server processes to handle users in parallel.
-- `"--num-threads", "0"`: Uses threading to execute callbacks and bound functions concurrently.
-- `"--index", "app"`: Also serves the app at `http://0.0.0.0:7860`.
+- `RUN mkdir /.cache` and `chmod 777 /.cache`: Creates a cache folder the app can write to, since Spaces run the container as a different user.
+- `CMD ...`: Runs the specified command when the Docker container starts. It is written without the `[...]` list syntax so that the shell fills in `$SPACE_HOST`.
+- `--address 0.0.0.0 --port 7860`: Serves the app at `http://0.0.0.0:7860/app`, the port Hugging Face expects.
+- `--allow-websocket-origin "$SPACE_HOST"`: Hugging Face sets `SPACE_HOST` to the address of your Space, for example `your-name-build-dashboard.hf.space`. Only pages served from that address may open the websocket connection the app runs over.
+- `--num-procs 2`: Starts 2 server processes to handle users in parallel.
+- `--num-threads 0`: Uses threading to execute callbacks and bound functions concurrently.
+- `--index app`: Also serves the app at `http://0.0.0.0:7860`.
+:::
+
+:::{warning}
+Avoid `--allow-websocket-origin "*"`. It lets a page on any website connect to your app. Since Panel 1.11.2 a `*` entry also no longer vouches for any page, so a page that embeds your app with `autoload.js` gets a session without the user's cookies and headers, which breaks embedded apps that rely on them, for example with authentication. List the hosts your users visit instead, or a pattern such as `*.example.com`. See [Configure a reverse proxy](../../how_to/server/proxy.md) for more on serving behind another domain.
 :::
 
 ## Delete Your Space

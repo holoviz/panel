@@ -128,7 +128,9 @@ def test_classic_components_are_not_wrapped(ui):
     assert ui.Tabulator is pn.widgets.Tabulator
     assert ui.widgets.Tabulator is pn.widgets.Tabulator
     assert ui.Matplotlib is pn.pane.Matplotlib
+    assert ui.Folium is ui.pane.Folium is pn.pane.Folium
     assert ui.Image is ui.pane.Image is pn.pane.Image
+    assert ui.WebP is ui.pane.WebP is pn.pane.WebP
     assert ui.GridStack is pn.layout.GridStack
 
 
@@ -232,6 +234,51 @@ def test_design_alias_resolves(ui):
     assert 'material-ui' in DESIGN_ALIASES
     assert resolve_design('material-ui') is ui.MaterialUIDesign
     assert resolve_design('Material-UI') is ui.MaterialUIDesign
+
+
+def test_command_palette_exported(ui, pmui):
+    if not hasattr(pmui.widgets, 'CommandPalette'):
+        pytest.skip('panel-material-ui does not provide CommandPalette')
+    assert ui.CommandPalette is ui.widgets.CommandPalette is pmui.widgets.CommandPalette
+    assert 'CommandPalette' in ui.__all__
+    assert 'CommandPalette' in ui.widgets.__all__
+
+
+def test_importing_panel_ui_without_command_palette():
+    output = run_check("""\
+    import panel_material_ui as pmui
+    import panel_material_ui.widgets as pmui_widgets
+
+    if hasattr(pmui_widgets, 'CommandPalette'):
+        delattr(pmui_widgets, 'CommandPalette')
+    if hasattr(pmui, 'CommandPalette'):
+        delattr(pmui, 'CommandPalette')
+
+    import panel.ui as ui
+
+    print(
+        hasattr(ui, 'CommandPalette'),
+        hasattr(ui.widgets, 'CommandPalette'),
+        'CommandPalette' in ui.__all__,
+        'CommandPalette' in ui.widgets.__all__,
+        end='',
+    )
+    """)
+    assert output == 'False False False False'
+
+
+def test_material_design_renders_tracebacks_with_material_component(ui, pmui):
+    if not hasattr(pmui, 'Traceback'):
+        pytest.skip('panel-material-ui does not provide a Traceback')
+    from panel.theme.base import resolve_role
+
+    try:
+        raise ValueError('bad')
+    except ValueError as e:
+        error = resolve_role('traceback', ui.MaterialUIDesign)(e, title='Failed', margin=5)
+    assert isinstance(error, ui.Traceback)
+    assert error.title == 'Failed'
+    assert error.margin == 5
 
 
 def test_material_dataframe_stylesheet_uses_dist(ui):

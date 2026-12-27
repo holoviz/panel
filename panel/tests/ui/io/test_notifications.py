@@ -14,6 +14,20 @@ from panel.widgets import Button
 
 pytestmark = pytest.mark.ui
 
+def test_dismiss_notification_after_design_change(page, panel_ui):
+    def app():
+        config.notifications = True
+        handle = state.notifications.info('Working', duration=0)
+        config.design = panel_ui.MaterialUIDesign
+        return Button(label='Dismiss', on_click=lambda event: handle.destroy())
+
+    serve_component(page, app)
+    toast = page.get_by_text('Working', exact=True)
+    expect(toast).to_be_visible()
+    page.get_by_role('button', name='Dismiss').click()
+    expect(toast).not_to_be_visible()
+
+
 def test_notifications_no_template(page):
     def callback(event):
         state.notifications.error('MyError')

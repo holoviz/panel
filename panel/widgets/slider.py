@@ -190,7 +190,7 @@ class FloatSlider(ContinuousSlider):
 
     end = param.Number(default=1.0, doc="The upper bound.")
 
-    step = param.Number(default=0.1, doc="The step size.")
+    step = param.Number(default=0.1, bounds=(0, None), inclusive_bounds=(False, True), doc="The step size.")
 
     value = param.Number(default=0.0, allow_None=True, doc="""
         The selected floating-point value of the slider. Updated when
@@ -224,7 +224,7 @@ class IntSlider(ContinuousSlider):
     end = param.Integer(default=1, doc="""
         The upper bound.""")
 
-    step = param.Integer(default=1, doc="""
+    step = param.Integer(default=1, bounds=(1, None), doc="""
         The step size.""")
 
     value = param.Integer(default=0, allow_None=True, doc="""
@@ -430,10 +430,13 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         self.param.watch(self._update_value, 'value')
         self.param.watch(self._update_value, 'value_throttled')
         self.param.watch(self._update_style, self._style_params)
+        self.param.watch(self._update_slider_params, self._slider_style_params)
 
     def _update_options(self, *events):
         values, labels = self.values, self.labels
-        if not self.options and self.value is None:
+        if not values:
+            if self.value is not None:
+                self.value = None
             value = 0
             label = (f'{self.label}: ' if self.label else '') + '<b>-</b>'
         elif self.value not in values:
@@ -459,7 +462,6 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         self._jslink = self._slider.jslink(self._text, code={'value': js_code})
         self._slider.param.watch(self._sync_value, 'value')
         self._slider.param.watch(self._sync_value, 'value_throttled')
-        self.param.watch(self._update_slider_params, self._slider_style_params)
         self._text.value = label
         self._composite[1] = self._slider
 
@@ -476,7 +478,7 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         values = self.values
         if getattr(self, event.name) not in values:
             with param.edit_constant(self):
-                setattr(self, event.name, values[0])
+                setattr(self, event.name, values[0] if values else None)
             return
         index = self.values.index(getattr(self, event.name))
         if event.name == 'value':
@@ -646,7 +648,7 @@ class RangeSlider(_RangeSliderBase):
     end = param.Number(default=1, doc="""
         The upper bound.""")
 
-    step = param.Number(default=0.1, doc="""
+    step = param.Number(default=0.1, bounds=(0, None), inclusive_bounds=(False, True), doc="""
         The step size.""")
 
     format = param.ClassSelector(class_=(str, TickFormatter,), doc="""
@@ -683,7 +685,7 @@ class IntRangeSlider(RangeSlider):
 
     end = param.Integer(default=1, doc="The upper bound.")  # type: ignore[assignment]
 
-    step = param.Integer(default=1, doc="The step size.")  # type: ignore[assignment]
+    step = param.Integer(default=1, bounds=(1, None), inclusive_bounds=(True, True), doc="The step size.")  # type: ignore[assignment]
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
         params = super()._process_property_change(props)
@@ -738,7 +740,7 @@ class DateRangeSlider(_SliderBase):
     end = param.Date(default=None, doc="""
         The upper bound.""")
 
-    step = param.Number(default=1, doc="""
+    step = param.Number(default=1, bounds=(0, None), inclusive_bounds=(False, True), doc="""
         The step size in days. Default is 1 day.""")
 
     format = param.String(default=None, doc="""
@@ -839,7 +841,7 @@ class DatetimeRangeSlider(DateRangeSlider):
     ... )
     """
 
-    step = param.Number(default=60_000, doc="""
+    step = param.Number(default=60_000, bounds=(0, None), inclusive_bounds=(False, True), doc="""
         The step size in ms. Default is 1 min.""")
 
     _property_conversion = staticmethod(value_as_datetime)
@@ -944,7 +946,7 @@ class _EditableContinuousSlider(CompositeWidget):
                 start = params["fixed_start"]
             elif "end" in params:
                 start = params.get("end") - params.get("step", 1)
-            elif "fixed_end" in params:
+            elif params.get("fixed_end") is not None:
                 start = params.get("fixed_end") - params.get("step", 1)
 
         if "end" not in params:
@@ -952,7 +954,7 @@ class _EditableContinuousSlider(CompositeWidget):
                 end = params["fixed_end"]
             elif "start" in params:
                 end = params["start"] + params.get("step", 1)
-            elif "fixed_start" in params:
+            elif params.get("fixed_start") is not None:
                 end = params["fixed_start"] + params.get("step", 1)
 
         if start is not None:
@@ -1142,7 +1144,7 @@ class EditableRangeSlider(CompositeWidget, _SliderBase):
     fixed_end = param.Number(default=None, doc="""
         A fixed upper bound for the slider and input.""")
 
-    step = param.Number(default=0.1, doc="Slider and number input step.")
+    step = param.Number(default=0.1, bounds=(0, None), inclusive_bounds=(False, True), doc="Slider and number input step.")
 
     editable = param.Tuple(default=(True, True), doc="""
         Whether the lower and upper values are editable.""")
@@ -1225,7 +1227,7 @@ class EditableRangeSlider(CompositeWidget, _SliderBase):
                 start = params["fixed_start"]
             elif "end" in params:
                 start = params.get("end") - params.get("step", 1)
-            elif "fixed_end" in params:
+            elif params.get("fixed_end") is not None:
                 start = params.get("fixed_end") - params.get("step", 1)
 
         if "end" not in params:
@@ -1233,7 +1235,7 @@ class EditableRangeSlider(CompositeWidget, _SliderBase):
                 end = params["fixed_end"]
             elif "start" in params:
                 end = params["start"] + params.get("step", 1)
-            elif "fixed_start" in params:
+            elif params.get("fixed_start") is not None:
                 end = params["fixed_start"] + params.get("step", 1)
 
         if start is not None:

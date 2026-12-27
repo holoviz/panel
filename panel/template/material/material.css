@@ -156,6 +156,7 @@ img.app-logo {
 }
 
 .main-content {
+  box-sizing: border-box;
   height: calc(100vh - 84px);
   overflow: auto;
   padding: 10px 20px 20px 10px;

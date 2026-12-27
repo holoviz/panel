@@ -548,7 +548,7 @@ def test_tabs_clone_retains_params():
     assert clone.closable
     assert clone.tabs_location == 'left'
     assert clone.active == 1
-    assert clone._names == ['A', 'B']
+    assert clone.labels == ('A', 'B')
 
 
 def test_tabs_clone_kwargs_override_params():
@@ -682,7 +682,7 @@ def test_tabs_clear(document, comm):
     model = tabs.get_root(document, comm=comm)
 
     tabs.clear()
-    assert tabs._names == []
+    assert tabs.labels == ()
     assert len(model.tabs) == 0
     assert p1._models == p2._models == {}
 
@@ -729,6 +729,21 @@ def test_tabs_set_objects_rename_reordered(document, comm):
     assert [t.child for t in model.tabs] == [child2, child1]
 
 
+def test_tabs_replace_objects_with_repeated_child():
+    child = pn.Spacer()
+    others = [pn.Spacer() for _ in range(50)]
+    tabs = Tabs(('', child), ('Other', child), *others, active=1)
+
+    tabs.objects = [child, child, *others[:-1]]
+    assert tabs.labels[:2] == ('', '')
+    assert tabs.active == 1
+    assert tabs.param.active.bounds == (-1, 50)
+
+    tabs.objects = []
+    assert tabs.labels == ()
+    assert tabs.param.active.bounds == (-1, -1)
+
+
 def test_tabs_clone_clamps_active():
     tabs = Tabs(('a', 1), ('b', 2), ('c', 3), active=2)
     clone = tabs.clone('x')
@@ -743,3 +758,55 @@ def test_tabs_clone_explicit_active():
     tabs = Tabs(('a', 1), ('b', 2), ('c', 3), active=2)
     assert tabs.clone('x', 'y', active=1).active == 1
     assert tabs.clone(objects=['x', 'y']).active == 1
+
+
+def test_tabs_labels_follow_mutations():
+    tabs = Tabs(('A', Div()), ('B', Div()))
+    assert tabs.labels == ('A', 'B')
+
+    tabs.append(('C', Div()))
+    tabs.insert(0, ('Z', Div()))
+    tabs.pop(1)
+    tabs.reverse()
+    assert tabs.labels == ('C', 'B', 'Z')
+
+
+def test_tabs_set_labels(document, comm):
+    tabs = Tabs(('A', Div()), ('B', Div()), active=1)
+    objects = tabs.objects
+    model = tabs.get_root(document, comm=comm)
+
+    tabs.labels = ['X', 'Y']
+
+    assert tabs.labels == ('X', 'Y')
+    assert tabs.objects == objects
+    assert tabs.active == 1
+    assert [panel.title for panel in model.tabs] == ['X', 'Y']
+
+
+@pytest.mark.parametrize('dynamic', [False, True])
+def test_tabs_relabel_bound_objects(document, dynamic):
+    toggle = pn.widgets.Checkbox()
+    calls = []
+
+    def items(checked):
+        calls.append(checked)
+        return [('A', 'a'), ('B', 'b')] if not checked else [('C', 'c')]
+
+    tabs = Tabs(objects=pn.bind(items, toggle), dynamic=dynamic)
+    model = tabs.get_root(document)
+    panels = list(model.tabs)
+    tabs.labels = ['X', 'X']
+    assert model.tabs == panels
+    assert [tab.title for tab in model.tabs] == ['X', 'X']
+    assert calls == [False]
+    toggle.value = True
+    assert tabs.labels == ('C',)
+    assert [tab.title for tab in model.tabs] == ['C']
+
+
+def test_tabs_set_labels_length_mismatch():
+    tabs = Tabs(('A', Div()), ('B', Div()))
+    with pytest.raises(ValueError):
+        tabs.labels = ['X']
+    assert tabs.labels == ('A', 'B')

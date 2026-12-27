@@ -8,14 +8,12 @@ We will assume you have an *intermediate skill level* corresponding to the what 
 
 ## Extend Panel
 
-- **[Develop Custom AnyWidgetComponents](./custom_anywidget_components.md)**: Use `AnyWidgetComponent` to build advanced components utilizing modern JavaScript and CSS technologies.
-- **[Develop Custom JSComponents](./custom_js_components.md)**: Use `JSComponent` to build advanced components utilizing modern JavaScript and CSS technologies.
+- **[Build a Custom Component](./custom_components.md)**: Use `JSComponent` or `AnyWidgetComponent` to build advanced components utilizing modern JavaScript and CSS technologies.
 
 ```{toctree}
 :titlesonly:
 :hidden:
 :maxdepth: 2
 
-custom_anywidget_components
-custom_js_components
+custom_components
 ```

@@ -1,6 +1,6 @@
 # Build Material UI Components
 
-The `pn.ui` components are built on [Material UI](https://mui.com/material-ui/), and sometimes you need a component that the library does not provide. `MaterialUIComponent` is the entry point for building your own: it is a [`ReactComponent`](../../../reference/classic/custom_components/ReactComponent.md) that renders with the same Material UI library, React instance and theme as the built-in `pn.ui` components, so your component inherits `theme_config`, `dark_theme` and `sx` handling without any extra work.
+The `pn.ui` components are built on [Material UI](https://mui.com/material-ui/), and sometimes you need a component that the library does not provide. `MaterialUIComponent` is the entry point for building your own: it is a [`ReactComponent`](../../../reference/custom_components/ReactComponent.md) that renders with the same Material UI library, React instance and theme as the built-in `pn.ui` components, so your component inherits `theme_config`, `dark_theme` and `sx` handling without any extra work.
 
 This guide assumes you are familiar with the basics of `ReactComponent`. If you are not, start with [Create Custom Widgets using ESM Components](./custom_widgets.md).
 

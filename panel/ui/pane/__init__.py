@@ -2,15 +2,17 @@
 The classic panes, plus the Material UI Typography pane and the Param and
 HoloViews panes that always generate Material UI widgets.
 """
+import panel_material_ui.pane as _material_pane
+
 from panel_material_ui.pane import MaterialPaneBase, Typography
 
 from ...pane import (
     AVIF, GIF, HTML, ICO, JPG, JSON, PDF, PNG, SVG, VTK, YT, Audio, Bokeh,
-    DataFrame, DeckGL, ECharts, HoloViews as _HoloViews, Image, Interactive,
-    IPyLeaflet, IPyWidget, LaTeX, Markdown, Matplotlib, Pane, PaneBase,
-    ParamFunction, ParamMethod, ParamRef, Perspective, Placeholder, Plotly,
-    ReactiveExpr, Reacton, RGGPlot, Str, Streamz, Textual, Vega, Video, Vizzu,
-    VTKVolume, panel as _panel,
+    DataFrame, DeckGL, ECharts, Folium, HoloViews as _HoloViews, Image,
+    Interactive, IPyLeaflet, IPyWidget, LaTeX, Markdown, Matplotlib, Pane,
+    PaneBase, ParamFunction, ParamMethod, ParamRef, Perspective, Placeholder,
+    Plotly, ReactiveExpr, Reacton, RGGPlot, Str, Streamz, Textual, Vega, Video,
+    Vizzu, VTKVolume, WebP, panel as _panel,
 )
 from ...param import Param as _Param
 from ...viewable import ServableMixin, Viewable
@@ -75,13 +77,14 @@ def panel(obj, **kwargs):
     return pane.layout
 
 
-__all__ = (
+__all__: tuple[str, ...] = (
     "Audio",
     "AVIF",
     "Bokeh",
     "DataFrame",
     "DeckGL",
     "ECharts",
+    "Folium",
     "GIF",
     "HoloViews",
     "HTML",
@@ -121,5 +124,14 @@ __all__ = (
     "Vizzu",
     "VTK",
     "VTKVolume",
+    "WebP",
     "YT",
 )
+
+if hasattr(_material_pane, 'Table'):
+    from panel_material_ui.pane import Table  # noqa: F401
+    __all__ = tuple(sorted((*__all__, "Table"), key=str.lower))
+
+if hasattr(_material_pane, 'Traceback'):
+    from panel_material_ui.pane import Traceback  # noqa: F401
+    __all__ = tuple(sorted((*__all__, "Traceback"), key=str.lower))

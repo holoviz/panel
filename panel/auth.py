@@ -3,10 +3,13 @@ import base64
 import codecs
 import datetime as dt
 import hashlib
+import hmac
 import json
 import logging
+import math
 import os
 import re
+import threading
 import typing as t
 import urllib.parse as urlparse
 import uuid
@@ -19,11 +22,16 @@ from bokeh.server.auth_provider import AuthProvider
 from bokeh.util.token import get_token_payload
 from tornado.auth import OAuth2Mixin
 from tornado.httpclient import HTTPError as HTTPClientError, HTTPRequest
-from tornado.web import HTTPError, RequestHandler, decode_signed_value
+from tornado.web import (
+    HTTPError, RequestHandler, create_signed_value, decode_signed_value,
+)
 from tornado.websocket import WebSocketHandler
 
 from .config import config
 from .entry_points import entry_points_for
+from .io.proxy import (
+    external_path, external_url, normalize_root_path, server_path,
+)
 from .io.resources import (
     BASIC_LOGIN_TEMPLATE, CDN_DIST, ERROR_TEMPLATE, LOGOUT_TEMPLATE, _env,
 )
@@ -32,8 +40,11 @@ from .util import HTML_SANITIZER, base64url_encode, decode_token
 
 log = logging.getLogger(__name__)
 
+_active_users_lock = threading.Lock()
+
 STATE_COOKIE_NAME = 'panel-oauth-state'
 CODE_COOKIE_NAME = 'panel-oauth-code'
+AUTH_COOKIES = ('user', 'id_token', 'access_token', 'refresh_token', 'oauth_expiry')
 
 # Keys in ``config.oauth_extra_params`` that the provider implementations
 # consume internally (to build provider URLs, scopes, etc.) and which must
@@ -115,21 +126,120 @@ def _deserialize_state(b64_state):
         return {}
 
 
-@t.overload
-def _validate_next_url(next_url: str) -> str: ...
-@t.overload
-def _validate_next_url(next_url: None) -> None: ...
-def _validate_next_url(next_url: str | None) -> str | None:
+def _parse_expires_in(value: t.Any) -> int | None:
     """
-    Validate that next_url is a same-origin path. Raises HTTPError(400)
-    if it carries a scheme, netloc, backslash (which some browsers
-    treat as '/'), control characters, or starts with two or more
-    slashes. Returns the (possibly base_url-prefixed) value, or None
-    when the input is empty.
+    Parses the expires_in a token endpoint returned. An omitted lifetime
+    is None, while an invalid or negative one is treated as already expired.
     """
-    if not next_url:
+    if value is None:
         return None
-    urlinfo = urlparse.urlparse(next_url)
+    try:
+        return max(int(float(value)), 0)
+    except (TypeError, ValueError, OverflowError):
+        log.warning("OAuth token endpoint returned an invalid expires_in, treating the token as expired.")
+        return 0
+
+
+def _jwt_expiry(token: str) -> float | None:
+    """
+    Returns the exp claim of a JWT, or None if the token has no readable one.
+    """
+    try:
+        expiry = float(decode_token(token)['exp'])
+        return expiry if math.isfinite(expiry) else 0
+    except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError):
+        return None
+
+
+def _token_expiry(access_token: str, expires_in: float | None, now_ts: float) -> float:
+    """
+    Returns when an access token issued at now_ts expires. A JWT exp claim
+    takes precedence, and a token without expires_in is given the lifetime
+    of the auth cookies.
+    """
+    if (expiry := _jwt_expiry(access_token)) is not None:
+        return expiry
+    if expires_in is not None:
+        return now_ts + expires_in
+    return now_ts + config.oauth_expiry * 86400
+
+
+def _encode_expiry(expiry: float, access_token: str) -> str:
+    """
+    Binds the expiry to the access token it was issued for, so an
+    oauth_expiry cookie can't be paired with another access token.
+    """
+    deadline = int(expiry)
+    message = f'oauth_expiry:{deadline}:{access_token}'.encode()
+    digest = hmac.new(config.cookie_secret.encode(), message, hashlib.sha256).hexdigest()
+    return f'{deadline}:{digest}'
+
+
+def _decode_expiry(value: bytes | None, access_token: str) -> int | None:
+    """
+    Returns the expiry encoded by _encode_expiry, or None if the value is
+    missing, malformed or was issued for a different access token.
+    """
+    if not value:
+        return None
+    try:
+        expiry = int(value.partition(b':')[0])
+    except ValueError:
+        return None
+    expected = _encode_expiry(expiry, access_token).encode()
+    if not hmac.compare_digest(value, expected):
+        return None
+    return expiry
+
+
+def _encode_user_data(user: str, user_data: dict[str, t.Any]) -> str | None:
+    """
+    Serializes the OAuth tokens refreshed for a user so they can be handed
+    to the websocket connection through the session token. The payload is
+    bound to the user and signed with the cookie secret, since the session
+    token passes through the client.
+    """
+    if not (config.cookie_secret and user_data) or user == 'guest':
+        return None
+    payload = json.dumps({'user': user, 'user_data': user_data}).encode('utf-8')
+    if state.encryption:
+        payload = state.encryption.encrypt(payload)
+    return create_signed_value(config.cookie_secret, 'oauth_user_data', payload).decode('ascii')
+
+
+def _decode_user_data(value: t.Any, user: str) -> dict[str, t.Any] | None:
+    """
+    Validates and deserializes OAuth tokens encoded by _encode_user_data,
+    returning None unless they were issued for the given user.
+    """
+    if not (config.cookie_secret and isinstance(value, str)) or user == 'guest':
+        return None
+    try:
+        payload = decode_signed_value(
+            config.cookie_secret, 'oauth_user_data', value, max_age_days=config.oauth_expiry
+        )
+        if payload is None:
+            return None
+        if state.encryption:
+            payload = state.encryption.decrypt(payload)
+        decoded = json.loads(payload)
+    except Exception:
+        return None
+    if not isinstance(decoded, dict) or decoded.get('user') != user:
+        return None
+    user_data = decoded.get('user_data')
+    if not isinstance(user_data, dict) or not user_data.get('access_token'):
+        return None
+    return user_data
+
+
+def _check_next_url(next_url: str) -> str:
+    if not isinstance(next_url, str):
+        raise HTTPError(400, "Invalid next url")
+    try:
+        urlinfo = urlparse.urlsplit(next_url)
+    except ValueError as exc:
+        raise HTTPError(400, "Invalid next url") from exc
     # urlparse only finds a netloc after exactly two slashes, while browsers
     # skip any run of slashes, resolving '///evil.com' to https://evil.com.
     if (
@@ -138,9 +248,57 @@ def _validate_next_url(next_url: str | None) -> str | None:
     ):
         log.warning("Rejecting tampered next_url: %r", next_url)
         raise HTTPError(400, "Invalid next url")
-    if state.base_url and not next_url.startswith(state.base_url):
-        next_url = next_url.replace('/', state.base_url, 1)
     return next_url
+
+
+@t.overload
+def _validate_next_url(next_url: str, handler: RequestHandler | None = None) -> str: ...
+@t.overload
+def _validate_next_url(next_url: None, handler: RequestHandler | None = None) -> None: ...
+def _validate_next_url(next_url: str | None, handler: RequestHandler | None = None) -> str | None:
+    """
+    Validate that next_url is a same-origin path. Raises HTTPError(400)
+    if it carries a scheme, netloc, backslash (which some browsers
+    treat as '/'), control characters, or starts with two or more
+    slashes. Returns the value, prefixed with the root path the server
+    is proxied on if it does not include it yet, or None when the input
+    is empty. The root path a proxy declares in its headers is only
+    known if the request ``handler`` is given.
+    """
+    if not next_url:
+        return None
+    _check_next_url(next_url)
+    if handler is not None:
+        return _check_next_url(external_path(handler, next_url))
+    root = normalize_root_path(state.base_url)
+    if root and next_url != root and not next_url.startswith((f'{root}/', f'{root}?')):
+        return _check_next_url(root + next_url)
+    return next_url
+
+
+def _default_next_url(handler: RequestHandler) -> str:
+    return f'{server_path(handler)}/'
+
+
+def _oauth_next_url(handler: RequestHandler, url_state: str) -> str:
+    next_url = _deserialize_state(url_state).get('next_url') or _default_next_url(handler)
+    return _check_next_url(next_url)
+
+
+def cookie_options(handler: RequestHandler, path: str | None = None) -> dict[str, t.Any]:
+    """
+    The attributes of the cookies set during authentication. Like the admin
+    cookie they are HttpOnly, SameSite=Lax and Secure on https requests. The
+    request protocol reflects the X-Forwarded-Proto header of a TLS
+    terminating proxy when serving with ``--use-xheaders``.
+    """
+    options: dict[str, t.Any] = {
+        'httponly': True, 'samesite': 'Lax',
+        'path': config.cookie_path if path is None else path,
+    }
+    if handler.request.protocol == 'https':
+        options['secure'] = True
+    return options
 
 
 class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
@@ -176,7 +334,7 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
     def _redirect_uri(self):
         if config.oauth_redirect_uri:
             return config.oauth_redirect_uri
-        return f"{self.request.protocol}://{self.request.host}{state.base_url[:-1]}"
+        return external_url(self)
 
     async def get_authenticated_user(self, redirect_uri, client_id, state,
                                      client_secret=None, code=None):
@@ -287,36 +445,35 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
         try:
             response = await http.fetch(req)
         except HTTPClientError as e:
-            # Clear partially initialized user state
-            if user and not state._oauth_user_overrides.get(user, True):
-                del state._oauth_user_overrides[user]
             log.debug("%s access token request failed.", type(self).__name__)
             self._raise_error(e.response, status=401)
 
         if not response.body or not (body:= decode_response_body(response)):
-            # Clear partially initialized user state
-            if user and not state._oauth_user_overrides.get(user, True):
-                del state._oauth_user_overrides[user]
             log.debug("%s token endpoint did not return a valid access token.", type(self).__name__)
             self._raise_error(response)
 
         if 'access_token' not in body:
             if refresh_token:
                 log.debug("%s token endpoint did not reissue an access token.", type(self).__name__)
-                return None, None, None
+                return None, None, None, None
             self._raise_error(response, body, status=401)
 
-        expires_in = body.get('expires_in')
-        if expires_in:
-            expires_in = int(expires_in)
+        expires_in = _parse_expires_in(body.get('expires_in'))
 
         access_token, refresh_token = body['access_token'], body.get('refresh_token')
         if refreshing:
             # When refreshing the tokens we do not need to re-fetch the id_token or user info
             return None, access_token, refresh_token, expires_in
-        elif id_token:= body.get('id_token'):
+
+        now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
+        expiry = _token_expiry(access_token, expires_in, now_ts)
+        if config.oauth_refresh_tokens and not refresh_token and expiry <= now_ts:
+            log.warning("OAuth login returned an expired access token and no refresh token.")
+            raise HTTPError(401, "The OAuth provider returned an expired access token.")
+
+        if id_token := body.get('id_token'):
             try:
-                user = OAuthLoginHandler.set_auth_cookies(self, id_token, access_token, refresh_token, expires_in)
+                user = OAuthLoginHandler.set_auth_cookies(self, id_token, access_token, refresh_token, expiry=expiry)
             except HTTPError:
                 pass
             else:
@@ -354,7 +511,7 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
                 self._raise_error(response, body, status=401)
 
         log.debug("%s successfully obtained access_token and userinfo.", type(self).__name__)
-        user = OAuthLoginHandler.set_auth_cookies(self, id_token, access_token, refresh_token, expires_in)
+        user = OAuthLoginHandler.set_auth_cookies(self, id_token, access_token, refresh_token, expiry=expiry)
         return user, access_token, refresh_token, expires_in
 
     def get_state_cookie(self):
@@ -370,7 +527,8 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
 
     def set_state_cookie(self, state):
         self.set_secure_cookie(
-            STATE_COOKIE_NAME, state, expires_days=config.oauth_expiry, httponly=True
+            STATE_COOKIE_NAME, state, expires_days=config.oauth_expiry,
+            **cookie_options(self, path='/')
         )
 
     def get_state(self):
@@ -378,9 +536,9 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
         root_url = self.request.uri.replace(self._login_endpoint, '').split('?')[0]
         if not root_url.endswith('/'):
             root_url += '/'
-        next_url = _validate_next_url(self.get_argument('next', root_url))
+        next_url = _validate_next_url(self.get_argument('next', root_url), self)
         return _serialize_state(
-            {'state_id': uuid.uuid4().hex, 'next_url': next_url or state.base_url}
+            {'state_id': uuid.uuid4().hex, 'next_url': next_url or _default_next_url(self)}
         )
 
     def get_code(self):
@@ -391,12 +549,13 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
 
     def get_code_cookie(self):
         code = (self.get_secure_cookie(CODE_COOKIE_NAME, max_age_days=config.oauth_expiry) or b'').decode('utf8', 'replace')
-        self.clear_cookie(CODE_COOKIE_NAME)
+        self.clear_cookie(CODE_COOKIE_NAME, path='/')
         return code
 
     def set_code_cookie(self, code):
         self.set_secure_cookie(
-            CODE_COOKIE_NAME, code, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path
+            CODE_COOKIE_NAME, code, expires_days=config.oauth_expiry,
+            **cookie_options(self, path='/')
         )
 
     async def get(self):
@@ -431,11 +590,11 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
         # Seek the authorization
         cookie_state = self.get_state_cookie()
         if code:
-            if cookie_state != url_state:
+            if not cookie_state or cookie_state != url_state:
                 log.warning("OAuth state mismatch: %s != %s", cookie_state, url_state)
                 raise HTTPError(401, "OAuth state mismatch. Please restart the authentication flow.", reason='state mismatch')
 
-            decoded_state = _deserialize_state(url_state)
+            next_url = _oauth_next_url(self, url_state)
             # For security reason, the state value (cross-site token) will be
             # retrieved from the query string.
             params.update({
@@ -447,7 +606,7 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
             if user is None:
                 raise HTTPError(403, "Permissions unknown.")
             log.debug("%s authorized user, redirecting to app.", type(self).__name__)
-            self.redirect(decoded_state.get('next_url', state.base_url))
+            self.redirect(next_url)
         else:
             # Redirect for user authentication
             params['state'] = decoded_state = self.get_state()
@@ -455,7 +614,7 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
             await self.get_authenticated_user(**params)
 
     @staticmethod
-    def set_auth_cookies(handler, id_token, access_token, refresh_token=None, expires_in=None):
+    def set_auth_cookies(handler, id_token, access_token, refresh_token=None, expires_in=None, expiry=None):
         if id_token:
             if isinstance(id_token, str):
                 decoded = decode_token(id_token)
@@ -469,27 +628,30 @@ class OAuthLoginHandler(tornado.web.RequestHandler, OAuth2Mixin):
                 log.error("%s token payload did not contain expected %r.",
                           type(handler).__name__, user_key)
                 raise HTTPError(401, "OAuth token payload missing user information")
-            handler.clear_cookie('is_guest')
-            handler.set_secure_cookie('user', user, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
+            handler.clear_cookie('is_guest', path=config.cookie_path)
+            handler.set_secure_cookie('user', user, expires_days=config.oauth_expiry, **cookie_options(handler))
         else:
             user = None
 
+        if expiry is None:
+            now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
+            expiry = _token_expiry(access_token, expires_in, now_ts)
+        expiry_value = _encode_expiry(expiry, access_token)
         if state.encryption:
             access_token = state.encryption.encrypt(access_token.encode('utf-8'))
             if id_token:
                 id_token = state.encryption.encrypt(id_token.encode('utf-8'))
             if refresh_token:
                 refresh_token = state.encryption.encrypt(refresh_token.encode('utf-8'))
-        handler.set_secure_cookie('access_token', access_token, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
+        handler.set_secure_cookie('access_token', access_token, expires_days=config.oauth_expiry, **cookie_options(handler))
         if id_token:
-            handler.set_secure_cookie('id_token', id_token, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
-        if expires_in:
-            now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
-            handler.set_secure_cookie('oauth_expiry', str(int(now_ts + expires_in)), expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
+            handler.set_secure_cookie('id_token', id_token, expires_days=config.oauth_expiry, **cookie_options(handler))
+        handler.set_secure_cookie('oauth_expiry', expiry_value, expires_days=config.oauth_expiry, **cookie_options(handler))
         if refresh_token:
-            handler.set_secure_cookie('refresh_token', refresh_token, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
-        if user and user in state._oauth_user_overrides:
-            state._oauth_user_overrides.pop(user, None)
+            handler.set_secure_cookie('refresh_token', refresh_token, expires_days=config.oauth_expiry, **cookie_options(handler))
+        if user:
+            with _active_users_lock:
+                state._oauth_user_overrides.pop(user, None)
         return user
 
     def _raise_error(self, response, body=None, status=400):
@@ -585,9 +747,9 @@ class PasswordLoginHandler(GenericLoginHandler):
         except Exception:
             errormessage = ""
 
-        next_url = _validate_next_url(self.get_argument('next', None))
+        next_url = _validate_next_url(self.get_argument('next', None), self)
         if next_url:
-            self.set_cookie("next_url", next_url)
+            self.set_cookie("next_url", next_url, **cookie_options(self, path='/'))
         html = self._login_template.render(
             errormessage=errormessage,
             PANEL_CDN=CDN_DIST
@@ -603,7 +765,7 @@ class PasswordLoginHandler(GenericLoginHandler):
             username=username,
             password=password
         )
-        next_url = _validate_next_url(self.get_cookie("next_url", state.base_url))
+        next_url = _validate_next_url(self.get_cookie("next_url", _default_next_url(self)), self)
         self.redirect(next_url)
 
 
@@ -622,12 +784,12 @@ class CodeChallengeLoginHandler(GenericLoginHandler):
             log.warning("OAuth state mismatch: %s != %s", cookie_state, url_state)
             raise HTTPError(400, "OAuth state mismatch")
 
-        decoded_state = _deserialize_state(url_state)
+        next_url = _oauth_next_url(self, url_state)
         user = await self.get_authenticated_user(redirect_uri, config.oauth_key, url_state, code=code)
         if user is None:
             raise HTTPError(403)
         log.debug("%s authorized user, redirecting to app.", type(self).__name__)
-        self.redirect(decoded_state.get('next_url', state.base_url))
+        self.redirect(next_url)
 
     def _authorize_redirect(self, redirect_uri):
         state = self.get_state()
@@ -710,7 +872,7 @@ class Auth0Handler(OAuthLoginHandler):
     def _OAUTH_LOGOUT_URL(self):
         subdomain = config.oauth_extra_params.get('subdomain', 'example')
         client_id = config.oauth_key
-        return_to = f'{self.request.protocol}://{self.request.host}/logout'
+        return_to = f'{external_url(self)}/logout'
         return self._OAUTH_LOGOUT_URL_.format(subdomain, client_id, return_to)
 
 
@@ -902,9 +1064,9 @@ class BasicLoginHandler(RequestHandler):
             errormessage = self.get_argument("error")
         except Exception:
             errormessage = ""
-        next_url = _validate_next_url(self.get_argument('next', state.base_url))
+        next_url = _validate_next_url(self.get_argument('next', _default_next_url(self)), self)
         if next_url:
-            self.set_cookie("next_url", next_url)
+            self.set_cookie("next_url", next_url, **cookie_options(self, path='/'))
         html = self._login_template.render(
             login_endpoint=self._login_endpoint,
             errormessage=errormessage,
@@ -934,23 +1096,24 @@ class BasicLoginHandler(RequestHandler):
         auth = self._validate(username, password)
         if auth:
             self.set_current_user(username)
-            next_url = _validate_next_url(self.get_cookie("next_url", state.base_url))
+            next_url = _validate_next_url(self.get_cookie("next_url", _default_next_url(self)), self)
             self.redirect(next_url)
         else:
-            error_msg = "?error=" + tornado.escape.url_escape("Invalid username or password!")
-            self.redirect(self.request.uri + error_msg)
+            # A query-only reference resolves against the login page the
+            # browser is on, whatever path the proxy serves it under.
+            self.redirect("?error=" + tornado.escape.url_escape("Invalid username or password!"))
 
     def set_current_user(self, user):
         if not user:
-            self.clear_cookie("is_guest")
-            self.clear_cookie("user")
+            self.clear_cookie("is_guest", path=config.cookie_path)
+            self.clear_cookie("user", path=config.cookie_path)
             return
-        self.clear_cookie("is_guest")
-        self.set_secure_cookie("user", user, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
+        self.clear_cookie("is_guest", path=config.cookie_path)
+        self.set_secure_cookie("user", user, expires_days=config.oauth_expiry, **cookie_options(self))
         id_token = base64url_encode(json.dumps({'user': user}))
         if state.encryption:
             id_token = state.encryption.encrypt(id_token.encode('utf-8'))
-        self.set_secure_cookie('id_token', id_token, expires_days=config.oauth_expiry, httponly=True, path=config.cookie_path)
+        self.set_secure_cookie('id_token', id_token, expires_days=config.oauth_expiry, **cookie_options(self))
 
 
 class LogoutHandler(tornado.web.RequestHandler):
@@ -960,11 +1123,8 @@ class LogoutHandler(tornado.web.RequestHandler):
     _logout_template = LOGOUT_TEMPLATE
 
     def get(self):
-        self.clear_cookie("user")
-        self.clear_cookie("id_token")
-        self.clear_cookie("access_token")
-        self.clear_cookie("refresh_token")
-        self.clear_cookie("oauth_expiry")
+        for cookie in ('user', 'id_token', 'access_token', 'refresh_token', 'oauth_expiry'):
+            self.clear_cookie(cookie, path=config.cookie_path)
         self.clear_cookie(STATE_COOKIE_NAME)
         html = self._logout_template.render(
             PANEL_CDN=CDN_DIST,
@@ -1001,36 +1161,63 @@ class BasicAuthProvider(AuthProvider):
         self._login_endpoint = login_endpoint or '/login'
         self._logout_endpoint = logout_endpoint or '/logout'
         self._guest_endpoints = guest_endpoints or []
+        if guest_endpoints and not config.oauth_guest_endpoints:
+            config.oauth_guest_endpoints = guest_endpoints  # type: ignore
 
-        state.on_session_destroyed(self._remove_user)
         super().__init__()
+        # Track users before application callbacks, but only until state.reset().
+        state._on_session_created.insert(0, self._on_session_created)
 
-    def _remove_user(self, session_context):
-        guest_cookie = session_context.request.cookies.get('is_guest')
-        user_cookie = session_context.request.cookies.get('user')
-        if guest_cookie:
-            user = 'guest'
-        elif user_cookie:
-            user = decode_signed_value(
-                config.cookie_secret, 'user', user_cookie
-            )
-            if user:
-                user = user.decode('utf-8')
-        else:
-            user = None
+    def _on_session_created(self, session_context) -> None:
+        self._add_user(session_context)
+        session_context._document.on_session_destroyed(self._remove_user)
+
+    @staticmethod
+    def _session_user(session_context) -> str | None:
+        request = session_context.request
+        if request is None:
+            return None
+        return 'guest' if state._is_guest(request) else state._signed_user(request.cookies)
+
+    def _add_user(self, session_context) -> None:
+        if user := self._session_user(session_context):
+            with _active_users_lock:
+                state._active_users.setdefault(user, set()).add(session_context.id)
+
+    def _remove_user(self, session_context) -> str | None:
+        """
+        Removes the session from the user's active sessions and returns
+        the user if it was their last one.
+        """
+        user = self._session_user(session_context)
         if not user:
-            return
-        state._active_users[user] -= 1
-        if not state._active_users[user]:
+            return None
+        with _active_users_lock:
+            if not (sessions := state._active_users.get(user)):
+                return None
+            sessions.discard(session_context.id)
+            if sessions:
+                return None
             del state._active_users[user]
+            return user
 
     def _allow_guest(self, uri):
         if config.oauth_optional and not (uri == self._login_endpoint or '?code=' in uri):
             return True
-        for gep in self._guest_endpoints:
-            if uri == gep or uri == gep.rstrip('/') + '/ws':
-                return True
-        return False
+        path = uri.split('?', 1)[0]
+        return any(self._guest_endpoint_covers(gep, path) for gep in self._guest_endpoints)
+
+    @staticmethod
+    def _guest_endpoint_covers(gep, path):
+        # Only a trailing `/*` opts the endpoint into covering the paths below it,
+        # because a guest endpoint is an entry on an auth bypass list.
+        gep = gep.split('?', 1)[0]
+        subtree = gep.endswith('/*')
+        gep = gep.rstrip('*').rstrip('/')
+        if not gep:
+            # The root endpoint covers the root app and its websocket only
+            return path in ('/', '/ws')
+        return path == gep or path == gep + '/ws' or (subtree and path.startswith(gep + '/'))
 
     @property
     def get_user(self):
@@ -1040,12 +1227,16 @@ class BasicAuthProvider(AuthProvider):
                 user = user.decode('utf-8')
             elif self._allow_guest(request_handler.request.uri):
                 user = "guest"
-                request_handler.request.cookies["is_guest"] = "1"
+                for cookie in AUTH_COOKIES:
+                    request_handler.request.cookies.pop(cookie, None)
+                guest = request_handler.create_signed_value("is_guest", "1").decode('utf-8')
+                request_handler.request.cookies["is_guest"] = guest
                 if not is_websocket(request_handler):
-                    request_handler.set_cookie("is_guest", "1", expires_days=config.oauth_expiry, path=config.cookie_path)
+                    request_handler.set_cookie(
+                        "is_guest", guest, expires_days=config.oauth_expiry,
+                        **cookie_options(request_handler)
+                    )
 
-            if user and is_websocket(request_handler):
-                state._active_users[user] += 1
             return user
         return get_user
 
@@ -1085,32 +1276,34 @@ class OAuthProvider(BasicAuthProvider):
     def get_user_async(self):
         async def get_user(handler):
             user = super(OAuthProvider, self).get_user(handler)
-            if not config.oauth_refresh_tokens or user is None:
+            # Guests share one name, so tokens refreshed for one guest
+            # must never be stored where every other guest would read them.
+            if not config.oauth_refresh_tokens or user is None or user == 'guest':
                 return user
 
             # Try to obtain user oauth overrides from WS headers
             # in case the HTTP handler refreshed tokens
             is_ws = is_websocket(handler)
+            user_data = None
             if is_ws and 'Sec-Websocket-Protocol' in handler.request.headers:
                 protocol_header = handler.request.headers['Sec-Websocket-Protocol']
                 _, token = protocol_header.split(', ')
                 payload = get_token_payload(token)
-                if 'user_data' in payload:
-                    user_data = payload['user_data']
-                    if state.encryption:
-                        user_data = state.encryption.decrypt(user_data).decode('utf-8')
-                    user_data = json.loads(user_data)
-                    state._oauth_user_overrides[user] = user_data
+                user_data = _decode_user_data(payload.get('oauth_user_data'), user)
+
+            with _active_users_lock:
+                user_state = state._oauth_user_overrides.get(user)
+                if user_data is not None and user_state != {}:
+                    state._oauth_user_overrides[user] = user_state = user_data
 
             now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
-            expiry = None
-            if user in state._oauth_user_overrides:
-                while not state._oauth_user_overrides[user]:
-                    await asyncio.sleep(0.1)
-                user_state = state._oauth_user_overrides[user]
+            if user_state is not None:
+                if user_state == {}:
+                    user_state = await self._wait_for_refresh(user)
+                if user_state is None:
+                    log.debug("Token refresh failed, forcing user to reauthenticate.")
+                    return
                 access_token = user_state['access_token']
-                if user_state['expiry']:
-                    expiry = user_state['expiry']
             else:
                 access_cookie = handler.get_secure_cookie('access_token', max_age_days=config.oauth_expiry)
                 if not access_cookie:
@@ -1118,34 +1311,25 @@ class OAuthProvider(BasicAuthProvider):
                     return
                 access_token = state._decrypt_cookie(access_cookie)
 
-            # Try to get expiry directly from the token since that is
-            # the real source of truth
-            try:
-                access_json = decode_token(access_token)
-                expiry = access_json['exp']
-            except Exception:
-                pass
-
-            # Try casting expiry to float as it may be stored as bytes
-            try:
-                expiry = float(expiry)
-            except Exception:
-                expiry = None
+            expiry = _jwt_expiry(access_token)
+            # Server state and signed websocket handoffs carry the token and expiry together.
+            if expiry is None and user_state is not None and user_state.get('expiry') is not None:
+                try:
+                    expiry = float(user_state['expiry'])
+                except (TypeError, ValueError, OverflowError):
+                    expiry = None
 
             if expiry is None:
                 expiry_cookie = handler.get_secure_cookie('oauth_expiry', max_age_days=config.oauth_expiry)
-                if expiry_cookie is None:
-                    # Token does not have content and therefore does not expire
-                    log.debug("access_token is not a valid JWT token. Expiry cannot be determined.")
-                    return user
-                try:
-                    expiry = float(expiry_cookie.decode('utf-8'))
-                except (ValueError, UnicodeDecodeError):
-                    log.debug("oauth_expiry cookie could not be parsed as a number.")
-                    return user
+                expiry = _decode_expiry(expiry_cookie, access_token)
+                if expiry is None:
+                    # Login always records an expiry, so a missing or
+                    # mismatched one must not keep the session alive.
+                    log.debug("access_token expiry cannot be determined, treating it as expired.")
+                    expiry = 0
 
-            if user in state._oauth_user_overrides:
-                refresh_token = state._oauth_user_overrides[user]['refresh_token']
+            if user_state is not None:
+                refresh_token = user_state['refresh_token']
             else:
                 refresh_cookie = handler.get_secure_cookie('refresh_token', max_age_days=config.oauth_expiry)
                 if refresh_cookie:
@@ -1153,24 +1337,20 @@ class OAuthProvider(BasicAuthProvider):
                 else:
                     refresh_token = None
 
-            if expiry > now_ts and refresh_token:
+            if expiry > now_ts:
                 log.debug("Fully authenticated and tokens still valid.")
-                if is_ws:
+                if is_ws and refresh_token:
                     self._schedule_refresh(expiry, user, refresh_token, handler.application, handler.request)
-                expires_in = expiry - now_ts
-                OAuthLoginHandler.set_auth_cookies(
-                    handler, None, access_token, refresh_token, expires_in
-                )
+                if user_state is not None:
+                    OAuthLoginHandler.set_auth_cookies(
+                        handler, None, access_token, refresh_token, expiry=expiry
+                    )
                 return user
 
-            if refresh_token:
-                try:
-                    refresh_json = decode_token(refresh_token)
-                    if refresh_json['exp'] < now_ts:
-                        refresh_token = None
-                except Exception:
-                    # If refresh token is not a valid JWT token then it does not expire
-                    pass
+            # A refresh token that is not a JWT does not expire
+            if refresh_token and (refresh_expiry := _jwt_expiry(refresh_token)) is not None:
+                if refresh_expiry < now_ts:
+                    refresh_token = None
 
             if refresh_token is None:
                 handler.clear_cookie('state')
@@ -1186,12 +1366,8 @@ class OAuthProvider(BasicAuthProvider):
                 # Refresh failed, user needs to fully reauthenticate
                 return
 
-            if expiry is not None:
-                expires_in = expiry - now_ts
-            else:
-                expires_in = None
             OAuthLoginHandler.set_auth_cookies(
-                handler, None, access_token, refresh_token, expires_in
+                handler, None, access_token, refresh_token, expiry=expiry
             )
             return user
         return get_user
@@ -1206,40 +1382,34 @@ class OAuthProvider(BasicAuthProvider):
         return handler
 
     def _remove_user(self, session_context):
-        guest_cookie = session_context.request.cookies.get('is_guest')
-        user_cookie = session_context.request.cookies.get('user')
-        if guest_cookie:
-            user = 'guest'
-        elif user_cookie:
-            user = decode_signed_value(
-                config.cookie_secret, 'user', user_cookie
-            )
-            if user:
-                user = user.decode('utf-8')
-        else:
-            user = None
-        if not user:
-            return
-        state._active_users[user] -= 1
-        if not state._active_users[user]:
-            del state._active_users[user]
-            # Don't remove the user override when it is empty
-            # as this means it is being refreshed.
-            if state._oauth_user_overrides.get(user, False):
-                del state._oauth_user_overrides[user]
+        user = super()._remove_user(session_context)
+        return user if user and self._cleanup_inactive_user(user) else None
+
+    def _cleanup_inactive_user(self, user: str) -> bool:
+        with _active_users_lock:
+            if state._active_users.get(user):
+                return False
+            # An empty override means a refresh is in progress.
+            if state._oauth_user_overrides.get(user):
+                state._oauth_user_overrides.pop(user, None)
+            return True
 
     def _schedule_refresh(self, expiry_ts, user, refresh_token, application, request):
-        if not state._active_users.get(user):
-            return
+        # A websocket that creates its session authenticates before the
+        # session exists, so liveness is only checked when the refresh runs.
         now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
         expiry_seconds = expiry_ts - now_ts - 60
-        expiry_date = dt.datetime.now() + dt.timedelta(seconds=expiry_seconds) # schedule_task is in local TZ
+        try:
+            expiry_date = dt.datetime.now() + dt.timedelta(seconds=expiry_seconds) # schedule_task is in local TZ
+        except OverflowError:
+            log.warning("OAuth token expiry is too far in the future to schedule a refresh.")
+            return
 
         async def refresh_cb():
             # The task may have been scheduled while the user had an active
             # session but only fire after they have since disconnected, so
             # re-check liveness at execution time rather than schedule time.
-            if not state._active_users.get(user):
+            if self._cleanup_inactive_user(user):
                 return
             await self._scheduled_refresh(user, refresh_token, application, request)
 
@@ -1257,48 +1427,71 @@ class OAuthProvider(BasicAuthProvider):
             state.schedule_task(task, refresh_cb, at=expiry_date)
 
     async def _scheduled_refresh(self, user, refresh_token, application, request, reschedule=True):
-        await self._refresh_access_token(user, refresh_token, application, request)
-        if user not in state._oauth_user_overrides:
+        user_state = await self._refresh_access_token(user, refresh_token, application, request)
+        if not user_state:
             return None, None, None
-        user_state = state._oauth_user_overrides[user]
         access_token, refresh_token = user_state['access_token'], user_state['refresh_token']
-        if user_state['expiry']:
-            expiry = user_state['expiry']
-        else:
-            expiry = decode_token(access_token)['exp']
+        expiry = user_state.get('expiry')
+        if expiry is None:
+            now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
+            expiry = _token_expiry(access_token, None, now_ts)
         if reschedule:
             self._schedule_refresh(expiry, user, refresh_token, application, request)
         return access_token, refresh_token, expiry
 
+    @staticmethod
+    async def _wait_for_refresh(user):
+        while (user_state := state._oauth_user_overrides.get(user)) == {}:
+            await asyncio.sleep(0.1)
+        return user_state
+
     async def _refresh_access_token(self, user, refresh_token, application, request):
-        if user in state._oauth_user_overrides:
-            if not state._oauth_user_overrides[user]:
-                # Token is already being refreshed await it
-                while not state._oauth_user_overrides[user]:
-                    await asyncio.sleep(0.1)
-                return
-            else:
-                refresh_token = state._oauth_user_overrides[user]['refresh_token']
-        log.debug("%s refreshing tokens", type(self).__name__)
-        state._oauth_user_overrides[user] = {}
-        auth_handler = self.login_handler(application=application, request=request)
-        _, access_token, refresh_token, expires_in = await auth_handler._fetch_access_token(
-            client_id=config.oauth_key,
-            client_secret=config.oauth_secret,
-            refresh_token=refresh_token,
-            user=user
-        )
-        if access_token:
+        pending: dict[str, t.Any] = {}
+        with _active_users_lock:
+            user_state = state._oauth_user_overrides.get(user)
+            if user_state:
+                refresh_token = user_state['refresh_token']
+            refreshing = user_state == {}
+            if not refreshing:
+                state._oauth_user_overrides[user] = pending
+        if refreshing:
+            return await self._wait_for_refresh(user)
+
+        result = None
+        try:
+            log.debug("%s refreshing tokens", type(self).__name__)
+            auth_handler = self.login_handler(application=application, request=request)
+            _, access_token, new_refresh_token, expires_in = await auth_handler._fetch_access_token(
+                client_id=config.oauth_key,
+                client_secret=config.oauth_secret,
+                refresh_token=refresh_token,
+                user=user
+            )
+            if not access_token:
+                log.debug("%s failed to refresh access_token", type(self).__name__)
+                return None
             log.debug("%s successfully refreshed access_token", type(self).__name__)
             now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
-            state._oauth_user_overrides[user] = {
+            expiry = _token_expiry(access_token, expires_in, now_ts)
+            if expiry <= now_ts:
+                log.debug("%s refreshed access_token is already expired", type(self).__name__)
+                return None
+            result = {
                 'access_token': access_token,
-                'refresh_token': refresh_token,
-                'expiry': now_ts+expires_in if expires_in else None
+                # Providers that don't rotate refresh tokens omit a new one
+                'refresh_token': new_refresh_token or refresh_token,
+                'expiry': expiry
             }
-        else:
-            log.debug("%s failed to refresh access_token", type(self).__name__)
-            del state._oauth_user_overrides[user]
+        finally:
+            with _active_users_lock:
+                # A fresh login may have superseded this refresh.
+                if state._oauth_user_overrides.get(user) is not pending:
+                    result = None
+                elif result is None:
+                    state._oauth_user_overrides.pop(user, None)
+                else:
+                    state._oauth_user_overrides[user] = result
+        return result
 
 
 class PAMLoginHandler(BasicLoginHandler):

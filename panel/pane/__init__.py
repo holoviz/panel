@@ -46,7 +46,7 @@ from .media import Audio, Video  # noqa
 from .perspective import Perspective  # noqa
 from .placeholder import Placeholder  # noqa
 from .plot import (  # noqa
-    YT, Bokeh, Matplotlib, RGGPlot,
+    YT, Bokeh, Folium, Matplotlib, RGGPlot,
 )
 from .plotly import Plotly  # noqa
 from .streamz import Streamz  # noqa
@@ -67,10 +67,12 @@ __all__ = (
     "DataFrame",
     "DeckGL",
     "ECharts",
+    "Folium",
     "GIF",
     "HoloViews",
     "HTML",
     "ICO",
+    "Image",
     "Interactive",
     "IPyWidget",
     "IPyLeaflet",
@@ -102,5 +104,6 @@ __all__ = (
     "Vizzu",
     "VTK",
     "VTKVolume",
+    "WebP",
     "YT"
 )

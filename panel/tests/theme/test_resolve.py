@@ -2,11 +2,12 @@ import param
 import pytest
 
 from panel.config import config
-from panel.pane import HoloViews
+from panel.pane import Alert, HoloViews, Markdown
 from panel.param import Param
 from panel.theme import Bootstrap, Material
 from panel.theme.base import (
-    DESIGN_ALIASES, Design, resolve_component, resolve_design, resolve_widget,
+    DESIGN_ALIASES, Design, resolve_component, resolve_design, resolve_role,
+    resolve_widget,
 )
 from panel.widgets import (
     Checkbox, DiscreteSlider, FloatInput, FloatSlider, IntInput, IntSlider,
@@ -317,3 +318,67 @@ def test_holoviews_explicit_widgets_not_resolved(alternate_design):
     assert HoloViews._resolve_widget(
         'discrete', False, {'discrete': Select}
     ) is Select
+
+
+def _custom_traceback(object=None, **kwargs):
+    return Markdown(str(kwargs))
+
+
+class RoleDesign(Design):
+
+    component_roles = {'traceback': _custom_traceback}
+
+
+class InheritedRoleDesign(RoleDesign):
+
+    component_roles = {'other': Markdown}
+
+
+def test_resolve_role_classic_default():
+    with config.set(design=None):
+        role = resolve_role('traceback')
+    assert role is Design.component_roles['traceback']
+    assert resolve_role('traceback', Material) is role
+    assert resolve_role('traceback', Bootstrap) is role
+
+
+def test_resolve_role_design_override():
+    assert resolve_role('traceback', RoleDesign) is _custom_traceback
+    with config.set(design=RoleDesign):
+        assert resolve_role('traceback') is _custom_traceback
+
+
+def test_resolve_role_inherits_roles_a_subclass_does_not_declare():
+    assert InheritedRoleDesign.resolve_role('traceback') is _custom_traceback
+    assert InheritedRoleDesign.resolve_role('other') is Markdown
+
+
+def test_resolve_role_unknown():
+    with pytest.raises(KeyError, match="'unknown' role"):
+        Design.resolve_role('unknown')
+
+
+def test_classic_traceback_from_exception():
+    try:
+        raise ValueError('bad value')
+    except ValueError as e:
+        exc = e
+    alert = resolve_role('traceback', Design)(exc, margin=5)
+    assert isinstance(alert, Alert)
+    assert alert.alert_type == 'danger'
+    assert alert.escape
+    assert alert.margin == 5
+    assert alert.object.startswith('ValueError: bad value\n\nTraceback (most recent call last):')
+
+
+def test_classic_traceback_from_parts():
+    alert = resolve_role('traceback', Design)(
+        title='Title', message='Message', traceback='Trace', severity='warning'
+    )
+    assert alert.object == 'Title\n\nMessage\n\nTrace'
+    assert alert.alert_type == 'warning'
+
+
+def test_classic_traceback_from_string():
+    alert = resolve_role('traceback', Design)('Traceback (most recent call last):\nValueError: x')
+    assert alert.object == 'Traceback (most recent call last):\nValueError: x'

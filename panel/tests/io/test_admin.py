@@ -1,6 +1,7 @@
 """
 Tests for the admin panel and its access control.
 """
+import asyncio
 import subprocess
 import sys
 import time
@@ -12,12 +13,17 @@ from bokeh.document import Document
 
 from panel.config import config
 from panel.io.admin import (
-    _filter_logs, _ui, admin_template, log_component, log_terminal,
+    _filter_logs, _ui, admin_template, get_timeline, log_component,
+    log_data_handler, log_terminal,
 )
 from panel.io.admin_auth import (
     ADMIN_COOKIE, admin_cookie, admin_document_url, check_admin_access,
     create_admin_token, relative_endpoint, validate_admin_password,
     validate_admin_token,
+)
+from panel.io.callbacks import PeriodicCallback
+from panel.io.logging import (
+    LOG_PERIODIC_END, LOG_SESSION_CREATED, panel_logger,
 )
 from panel.io.state import set_curdoc, state
 from panel.tests.util import serve_and_wait
@@ -100,12 +106,74 @@ def test_log_component_filters_and_streams_records():
     assert {'rendered', 'created'} <= set(table.value['message'])
 
 
+def test_log_component_of_stopped_server_does_not_break_flush():
+    class StoppedDocument:
+        session_context = object()
+
+        def on_session_destroyed(self, callback):
+            pass
+
+        def add_next_tick_callback(self, callback):
+            raise RuntimeError('Event loop is closed')
+
+    callbacks = list(log_terminal._flush_callbacks)
+    try:
+        log_component(StoppedDocument())
+        stale = log_terminal._flush_callbacks[-1]
+        _, table = log_component().objects
+
+        _log(9002, 'rendered')
+
+        assert table.value['session'].tolist()[-1:] == [9002]
+        assert stale not in log_terminal._flush_callbacks
+    finally:
+        log_terminal._flush_callbacks[:] = callbacks
+
+
 def test_log_components_do_not_share_filters():
     first, second = log_component(), log_component()
     first_level = first.objects[0].objects[0].objects[0].objects[0]
     second_level = second.objects[0].objects[0].objects[0].objects[0]
     first_level.value = ['ERROR']
     assert second_level.value == []
+
+
+def test_timeline_tracks_periodic_callback_and_ignores_unpaired_end_events():
+    prev_records = list(log_data_handler._data.data)
+    prev_watchers = list(log_data_handler._data.param.watchers.get('data', {}).get('value', []))
+    log_data_handler._data.data.clear()
+    try:
+        timeline = get_timeline()
+        cds = timeline.object.renderers[0].data_source
+        doc = Document()
+
+        def zleep():
+            time.sleep(0.01)
+
+        cb = PeriodicCallback(callback=zleep, period=200)
+        cb._doc = doc
+        cb.running = True
+        asyncio.run(cb._periodic_callback())
+        first_x1 = cds.data['x1'][0]
+        assert cds.data['msg'] == [f"Session {id(doc)} executing periodic callback 'zleep' (1)"]
+        assert cds.data['x1'][0] > cds.data['x0'][0]
+
+        cb.stop()
+        cb._doc = doc
+        cb.running = True
+        asyncio.run(cb._periodic_callback())
+        assert len(cds.data['msg']) == 2
+        assert cds.data['x1'][0] == first_x1
+        assert cds.data['x1'][1] > cds.data['x0'][1]
+
+        panel_logger.info(LOG_PERIODIC_END, id(doc), 'orphan', 99)
+        panel_logger.info(LOG_SESSION_CREATED, 999999)
+        assert len(cds.data['msg']) == 2
+    finally:
+        for watcher in list(log_data_handler._data.param.watchers.get('data', {}).get('value', [])):
+            if watcher not in prev_watchers:
+                log_data_handler._data.param.unwatch(watcher)
+        log_data_handler._data.data[:] = prev_records
 
 
 def test_admin_template_navigation():

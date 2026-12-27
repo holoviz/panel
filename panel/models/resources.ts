@@ -13,7 +13,7 @@
  * carries a `v` field and must stay minimal and backwards compatible.
  */
 
-import {ImportedStyleSheet} from "@bokehjs/models/dom/stylesheets"
+import {GlobalImportedStyleSheet, ImportedStyleSheet} from "@bokehjs/models/dom/stylesheets"
 import * as dom from "@bokehjs/core/dom"
 
 export const REGISTRY_VERSION = 1
@@ -38,6 +38,7 @@ export type ResourceSpec = {
   shim?: string
   timeout?: number
   inline_fallback?: boolean
+  cdn?: [string, string][]
 }
 
 function url_key(url: string): string {
@@ -63,6 +64,61 @@ function module_url(url: string): string {
   return /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : url_key(url)
 }
 
+const EXTENSION_PATH = "static/extensions/"
+
+/**
+ * The part of a bundled server extension url
+ * (`static/extensions/<name>/bundled/<path>`) that identifies the file
+ * wherever it is served from. Other extension files, e.g. an `index.js`,
+ * are too generic to match on.
+ */
+function extension_tail(url: string): string | null {
+  const match = /static\/extensions\/[^/]+\/(bundled\/.+)$/.exec(url.split(/[?#]/)[0])
+  return match == null ? null : `/${match[1]}`
+}
+
+/**
+ * Whether a url is already on the page.
+ *
+ * A host that embeds Panel output itself (Shiny, through jupyter_bokeh)
+ * serves the extension files under its own routes, rewriting the urls the
+ * eager path rendered. Such a url is matched on its `/bundled/...` tail,
+ * which drops the extension name, so a page url ending in the same tail
+ * counts as the same file. Not every bundled file is versioned (jquery,
+ * theme css, font-awesome), so this is only safe because the urls a spec
+ * asks for carry their package version.
+ */
+/**
+ * Resolves an import map key or target the way es-module-shims stores it: bare
+ * specifiers stay as they are, url-like keys are made absolute.
+ */
+function map_key(key: string, base: string): string {
+  if (/^(\.{0,2}\/|[a-z][a-z0-9+.-]*:)/i.test(key)) {
+    try {
+      return new URL(key, base).href
+    } catch {
+      return key
+    }
+  }
+  return key
+}
+
+function on_page(urls: Set<string>, url: string): boolean {
+  if (urls.has(url_key(url))) {
+    return true
+  }
+  const tail = extension_tail(url)
+  if (tail == null) {
+    return false
+  }
+  for (const existing of urls) {
+    if (existing.split(/[?#]/)[0].endsWith(tail)) {
+      return true
+    }
+  }
+  return false
+}
+
 function existing_urls(selector: string, attr: "src" | "href"): Set<string> {
   const urls = new Set<string>()
   for (const el of document.querySelectorAll(selector)) {
@@ -76,12 +132,42 @@ function existing_urls(selector: string, attr: "src" | "href"): Set<string> {
 
 const JUPYTER_ENDPOINT = "/panel-preview/"
 
+/** Server extension paths and their CDN urls, from the specs seen so far. */
+const extension_cdn_map: [string, string][] = []
+
+function register_cdn_map(cdn_map: [string, string][] | undefined): void {
+  for (const [prefix, cdn] of cdn_map ?? []) {
+    if (!extension_cdn_map.some(([known]) => known === prefix)) {
+      extension_cdn_map.push([prefix, cdn])
+    }
+  }
+}
+
+/**
+ * Maps a server extension url to its CDN equivalent, using the map the
+ * resource specs carry in `server` mode, for hosts that serve the page
+ * without Panel's extension routes.
+ */
+function extension_cdn_url(url: string): string | null {
+  const index = url.indexOf(EXTENSION_PATH)
+  if (index === -1) {
+    return null
+  }
+  const path = url.slice(index)
+  for (const [prefix, cdn] of extension_cdn_map) {
+    if (path.startsWith(prefix)) {
+      return cdn + path.slice(prefix.length)
+    }
+  }
+  return null
+}
+
 /**
  * Maps a Jupyter extension endpoint url to its CDN equivalent, using the
  * map of endpoint paths to CDN urls the notebook bootstrap publishes
- * (Panel's dist, every extension with a CDN and each BokehJS file). Null
- * if the url is not served by the endpoint or has no CDN equivalent, e.g.
- * in server/served-app contexts, where the bootstrap never runs.
+ * (Panel's dist, every extension with a CDN and each BokehJS file). Any
+ * other server extension url goes through the map the specs carry. Null
+ * if the url has no CDN equivalent.
  */
 export function cdn_url(url: string): string | null {
   const global = globalThis as any
@@ -91,7 +177,7 @@ export function cdn_url(url: string): string | null {
   }
   const index = url.indexOf(JUPYTER_ENDPOINT)
   if (cdn_map == null || index === -1) {
-    return null
+    return extension_cdn_url(url)
   }
   const path = url.slice(index + JUPYTER_ENDPOINT.length)
   for (const [prefix, cdn] of cdn_map) {
@@ -99,7 +185,7 @@ export function cdn_url(url: string): string | null {
       return cdn + path.slice(prefix.length)
     }
   }
-  return null
+  return extension_cdn_url(url)
 }
 
 /**
@@ -110,9 +196,34 @@ export function cdn_url(url: string): string | null {
 export function resource_url(url: string): string {
   const global = globalThis as any
   if (global.__panel_live_notebook__ === false || global.__panel_endpoint_failed__ === true) {
-    return cdn_url(url) ?? url
+    url = cdn_url(url) ?? url
   }
-  return url
+  return page_url(url)
+}
+
+// The URL of the page as it was loaded, before an app changed it, e.g.
+// with pn.state.location.
+const LOADED_URL: string | null = typeof document === "undefined" ? null : document.baseURI
+
+/**
+ * Resolves a relative url against the URL the page was loaded on.
+ *
+ * The server writes resource urls relative to the page that was loaded,
+ * but the browser resolves a relative url against the current URL when
+ * it requests it. Once an app changes the URL, e.g. to the path of the
+ * page it navigated to, a stylesheet or module requested from then on,
+ * including by a component rendered before, would otherwise miss.
+ */
+export function page_url(url: string): string {
+  // Urls with a scheme or an absolute path do not depend on the page
+  if (LOADED_URL == null || /^([a-z][a-z0-9+.-]*:|\/)/i.test(url)) {
+    return url
+  }
+  try {
+    return new URL(url, LOADED_URL).href
+  } catch (e) {
+    return url
+  }
 }
 
 /**
@@ -133,29 +244,44 @@ function is_endpoint_url(url: string): boolean {
   return url.includes(`${JUPYTER_ENDPOINT}static/`)
 }
 
-function inject(el: HTMLScriptElement | HTMLLinkElement): Promise<void> {
+/**
+ * A script whose src wraps the url it loads, e.g. the blob that assigns a
+ * module's export, so a fallback has to produce a new wrapper.
+ */
+type Wrapped = {url: string, src: (url: string) => string}
+
+function inject(el: HTMLScriptElement | HTMLLinkElement, wrapped?: Wrapped): Promise<void> {
   return new Promise<void>((resolve, reject) => {
+    let retried: [string, string] | null = null
     const attempt = (element: HTMLScriptElement | HTMLLinkElement) => {
       element.addEventListener("load", () => resolve(), {once: true})
       element.addEventListener("error", () => {
-        const url = (element as HTMLScriptElement).src || (element as HTMLLinkElement).href
+        const url = wrapped?.url ?? ((element as HTMLScriptElement).src || (element as HTMLLinkElement).href)
         const fallback = fallback_to_cdn(element, url)
         if (fallback != null) {
+          retried = [url, fallback]
           element.remove()
-          if (element instanceof HTMLLinkElement) {
-            element.href = fallback
-          } else {
-            element.src = fallback
+          // A script element only ever runs once, so changing its src and
+          // reinserting it never fetches again.
+          const retry = document.createElement(element.tagName.toLowerCase()) as HTMLScriptElement | HTMLLinkElement
+          for (const {name, value} of Array.from(element.attributes)) {
+            retry.setAttribute(name, value)
           }
-          attempt(element)
-          document.head.appendChild(element)
+          if (retry instanceof HTMLLinkElement) {
+            retry.href = fallback
+          } else {
+            retry.async = (element as HTMLScriptElement).async
+            retry.src = wrapped != null ? wrapped.src(fallback) : fallback
+          }
+          attempt(retry)
+          document.head.appendChild(retry)
           return
         }
         if (is_endpoint_url(url)) {
           const global = globalThis as any
           global.__panel_jupyter_extension_error__?.()
         }
-        reject(new Error(`Failed to load ${url}`))
+        reject(new Error(retried == null ? `Failed to load ${url}` : `Failed to load ${retried[0]} or its CDN fallback ${retried[1]}`))
       }, {once: true})
     }
     attempt(el)
@@ -263,10 +389,19 @@ function inject_module(url: string, name?: string): Promise<void> {
     el.src = resource_url(url)
     return inject(el)
   }
+  const blobs: string[] = []
+  const src = (target: string) => {
+    const code = `import * as ns from ${JSON.stringify(target)}\nglobalThis[${JSON.stringify(name)}] = ns.default ?? ns\n`
+    const blob = URL.createObjectURL(new Blob([code], {type: "text/javascript"}))
+    blobs.push(blob)
+    return blob
+  }
   url = module_url(url)
-  const code = `import * as ns from ${JSON.stringify(url)}\nglobalThis[${JSON.stringify(name)}] = ns.default ?? ns\n`
-  el.src = URL.createObjectURL(new Blob([code], {type: "text/javascript"}))
-  return inject(el).finally(() => URL.revokeObjectURL(el.src))
+  el.src = src(url)
+  return inject(el, {url, src: (fallback) => {
+    hide_amd_module(fallback)
+    return src(fallback)
+  }}).finally(() => blobs.forEach((blob) => URL.revokeObjectURL(blob)))
 }
 
 function inject_link(url: string): Promise<void> {
@@ -325,6 +460,8 @@ export class ResourceRegistry {
   readonly exports: Map<string, any> = new Map()
 
   protected _shim: Promise<void> | null = null
+  // The shim fixes its base at load time, and resolve("./") can itself be remapped.
+  protected _shim_base = LOADED_URL
 
   /**
    * Records resources that are already on the page, without fetching.
@@ -424,10 +561,7 @@ export class ResourceRegistry {
     if (urls.length === 0) {
       return true
     }
-    return urls.every((url) => {
-      const key = url_key(url)
-      return this.urls.has(key) || (scripts != null && scripts.has(key))
-    })
+    return urls.every((url) => this.urls.has(url_key(url)) || (scripts != null && on_page(scripts, url)))
   }
 
   /**
@@ -437,6 +571,7 @@ export class ResourceRegistry {
     if (spec == null) {
       return
     }
+    register_cdn_map(spec.cdn)
     const scripts = existing_urls("script[src]", "src")
     const waits: Promise<unknown>[] = []
     const js: string[] = []
@@ -506,7 +641,7 @@ export class ResourceRegistry {
       const key = url_key(url)
       let promise = this.urls.get(key)
       if (promise == null) {
-        promise = links.has(key) ? Promise.resolve() : inject_link(url)
+        promise = on_page(links, url) ? Promise.resolve() : inject_link(url)
         this.urls.set(key, promise)
       }
       return promise.catch((error: Error) => {
@@ -543,7 +678,8 @@ export class ResourceRegistry {
     }
     const key = url_key(url)
     const scripts = existing_urls("script[src]", "src")
-    const promise = scripts.has(key) ? Promise.resolve() : inject_script(url)
+    this._shim_base = document.baseURI
+    const promise = on_page(scripts, url) ? Promise.resolve() : inject_script(url)
     this.urls.set(key, promise)
     this._shim = promise.catch((e) => {
       this._shim = null
@@ -574,9 +710,41 @@ export class ResourceRegistry {
     return module
   }
 
+  /**
+   * Adds a component's import map to the page.
+   *
+   * es-module-shims rejects a whole map if any one specifier is already
+   * mapped to a different url, so specifiers an earlier component already
+   * claimed keep their existing mapping and only the remaining entries are
+   * added.
+   */
   add_import_map(map: any): void {
+    const shim = (globalThis as any).importShim
+    const current = shim.getImportMap?.() ?? {imports: {}, scopes: {}}
+    const base = this._shim_base ?? document.baseURI
+    const conflicts: string[] = []
+    const keep = (entries: {[key: string]: string} | undefined, existing: {[key: string]: string} = {}) => {
+      const kept: {[key: string]: string} = {}
+      for (const [key, value] of Object.entries(entries ?? {})) {
+        const resolved = map_key(key, base)
+        if (!(resolved in existing)) {
+          kept[key] = value
+        } else if (existing[resolved] !== value && existing[resolved] !== map_key(value, base)) {
+          conflicts.push(`"${key}" (${value}, already mapped to ${existing[resolved]})`)
+        }
+      }
+      return kept
+    }
+    const scopes: {[scope: string]: {[key: string]: string}} = {}
+    for (const [scope, entries] of Object.entries<{[key: string]: string}>(map.scopes ?? {})) {
+      scopes[scope] = keep(entries, current.scopes?.[map_key(scope, base)])
+    }
+    const filtered = {...map, imports: keep(map.imports, current.imports), scopes}
+    if (conflicts.length > 0) {
+      console.warn(`Panel: keeping the existing import map entries for ${conflicts.join(", ")}.`)
+    }
     try {
-      (globalThis as any).importShim.addImportMap({...map})
+      shim.addImportMap(filtered)
     } catch (e) {
       console.warn(`Failed to add import map: ${e}`)
     }
@@ -605,7 +773,7 @@ export class ResourceRegistry {
       const key = url_key(url)
       let promise = this.urls.get(key)
       if (promise == null) {
-        promise = scripts.has(key) ? Promise.resolve() : inject_script(url)
+        promise = on_page(scripts, url) ? Promise.resolve() : inject_script(url)
         this.urls.set(key, promise)
         promise.catch(() => this.urls.delete(key))
       }
@@ -620,7 +788,7 @@ export class ResourceRegistry {
       const key = url_key(url)
       let promise = this.urls.get(key)
       if (promise == null) {
-        promise = scripts.has(key) ? Promise.resolve() : inject_module(url, name)
+        promise = on_page(scripts, url) ? Promise.resolve() : inject_module(url, name)
         this.urls.set(key, promise)
         promise.catch(() => this.urls.delete(key))
       }
@@ -764,4 +932,17 @@ const underlying = ImportedStyleSheet.prototype.underlying
 ImportedStyleSheet.prototype.underlying = function(this: ImportedStyleSheet): dom.StyleSheet {
   const url = resource_url(this.url)
   return url === this.url ? underlying.call(this) : new dom.ImportedStyleSheet(url)
+}
+
+const global_underlying = GlobalImportedStyleSheet.prototype.underlying
+GlobalImportedStyleSheet.prototype.underlying = function(this: GlobalImportedStyleSheet): dom.StyleSheet {
+  const url = resource_url(this.url)
+  if (url === this.url) {
+    return global_underlying.call(this)
+  }
+  const self = this as any
+  if (self._underlying == null) {
+    self._underlying = new dom.GlobalImportedStyleSheet(url)
+  }
+  return self._underlying
 }

@@ -70,6 +70,8 @@ class _MediaBase(ModelPane):
 
     _formats: t.ClassVar[list[str]]
 
+    _location_unsyncable_params: t.ClassVar[frozenset[str]] = frozenset({'object'})
+
     _media_type: t.ClassVar[str]
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
@@ -80,7 +82,15 @@ class _MediaBase(ModelPane):
 
     _updates: t.ClassVar[bool] = True
 
+    _validate_on_update: t.ClassVar[bool] = True
+
     __abstract = True
+
+    def _check_object_type(self, obj: t.Any, **kwargs) -> None:
+        # An empty string is the parameter default and clears the player
+        if isinstance(obj, str) and not obj:
+            return
+        super()._check_object_type(obj, **kwargs)
 
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:

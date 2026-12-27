@@ -142,7 +142,11 @@ pn.config.cache_path = './cache3'
 
 ## Clearing the Cache
 
-Once a function has been decorated with `pn.cache`, you can easily clear the cache by calling `.clear()` on that function, e.g., in the example above, you could call `load_data.clear()`. If you want to clear all caches, you may also call `pn.state.clear_caches()`.
+Call `load_data.clear()` to clear the results cached by `load_data`. By default, all sessions share those results.
+
+With `per_session=True`, `load_data.clear()` clears only the current document's results. If you call it without a current document, for example from a background thread, it clears only results cached without a document.
+
+To clear the results of **all** functions decorated with `pn.cache` across all sessions in the current process, call `pn.state.clear_caches()`.
 
 ## Per-session Caching
 

@@ -5,7 +5,7 @@ import typing as t
 import bokeh.core.properties as bp
 
 from bokeh.events import ModelEvent
-from bokeh.model import DataModel
+from bokeh.model import DataModel, Model
 
 from ..config import config
 from ..io.resources import bundled_files
@@ -30,7 +30,16 @@ class ESMEvent(DataEvent):
     event_name = 'esm_event'
 
 
+class ESMBundle(Model):
+
+    files = bp.Dict(bp.String, bp.String)
+
+    source = bp.String()
+
+
 class ReactiveESM(HTMLBox):
+
+    _data_aliases = bp.List(bp.String)
 
     _defs = bp.List(bp.Any)
 
@@ -46,17 +55,25 @@ class ReactiveESM(HTMLBox):
 
     dev = bp.Bool(False)
 
-    esm = bp.String()
+    esm = bp.Either(bp.String, bp.Instance(ESMBundle), default="")
 
     events = bp.List(bp.String)
 
-    importmap = bp.Dict(bp.String, bp.Dict(bp.String, bp.String))
+    importmap = bp.Dict(bp.String, bp.Either(
+        bp.Dict(bp.String, bp.String),
+        bp.Dict(bp.String, bp.Dict(bp.String, bp.String))
+    ))
 
     render_policy = bp.Enum('manual', 'children', default="children")
 
     __javascript_raw__ = [
         f"{config.npm_cdn}/es-module-shims@^1.10.0/dist/es-module-shims.min.js"
     ]
+
+    def js_on_change(self, event, *callbacks):
+        if event in self._data_aliases and event not in self.properties():
+            event = f'change:{event}'
+        super().js_on_change(event, *callbacks)
 
     @classproperty
     def __javascript__(cls):

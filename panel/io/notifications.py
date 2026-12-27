@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import typing as t
+import weakref
 
 import param
 
@@ -38,8 +39,28 @@ class Notification(param.Parameterized):
 
     _destroyed = param.Boolean(default=False)
 
+    _replacement: weakref.ReferenceType[Notification] | None = None
+    _previous: weakref.WeakSet[Notification] | None = None
+
+    def _replace(self, replacement: Notification) -> None:
+        # Point every outstanding handle directly at the latest design.
+        previous = self._previous or weakref.WeakSet()
+        previous.add(self)
+        self._previous = None
+        replacement._previous = previous
+        for handle in previous:
+            handle._replacement = weakref.ref(replacement)
+        self._destroyed = True
+        with param.edit_constant(self):
+            self.notification_area = None
+
     def destroy(self) -> None:
         from .notebook import push_on_root
+        if self._replacement is not None:
+            replacement = self._replacement()
+            if replacement is not None and not replacement._destroyed:
+                replacement.destroy()
+            return
         self._destroyed = True
         for ref in self.notification_area._models:
             push_on_root(ref)
@@ -92,6 +113,13 @@ class NotificationAreaBase(param.Parameterized):
             The background color of the notification.
         icon: str
             The icon of the notification.
+
+        Returns
+        -------
+        Notification
+            Custom areas must return the Notification instance (or subclass)
+            added to their notifications list so existing handles can dismiss
+            it after a design change.
         """
         raise NotImplementedError
 
@@ -112,6 +140,17 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
     """
     A notification area that displays notifications using the Notyf library.
     """
+
+    # Notifications render into document.body, so the area takes no space and
+    # does not inherit config.sizing_mode, which only applies to a None default.
+    height = param.Integer(default=0, allow_None=True)
+
+    sizing_mode: t.Literal[
+        'fixed', 'stretch_width', 'stretch_height', 'stretch_both',
+        'scale_width', 'scale_height', 'scale_both'
+    ] | None = param.Selector(default='fixed')  # type: ignore[assignment, ty:invalid-assignment]
+
+    width = param.Integer(default=0, allow_None=True)
 
     _clear = param.Integer(default=0)
 
@@ -289,7 +328,12 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
     def _remove_notification(self, event):
         if event.obj in self.notifications:
             self.notifications.remove(event.obj)
-        event.obj.param.unwatch(self._notification_watchers.pop(event.obj))
+        self._unwatch_notification(event.obj)
+
+    def _unwatch_notification(self, notification):
+        watcher = self._notification_watchers.pop(notification, None)
+        if watcher is not None:
+            notification.param.unwatch(watcher)
 
     def get_root(
         self, doc: Document | None = None, comm: Comm | None = None,
@@ -367,6 +411,8 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
 
     def clear(self):
         self._clear += 1
+        for notification in list(self._notification_watchers):
+            self._unwatch_notification(notification)
         self.notifications[:] = []
 
     def send(self, message, duration=3000, type=None, background=None, icon=None):
