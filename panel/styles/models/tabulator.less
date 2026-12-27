@@ -8,6 +8,19 @@
   overflow: visible;
 }
 
+.pnx-tabulator.tabulator .tabulator-row .tabulator-cell.tabulator-row-handle {
+  cursor: grab;
+
+  // The grey bars of the themes can match the background of a row
+  .tabulator-row-handle-box {
+    opacity: 0.6;
+
+    .tabulator-row-handle-bar {
+      background: currentColor;
+    }
+  }
+}
+
 .tabulator-table {
   max-width: max-content;
 

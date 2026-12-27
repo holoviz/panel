@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import threading
 import typing as t
 
 from contextlib import contextmanager
@@ -333,6 +334,192 @@ def test_tabulator_movable_columns(page):
         ),
         page,
     )
+
+
+def press_row_handle(page, row):
+    handle = page.locator('.tabulator-table .tabulator-row-handle').nth(row).bounding_box()
+    page.mouse.move(handle['x'] + handle['width'] / 2, handle['y'] + handle['height'] / 2)
+    page.mouse.down()
+
+
+def grab_row(page, row):
+    press_row_handle(page, row)
+    # Tabulator delays the drag to tell it apart from a click
+    expect(page.locator('.tabulator-moving')).to_have_count(1)
+
+
+def drag_below_row(page, row):
+    box = page.locator('.tabulator-table [tabulator-field="A"]').nth(row).bounding_box()
+    page.mouse.move(box['x'] + 5, box['y'] + box['height'] * 0.75, steps=5)
+
+
+def movable_rows_table(n=4, **params):
+    return Tabulator(pd.DataFrame({'A': [f'r{i}' for i in range(n)]}), movable_rows=True, **params)
+
+
+def test_tabulator_movable_rows(page):
+    widget = movable_rows_table(selection=[0])
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    grab_row(page, 0)
+    drag_below_row(page, 1)
+    page.mouse.up()
+
+    wait_until(lambda: widget.value.A.tolist() == ['r1', 'r2', 'r0', 'r3'], page)
+    wait_for_data_synced(page, widget)
+    assert tabulator_column_values(page, 'A') == ['r1', 'r2', 'r0', 'r3']
+    assert widget.selection == [2]
+    expect(page.locator('.tabulator-selected [tabulator-field="A"]')).to_have_text('r0')
+
+    # An edit lands on the row that was moved
+    page.locator('[tabulator-field="A"][role=gridcell]').nth(2).click()
+    editor = page.locator('input[type="text"]')
+    editor.fill('edited')
+    editor.press('Enter')
+
+    wait_until(lambda: widget.value.at[0, 'A'] == 'edited', page)
+    assert widget.value.A.tolist() == ['r1', 'r2', 'edited', 'r3']
+
+
+@pytest.mark.parametrize('params', [
+    {'sorters': [{'field': 'A', 'dir': 'desc'}]},
+    {'groupby': ['A']},
+], ids=['sorted', 'grouped'])
+def test_tabulator_movable_rows_refused(page, params):
+    widget = movable_rows_table(**params)
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    press_row_handle(page, 0)
+    page.wait_for_timeout(300)
+    expect(page.locator('.tabulator-moving')).to_have_count(0)
+
+
+def test_tabulator_movable_rows_released_off_handle(page):
+    widget = movable_rows_table()
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    press_row_handle(page, 0)
+    drag_below_row(page, 1)
+    page.mouse.up()
+    page.wait_for_timeout(300)
+    expect(page.locator('.tabulator-moving')).to_have_count(0)
+
+
+def test_tabulator_movable_rows_expanded(page):
+    widget = movable_rows_table(
+        embed_content=True, expanded=[0], row_content=lambda row: Markdown(f'content {row.A}')
+    )
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    grab_row(page, 0)
+    # A redraw to fit the row content must wait until the row is dropped
+    page.evaluate("""() => {
+      const view = Bokeh.index.query_one((view) => view.model.type.endsWith('DataTabulator'))
+      view._request_resize_redraw()
+    }""")
+    page.wait_for_timeout(500)
+    expect(page.locator('.tabulator-moving')).to_have_count(1)
+    drag_below_row(page, 1)
+    page.mouse.up()
+
+    wait_until(lambda: widget.value.A.tolist() == ['r1', 'r2', 'r0', 'r3'], page)
+    wait_for_data_synced(page, widget)
+    assert widget.expanded == [2]
+    rows = page.locator('.tabulator-table .tabulator-row')
+    expect(rows.nth(2).get_by_text('content r0')).to_be_visible()
+
+    rows.nth(0).locator('.pnx-expand').click()
+    expect(rows.nth(0).get_by_text('content r1')).to_be_visible()
+
+
+def test_tabulator_movable_rows_scroll_while_dragging(page):
+    widget = movable_rows_table(100, height=200)
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    grab_row(page, 0)
+    drag_below_row(page, 2)
+    for _ in range(10):
+        page.mouse.wheel(0, 100)
+        page.wait_for_timeout(20)
+    wait_until(lambda: page.locator('.tabulator-tableholder').evaluate('(el) => el.scrollTop') == 1000, page)
+    page.mouse.move(100, 120, steps=3)
+    page.mouse.up()
+
+    wait_until(lambda: widget.value.A.tolist().index('r0') > 20, page)
+
+
+def test_tabulator_movable_rows_stream_while_dragging(page):
+    widget = movable_rows_table()
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    grab_row(page, 0)
+    drag_below_row(page, 1)
+    widget.stream(pd.DataFrame({'A': ['new']}), follow=False)
+    expect(page.locator('[tabulator-field="A"][role=gridcell]', has_text='new')).to_have_count(1)
+    page.mouse.up()
+
+    wait_until(lambda: widget.value.A.tolist() == ['r1', 'r2', 'r0', 'r3', 'new'], page)
+    wait_for_data_synced(page, widget)
+    assert tabulator_column_values(page, 'A') == ['r1', 'r2', 'r0', 'r3', 'new']
+
+
+def test_tabulator_movable_rows_replace_value_while_dragging(page):
+    errors = []
+    page.on('pageerror', errors.append)
+    widget = movable_rows_table()
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    grab_row(page, 0)
+    drag_below_row(page, 1)
+    widget.value = pd.DataFrame({'A': ['x', 'y', 'z']})
+    expect(page.locator('.tabulator-moving')).to_have_count(0)
+    page.mouse.up()
+
+    assert tabulator_column_values(page, 'A') == ['x', 'y', 'z']
+    assert errors == []
+
+
+def test_tabulator_movable_rows_drag_while_move_is_processed(page):
+    widget = movable_rows_table()
+    release = threading.Event()
+    move_row = widget._move_row
+
+    def slow_move_row(start, end):
+        release.wait(10)
+        move_row(start, end)
+
+    widget._move_row = slow_move_row
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    grab_row(page, 0)
+    drag_below_row(page, 1)
+    page.mouse.up()
+    grab_row(page, 3)
+    release.set()
+    wait_for_data_synced(page, widget)
+    assert widget.value.A.tolist() == ['r1', 'r2', 'r0', 'r3']
+
+    page.mouse.move(100, 20, steps=5)
+    drag_below_row(page, 0)
+    page.mouse.up()
+
+    wait_until(lambda: widget.value.A.tolist() == ['r1', 'r3', 'r2', 'r0'], page)
 
 
 def test_tabulator_titles(page, df_mixed):

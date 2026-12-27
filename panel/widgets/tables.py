@@ -85,6 +85,7 @@ class ColumnSpec(t.TypedDict, total=False):
     headerSort: bool
     headerTooltip: str
     hozAlign: t.Literal["center", "left", "right"]
+    rowHandle: bool
     formatter: str | CellFormatter | JSCode
     formatterParams: dict[str, t.Any]
     sorter: str
@@ -1949,6 +1950,11 @@ class Tabulator(BaseTable):
     movable_columns = param.Boolean(default=False, doc="""
         Whether columns can be reordered by dragging their headers.""")
 
+    movable_rows = param.Boolean(default=False, doc="""
+        Whether rows can be reordered by dragging the handle shown next
+        to them, which also reorders the value. Rows cannot be moved
+        while the table is sorted or grouped, or if it is hierarchical.""")
+
     layout: t.Literal[
         'fit_data', 'fit_data_fill', 'fit_data_stretch', 'fit_data_table',
         'fit_columns',
@@ -2057,7 +2063,8 @@ class Tabulator(BaseTable):
     ]
 
     _config_params: t.ClassVar[list[str]] = [
-        'frozen_columns', 'groups', 'selectable', 'hierarchical', 'sortable'
+        'frozen_columns', 'groups', 'selectable', 'hierarchical', 'sortable',
+        'movable_rows'
     ]
 
     _content_params: t.ClassVar[list[str]] = _data_params + ['expanded', 'row_content', 'embed_content']
@@ -2071,7 +2078,7 @@ class Tabulator(BaseTable):
         'selection': None, 'row_content': None, 'row_height': None,
         'text_align': None, 'header_align': None, 'header_filters': None,
         'header_tooltips': None, 'styles': 'cell_styles',
-        'title_formatters': None, 'sortable': None
+        'title_formatters': None, 'sortable': None, 'movable_rows': None
     }
 
     _js_events: t.ClassVar[Mapping[str, str]] = {'selection': 'selection-change'}
@@ -2205,6 +2212,9 @@ class Tabulator(BaseTable):
             if self.pagination == 'remote':
                 self._update_selection(event)
             return
+        elif event.event_name == 'row-move':
+            self._move_row(event.start, event.end)
+            return
 
         event_col = self._renamed_cols.get(event.column, event.column)
         if self.pagination == 'remote':
@@ -2284,6 +2294,42 @@ class Tabulator(BaseTable):
             state.execute(partial(cb, event), schedule=False)
         for cb in self._on_click_callbacks.get(event_col, []):
             state.execute(partial(cb, event), schedule=False)
+
+    def _move_row(self, start: int, end: int) -> None:
+        """
+        Moves a row to the position of another row in the value, while
+        the same rows stay selected and expanded.
+        """
+        ilocs = self._map_indexes([start, end])
+        if len(ilocs) != 2:
+            return
+        row, target = ilocs
+        order = np.insert(np.delete(np.arange(len(self.value)), row), target, row).tolist()
+        positions = {old: new for new, old in enumerate(order)}
+
+        def moved(ilocs):
+            return [positions.get(iloc, iloc) for iloc in ilocs]
+
+        old = {'selection': self.selection, 'expanded': self.expanded}
+        new = {name: moved(ilocs) for name, ilocs in old.items()}
+        with param.discard_events(self):
+            if has_index(self.value):
+                self.value = self.value.take(order)
+            else:
+                # Rows without an index are identified by their position
+                self.value = take_rows(self.value, order)
+                self._edited_indexes = moved(self._edited_indexes)
+                children = self._indexed_children
+                self._indexed_children = dict(zip(moved(children), children.values()))
+            # The selection is validated against the processed data
+            self._processed, _ = self._get_data()
+            if selectable := self._get_selectable():
+                new['selection'] = [iloc for iloc in new['selection'] if iloc in selectable]
+            self.param.update(**new)
+        self.param.trigger('value')
+        for name, ilocs in new.items():
+            if ilocs != old[name]:
+                self.param.trigger(name)
 
     def _edit_applied(self, event: TableEditEvent, column: str, indexed: bool) -> bool:
         if _values_equal(event.old, event.value) or not (0 <= event.row < len(self.value)):
@@ -2615,7 +2661,7 @@ class Tabulator(BaseTable):
         self._child_panels, removed, expanded = self._get_children()
         for ref, (m, _) in self._models.copy().items():
             msg = {'expanded': expanded}
-            if not self.embed_content or any(e.name == 'row_content' for e in events):
+            if not self.embed_content or any(e.name in ('row_content', 'value') for e in events):
                 root, doc, comm = state._views[ref][1:]
                 for child_panel in removed:
                     child_panel._cleanup(root)
@@ -2957,7 +3003,9 @@ class Tabulator(BaseTable):
         model.expanded = expanded
         model.children = self._get_model_children(doc, root, parent, comm)
         self._link_props(model, ['page', 'sorters', 'expanded', 'filters', 'page_size'], doc, root, comm)
-        self._register_events('cell-click', 'table-edit', 'selection-change', model=model, doc=doc, comm=comm)
+        self._register_events(
+            'cell-click', 'table-edit', 'selection-change', 'row-move', model=model, doc=doc, comm=comm
+        )
         return model
 
     def _get_filter_spec(self, column: TabulatorColumn) -> FilterSpec:
@@ -3051,6 +3099,14 @@ class Tabulator(BaseTable):
         if self.row_content is not None:
             columns.append({
                 "formatter": "expand"
+            })
+        if self.movable_rows and not self.hierarchical:
+            columns.append({
+                "formatter": "handle",
+                "rowHandle": True,
+                "headerSort": False,
+                "frozen": True,
+                "width": 40,
             })
         if isinstance(selectable, str) and selectable.startswith('checkbox'):
             title = "" if selectable.endswith('-single') else "rowSelection"
@@ -3231,10 +3287,11 @@ class Tabulator(BaseTable):
                              "or via the configuration, not both.")
         user_columns = {v["field"]: v for v in configuration.get('columns', {})}
         configuration["columns"] = self._config_columns(columns)
-        for idx, col in enumerate(columns):
-            if (name := col.field) in user_columns:
-                configuration["columns"][idx] |= user_columns[name]
+        for column in configuration["columns"]:
+            column |= user_columns.get(column.get("field"), {})
         configuration['dataTree'] = self.hierarchical
+        if self.movable_rows and not self.hierarchical:
+            configuration['movableRows'] = True
         if self.sizing_mode in ('stretch_height', 'stretch_both'):
             configuration['maxHeight'] = '100%'
         elif self.height:

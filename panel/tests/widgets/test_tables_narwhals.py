@@ -11,7 +11,7 @@ import pandas as pd
 import param
 import pytest
 
-from panel.models.tabulator import CellClickEvent, TableEditEvent
+from panel.models.tabulator import CellClickEvent, RowMoveEvent, TableEditEvent
 from panel.tests.util import serve_and_request, wait_until
 from panel.util.dataframe import (
     ROW_INDEX, has_index, is_dataframe, is_indexless, sort_frame, to_narwhals,
@@ -571,6 +571,23 @@ def test_tabulator_edit_with_sorters_remote_pagination(frame, document, comm):
 
     assert to_dict(table.value)['str'] == ['a', 'b', 'c']
     assert to_dict(table.current_view)['str'] == ['c', 'b', 'a']
+
+
+def test_tabulator_move_row(frame, document, comm):
+    table = Tabulator(
+        frame, movable_rows=True, selection=[0], expanded=[0], row_content=lambda row: row['str']
+    )
+    model = table.get_root(document, comm)
+    content = model.children[0]
+
+    table._process_event(RowMoveEvent(model, 0, 2))
+
+    assert_same_frame_type(table.value, frame)
+    assert to_dict(table.value) == {
+        'int': [2, 3, 1], 'float': [6.28, 9.42, 3.14], 'str': ['B', 'C', 'A']
+    }
+    assert table.selection == table.expanded == [2]
+    assert model.children[2] is content
 
 
 def test_tabulator_edit_with_filter(frame, document, comm):
