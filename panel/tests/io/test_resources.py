@@ -30,7 +30,7 @@ from panel.layout import (
     FloatPanel, GridStack, Row, Swipe,
 )
 from panel.models.tabulator import TABULATOR_VERSION
-from panel.pane import Vizzu
+from panel.pane import DeckGL, Vizzu
 from panel.theme.native import Native
 from panel.util import edit_readonly
 from panel.widgets import Button
@@ -326,19 +326,41 @@ def test_vizzu_save(mode, monkeypatch, jupyter_endpoint):
     assert 'vizzu@' not in html
 
 
-def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path):
+@pytest.mark.parametrize('autoreload', [False, True])
+def test_deckgl_server(server_document, autoreload):
+    with config.set(autoreload=autoreload):
+        model = DeckGL().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm.split('?')[0] == './static/extensions/panel/deckgl.bundle.js'
+    assert model.css_bundle.split('?')[0] == 'static/extensions/panel/deckgl.bundle.css'
+    assert not model.importmap
+
+
+def test_deckgl_notebook(document, comm, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    with config.set(inline=False):
+        model = DeckGL().get_root(document, comm)
+    assert model.bundle == 'url'
+    assert model.esm == '/panel-preview/static/extensions/panel/deckgl.bundle.js'
+    assert model.css_bundle == '/panel-preview/static/extensions/panel/deckgl.bundle.css'
+
+
+@pytest.mark.parametrize('pane', [DeckGL, Vizzu])
+def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path, pane):
     monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
     monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
-    monkeypatch.setattr(Vizzu, '_bundle', tmp_path / 'vizzu.bundle.js')
+    monkeypatch.setattr(pane, '_bundle', tmp_path / pane._bundle.name)
 
-    class CustomVizzu(Vizzu):
+    class CustomPane(pane):
         pass
 
     with set_resource_mode('cdn'):
-        model = CustomVizzu().get_root(document)
+        model = CustomPane().get_root(document)
     assert model.bundle == 'url'
-    assert model.class_name == 'Vizzu'
-    assert model.esm == f'{CDN_DIST}vizzu.bundle.js'
+    assert model.class_name == pane.__name__
+    assert model.esm == f'{CDN_DIST}{pane._bundle.name}'
+    if pane is DeckGL:
+        assert model.css_bundle == f'{CDN_DIST}deckgl.bundle.css'
     assert not model.importmap
 
 

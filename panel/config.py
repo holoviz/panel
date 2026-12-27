@@ -898,7 +898,6 @@ class panel_extension(_pyviz_extension):
         'ace': 'panel.models.ace',
         'bokeh-tables': 'bokeh.models.widgets.tables',
         'codeeditor': 'panel.models.ace',
-        'deckgl': 'panel.models.deckgl',
         'echarts': 'panel.models.echarts',
         'filedropper': 'panel.models.file_dropper',
         'floatpanel': 'panel.layout.float',
@@ -921,7 +920,6 @@ class panel_extension(_pyviz_extension):
     # in the list is available the extension will be confidered as
     # loaded)
     _globals: t.ClassVar[dict[str, list[str]]] = {
-        'deckgl': ['deck'],
         'echarts': ['echarts'],
         'filedropper': ['FilePond'],
         'katex': ['katex'],
@@ -961,7 +959,7 @@ class panel_extension(_pyviz_extension):
             params['notifications'] = True
         if params.get('notifications', config.notifications) and 'notifications' not in args:
             args += ('notifications',)
-        args = tuple(arg for arg in args if arg != 'vizzu')
+        args = tuple(arg for arg in args if arg not in ('deckgl', 'vizzu'))
         unknown = set(args).difference(self._imports, self._loaded_extensions)
         if unknown:
             unknown.difference_update(cls._extension_name for cls in _descendents(ReactiveHTML, concrete=True))

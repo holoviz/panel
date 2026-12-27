@@ -39,7 +39,7 @@ class ESMBundle(Model):
 
 class ReactiveESM(HTMLBox):
 
-    _data_aliases = bp.List(bp.String)
+    _data_aliases = bp.List(bp.Either(bp.String, bp.Tuple(bp.String, bp.String)))
 
     _defs = bp.List(bp.Any)
 
@@ -71,7 +71,8 @@ class ReactiveESM(HTMLBox):
     ]
 
     def js_on_change(self, event, *callbacks):
-        if event in self._data_aliases and event not in self.properties():
+        aliases = (a if isinstance(a, str) else a[0] for a in self._data_aliases)
+        if event in aliases and event not in self.properties():
             event = f'change:{event}'
         super().js_on_change(event, *callbacks)
 

@@ -29,6 +29,7 @@ from .io.resources import CDN_DIST, RESOURCE_URLS
 from .layout.float import FloatPanel
 from .layout.gridstack import GridStack
 from .layout.swipe import Swipe
+from .pane.deckgl import DeckGL
 from .pane.vizzu import Vizzu
 from .reactive import ReactiveHTML
 from .template.base import BasicTemplate
@@ -38,7 +39,7 @@ from .util import _descendents
 BASE_DIR = pathlib.Path(__file__).parent
 BUNDLE_DIR = pathlib.Path(__file__).parent / 'dist' / 'bundled'
 LICENSE_DIR = BUNDLE_DIR / 'licenses'
-ESM_COMPONENTS = (FloatPanel, GridStack, Swipe, Vizzu)
+ESM_COMPONENTS = (DeckGL, FloatPanel, GridStack, Swipe, Vizzu)
 
 # npm mandates no filename for license text, so each conventional spelling is
 # tried in turn.
@@ -52,7 +53,6 @@ LICENSE_NAMES = (
 # the url so that bumping a version without updating this table fails the build
 # instead of quietly shipping the terms of a different release.
 LICENSE_PACKAGES = {
-    'https://api.mapbox.com/mapbox-gl-js/v3.0.1/': 'mapbox-gl@3.0.1',
     'https://cdn.plot.ly/plotly-3.1.0.min.js': 'plotly.js-dist-min@3.1.0',
     'https://use.fontawesome.com/releases/v5.15.4/': '@fortawesome/fontawesome-free@5.15.4',
 }
