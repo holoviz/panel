@@ -256,10 +256,11 @@ def extension(monkeypatch):
         yield panel_extension
 
 
-def test_vizzu_extension_is_noop(extension, caplog):
-    extension('vizzu')
-    assert 'vizzu' not in extension._loaded_extensions
-    assert 'vizzu' not in caplog.text
+@pytest.mark.parametrize('name', ['vizzu', 'vtk'])
+def test_bundled_extension_is_noop(extension, caplog, name):
+    extension(name)
+    assert name not in extension._loaded_extensions
+    assert name not in caplog.text
 
 
 def test_extension_repeated_across_documents(extension, monkeypatch):

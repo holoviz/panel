@@ -30,7 +30,7 @@ from panel.layout import (
     FloatPanel, GridStack, Row, Swipe,
 )
 from panel.models.tabulator import TABULATOR_VERSION
-from panel.pane import Vizzu
+from panel.pane import Vizzu, VTKVolume
 from panel.theme.native import Native
 from panel.util import edit_readonly
 from panel.widgets import Button
@@ -304,11 +304,12 @@ def test_resources_reactive_html_inline(document):
 
 
 @pytest.mark.parametrize('autoreload', [False, True])
-def test_vizzu_server(server_document, autoreload):
+@pytest.mark.parametrize('pane, name', [(Vizzu, 'vizzu'), (VTKVolume, 'vtk')])
+def test_bundled_pane_server(server_document, autoreload, pane, name):
     with config.set(autoreload=autoreload):
-        model = Vizzu().get_root(server_document)
+        model = pane().get_root(server_document)
     assert model.bundle == 'url'
-    assert model.esm.split('?')[0] == './static/extensions/panel/vizzu.bundle.js'
+    assert model.esm.split('?')[0] == f'./static/extensions/panel/{name}.bundle.js'
     assert not model.importmap
     assert 'files' not in model.data.esm_constants
 
@@ -326,28 +327,41 @@ def test_vizzu_save(mode, monkeypatch, jupyter_endpoint):
     assert 'vizzu@' not in html
 
 
-def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path):
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_vtk_save(mode, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    output = StringIO()
+    VTKVolume().save(output, resources=mode)
+    html = output.getvalue()
+    assert (f'{CDN_DIST}vtk.bundle.js' in html) == (mode == 'cdn')
+    assert ('vtkOpenGLRenderWindow' in html) == (mode == 'inline')
+    assert '/panel-preview/static/extensions/panel/vtk.bundle' not in html
+
+
+@pytest.mark.parametrize('pane, name', [(Vizzu, 'vizzu'), (VTKVolume, 'vtk')])
+def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path, pane, name):
     monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
     monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
-    monkeypatch.setattr(Vizzu, '_bundle', tmp_path / 'vizzu.bundle.js')
+    monkeypatch.setattr(pane, '_bundle', tmp_path / f'{name}.bundle.js')
 
-    class CustomVizzu(Vizzu):
+    class CustomPane(pane):
         pass
 
     with set_resource_mode('cdn'):
-        model = CustomVizzu().get_root(document)
+        model = CustomPane().get_root(document)
     assert model.bundle == 'url'
-    assert model.class_name == 'Vizzu'
-    assert model.esm == f'{CDN_DIST}vizzu.bundle.js'
+    assert model.class_name == pane.__name__
+    assert model.esm == f'{CDN_DIST}{name}.bundle.js'
     assert not model.importmap
 
 
-def test_vizzu_notebook(document, comm, monkeypatch, jupyter_endpoint):
+@pytest.mark.parametrize('pane, name', [(Vizzu, 'vizzu'), (VTKVolume, 'vtk')])
+def test_bundled_pane_notebook(document, comm, monkeypatch, jupyter_endpoint, pane, name):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     with config.set(inline=False):
-        model = Vizzu().get_root(document, comm)
+        model = pane().get_root(document, comm)
     assert model.bundle == 'url'
-    assert model.esm == '/panel-preview/static/extensions/panel/vizzu.bundle.js'
+    assert model.esm == f'/panel-preview/static/extensions/panel/{name}.bundle.js'
     assert 'files' not in model.data.esm_constants
 
 

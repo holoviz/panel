@@ -8,6 +8,7 @@ import requests
 from bokeh.model import Model
 
 from panel import compiler
+from panel._extensions.vtk.panes import VTK_JS_VERSION, VTKVolume
 from panel.config import config
 from panel.custom import JSComponent
 from panel.io.compile import extract_dependencies
@@ -262,6 +263,7 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     compiler.bundle_themes(download_list=download_list)
 
     assert f'vizzu@{VIZZU_VERSION}' in compiler._LICENSE_SOURCES
+    assert f'@kitware/vtk.js@{VTK_JS_VERSION}' in compiler._LICENSE_SOURCES
     assert f'gridstack@{GRIDSTACK_VERSION}' in compiler._LICENSE_SOURCES
     assert f'jspanel4@{JSPANEL_VERSION}' in compiler._LICENSE_SOURCES
     assert f'dompurify@{DOMPURIFY_VERSION}' in compiler._LICENSE_SOURCES
@@ -275,6 +277,11 @@ def test_vizzu_bundle_matches_license_version():
     source, dependencies = extract_dependencies(Vizzu)
     assert dependencies['vizzu'] == VIZZU_VERSION
     assert source == Vizzu._esm.read_text(encoding='utf-8')
+
+
+def test_vtk_bundle_matches_license_version():
+    _, dependencies = extract_dependencies(VTKVolume)
+    assert dependencies['@kitware/vtk.js'] == VTK_JS_VERSION
 
 
 def test_gridstack_bundle_matches_license_version():
