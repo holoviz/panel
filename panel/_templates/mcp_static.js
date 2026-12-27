@@ -9,14 +9,17 @@
   const message = document.getElementById("pn-mcp-message");
   const link = document.getElementById("pn-mcp-link");
   const loaded = new Set();
-  let current, renderedTheme;
+  let current, renderedTheme, linkTimer;
   let views = [];
   let rendering = Promise.resolve();
 
   function setState(state, text) {
     document.documentElement.dataset.pnMcpState = state;
+    const failed = state === "error" || state === "expired";
     overlay.hidden = state === "rendered";
-    overlay.classList.toggle("pn-mcp-error", state === "error" || state === "expired");
+    overlay.setAttribute("role", failed ? "alert" : "status");
+    overlay.classList.toggle("pn-mcp-error", failed);
+    link.hidden = state !== "rendered" || !current?.link;
     if (text) message.textContent = text;
   }
 
@@ -311,8 +314,8 @@
     await loadResources(payload.resources);
     clear();
     current = payload;
-    link.hidden = !payload.link;
-    if (payload.link) link.textContent = "Open in " + payload.link.label;
+    link.hidden = true;
+    clearTimeout(linkTimer);
     const theme = renderedTheme = resolveTheme(payload);
     const follow = payload.theme === "auto";
     syncContainer();
@@ -337,13 +340,15 @@
       throw new Error("Vega did not load.");
     }
     if (embed) {
-      window.vegaEmbed = (el, spec, options) => {
-        if (follow && !options.theme) {
+      window.vegaEmbed = (el, spec, options = {}) => {
+        if (follow && !options.theme && typeof options.config !== "string") {
           const labels = {labelColor: style.text, titleColor: style.text};
-          options.config = {
+          const config = {
             background: "transparent", axis: labels, legend: labels,
-            header: labels, title: {color: style.text}, text: {color: style.text}
+            header: labels, title: {color: style.text}, text: {color: style.text},
+            ...options.config
           };
+          options = {...options, config};
         }
         const plot = embed(el, spec, options);
         plots.push(plot);
@@ -361,17 +366,24 @@
       if (embed) window.vegaEmbed = embed;
       use_theme(null);
     }
+    if (payload.link) link.textContent = "Open in " + payload.link.label;
     setState("rendered");
     syncFullscreenButton();
     window.dispatchEvent(new Event("pn-mcp-rendered"));
   }
 
   link.onclick = async () => {
+    const target = current.link;
+    const label = "Open in " + target.label;
+    clearTimeout(linkTimer);
+    link.textContent = label;
     try {
-      const response = await bridge.request("ui/open-link", {url: current.link.url});
+      const response = await bridge.request("ui/open-link", {url: target.url});
       if (response.isError) throw new Error("Link refused");
     } catch {
-      link.textContent = "Could not open " + current.link.label;
+      if (current?.link !== target) return;
+      link.textContent = "Could not open " + target.label;
+      linkTimer = setTimeout(() => { link.textContent = label; }, 2500);
     }
   };
 
@@ -382,9 +394,9 @@
       setState("error", text || "The tool call failed.");
       return;
     }
+    setState("loading", "Loading…");
     let doc = meta?.document;
     if (meta?.handle) {
-      setState("loading", "Loading…");
       const response = await bridge.request("tools/call", {
         name: meta.tool, arguments: {handle: meta.handle}
       });

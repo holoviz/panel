@@ -188,10 +188,33 @@ def test_mcp_static_vega(page, server):
     wait_until(lambda: page.evaluate('window.opened') == 'https://example.org/chart', page)
 
 
+def test_mcp_static_vega_embed_config(page, server):
+    from panel.custom import JSComponent
+
+    class Chart(JSComponent):
+        _esm = """
+        export function render({el}) {
+          const spec = {data: {values: [{x: 1}]}, mark: 'bar'}
+          const config = {bar: {color: '#ff0000'}}
+          window.vegaEmbed(el, spec, {config, renderer: 'svg', mode: 'vega-lite'})
+        }
+        """
+
+    mcp = FastMCP('test')
+
+    @mcp_app(mcp, extensions=['vega'])
+    def chart():
+        return Chart()
+
+    frame = open_view(page, server(mcp), 'chart')
+    expect(frame.locator('.mark-rect.role-mark path')).to_have_css('fill', 'rgb(255, 0, 0)')
+
+
 def test_mcp_static_vega_csp_error(page, server):
     frame = open_view(page, server(vega_server()), 'chart', csp="script-src 'unsafe-inline' blob:")
     expect(frame.locator('html')).to_have_attribute('data-pn-mcp-state', 'error')
-    expect(frame.get_by_role('status')).to_contain_text('could not be rendered')
+    expect(frame.locator('#pn-mcp-link')).to_be_hidden()
+    expect(frame.get_by_role('alert')).to_contain_text('could not be rendered')
 
 
 def test_mcp_static_bundles_offline(page, server):
@@ -319,7 +342,7 @@ def test_mcp_static_expired_handle(page, server):
     frame = open_view(page, srv, 'scatter', result=result)
 
     expect(frame.locator('html')).to_have_attribute('data-pn-mcp-state', 'expired')
-    expect(frame.locator('#pn-mcp-message')).to_have_text(
+    expect(frame.get_by_role('alert')).to_have_text(
         'This view has expired, re-run the tool to see it again.'
     )
 
@@ -490,6 +513,29 @@ def test_mcp_static_fullscreen_fixed_height(page, server):
       });
     }""")
     wait_until(lambda: frame.locator('.bk-Figure').bounding_box()['height'] == 700, page)
+
+
+def test_mcp_static_fixed_height_link(page, server):
+    srv = server(figure_server(link='https://example.org/'))
+    context = dict(HOST_CONTEXT, containerDimensions={'width': 736, 'height': 200})
+    frame = open_view(page, srv, 'scatter', host_context=context)
+    link = frame.get_by_role('button', name='Open in app')
+    expect(link).to_be_in_viewport(ratio=1)
+    link.click()
+    wait_until(lambda: page.evaluate('window.opened') == 'https://example.org/', page)
+
+
+def test_mcp_static_link_retry(page, server):
+    frame = open_view(page, server(figure_server(link='https://example.org/')), 'scatter')
+    page.evaluate("window.host.onRequest('ui/open-link', () => ({isError: true}))")
+    link = frame.locator('#pn-mcp-link')
+    link.click()
+    expect(link).to_have_text('Could not open app')
+    expect(link).to_have_text('Open in app')
+    expect(link).to_have_attribute('aria-live', 'polite')
+    page.evaluate("window.host.onRequest('ui/open-link', ({url}) => { window.opened = url; return {} })")
+    link.click()
+    wait_until(lambda: page.evaluate('window.opened') == 'https://example.org/', page)
 
 
 def test_mcp_static_fullscreen_button(page, server):

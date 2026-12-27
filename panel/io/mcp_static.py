@@ -109,33 +109,40 @@ class DocumentStore:
 class MemoryDocumentStore(DocumentStore):
     """Keep the most recent snapshots until expiry (seconds) or server shutdown."""
 
-    def __init__(self, expiry: float = 3600, max_items: int = 256):
-        if expiry <= 0 or max_items < 1:
-            raise ValueError('expiry and max_items must be positive.')
+    def __init__(self, expiry: float = 3600, max_items: int = 256, max_bytes: int = 64 * 1024**2):
+        if expiry <= 0 or max_items < 1 or max_bytes < 1:
+            raise ValueError('expiry, max_items and max_bytes must be positive.')
         self.expiry = expiry
         self.max_items = max_items
-        self._items: dict[str, tuple[float, str]] = {}
+        self.max_bytes = max_bytes
+        self._size = 0
+        self._items: dict[str, tuple[float, bytes]] = {}
         self._lock = threading.Lock()
 
+    def _prune(self, now: float) -> None:
+        while self._items:
+            first = next(iter(self._items))
+            if self._items[first][0] > now and len(self._items) <= self.max_items and self._size <= self.max_bytes:
+                break
+            self._size -= len(self._items.pop(first)[1])
+
     def put(self, data: str) -> str:
+        encoded = data.encode()
+        if len(encoded) > self.max_bytes:
+            raise ValueError('Snapshot exceeds the document store byte limit.')
         handle = secrets.token_urlsafe(24)
         with self._lock:
             now = time.monotonic()
-            self._items[handle] = (now + self.expiry, data)
-            while self._items:
-                first = next(iter(self._items))
-                if len(self._items) <= self.max_items and self._items[first][0] > now:
-                    break
-                del self._items[first]
+            self._items[handle] = (now + self.expiry, encoded)
+            self._size += len(encoded)
+            self._prune(now)
         return handle
 
     def get(self, handle: str) -> str | None:
         with self._lock:
+            self._prune(time.monotonic())
             item = self._items.get(handle)
-            if item and item[0] > time.monotonic():
-                return item[1]
-            self._items.pop(handle, None)
-            return None
+        return item[1].decode() if item else None
 
 
 class DiskDocumentStore(DocumentStore):
@@ -230,16 +237,6 @@ def _owner() -> str | None:
     # same verified credential at fetch time, not a caller-supplied ID.
     token = get_access_token()
     return hashlib.sha256(token.token.encode()).hexdigest() if token and token.token else None
-
-
-def _resolve_store(store: DocumentStore | str | os.PathLike | None) -> DocumentStore:
-    if isinstance(store, DocumentStore):
-        return store
-    if store == 'disk':
-        return DiskDocumentStore()
-    if store is None or store == 'memory':
-        return MemoryDocumentStore()
-    return DiskDocumentStore(store)
 
 
 # ---------------------------------------------------------------------------
@@ -640,6 +637,7 @@ class _ServerApps:
         ToolResult = _tool_result_class()
 
         self.mode = mode
+        self.memory = MemoryDocumentStore()
         self.stores: list[DocumentStore] = []
 
         def panel_app() -> str:
@@ -700,10 +698,13 @@ def register_mcp(
         raise ValueError('All Panel tools on a server must use the same resources mode.')
     elif not set(names).issubset(apps.shell.extensions):
         apps.configure(_extensions((*apps.shell.extensions, *names)))
-    doc_store = _resolve_store(store)
-    if doc_store not in apps.stores:
-        apps.stores.append(doc_store)
-    return functools.partial(mcp_result, _apps=apps, store=doc_store, resources=resources)
+    if store is None or store == 'memory':
+        store = apps.memory
+    elif not isinstance(store, DocumentStore):
+        store = DiskDocumentStore(None if store == 'disk' else store)
+    if store not in apps.stores:
+        apps.stores.append(store)
+    return functools.partial(mcp_result, _apps=apps, store=store, resources=resources)
 
 
 def _supports_ui() -> bool:
@@ -835,8 +836,8 @@ def mcp_app(
         larger documents are put in the store and fetched by the View. Hosts
         cap results of model-initiated calls (Claude at 1 MB).
     store: DocumentStore | 'disk' | 'memory' | path
-        Defaults to memory. Use 'disk' or a private directory for snapshots
-        that should survive a server restart.
+        Defaults to a shared memory store per server (256 snapshots, 64 MiB,
+        one hour). Use 'disk' or a private directory to persist across restarts.
     resources: 'inline' | 'cdn'
         Whether the shell inlines BokehJS, Panel and the extensions or loads
         them from their CDNs (declared in the resource CSP).

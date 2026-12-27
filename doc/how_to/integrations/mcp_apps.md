@@ -12,6 +12,8 @@ Install Panel and [FastMCP](https://gofastmcp.com) in the environment your clien
 pip install panel 'fastmcp>=4'
 ```
 
+Use FastMCP 4 for the examples. Inline results also work with FastMCP 2.14.7 and 3.4.17, but Panel's snapshot tests skip versions before 4.0.0b1. The pixi unit and browser test environments require `fastmcp>=4`.
+
 Save this as `sales.py` and configure your client to run `python /path/to/sales.py` as a local stdio server. Ask it to show sales of at least 30 units.
 
 ```python
@@ -66,11 +68,13 @@ If you provide your own shell and delivery mechanism, `pn.io.mcp_result(obj)` bu
 Everything in the tool result, including `_meta`, reaches the client. A chart can carry unplotted columns, and a table with remote pagination switches to local pagination and sends all rows. Check permissions, select columns and limit rows **before** constructing the object. Only return trusted components: a snapshot can contain executable JavaScript.
 ```
 
+Build a new Tabulator for each call. Panel temporarily switches remote pagination to local while building the snapshot, so concurrent calls should not share a table.
+
 Panel compresses documents with gzip and base64 when that reduces their size. Set `compress=False` to inspect the JSON. The default `threshold` of 900,000 bytes leaves room for host metadata under Claude Desktop's 1 MB tool result limit. Limits vary by client.
 
 Above the threshold the result carries a random handle that the view exchanges for the document through `panel_document`. Set `threshold=0` to always use handles. Expiration prevents later fetches but cannot remove a copy the client has already saved.
 
-- By default each tool keeps up to 256 snapshots in memory for one hour. Restarting the process clears them. Re-run the tool if a snapshot expires.
+- By default all tools on a server share one memory store. Snapshots expire after one hour or when the process restarts. The store evicts the oldest first to stay within 256 snapshots and 64 MiB, and raises a `ValueError` if a single snapshot exceeds the byte limit. To set your own limits, pass `store=MemoryDocumentStore(expiry=3600, max_items=256, max_bytes=64*1024**2)`.
 - Set `store='disk'` to keep snapshots across restarts in a private user cache directory. `DiskDocumentStore(directory, expiry=3600, max_bytes=64*1024**2)` lets you set the directory, lifetime in seconds and byte budget. Use a dedicated directory accessible only to the server user (0700 on POSIX). Files are not encrypted. Expired snapshots are removed on access or the next write, and writes evict the oldest snapshots to stay within the budget.
 - Local stdio assumes one trusted user. Over HTTP, handles require FastMCP authentication and the same verified access token on both calls. Use distinct credentials per user. Rotating a token invalidates access to earlier handles. An unauthenticated HTTP server can return inline snapshots only.
 

@@ -56,11 +56,20 @@ the document arrives with each tool result and is embedded by mcp_static.js.
     }
   }
 
-  html.pn-mcp-fixed-height,
-  html.pn-mcp-fixed-height body,
-  html.pn-mcp-fixed-height #pn-mcp-root {
-    height: 100%;
+  html.pn-mcp-fixed-height body {
+    display: flex;
+    flex-direction: column;
     overflow: hidden;
+  }
+
+  html.pn-mcp-fixed-height #pn-mcp-root {
+    flex: 1;
+    overflow: auto;
+  }
+
+  html.pn-mcp-fixed-height #pn-mcp-link {
+    align-self: flex-start;
+    flex: none;
   }
 
   #pn-mcp-root {
@@ -124,12 +133,12 @@ the document arrives with each tool result and is embedded by mcp_static.js.
 <script>window.__panelMCPStatic__ = {{ static_config | tojson }};</script>
 </head>
 <body>
-<div id="pn-mcp-overlay" role="status" aria-live="polite">
+<div id="pn-mcp-overlay" role="status">
   <div id="pn-mcp-spinner"></div>
   <p id="pn-mcp-message">Loading…</p>
 </div>
 <div id="pn-mcp-root"></div>
-<button id="pn-mcp-link" type="button" hidden></button>
+<button id="pn-mcp-link" type="button" aria-live="polite" hidden></button>
 <button id="pn-mcp-fullscreen" type="button" hidden aria-label="Enter fullscreen" title="Enter fullscreen"></button>
 <script>{{ renderer_js }}</script>
 </body>

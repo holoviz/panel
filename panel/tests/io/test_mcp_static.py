@@ -506,6 +506,28 @@ def test_dist_key():
 # Stores
 # ---------------------------------------------------------------------------
 
+def test_default_memory_store_is_shared_per_server():
+    mcp = FastMCP('test')
+    first = register_mcp(mcp)
+    second = register_mcp(mcp, store='memory')
+    other = register_mcp(FastMCP('other'))
+    assert first.keywords['store'] is second.keywords['store']
+    assert first.keywords['store'] is not other.keywords['store']
+
+
+def test_memory_store_byte_budget():
+    store = MemoryDocumentStore(max_bytes=4)
+    first = store.put('123')
+    second = store.put('é')
+    assert store.get(first) is None
+    assert store.get(second) == 'é'
+    with pytest.raises(ValueError, match='byte limit'):
+        store.put('ééé')
+    assert store.get(second) == 'é'
+    assert store.get(store.put('éé')) == 'éé'
+    assert store.get(second) is None
+
+
 def test_memory_store_roundtrip():
     store = MemoryDocumentStore()
     handle = store.put('{"a": 1}')
