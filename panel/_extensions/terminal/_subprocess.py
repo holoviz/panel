@@ -19,9 +19,6 @@ import param
 from panel.io.state import state
 from panel.util.warnings import deprecated
 
-if hasattr(os, 'openpty'):
-    import termios
-
 
 class _Run:
     """Resources owned by one pump, even after the next command starts."""
@@ -171,6 +168,8 @@ class TerminalSubprocess(param.Parameterized):
         return _Run(self, process, master)
 
     def _set_winsize(self, fd):
+        import termios
+
         rows, cols = self._terminal.nrows, self._terminal.ncols
         if 0 < rows <= 65535 and 0 < cols <= 65535:
             termios.tcsetwinsize(fd, (rows, cols))
@@ -183,6 +182,8 @@ class TerminalSubprocess(param.Parameterized):
     def _flush_input(self, run):
         size = self._terminal.nrows, self._terminal.ncols
         if run.size != size:
+            import termios
+
             run.size = size
             with suppress(termios.error):  # The slave may already have closed.
                 self._set_winsize(run.fd)

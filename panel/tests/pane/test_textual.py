@@ -15,9 +15,10 @@ from panel.tests.util import async_wait_until
 from panel.util import edit_readonly
 
 
-def test_textual_not_imported_by_terminal():
+def test_terminal_import_without_textual_or_pty():
     subprocess.run([sys.executable, '-c', """
 import sys
+sys.modules.update(pty=None, termios=None)
 from panel.pane import Textual
 from panel.widgets import Debugger, Terminal
 assert not Textual.applies('hello')
