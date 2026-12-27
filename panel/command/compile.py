@@ -59,7 +59,8 @@ def run_compile(
             file_loaders=file_loaders,
             verbose=verbose,
         )
-        if not out:
+        # An output file is reported as 0, and a failure as None
+        if out is None:
             errors += 1
     return errors
 
@@ -110,7 +111,7 @@ class Compile(Subcommand):
     )
 
     def invoke(self, args):
-        bundles = {}
+        bundles, missing = {}, 0
         for module in args.modules:
             try:
                 module_bundles = find_module_bundles(module)
@@ -118,6 +119,7 @@ class Compile(Subcommand):
                 print(f'{RED} {e}')  # noqa
                 return 1
             if not module_bundles:
+                missing += 1
                 print (  # noqa
                     f'{RED} Could not find any ESM components to compile '
                     f'in {module}, ensure you provided the right module.'
@@ -148,4 +150,4 @@ class Compile(Subcommand):
                 errors = run_compile(
                     bundles, args.build_dir, args.unminified, args.skip_npm, args.file_loaders, args.verbose
                 )
-        return int(errors>0)
+        return int(errors + missing > 0)
