@@ -3,7 +3,7 @@ import pytest
 
 from bokeh.document.events import ColumnsPatchedEvent
 
-from panel.models.esm import DataEvent
+from panel.models.esm import DataEvent, ReactiveESM
 from panel.models.perspective import PerspectiveClickEvent
 from panel.pane import Perspective
 from panel.pane.perspective import PERSPECTIVE_VERSION, THEMES, Plugin
@@ -467,16 +467,30 @@ def test_perspective_imports():
     from panel.models import perspective
     from panel.pane import perspective as pane
 
-    assert Perspective is pane.Perspective is perspective.Perspective
+    assert Perspective is pane.Perspective
+    assert not hasattr(perspective, 'Perspective')
     assert PerspectiveClickEvent is pane.PerspectiveClickEvent
     assert PERSPECTIVE_VERSION == perspective.PERSPECTIVE_VERSION
     assert Plugin.GRID.value == 'datagrid'
     assert set(THEMES) == {*perspective.PERSPECTIVE_THEMES, 'material', 'material-dark'}
 
 
+def test_perspective_stylesheets(document):
+    initial = '.pnx-perspective-viewer { border: 1px solid red; }'
+    updated = '.pnx-perspective-viewer { border: 2px solid blue; }'
+    pane = Perspective({'A': [1]}, stylesheets=[initial])
+    model = pane.get_root(document)
+    assert initial in model.stylesheets
+
+    pane.stylesheets = [updated]
+    assert updated in model.stylesheets
+    assert initial not in model.stylesheets
+
+
 def test_perspective_model_aliases(document):
     pane = Perspective({'A': [1]})
     model = pane.get_root(document)
+    assert isinstance(model, ReactiveESM)
     assert model.source is model.data.source
     assert model.schema == {'A': 'integer'}
     pane.object = {'B': ['one']}

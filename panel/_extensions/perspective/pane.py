@@ -391,7 +391,8 @@ class Perspective(_BundledJSComponent, Pane, ReactiveData):
 
     @property
     def _synced_params(self) -> list[str]:
-        return [p for p in super()._synced_params if p not in ("object", "selection")]
+        ignored = {"name", "default_layout", "loading", "background", *self._rename}
+        return [p for p in self.param if p not in ignored and not p.startswith("_")]
 
     def _get_data(self):
         if self.object is None:

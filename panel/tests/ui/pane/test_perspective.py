@@ -176,6 +176,15 @@ def _serve_with_updates(page, pane, *updates):
     return page.get_by_role('button', name='Update', exact=True)
 
 
+def test_perspective_stylesheets(page):
+    pane = Perspective({'A': [1]}, stylesheets=['.pnx-perspective-viewer { border: 7px solid red; }'])
+    update = _serve_with_updates(page, pane, {'stylesheets': []})
+    viewer = page.locator('.pnx-perspective-viewer')
+    expect(viewer).to_have_css('border-top-width', '7px')
+    update.click()
+    expect(viewer).to_have_css('border-top-width', '0px')
+
+
 def test_perspective_renders_version_and_data(page, perspective_data):
     perspective = Perspective(perspective_data)
 
@@ -431,6 +440,16 @@ def test_perspective_update_object_keeps_config(page, perspective_data):
 
     wait_until(lambda: _num_rows(page) == 3, page, timeout=20000)
     wait_until(lambda: _save(page)['group_by'] == ['B'], page, timeout=20000)
+
+
+def test_perspective_update_column_type(page):
+    pane = Perspective({'A': [1, 2]})
+    msgs = []
+    page.on('console', lambda msg: msgs.append(msg))
+    update = _serve_with_updates(page, pane, {'object': {'A': ['hello', 'world']}})
+    update.click()
+    expect(page.locator('perspective-viewer td')).to_have_text(['hello', 'world'])
+    assert not [msg.text for msg in msgs if 'Abort' in msg.text]
 
 
 def test_perspective_update_object_new_schema(page, perspective_data):
@@ -713,10 +732,17 @@ def test_perspective_unavailable_themes_still_loads_data(page):
 
 
 def test_perspective_theme_request_failure(page):
-    page.route('**/perspective.bundle.css', lambda route: route.abort())
-    serve_component(page, Perspective({'A': [1]}))
+    page.route('**/perspective.bundle.css', lambda route: route.abort(), times=1)
+    add = Button(label='Add')
+    col = Column(add, Perspective({'A': [1]}))
+    add.on_click(lambda _: col.append(Perspective({'B': [2]})))
+    serve_component(page, col)
     wait_for_viewer(page)
     assert _view_data(page) == {'A': [1]}
+
+    page.get_by_role('button', name='Add').click()
+    wait_for_viewer(page, count=2)
+    assert page.locator('.pnx-perspective-viewer > style').nth(1).text_content()
 
 
 def test_perspective_remove_during_initial_save(page):
@@ -1031,7 +1057,7 @@ def test_perspective_changes_while_loading_are_applied(page, perspective_data):
 
     update.on_click(change)
     pending = []
-    page.route('**/perspective-server.wasm', pending.append)
+    page.route('**/perspective-server.wasm', lambda route: pending.append(route))
     msgs, _ = serve_component(page, Column(update, perspective))
     wait_until(lambda: bool(pending), page)
     page.get_by_role('button', name='Update').click()

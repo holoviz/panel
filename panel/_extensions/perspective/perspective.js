@@ -121,6 +121,7 @@ function nestFormats(columns_config) {
 }
 
 let initialized = null
+let themeCSS = null
 
 async function loadThemes(url) {
   let css
@@ -129,7 +130,8 @@ async function loadThemes(url) {
     if (!response.ok) throw Error(`Perspective themes: ${response.status}`)
     css = await response.text()
   } catch (error) {
-    // The viewer still works with its built-in styles.
+    // Use built-in styles for this viewer, but let later viewers retry.
+    themeCSS = null
     console.warn(error)
     return ""
   }
@@ -146,14 +148,14 @@ async function loadThemes(url) {
 function initializeAssets(model) {
   const asset = (path) => model.esm.files?.[path.split("/").pop()] ?? new URL(path, import.meta.url)
   const load = (path) => () => fetch(asset(path))
-  initialized ??= Promise.all([
-    perspective.init({viewer: load(viewerWasm), server: load(serverWasm), migrate: load(migrateWasm)}),
-    loadThemes(asset("perspective.bundle.css")),
-  ]).catch((error) => {
+  initialized ??= perspective.init({
+    viewer: load(viewerWasm), server: load(serverWasm), migrate: load(migrateWasm),
+  }).catch((error) => {
     initialized = null
     throw error
   })
-  return initialized
+  themeCSS ??= loadThemes(asset("perspective.bundle.css"))
+  return Promise.all([initialized, themeCSS])
 }
 
 // Every viewer on the page shares one engine and hosts its own table on it,
@@ -367,11 +369,6 @@ export function render({view, model, data, el}) {
     Object.assign(pending, update)
   }
 
-  function replace() {
-    const current = getData()
-    void enqueue(() => table?.replace(current))
-  }
-
   function setData() {
     if (!loaded) {
       missed.data = true
@@ -386,7 +383,11 @@ export function render({view, model, data, el}) {
     if (cols.length !== Object.keys(schema).length || cols.some((col) => !(col in schema))) {
       return
     }
-    replace()
+    const current = getData()
+    void enqueue(() => {
+      // A schema change in the same patch reloads the table with these rows.
+      if (schema === model.schema) return table?.replace(current)
+    })
   }
 
   async function reload() {
