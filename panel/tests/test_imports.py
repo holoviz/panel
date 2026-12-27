@@ -117,7 +117,7 @@ def test_vizzu_without_pandas():
     vizzu = pn.pane.Vizzu(pl.DataFrame({'x': ['a', 'b'], 'y': [1.0, 2.0]}))
     model = vizzu.get_root(Document())
     vizzu.stream({'x': ['c'], 'y': [3.0]})
-    assert list(model.source.data['y']) == [1.0, 2.0, 3.0]
+    assert list(model.data._source.data['y']) == [1.0, 2.0, 3.0]
 
     assert 'pandas' not in sys.modules
     print('OK')

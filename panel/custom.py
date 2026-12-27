@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib
 import inspect
@@ -38,7 +39,6 @@ from .models import (
 )
 from .models.esm import DataEvent, ESMBundle, ESMEvent
 from .models.reactive_html import DOMEvent
-from .pane.base import PaneBase  # noqa
 from .reactive import (  # noqa
     Reactive, ReactiveCustomBase, ReactiveHTML, ReactiveMetaBase,
     drop_default_properties,
@@ -48,7 +48,6 @@ from .util.checks import import_available
 from .viewable import (  # noqa
     Child, Children, Layoutable, Viewable, Viewer, is_viewable_param,
 )
-from .widgets.base import WidgetBase  # noqa
 
 if t.TYPE_CHECKING:
     from collections.abc import (
@@ -82,7 +81,7 @@ _LINKED_PROPERTIES: WeakKeyDictionary[type, tuple[str, ...]] = WeakKeyDictionary
 _ESM_SOURCES: dict[str, tuple[int, str]] = {}
 
 # Weak values keep an attached bundle from keeping its Document alive.
-_INLINE_BUNDLES: WeakKeyDictionary[Document, WeakValueDictionary[str, ESMBundle]] = WeakKeyDictionary()
+_INLINE_BUNDLES: WeakKeyDictionary[Document, WeakValueDictionary[tuple, ESMBundle]] = WeakKeyDictionary()
 
 
 class _ESMSpec(t.NamedTuple):
@@ -106,6 +105,11 @@ def _read_esm_source(path: pathlib.Path) -> str:
     source = textwrap.dedent(path.read_text(encoding='utf-8'))
     _ESM_SOURCES[key] = (mtime, source)
     return source
+
+
+@lru_cache(maxsize=16)
+def _inline_bundle_file(path: pathlib.Path, mime: str, mtime_ns: int) -> str:
+    return f'data:{mime};base64,{base64.b64encode(path.read_bytes()).decode("ascii")}'
 
 
 def _is_external(key: str, externals: list[str] | set[str]) -> bool:
@@ -526,7 +530,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
     @classmethod
     def _render_esm(cls, compiled: bool | t.Literal['compiling'] = True, server: bool = False):
-        esm_path = cls._esm_path(compiled=compiled is True)
+        esm_path = cls._esm_path(compiled=compiled)
         if esm_path:
             if esm_path == cls._bundle_path and cls.__module__ in sys.modules and server:
                 # Generate relative path to handle apps served on subpaths
@@ -778,12 +782,18 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                 return esm
         except (OSError, UnicodeError):
             return esm
+        files = {}
+        if issubclass(cls, _BundledJSComponent):
+            for name, mime in cls._bundle_files.items():
+                asset = pathlib.Path(path).parent / name
+                files[name] = _inline_bundle_file(asset, mime, asset.stat().st_mtime_ns)
+        key = (esm, tuple(files.items()))
         bundles = _INLINE_BUNDLES.get(doc)
         if bundles is None:
             _INLINE_BUNDLES[doc] = bundles = WeakValueDictionary()
-        shared = bundles.get(esm)
-        if shared is None or shared.document not in (None, doc) or shared.source != esm:
-            bundles[esm] = shared = ESMBundle(source=esm)
+        shared = bundles.get(key)
+        if shared is None or shared.document not in (None, doc) or shared.source != esm or shared.files != files:
+            bundles[key] = shared = ESMBundle(source=esm, files=files)
         return shared
 
     def _process_event(self, event: Event) -> None:
@@ -1020,6 +1030,7 @@ class _BundledJSComponent(JSComponent):
     __abstract = True
 
     _bundle: t.ClassVar[pathlib.Path]
+    _bundle_files: t.ClassVar[dict[str, str]] = {}
     _esm_css: t.ClassVar[str | None] = None
 
     @classmethod
@@ -1030,9 +1041,16 @@ class _BundledJSComponent(JSComponent):
     @classmethod
     def _resolve_bundle_path(cls):
         bundle = vars(cls._bundle_owner()).get('_bundle')
-        if bundle and bundle.is_file() and not config.autoreload:
+        if bundle and bundle.is_file() and (cls._bundle_files or not config.autoreload):
             return bundle
         return None
+
+    @classmethod
+    def _esm_path(cls, compiled=True):
+        # Browsers cannot resolve esbuild file imports, even in dev mode.
+        if cls._bundle_files and compiled is False:
+            compiled = True
+        return super()._esm_path(compiled)
 
     @classmethod
     def _notebook_bundle_url(cls, esm_path):
@@ -1046,27 +1064,33 @@ class _BundledJSComponent(JSComponent):
         if compiled == 'compiling':
             esm = super()._render_esm(compiled)
             return f'import "{cls._esm_css}"\n' + esm if cls._esm_css else esm
-        if (
-            compiled and not server and cls._bundle_path and
-            cls._bundle.is_relative_to(DIST_DIR) and get_resource_mode() == 'cdn'
-        ):
+        if compiled and not server and get_resource_mode() == 'cdn':
+            bundle = cls._bundle_path
+            if not bundle and state._is_pyodide and cls._bundle_files:
+                # Lite wheels omit compiled assets, but file imports still need esbuild's output.
+                bundle = vars(cls._bundle_owner()).get('_bundle')
             resources = _settings.resources(default='server')
-            if resources != 'inline' and (not config.inline or resources == 'cdn'):
-                return f'{CDN_DIST}{cls._bundle.relative_to(DIST_DIR).as_posix()}'
+            if (
+                bundle and pathlib.Path(bundle).is_relative_to(DIST_DIR) and
+                resources != 'inline' and (not config.inline or resources == 'cdn')
+            ):
+                return f'{CDN_DIST}{pathlib.Path(bundle).relative_to(DIST_DIR).as_posix()}'
         return super()._render_esm(compiled, server)
 
     def _get_properties(self, doc):
         props = super()._get_properties(doc)
-        if not self._bundle_path:
+        cdn = props['esm'].startswith(CDN_DIST)
+        if not (cdn or self._bundle_path):
             return props
         props['class_name'] = self._bundle_owner().__name__
         if props['bundle'] != 'url':
             props['importmap'] = _external_importmap([type(self)])
-            cdn = props['esm'].startswith(CDN_DIST)
             if cdn:
                 props['bundle'] = 'url'
-            if styles := self._bundle_css:
-                props['css_bundle'] = props['esm'].removesuffix('.js') + '.css' if cdn else _read_esm_source(styles[0])
+                if self._esm_css or (self._bundle_path and self._bundle_css):
+                    props['css_bundle'] = props['esm'].removesuffix('.js') + '.css'
+            elif styles := self._bundle_css:
+                props['css_bundle'] = _read_esm_source(styles[0])
         return props
 
 
@@ -1246,3 +1270,8 @@ class AnyWidgetComponent(ReactComponent):
         props = super()._get_properties(doc)
         del props['use_shadow_dom']
         return props
+
+
+# Panes and widgets can themselves subclass JSComponent.
+from .pane.base import PaneBase as PaneBase
+from .widgets.base import WidgetBase as WidgetBase

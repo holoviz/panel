@@ -103,8 +103,15 @@ def esbuild(components, file_loaders, minify, verbose, out):
         extra_args.append('--log-level=debug')
     if any(issubclass(c, ReactComponent) for c in components):
         extra_args.append('--loader:.js=jsx')
-    if file_loaders:
-        extra_args+= [f'--loader:.{loader}=file' for loader in file_loaders]
+    loaders = set(file_loaders or [])
+    assets = [name for c in components if issubclass(c, _BundledJSComponent) for name in c._bundle_files]
+    if assets:
+        # Inline exports look up the same files by name after the build.
+        extra_args.append('--asset-names=[name]')
+        # A file loader for a source extension would also replace the entry point.
+        suffixes = {pathlib.Path(name).suffix[1:] for name in assets}
+        loaders.update(suffixes - {'', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'css', 'json'})
+    extra_args += [f'--loader:.{loader}=file' for loader in sorted(loaders)]
     if minify:
         extra_args.append('--minify')
     if out:
