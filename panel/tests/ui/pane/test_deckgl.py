@@ -137,23 +137,26 @@ def test_deckgl_numpy_geometry_update(page, layer):
         if layer == "PathLayer":
             props = {"getPath": "@@=points", "getColor": [255, 0, 0], "widthMinPixels": 5}
         else:
-            props = {"getPolygon": "@@=points", "getFillColor": [255, 0, 0], "stroked": False}
+            props = {"getPolygon": "@@=points || []", "getFillColor": [255, 0, 0], "stroked": False}
         return {
             "initialViewState": {"latitude": 0, "longitude": 0, "zoom": 4},
             "layers": [{"@@type": layer, "data": [{"points": geometry}], **props}],
         }
 
+    errors = _watch_errors(page)
     pane = DeckGL(spec(-5), width=600, height=300)
     _serve_actions(
         page, pane,
         Move=lambda: pane.param.update(object=spec(5)),
-        Stream=lambda: pane.stream([{"points": square(-5)}], rollover=1),
-        Patch=lambda: pane.patch({"points": [(0, square(5))]}),
+        Stream=lambda: pane.stream([{"points": square(-5)}, {"points": square(-5)}], rollover=2),
+        Patch=lambda: pane.patch({"points": [(0, square(5)), (1, square(5))]}),
+        Slice=lambda: pane.patch({"points": [(slice(0, 2), [None, square(-5)])]}),
     )
     _require_webgl2(page)
 
     def square_on(side):
         red = _red_pixels(page)
+        assert not errors
         left, right = np.hsplit(red, 2)
         square, empty = (left, right) if side == "left" else (right, left)
         assert not empty.any()
@@ -162,7 +165,7 @@ def test_deckgl_numpy_geometry_update(page, layer):
         assert bool(square[150, 185 if side == "left" else 115]) == (layer == "PolygonLayer")
 
     wait_until(lambda: square_on("left"), page, timeout=15000)
-    for action, side in [("Move", "right"), ("Stream", "left"), ("Patch", "right")]:
+    for action, side in [("Move", "right"), ("Stream", "left"), ("Patch", "right"), ("Slice", "left")]:
         page.get_by_role("button", name=action).click()
         wait_until(lambda side=side: square_on(side), page, timeout=15000)
 
@@ -229,6 +232,48 @@ def test_deckgl_saved_camera_keeps_finite_bounds(page):
     wait_until(lambda: _basemap_center(page) == pytest.approx([6.2, 46.03, 11]), page)
     wait_until(lambda: "nw" in pane.view_state, page)
     assert pane.view_state["maxBounds"] == bounds
+
+
+def test_deckgl_saved_camera_survives_layer_update(page):
+    _stub_basemap_style(page)
+    spec = _basemap_spec(-100, 40, 11)
+    layer = dict(_SCATTER_SPEC["layers"][0])
+    spec["layers"] = [layer]
+    pane = DeckGL(spec, view_state={"longitude": 6.2, "latitude": 46.03})
+
+    def recolor():
+        layer["getFillColor"] = [0, 0, 255]
+        pane.param.trigger("object")
+
+    _serve_actions(page, pane, Recolor=recolor)
+    _require_webgl2(page)
+    wait_until(lambda: _red_pixels(page).any(), page)
+    page.get_by_role("button", name="Recolor").click()
+    wait_until(lambda: _blue_pixels(page).any(), page)
+    assert _basemap_center(page) == pytest.approx([6.2, 46.03, 11])
+
+
+def test_deckgl_current_camera_survives_rebuild(page):
+    _stub_basemap_style(page)
+    spec = dict(_SCATTER_SPEC, initialViewState={"longitude": -100, "latitude": 40, "zoom": 3})
+    pane = DeckGL(spec)
+    _serve_actions(
+        page, pane,
+        Move=lambda: pane.param.update(view_state=_SCATTER_SPEC["initialViewState"]),
+        Style=lambda: pane.param.update(map_style="blank"),
+        Tooltips=lambda: pane.param.update(tooltips=False),
+        Interleave=lambda: pane.param.update(interleaved=True),
+    )
+    _require_webgl2(page)
+    wait_until(lambda: _basemap_center(page) == pytest.approx([-100, 40, 3]), page)
+    page.get_by_role("button", name="Move").click()
+    wait_until(lambda: _red_pixels(page).any(), page)
+    for action in ("Style", "Tooltips", "Interleave"):
+        previous = page.locator(".deckgl").element_handle()
+        page.get_by_role("button", name=action).click()
+        previous.wait_for_element_state("hidden")
+        assert _basemap_center(page) == pytest.approx([6.2, 46.03, 11])
+        wait_until(lambda: _red_pixels(page).any(), page)
 
 
 def test_deckgl_controls_keep_camera_on_layer(page):

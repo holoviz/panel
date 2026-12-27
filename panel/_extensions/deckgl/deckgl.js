@@ -420,7 +420,7 @@ export function render({model, view, el}) {
   let destroyed = false
   let renderGeneration = 0
   let currentMapStyleKey = null
-  let currentViewState = cleanViewState(model.initialViewState)
+  let currentViewState = {...withFiniteBounds(model.initialViewState || {}), ...cleanViewState(model.view_state)}
   let syncingViewStateFromClient = false
   let pendingUpdate = false
   let pendingRebuild = false
@@ -705,12 +705,12 @@ export function render({model, view, el}) {
     return {layers, binaryDataByIndex}
   }
 
-  function convertSpec() {
+  function convertSpec(initialViewState = model.initialViewState) {
     const {layers, binaryDataByIndex} = resolveLayers()
     const props = jsonConverter.convert({
       ...(model.spec || {}),
       layers,
-      initialViewState: withFiniteBounds(model.initialViewState || {}),
+      initialViewState: withFiniteBounds(initialViewState || {}),
       onViewStateChange: syncViewState,
       onClick: (event) => emitPick("click", event),
       onHover: hoverCb,
@@ -799,7 +799,7 @@ export function render({model, view, el}) {
     syncViewHandles()
   }
 
-  function buildDeck() {
+  function buildDeck(jumpViewState) {
     renderGeneration += 1
     const gen = renderGeneration
     dispose()
@@ -819,7 +819,7 @@ export function render({model, view, el}) {
 
     jsonConverter = makeConverter()
 
-    const props = convertSpec()
+    const props = convertSpec(jumpViewState ?? currentViewState)
     const getTooltip = makeTooltip(model.tooltips, props.layers)
     const mapStyle = props.mapStyle
     currentMapStyleKey = JSON.stringify(mapStyle ?? null)
@@ -975,7 +975,7 @@ export function render({model, view, el}) {
       pendingJumpViewState = null
       const nextMapStyleKey = JSON.stringify(model.spec?.mapStyle ?? null)
       if (doRebuild || (!deck && !overlay) || nextMapStyleKey !== currentMapStyleKey) {
-        buildDeck()
+        buildDeck(jumpVs)
       } else {
         updateDeck({updateViewState: jumpVs != null})
         if (jumpVs != null && !overlay) {

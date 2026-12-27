@@ -707,11 +707,12 @@ class DeckGL(_BundledJSComponent, Pane):
         # deck.gl needs nested lists of points, but BokehJS turns a nested
         # array into a single flat typed array.
         if isinstance(value, np.ndarray):
+            if value.dtype != object:
+                return value.tolist()
             value = value.tolist()
         if isinstance(value, dict):
             return {k: cls._to_lists(v) for k, v in value.items()}
-        if (isinstance(value, (list, tuple)) and len(value) and
-            isinstance(value[0], (dict, list, tuple, np.ndarray))):
+        if isinstance(value, (list, tuple)) and any(isinstance(v, (dict, list, tuple, np.ndarray)) for v in value):
             return [cls._to_lists(v) for v in value]
         return value
 
@@ -923,10 +924,7 @@ class DeckGL(_BundledJSComponent, Pane):
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         props = super()._get_properties(doc)
-        data = self._deck_properties(doc, [])
-        if self.view_state:
-            data["initialViewState"] = {**(data["initialViewState"] or {}), **self.view_state}
-        props["data"].update(**data)
+        props["data"].update(**self._deck_properties(doc, []))
         props["_data_aliases"] = [
             "layers", "initialViewState", "data_sources", "configuration", "mapbox_api_key", "throttle",
             "click_state", "hover_state", "view_state", ("tooltip", "tooltips"),

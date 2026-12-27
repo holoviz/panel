@@ -781,21 +781,20 @@ def test_fly_to_and_fit_bounds_messages(monkeypatch):
         pane.fit_bounds([1, 2, 3])
 
 
-def test_initial_view_state_from_view_state_param(document, comm):
-    vs = {"longitude": -122.4, "latitude": 37.77, "zoom": 10}
-    pane = DeckGL({"layers": []}, view_state=vs)
-    model = pane.get_root(document, comm=comm)
-    assert model.data.initialViewState == vs
-
-
-def test_saved_view_state_overrides_spec(document, comm):
-    initial = {"longitude": -100, "latitude": 40, "zoom": 3, "pitch": 20}
+@pytest.mark.parametrize("initial", [{}, {"longitude": -100, "latitude": 40, "zoom": 3, "pitch": 20}])
+def test_saved_view_state_does_not_trigger_camera_reset(document, comm, initial):
     saved = {"longitude": 6.2, "latitude": 46.03, "zoom": 11}
     pane = DeckGL({"initialViewState": initial, "layers": []}, view_state=saved)
     model = pane.get_root(document, comm)
+    changes = []
+    model.data.on_change("initialViewState", lambda attr, old, new: changes.append(new))
 
-    assert model.data.initialViewState == {**saved, "pitch": 20}
-    assert initial["zoom"] == 3
+    pane.param.trigger("object")
+    pane.object = {"initialViewState": dict(initial), "layers": [{"data": []}]}
+
+    assert changes == []
+    assert model.data.initialViewState == initial
+    assert model.data.view_state == saved
 
 
 def _path_layer(kind, *paths):
@@ -821,6 +820,19 @@ def test_deckgl_numpy_geometry_edits(document, comm, operation):
         pane.patch({'path': [(slice(0, 1), [rings])]})
 
     assert cds.data['path'][-1] == [ring.tolist() for ring in rings]
+
+
+def test_deckgl_patch_mixed_numpy_geometries(document, comm):
+    path = np.array([[0., 0.], [1., 1.]])
+    pane = DeckGL(_path_layer('records', path, path))
+    model = pane.get_root(document, comm)
+    cds, = model.data.data_sources
+
+    pane.patch({'path': [(slice(0, 2), [None, path])]})
+    assert list(cds.data['path']) == [None, path.tolist()]
+
+    pane.patch({'path': [(0, [1, {'coordinates': path}])]})
+    assert cds.data['path'][0] == [1, {'coordinates': path.tolist()}]
 
 
 @pytest.mark.parametrize('kind', ['records', 'dataframe'])
