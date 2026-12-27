@@ -5,6 +5,7 @@ import os
 import sys
 import typing as t
 
+from collections import defaultdict
 from pathlib import Path
 
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
@@ -48,6 +49,16 @@ def bundle_resources():
         print(f"{GREEN}[PANEL]{RESET} Failed bundling custom model resources", flush=True)
         raise e
 
+def build_component_bundles():
+    sys.path.insert(0, str(BASE_DIR))
+    from panel.compiler import ESM_COMPONENTS
+
+    bundles = defaultdict(list)
+    for component in ESM_COMPONENTS:
+        bundles[component._bundle].append(component)
+    build_bundles(bundles)
+
+
 def build_ui_bundle():
     ui_dir = BASE_DIR / "panel" / "ui"
     # While panel.ui only re-exports components implemented elsewhere there is
@@ -57,7 +68,7 @@ def build_ui_bundle():
         return
 
     sys.path.insert(0, str(BASE_DIR))
-    from panel.io.compile import compile_components, find_module_bundles
+    from panel.io.compile import find_module_bundles
 
     print(f"{GREEN}[PANEL]{RESET} Starting building panel.ui bundle", flush=True)
     try:
@@ -68,6 +79,13 @@ def build_ui_bundle():
         # panel.ui declares no ESM components (yet), so there is nothing to bundle
         print(f"{GREEN}[PANEL]{RESET} No panel.ui components to bundle", flush=True)
         return
+    build_bundles(bundles)
+    print(f"{GREEN}[PANEL]{RESET} Finished building panel.ui bundle", flush=True)
+
+
+def build_bundles(bundles):
+    from panel.io.compile import compile_components
+
     errors = 0
     for bundle, components in bundles.items():
         ret = compile_components(
@@ -85,9 +103,8 @@ def build_ui_bundle():
     reset_stdout()
 
     if errors:
-        print(f"{RED}[PANEL]{RESET} Failed building panel.ui bundle", flush=True)
+        print(f"{RED}[PANEL]{RESET} Failed building component bundle", flush=True)
         sys.exit(1)
-    print(f"{GREEN}[PANEL]{RESET} Finished building panel.ui bundle", flush=True)
 
 def clean_js_version(version):
     version = version.replace("-", "")
@@ -124,5 +141,6 @@ class BuildHook(BuildHookInterface):
         if "PANEL_LITE" not in os.environ:
             build_models()
             bundle_resources()
+            build_component_bundles()
             if "PANEL_SKIP_UI_BUNDLE" not in os.environ:
                 build_ui_bundle()

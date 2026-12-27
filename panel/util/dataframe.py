@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import sys
 import typing as t
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -224,6 +225,23 @@ def row_dict(obj: t.Any, row: int) -> dict[str, t.Any]:
     the row index column.
     """
     return to_narwhals(drop_row_index(obj))[row:row+1].rows(named=True)[0]
+
+
+def is_missing(value: t.Any) -> bool:
+    """
+    Whether the scalar is a missing value, i.e. None, NaN, NaT or NA.
+    """
+    if value is None:
+        return True
+    # pd.NA and pd.NaT can only exist once pandas was imported, and Tabulator
+    # must work on polars or pyarrow data without importing it.
+    pd = sys.modules.get('pandas')
+    if pd is not None and pd.api.types.is_scalar(value):
+        return bool(pd.isna(value))
+    try:
+        return bool(value != value)
+    except (TypeError, ValueError):
+        return False
 
 
 def column_to_numpy(obj: t.Any, column: str) -> np.ndarray:

@@ -1,25 +1,31 @@
 import os
 import re
 
+from concurrent.futures import ThreadPoolExecutor
+from io import StringIO
 from pathlib import Path
+from threading import Event
 from urllib.parse import urljoin
 
 import bokeh
 import pytest
 
 from bokeh.document import Document
-from bokeh.models import ImportedStyleSheet
+from bokeh.models import GlobalImportedStyleSheet, ImportedStyleSheet
+from bokeh.settings import _Unset, settings
 from packaging.version import Version
 
 from panel.config import config, panel_extension as extension
-from panel.custom import JSComponent
+from panel.custom import JSComponent, _BundledJSComponent
 from panel.io.resources import (
     CDN_DIST, DIST_DIR, JS_RESOURCES, JS_VERSION, PANEL_DIR, Resources,
-    bundle_resources, component_resource_path, imported_stylesheet,
-    module_tags, resolve_custom_path, resolve_resource_cdn, resolve_stylesheet,
-    set_resource_mode, stylesheet_scope,
+    bundle_resources, component_resource_path, get_resource_mode,
+    imported_stylesheet, module_tags, resolve_custom_path,
+    resolve_resource_cdn, resolve_stylesheet, set_resource_mode,
+    stylesheet_scope,
 )
 from panel.io.state import set_curdoc, state
+from panel.layout import FloatPanel, GridStack, Swipe
 from panel.models.tabulator import TABULATOR_VERSION
 from panel.theme.native import Native
 from panel.util import edit_readonly
@@ -265,43 +271,220 @@ def test_resources_model_inline(document):
             assert resources.css_raw == [(DIST_DIR / tabulator_cssfile).read_text(encoding='utf-8')]
 
 def test_resources_reactive_html_server(document):
-    resources = Resources(mode='server')
-    with set_resource_mode('server'):
-        with set_curdoc(document):
-            extension('gridstack')
-            assert resources.js_files[-1:] == [
-                'static/extensions/panel/bundled/gridstack/gridstack@7.2.3/dist/gridstack-all.js'
-            ]
-            assert resources.css_files == [
-                f'static/extensions/panel/bundled/gridstack/gridstack@7.2.3/dist/gridstack.min.css?v={JS_VERSION}',
-                f'static/extensions/panel/bundled/gridstack/gridstack@7.2.3/dist/gridstack-extra.min.css?v={JS_VERSION}'
-            ]
+    with set_resource_mode('server'), set_curdoc(document):
+        extension('notifications')
+        resources = Resources(mode='server')
+        base = 'static/extensions/panel/bundled/notificationarea/notyf@3'
+        assert f'{base}/notyf.min.js' in resources.js_files
+        assert f'{base}/notyf.min.css?v={JS_VERSION}' in resources.css_files
+
 
 def test_resources_reactive_html_cdn(document):
-    resources = Resources(mode='cdn')
-    with set_resource_mode('cdn'):
-        with set_curdoc(document):
-            extension('gridstack')
-            assert resources.js_files[-1:] == [
-                f'{CDN_DIST}bundled/gridstack/gridstack@7.2.3/dist/gridstack-all.js'
-            ]
-            assert resources.css_files == [
-                f'{CDN_DIST}bundled/gridstack/gridstack@7.2.3/dist/gridstack.min.css',
-                f'{CDN_DIST}bundled/gridstack/gridstack@7.2.3/dist/gridstack-extra.min.css'
-            ]
+    with set_resource_mode('cdn'), set_curdoc(document):
+        extension('notifications')
+        resources = Resources(mode='cdn')
+        base = f'{CDN_DIST}bundled/notificationarea/notyf@3'
+        assert f'{base}/notyf.min.js' in resources.js_files
+        assert f'{base}/notyf.min.css' in resources.css_files
+
 
 def test_resources_reactive_html_inline(document):
-    resources = Resources(mode='inline')
-    with set_resource_mode('inline'):
-        with set_curdoc(document):
-            extension('gridstack')
-            assert resources.js_raw[-1:] == [
-                (DIST_DIR / 'bundled/gridstack/gridstack@7.2.3/dist/gridstack-all.js').read_text(encoding='utf-8')
-            ]
-            assert resources.css_raw == [
-                (DIST_DIR / 'bundled/gridstack/gridstack@7.2.3/dist/gridstack.min.css').read_text(encoding='utf-8'),
-                (DIST_DIR / 'bundled/gridstack/gridstack@7.2.3/dist/gridstack-extra.min.css').read_text(encoding='utf-8')
-            ]
+    with set_resource_mode('inline'), set_curdoc(document):
+        extension('notifications')
+        resources = Resources(mode='inline')
+        base = DIST_DIR / 'bundled/notificationarea/notyf@3'
+        assert (base / 'notyf.min.js').read_text(encoding='utf-8') in resources.js_raw
+        assert (base / 'notyf.min.css').read_text(encoding='utf-8') in resources.css_raw
+
+
+def test_swipe_server(server_document):
+    model = Swipe().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm == './static/extensions/panel/swipe.bundle.js'
+    assert model.css_bundle is None
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_swipe_save(mode):
+    output = StringIO()
+    Swipe().save(output, resources=mode)
+    html = output.getvalue()
+    assert (f'{CDN_DIST}swipe.bundle.js' in html) == (mode == 'cdn')
+    assert ('swipe-container' in html) == (mode == 'inline')
+    assert 'swipe.bundle.css' not in html
+
+
+def test_floatpanel_server(server_document):
+    extension('floatpanel')
+    model = FloatPanel().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm == './static/extensions/panel/floatpanel.bundle.js'
+    assert model.css_bundle == 'static/extensions/panel/floatpanel.bundle.css'
+    resources = Resources(mode='server')
+    assert not any('jspanel' in url for url in resources.js_files + resources.css_files)
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_floatpanel_save(mode):
+    output = StringIO()
+    FloatPanel().save(output, resources=mode)
+    html = output.getvalue()
+    for suffix in ('js', 'css'):
+        assert (f'{CDN_DIST}floatpanel.bundle.{suffix}' in html) == (mode == 'cdn')
+    assert ('jsPanel-titlebar' in html) == (mode == 'inline')
+    assert 'jspanel4@' not in html
+
+
+@pytest.mark.parametrize('mode', ['server', 'inline'])
+def test_overlapping_server_resource_modes(monkeypatch, mode):
+    monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'cdn')
+    monkeypatch.setattr(settings.resources, '_user_value', _Unset)
+    monkeypatch.setenv('BOKEH_RESOURCES', 'inline')
+    entered, finish = Event(), Event()
+
+    def render():
+        with set_resource_mode('server'):
+            entered.set()
+            assert finish.wait(5)
+            return settings.resources(), get_resource_mode()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with set_resource_mode(mode):
+            future = pool.submit(render)
+            assert entered.wait(5)
+        finish.set()
+        active_modes = future.result()
+    assert settings.resources() == 'inline'
+    assert get_resource_mode() == 'cdn'
+    assert active_modes == ('server', 'server')
+
+
+def test_gridstack_server(server_document):
+    extension('gridstack')
+    model = GridStack().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm == './static/extensions/panel/gridstack.bundle.js'
+    assert model.css_bundle == 'static/extensions/panel/gridstack.bundle.css'
+    resources = Resources(mode='server')
+    assert not any('gridstack' in url for url in resources.js_files + resources.css_files)
+
+
+@pytest.mark.parametrize('layout', [GridStack, FloatPanel])
+def test_bundled_layout_notebook(document, comm, monkeypatch, jupyter_endpoint, layout):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    with config.set(inline=False):
+        model = layout().get_root(document, comm)
+    assert model.bundle == 'url'
+    prefix = f'/panel-preview/static/extensions/panel/{layout.__name__.lower()}.bundle'
+    assert model.esm == f'{prefix}.js'
+    assert model.css_bundle == f'{prefix}.css'
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+@pytest.mark.parametrize('inline', [True, False])
+def test_gridstack_save(mode, inline, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    output = StringIO()
+    with config.set(inline=inline):
+        GridStack().save(output, resources=mode)
+    html = output.getvalue()
+    for suffix in ('js', 'css'):
+        assert (f'{CDN_DIST}gridstack.bundle.{suffix}' in html) == (mode == 'cdn')
+    assert ('--gs-cell-height' in html) == (mode == 'inline')
+    assert 'gridstack@' not in html
+    assert '/panel-preview/static/extensions/panel/gridstack.bundle' not in html
+
+
+@pytest.mark.parametrize('inline', [True, False])
+def test_gridstack_notebook_inline(document, comm, monkeypatch, jupyter_endpoint, inline):
+    monkeypatch.setattr(settings.resources, '_user_value', _Unset)
+    monkeypatch.setenv('BOKEH_RESOURCES', 'inline')
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'cdn')
+    with config.set(inline=inline):
+        model = GridStack().get_root(document, comm)
+    assert model.bundle != 'url'
+    assert model.esm.source == GridStack._bundle.read_text(encoding='utf-8')
+    assert '--gs-cell-height' in model.css_bundle
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_js_only_bundle(document, tmp_path, monkeypatch, mode):
+    monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
+
+    class JSOnly(_BundledJSComponent):
+        _bundle = tmp_path / 'subdir' / 'js-only.bundle.js'
+        _esm_externals = ['shared']
+        _importmap = {'imports': {'shared': 'https://esm.sh/shared', 'local': 'https://esm.sh/local'}}
+        _esm = 'export function render() {}'
+
+    JSOnly._bundle.parent.mkdir()
+    JSOnly._bundle.write_text(JSOnly._esm, encoding='utf-8')
+    assert JSOnly._render_esm('compiling') == JSOnly._esm
+    with set_resource_mode(mode):
+        model = JSOnly().get_root(document)
+    assert model.importmap == {'imports': {'shared': 'https://esm.sh/shared'}}
+    assert model.css_bundle is None
+    if mode == 'cdn':
+        assert model.esm == f'{CDN_DIST}subdir/js-only.bundle.js'
+    else:
+        assert model.esm.source == JSOnly._esm
+
+
+def test_gridstack_notebook_cdn(document, comm, monkeypatch):
+    monkeypatch.delenv('BOKEH_RESOURCES', raising=False)
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', False)
+    monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'cdn')
+    with config.set(inline=False):
+        model = GridStack().get_root(document, comm)
+    assert model.bundle == 'url'
+    assert model.esm == f'{CDN_DIST}gridstack.bundle.js'
+    assert model.css_bundle == f'{CDN_DIST}gridstack.bundle.css'
+
+
+def test_gridstack_subclass_esm(document):
+    class CustomGridStack(GridStack):
+        _esm = 'export function render({el}) { el.textContent = "Custom" }'
+
+    model = CustomGridStack().get_root(document)
+    assert model.bundle is None
+    assert model.esm == CustomGridStack._esm
+
+
+@pytest.mark.parametrize('layout', [GridStack, FloatPanel])
+def test_layout_external_bundle_cdn(document, tmp_path, layout):
+    class ExternalLayout(layout):
+        _bundle = tmp_path / 'external.bundle.js'
+
+    source = 'export function render() {}'
+    ExternalLayout._bundle.write_text(source, encoding='utf-8')
+    with set_resource_mode('cdn'):
+        model = ExternalLayout().get_root(document)
+    assert model.esm.source == source
+    assert model.css_bundle is None
+
+
+def test_floatpanel_source(document, tmp_path):
+    class SourceFloat(FloatPanel):
+        _bundle = tmp_path / 'missing.bundle.js'
+
+    model = SourceFloat().get_root(document)
+    assert model.bundle is None
+    assert 'jspanel4' in model.importmap['imports']
+    sheets = [s for s in model.stylesheets if isinstance(s, ImportedStyleSheet) and 'jspanel.min.css' in s.url]
+    assert {type(s) for s in sheets} == {ImportedStyleSheet, GlobalImportedStyleSheet}
+
+
+def test_gridstack_source(document, tmp_path):
+    class SourceGrid(GridStack):
+        _bundle = tmp_path / 'missing.bundle.js'
+
+    model = SourceGrid().get_root(document)
+    assert model.bundle is None
+    assert model.importmap['imports']['gridstack'].startswith('https://esm.sh/gridstack@14.')
+    assert 'from "gridstack"' in model.esm
+    assert 'gridstack.min.css' in model.css_bundle
+
 
 def test_resources_design_server(document):
     resources = Resources(mode='server')

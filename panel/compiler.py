@@ -16,7 +16,7 @@ import zipfile
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache, partial
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -26,6 +26,9 @@ from urllib3.util import Retry
 
 from .config import config, panel_extension
 from .io.resources import CDN_DIST, RESOURCE_URLS
+from .layout.float import FloatPanel
+from .layout.gridstack import GridStack
+from .layout.swipe import Swipe
 from .reactive import ReactiveHTML
 from .template.base import BasicTemplate
 from .theme import Design
@@ -34,6 +37,7 @@ from .util import _descendents
 BASE_DIR = pathlib.Path(__file__).parent
 BUNDLE_DIR = pathlib.Path(__file__).parent / 'dist' / 'bundled'
 LICENSE_DIR = BUNDLE_DIR / 'licenses'
+ESM_COMPONENTS = (FloatPanel, GridStack, Swipe)
 
 # npm mandates no filename for license text, so each conventional spelling is
 # tried in turn.
@@ -194,10 +198,10 @@ def _license_spec(url):
     """
     The npm release a bundled url was taken from.
     """
-    npm_cdn = config.npm_cdn.rstrip('/') + '/'
-    if url.startswith(npm_cdn):
-        parts = url[len(npm_cdn):].split('/')
-        return '/'.join(parts[:2]) if parts[0].startswith('@') else parts[0]
+    for prefix in (config.npm_cdn.rstrip('/') + '/', 'https://esm.sh/'):
+        if url.startswith(prefix):
+            parts = urlsplit(url[len(prefix):]).path.split('/')
+            return '/'.join(parts[:2]) if parts[0].startswith('@') else parts[0]
     tarball = _NPM_TARBALL_RE.match(url)
     if tarball:
         return f"{tarball['package']}@{tarball['version']}"
@@ -520,6 +524,10 @@ def bundle_models(verbose=False, external=True, download_list=None):
 
     if not external:
         return
+
+    for component in ESM_COMPONENTS:
+        for url in component._importmap.get('imports', {}).values():
+            _register_license(url)
 
     # Extract Model dependencies
     js_files, css_files, resource_files = {}, {}, {}

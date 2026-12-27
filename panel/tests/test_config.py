@@ -262,11 +262,11 @@ def test_extension_repeated_across_documents(extension, monkeypatch):
     with patch('panel.config._descendents', wraps=_descendents) as scan:
         for _ in range(3):
             with set_curdoc(Document()):
-                extension('gridstack', 'tabulator', 'gridstack', apply_signatures=True)
-                extension('tabulator', 'gridstack')
-                assert state._extensions == ['gridstack', 'tabulator']
+                extension('notifications', 'tabulator', 'notifications', apply_signatures=True)
+                extension('tabulator', 'notifications')
+                assert state._extensions == ['notifications', 'tabulator']
         scan.assert_called_once_with(ReactiveHTML, concrete=True)
-    assert extension._loaded_extensions == ['gridstack', 'tabulator']
+    assert extension._loaded_extensions == ['notifications', 'tabulator']
     assert applied == [True] * 6
 
 
@@ -274,24 +274,24 @@ def test_extension_notebook_repeats(extension, monkeypatch, caplog):
     monkeypatch.setattr(builtins, '__IPYTHON__', True, raising=False)
     monkeypatch.setattr(builtins, 'get_ipython', object, raising=False)
     monkeypatch.setattr(bk_settings.simple_ids, 'set_value', lambda value: None)
-    extension('gridstack', 'gridstack')
+    extension('gridstack', 'floatpanel', 'gridstack')
     extension('tabulator', 'gridstack', 'unknown')
     extension('tabulator')
-    assert extension._loaded_extensions == ['gridstack', 'tabulator']
+    assert extension._loaded_extensions == ['gridstack', 'floatpanel', 'tabulator']
     assert 'unknown extension not recognized' in caplog.text
 
 
 def test_extension_restores_registration(extension, monkeypatch):
     from panel.models.tabulator import DataTabulator
 
-    extension('tabulator', 'gridstack')
+    extension('tabulator', 'notifications')
     name = DataTabulator.__qualified_model__
     monkeypatch.delitem(_default_resolver._known_models, name)
     ReactiveHTMLMetaclass._loaded_extensions.clear()
-    extension('tabulator', 'gridstack')
+    extension('tabulator', 'notifications')
     assert _default_resolver.known_models[name] is DataTabulator
-    assert 'gridstack' in ReactiveHTMLMetaclass._loaded_extensions
-    assert extension._loaded_extensions == ['tabulator', 'gridstack']
+    assert 'notifications' in ReactiveHTMLMetaclass._loaded_extensions
+    assert extension._loaded_extensions == ['tabulator', 'notifications']
 
 
 def test_extension_concurrent_model_registration(extension, monkeypatch):
