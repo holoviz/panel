@@ -23,6 +23,10 @@ function options(config) {
     const option = result[key]
     if (!option) continue
     const request = typeof option === "string" ? {[url]: option} : option
+    if (key === "contentAjax") {
+      // jsPanel parses the selector on a private copy of the request.
+      request.urlSelector ??= request.url?.trim().split(/\s+/).slice(1).join(" ")
+    }
     request.done = (response, target) => {
       const html = key === "contentAjax" ? response.responseText : response
       const fragment = DOMPurify.sanitize(html, {RETURN_DOM_FRAGMENT: true})
@@ -61,13 +65,13 @@ export function render({model, el, view}) {
 
   function layout() {
     if (panel?.status !== "normalized") return
-    const parent = view.parent?.model
-    if (panel.parentElement === el && parent) {
-      // Only an auto-sized parent needs a placeholder for the window.
-      const mode = parent.sizing_mode ?? ""
+    if (panel.parentElement === el) {
+      // Embedded roots can also have an auto-sized containing block.
+      const parent = view.parent?.model
+      const mode = parent?.sizing_mode ?? ""
       const rect = panel.getBoundingClientRect()
       for (const axis of ["width", "height"]) {
-        const fixed = parent[axis] != null || mode.endsWith(axis) || mode.endsWith("both")
+        const fixed = parent?.[axis] != null || mode.endsWith(axis) || mode.endsWith("both")
         const size = fixed ? 0 : Math.ceil(rect[axis])
         view.el.style.setProperty(`--float-${axis}`, `${size}px`)
       }
@@ -117,6 +121,7 @@ export function render({model, el, view}) {
 
   function sync() {
     if (this !== panel) return
+    view.el.toggleAttribute("data-minimized", this.status === "minimized")
     if (pendingSize && this.status === "normalized") resize()
     if (!updating && model.status !== this.status) model.status = this.status
   }
@@ -135,6 +140,11 @@ export function render({model, el, view}) {
       headerTitle: clean(model._title), content, theme: model.theme,
       container: model.contained ? el : "window", position: position(),
       contentSize: contentSize(), ...config, onstatuschange: sync, onclosed: sync,
+      onbeforemaximize() {
+        // jsPanel measures its container before firing onstatuschange.
+        view.el.removeAttribute("data-minimized")
+        return true
+      },
       onminimized() {
         document.getElementById(`${this.id}-min`)?.addEventListener("click", activateControl)
       },
@@ -159,6 +169,7 @@ export function render({model, el, view}) {
   function dispose() {
     if (!panel) return
     observer.unobserve(panel)
+    view.el.removeAttribute("data-minimized")
     view.el.style.removeProperty("--float-width")
     view.el.style.removeProperty("--float-height")
     panel.controlbar.removeEventListener("click", activateControl)

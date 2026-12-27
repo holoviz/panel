@@ -8,6 +8,11 @@
   flex: none !important;
 }
 
+:host([data-minimized]) {
+  width: 0 !important;
+  height: 0 !important;
+}
+
 .float-panel {
   position: absolute;
   inset: 0;

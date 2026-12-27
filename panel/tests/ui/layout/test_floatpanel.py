@@ -230,6 +230,15 @@ def test_float_panel_config_content(page, option, nested):
     assert not page.evaluate('window.ranHandler')
 
 
+def test_float_panel_ajax_selector(page):
+    page.route('**/fragment', lambda route: route.fulfill(
+        content_type='text/html', body='<b>Other</b><section><b>Selected</b></section>',
+    ))
+    serve_component(page, FloatPanel(config={'contentAjax': '/fragment section b'}))
+    expect(page.locator('.jsPanel-content')).to_have_text('Selected')
+    expect(page.locator('.jsPanel-content > b')).to_have_text('Selected')
+
+
 def test_float_panel_missing_selector(page):
     page.route('**/fragment', lambda route: route.fulfill(content_type='text/html', body='<b>Loaded</b>'))
     config = {'contentFetch': {'resource': '/fragment', 'urlSelector': 'section'}}
@@ -239,7 +248,7 @@ def test_float_panel_missing_selector(page):
 
 def test_float_panel_invalid_container(page):
     errors = []
-    page.on('pageerror', errors.append)
+    page.on('pageerror', lambda error: errors.append(str(error)))
     panel = FloatPanel('Content', config={'container': '#missing'})
     retry = Button(label='Retry', on_click=lambda _: panel.param.update(config={}))
     messages, _ = serve_component(page, Column(retry, panel, sizing_mode='stretch_both'))
@@ -264,6 +273,22 @@ def test_float_panel_contained_auto_parent(page, params):
     assert window.bounding_box()['height'] >= box['height'] - 1
 
 
+def test_float_panel_contained_root(page, tmp_path):
+    """An embedded root must size its positioned wrapper before maximizing."""
+    filename = tmp_path / 'window.html'
+    FloatPanel('Hello', width=300, height=200).save(filename, resources='inline')
+    page.goto(filename.as_uri())
+    wrapper = page.locator('[data-root-id]')
+    wrapper.evaluate("el => el.style.cssText = 'position: relative; width: 500px'")
+    window = page.locator('.jsPanel')
+    expect(window).to_be_visible()
+    box = window.bounding_box()
+    assert wrapper.bounding_box()['height'] >= box['height'] - 1
+    page.locator('.jsPanel-btn-maximize').click()
+    wait_until(lambda: window.bounding_box()['width'] > box['width'], page)
+    assert window.bounding_box()['height'] >= box['height'] - 1
+
+
 def test_float_panel_contained_small_parent(page):
     panel = FloatPanel('Hello', width=300, height=200, position='center')
     serve_component(page, Column(panel, width=220, height=180))
@@ -280,6 +305,23 @@ def test_float_panel_overlay_does_not_move_siblings(page, params, sizing_mode):
     layout = Column(Spacer(height=20), panel, Spacer(height=20, css_classes=['below']), sizing_mode=sizing_mode)
     serve_component(page, layout)
     assert page.locator('.below').bounding_box()['y'] < 40
+
+
+@pytest.mark.parametrize('restore', ['normalize', 'maximize'])
+def test_float_panel_minimize_in_auto_parent(page, restore):
+    panel = FloatPanel('Content', width=300, height=200, status='minimized')
+    below = Spacer(height=20, css_classes=['below'])
+    serve_component(page, Column(Spacer(height=20), panel, below))
+    replacement = page.locator('.jsPanel-replacement')
+    sibling = page.locator('.below')
+    expect(replacement).to_be_visible()
+    assert sibling.bounding_box()['y'] < 40
+    replacement.locator(f'.jsPanel-btn-{restore}').click()
+    wait_until(lambda: sibling.bounding_box()['y'] > 200, page)
+    assert page.locator('.jsPanel').bounding_box()['height'] >= 200
+    page.locator('.jsPanel-btn-minimize:visible').click()
+    expect(replacement).to_be_visible()
+    wait_until(lambda: sibling.bounding_box()['y'] < 40, page)
 
 
 def test_float_panel_keyboard_controls(page):
