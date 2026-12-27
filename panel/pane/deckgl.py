@@ -169,6 +169,19 @@ class DeckGL(ModelPane):
         return np.asarray(vals)
 
     @classmethod
+    def _to_lists(cls, value):
+        # deck.gl needs nested lists of points, but BokehJS turns a nested
+        # array into a single flat typed array.
+        if isinstance(value, np.ndarray):
+            value = value.tolist()
+        if isinstance(value, dict):
+            return {k: cls._to_lists(v) for k, v in value.items()}
+        if (isinstance(value, (list, tuple)) and len(value) and
+            isinstance(value[0], (dict, list, tuple, np.ndarray))):
+            return [cls._to_lists(v) for v in value]
+        return value
+
+    @classmethod
     def _update_sources(cls, json_data, sources: list[ColumnDataSource]):
         layers = json_data.get('layers', [])
 
@@ -190,6 +203,12 @@ class DeckGL(ModelPane):
                 data = cls._process_data(data)
             else:
                 continue
+
+            for col, values in data.items():
+                if values.dtype == object:
+                    rows = np.empty(len(values), dtype=object)
+                    rows[:] = [cls._to_lists(v) for v in values]
+                    data[col] = rows
 
             key = tuple(sorted(data.keys()))
             existing = source_columns.get(key)
