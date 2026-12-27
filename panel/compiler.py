@@ -518,12 +518,6 @@ def bundle_themes(verbose=False, external=True, download_list=None):
     for design_css in glob.glob(str(BASE_DIR / 'theme' / 'css' / '*.css')):
         shutil.copyfile(design_css, theme_bundle_dir / os.path.basename(design_css))
 
-def register_component_licenses(components):
-    for component in components:
-        for url in component._importmap.get('imports', {}).values():
-            _register_license(url)
-
-
 def bundle_models(verbose=False, external=True, download_list=None):
     for imp in panel_extension._imports.values():
         if imp.startswith('panel.models'):
@@ -532,7 +526,9 @@ def bundle_models(verbose=False, external=True, download_list=None):
     if not external:
         return
 
-    register_component_licenses(ESM_COMPONENTS)
+    for component in ESM_COMPONENTS:
+        for url in component._importmap.get('imports', {}).values():
+            _register_license(url)
 
     # Extract Model dependencies
     js_files, css_files, resource_files = {}, {}, {}

@@ -297,7 +297,12 @@ def test_vizzu_remove_and_restore(page):
     painted_canvas(page)
 
 
-@pytest.mark.parametrize("code", ["target.tooltip = source.value", "target.data.tooltip = source.value", None])
+@pytest.mark.parametrize("code", [
+    "target.tooltip = source.value",
+    "target.data.tooltip = source.value",
+    "target.setv({tooltip: source.value})",
+    None,
+])
 def test_vizzu_jslink(page, code):
     class TooltipSwitch(pn.custom.JSComponent):
         value = param.Boolean()
@@ -324,12 +329,13 @@ def test_vizzu_jslink(page, code):
         page.get_by_role("checkbox").click()
         expect(page.get_by_role("img", name=title, exact=True)).to_be_visible()
         wait_until(lambda title=title: vizzu.config["title"] == title, page)
+        wait_until(lambda title=title: vizzu.tooltip == (title == "On"), page)
 
 
 def test_vizzu_model_callback(page, document):
     vizzu = Vizzu(DATA, config=CONFIG, width=500, height=300)
     widget = pn.widgets.Checkbox(label="Show tooltips")
-    widget.jslink(vizzu, code={"value": "target.tooltip = source.active"})
+    widget.jslink(vizzu, code={"value": "target.setv({tooltip: source.active, name: 'Chart'})"})
     with resources.set_resource_mode("inline"):
         root = pn.Column(widget, vizzu).get_root(document)
     model = root.children[1]
@@ -340,7 +346,7 @@ def test_vizzu_model_callback(page, document):
     page.set_content(file_html(root, INLINE))
     painted_canvas(page)
     page.get_by_role("checkbox").click()
-    expect(page.get_by_role("img", name="Vizzu enabled")).to_be_visible()
+    expect(page.get_by_role("img", name="Chart enabled")).to_be_visible()
 
 
 def test_vizzu_controls(page):

@@ -60,6 +60,17 @@ def test_vizzu_dict_and_dataframe_data(document, comm):
     assert "index" in model_df.data._source.data
 
 
+def test_vizzu_subclass(document):
+    class CustomVizzu(Vizzu):
+        pass
+
+    model = CustomVizzu(DATA).get_root(document)
+    document.add_root(model)
+    assert model.class_name == "Vizzu"
+    assert model.data._source.document is document
+    np.testing.assert_array_equal(model.data._source.data["y"], DATA["y"])
+
+
 def test_vizzu_none_object(document, comm):
     vizzu = Vizzu()
     model = vizzu.get_root(document, comm)

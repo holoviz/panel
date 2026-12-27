@@ -123,7 +123,7 @@ export function render({model, el}) {
   let destroyed = false
   let title = null
 
-  const wasmUrl = model.esm_constants.files?.["cvizzu.wasm"] ?? new URL(wasmFile, import.meta.url).href
+  const wasmUrl = model.esm.files?.["cvizzu.wasm"] ?? new URL(wasmFile, import.meta.url).href
   Vizzu.options({wasmUrl})
   const chart = new Vizzu(container)
 

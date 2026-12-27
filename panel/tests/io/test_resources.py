@@ -26,7 +26,9 @@ from panel.io.resources import (
     stylesheet_scope,
 )
 from panel.io.state import set_curdoc, state
-from panel.layout import FloatPanel, GridStack, Swipe
+from panel.layout import (
+    FloatPanel, GridStack, Row, Swipe,
+)
 from panel.models.tabulator import TABULATOR_VERSION
 from panel.pane import Vizzu
 from panel.theme.native import Native
@@ -80,7 +82,9 @@ def test_module_tags_appends_unlisted_exports():
 def test_render_js_emits_one_tag_per_module(document):
     resources = Resources(mode='cdn')
     with set_resource_mode('cdn'), set_curdoc(document):
-        extension('filedropper', 'perspective', 'vizzu')
+        modules = ('filedropper', 'perspective')
+        extension(*modules)
+        assert set(modules).issubset(extension._loaded_extensions)
         rendered = resources.render_js
         tags = module_tags(resources.js_modules, resources.js_module_exports)
         assert tags
@@ -313,13 +317,29 @@ def test_vizzu_server(server_document, autoreload):
 def test_vizzu_save(mode, monkeypatch, jupyter_endpoint):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     output = StringIO()
-    Vizzu().save(output, resources=mode)
+    Row(Vizzu(), Vizzu()).save(output, resources=mode)
     html = output.getvalue()
     assert (f'{CDN_DIST}vizzu.bundle.js' in html) == (mode == 'cdn')
     wasm = base64.b64encode((DIST_DIR / 'cvizzu.wasm').read_bytes()).decode('ascii')
-    assert (wasm in html) == (mode == 'inline')
+    assert html.count(wasm) == (1 if mode == 'inline' else 0)
     assert '/panel-preview/static/extensions/panel/vizzu.bundle' not in html
     assert 'vizzu@' not in html
+
+
+def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path):
+    monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
+    monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
+    monkeypatch.setattr(Vizzu, '_bundle', tmp_path / 'vizzu.bundle.js')
+
+    class CustomVizzu(Vizzu):
+        pass
+
+    with set_resource_mode('cdn'):
+        model = CustomVizzu().get_root(document)
+    assert model.bundle == 'url'
+    assert model.class_name == 'Vizzu'
+    assert model.esm == f'{CDN_DIST}vizzu.bundle.js'
+    assert not model.importmap
 
 
 def test_vizzu_notebook(document, comm, monkeypatch, jupyter_endpoint):
@@ -331,7 +351,7 @@ def test_vizzu_notebook(document, comm, monkeypatch, jupyter_endpoint):
     assert 'files' not in model.data.esm_constants
 
 
-def test_inline_bundle_files(tmp_path):
+def test_inline_bundle_files(tmp_path, document):
     class Local(_BundledJSComponent):
         _bundle = tmp_path / 'local.bundle.js'
         _bundle_files = {'a.wasm': 'application/wasm', 'b.js': 'text/javascript'}
@@ -342,17 +362,18 @@ def test_inline_bundle_files(tmp_path):
     wasm.write_bytes(b'first')
     (tmp_path / 'b.js').write_bytes(b'js')
     with set_resource_mode('inline'):
-        constants = Local().get_root().data.esm_constants
-        assert constants['title'] == 'Chart'
-        assert constants['files'] == {
+        model = Local().get_root(document)
+        assert model.data.esm_constants == {'title': 'Chart'}
+        assert model.esm.files == {
             'a.wasm': 'data:application/wasm;base64,Zmlyc3Q=',
             'b.js': 'data:text/javascript;base64,anM=',
         }
-        assert Local().get_root().data.esm_constants['files']['a.wasm'] is constants['files']['a.wasm']
+        assert Local().get_root(document).esm is model.esm
+        assert Local().get_root(Document()).esm is not model.esm
         mtime = wasm.stat().st_mtime + 1
         wasm.write_bytes(b'second')
         os.utime(wasm, (mtime, mtime))
-        assert Local().get_root().data.esm_constants['files']['a.wasm'].endswith('c2Vjb25k')
+        assert Local().get_root(document).esm.files['a.wasm'].endswith('c2Vjb25k')
 
 
 def test_swipe_server(server_document):

@@ -2,7 +2,7 @@ import pathlib
 
 import pytest
 
-from panel.custom import ReactiveESM, _shared_importmap
+from panel.custom import ReactiveESM, _BundledJSComponent, _shared_importmap
 from panel.io import compile as compile_module
 from panel.io.compile import (
     compile_components, esbuild, find_module_bundles, generate_project,
@@ -177,6 +177,27 @@ def test_minified_shared_bundle_importmap(tmp_path, external_esm, outfile):
         bundle.write_text(result, encoding='utf-8')
     assert _shared_importmap(bundle, bundle.stat().st_mtime_ns) == external_esm._importmap
     assert 'react/jsx-runtime' in bundle.read_text(encoding='utf-8').split('\n', 1)[1]
+
+
+@pytest.mark.parametrize('extra', [
+    {'lazy.js': 'text/javascript'}, {'theme.css': 'text/css'}, {'LICENSE': 'text/plain'},
+])
+def test_esbuild_preserves_code_loaders(tmp_path, monkeypatch, extra):
+    class Local(_BundledJSComponent):
+        _bundle_files = {'chart.wasm': 'application/wasm', **extra}
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'index.js').write_text(
+        'import url from "./chart.wasm"; import "./theme.css"; export function render() { return url }'
+    )
+    (tmp_path / 'theme.css').write_text('body { color: red }')
+    (tmp_path / 'chart.wasm').write_bytes(b'wasm')
+    bundle = tmp_path / 'dist' / 'chart.js'
+    esbuild([Local], None, False, False, bundle)
+
+    assert 'function render' in bundle.read_text()
+    assert 'color: red' in bundle.with_suffix('.css').read_text()
+    assert (bundle.parent / 'chart.wasm').read_bytes() == b'wasm'
 
 
 def test_esbuild_marks_externals(monkeypatch, external_esm):

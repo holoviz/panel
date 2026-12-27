@@ -8,7 +8,6 @@ import typing as t
 
 from pathlib import Path
 
-import bokeh.core.properties as bp
 import numpy as np
 import param
 
@@ -96,7 +95,7 @@ class Vizzu(_BundledJSComponent, Pane, SyncableData):
         Column names and types passed to Vizzu.""")
 
     # JSComponent requires a parameter for each linked data model property.
-    _source = param.ClassSelector(class_=ColumnDataSource, precedence=-1, doc="""
+    _source = param.ClassSelector(class_=ColumnDataSource, doc="""
         Per-view data source for streaming and patching chart data.""")
 
     _bundle = DIST_DIR / "vizzu.bundle.js"
@@ -293,11 +292,3 @@ class Vizzu(_BundledJSComponent, Pane, SyncableData):
             The callback to run on click events.
         """
         self._event_handlers.append(callback)
-
-
-# A Bokeh Instance keeps the source in the document so stream and patch events reach the browser.
-Vizzu._data_model = type(
-    f"{Vizzu._data_model.__name__}Source",
-    (Vizzu._data_model,),
-    {"_source": bp.Nullable(bp.Instance(ColumnDataSource))},
-)

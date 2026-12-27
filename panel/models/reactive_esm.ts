@@ -7,9 +7,10 @@ import type {StyleSheetLike} from "@bokehjs/core/dom"
 import {ImportedStyleSheet} from "@bokehjs/core/dom"
 import {DOMView} from "@bokehjs/core/dom_view"
 import type {View} from "@bokehjs/core/view"
+import type {HasProps} from "@bokehjs/core/has_props"
 import {Enum} from "@bokehjs/core/kinds"
 import type * as p from "@bokehjs/core/properties"
-import type {Attrs} from "@bokehjs/core/types"
+import type {Attrs, Dict} from "@bokehjs/core/types"
 import type {LayoutDOM} from "@bokehjs/models/layouts/layout_dom"
 import {LayoutDOMView} from "@bokehjs/models/layouts/layout_dom"
 import {isArray} from "@bokehjs/core/util/types"
@@ -844,7 +845,10 @@ export class ReactiveESMView extends HTMLBoxView {
 export const RenderPolicy = Enum("manual", "children")
 
 export namespace ESMBundle {
-  export type Props = Model.Props & {source: p.Property<string>}
+  export type Props = Model.Props & {
+    files: p.Property<Dict<string>>
+    source: p.Property<string>
+  }
 }
 
 export interface ESMBundle extends p.AttrsOf<ESMBundle.Props> {}
@@ -855,7 +859,10 @@ export class ESMBundle extends Model {
   static override __module__ = "panel.models.esm"
 
   static {
-    this.define<ESMBundle.Props>(({Str}) => ({source: [Str, ""]}))
+    this.define<ESMBundle.Props>(({Dict, Str}) => ({
+      files: [Dict(Str), {}],
+      source: [Str, ""],
+    }))
   }
 }
 
@@ -916,6 +923,19 @@ export class ReactiveESM extends HTMLBox {
       set: init_model_setter,
     })
     this.recompile()
+  }
+
+  override setv(attrs: Attrs, options?: HasProps.SetOptions): void {
+    if (!this._data_aliases.length) {
+      return super.setv(attrs, options)
+    }
+    const own: Attrs = {}, aliases: Attrs = {}
+    for (const [name, value] of Object.entries(attrs)) {
+      const target = this.property(name).obj === this.data ? aliases : own
+      target[name] = value
+    }
+    this.data.setv(aliases, options)
+    super.setv(own, options)
   }
 
   override connect_signals(): void {

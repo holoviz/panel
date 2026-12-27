@@ -32,6 +32,8 @@ class ESMEvent(DataEvent):
 
 class ESMBundle(Model):
 
+    files = bp.Dict(bp.String, bp.String)
+
     source = bp.String()
 
 

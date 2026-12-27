@@ -81,7 +81,7 @@ _LINKED_PROPERTIES: WeakKeyDictionary[type, tuple[str, ...]] = WeakKeyDictionary
 _ESM_SOURCES: dict[str, tuple[int, str]] = {}
 
 # Weak values keep an attached bundle from keeping its Document alive.
-_INLINE_BUNDLES: WeakKeyDictionary[Document, WeakValueDictionary[str, ESMBundle]] = WeakKeyDictionary()
+_INLINE_BUNDLES: WeakKeyDictionary[Document, WeakValueDictionary[tuple, ESMBundle]] = WeakKeyDictionary()
 
 
 class _ESMSpec(t.NamedTuple):
@@ -782,12 +782,18 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                 return esm
         except (OSError, UnicodeError):
             return esm
+        files = {}
+        if issubclass(cls, _BundledJSComponent):
+            for name, mime in cls._bundle_files.items():
+                asset = pathlib.Path(path).parent / name
+                files[name] = _inline_bundle_file(asset, mime, asset.stat().st_mtime_ns)
+        key = (esm, tuple(files.items()))
         bundles = _INLINE_BUNDLES.get(doc)
         if bundles is None:
             _INLINE_BUNDLES[doc] = bundles = WeakValueDictionary()
-        shared = bundles.get(esm)
-        if shared is None or shared.document not in (None, doc) or shared.source != esm:
-            bundles[esm] = shared = ESMBundle(source=esm)
+        shared = bundles.get(key)
+        if shared is None or shared.document not in (None, doc) or shared.source != esm or shared.files != files:
+            bundles[key] = shared = ESMBundle(source=esm, files=files)
         return shared
 
     def _process_event(self, event: Event) -> None:
@@ -1058,33 +1064,33 @@ class _BundledJSComponent(JSComponent):
         if compiled == 'compiling':
             esm = super()._render_esm(compiled)
             return f'import "{cls._esm_css}"\n' + esm if cls._esm_css else esm
-        if (
-            compiled and not server and cls._bundle_path and
-            cls._bundle.is_relative_to(DIST_DIR) and get_resource_mode() == 'cdn'
-        ):
+        if compiled and not server and get_resource_mode() == 'cdn':
+            bundle = cls._bundle_path
+            if not bundle and state._is_pyodide and cls._bundle_files:
+                # Lite wheels omit compiled assets, but file imports still need esbuild's output.
+                bundle = vars(cls._bundle_owner()).get('_bundle')
             resources = _settings.resources(default='server')
-            if resources != 'inline' and (not config.inline or resources == 'cdn'):
-                return f'{CDN_DIST}{cls._bundle.relative_to(DIST_DIR).as_posix()}'
+            if (
+                bundle and pathlib.Path(bundle).is_relative_to(DIST_DIR) and
+                resources != 'inline' and (not config.inline or resources == 'cdn')
+            ):
+                return f'{CDN_DIST}{pathlib.Path(bundle).relative_to(DIST_DIR).as_posix()}'
         return super()._render_esm(compiled, server)
 
     def _get_properties(self, doc):
         props = super()._get_properties(doc)
-        if not self._bundle_path:
+        cdn = props['esm'].startswith(CDN_DIST)
+        if not (cdn or self._bundle_path):
             return props
         props['class_name'] = self._bundle_owner().__name__
         if props['bundle'] != 'url':
             props['importmap'] = _external_importmap([type(self)])
-            cdn = props['esm'].startswith(CDN_DIST)
             if cdn:
                 props['bundle'] = 'url'
-            elif self._bundle_files:
-                files = {}
-                for name, mime in self._bundle_files.items():
-                    path = self._bundle.parent / name
-                    files[name] = _inline_bundle_file(path, mime, path.stat().st_mtime_ns)
-                props['data'].esm_constants = {**self._constants, 'files': files}
-            if styles := self._bundle_css:
-                props['css_bundle'] = props['esm'].removesuffix('.js') + '.css' if cdn else _read_esm_source(styles[0])
+                if self._esm_css or (self._bundle_path and self._bundle_css):
+                    props['css_bundle'] = props['esm'].removesuffix('.js') + '.css'
+            elif styles := self._bundle_css:
+                props['css_bundle'] = _read_esm_source(styles[0])
         return props
 
 

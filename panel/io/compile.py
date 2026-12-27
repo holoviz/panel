@@ -108,7 +108,9 @@ def esbuild(components, file_loaders, minify, verbose, out):
     if assets:
         # Inline exports look up the same files by name after the build.
         extra_args.append('--asset-names=[name]')
-        loaders.update(pathlib.Path(name).suffix[1:] for name in assets)
+        # A file loader for a source extension would also replace the entry point.
+        suffixes = {pathlib.Path(name).suffix[1:] for name in assets}
+        loaders.update(suffixes - {'', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'css', 'json'})
     extra_args += [f'--loader:.{loader}=file' for loader in sorted(loaders)]
     if minify:
         extra_args.append('--minify')

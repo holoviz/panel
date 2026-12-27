@@ -49,16 +49,12 @@ def bundle_resources():
         print(f"{GREEN}[PANEL]{RESET} Failed bundling custom model resources", flush=True)
         raise e
 
-def build_component_bundles(lite=False):
+def build_component_bundles():
     sys.path.insert(0, str(BASE_DIR))
-    from panel import compiler
+    from panel.compiler import ESM_COMPONENTS
 
     bundles = defaultdict(list)
-    components = [c for c in compiler.ESM_COMPONENTS if not lite or c._bundle_files]
-    if lite and not (compiler.LICENSE_DIR / "index.json").exists():
-        compiler.register_component_licenses(components)
-        compiler.write_license_index(compiler.bundle_licenses())
-    for component in components:
+    for component in ESM_COMPONENTS:
         bundles[component._bundle].append(component)
     build_bundles(bundles)
 
@@ -144,10 +140,7 @@ class BuildHook(BuildHookInterface):
 
         validate_js_version(self.metadata.version)
 
-        if "PANEL_LITE" in os.environ:
-            # File imports need esbuild even in a source-only Pyodide wheel.
-            build_component_bundles(lite=True)
-        else:
+        if "PANEL_LITE" not in os.environ:
             build_models()
             bundle_resources()
             build_component_bundles()
