@@ -174,7 +174,7 @@ class Debugger(Card):
         sync = 'target.data.setv({terminal_output: source.history}, {sync: false})'
         for prop in ('_ready', 'output'):
             self.terminal.jslink(self.btns, code={prop: sync})
-        self.btns.param.watch(self.terminal.clear, 'clears')
+        self.btns.jslink(self.terminal, code={'clears': 'target._clears += 1'})
         self.terminal.param.watch(self.acknowledge_errors, '_clears')
         self.title = ''
         self.append(Row(f'### {self.name}', HSpacer(), self.btns, sizing_mode='stretch_width', align=('end', 'start')))

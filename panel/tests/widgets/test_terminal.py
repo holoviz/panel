@@ -76,7 +76,7 @@ def test_terminal(document, comm):
     terminal.clear()
 
     assert terminal._clears == model.data._clears == 1
-    assert model.data._output[1:] == (True, '')
+    assert model.data._output[-2:] == (True, '')
     assert terminal.output == ""
 
     model2 = terminal.get_root(document, comm)
@@ -207,10 +207,10 @@ def test_incremental_output_patches(document):
         terminal.write('abc')
         assert len(events) == 1
         assert events[0].attr == '_output'
-        assert events[0].new[1:] == (False, 'abc')
+        assert events[0].new[-2:] == (False, 'abc')
         assert model.data.history == terminal.output
     terminal.output = 'hi'
-    assert model.data._output[1:] == (True, 'hi')
+    assert model.data._output[-2:] == (True, 'hi')
     assert model.data.history == 'hi'
 
 
@@ -228,7 +228,7 @@ def test_writes_do_not_rescan_history(document):
     model.data._ready = True
     for _ in range(3):
         terminal.write(' more')
-        assert model.data._output[1:] == (False, ' more')
+        assert model.data._output[-2:] == (False, ' more')
 
 
 def test_assignment_resets_queued_append(document):
@@ -240,10 +240,10 @@ def test_assignment_resets_queued_append(document):
     with patch.object(terminal, '_update_model') as queued:
         terminal.output = 'old prefix'
     terminal.write(' more')
-    assert model.data._output[1:] == (True, 'old prefix more')
+    assert model.data._output[-2:] == (True, 'old prefix more')
     terminal._update_model(*queued.call_args.args)
     assert model.data.history == 'old prefix more'
-    assert model.data._output[1:] == (False, '')
+    assert model.data._output[-2:] == (False, '')
 
 
 def test_subclass_constants(document):
@@ -328,7 +328,7 @@ def test_delayed_write_after_clear(document):
     terminal.write('after clear')
     terminal._update_model(*queued.call_args.args)
     assert model.data.history == terminal.output == 'after clear'
-    assert 'history' not in model.data._output[2]
+    assert 'history' not in model.data._output[-1]
 
 
 def test_write_to_console(monkeypatch):
@@ -344,7 +344,25 @@ def test_clear_counter_resets_history(document):
     model = terminal.get_root(document)
     terminal._clears += 1
     assert terminal.output == model.data.history == ''
-    assert model.data._output[1:] == (True, '')
+    assert model.data._output[-2:] == (True, '')
+
+
+def test_client_clear_only_notifies_other_sessions(document):
+    terminal = Terminal('message')
+    other = Document()
+    first, second = terminal.get_root(document), terminal.get_root(other)
+    document.add_root(first)
+    other.add_root(second)
+    first.data._ready = second.data._ready = True
+    events = []
+    document.on_change(events.append)
+    with set_curdoc(document):
+        first.data._clears += 1
+    assert terminal.output == first.data.history == second.data.history == ''
+    assert [event.attr for event in events] == ['_clears']
+    assert second.data._output[-2:] == (True, '')
+    terminal.write('next')
+    assert first.data._output[-2:] == second.data._output[-2:] == (False, 'next')
 
 
 def test_terminal_writes_are_not_combined_away_by_a_hold(document):
@@ -356,11 +374,11 @@ def test_terminal_writes_are_not_combined_away_by_a_hold(document):
     document.hold('combine')
     terminal.write('first ')
     terminal.write('second')
-    assert model.data._output[2] == 'first second'
+    assert model.data._output[-1] == 'first second'
     document.unhold()
 
     terminal.write('third')
-    assert model.data._output[2] == 'third'
+    assert model.data._output[-1] == 'third'
     assert terminal.output == 'first secondthird'
 
 
@@ -375,7 +393,7 @@ def test_terminal_history_is_separate_from_incremental_output(document):
     model.data._ready = True
     for _ in range(2):
         terminal.write('next\n')
-        assert model.data._output[2] == 'next\n'
+        assert model.data._output[-1] == 'next\n'
         assert model.data.history == terminal.output
     assert model.data.history == 'initial\nbefore model\nnext\nnext\n'
 
@@ -383,7 +401,7 @@ def test_terminal_history_is_separate_from_incremental_output(document):
     assert model.data.history == ''
 
     terminal.write('after clear\n')
-    assert model.data.history == model.data._output[2] == 'after clear\n'
+    assert model.data.history == model.data._output[-1] == 'after clear\n'
 
 
 def test_terminal_held_output_check_while_other_sessions_render():
@@ -442,8 +460,8 @@ def test_hold_is_local_to_each_document():
     held.hold('combine')
     terminal.write('one')
     terminal.write('two')
-    assert first.data._output[2] == 'onetwo'
-    assert second.data._output[2] == 'two'
+    assert first.data._output[-1] == 'onetwo'
+    assert second.data._output[-1] == 'two'
     held.unhold()
 
 

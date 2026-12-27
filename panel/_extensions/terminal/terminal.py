@@ -56,8 +56,8 @@ class Terminal(_BundledJSComponent, Widget):
 
     _clears = param.Integer(default=0)
 
-    # Sequence number, replace flag and text. Identical writes must still fire.
-    _output = param.Tuple(default=(0, False, ''))
+    # The clear counter pairs a reset with its patch even under hold('combine').
+    _output = param.Tuple(default=(0, 0, False, ''))
 
     _ready = param.Boolean(default=False)
 
@@ -103,6 +103,7 @@ class Terminal(_BundledJSComponent, Widget):
         props = super()._get_properties(doc)
         data = props["data"]
         data._output_generation = generation
+        data._output = (0, self._clears, False, '')
         data.history = props.pop('history', '')
         props['_data_aliases'] = ['ncols', 'nrows', 'options', 'output', 'history', '_clears']
         if not self._bundle_path:
@@ -153,7 +154,7 @@ class Terminal(_BundledJSComponent, Widget):
             data = model.data
             generation = self._output_generation
             output = self.output
-            seq, replace, pending = data._output
+            seq, clears, replace, pending = data._output
             # Loading modules and detached tabs may only receive the last patch.
             if not data._ready or model.document is None or data._output_generation != generation:
                 replace, chunk = True, output
@@ -164,9 +165,15 @@ class Terminal(_BundledJSComponent, Widget):
                 else:
                     replace = False
             # Keep snapshots current without sending the transcript on each write.
-            apply_changes_without_dispatch(doc, data, {'history': output})
+            patch = (seq + 1, self._clears, replace, chunk)
+            snapshot = {'history': output}
+            if not output and clears != self._clears == data._clears:
+                # Echoing a browser clear would erase subsequent local writes.
+                snapshot['_output'] = patch
+            else:
+                msg['_output'] = patch
+            apply_changes_without_dispatch(doc, data, snapshot)
             data._output_generation = generation
-            msg['_output'] = (seq + 1, replace, chunk)
         super()._update_model(events, msg, root, model, doc, comm)
 
     def _has_held_output(self, model=None):

@@ -6,16 +6,26 @@ import { WebLinksAddon } from "@xterm/addon-web-links"
 export function initialize({model}) {
   const data = model.data
   function update() {
-    const [, replace, chunk] = data._output
+    const [, , replace, chunk] = data._output
     const history = replace ? chunk : data.history + chunk
     // Legacy callbacks read the last write from output, even for repeated text.
     data.setv({history, output: chunk}, {sync: false, check_eq: false})
   }
+  function clear() {
+    // A held server patch can arrive before its clear counter.
+    if (data._clears !== data._output[1]) {
+      data.setv({history: "", output: ""}, {sync: false, check_eq: false})
+    }
+  }
   if (!data._output[0]) data.setv({output: data.history}, {sync: false})
   else if (!data._ready) update()
   data.properties._output.change.connect(update)
+  data.properties._clears.change.connect(clear)
   data._ready = true
-  return () => data.properties._output.change.disconnect(update)
+  return () => {
+    data.properties._output.change.disconnect(update)
+    data.properties._clears.change.disconnect(clear)
+  }
 }
 
 export function render({model, el, view}) {
@@ -78,8 +88,11 @@ export function render({model, el, view}) {
   }
   write(model.history)
   let sequence = model._output[0]
+  model.on("_clears", () => {
+    if (model._clears !== model._output[1]) term.write("\x1bc")
+  })
   model.on("output", () => {
-    const [seq, replace] = model._output
+    const [seq, , replace] = model._output
     // Queue resets behind pending writes, but not for direct JS writes.
     if (seq !== sequence && replace) term.write("\x1bc")
     sequence = seq

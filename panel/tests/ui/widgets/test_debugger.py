@@ -87,3 +87,9 @@ def test_download_before_first_render(page, tmp_path):
     with page.expect_download(timeout=5000) as pending:
         page.get_by_role('button', name='Save logs').click()
     assert pending.value.path().read_text() == 'before render  \n'
+    expect(page.locator('.xterm-rows')).to_contain_text('before render')
+    page.get_by_role('button', name='Acknowledge logs and clear').click()
+    expect(page.locator('.xterm-rows')).not_to_contain_text('before render')
+    with page.expect_download(timeout=5000) as pending:
+        page.get_by_role('button', name='Save logs').click()
+    assert pending.value.path().read_text() == ''

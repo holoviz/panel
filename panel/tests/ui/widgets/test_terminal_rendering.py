@@ -129,7 +129,7 @@ def test_reset_replacement_and_held_output(page):
     _assert_terminal_text(page, 'hi!')
     assert page.evaluate("""() => {
       const model = [...Bokeh.documents[0].all_models].find(m => m.class_name === 'Terminal')
-      return [model.history, model.output, ...model.data._output.slice(1)]
+      return [model.history, model.output, ...model.data._output.slice(-2)]
     }""") == ['hi!', '!', False, '!']
 
 
@@ -170,6 +170,19 @@ def test_terminal_js_callbacks(page):
     _assert_terminal_text(page, 'start start 18')
 
 
+def test_terminal_js_clear_then_write(page):
+    terminal = Terminal('old')
+    button = pn.widgets.Button(label='Reset')
+    button.js_on_click(args={'target': terminal}, code="target._clears += 1; target.output = 'fresh'")
+    append = pn.widgets.Button(label='Append', on_click=lambda _: terminal.write('!'))
+    serve_component(page, pn.Column(button, append, terminal))
+    _assert_terminal_text(page, 'old')
+    page.get_by_role('button', name='Reset').click()
+    wait_until(lambda: terminal.output == '', page)
+    page.get_by_role('button', name='Append').click()
+    _assert_terminal_text(page, 'fresh!')
+
+
 def test_profile_and_console_output(page, panel_ui, monkeypatch):
     monkeypatch.setattr(sys.modules['panel.io.profile'], 'render_memray', lambda *args: ('Allocation tree', ''))
     stream = StringIO()
@@ -191,8 +204,13 @@ def test_profile_and_console_output(page, panel_ui, monkeypatch):
 def test_inline_export_with_amd_loader(page, tmp_path):
     """#7086 and #7877: inline JS works with an AMD host and no xterm globals."""
     filename = tmp_path / 'terminal.html'
+    terminal = Terminal('offline', width=400, height=200)
+    mirror = pn.widgets.TextInput(label='Transcript')
+    terminal.jslink(mirror, output='value')
+    clear = pn.widgets.Button(label='Clear')
+    clear.js_on_click(args={'target': terminal}, code='target._clears += 1')
     with pn.config.set(inline=True):
-        Terminal('offline', width=400, height=200).save(str(filename), resources=INLINE)
+        pn.Column(clear, mirror, terminal).save(str(filename), resources=INLINE)
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.add_init_script("window.define = () => {throw Error('anonymous AMD module')}; window.define.amd = {}")
@@ -200,6 +218,10 @@ def test_inline_export_with_amd_loader(page, tmp_path):
     page.goto(filename.as_uri())
     expect(page.locator('.xterm')).to_be_visible()
     _assert_terminal_text(page, 'offline')
+    expect(page.get_by_label('Transcript')).to_have_value('offline')
+    page.get_by_role('button', name='Clear').click()
+    _assert_terminal_text(page, '')
+    expect(page.get_by_label('Transcript')).to_have_value('')
     assert not errors
 
 
