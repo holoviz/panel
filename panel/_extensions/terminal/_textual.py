@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from threading import get_ident
+
 from textual._xterm_parser import XTermParser
 from textual.driver import Driver
 from textual.events import Resize
@@ -11,6 +13,7 @@ class PanelDriver(Driver):
 
     def __init__(self, app, /, **kwargs):
         super().__init__(app, **kwargs)
+        self._loop_thread = get_ident()
         self._terminal = app.__panel__._terminal
         self._input_watcher = self._size_watcher = self._tick = None
 
@@ -19,6 +22,11 @@ class PanelDriver(Driver):
         self.send_message(Resize(size, size))
 
     def _process_input(self, event):
+        if get_ident() != self._loop_thread:
+            self._loop.call_soon_threadsafe(self._process_input, event)
+            return
+        if self._input_watcher is None:
+            return
         for message in self._parser.feed(event.new):
             self.process_message(message)
         # Escape by itself is only a key once the parser's timeout expires.
@@ -40,6 +48,9 @@ class PanelDriver(Driver):
         self._resize()
 
     def disable_input(self):
+        if get_ident() != self._loop_thread:
+            self._loop.call_soon_threadsafe(self.disable_input)
+            return
         if self._tick is not None:
             self._tick.cancel()
             self._tick = None

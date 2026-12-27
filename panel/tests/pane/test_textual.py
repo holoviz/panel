@@ -119,6 +119,30 @@ async def test_exited_app_stays_stopped_on_resize_and_remount(document):
     await async_wait_until(lambda: pane._running_app is None)
 
 
+async def test_driver_input_from_worker_thread():
+    app = pytest.importorskip('textual.app').App()
+    from panel.pane._textual import PanelDriver
+
+    app.__panel__ = pane = Textual(app)
+    driver = PanelDriver(app)
+    driver.send_message = Mock()
+    keys = []
+    driver.process_message = lambda message: keys.append(message.key)
+    loop = asyncio.get_running_loop()
+    debug = loop.get_debug()
+    driver.start_application_mode()
+    try:
+        loop.set_debug(True)
+        for key in ('x', '\x1b'):
+            await asyncio.to_thread(pane._terminal._handle_msg, {'key': key})
+        await async_wait_until(lambda: keys == ['x', 'escape'])
+        await asyncio.to_thread(driver.disable_input)
+        await async_wait_until(lambda: driver._tick is None)
+    finally:
+        loop.set_debug(debug)
+        driver.stop_application_mode()
+
+
 async def test_driver_escape_and_disable_during_keypress():
     app = pytest.importorskip('textual.app').App()
     from panel.pane._textual import PanelDriver
