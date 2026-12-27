@@ -2521,9 +2521,12 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
 
     def _init_params(self) -> dict[str, t.Any]:
         ignored = list(Reactive.param)
+        literal_children = set()
         for child in self._parser.children.values():
             if self._child_config.get(child) != 'literal':
                 ignored.append(child)
+            else:
+                literal_children.add(child)
         params = {
             p : getattr(self, p) for p in list(Layoutable.param)
             if getattr(self, p) is not None and p != 'name'
@@ -2538,7 +2541,7 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
                 (isinstance(v, Viewable) and not isinstance(pobj, param.ClassSelector))
             ):
                 continue
-            if isinstance(v, str):
+            if isinstance(v, str) and k in literal_children:
                 v = HTML_SANITIZER.clean(v)
             data_params[k] = v
             if isinstance(pobj, param.Event):
@@ -2803,6 +2806,8 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
             if prop in child_params:
                 new_children[prop] = prop
                 if self._child_config.get(prop) == 'literal':
+                    # Literal children are rendered via innerHTML by the
+                    # frontend, while other values are escaped on interpolation.
                     data_msg[prop] = HTML_SANITIZER.clean(v)
                 elif prop in model.data.properties():
                     data_msg[prop] = v
@@ -2836,8 +2841,6 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
                 else:
                     v = create_linked_datamodel(v, root)
                 data_msg[prop] = v
-            elif isinstance(v, str):
-                data_msg[prop] = HTML_SANITIZER.clean(v)
             else:
                 data_msg[prop] = v
         if new_children:
