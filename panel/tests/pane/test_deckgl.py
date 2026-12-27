@@ -323,6 +323,23 @@ def test_deckgl_update_layer_columns(document, comm):
     assert np.array_equal(cds.data["c"], np.array([1, 3]))
 
 
+def test_deckgl_source_change_sees_updated_accessor(document):
+    pane = DeckGL({"layers": [{"data": [{"a": 1}], "getRadius": "@@=a"}]})
+    model = pane.get_root(document)
+    document.add_root(model)
+    cds, = model.data.data_sources
+    accessors = []
+
+    def record_accessor(event):
+        if event.model is cds:
+            accessors.append(model.data.layers[0]["getRadius"])
+
+    document.on_change(record_accessor)
+    pane.object = {"layers": [{"data": [{"b": 2}], "getRadius": "@@=b"}]}
+
+    assert accessors == ["@@=b"]
+
+
 def test_deckgl_append_layer(document, comm):
     layer = {"data": [{"a": 1, "b": 2}, {"a": 3, "b": 7}]}
     pane = DeckGL({"layers": [layer]})
@@ -613,6 +630,35 @@ def test_binary_layer_attributes(document, comm):
     assert np.array_equal(cds.data["getRadius"], new_radii)
 
 
+def test_stream_binary_attributes(document, comm):
+    data = {"attributes": {
+        "getPosition": np.array([[1, 2]], dtype=np.float32),
+        "getFillColor": np.array([[255, 0, 0, 255]], dtype=np.uint8),
+        "getRadius": np.array([10], dtype=np.float32),
+    }}
+    pane = DeckGL({"layers": [{"data": data}]})
+    model = pane.get_root(document, comm)
+    cds, = model.data.data_sources
+
+    pane.stream({
+        "getPosition": np.array([[3, 4], [5, 6]]),
+        "getFillColor": np.array([0, 255, 0, 255, 0, 0, 255, 255]),
+        "getRadius": [20, 30],
+    }, rollover=2)
+
+    np.testing.assert_array_equal(cds.data["getPosition"], [[3, 4], [5, 6]])
+    np.testing.assert_array_equal(cds.data["getFillColor"], [[0, 255, 0, 255], [0, 0, 255, 255]])
+    np.testing.assert_array_equal(cds.data["getRadius"], [20, 30])
+    assert cds.data["getPosition"].dtype == np.float32
+    assert cds.data["getFillColor"].dtype == np.uint8
+
+    with pytest.raises(ValueError, match="all existing binary attributes"):
+        pane.stream({"getRadius": [40]})
+    with pytest.raises(ValueError, match="same length"):
+        pane.stream({"getPosition": [[7, 8]], "getFillColor": [[0, 0, 0, 0]], "getRadius": [40, 50]})
+    np.testing.assert_array_equal(cds.data["getRadius"], [20, 30])
+
+
 def test_stream_and_patch_by_index_and_id(document, comm):
     pane = DeckGL(
         {
@@ -742,9 +788,39 @@ def test_initial_view_state_from_view_state_param(document, comm):
     assert model.data.initialViewState == vs
 
 
+def test_saved_view_state_overrides_spec(document, comm):
+    initial = {"longitude": -100, "latitude": 40, "zoom": 3, "pitch": 20}
+    saved = {"longitude": 6.2, "latitude": 46.03, "zoom": 11}
+    pane = DeckGL({"initialViewState": initial, "layers": []}, view_state=saved)
+    model = pane.get_root(document, comm)
+
+    assert model.data.initialViewState == {**saved, "pitch": 20}
+    assert initial["zoom"] == 3
+
+
 def _path_layer(kind, *paths):
     data = [{'path': path} for path in paths]
     return {'layers': [{'data': pd.DataFrame(data) if kind == 'dataframe' else data}]}
+
+
+@pytest.mark.parametrize('operation', ['stream', 'array', 'patch', 'slice'])
+def test_deckgl_numpy_geometry_edits(document, comm, operation):
+    path = np.array([[0., 0.], [1., 1.]])
+    pane = DeckGL(_path_layer('records', path))
+    model = pane.get_root(document, comm)
+    cds, = model.data.data_sources
+    rings = [path, path + 1]
+
+    if operation == 'stream':
+        pane.stream([{'path': rings}])
+    elif operation == 'array':
+        pane.stream({'path': np.array([rings])})
+    elif operation == 'patch':
+        pane.patch({'path': [(0, rings)]})
+    else:
+        pane.patch({'path': [(slice(0, 1), [rings])]})
+
+    assert cds.data['path'][-1] == [ring.tolist() for ring in rings]
 
 
 @pytest.mark.parametrize('kind', ['records', 'dataframe'])

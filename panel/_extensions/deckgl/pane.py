@@ -715,6 +715,14 @@ class DeckGL(_BundledJSComponent, Pane):
             return [cls._to_lists(v) for v in value]
         return value
 
+    @classmethod
+    def _normalize_columns(cls, columns: dict[str, np.ndarray]) -> None:
+        for col, values in columns.items():
+            if values.dtype == object:
+                rows = np.empty(len(values), dtype=object)
+                rows[:] = [cls._to_lists(v) for v in values]
+                columns[col] = rows
+
     @staticmethod
     def _columns_equal(left: t.Any, right: t.Any) -> bool:
         try:
@@ -760,11 +768,7 @@ class DeckGL(_BundledJSComponent, Pane):
             else:
                 continue
 
-            for col, values in columns.items():
-                if values.dtype == object:
-                    rows = np.empty(len(values), dtype=object)
-                    rows[:] = [cls._to_lists(v) for v in values]
-                    columns[col] = rows
+            cls._normalize_columns(columns)
 
             key = tuple(sorted(str(k) for k in columns.keys()))
             existing = source_columns.get(key)
@@ -920,8 +924,8 @@ class DeckGL(_BundledJSComponent, Pane):
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         props = super()._get_properties(doc)
         data = self._deck_properties(doc, [])
-        if not data["initialViewState"] and self.view_state:
-            data["initialViewState"] = dict(self.view_state)
+        if self.view_state:
+            data["initialViewState"] = {**(data["initialViewState"] or {}), **self.view_state}
         props["data"].update(**data)
         props["_data_aliases"] = [
             "layers", "initialViewState", "data_sources", "configuration", "mapbox_api_key", "throttle",
@@ -941,11 +945,8 @@ class DeckGL(_BundledJSComponent, Pane):
             return
         doc = model.document
         data_model = model.data  # type: ignore[attr-defined]
-        updates = self._deck_properties(doc, list(data_model.data_sources))
-        if doc is not None:
-            with hold(doc):
-                data_model.update(**updates)
-        else:
+        with hold(doc):
+            updates = self._deck_properties(doc, list(data_model.data_sources))
             data_model.update(**updates)
 
     def _process_event(self, event: Event) -> None:
@@ -1164,6 +1165,9 @@ class DeckGL(_BundledJSComponent, Pane):
             stream_dict = {}
             for k, v in new_data.items():
                 if isinstance(v, np.ndarray):
+                    current = existing_data.get(k)
+                    if v.ndim > 1 and isinstance(current, np.ndarray) and current.dtype == object:
+                        v = cls._to_array(list(v))
                     stream_dict[str(k)] = v
                 elif isinstance(v, (list, tuple)):
                     stream_dict[str(k)] = cls._to_array(list(v))
@@ -1184,7 +1188,29 @@ class DeckGL(_BundledJSComponent, Pane):
             stream_dict["index"] = np.arange(cur_len, cur_len + n_new)
         elif "index" not in existing_keys and "index" in stream_dict:
             stream_dict = {k: v for k, v in stream_dict.items() if k != "index"}
+        cls._normalize_columns(stream_dict)
         return stream_dict
+
+    @staticmethod
+    def _stream_binary(cds: ColumnDataSource, updates: dict[str, t.Any], rollover: int | None) -> None:
+        # Bokeh's stream only accepts 1D columns, but binary attributes have one vector per row.
+        if updates.keys() != cds.data.keys():
+            raise ValueError("Must stream updates to all existing binary attributes.")
+        columns = {}
+        for name, column in cds.data.items():
+            current = np.asarray(column)
+            values = updates[name]
+            if values.dtype == object:
+                values = values.tolist()
+            rows = np.asarray(values, dtype=current.dtype)
+            if rows.ndim == 1 and current.ndim == 2:
+                rows = rows.reshape(-1, current.shape[1])
+            columns[name] = np.concatenate((current, rows))
+        if len({len(column) for column in columns.values()}) != 1:
+            raise ValueError("All streaming column updates must be the same length.")
+        if rollover is not None:
+            columns = {name: col[max(0, len(col) - rollover):] for name, col in columns.items()}
+        cds.data = columns
 
     def _apply_to_models(self, fn: Callable[[Model], None]) -> None:
         for ref, (model, _) in self._models.copy().items():
@@ -1222,7 +1248,11 @@ class DeckGL(_BundledJSComponent, Pane):
         def _do_stream(model: Model) -> None:
             cds = self._resolve_layer_source(model, layer)
             stream_dict = self._coerce_stream_data(new_data, cds.data)
-            if stream_dict:
+            if not stream_dict:
+                return
+            if any(isinstance(col, np.ndarray) and col.ndim == 2 for col in cds.data.values()):
+                self._stream_binary(cds, stream_dict, rollover)
+            else:
                 cds.stream(stream_dict, rollover=rollover)
 
         self._apply_to_models(_do_stream)
@@ -1245,6 +1275,11 @@ class DeckGL(_BundledJSComponent, Pane):
         """
         def _do_patch(model: Model) -> None:
             cds = self._resolve_layer_source(model, layer)
-            cds.patch(patch_value)
+            patches = dict(patch_value)
+            for col, edits in patch_value.items():
+                current = cds.data.get(col)
+                if isinstance(current, np.ndarray) and current.dtype == object:
+                    patches[col] = [(index, self._to_lists(value)) for index, value in edits]
+            cds.patch(patches)
 
         self._apply_to_models(_do_patch)

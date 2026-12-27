@@ -128,9 +128,12 @@ def test_deckgl_path_layer_equal_length_paths_issue_3953(page):
 @pytest.mark.parametrize("layer", ["PathLayer", "PolygonLayer"])
 def test_deckgl_numpy_geometry_update(page, layer):
     """NumPy paths and rings must retain their corners on the wire (#9522)."""
-    def spec(offset):
+    def square(offset):
         corners = np.array([[-2., -2.], [2., -2.], [2., 2.], [-2., 2.], [-2., -2.]])
-        geometry = corners + [offset, 0]
+        return corners + [offset, 0]
+
+    def spec(offset):
+        geometry = square(offset)
         if layer == "PathLayer":
             props = {"getPath": "@@=points", "getColor": [255, 0, 0], "widthMinPixels": 5}
         else:
@@ -141,7 +144,12 @@ def test_deckgl_numpy_geometry_update(page, layer):
         }
 
     pane = DeckGL(spec(-5), width=600, height=300)
-    _serve_actions(page, pane, Move=lambda: pane.param.update(object=spec(5)))
+    _serve_actions(
+        page, pane,
+        Move=lambda: pane.param.update(object=spec(5)),
+        Stream=lambda: pane.stream([{"points": square(-5)}], rollover=1),
+        Patch=lambda: pane.patch({"points": [(0, square(5))]}),
+    )
     _require_webgl2(page)
 
     def square_on(side):
@@ -154,8 +162,9 @@ def test_deckgl_numpy_geometry_update(page, layer):
         assert bool(square[150, 185 if side == "left" else 115]) == (layer == "PolygonLayer")
 
     wait_until(lambda: square_on("left"), page, timeout=15000)
-    page.get_by_role("button", name="Move").click()
-    wait_until(lambda: square_on("right"), page, timeout=15000)
+    for action, side in [("Move", "right"), ("Stream", "left"), ("Patch", "right")]:
+        page.get_by_role("button", name=action).click()
+        wait_until(lambda side=side: square_on(side), page, timeout=15000)
 
 
 def _basemap_center(page):
@@ -207,6 +216,54 @@ def test_deckgl_basemap_starts_at_initial_view_state(page):
     _require_webgl2(page)
 
     wait_until(lambda: _basemap_center(page) == pytest.approx([-100, 40, 3]), page)
+
+
+def test_deckgl_saved_camera_keeps_finite_bounds(page):
+    _stub_basemap_style(page)
+    bounds = [[5, 45], [7, 47]]
+    saved = {**_SCATTER_SPEC["initialViewState"], "maxBounds": bounds}
+    pane = DeckGL(_basemap_spec(-100, 40, 3), view_state=saved)
+    serve_component(page, pane)
+    _require_webgl2(page)
+
+    wait_until(lambda: _basemap_center(page) == pytest.approx([6.2, 46.03, 11]), page)
+    wait_until(lambda: "nw" in pane.view_state, page)
+    assert pane.view_state["maxBounds"] == bounds
+
+
+def test_deckgl_controls_keep_camera_on_layer(page):
+    _stub_basemap_style(page)
+    pane = DeckGL(_SCATTER_SPEC)
+    serve_component(page, pn.Row(pane.controls(), pane))
+    _require_webgl2(page)
+
+    wait_until(lambda: "nw" in pane.view_state, page)
+    json.dumps(pane.view_state, allow_nan=False)
+    wait_until(lambda: _red_pixels(page).any(), page)
+    assert _basemap_center(page) == pytest.approx([6.2, 46.03, 11])
+
+
+def test_deckgl_restore_json_view_state(page):
+    _stub_basemap_style(page)
+    pane = DeckGL(_SCATTER_SPEC)
+    save = pn.widgets.Button(label="Save and move")
+    restore = pn.widgets.Button(label="Restore")
+    save.jscallback(args={"map": pane}, clicks="""
+        const state = {...map.view_state, maxBounds: [[-Infinity, -90], [Infinity, 90]]}
+        window.saved = JSON.stringify(state)
+        map.view_state = {longitude: -100, latitude: 40, zoom: 3}
+    """)
+    restore.jscallback(args={"map": pane}, clicks="map.view_state = JSON.parse(window.saved)")
+    serve_component(page, pn.Column(pane, save, restore))
+    _require_webgl2(page)
+
+    wait_until(lambda: "nw" in pane.view_state, page)
+    json.dumps(pane.view_state, allow_nan=False)
+    page.get_by_role("button", name="Save and move").click()
+    wait_until(lambda: _basemap_center(page) == pytest.approx([-100, 40, 3]), page)
+    page.get_by_role("button", name="Restore").click()
+    wait_until(lambda: _red_pixels(page).any(), page)
+    assert _basemap_center(page) == pytest.approx([6.2, 46.03, 11])
 
 
 def test_deckgl_basemap_follows_initial_view_state_update(page):
@@ -609,10 +666,15 @@ def test_deckgl_binary_attributes_render(page):
         ],
     }
     pane = DeckGL(spec, height=400, width=600)
-    serve_component(page, pane)
+    _serve_actions(page, pane, Stream=lambda: pane.stream([{
+        "getPosition": [6.25, 46.03], "getFillColor": [0, 0, 255, 255], "getRadius": 500,
+    }]))
     _require_webgl2(page)
 
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
+    page.get_by_role("button", name="Stream").click()
+    wait_until(lambda: _blue_pixels(page).any(), page)
+    assert _red_pixels(page).any()
     assert not errors
 
 

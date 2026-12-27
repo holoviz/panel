@@ -362,12 +362,25 @@ function mapCamera(viewState) {
   return camera
 }
 
+function withFiniteBounds(viewState) {
+  // JSON turns deck.gl's unbounded longitudes into null, which clamps the camera.
+  const bounds = viewState.maxBounds
+  if (bounds === undefined || (
+    Array.isArray(bounds) && bounds.length === 2 &&
+    bounds.every(point => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite))
+  )) {
+    return viewState
+  }
+  const {maxBounds, ...rest} = viewState
+  return rest
+}
+
 function cleanViewState(viewState) {
   const out = {}
   if (!viewState || typeof viewState !== "object") {
     return out
   }
-  for (const [k, v] of Object.entries(viewState)) {
+  for (const [k, v] of Object.entries(withFiniteBounds(viewState))) {
     if (
       v == null ||
       k === "nw" ||
@@ -531,7 +544,7 @@ export function render({model, view, el}) {
   }
 
   function buildViewStatePayload(vs) {
-    const out = {...vs}
+    const out = {...withFiniteBounds(vs)}
     delete out.normalize
     for (const p in out) {
       if (p.startsWith("transition")) {
@@ -697,7 +710,7 @@ export function render({model, view, el}) {
     const props = jsonConverter.convert({
       ...(model.spec || {}),
       layers,
-      initialViewState: model.initialViewState || {},
+      initialViewState: withFiniteBounds(model.initialViewState || {}),
       onViewStateChange: syncViewState,
       onClick: (event) => emitPick("click", event),
       onHover: hoverCb,
