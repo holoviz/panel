@@ -2,6 +2,11 @@ import { Terminal } from "@xterm/xterm"
 import { FitAddon } from "@xterm/addon-fit"
 import { WebLinksAddon } from "@xterm/addon-web-links"
 
+function needsClear(model) {
+  // A queued output patch can already include this clear or a later one.
+  return model._clears > model._output[1]
+}
+
 // Maintain the transcript once per model, even while no view is mounted.
 export function initialize({model}) {
   const data = model.data
@@ -12,8 +17,7 @@ export function initialize({model}) {
     data.setv({history, output: chunk}, {sync: false, check_eq: false})
   }
   function clear() {
-    // A held server patch can arrive before its clear counter.
-    if (data._clears !== data._output[1]) {
+    if (needsClear(data)) {
       data.setv({history: "", output: ""}, {sync: false, check_eq: false})
     }
   }
@@ -89,7 +93,7 @@ export function render({model, el, view}) {
   write(model.history)
   let sequence = model._output[0]
   model.on("_clears", () => {
-    if (model._clears !== model._output[1]) term.write("\x1bc")
+    if (needsClear(model)) term.write("\x1bc")
   })
   model.on("output", () => {
     const [seq, , replace] = model._output

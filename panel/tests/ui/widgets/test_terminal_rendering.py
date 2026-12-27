@@ -1,6 +1,7 @@
 import sys
 
 from io import StringIO
+from threading import Thread
 
 import pytest
 
@@ -131,6 +132,30 @@ def test_reset_replacement_and_held_output(page):
       const model = [...Bokeh.documents[0].all_models].find(m => m.class_name === 'Terminal')
       return [model.history, model.output, ...model.data._output.slice(-2)]
     }""") == ['hi!', '!', False, '!']
+
+
+def test_terminal_worker_clears_preserve_latest_output(page):
+    terminal = Terminal('old')
+
+    def write():
+        for text in ('first', 'second'):
+            terminal.clear()
+            terminal.write(text)
+
+    def reset(event):
+        # Queue both clears before the document processes the next tick.
+        worker = Thread(target=write)
+        worker.start()
+        worker.join()
+
+    button = pn.widgets.Button(label='Reset', on_click=reset)
+    serve_component(page, pn.Column(button, terminal))
+    _assert_terminal_text(page, 'old')
+    page.get_by_role('button', name='Reset').click()
+    _assert_terminal_text(page, 'second')
+    assert page.evaluate("""() =>
+      [...Bokeh.documents[0].all_models].find(m => m.class_name === 'Terminal').history
+    """) == terminal.output == 'second'
 
 
 def test_print_preserves_newlines_and_input(page):
