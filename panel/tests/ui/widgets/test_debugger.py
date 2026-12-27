@@ -34,7 +34,7 @@ def test_debugger_clear_and_download(page, material, request, panel_ui):
     widget = Debugger(name='Session', logger_names=[logger.name], formatter_args={'fmt': '%(message)s'}, width=580, height=320)
     request.addfinalizer(widget._detach_handler)
     frames = []
-    page.on('websocket', lambda ws: ws.on('framesent', frames.append))
+    page.on('websocket', lambda ws: ws.on('framesent', lambda frame: frames.append(frame)))
     button = pn.widgets.Button(label='Log', on_click=lambda _: logger.error('An error'))
     if material:
         with pn.config.set(theme='dark', design=panel_ui.MaterialUIDesign):
