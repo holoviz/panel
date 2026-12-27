@@ -34,7 +34,7 @@ https://panel.holoviz.org/getting_started/index.html
 """
 from .base import CompositeWidget, Widget, WidgetBase  # noqa
 from .button import Button, MenuButton, Toggle  # noqa
-from .codeeditor import CodeEditor  # noqa
+from .codeeditor import CodeEditor, CodeMirror, CodeMirrorDiff  # noqa
 from .debugger import Debugger  # noqa
 from .file_selector import FileSelector  # noqa
 from .icon import ButtonIcon, ToggleIcon  # noqa
@@ -78,6 +78,8 @@ __all__ = (
     "CheckBoxGroup",
     "CheckButtonGroup",
     "CodeEditor",
+    "CodeMirror",
+    "CodeMirrorDiff",
     "ColorPicker",
     "CompositeWidget",
     "CrossSelector",

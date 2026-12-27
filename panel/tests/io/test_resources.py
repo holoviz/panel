@@ -33,7 +33,9 @@ from panel.models.tabulator import TABULATOR_VERSION
 from panel.pane import Vizzu
 from panel.theme.native import Native
 from panel.util import edit_readonly
-from panel.widgets import Button
+from panel.widgets import (
+    Button, CodeEditor, CodeMirror, CodeMirrorDiff,
+)
 
 from ..conftest import TEST_DIR
 
@@ -349,6 +351,65 @@ def test_vizzu_notebook(document, comm, monkeypatch, jupyter_endpoint):
     assert model.bundle == 'url'
     assert model.esm == '/panel-preview/static/extensions/panel/vizzu.bundle.js'
     assert 'files' not in model.data.esm_constants
+
+
+@pytest.mark.parametrize('autoreload', [False, True])
+def test_codemirror_server(server_document, autoreload):
+    with config.set(autoreload=autoreload):
+        model = CodeEditor().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm.split('?')[0] == './static/extensions/panel/codemirror.bundle.js'
+    assert not model.importmap
+
+
+def test_codemirror_notebook(document, comm, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    with config.set(inline=False):
+        model = CodeMirrorDiff().get_root(document, comm)
+    assert model.bundle == 'url'
+    assert model.esm == '/panel-preview/static/extensions/panel/codemirror.bundle.js'
+    assert not model.importmap
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_codemirror_save(mode, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    output = StringIO()
+    Row(CodeEditor(), CodeMirror(keymap='vim'), CodeMirrorDiff(keymap='vim')).save(output, resources=mode)
+    html = output.getvalue()
+    assert (f'{CDN_DIST}codemirror.bundle.js' in html) == (mode == 'cdn')
+    for keymap in ('vim', 'emacs'):
+        plugin = base64.b64encode((DIST_DIR / f'codemirror/chunks/{keymap}.js').read_bytes()).decode('ascii')
+        assert html.count(plugin) == int(keymap == 'vim' and mode == 'inline')
+    assert 'ace-builds@' not in html
+
+
+def test_codemirror_inline_keymap_update(document):
+    with set_resource_mode('inline'):
+        widget = CodeMirror()
+        model = widget.get_root(document)
+        assert not model.esm.files
+        widget.language = 'ace/mode/py'
+        assert set(model.esm.files) == {'codemirror/chunks/lang-python.js'}
+        widget.keymap = 'emacs'
+        assert model.esm.files['codemirror/chunks/emacs.js'].startswith('data:text/javascript;base64,')
+        assert CodeEditor().get_root(document).esm is model.esm
+        assert 'codemirror/chunks/emacs.js' not in CodeMirror().get_root(Document()).esm.files
+
+
+def test_codemirror_lite(document, monkeypatch, tmp_path):
+    monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
+    monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
+    monkeypatch.setattr(CodeMirror._bundle_owner(), '_bundle', tmp_path / 'codemirror.bundle.js')
+
+    class CustomEditor(CodeMirror):
+        pass
+
+    with set_resource_mode('cdn'):
+        model = CustomEditor().get_root(document)
+    assert model.bundle == 'url'
+    assert model.esm == f'{CDN_DIST}codemirror.bundle.js'
+    assert not model.importmap
 
 
 def test_inline_bundle_files(tmp_path, document):

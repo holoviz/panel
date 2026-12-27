@@ -6,7 +6,7 @@ Keep a component's Python, JavaScript and CSS together under `panel/_extensions/
 
 For files such as Vizzu's WebAssembly module, import the file in JavaScript and list its filename and MIME type in `_bundle_files`. The build places it beside the bundle in `panel/dist`. Read the inline URL from `model.esm.files?.[filename]` or, for URL bundles, resolve the imported path with `new URL(path, import.meta.url)`.
 
-To keep existing JavaScript callbacks working, set `props['_data_aliases']` in `_get_properties` to the old model's parameter names. The aliases forward reads, writes and change signals to `model.data`. Names already on the model, such as `name` and `data`, take precedence. List any such conflicts in the upgrade guide.
+To keep existing JavaScript callbacks working, set `props['_data_aliases']` in `_get_properties` to the old model's parameter names. Where a name changed, use a pair such as `('code', 'value')`. The aliases forward reads, writes and change signals to `model.data`. Names already on the model, such as `name` and `data`, take precedence. List any such conflicts in the upgrade guide.
 
 ## Plugin support
 

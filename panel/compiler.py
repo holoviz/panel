@@ -24,6 +24,7 @@ from bokeh.model import Model
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
+from ._extensions.codemirror._base import EditorBase
 from .config import config, panel_extension
 from .io.resources import CDN_DIST, RESOURCE_URLS
 from .layout.float import FloatPanel
@@ -38,7 +39,7 @@ from .util import _descendents
 BASE_DIR = pathlib.Path(__file__).parent
 BUNDLE_DIR = pathlib.Path(__file__).parent / 'dist' / 'bundled'
 LICENSE_DIR = BUNDLE_DIR / 'licenses'
-ESM_COMPONENTS = (FloatPanel, GridStack, Swipe, Vizzu)
+ESM_COMPONENTS = (EditorBase, FloatPanel, GridStack, Swipe, Vizzu)
 
 # npm mandates no filename for license text, so each conventional spelling is
 # tried in turn.

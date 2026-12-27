@@ -196,7 +196,7 @@ def component_builders():
             ),
             language='python', theme='github_light_default', sizing_mode='stretch_both',
             # Ace's 12 px default leaves a tile this size mostly empty.
-            stylesheets=['.ace_editor { font-size: 14px !important; }'],
+            styles={'--cm-font-size': '14px'},
         )
 
     def player():
