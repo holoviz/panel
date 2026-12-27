@@ -908,7 +908,6 @@ class panel_extension(_pyviz_extension):
         'katex': 'panel.models.katex',
         'mathjax': 'panel.models.mathjax',
         'modal': 'panel.models.modal',
-        'perspective': 'panel.models.perspective',
         'plotly': 'panel.models.plotly',
         'tabulator': 'panel.models.tabulator',
         'terminal': 'panel.models.terminal',
@@ -927,7 +926,6 @@ class panel_extension(_pyviz_extension):
         'katex': ['katex'],
         'mathjax': ['MathJax'],
         'modal': ['A11yDialog'],
-        'perspective': ["customElements.get('perspective-viewer')"],
         'plotly': ['Plotly'],
         'tabulator': ['Tabulator'],
         'terminal': ['Terminal', 'xtermjs'],
@@ -961,7 +959,7 @@ class panel_extension(_pyviz_extension):
             params['notifications'] = True
         if params.get('notifications', config.notifications) and 'notifications' not in args:
             args += ('notifications',)
-        args = tuple(arg for arg in args if arg != 'vizzu')
+        args = tuple(arg for arg in args if arg not in ('perspective', 'vizzu'))
         unknown = set(args).difference(self._imports, self._loaded_extensions)
         if unknown:
             unknown.difference_update(cls._extension_name for cls in _descendents(ReactiveHTML, concrete=True))

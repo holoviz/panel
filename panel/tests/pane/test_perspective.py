@@ -1,7 +1,12 @@
 import numpy as np
 import pytest
 
+from bokeh.document.events import ColumnsPatchedEvent
+
+from panel.models.esm import DataEvent
+from panel.models.perspective import PerspectiveClickEvent
 from panel.pane import Perspective
+from panel.pane.perspective import PERSPECTIVE_VERSION, THEMES, Plugin
 
 data = {
     0: ['1981 01 01 00   161    28 10173   270    21     0     0     0',
@@ -361,15 +366,21 @@ def test_perspective_pandas_patch_dict(document, comm):
     assert list(model.source.data['b']) == ['x', 'Y', 'z']
 
 
-def test_perspective_patch_slice_scalar(document, comm):
-    pd = pytest.importorskip('pandas')
-    psp = Perspective(pd.DataFrame({'a': [1, 2, 3], 'b': ['x', 'y', 'z']}))
-    model = psp.get_root(document, comm)
+def test_perspective_patch_slice_scalar(document):
+    pd = pytest.importorskip("pandas")
+    psp = Perspective(pd.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "z"]}))
+    model = psp.get_root(document)
+    document.add_root(model)
+    events = []
+    document.on_change(events.append)
 
-    psp.patch({'b': [(slice(0, 2), 'w')]})
+    psp.patch({"b": [(slice(0, 2), "w")]})
 
-    assert psp.object['b'].tolist() == ['w', 'w', 'z']
-    assert list(model.source.data['b']) == ['w', 'w', 'z']
+    event, = (e for e in events if isinstance(e, ColumnsPatchedEvent))
+    assert event.patches == {"b": [(slice(0, 2), ["w", "w"])]}
+
+    assert psp.object["b"].tolist() == ["w", "w", "z"]
+    assert list(model.source.data["b"]) == ["w", "w", "z"]
 
 
 def test_perspective_pandas_patch_dataframe_custom_index(document, comm):
@@ -423,15 +434,56 @@ def test_perspective_theme_on_model(document, comm, theme, expected):
     assert model.theme == expected
 
 
-def test_perspective_theme_stylesheet(document, comm):
-    from panel.models.perspective import PERSPECTIVE_VERSION
+def test_perspective_click_event_dispatch(document):
+    received = []
+    psp = Perspective(data, on_click=received.append)
+    model = psp.get_root(document)
+    psp._process_event(DataEvent(model, {
+        "type": "click",
+        "config": {"filter": []},
+        "column_names": ["year"],
+        "row": {"year": 1981},
+    }))
+    assert received[0].model is model
+    assert len(received) == 1
+    assert isinstance(received[0], PerspectiveClickEvent)
+    assert received[0].config == {"filter": []}
+    assert received[0].column_names == ["year"]
+    assert received[0].row == {"year": 1981}
+    assert "PerspectiveClickEvent" in repr(received[0])
 
-    model = Perspective(data).get_root(document, comm)
 
-    assert any(
-        f'@perspective-dev/viewer@{PERSPECTIVE_VERSION}/dist/css/themes.css' in ss.url
-        for ss in model.stylesheets if hasattr(ss, 'url')
-    )
+def test_perspective_controls():
+    psp = Perspective(data)
+    controls = psp.controls(jslink=True)
+    assert controls is not None
+    assert "_schema" not in psp._linkable_params
+    assert "_source" not in psp._linkable_params
+    assert "plugin" in psp._linkable_params
+    assert "theme" in psp._linkable_params
+
+
+def test_perspective_imports():
+    from panel.models import perspective
+    from panel.pane import perspective as pane
+
+    assert Perspective is pane.Perspective is perspective.Perspective
+    assert PerspectiveClickEvent is pane.PerspectiveClickEvent
+    assert PERSPECTIVE_VERSION == perspective.PERSPECTIVE_VERSION
+    assert Plugin.GRID.value == 'datagrid'
+    assert set(THEMES) == {*perspective.PERSPECTIVE_THEMES, 'material', 'material-dark'}
+
+
+def test_perspective_model_aliases(document):
+    pane = Perspective({'A': [1]})
+    model = pane.get_root(document)
+    assert model.source is model.data.source
+    assert model.schema == {'A': 'integer'}
+    pane.object = {'B': ['one']}
+    assert model.schema == {'B': 'string'}
+    assert model.source.data == {'B': ['one']}
+    pane.selection = [0]
+    assert model.source.selected.indices == [0]
 
 
 @pytest.mark.parametrize('plugin', ['d3_y_bar', 'box', 'density', 'map_scatter'])
