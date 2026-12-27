@@ -59,7 +59,8 @@ def run_compile(
             file_loaders=file_loaders,
             verbose=verbose,
         )
-        if not out:
+        # An output file is reported as 0, and a failure as None
+        if out is None:
             errors += 1
     return errors
 
