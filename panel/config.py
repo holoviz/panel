@@ -276,6 +276,9 @@ class _config(_base_config):
         default='DEBUG', objects=['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'],
         doc="Log level of the Admin Panel logger")  # type: ignore[assignment, ty:invalid-assignment]
 
+    _bundle_preloads = param.Dict(default={}, doc="""
+        Bundled components declared for this app with pn.extension.""")
+
     _cdn_root = param.String(
         default="https://cdn.holoviz.org/panel/", doc="""
         The root path of the CDN. Configurable to support air-gapped and
@@ -961,7 +964,13 @@ class panel_extension(_pyviz_extension):
             params['notifications'] = True
         if params.get('notifications', config.notifications) and 'notifications' not in args:
             args += ('notifications',)
-        args = tuple(arg for arg in args if arg != 'vizzu')
+        if args:
+            from .compiler import ESM_COMPONENTS
+            bundles = {cls._bundle.name.removesuffix('.bundle.js'): cls for cls in ESM_COMPONENTS}
+            if declared := {arg: bundles[arg] for arg in args if arg in bundles}:
+                with self._registration_lock:
+                    config._bundle_preloads = {**config._bundle_preloads, **declared}
+                args = tuple(arg for arg in args if arg not in declared or arg in self._imports)
         unknown = set(args).difference(self._imports, self._loaded_extensions)
         if unknown:
             unknown.difference_update(cls._extension_name for cls in _descendents(ReactiveHTML, concrete=True))

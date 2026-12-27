@@ -519,6 +519,11 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         return path
 
     @classmethod
+    def _server_css_url(cls, bundle_path):
+        url = cls._component_resource_path(bundle_path, compiled=True)
+        return url.replace('_bundle_path', '_bundle_css').replace('.js', '.css')
+
+    @classmethod
     def _notebook_bundle_url(cls, esm_path) -> str | None:
         """
         The url of the bundle on the Jupyter server extension, if the
@@ -651,8 +656,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             if bundle_path == self._esm_path(not config.autoreload) and cls.__module__ in sys.modules and is_session:
                 bundle_hash = 'url'
                 if self._bundle_css:
-                    esm_bundle = self._component_resource_path(bundle_path, compiled=True)
-                    css_bundle = esm_bundle.replace('_bundle_path', '_bundle_css').replace('.js', '.css')
+                    css_bundle = self._server_css_url(bundle_path)
             elif (
                 not is_session and bundle_path == self._esm_path(True)
                 and (esm_url := self._notebook_bundle_url(bundle_path))
@@ -1051,6 +1055,18 @@ class _BundledJSComponent(JSComponent):
         if cls._bundle_files and compiled is False:
             compiled = True
         return super()._esm_path(compiled)
+
+    @classmethod
+    def _preload_urls(cls) -> Iterator[tuple[str, str]]:
+        if cls.__module__ not in sys.modules or not (bundle := cls._bundle_path):
+            return
+        esm = cls._render_esm(not config.autoreload, server=True)
+        yield esm, 'fetch'
+        if cls._bundle_css:
+            yield cls._server_css_url(bundle), 'style'
+        for name in cls._bundle_files:
+            if name.endswith('.wasm'):
+                yield f"{esm.rsplit('/', 1)[0]}/{name}", 'fetch'
 
     @classmethod
     def _notebook_bundle_url(cls, esm_path):

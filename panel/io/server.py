@@ -602,6 +602,9 @@ def server_html_page_for_session(
 
     with set_curdoc(doc):
         bundle = bundle_resources(doc.roots, resources)
+        if resources.mode in ('server', 'cdn') and state._is_server_session:
+            for component in config._bundle_preloads.values():
+                bundle.preloads.update(component._preload_urls())
         html = html_page_for_render_items(
             bundle, {}, [render_item], title, template=template,
             template_variables=template_variables
