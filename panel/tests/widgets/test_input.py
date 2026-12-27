@@ -128,6 +128,32 @@ def test_daterange_picker_unset_bound(document, comm, bound, prop):
     assert getattr(widget, prop) == limit.isoformat()
 
 
+def test_daterange_picker_batched_bounds_update():
+    start, end = date(2024, 1, 1), date(2024, 12, 31)
+    new_start, new_end = date(2025, 1, 1), date(2025, 12, 31)
+    picker = DateRangePicker(start=start, end=end, value=(start, end))
+
+    picker.param.update(start=new_start, end=new_end, value=(new_start, new_end))
+
+    assert picker.start == new_start
+    assert picker.end == new_end
+    assert picker.value == (new_start, new_end)
+    assert picker.param.value.bounds == (new_start, new_end)
+
+
+def test_daterange_picker_batched_update_value_before_bounds():
+    start, end = date(2024, 1, 1), date(2024, 12, 31)
+    new_end = date(2025, 12, 31)
+    picker = DateRangePicker(start=start, end=end, value=(start, end))
+
+    with pytest.raises(ValueError):
+        picker.param.update(value=(start, new_end), end=new_end)
+
+    assert picker.value == (start, end)
+    assert picker.end == end
+    assert picker.param.value.bounds == (start, end)
+
+
 def test_datetime_picker(document, comm):
     datetime_picker = DatetimePicker(
         label='DatetimePicker', value=datetime(2018, 9, 2, 1, 5),

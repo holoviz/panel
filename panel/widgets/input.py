@@ -587,6 +587,17 @@ class DatePicker(Widget):
         return params
 
 
+class _DateRange(param.DateRange):
+
+    __slots__ = ()
+
+    def _validate(self, val):
+        if isinstance(self.owner, DateRangePicker):
+            # Batched updates defer the watcher that copies start/end into bounds.
+            self.bounds = (self.owner.start, self.owner.end)
+        super()._validate(val)
+
+
 class DateRangePicker(Widget):
     """
     The `DateRangePicker` allows selecting a `date` range using a text box
@@ -603,7 +614,7 @@ class DateRangePicker(Widget):
     ... )
     """
 
-    value = param.DateRange(default=None, doc="""
+    value = _DateRange(default=None, doc="""
         The current value""")
 
     start = param.CalendarDate(default=None, doc="""
