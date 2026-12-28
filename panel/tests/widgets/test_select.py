@@ -1,14 +1,15 @@
 import numpy as np
 import pandas as pd
+import param
 import pytest
 
 from panel.layout import Column, GridBox, Row
 from panel.pane import panel
 from panel.tests.util import mpl_available
 from panel.widgets import (
-    AutocompleteInput, ColorMap, CrossSelector, DiscreteSlider, MultiChoice,
-    MultiSelect, NestedSelect, RadioBoxGroup, RadioButtonGroup, Select,
-    ToggleGroup,
+    AutocompleteInput, CheckBoxGroup, CheckButtonGroup, ColorMap,
+    CrossSelector, DiscreteSlider, MultiChoice, MultiSelect, NestedSelect,
+    RadioBoxGroup, RadioButtonGroup, Select, ToggleGroup,
 )
 
 
@@ -1234,6 +1235,61 @@ def test_toggle_group_radio(document, comm):
         select.value = 'A'
         assert widget.active == 0
 
+
+
+class _ToggleParams(param.Parameterized):
+    single = param.Selector(default='b', objects=['a', 'b', 'c'])
+    multi = param.ListSelector(default=['b'], objects=['a', 'b', 'c'])
+
+
+@pytest.mark.parametrize(('widget_cls', 'kwargs', 'expected'), [
+    (RadioButtonGroup, {}, RadioButtonGroup),
+    (RadioBoxGroup, {}, RadioBoxGroup),
+    (ToggleGroup, {}, RadioButtonGroup),
+    (ToggleGroup, {'widget_type': 'button'}, RadioButtonGroup),
+    (ToggleGroup, {'widget_type': 'box'}, RadioBoxGroup),
+    (ToggleGroup, {'behavior': 'radio', 'widget_type': 'box'}, RadioBoxGroup),
+])
+def test_single_select_group_from_param_selector(widget_cls, kwargs, expected):
+    obj = _ToggleParams()
+    group = widget_cls.from_param(obj.param.single, **kwargs)
+
+    assert type(group) is expected
+    assert list(group.options) == ['a', 'b', 'c']
+    assert group.value == 'b'
+
+    group.value = 'c'
+    assert obj.single == 'c'
+    obj.single = 'a'
+    assert group.value == 'a'
+
+
+@pytest.mark.parametrize(('kwargs', 'expected'), [
+    ({}, CheckButtonGroup),
+    ({'widget_type': 'button'}, CheckButtonGroup),
+    ({'widget_type': 'box'}, CheckBoxGroup),
+    ({'behavior': 'check', 'widget_type': 'box'}, CheckBoxGroup),
+])
+def test_toggle_group_from_param_list_selector_builds_check_group(kwargs, expected):
+    obj = _ToggleParams()
+    group = ToggleGroup.from_param(obj.param.multi, **kwargs)
+
+    assert type(group) is expected
+    assert list(group.options) == ['a', 'b', 'c']
+    assert group.value == ['b']
+
+    group.value = ['a', 'c']
+    assert obj.multi == ['a', 'c']
+    obj.multi = ['c']
+    assert group.value == ['c']
+
+
+def test_toggle_group_from_param_validates_arguments():
+    obj = _ToggleParams()
+    with pytest.raises(ValueError, match='widget_type'):
+        ToggleGroup.from_param(obj.param.single, widget_type='switch')
+    with pytest.raises(ValueError, match='behavior'):
+        ToggleGroup.from_param(obj.param.single, behavior='toggle')
 
 def test_cross_select_constructor():
     cross_select = CrossSelector(options=['A', 'B', 'C', 1, 2, 3], value=['A', 1], size=5)
