@@ -10,10 +10,11 @@ from playwright.sync_api import Error as PlaywrightError
 
 from panel.io.resources import get_resource_mode
 from panel.pane.deckgl import DeckGL, DeckGLLayerMessage
-from panel.tests.util import serve_component, wait_until
+from panel.tests.util import wait_until
 
 from .test_deckgl import (
-    _blue_pixels, _red_pixels, _serve_actions, _watch_errors,
+    _blue_pixels, _open_inline, _red_pixels, _serve_actions, _serve_deckgl,
+    _watch_errors,
 )
 
 pytestmark = [pytest.mark.ui, pytest.mark.webgl]
@@ -182,7 +183,7 @@ def test_custom_layer_module_renders_and_round_trips_buffers(page, echo_module):
     pane.on_layer_msg("echo", _echo_handler(received))
     errors = _watch_errors(page)
 
-    serve_component(page, pane)
+    _serve_deckgl(page, pane)
 
     wait_until(lambda: len(received) == 1, page, timeout=15000)
     message = received[0]
@@ -218,7 +219,7 @@ def test_custom_layer_module_sent_as_binary_frames(page, echo_module):
         ws.on("framereceived", lambda payload: frames.append(("received", type(payload).__name__, len(payload))))
 
     page.on("websocket", on_ws)
-    serve_component(page, pane)
+    _serve_deckgl(page, pane)
 
     wait_until(lambda: page.evaluate("() => window.__echo") is not None, page, timeout=15000)
     large = [frame for frame in frames if frame[2] >= PAYLOAD_SIZE]
@@ -235,7 +236,7 @@ def test_custom_layer_channel_in_interleaved_overlay(page, echo_module):
     pane = DeckGL(spec, map_style="blank", interleaved=True, height=400, width=600)
     pane.on_layer_msg("echo", _echo_handler(received))
     errors = _watch_errors(page)
-    serve_component(page, pane)
+    _serve_deckgl(page, pane)
 
     wait_until(lambda: page.evaluate("() => window.__echo") is not None, page, timeout=15000)
     assert received[0].msg == {"kind": "ping", "size": PAYLOAD_SIZE}
@@ -247,7 +248,7 @@ def test_layer_module_instance_param_and_unknown_layer_ids(page, echo_module):
     received = []
     pane = DeckGL(SPEC, height=400, width=600, layer_modules={"echo": echo_module})
     pane.on_layer_msg("other", received.append)
-    serve_component(page, pane)
+    _serve_deckgl(page, pane)
 
     wait_until(lambda: _blue_pixels(page).any(), page, timeout=15000)
     page.wait_for_timeout(300)
@@ -274,7 +275,7 @@ def test_layer_module_served_from_extension_dir(page, echo_module):
         pane = DeckGL(SPEC, height=400, width=600)
         requests = []
         page.on("request", lambda request: requests.append(request.url))
-        serve_component(page, pane)
+        _serve_deckgl(page, pane)
 
         wait_until(lambda: _blue_pixels(page).any(), page, timeout=15000)
         assert any("static/extensions/panel-deckgl-test-layers/echo_layer.js" in url for url in requests), (requests, get_resource_mode())
@@ -300,7 +301,7 @@ def test_layer_module_save_inline_offline(page, echo_module, tmp_path):
 
     page.route("**/*", block_external)
     errors = _watch_errors(page)
-    page.goto(out.as_uri())
+    _open_inline(page, out)
 
     wait_until(lambda: _blue_pixels(page).any(), page, timeout=15000)
     assert external_requests == []
@@ -450,7 +451,7 @@ def test_browser_sends_typed_array_view_unprompted(page, listen_module):
     pane = DeckGL(LISTEN_SPEC, height=400, width=600)
     received = []
     pane.on_layer_msg("selection", received.append)
-    serve_component(page, pane)
+    _serve_deckgl(page, pane)
     wait_until(lambda: page.evaluate("() => Boolean(window.__channels?.selection)"), page, timeout=15000)
 
     # A subarray with a non-zero offset only sends the bytes it covers.

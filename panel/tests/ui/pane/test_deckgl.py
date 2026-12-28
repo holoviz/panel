@@ -22,6 +22,9 @@ from panel.tests.util import (
 pytestmark = pytest.mark.ui
 
 
+# Under software rendering, loading the bundle can outlast the first screenshot's timeout.
+_DECKGL_LOAD_TIMEOUT = 60_000
+
 _CARTO_STYLE = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json"
 
 _WEBGL_UNAVAILABLE = "This browser can't draw this map: WebGL is unavailable"
@@ -68,13 +71,23 @@ HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
 _LIVE_CONTEXTS = "() => window._webglContexts.filter((gl) => !gl.isContextLost()).length"
 
 
+def _open_inline(page, path):
+    page.goto(path.as_uri(), timeout=_DECKGL_LOAD_TIMEOUT)
+    page.locator(".deckgl canvas").first.wait_for(timeout=_DECKGL_LOAD_TIMEOUT)
+
+
+def _serve_deckgl(page, app):
+    serve_component(page, app, wait=False)
+    page.locator(".deckgl canvas, .deckgl-unavailable").first.wait_for(timeout=_DECKGL_LOAD_TIMEOUT)
+
+
 def _serve_actions(page, pane, **actions):
     buttons = []
     for label, action in actions.items():
         button = pn.widgets.Button(label=label)
         button.on_click(lambda event, action=action: action())
         buttons.append(button)
-    serve_component(page, pn.Column(pane, pn.Row(*buttons)))
+    _serve_deckgl(page, pn.Column(pane, pn.Row(*buttons)))
 
 
 def _red_pixels(page):
@@ -111,7 +124,7 @@ def test_deckgl_path_layer_equal_length_paths_issue_3953(page):
     }
     pane = DeckGL(spec, height=500, width=800)
 
-    serve_component(page, pane)
+    _serve_deckgl(page, pane)
 
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     red = _red_pixels(page)
@@ -211,7 +224,7 @@ def test_deckgl_basemap_starts_at_initial_view_state(page):
     _stub_basemap_style(page)
     pane = DeckGL(_basemap_spec(-100, 40, 3), height=400, width=600)
 
-    serve_component(page, pane)
+    _serve_deckgl(page, pane)
 
     wait_until(lambda: _basemap_center(page) == pytest.approx([-100, 40, 3]), page)
 
@@ -222,7 +235,7 @@ def test_deckgl_saved_camera_keeps_finite_bounds(page):
     bounds = [[5, 45], [7, 47]]
     saved = {**_SCATTER_SPEC["initialViewState"], "maxBounds": bounds}
     pane = DeckGL(_basemap_spec(-100, 40, 3), view_state=saved)
-    serve_component(page, pane)
+    _serve_deckgl(page, pane)
 
     wait_until(lambda: _basemap_center(page) == pytest.approx([6.2, 46.03, 11]), page)
     wait_until(lambda: "nw" in pane.view_state, page)
@@ -275,7 +288,7 @@ def test_deckgl_current_camera_survives_rebuild(page):
 def test_deckgl_controls_keep_camera_on_layer(page):
     _stub_basemap_style(page)
     pane = DeckGL(_SCATTER_SPEC)
-    serve_component(page, pn.Row(pane.controls(), pane))
+    _serve_deckgl(page, pn.Row(pane.controls(), pane))
 
     wait_until(lambda: "nw" in pane.view_state, page)
     json.dumps(pane.view_state, allow_nan=False)
@@ -295,7 +308,7 @@ def test_deckgl_restore_json_view_state(page):
         map.view_state = {longitude: -100, latitude: 40, zoom: 3}
     """)
     restore.jscallback(args={"map": pane}, clicks="map.view_state = JSON.parse(window.saved)")
-    serve_component(page, pn.Column(pane, save, restore))
+    _serve_deckgl(page, pn.Column(pane, save, restore))
 
     wait_until(lambda: "nw" in pane.view_state, page)
     json.dumps(pane.view_state, allow_nan=False)
@@ -427,7 +440,7 @@ def test_deckgl_offline_renders_without_cdn(page):
         ],
     }
     pane = DeckGL(spec, height=400, width=600)
-    serve_component(page, pane)
+    _serve_deckgl(page, pane)
 
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     assert external_requests == []
@@ -456,7 +469,7 @@ def test_deckgl_on_click_picks_object(page):
     pane = DeckGL(spec, height=400, width=600, on_click=events.append)
     errors = _watch_errors(page)
 
-    serve_component(page, pane)
+    _serve_deckgl(page, pane)
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
 
     box = page.locator(".deckgl").bounding_box()
@@ -492,7 +505,7 @@ def test_deckgl_per_layer_tooltip_and_hover_state(page, tooltips, expected):
     point = {"p": [6.2, 46.03], "name": "A$&B", "properties": {"label": "{name}"}}
     layer = dict(_SCATTER_SPEC["layers"][0], id="points", pickable=True, data=[point])
     pane = DeckGL(dict(_SCATTER_SPEC, layers=[layer], mapStyle=None), tooltips=tooltips)
-    serve_component(page, pane)
+    _serve_deckgl(page, pane)
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     page.locator(".deckgl").hover()
     wait_until(lambda: pane.hover_state.get("layer") == "points", page)
@@ -513,7 +526,7 @@ def test_deckgl_tooltip_index_and_numeric_layer_id_are_distinct(page, key, hover
     layer = _SCATTER_SPEC["layers"][0]
     layers = [dict(layer, id=id, pickable=id == hovered) for id in ("points", "0")]
     pane = DeckGL(dict(_SCATTER_SPEC, layers=layers, mapStyle=None), tooltips={key: {"text": "Tooltip"}})
-    serve_component(page, pane)
+    _serve_deckgl(page, pane)
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     page.locator(".deckgl").hover()
     wait_until(lambda: pane.hover_state.get("layer") == hovered, page)
@@ -543,7 +556,7 @@ def test_deckgl_remove_releases_contexts_and_pending_hover(page, interleaved):
     remove = pn.widgets.Button(label="Remove")
     layout = pn.Column(remove, pane)
     remove.on_click(lambda _: layout.remove(pane))
-    serve_component(page, layout)
+    _serve_deckgl(page, layout)
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     page.locator(".deckgl").evaluate("""el => {
       window._webglContexts = window._webglContexts.filter(gl => el.contains(gl.canvas))
@@ -750,7 +763,7 @@ def test_deckgl_geodataframe_and_polars_render(page):
         ],
     }
     pane = DeckGL(spec, height=400, width=600)
-    serve_component(page, pane)
+    _serve_deckgl(page, pane)
 
     wait_until(lambda: _red_pixels(page).any() and _blue_pixels(page).any(), page, timeout=15000)
     assert not errors
@@ -772,7 +785,7 @@ def test_deckgl_js_callbacks(page):
         target.layers = [{...target.layers[0], getFillColor: [0, 0, 255]}]
     """})
     errors = _watch_errors(page)
-    serve_component(page, pn.Column(pane, toggle))
+    _serve_deckgl(page, pn.Column(pane, toggle))
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     canvas = page.locator(".deckgl")
     canvas.hover()
@@ -796,7 +809,7 @@ def test_deckgl_both_packages(page):
     builtin = DeckGL(spec, width=320, height=250)
     other = external.DeckGL(spec, width=320, height=250)
     errors = _watch_errors(page)
-    serve_component(page, pn.Row(builtin, other))
+    _serve_deckgl(page, pn.Row(builtin, other))
     maps = page.locator(".deckgl")
     expect(maps).to_have_count(2)
     for i in range(2):
@@ -816,23 +829,26 @@ def test_deckgl_maplibre_workers_and_css(page, document, tmp_path, mode):
         "layers": [{"id": "dot", "type": "circle", "source": "local",
                     "paint": {"circle-radius": 40, "circle-color": "red"}}],
     }
-    pane = DeckGL({"layers": []}, view_state={"latitude": 0, "longitude": 0, "zoom": 3}, map_style=style)
+    pane = DeckGL(
+        {"layers": []}, view_state={"latitude": 0, "longitude": 0, "zoom": 3},
+        map_style=style, width=160, height=128,
+    )
     errors = _watch_errors(page)
     if mode == "cdn":
         with set_resource_mode("cdn"):
             model = pane.get_root(document)
         page.route("**/*", lambda route: route.abort())
         page.route(CDN_DIST_PATTERN, serve_local_dist)
-        with page.expect_response(f"{CDN_DIST}deckgl.bundle.css") as css:
-            page.set_content(file_html(model, INLINE))
+        with page.expect_response(f"{CDN_DIST}deckgl.bundle.css", timeout=_DECKGL_LOAD_TIMEOUT) as css:
+            page.set_content(file_html(model, INLINE), timeout=_DECKGL_LOAD_TIMEOUT)
         assert css.value.ok
     else:
         out = tmp_path / "map.html"
         pane.save(str(out), resources="inline")
         page.context.set_offline(True)
-        page.goto(out.as_uri())
+        _open_inline(page, out)
+    expect(page.locator(".maplibregl-canvas")).to_have_css("position", "absolute", timeout=_DECKGL_LOAD_TIMEOUT)
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
-    expect(page.locator(".maplibregl-canvas")).to_have_css("position", "absolute")
     assert not errors
 
 
@@ -868,7 +884,7 @@ def test_deckgl_save_inline_offline(page, tmp_path):
 
     page.route("**/*", block_external)
     errors = _watch_errors(page)
-    page.goto(out.as_uri())
+    _open_inline(page, out)
 
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     assert external_requests == []
