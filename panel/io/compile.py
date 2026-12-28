@@ -519,7 +519,7 @@ def compile_components(
 
     Returns
     -------
-    Returns the compiled bundle or None if outfile is provided.
+    The compiled bundle, 0 if outfile is provided or None if the build failed.
     """
     if skip_npm and not (build_dir and (pathlib.Path(build_dir) / 'node_modules').is_dir()):
         raise RuntimeError(
@@ -558,6 +558,7 @@ def compile_components(
             ret = esbuild(components, file_loaders, minify, verbose, out)
         except BuildError as e:
             print(str(e))  # noqa
+            return None
         except subprocess.CalledProcessError as e:
             print(f"An error occurred while running esbuild: {e.stderr}")  # noqa
             return None
