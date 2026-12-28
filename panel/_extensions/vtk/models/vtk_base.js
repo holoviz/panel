@@ -507,6 +507,7 @@ export class VTKBaseView {
     this.el = el
     this.view = view
     this._camera_callbacks = []
+    this._render_frame = null
     this._renderable = true
     this._setting_camera = false
     this._rendered = false
@@ -589,9 +590,14 @@ export class VTKBaseView {
       return
     }
     if (this._renderable) {
-      this._vtk_renwin.resize()
+      const {width, height} = this._vtk_container.getBoundingClientRect()
+      const [w, h] = this._vtk_renwin.getInteractor().getView().getSize()
+      const ratio = window.devicePixelRatio || 1
+      // vtk.js renders on every resize, even when the canvas size hasn't changed.
+      if (w !== Math.floor(width * ratio) || h !== Math.floor(height * ratio)) {
+        this._vtk_renwin.resize()
+      }
     }
-    this._vtk_render()
     if (!this._rendered) {
       this._add_colorbars()
       this._add_annotations()
@@ -600,6 +606,8 @@ export class VTKBaseView {
   }
 
   teardown() {
+    cancelAnimationFrame(this._render_frame)
+    this._render_frame = null
     this._unsubscribe_camera_cb()
     this._unbind_key_events()
     this._delete_axes()
@@ -800,20 +808,22 @@ export class VTKBaseView {
   }
 
   _create_orientation_widget() {
+    if (!this.model.orientation_widget || !this._renderable) {
+      return
+    }
     const axes = vtkAxesActor.newInstance()
     this._orientationWidget = vtkOrientationMarkerWidget.newInstance({
       actor: axes,
       interactor: this._vtk_renwin.getInteractor(),
     })
-    this._orientationWidget.setEnabled(true)
     this._orientationWidget.setViewportCorner(vtkOrientationMarkerWidget.Corners.BOTTOM_RIGHT)
     this._orientationWidget.setViewportSize(0.15)
     this._orientationWidget.setMinPixelSize(75)
     this._orientationWidget.setMaxPixelSize(300)
+    this._orientationWidget.setEnabled(true)
     if (this.model.interactive_orientation_widget) {
       this._make_orientation_widget_interactive()
     }
-    this._orientation_widget_visibility(this.model.orientation_widget)
   }
 
   _make_orientation_widget_interactive() {
@@ -884,9 +894,9 @@ export class VTKBaseView {
 
   _orientation_widget_visibility(visibility) {
     if (this._orientationWidget == null) {
-      return
+      this._create_orientation_widget()
     }
-    this._orientationWidget.setEnabled(visibility)
+    this._orientationWidget?.setEnabled(visibility)
     if (this._widgetManager != null) {
       if (visibility) {
         this._widgetManager.enablePicking()
@@ -936,11 +946,13 @@ export class VTKBaseView {
   }
 
   _vtk_render() {
-    if (this._renderable && this._vtk_renwin != null) {
-      if (this._orientationWidget) {
-        this._orientationWidget.updateMarkerOrientation()
-      }
-      this._vtk_renwin.getRenderWindow().render()
+    if (!this._renderable || this._vtk_renwin == null || this._render_frame != null) {
+      return
     }
+    this._render_frame = requestAnimationFrame(() => {
+      this._render_frame = null
+      this._orientationWidget?.updateMarkerOrientation()
+      this._vtk_renwin.getRenderWindow().render()
+    })
   }
 }

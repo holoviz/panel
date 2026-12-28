@@ -21,7 +21,7 @@ class VTKVolumeView extends VTKBaseView {
   connect_signals() {
     super.connect_signals()
     const {model} = this
-    const render = () => this._vtk_renwin?.getRenderWindow().render()
+    const render = () => this._vtk_render()
 
     model.on("_volume_data", () => this.rebuild())
     model.on("colormap", () => {
@@ -129,6 +129,7 @@ class VTKVolumeView extends VTKBaseView {
       this._set_camera_state()
     }
     this._get_camera_state()
+    this._vtk_render()
   }
 
   teardown() {
@@ -161,17 +162,27 @@ class VTKVolumeView extends VTKBaseView {
     })
     this._plot_volume()
     this._plot_slices()
-    this._controllerWidget.setupContent(this._vtk_renwin.getRenderWindow(), this.volume, true)
+    const interactor = this._vtk_renwin.getInteractor()
+    // The controller requests a render for each setting during setup.
+    interactor.setEnableRender(false)
+    this._controllerWidget.setupContent(
+      this._vtk_renwin.getRenderWindow(), this.volume, true, this.model.shadow, this.model.colormap ?? undefined,
+    )
     this._controllerWidget.setContainer(this.root)
     adoptInjectedStyles(this.root, "VolumeController-module")
     this._controllerWidget.setExpanded(this.model.controller_expanded)
     this._connect_js_controls()
-    this._vtk_renwin.getRenderWindow().getInteractor().setDesiredUpdateRate(45)
+    interactor.setEnableRender(true)
+    interactor.setDesiredUpdateRate(45)
+
+    const lookupTable = this.volume.getProperty().getRGBTransferFunction(0)
+    const updateMapper = () => { this.model.mapper = vtkLutToMapper(lookupTable) }
+    this._lookup_subscription = lookupTable.onModified(updateMapper)
+    updateMapper()
     this._set_volume_visibility(this.model.display_volume)
     this._set_slices_visibility(this.model.display_slices)
     this._vtk_renwin.getRenderer().setBackground(...hexToRGB(this.model.render_background))
     this._set_interpolation(this.model.interpolation)
-    this._set_camera_state()
   }
 
   get vtk_image_data() {
@@ -227,10 +238,7 @@ class VTKVolumeView extends VTKBaseView {
     colormap_selector.addEventListener("change", () => {
       model.colormap = colormap_selector.value
     })
-    if (model.colormap) {
-      colormap_selector.value = model.colormap
-      colormap_selector.dispatchEvent(new Event("change"))
-    } else {
+    if (!model.colormap) {
       model.colormap = colormap_selector.value
     }
 
@@ -238,8 +246,6 @@ class VTKVolumeView extends VTKBaseView {
     shadow_selector.addEventListener("change", () => {
       model.shadow = !!Number(shadow_selector.value)
     })
-    shadow_selector.value = model.shadow ? "1" : "0"
-    shadow_selector.dispatchEvent(new Event("change"))
 
     const sampling_slider = this.sampling_slider
     sampling_slider.addEventListener("input", () => {
@@ -308,7 +314,8 @@ class VTKVolumeView extends VTKBaseView {
   _plot_volume() {
     const source = this.vtk_image_data
     const actor = vtkVolume.newInstance()
-    const mapper = vtkVolumeMapper.newInstance()
+    // Start at half resolution until vtk.js can measure the interaction frame rate.
+    const mapper = vtkVolumeMapper.newInstance({initialInteractionScale: 4})
 
     actor.setMapper(mapper)
     mapper.setInputData(source)
@@ -321,9 +328,6 @@ class VTKVolumeView extends VTKBaseView {
       const preset = vtkColorMaps.getPresetByName(this.model.colormap)
       lookupTable.applyColorMap(preset)
     }
-    this._lookup_subscription = lookupTable.onModified(() => {
-      this.model.mapper = vtkLutToMapper(lookupTable)
-    })
     const piecewiseFunction = vtkPiecewiseFunction.newInstance()
     const sampleDistance = 0.7 * Math.sqrt(
       source.getSpacing().map((v) => v * v).reduce((a, b) => a + b, 0),

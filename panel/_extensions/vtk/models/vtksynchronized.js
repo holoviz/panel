@@ -94,7 +94,7 @@ class VTKSynchronizedView extends VTKBaseView {
     if (!this._axes) {
       this._set_axes()
     }
-    renwin.resize()
+    this.after_layout()
     this._vtk_render()
   }
 

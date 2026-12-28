@@ -26,27 +26,22 @@ from playwright.sync_api import expect
 pytestmark = [pytest.mark.ui, pytest.mark.webgl]
 
 
-def count_colors(locator):
-    image = PIL.open(io.BytesIO(locator.screenshot())).convert("RGB")
-    return len(image.getcolors(maxcolors=1 << 24))
-
-
 def expect_rendered(page, min_colors=50):
     canvas = page.locator("canvas").first
+
+    def has_colors():
+        image = PIL.open(io.BytesIO(canvas.screenshot())).convert("RGB")
+        return image.getcolors(maxcolors=min_colors) is None
+
     canvas.wait_for(state="visible")
-    wait_until(lambda: count_colors(canvas) > min_colors, page)
+    wait_until(has_colors, page)
     return canvas
 
 
-def drag(page, canvas, dx=-120, dy=-40):
-    # Start in the lower right corner, away from the volume controller
-    box = canvas.bounding_box()
-    x, y = box["x"] + box["width"] * 0.8, box["y"] + box["height"] * 0.8
-    page.mouse.move(x, y)
-    page.mouse.down()
-    page.mouse.move(x + dx / 2, y + dy / 2, steps=5)
-    page.mouse.move(x + dx, y + dy, steps=5)
-    page.mouse.up()
+def zoom_in(page, canvas):
+    # vtk.js ignores isolated drag moves more than 200 ms apart on slow renderers.
+    canvas.hover()
+    page.mouse.wheel(0, -100)
 
 
 @pytest.fixture
@@ -80,21 +75,29 @@ def vtkjs_file(tmp_path):
 
 
 def test_vtkvolume_renders_and_syncs_camera(page):
-    x, y, z = np.mgrid[-1:1:32j, -1:1:32j, -1:1:32j]
-    pane = VTKVolume(np.exp(-(x**2 + y**2 + z**2) * 3), width=400, height=400, orientation_widget=True)
+    x, y, z = np.mgrid[-1:1:16j, -1:1:16j, -1:1:16j]
+    pane = VTKVolume(
+        np.exp(-(x**2 + y**2 + z**2) * 3), width=200, height=200,
+        orientation_widget=True, controller_expanded=False, colormap="Cool to Warm", shadow=False,
+    )
     serve_component(page, pane)
 
     canvas = expect_rendered(page)
     expect(page.locator(".js-pv-controller, [class*=VolumeController]").first).to_be_attached()
-
+    expect(page.locator(".js-color-preset")).to_have_value("Cool to Warm")
+    expect(page.locator(".js-shadow")).to_have_value("0")
+    wait_until(lambda: bool(pane.mapper.get("palette")), page)
     wait_until(lambda: pane.camera is not None, page)
     position = list(pane.camera["position"])
-    drag(page, canvas)
+    zoom_in(page, canvas)
     wait_until(lambda: list(pane.camera["position"]) != position, page)
 
 
 def test_remove_volume_releases_webgl(page):
-    pane = VTKVolume(np.random.rand(16, 16, 16), orientation_widget=True)
+    pane = VTKVolume(
+        np.random.default_rng(42).random((8, 8, 8)), width=160, height=160,
+        orientation_widget=True, controller_expanded=False,
+    )
     remove = pn.widgets.Button(label="Remove")
     layout = pn.Column(remove, pane)
     remove.on_click(lambda event: layout.pop(1))
@@ -112,7 +115,10 @@ def test_remove_volume_releases_webgl(page):
 
 
 def test_vtkvolume_slices_follow_python(page):
-    pane = VTKVolume(np.random.rand(20, 20, 20), width=400, height=400, display_volume=False, display_slices=True)
+    pane = VTKVolume(
+        np.random.default_rng(42).integers(256, size=(12, 12, 12), dtype=np.uint8), width=200, height=200,
+        display_volume=False, display_slices=True, controller_expanded=False,
+    )
     first = pn.widgets.Button(label="First slice")
     first.on_click(lambda event: pane.param.update(slice_k=0))
     serve_component(page, pn.Column(first, pane))
@@ -121,6 +127,17 @@ def test_vtkvolume_slices_follow_python(page):
     before = canvas.screenshot()
     page.get_by_role("button", name="First slice").click()
     wait_until(lambda: canvas.screenshot() != before, page)
+
+    renders = page.evaluate("""async () => {
+        const pane = Bokeh.documents[0].get_model_by_name('VTKVolume')
+        let count = 0
+        const subscription = pane.renderer_el.getInteractor().onRenderEvent(() => count++)
+        pane.data.setv({slice_i: 0, slice_j: 0, slice_k: 1})
+        await new Promise(requestAnimationFrame)
+        subscription.unsubscribe()
+        return count
+    }""")
+    assert renders == 1
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -131,21 +148,19 @@ def test_vtkjs_file_renders_and_syncs_camera(page, vtkjs_file, remote):
         page.route(source, lambda route: route.fulfill(
             path=vtkjs_file, headers={"Access-Control-Allow-Origin": "*"},
         ))
-    pane = VTK(source, width=400, height=400, orientation_widget=True)
+    pane = VTK(source, width=200, height=200, orientation_widget=True)
     assert isinstance(pane, VTKJS)
     serve_component(page, pane)
 
     canvas = expect_rendered(page)
     wait_until(lambda: pane.camera is not None, page)
     position = list(pane.camera["position"])
-    # vtk.js ignores isolated drag moves more than 200 ms apart on slow renderers.
-    canvas.hover()
-    page.mouse.wheel(0, -100)
+    zoom_in(page, canvas)
     wait_until(lambda: list(pane.camera["position"]) != position, page)
 
 
 def test_vtkjs_keybindings(page, vtkjs_file):
-    pane = VTK(str(vtkjs_file), enable_keybindings=True)
+    pane = VTK(str(vtkjs_file), width=200, height=200, enable_keybindings=True)
     serve_component(page, pane)
     canvas = expect_rendered(page, min_colors=10)
     wait_until(lambda: pane.camera is not None, page)
@@ -159,17 +174,18 @@ def test_vtkjs_keybindings(page, vtkjs_file):
 
 
 def test_vtkjs_camera_jslink(page, vtkjs_file):
-    left = VTK(str(vtkjs_file), css_classes=["left"])
-    right = VTK(str(vtkjs_file), css_classes=["right"])
+    left = VTK(str(vtkjs_file), width=200, height=200, css_classes=["left"])
+    right = VTK(str(vtkjs_file), width=200, height=200, css_classes=["right"])
     left.jslink(right, camera="camera", bidirectional=True)
     serve_component(page, pn.Row(left, right))
     wait_until(lambda: left.camera is not None and right.camera is not None, page)
 
     def check_link(source, target):
         before = target.screenshot()
-        drag(page, source)
+        position = list(left.camera["position"])
+        zoom_in(page, source)
+        wait_until(lambda: left.camera["position"] == right.camera["position"] != position, page)
         wait_until(lambda: target.screenshot() != before, page)
-        wait_until(lambda: left.camera["position"] == right.camera["position"], page)
 
     left_canvas = page.locator(".left canvas").first
     right_canvas = page.locator(".right canvas").first
@@ -183,8 +199,8 @@ def pv():
     # VTK can segfault rather than raise if there is no off-screen OpenGL backend.
     probe = """
 import pyvista as pv
-plotter = pv.Plotter(off_screen=True)
-plotter.add_mesh(pv.Sphere())
+plotter = pv.Plotter(off_screen=True, window_size=(100, 100))
+plotter.add_mesh(pv.Sphere(theta_resolution=8, phi_resolution=8))
 plotter.ren_win.Render()
 plotter.close()
 """
@@ -196,11 +212,11 @@ plotter.close()
 
 
 def test_vtk_snapshot_annotations_and_colorbars(page, pv):
-    plotter = pv.Plotter(off_screen=True)
-    sphere = pv.Sphere()
+    plotter = pv.Plotter(off_screen=True, window_size=(360, 240))
+    sphere = pv.Sphere(theta_resolution=12, phi_resolution=12)
     plotter.add_mesh(sphere, scalars=sphere.points[:, 2])
     plotter.add_text("Elevation", position="upper_left")
-    pane = VTK(plotter.ren_win, serialize_on_instantiation=True, width=400, height=400)
+    pane = VTK(plotter.ren_win, serialize_on_instantiation=True, width=360, height=240)
     plotter.close()
     serve_component(page, pane)
     expect_rendered(page)
@@ -216,7 +232,7 @@ def test_vtk_snapshot_annotations_and_colorbars(page, pv):
 
 
 def test_vtkjs_camera_set_from_python(page, vtkjs_file):
-    pane = VTK(str(vtkjs_file), width=400, height=400)
+    pane = VTK(str(vtkjs_file), width=200, height=200)
     zoom = pn.widgets.Button(label="Zoom")
     zoom.on_click(lambda event: pane.param.update(camera={**pane.camera, "viewAngle": 10}))
     serve_component(page, pn.Column(zoom, pane))
@@ -234,14 +250,15 @@ import pyvista as pv
 
 from panel.pane import VTK
 
-plotter = pv.Plotter(off_screen=True)
-plotter.add_mesh(pv.Sphere(), scalars=pv.Sphere().points[:, 2], cmap="viridis")
+plotter = pv.Plotter(off_screen=True, window_size=(240, 240))
+sphere = pv.Sphere(theta_resolution=12, phi_resolution=12)
+plotter.add_mesh(sphere, scalars=sphere.points[:, 2], cmap="viridis")
 cube = plotter.add_mesh(pv.Cube(center=(1.5, 0, 0)), color="tomato")
 plotter.camera_position = "iso"
 
 ticks = {"ticks": [-1, 0, 1]}
 axes = dict(origin=[-1, -1, -1], xticker=ticks, yticker=ticks, zticker=ticks)
-pane = VTK(plotter.ren_win, width=400, height=400, orientation_widget=True, axes=axes)
+pane = VTK(plotter.ren_win, width=240, height=240, orientation_widget=True, axes=axes)
 camera = pn.pane.Str(pn.bind(lambda c: repr(c and c["position"]), pane.param.camera), name="camera")
 
 def recolor(event):
@@ -283,7 +300,7 @@ def test_synchronized_pyvista_renders_and_syncs_camera(page, tmp_path):
         expect(camera).to_have_text(re.compile(r"\[.+\]"), timeout=60_000)
         canvas = expect_rendered(page)
         position = camera.inner_text()
-        drag(page, canvas)
+        zoom_in(page, canvas)
         expect(camera).not_to_have_text(position, timeout=10000)
 
         actor_count = "Bokeh.documents[0].get_model_by_name('VTKRenderWindowSynchronized').getActors().length"
