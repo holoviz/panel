@@ -1,3 +1,4 @@
+from panel.config import config
 from panel.models import Player as BkPlayer
 from panel.widgets import DiscretePlayer, Player
 
@@ -20,6 +21,16 @@ def test_discrete_player(document, comm):
 
     discrete_player.value = 100
     assert widget.value == 3
+
+
+def test_discrete_player_throttled():
+    player = DiscretePlayer(options=['A', 'B', 'C'], value='A')
+    with config.set(throttled=True):
+        player._process_events({'value': 1})
+        assert player.value == 'A'
+
+        player._process_events({'value_throttled': 2})
+        assert player.value == player.value_throttled == 'C'
 
 
 def test_player_loop_policy_not_in_loop_options(document, comm):
