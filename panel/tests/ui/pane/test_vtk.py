@@ -1,6 +1,7 @@
 """UI tests rendering the VTK panes in a browser."""
 
 import io
+import re
 import subprocess
 import sys
 import textwrap
@@ -277,9 +278,10 @@ def test_synchronized_pyvista_renders_and_syncs_camera(page, tmp_path):
         port = wait_for_port(p.stdout)
         page.goto(f"http://localhost:{port}/app", timeout=30000)
 
-        canvas = expect_rendered(page)
+        # Unlike serve_component, page.goto doesn't wait for Bokeh to render.
         camera = page.locator("pre").first
-        expect(camera).not_to_have_text("None", timeout=10000)
+        expect(camera).to_have_text(re.compile(r"\[.+\]"), timeout=60_000)
+        canvas = expect_rendered(page)
         position = camera.inner_text()
         drag(page, canvas)
         expect(camera).not_to_have_text(position, timeout=10000)
