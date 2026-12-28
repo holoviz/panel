@@ -281,7 +281,7 @@ def _origin(url: str) -> str | None:
 def _extension_models(name: str) -> list[type[Model]]:
     module_name = panel_extension._imports.get(name)
     if module_name is None or name in _UNSUPPORTED_EXTENSIONS:
-        return []
+        raise ValueError(f'{name!r} is not a Panel extension supported by MCP Apps.')
     module = importlib.import_module(module_name)
     return [
         obj for obj in vars(module).values()
@@ -480,13 +480,19 @@ def _inline_bundles(viewable: Viewable, root: Model, doc: Document) -> None:
 
 def _missing_extensions(doc_json: DocJson, included: Iterable[str]) -> list[str]:
     included = set(included)
+    # The ipywidgets extension registers its models outside panel.io.ipywidget.
+    modules = {
+        **_extension_modules(),
+        'ipywidgets_bokeh.widget': 'ipywidgets',
+        'panel.models.ipywidget': 'ipywidgets',
+    }
     missing = []
     for obj in _walk_objects(doc_json):
         cls = Model.model_class_reverse_map.get(obj['name'])
         if cls is None:
             continue
-        ext = _extension_modules().get(cls.__module__)
-        if ext and ext not in included and ext not in missing and ext not in _UNSUPPORTED_EXTENSIONS:
+        ext = modules.get(cls.__module__)
+        if ext and ext not in included and ext not in missing:
             missing.append(ext)
     return missing
 
@@ -620,12 +626,9 @@ def default_summary(obj: t.Any, viewable: Viewable) -> str:
 # ---------------------------------------------------------------------------
 
 def _extensions(extensions: Iterable[str]) -> tuple[str, ...]:
-    loaded = (n for n in panel_extension._loaded_extensions if n in panel_extension._imports)
-    names = tuple(dict.fromkeys([*extensions, *loaded]))
-    for name in names:
-        if name not in panel_extension._imports or name in _UNSUPPORTED_EXTENSIONS:
-            raise ValueError(f'{name!r} is not a Panel extension supported by MCP Apps.')
-    return names
+    supported = panel_extension._imports.keys() - _UNSUPPORTED_EXTENSIONS
+    loaded = (name for name in panel_extension._loaded_extensions if name in supported)
+    return tuple(dict.fromkeys([*extensions, *loaded]))
 
 
 def _tool_result_class():

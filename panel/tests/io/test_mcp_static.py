@@ -2,6 +2,8 @@ import base64
 import gzip
 import json
 import os
+import subprocess
+import sys
 import time
 
 from concurrent.futures import ThreadPoolExecutor
@@ -121,9 +123,30 @@ def test_mcp_app_resources_mode_must_match(store):
         mcp_app(mcp, store=store, resources='cdn')(make_figure)
 
 
-def test_mcp_app_unknown_extension(store):
+@pytest.mark.parametrize('extension', ['foo', 'ipywidgets'])
+def test_mcp_app_unsupported_extension(store, extension):
     with pytest.raises(ValueError, match='not a Panel extension'):
-        mcp_app(FastMCP('test'), store=store, extensions=['foo'])(make_figure)
+        mcp_app(FastMCP('test'), store=store, extensions=[extension])(make_figure)
+
+
+def test_mcp_result_ignores_unrelated_ipywidgets(monkeypatch):
+    monkeypatch.setattr(pn.extension, '_loaded_extensions', ['ipywidgets'])
+    result = pn.io.mcp_result(make_figure())
+    assert decode(result.meta['panel']['document'])['roots']
+
+
+def test_mcp_result_rejects_embedded_ipywidget():
+    pytest.importorskip('ipywidgets_bokeh')
+    # Loading panel.io.ipywidget registers Font Awesome globally for later renders.
+    script = """
+import ipywidgets
+import pytest
+import panel as pn
+
+with pytest.raises(ValueError, match='ipywidgets'):
+    pn.io.mcp_result(pn.Column(ipywidgets.IntSlider()))
+"""
+    subprocess.run([sys.executable, '-c', script], check=True, timeout=60)
 
 
 def test_render_shell_inline():
