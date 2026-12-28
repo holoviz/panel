@@ -618,9 +618,10 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             elif (p.precedence or 0) < 0:
                 continue
             else:
-                data.append(k)
+                field = mapping.get(k, k)
+                data.append(field)
                 if isinstance(p, param.Event):
-                    events.append(k)
+                    events.append(field)
         _ESM_SPECS[cls] = spec = _ESMSpec(
             ignored, tuple(popped), tuple(data), tuple(events), tuple(children)
         )
@@ -1047,7 +1048,8 @@ class _BundledJSComponent(JSComponent):
 
     _bundle: t.ClassVar[pathlib.Path]
     _bundle_files: t.ClassVar[dict[str, str | tuple[str, str]]] = {}
-    _esm_css: t.ClassVar[str | None] = None
+    _bundle_globals: t.ClassVar[tuple[str, ...]] = ()
+    _esm_css: t.ClassVar[str | tuple[str, ...] | None] = None
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -1069,6 +1071,11 @@ class _BundledJSComponent(JSComponent):
                     bundle.files[name] = url
 
     @classmethod
+    def _requires_bundle(cls):
+        # Relative imports and isolated globals need esbuild even in dev mode.
+        return bool(cls._bundle_files or cls._esm_shared or cls._bundle_globals)
+
+    @classmethod
     def _bundle_owner(cls):
         # A subclass with its own ESM needs a matching bundle.
         return next(base for base in cls.__mro__ if '_bundle' in vars(base) or '_esm' in vars(base))
@@ -1076,14 +1083,13 @@ class _BundledJSComponent(JSComponent):
     @classmethod
     def _resolve_bundle_path(cls):
         bundle = vars(cls._bundle_owner()).get('_bundle')
-        if bundle and bundle.is_file() and (cls._bundle_files or not config.autoreload):
+        if bundle and bundle.is_file() and (cls._requires_bundle() or not config.autoreload):
             return bundle
         return None
 
     @classmethod
     def _esm_path(cls, compiled=True):
-        # Browsers cannot resolve esbuild file imports, even in dev mode.
-        if cls._bundle_files and compiled is False:
+        if cls._requires_bundle() and compiled is False:
             compiled = True
         return super()._esm_path(compiled)
 
@@ -1110,10 +1116,11 @@ class _BundledJSComponent(JSComponent):
     def _render_esm(cls, compiled=True, server=False):
         if compiled == 'compiling':
             esm = super()._render_esm(compiled)
-            return f'import "{cls._esm_css}"\n' + esm if cls._esm_css else esm
+            css = (cls._esm_css,) if isinstance(cls._esm_css, str) else cls._esm_css or ()
+            return ''.join(f'import "{path}"\n' for path in css) + esm
         if compiled and not server and get_resource_mode() == 'cdn':
             bundle = cls._bundle_path
-            if not bundle and state._is_pyodide and cls._bundle_files:
+            if not bundle and state._is_pyodide and cls._requires_bundle():
                 # Lite wheels omit compiled assets, but file imports still need esbuild's output.
                 bundle = vars(cls._bundle_owner()).get('_bundle')
             resources = _settings.resources(default='server')

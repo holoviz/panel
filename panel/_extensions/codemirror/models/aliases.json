@@ -1,0 +1,21 @@
+{
+  "assembly_x86": "gas",
+  "assembly_arm32": "gas",
+  "c_cpp": "c++",
+  "django": "jinja",
+  "golang": "go",
+  "handlebars": "html",
+  "html_elixir": "html",
+  "html_ruby": "html",
+  "matlab": "octave",
+  "objectivec": "objective-c",
+  "pgsql": "postgresql",
+  "php_laravel_blade": "php",
+  "redshift": "postgresql",
+  "rhtml": "html",
+  "sqlserver": "ms sql",
+  "svg": "xml",
+  "vb": "vb.net",
+  "py": "python",
+  "md": "markdown"
+}

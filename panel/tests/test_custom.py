@@ -67,6 +67,24 @@ class ESMDataFrame(ReactiveESM):
     df = param.DataFrame(doc="""A DataFrame to be displayed in the ESM.""")
 
 
+def test_reactive_esm_renamed_model_list(document):
+    class Sources(ReactiveESM):
+        sources = param.List(item_type=ImportedStyleSheet)
+        _rename = {"sources": "sheets"}
+        _esm = "export function render() {}"
+
+    source = ImportedStyleSheet(url="a.css")
+    component = Sources(sources=[source])
+    model = component.get_root(document)
+    document.add_root(model)
+    assert model.data.sheets == [source]
+    assert source.document is document
+    replacement = ImportedStyleSheet(url="b.css")
+    component.sources = [replacement]
+    assert model.data.sheets == [replacement]
+    assert replacement.document is document
+
+
 def test_reactive_esm_sync_dataframe(document, comm):
     esm_df = ESMDataFrame()
 

@@ -1,12 +1,9 @@
-/* Lets the editor pick up the surface of its container, the Ace theme
-   still provides the syntax colors and pmui switches it with the theme.
-   The 'panel' theme, used by code_theme, keeps its own background. */
-:host div.ace_editor:not(.ace-panel),
-:host div.ace_editor:not(.ace-panel) .ace_gutter {
+:host .cm-editor:not(.cm-panel),
+:host .cm-editor:not(.cm-panel) .cm-gutters {
   background-color: transparent;
 }
 
-:host div.ace_editor:not(.ace-panel) .ace_gutter {
+:host .cm-editor:not(.cm-panel) .cm-gutters {
   border-right: 1px solid var(--mui-palette-divider);
   color: var(--mui-palette-text-disabled);
 }
