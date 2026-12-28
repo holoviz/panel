@@ -178,7 +178,7 @@ def test_inline_save_inlines_extension_module(jupyter_endpoint, dist_package, tm
     DeckGL.register_layer_module("test-echo", dist_package)
     out = tmp_path / "out.html"
     DeckGL({"layers": []}).save(str(out), resources="inline")
-    html = out.read_text()
+    html = out.read_text(encoding="utf-8")
     assert "static/extensions/pdg-test-layers" not in html
     assert "return {classes: {}}" in html
 

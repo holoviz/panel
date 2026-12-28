@@ -574,7 +574,7 @@ class DeckGL(_BundledJSComponent, Pane):
 
     priority: t.ClassVar[float | bool | None] = None
 
-    def __init__(self, object: t.Any = None, **params: t.Any) -> None:
+    def __init__(self, object=None, **params: t.Any) -> None:
         click_handler = params.pop("on_click", None)
         hover_handler = params.pop("on_hover", None)
         self._on_click_callbacks: list[Callable[[DeckGLClickEvent], None]] = []

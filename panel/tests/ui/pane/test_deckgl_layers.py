@@ -8,6 +8,7 @@ pytest.importorskip("playwright")
 from bokeh.embed.bundle import extension_dirs
 from playwright.sync_api import Error as PlaywrightError
 
+from panel.io.resources import get_resource_mode
 from panel.pane.deckgl import DeckGL, DeckGLLayerMessage
 from panel.tests.util import serve_component, wait_until
 
@@ -282,7 +283,7 @@ def test_layer_module_served_from_extension_dir(page, echo_module):
         _require_webgl2(page)
 
         wait_until(lambda: _blue_pixels(page).any(), page, timeout=15000)
-        assert any("static/extensions/panel-deckgl-test-layers/echo_layer.js" in url for url in requests)
+        assert any("static/extensions/panel-deckgl-test-layers/echo_layer.js" in url for url in requests), (requests, get_resource_mode())
     finally:
         del extension_dirs["panel-deckgl-test-layers"]
 
