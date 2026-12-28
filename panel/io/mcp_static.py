@@ -94,6 +94,16 @@ ResourceMode = t.Literal['inline', 'cdn']
 ThemeMode = t.Literal['auto', 'default', 'dark']
 
 
+def _encode_for_store(data: str, max_bytes: int) -> bytes:
+    encoded = data.encode()
+    if len(encoded) > max_bytes:
+        raise ValueError(
+            f'Snapshot requires {len(encoded)} bytes but the document store has max_bytes={max_bytes}. '
+            'Reduce the snapshot size or increase max_bytes on the store.'
+        )
+    return encoded
+
+
 class DocumentStore:
     """Storage for snapshots too large to include in a tool result."""
 
@@ -127,9 +137,7 @@ class MemoryDocumentStore(DocumentStore):
             self._size -= len(self._items.pop(first)[1])
 
     def put(self, data: str) -> str:
-        encoded = data.encode()
-        if len(encoded) > self.max_bytes:
-            raise ValueError('Snapshot exceeds the document store byte limit.')
+        encoded = _encode_for_store(data, self.max_bytes)
         handle = secrets.token_urlsafe(24)
         with self._lock:
             now = time.monotonic()
@@ -171,9 +179,7 @@ class DiskDocumentStore(DocumentStore):
             raise PermissionError('Use a private directory (mode 0700) for Panel snapshots.')
 
     def put(self, data: str) -> str:
-        encoded = data.encode()
-        if len(encoded) > self.max_bytes:
-            raise ValueError('Snapshot exceeds the document store byte limit.')
+        encoded = _encode_for_store(data, self.max_bytes)
         self._check_directory()
         handle = secrets.token_urlsafe(24)
         path = self.directory / f'{handle}.json'

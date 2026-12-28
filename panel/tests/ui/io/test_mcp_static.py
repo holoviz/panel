@@ -414,7 +414,7 @@ def test_mcp_static_explicit_plot_colors_are_kept(page, server):
 
 
 def test_mcp_static_follows_host_theme_change(page, server):
-    srv = server(figure_server())
+    srv = server(figure_server(link='https://example.org/'))
     frame = open_view(page, srv, 'scatter', host_context=CLAUDE_CONTEXT)
     expect(frame.locator('html')).to_have_attribute('data-pn-mcp-state', 'rendered')
 
@@ -422,9 +422,12 @@ def test_mcp_static_follows_host_theme_change(page, server):
         return figure_props(frame, 'LinearAxis', 'major_label_text_color')[0]
 
     assert label_color() == 'rgb(61, 61, 58)'
+    link = frame.get_by_role('button', name='Open in app')
+    link.focus()
     page.evaluate("window.host.setHostContext({theme: 'dark'})")
     wait_until(lambda: label_color() == 'rgb(194, 192, 182)', page)
     expect(frame.locator('.bk-Figure')).to_have_count(1)
+    expect(link).to_be_focused()
 
 
 def route_material_bundle(page):

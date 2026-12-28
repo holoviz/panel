@@ -482,7 +482,8 @@ async def test_mcp_app_inlines_stylesheets_missing_from_shell(store):
     )
 
 
-async def test_mcp_app_ships_extensions_missing_from_shell(store):
+async def test_mcp_app_ships_extensions_missing_from_shell(store, monkeypatch):
+    monkeypatch.setattr(pn.extension, '_loaded_extensions', [])
     mcp = FastMCP('test')
 
     @mcp_app(mcp, store=store, extensions=())
@@ -570,7 +571,7 @@ def test_memory_store_byte_budget():
     second = store.put('é')
     assert store.get(first) is None
     assert store.get(second) == 'é'
-    with pytest.raises(ValueError, match='byte limit'):
+    with pytest.raises(ValueError, match='6 bytes.*max_bytes=4'):
         store.put('ééé')
     assert store.get(second) == 'é'
     assert store.get(store.put('éé')) == 'éé'
@@ -611,7 +612,7 @@ def test_disk_store_budget_and_permissions(tmp_path):
     assert first != second
     assert store.get(first) is None
     assert store.get(second) == 'é'
-    with pytest.raises(ValueError, match='byte limit'):
+    with pytest.raises(ValueError, match='6 bytes.*max_bytes=4'):
         store.put('ééé')
     if os.name == 'posix':
         assert store.directory.stat().st_mode & 0o777 == 0o700

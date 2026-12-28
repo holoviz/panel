@@ -314,7 +314,6 @@
     await loadResources(payload.resources);
     clear();
     current = payload;
-    link.hidden = true;
     clearTimeout(linkTimer);
     const theme = renderedTheme = resolveTheme(payload);
     const follow = payload.theme === "auto";
