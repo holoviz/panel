@@ -87,6 +87,7 @@ pyarrow_available = pytest.mark.skipif(pyarrow is None, reason="requires pyarrow
 
 APP_PATTERN = re.compile(r'Bokeh app running at: http://localhost:(\d+)/')
 ON_POSIX = 'posix' in sys.builtin_module_names
+LOAD_TIMEOUT = 15_000
 WAIT_TIMEOUT = 5000
 
 linux_only = pytest.mark.skipif(platform.system() != 'Linux', reason="Only supported on Linux")
@@ -457,13 +458,13 @@ def serve_component(page, app, suffix='', wait=True, **kwargs):
 
     if page and wait:
         # Heavy bundles can take over 5s to load on a busy runner.
-        page.wait_for_function("document.readyState === 'complete'", timeout=15000)
+        page.wait_for_function("document.readyState === 'complete'", timeout=LOAD_TIMEOUT)
         # The views request their stylesheets only once they render.
         wait_until(lambda: any(
             "items were rendered successfully" in str(msg) or "Error rendering Bokeh items" in str(msg)
             for msg in msgs
         ), page, interval=10)
-        page.wait_for_function(_STYLESHEETS_SETTLED, timeout=15000)
+        page.wait_for_function(_STYLESHEETS_SETTLED, timeout=LOAD_TIMEOUT)
     return msgs, port
 
 
