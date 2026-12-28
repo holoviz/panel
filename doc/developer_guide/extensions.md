@@ -12,6 +12,8 @@ If a library checks for another copy of itself on `globalThis`, list the propert
 
 To keep existing JavaScript callbacks working, set `props['_data_aliases']` in `_get_properties` to the old model's parameter names. For a renamed property, use an `(old_name, data_field)` pair instead of a string. The aliases forward reads, writes and change signals to `model.data`. Names already on the model, such as `name` and `data`, take precedence. List any such conflicts in the upgrade guide.
 
+Run `pixi run build-components` to build all bundles, or name the ones you need, e.g. `pixi run build-components vizzu`. Add `--watch` to rebuild a bundle when JavaScript, TypeScript or CSS files change in its source folder. Watch mode leaves unminified bundles in `panel/dist`, so rerun the command without `--watch` before measuring bundle sizes or building a wheel.
+
 ## Plugin support
 
 Panel supports a number of entrypoint groups which can be used by external packages to extend its functionality.

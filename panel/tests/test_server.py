@@ -54,7 +54,7 @@ from panel.tests.util import (
     serve_and_wait, unix_only, wait_for_server, wait_until,
 )
 from panel.widgets import (
-    Button, Tabulator, Terminal, TextInput,
+    Button, Tabulator, TextEditor, TextInput,
 )
 
 PYTEST_VERSION = Version(pytest.__version__).release
@@ -2755,19 +2755,19 @@ def test_server_component_custom_resources_with_subpath_and_prefix_relative_url(
 
 
 def test_server_component_css_with_prefix_relative_url(port):
-    component = Terminal()
+    component = TextEditor()
 
     r = serve_and_request({'component': component}, suffix='/component', port=port)
 
-    assert 'href="static/extensions/panel/bundled/terminal/xterm@4.11.0/css/xterm.css' in r.content.decode('utf-8')
+    assert 'href="static/extensions/panel/bundled/quillinput/quill@2.0.2/dist/quill.snow.css' in r.content.decode('utf-8')
 
 
 def test_server_component_css_with_subpath_and_prefix_relative_url(port):
-    component = Terminal()
+    component = TextEditor()
 
     r = serve_and_request({'/subpath/component': component}, prefix='/prefix', suffix='/prefix/subpath/component', port=port)
 
-    assert 'href="../static/extensions/panel/bundled/terminal/xterm@4.11.0/css/xterm.css' in r.content.decode('utf-8')
+    assert 'href="../static/extensions/panel/bundled/quillinput/quill@2.0.2/dist/quill.snow.css' in r.content.decode('utf-8')
 
 
 def synchronous_handler(event=None):

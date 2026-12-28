@@ -25,7 +25,6 @@ from bokeh.models.widgets import (
     Switch as _BkSwitch,
 )
 from bokeh.models.widgets.inputs import ClearInput
-from pyviz_comms import JupyterComm
 
 from ..config import config
 from ..layout import Column
@@ -33,8 +32,9 @@ from ..models import (
     DatetimePicker as _bkDatetimePicker, TextAreaInput as _bkTextAreaInput,
     TextInput as _BkTextInput, TimePicker as _BkTimePicker,
 )
-from ..util import lazy_load, param_reprs, try_datetime64_to_datetime
+from ..util import param_reprs, try_datetime64_to_datetime
 from .base import CompositeWidget, Widget
+from .file_dropper import FileDropper as FileDropper
 
 if t.TYPE_CHECKING:
     from bokeh.document import Document
@@ -43,7 +43,6 @@ if t.TYPE_CHECKING:
     from typing_extensions import Self
 
     from ..layout.base import ListLike, NamedListLike
-    from ..models.file_dropper import DeleteEvent, UploadEvent
 
 
 class _TextInputBase(Widget):
@@ -349,119 +348,6 @@ class FileInput(Widget):
         Clear the file(s) in the FileInput widget
         """
         self._send_event(ClearInput)
-
-
-class FileDropper(Widget):
-    """
-    The `FileDropper` allows the user to upload one or more files to the server.
-
-    It is similar to the `FileInput` widget but additionally adds support
-    for chunked uploads, making it possible to upload large files. The
-    UI also supports previews for image files. Unlike `FileInput` the
-    uploaded files are stored as dictionary of bytes object indexed
-    by the filename.
-
-    Reference: https://panel.holoviz.org/reference/widgets/FileDropper.html
-
-    :Example:
-
-    >>> FileDropper(accepted_filetypes=['image/*'], multiple=True)
-    """
-
-    accepted_filetypes: list[str] = param.List(default=[], item_type=str, doc="""
-        List of accepted file types. Can be mime types, file extensions
-        or wild cards.For instance ['image/*'] will accept all images.
-        ['.png', 'image/jpeg'] will only accepts PNGs and JPEGs.""")  # type: ignore[assignment, ty:invalid-assignment]
-
-    chunk_size = param.Integer(default=10_000_000, doc="""
-        Size in bytes per chunk transferred across the WebSocket.""")
-
-    layout: t.Literal["circle", "compact", "integrated"] | None = param.Selector(
-        default=None, objects=["circle", "compact", "integrated"], doc="""
-        Compact mode removes padding. Integrated mode renders FilePond as part
-        of a bigger element. Circle mode keeps FilePond's per-file action
-        buttons and upload progress indicator inside the circular drop
-        area.""")  # type: ignore[assignment, ty:invalid-assignment]
-
-    max_file_size = param.String(default=None, doc="""
-        Maximum size of a file as a string with units given in KB or MB,
-        e.g. 5MB or 750KB.""")
-
-    max_files = param.Integer(default=None, doc="""
-        Maximum number of files that can be uploaded if multiple=True.""")
-
-    max_total_file_size = param.String(default=None, doc="""
-        Maximum size of all uploaded files, as a string with units given
-        in KB or MB, e.g. 5MB or 750KB.""")
-
-    mime_type = param.Dict(default={}, doc="""
-        A dictionary containing the mimetypes for each of the uploaded
-        files indexed by their filename.""")
-
-    multiple = param.Boolean(default=False, doc="""
-        Whether to allow uploading multiple files.""")
-
-    previews = param.ListSelector(default=["image", "pdf"],
-        objects=["image", "pdf"], doc="""
-        List of previews to enable in the FileDropper.
-        The following previews are available:
-        - image: Adds support for image previews.
-        - pdf: Adds support for PDF previews.""")
-
-    value = param.Dict(default={}, doc="""
-        A dictionary containing the uploaded file(s) as bytes or string
-        objects indexed by the filename. Files that have a text/* mimetype
-        will automatically be decoded as utf-8.""")
-
-    width = param.Integer(default=300, allow_None=True, doc="""
-      Width of this component. If sizing_mode is set to stretch
-      or scale mode this will merely be used as a suggestion.""")
-
-    _rename = {'value': None}
-
-    def __init__(self, **params):
-        super().__init__(**params)
-        self._file_buffer = {}
-
-    def _get_model(
-        self, doc: Document, root: Model | None = None,
-        parent: Model | None = None, comm: Comm | None = None
-    ) -> Model:
-        FileDropper._widget_type = lazy_load(
-            'panel.models.file_dropper', 'FileDropper', isinstance(comm, JupyterComm), root,
-            ext='filedropper'
-        )
-        model = super()._get_model(doc, root, parent, comm)
-        self._register_events('delete_event', 'upload_event', model=model, doc=doc, comm=comm)
-        return model
-
-    def _process_event(self, event: DeleteEvent | UploadEvent):
-        data = event.data
-        name = data['name']
-        if event.event_name == 'delete_event':
-            if name in self.mime_type:
-                del self.mime_type[name]
-            if name in self.value:
-                del self.value[name]
-            self.param.trigger('mime_type', 'value')
-            return
-
-        if data['chunk'] == 1:
-            self._file_buffer[name] = []
-        self._file_buffer[name].append(data['data'])
-        if data['chunk'] != data['total_chunks']:
-            return
-
-        buffers = self._file_buffer.pop(name)
-        file_buffer: bytes | str = b''.join(buffers)
-        if data['type'].startswith('text/') and isinstance(file_buffer, bytes):
-            try:
-                file_buffer = file_buffer.decode('utf-8')
-            except UnicodeDecodeError:
-                pass
-        self.value[name] = file_buffer
-        self.mime_type[name] = data['type']
-        self.param.trigger('mime_type', 'value')
 
 
 class StaticText(Widget):

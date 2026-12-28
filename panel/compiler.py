@@ -24,22 +24,25 @@ from bokeh.model import Model
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
+from ._extensions.terminal import DebuggerButtons, Terminal
 from .config import config, panel_extension
 from .io.resources import CDN_DIST, RESOURCE_URLS
 from .layout.float import FloatPanel
 from .layout.gridstack import GridStack
 from .layout.swipe import Swipe
 from .pane.deckgl import DeckGL
+from .pane.perspective import Perspective
 from .pane.vizzu import Vizzu
 from .reactive import ReactiveHTML
 from .template.base import BasicTemplate
 from .theme import Design
 from .util import _descendents
+from .widgets.file_dropper import FileDropper
 
 BASE_DIR = pathlib.Path(__file__).parent
 BUNDLE_DIR = pathlib.Path(__file__).parent / 'dist' / 'bundled'
 LICENSE_DIR = BUNDLE_DIR / 'licenses'
-ESM_COMPONENTS = (DeckGL, FloatPanel, GridStack, Swipe, Vizzu)
+ESM_COMPONENTS = (DebuggerButtons, DeckGL, FileDropper, FloatPanel, GridStack, Perspective, Swipe, Terminal, Vizzu)
 
 # npm mandates no filename for license text, so each conventional spelling is
 # tried in turn.

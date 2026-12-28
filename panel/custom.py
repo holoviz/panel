@@ -289,7 +289,7 @@ class ReactiveESMMetaclass(ReactiveMetaBase):
             state.curdoc and state.curdoc.session_context and state._connected.get(state.curdoc, None)
         )
         mcs._data_model = construct_data_model(
-            mcs, name=model_name, ignore=ignored, extras={'esm_constants': param.Dict}
+            mcs, name=model_name, ignore=[*ignored, *mcs._model_props], extras={'esm_constants': param.Dict}
         )
 
 
@@ -336,6 +336,9 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
     '''
 
     _bokeh_model = _BkReactiveESM
+
+    # Parameters that must use an existing Bokeh property rather than shadow it in data.
+    _model_props: t.ClassVar[tuple[str, ...]] = ()
 
     _esm_child_params: t.ClassVar[tuple[dict[str, param.Parameter], tuple[str, ...]] | None] = None
 
@@ -607,7 +610,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                 popped.append(k)
                 if viewable and mapping.get(k, "") is not None:
                     children.append(k)
-            elif k in ignored:
+            elif k in ignored or k in cls._model_props:
                 # The model is named after the class, the name parameter
                 # is neither an ESM nor a data model property.
                 if k == 'name':
@@ -823,7 +826,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         model_msg, data_msg, data_resets = {}, {}, {}
         spec = type(self)._esm_spec()
         for prop, value in msg.items():
-            if prop in _ESM_MODEL_PROPERTIES:
+            if prop in _ESM_MODEL_PROPERTIES or prop in self._model_props:
                 model_msg[prop] = value
                 continue
             elif prop in model.children:
@@ -1037,7 +1040,7 @@ class _BundledJSComponent(JSComponent):
     _bundle: t.ClassVar[pathlib.Path]
     _bundle_files: t.ClassVar[dict[str, str]] = {}
     _bundle_globals: t.ClassVar[tuple[str, ...]] = ()
-    _esm_css: t.ClassVar[str | None] = None
+    _esm_css: t.ClassVar[str | tuple[str, ...] | None] = None
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -1091,7 +1094,8 @@ class _BundledJSComponent(JSComponent):
     def _render_esm(cls, compiled=True, server=False):
         if compiled == 'compiling':
             esm = super()._render_esm(compiled)
-            return f'import "{cls._esm_css}"\n' + esm if cls._esm_css else esm
+            css = (cls._esm_css,) if isinstance(cls._esm_css, str) else cls._esm_css or ()
+            return ''.join(f'import "{path}"\n' for path in css) + esm
         if compiled and not server and get_resource_mode() == 'cdn':
             bundle = cls._bundle_path
             if not bundle and state._is_pyodide and cls._requires_bundle():
