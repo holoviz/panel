@@ -253,6 +253,20 @@ def test_nbclassic_component_comm(page, nbclassic_server):
     expect(page.locator('.nbclassic-counter')).to_have_text('1')
 
 
+def test_nbclassic_filedropper_comm(page, nbclassic_server):
+    run_notebook(page, nbclassic_server, 'filedropper_comm', [
+        'import panel as pn\npn.extension(comms="default", inline=False)',
+        'dropper = pn.widgets.FileDropper(chunk_size=2)\n'
+        'text = pn.bind(lambda files: files.get("a.txt", ""), dropper)\n'
+        'pn.Column(dropper, pn.pane.Markdown(text, css_classes=["uploaded-text"]))',
+    ])
+
+    page.locator('.filepond--browser').set_input_files({
+        'name': 'a.txt', 'mimeType': 'text/plain', 'buffer': b'Hello',
+    })
+    expect(page.locator('.uploaded-text')).to_have_text('Hello', timeout=20000)
+
+
 def test_nbclassic_bokeh_data_source_callback(page, nbclassic_server):
     run_notebook(page, nbclassic_server, 'bokeh_data_source_callback', [
         'import panel as pn\nfrom bokeh.plotting import figure\npn.extension()',

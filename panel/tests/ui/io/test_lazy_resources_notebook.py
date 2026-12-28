@@ -55,7 +55,7 @@ def test_notebook_declared_extensions_load_each_module_once(page, jupyter_previe
     expect(page.locator('perspective-viewer')).to_have_count(1, timeout=30000)
     expect(page.locator('.filepond--root')).to_have_count(1, timeout=30000)
 
-    # FilePond is imported by an inline script. Perspective now loads its own bundle.
+    # Both components load their own bundle.
     assert _script_count(page, 'perspective-viewer.js') == 0
     assert _script_count(page, 'filepond.esm.min.js') == 0
     assert _script_count(page, 'perspective-viewer-datagrid.js') == 0
@@ -64,4 +64,4 @@ def test_notebook_declared_extensions_load_each_module_once(page, jupyter_previe
     globals_defined = page.evaluate(
         """() => ({perspective: window.perspective != null, filepond: window.FilePond != null})"""
     )
-    assert globals_defined == {'perspective': False, 'filepond': True}
+    assert globals_defined == {'perspective': False, 'filepond': False}

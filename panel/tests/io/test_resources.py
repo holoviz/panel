@@ -37,7 +37,8 @@ from panel.models.tabulator import TABULATOR_VERSION
 from panel.pane import Perspective, Vizzu
 from panel.theme.native import Native
 from panel.util import edit_readonly
-from panel.widgets import Button
+from panel.widgets import Button, FileDropper
+from panel.widgets.file_dropper import FILEPOND_PACKAGES
 
 from ..conftest import TEST_DIR
 
@@ -88,7 +89,8 @@ def test_render_js_emits_one_tag_per_module(document):
     with set_resource_mode('cdn'), set_curdoc(document):
         modules = ('filedropper', 'modal')
         extension(*modules)
-        assert set(modules).issubset(extension._loaded_extensions)
+        assert 'modal' in extension._loaded_extensions
+        assert 'filedropper' not in extension._loaded_extensions
         rendered = resources.render_js
         tags = module_tags(resources.js_modules, resources.js_module_exports)
         assert tags
@@ -413,7 +415,7 @@ def test_pyodide_without_local_bundle(component, document, monkeypatch, tmp_path
 
 
 @pytest.mark.parametrize('component', [Perspective, Vizzu])
-def test_bundled_component_notebook(component, document, comm, monkeypatch, jupyter_endpoint):
+def test_bundled_component_files_notebook(component, document, comm, monkeypatch, jupyter_endpoint):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     with config.set(inline=False):
         model = component().get_root(document, comm)
@@ -481,6 +483,41 @@ def test_swipe_save(mode):
     assert 'swipe.bundle.css' not in html
 
 
+def test_filedropper_server(server_document):
+    model = FileDropper().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm == './static/extensions/panel/filedropper.bundle.js'
+    assert model.css_bundle == 'static/extensions/panel/filedropper.bundle.css'
+    resources = Resources(mode='server')
+    assert not any('filepond' in url for url in resources.js_files + resources.css_files)
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_filedropper_save(mode):
+    output = StringIO()
+    FileDropper().save(output, resources=mode)
+    html = output.getvalue()
+    for suffix in ('js', 'css'):
+        assert (f'{CDN_DIST}filedropper.bundle.{suffix}' in html) == (mode == 'cdn')
+    for marker in ('Drop your files', '.filepond--image-preview-wrapper', '.filepond--pdf-preview-wrapper'):
+        assert (marker in html) == (mode == 'inline')
+    assert 'filepond@' not in html
+
+
+def test_filedropper_source(document, tmp_path):
+    class SourceFileDropper(FileDropper):
+        _bundle = tmp_path / 'missing.bundle.js'
+
+    model = SourceFileDropper().get_root(document)
+    assert model.bundle is None
+    assert model.importmap['imports'] == {
+        pkg: f'https://esm.sh/{pkg}@{version}' for pkg, version in FILEPOND_PACKAGES.items()
+    }
+    for pkg in ('filepond', 'filepond-plugin-image-preview', 'filepond-plugin-pdf-preview'):
+        url = f'{config.npm_cdn}/{pkg}@{FILEPOND_PACKAGES[pkg]}/dist/{pkg}.css'
+        assert f'@import url("{url}");' in model.css_bundle
+
+
 def test_floatpanel_server(server_document):
     extension('floatpanel')
     model = FloatPanel().get_root(server_document)
@@ -536,13 +573,13 @@ def test_gridstack_server(server_document):
     assert not any('gridstack' in url for url in resources.js_files + resources.css_files)
 
 
-@pytest.mark.parametrize('layout', [GridStack, FloatPanel])
-def test_bundled_layout_notebook(document, comm, monkeypatch, jupyter_endpoint, layout):
+@pytest.mark.parametrize('component', [GridStack, FloatPanel, FileDropper])
+def test_bundled_component_notebook(document, comm, monkeypatch, jupyter_endpoint, component):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     with config.set(inline=False):
-        model = layout().get_root(document, comm)
+        model = component().get_root(document, comm)
     assert model.bundle == 'url'
-    prefix = f'/panel-preview/static/extensions/panel/{layout.__name__.lower()}.bundle'
+    prefix = f'/panel-preview/static/extensions/panel/{component.__name__.lower()}.bundle'
     assert model.esm == f'{prefix}.js'
     assert model.css_bundle == f'{prefix}.css'
 
@@ -563,16 +600,19 @@ def test_gridstack_save(mode, inline, monkeypatch, jupyter_endpoint):
 
 
 @pytest.mark.parametrize('inline', [True, False])
-def test_gridstack_notebook_inline(document, comm, monkeypatch, jupyter_endpoint, inline):
+@pytest.mark.parametrize(('component', 'marker'), [
+    (GridStack, '--gs-cell-height'), (FileDropper, '.filepond--pdf-preview-wrapper'),
+])
+def test_bundled_component_notebook_inline(document, comm, monkeypatch, jupyter_endpoint, inline, component, marker):
     monkeypatch.setattr(settings.resources, '_user_value', _Unset)
     monkeypatch.setenv('BOKEH_RESOURCES', 'inline')
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'cdn')
     with config.set(inline=inline):
-        model = GridStack().get_root(document, comm)
+        model = component().get_root(document, comm)
     assert model.bundle != 'url'
-    assert model.esm.source == GridStack._bundle.read_text(encoding='utf-8')
-    assert '--gs-cell-height' in model.css_bundle
+    assert model.esm.source == component._bundle.read_text(encoding='utf-8')
+    assert marker in model.css_bundle
 
 
 @pytest.mark.parametrize('mode', ['inline', 'cdn'])
@@ -598,15 +638,17 @@ def test_js_only_bundle(document, tmp_path, monkeypatch, mode):
         assert model.esm.source == JSOnly._esm
 
 
-def test_gridstack_notebook_cdn(document, comm, monkeypatch):
+@pytest.mark.parametrize('component', [GridStack, FileDropper])
+def test_bundled_component_notebook_cdn(document, comm, monkeypatch, component):
     monkeypatch.delenv('BOKEH_RESOURCES', raising=False)
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', False)
     monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'cdn')
     with config.set(inline=False):
-        model = GridStack().get_root(document, comm)
+        model = component().get_root(document, comm)
     assert model.bundle == 'url'
-    assert model.esm == f'{CDN_DIST}gridstack.bundle.js'
-    assert model.css_bundle == f'{CDN_DIST}gridstack.bundle.css'
+    prefix = f'{CDN_DIST}{component.__name__.lower()}.bundle'
+    assert model.esm == f'{prefix}.js'
+    assert model.css_bundle == f'{prefix}.css'
 
 
 def test_gridstack_subclass_esm(document):

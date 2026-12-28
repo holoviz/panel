@@ -916,7 +916,6 @@ class panel_extension(_pyviz_extension):
         'codeeditor': 'panel.models.ace',
         'deckgl': 'panel.models.deckgl',
         'echarts': 'panel.models.echarts',
-        'filedropper': 'panel.models.file_dropper',
         'floatpanel': 'panel.layout.float',
         'gridstack': 'panel.layout.gridstack',
         'ipywidgets': 'panel.io.ipywidget',
@@ -938,7 +937,6 @@ class panel_extension(_pyviz_extension):
     _globals: t.ClassVar[dict[str, list[str]]] = {
         'deckgl': ['deck'],
         'echarts': ['echarts'],
-        'filedropper': ['FilePond'],
         'katex': ['katex'],
         'mathjax': ['MathJax'],
         'modal': ['A11yDialog'],

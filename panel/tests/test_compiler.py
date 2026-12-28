@@ -18,6 +18,7 @@ from panel.models.tabulator import TABULATOR_VERSION
 from panel.pane.perspective import PERSPECTIVE_VERSION, Perspective
 from panel.pane.vizzu import VIZZU_VERSION, Vizzu
 from panel.theme.bootstrap import Bootstrap
+from panel.widgets.file_dropper import FILEPOND_PACKAGES, FileDropper
 
 NPM_CDN = config.npm_cdn.rstrip('/')
 
@@ -262,6 +263,8 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     compiler.bundle_templates(download_list=download_list)
     compiler.bundle_themes(download_list=download_list)
 
+    for package, version in FILEPOND_PACKAGES.items():
+        assert f'{package}@{version}' in compiler._LICENSE_SOURCES
     _, dependencies = extract_dependencies(Perspective)
     for pkg in ('client', 'server', 'viewer', 'viewer-charts', 'viewer-datagrid'):
         assert dependencies[f'@perspective-dev/{pkg}'] == PERSPECTIVE_VERSION
@@ -280,6 +283,13 @@ def test_vizzu_bundle_matches_license_version():
     source, dependencies = extract_dependencies(Vizzu)
     assert dependencies['vizzu'] == VIZZU_VERSION
     assert source == Vizzu._esm.read_text(encoding='utf-8')
+
+
+def test_filedropper_bundle_matches_license_versions():
+    source, dependencies = extract_dependencies(FileDropper)
+    assert dependencies == FILEPOND_PACKAGES
+    for path in FileDropper._esm_css:
+        assert f'import "{path}"' in source
 
 
 def test_gridstack_bundle_matches_license_version():
