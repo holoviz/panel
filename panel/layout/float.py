@@ -10,7 +10,9 @@ from bokeh.models import GlobalImportedStyleSheet, GlobalInlineStyleSheet
 
 from ..config import config as pn_config
 from ..custom import _BundledJSComponent
-from ..io.resources import CDN_DIST, DIST_DIR, imported_stylesheet
+from ..io.resources import (
+    CDN_DIST, DIST_DIR, JS_VERSION, LOCAL_DIST, imported_stylesheet,
+)
 from ..util import HTML_SANITIZER
 from .base import ListLike
 
@@ -129,6 +131,12 @@ class FloatPanel(ListLike, _BundledJSComponent):
         if '_title' in props:
             props['_title'] = HTML_SANITIZER.clean(props['_title'])
         return props
+
+    @classmethod
+    def _server_css_url(cls, bundle_path):
+        # Keep the global and shadow stylesheets on the same versioned URL.
+        url = super()._server_css_url(bundle_path)
+        return f'./{url}?v={JS_VERSION}' if url.startswith(LOCAL_DIST) else url
 
     def _get_properties(self, doc):
         props = super()._get_properties(doc)

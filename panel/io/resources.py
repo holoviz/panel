@@ -1503,7 +1503,8 @@ class Resources(BkResources):
 
 class Bundle(BkBundle):
 
-    def __init__(self, notebook=False, **kwargs):
+    def __init__(self, notebook=False, **kwargs) -> None:
+        self.preloads: dict[str, str] = {}
         self.js_modules = kwargs.pop("js_modules", [])
         self.js_module_exports = kwargs.pop("js_module_exports", {})
         self.resource_declarations = kwargs.pop("resource_declarations", {})
@@ -1537,5 +1538,6 @@ class Bundle(BkBundle):
             js_files=self.js_files,
             js_modules=module_tags(self.js_modules, self.js_module_exports),
             resource_declarations=self.resource_declarations,
+            preloads=self.preloads,
             hashes=self.hashes
         )

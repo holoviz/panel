@@ -16,6 +16,7 @@ import typing as t
 import warnings
 
 from contextlib import contextmanager
+from functools import cache
 from importlib import import_module
 from weakref import WeakKeyDictionary
 
@@ -33,6 +34,8 @@ from .util import _descendents, set_bokeh_validation
 if t.TYPE_CHECKING:
     from bokeh.document import Document
 
+    from .custom import _BundledJSComponent
+
 _LOCAL_DEV_VERSION = (
     any(v in __version__ for v in ('post', 'dirty'))
     and not state._is_pyodide
@@ -45,6 +48,14 @@ _LOCAL_DEV_VERSION = (
 
 _PATH = os.path.abspath(os.path.dirname(__file__))
 _config_uninitialized = True
+
+@cache
+def _dist_bundle_names() -> set[str]:
+    from .io.resources import DIST_DIR
+
+    # A declaration can precede the import that registers the component.
+    return {path.name.removesuffix('.bundle.js') for path in DIST_DIR.glob('*.bundle.js')}
+
 
 def validate_config(config, parameter, value):
     """
@@ -275,6 +286,9 @@ class _config(_base_config):
     ] = param.Selector(
         default='DEBUG', objects=['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'],
         doc="Log level of the Admin Panel logger")  # type: ignore[assignment, ty:invalid-assignment]
+
+    _bundle_preloads = param.List(default=[], item_type=str, doc="""
+        Bundled components declared for this app with pn.extension.""")
 
     _cdn_root = param.String(
         default="https://cdn.holoviz.org/panel/", doc="""
@@ -894,6 +908,8 @@ class panel_extension(_pyviz_extension):
     _loaded: bool = False
     _registration_lock: t.ClassVar[threading.RLock] = threading.RLock()
 
+    _bundled: t.ClassVar[dict[str, type[_BundledJSComponent]]] = {}
+
     _imports: t.ClassVar[dict[str, str]] = {
         'ace': 'panel.models.ace',
         'bokeh-tables': 'bokeh.models.widgets.tables',
@@ -959,7 +975,11 @@ class panel_extension(_pyviz_extension):
             params['notifications'] = True
         if params.get('notifications', config.notifications) and 'notifications' not in args:
             args += ('notifications',)
-        args = tuple(arg for arg in args if arg not in ('terminal', 'vizzu'))
+        declared = [arg for arg in args if arg in self._bundled or arg in _dist_bundle_names()]
+        if declared:
+            with self._registration_lock:
+                config._bundle_preloads = list(dict.fromkeys([*config._bundle_preloads, *declared]))
+            args = tuple(arg for arg in args if arg not in declared or arg in self._imports)
         unknown = set(args).difference(self._imports, self._loaded_extensions)
         if unknown:
             unknown.difference_update(cls._extension_name for cls in _descendents(ReactiveHTML, concrete=True))

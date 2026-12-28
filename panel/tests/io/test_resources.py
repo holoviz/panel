@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 from pathlib import Path
 from threading import Event
+from unittest.mock import Mock
 from urllib.parse import urljoin
 
 import bokeh
@@ -25,6 +26,7 @@ from panel.io.resources import (
     resolve_resource_cdn, resolve_stylesheet, set_resource_mode,
     stylesheet_scope,
 )
+from panel.io.server import server_html_page_for_session
 from panel.io.state import set_curdoc, state
 from panel.layout import (
     FloatPanel, GridStack, Row, Swipe,
@@ -304,6 +306,64 @@ def test_resources_reactive_html_inline(document):
         assert (base / 'notyf.min.css').read_text(encoding='utf-8') in resources.css_raw
 
 
+@pytest.mark.parametrize('mode', ['server', 'cdn'])
+@pytest.mark.parametrize('autoreload', [False, True])
+def test_bundle_preloads_match_server_models(server_document, mode, autoreload):
+    with set_resource_mode(mode), config.set(autoreload=autoreload):
+        state.rel_path = '../..'
+        extension('gridstack', 'vizzu', 'gridstack')
+        grid = GridStack().get_root(server_document)
+        vizzu = Vizzu().get_root(server_document)
+        html = server_html_page_for_session(
+            Mock(document=server_document), Resources(mode=mode), 'App', token='test',
+            template='{% block js_resources %}{{ bokeh_js }}{% endblock %}',
+        )
+    head = html.split('</head>')[0]
+    wasm = '../../static/extensions/panel/cvizzu.wasm'
+    for url in (vizzu.esm, wasm):
+        assert head.count(f'<link rel="preload" as="fetch" crossorigin="anonymous" href="{url}">') == 1
+    if autoreload:
+        assert '?' in vizzu.esm
+        assert 'gridstack.bundle.' not in head
+    else:
+        assert head.count(f'<link rel="preload" as="fetch" crossorigin="anonymous" href="{grid.esm}">') == 1
+        assert head.count(f'<link rel="preload" as="style" href="{grid.css_bundle}">') == 1
+
+
+def test_bundle_declared_before_component_import(server_document, monkeypatch):
+    monkeypatch.delitem(extension._bundled, 'swipe')
+    extension('swipe')
+
+    class LateSwipe(_BundledJSComponent):
+        _bundle = Swipe._bundle
+
+    html = server_html_page_for_session(
+        Mock(document=server_document), Resources(mode='server'), 'App', token='test',
+    )
+    assert 'rel="preload" as="fetch" crossorigin="anonymous" href="./static/extensions/panel/swipe.bundle.js"' in html
+
+
+def test_bundle_preloads_inherit_module_declarations():
+    with config.set(_bundle_preloads=[]):
+        extension('swipe')
+        with set_curdoc(Document()):
+            extension('vizzu')
+            assert set(config._bundle_preloads) == {'swipe', 'vizzu'}
+        with set_curdoc(Document()):
+            assert set(config._bundle_preloads) == {'swipe'}
+
+
+@pytest.mark.parametrize('mode', ['inline', 'server'])
+def test_no_bundle_preloads_for_inline_or_notebook(server_document, mode):
+    if mode == 'server':
+        server_document.session_context.server_context = None
+    extension('vizzu')
+    html = server_html_page_for_session(
+        Mock(document=server_document), Resources(mode=mode), 'App', token='test',
+    )
+    assert 'rel="preload"' not in html
+
+
 @pytest.mark.parametrize('autoreload', [False, True])
 def test_vizzu_server(server_document, autoreload):
     with config.set(autoreload=autoreload):
@@ -399,7 +459,7 @@ def test_floatpanel_server(server_document):
     model = FloatPanel().get_root(server_document)
     assert model.bundle == 'url'
     assert model.esm == './static/extensions/panel/floatpanel.bundle.js'
-    assert model.css_bundle == 'static/extensions/panel/floatpanel.bundle.css'
+    assert model.css_bundle == f'./static/extensions/panel/floatpanel.bundle.css?v={JS_VERSION}'
     resources = Resources(mode='server')
     assert not any('jspanel' in url for url in resources.js_files + resources.css_files)
 
