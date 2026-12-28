@@ -104,7 +104,12 @@ def esbuild(components, file_loaders, minify, verbose, out):
     if any(issubclass(c, ReactComponent) for c in components):
         extra_args.append('--loader:.js=jsx')
     loaders = set(file_loaders or [])
-    assets = [name for c in components if issubclass(c, _BundledJSComponent) for name in c._bundle_files]
+    bundled = [c for c in components if issubclass(c, _BundledJSComponent)]
+    isolated = {name for c in bundled for name in c._bundle_globals}
+    if isolated:
+        extra_args.append('--banner:js=const __panel_globals = {};')
+        extra_args.extend(f'--define:globalThis.{name}=__panel_globals.{name}' for name in sorted(isolated))
+    assets = [name for c in bundled for name in c._bundle_files]
     if assets:
         # Inline exports look up the same files by name after the build.
         extra_args.append('--asset-names=[name]')
@@ -548,6 +553,11 @@ def compile_components(
             except subprocess.CalledProcessError as e:
                 print(f"An error occurred while running npm install:\n{RED}{e.stderr}{RESET}")  # noqa
                 return None
+
+        if out:
+            for prepare in dict.fromkeys(getattr(c, '_prepare_bundle', None) for c in components):
+                if prepare:
+                    prepare(out_dir / 'node_modules', pathlib.Path(out).parent)
 
         try:
             ret = esbuild(components, file_loaders, minify, verbose, out)

@@ -20,8 +20,7 @@ from panel.io.resources import (
     CDN_DIST, CDN_ROOT, JS_VERSION, Bundle, Resources, set_resource_mode,
 )
 from panel.layout import Column
-from panel.models.echarts import ECharts
-from panel.models.perspective import Perspective
+from panel.models.plotly import PlotlyPlot
 from panel.models.tabulator import TABULATOR_VERSION, DataTabulator
 from panel.pane import DataFrame, Str
 from panel.widgets import TextEditor
@@ -166,24 +165,24 @@ def test_require_components_only_includes_active_panel_extensions(monkeypatch):
     """Classic notebook RequireJS setup must not load inactive extensions."""
     from bokeh.core.has_props import _default_resolver
 
-    monkeypatch.setattr(panel_extension, '_loaded_extensions', ['echarts'])
+    monkeypatch.setattr(panel_extension, '_loaded_extensions', ['tabulator'])
     # model_class_reverse_map is derived from Bokeh's resolver rather than being
     # a plain dict, so registering has to go through the resolver. The autouse
     # module_cleanup fixture unregisters Panel's models before every test and
     # they are only registered when their class is defined, which has already
     # happened, so re-registering here is what puts them back.
     monkeypatch.setitem(
-        _default_resolver._known_models, 'panel.models.echarts.ECharts', ECharts
+        _default_resolver._known_models, 'panel.models.plotly.PlotlyPlot', PlotlyPlot
     )
     monkeypatch.setitem(
-        _default_resolver._known_models, 'panel.models.perspective.Perspective', Perspective
+        _default_resolver._known_models, 'panel.models.tabulator.DataTabulator', DataTabulator
     )
 
     configs, requirements, *_ = require_components()
 
-    assert 'echarts' in requirements
-    assert not any(name.startswith('perspective') for name in requirements)
-    assert any('echarts' in config['paths'] for config in configs)
+    assert 'tabulator' in requirements
+    assert 'plotly' not in requirements
+    assert any('tabulator' in config['paths'] for config in configs)
 
 
 def _tabulator_require(monkeypatch, mode, notebook):

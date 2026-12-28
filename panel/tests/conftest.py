@@ -531,6 +531,18 @@ def port():
     return get_open_ports()[0]
 
 
+@pytest.fixture(params=['grid', 'timeline'])
+def composite_chart(request):
+    pytest.importorskip('pyecharts')
+    from pyecharts.charts import Bar, Grid, Timeline
+    from pyecharts.options import GridOpts
+
+    bar = Bar().add_xaxis(['April']).add_yaxis('Sales', [45])
+    if request.param == 'grid':
+        return Grid().add(bar, GridOpts())
+    return Timeline().add(bar, '2026')
+
+
 @pytest.fixture
 def dataframe():
     return pd.DataFrame({

@@ -856,9 +856,8 @@ def test_ui_reference_examples_execute(ui_reference_pages, section, name, tmp_pa
     elif name == "Terminal":
         from panel.widgets.terminal import TerminalSubprocess
 
-        # Don't fork the pytest worker or redirect its output.
+        # The example command requires a Unix pseudo-terminal.
         monkeypatch.setattr(TerminalSubprocess, "run", lambda *args: None)
-        monkeypatch.setattr(sys, "__stdout__", sys.stdout)
         logger = logging.getLogger("terminal")
         monkeypatch.setattr(logger, "handlers", [])
         monkeypatch.setattr(logger, "level", logging.DEBUG)

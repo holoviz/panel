@@ -11,7 +11,7 @@ def test_no_blocklist_imports():
     import sys
     import panel
 
-    blocklist = {"pandas", "bokeh.plotting", "panel_material_ui", "pyvista", "vtk", "vtkmodules"}
+    blocklist = {"pandas", "bokeh.plotting", "panel_material_ui", "pydeck", "panel_deckgl", "pyvista", "vtk", "vtkmodules"}
     mods = blocklist & set(sys.modules)
 
     if mods:

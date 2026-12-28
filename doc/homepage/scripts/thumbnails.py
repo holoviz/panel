@@ -196,7 +196,7 @@ def component_builders():
             ),
             language='python', theme='github_light_default', sizing_mode='stretch_both',
             # Ace's 12 px default leaves a tile this size mostly empty.
-            stylesheets=['.ace_editor { font-size: 14px !important; }'],
+            styles={'--cm-font-size': '14px'},
         )
 
     def player():
@@ -306,8 +306,8 @@ def pane_builders():
 
 
 def render_tiles(only: list[str] | None = None) -> None:
-    pn.extension('tabulator', 'terminal', 'jsoneditor', 'texteditor', 'codeeditor', 'perspective',
-                 'plotly', 'vega', 'echarts', 'deckgl')
+    pn.extension('tabulator', 'terminal', 'jsoneditor', 'texteditor', 'codeeditor',
+                 'plotly', 'vega', 'deckgl')
 
     targets = {f'components/{k}': v for k, v in component_builders().items()}
     targets |= {f'panes/{k}': v for k, v in pane_builders().items()}

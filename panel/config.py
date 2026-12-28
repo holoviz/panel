@@ -18,6 +18,7 @@ import warnings
 from contextlib import contextmanager
 from functools import cache
 from importlib import import_module
+from inspect import Parameter, Signature
 from weakref import WeakKeyDictionary
 
 import param
@@ -911,12 +912,7 @@ class panel_extension(_pyviz_extension):
     _bundled: t.ClassVar[dict[str, type[_BundledJSComponent]]] = {}
 
     _imports: t.ClassVar[dict[str, str]] = {
-        'ace': 'panel.models.ace',
         'bokeh-tables': 'bokeh.models.widgets.tables',
-        'codeeditor': 'panel.models.ace',
-        'deckgl': 'panel.models.deckgl',
-        'echarts': 'panel.models.echarts',
-        'filedropper': 'panel.models.file_dropper',
         'floatpanel': 'panel.layout.float',
         'gridstack': 'panel.layout.gridstack',
         'ipywidgets': 'panel.io.ipywidget',
@@ -924,10 +920,8 @@ class panel_extension(_pyviz_extension):
         'katex': 'panel.models.katex',
         'mathjax': 'panel.models.mathjax',
         'modal': 'panel.models.modal',
-        'perspective': 'panel.models.perspective',
         'plotly': 'panel.models.plotly',
         'tabulator': 'panel.models.tabulator',
-        'terminal': 'panel.models.terminal',
         'texteditor': 'panel.models.quill',
         'vega': 'panel.models.vega',
     }
@@ -936,16 +930,11 @@ class panel_extension(_pyviz_extension):
     # in the list is available the extension will be confidered as
     # loaded)
     _globals: t.ClassVar[dict[str, list[str]]] = {
-        'deckgl': ['deck'],
-        'echarts': ['echarts'],
-        'filedropper': ['FilePond'],
         'katex': ['katex'],
         'mathjax': ['MathJax'],
         'modal': ['A11yDialog'],
-        'perspective': ["customElements.get('perspective-viewer')"],
         'plotly': ['Plotly'],
         'tabulator': ['Tabulator'],
-        'terminal': ['Terminal', 'xtermjs'],
         'vega': ['vega'],
     }
 
@@ -975,6 +964,7 @@ class panel_extension(_pyviz_extension):
             params['notifications'] = True
         if params.get('notifications', config.notifications) and 'notifications' not in args:
             args += ('notifications',)
+        args = tuple('codemirror' if arg in ('ace', 'codeeditor') else arg for arg in args)
         declared = [arg for arg in args if arg in self._bundled or arg in _dist_bundle_names()]
         if declared:
             with self._registration_lock:
@@ -1158,13 +1148,13 @@ class panel_extension(_pyviz_extension):
             self._ignore_bokeh_warnings()
             return
 
-    def _apply_signatures(self):
-        from inspect import Parameter, Signature
-
+    @staticmethod
+    def _apply_signatures(classes=None):
         from .viewable import Viewable
 
-        descendants = _descendents(Viewable, concrete=True)
-        for cls in reversed(descendants):
+        if classes is None:
+            classes = _descendents(Viewable, concrete=True)
+        for cls in reversed(classes):
             if cls.__doc__ is None:
                 pass
             elif cls.__doc__.startswith('params'):
