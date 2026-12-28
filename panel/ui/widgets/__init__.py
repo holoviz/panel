@@ -21,10 +21,10 @@ from panel_material_ui.widgets import (
 )
 
 from ...widgets import (
-    BooleanStatus, CodeEditor, CodeMirror, CodeMirrorDiff, CompositeWidget,
-    Dial, FileDropper, Gauge, Grammar, GrammarList, JSONEditor, LinearGauge,
-    Number, SpeechToText, Tabulator, Terminal, TextEditor, TextToSpeech,
-    TooltipIcon, Trend, Utterance, VideoStream, Voice, Widget, WidgetBase,
+    BooleanStatus, CodeEditor, CompositeWidget, Dial, FileDropper, Gauge,
+    Grammar, GrammarList, JSONEditor, LinearGauge, Number, SpeechToText,
+    Tabulator, Terminal, TextEditor, TextToSpeech, TooltipIcon, Trend,
+    Utterance, VideoStream, Voice, Widget, WidgetBase,
 )
 from ..indicators import Tqdm
 from .debugger import Debugger
@@ -43,8 +43,6 @@ __all__: tuple[str, ...] = (
     "Chip",
     "CircularProgress",
     "CodeEditor",
-    "CodeMirror",
-    "CodeMirrorDiff",
     "ColorMap",
     "ColorPicker",
     "CompositeWidget",

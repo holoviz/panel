@@ -976,11 +976,11 @@ def test_compute_sizing_mode_matches_bokeh_property_reads(
 
 def test_sizing_props_match_property_reads_for_overridden_defaults():
     from panel.layout.base import _SIZING_PROPS, _sizing_props
-    from panel.models.widgets import VideoStream
+    from panel.models.ace import AcePlot
 
-    model = VideoStream()
+    model = AcePlot()
 
-    assert model.width == 320
+    assert model.width == 300
     assert _sizing_props(model) == tuple(getattr(model, p) for p in _SIZING_PROPS)
 
     model.width = 50

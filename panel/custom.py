@@ -777,7 +777,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         return model
 
     @classmethod
-    def _bundle_esm(cls, doc: Document, bundle: str | None, esm: str, data: Model) -> str | ESMBundle:
+    def _bundle_esm(cls, doc: Document, bundle: str | None, esm: str, data: Model | None = None) -> str | ESMBundle:
         # Extensions can return a module URL and select URL mode after
         # super()._get_model(). Only share the actual compiled file contents.
         if bundle in (None, 'url') or not esm or esm.startswith(('https://', 'http://')):
@@ -1058,6 +1058,11 @@ class _BundledJSComponent(JSComponent):
             panel_extension._bundled[bundle.name.removesuffix('.bundle.js')] = cls
 
     @classmethod
+    def _requires_bundle(cls):
+        # Relative imports and isolated globals need esbuild even in dev mode.
+        return bool(cls._bundle_files or cls._esm_shared or cls._bundle_globals)
+
+    @classmethod
     def _include_optional_files(cls, bundle, enabled):
         # A document shares one bundle, even if only one view needs the plugin.
         for name, spec in cls._bundle_files.items():
@@ -1069,11 +1074,6 @@ class _BundledJSComponent(JSComponent):
                 url = _inline_bundle_file(asset, mime, asset.stat().st_mtime_ns)
                 if bundle.files.get(name) != url:
                     bundle.files[name] = url
-
-    @classmethod
-    def _requires_bundle(cls):
-        # Relative imports and isolated globals need esbuild even in dev mode.
-        return bool(cls._bundle_files or cls._esm_shared or cls._bundle_globals)
 
     @classmethod
     def _bundle_owner(cls):

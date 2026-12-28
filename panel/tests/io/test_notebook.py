@@ -20,7 +20,6 @@ from panel.io.resources import (
     CDN_DIST, CDN_ROOT, JS_VERSION, Bundle, Resources, set_resource_mode,
 )
 from panel.layout import Column
-from panel.models.plotly import PlotlyPlot
 from panel.models.tabulator import TABULATOR_VERSION, DataTabulator
 from panel.pane import DataFrame, Str
 from panel.widgets import TextEditor
@@ -172,7 +171,7 @@ def test_require_components_only_includes_active_panel_extensions(monkeypatch):
     # they are only registered when their class is defined, which has already
     # happened, so re-registering here is what puts them back.
     monkeypatch.setitem(
-        _default_resolver._known_models, 'panel.models.plotly.PlotlyPlot', PlotlyPlot
+        _default_resolver._known_models, 'panel.models.tabulator.DataTabulator', DataTabulator
     )
     monkeypatch.setitem(
         _default_resolver._known_models, 'panel.models.tabulator.DataTabulator', DataTabulator
@@ -181,7 +180,7 @@ def test_require_components_only_includes_active_panel_extensions(monkeypatch):
     configs, requirements, *_ = require_components()
 
     assert 'tabulator' in requirements
-    assert 'plotly' not in requirements
+    assert not any(name.startswith(('echarts', 'perspective')) for name in requirements)
     assert any('tabulator' in config['paths'] for config in configs)
 
 
