@@ -215,11 +215,11 @@ class DataTabulator(HTMLBox):
 
     @classproperty
     def __css__(cls):
-        cls.__css_raw__ = [
-            url for url in cls.__css_raw__ if 'simple' in url or
-            len(cls.__css_raw__) == 1
-        ]
-        return bundled_files(cls, 'css')
+        # The compiler needs all themes, but each table loads its own stylesheet.
+        urls = bundled_files(cls, 'css')
+        if len(urls) == 1:
+            return urls
+        return [url for url in urls if url.endswith('tabulator_simple.min.css')]
 
     __javascript_raw__ = [
         JS_SRC,

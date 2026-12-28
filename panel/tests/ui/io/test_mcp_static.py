@@ -246,9 +246,12 @@ def test_mcp_static_bundles_offline(page, server):
     }'''), page)
 
 
-def test_mcp_static_external_bundle(page, server, tmp_path):
+def test_mcp_static_external_bundle(page, server, tmp_path, monkeypatch):
+    from bokeh.embed.bundle import extension_dirs
+
     from panel.custom import JSComponent
 
+    monkeypatch.setitem(extension_dirs, 'example', tmp_path)
     bundle = tmp_path / 'Greeting.bundle.js'
     bundle.write_text('export default {Greeting: {render({el}) { el.textContent = "Hello!" }}}')
 

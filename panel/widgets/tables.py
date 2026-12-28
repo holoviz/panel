@@ -2299,10 +2299,7 @@ class Tabulator(BaseTable):
         from ..models.tabulator import _TABULATOR_THEMES_MAPPING, THEME_PATH
         theme_ = _TABULATOR_THEMES_MAPPING.get(theme, theme)
         fname = 'tabulator' if theme_ == 'default' else f'tabulator_{theme_}'
-        theme_url = f'{CDN_DIST}bundled/datatabulator/{THEME_PATH}{fname}.min.css'
-        if self._widget_type is not None:
-            self._widget_type.__css_raw__ = [theme_url]
-        return theme_url
+        return f'{CDN_DIST}bundled/datatabulator/{THEME_PATH}{fname}.min.css'
 
     def _update_columns(self, event, model):
         if event.name not in self._config_params:

@@ -4,6 +4,9 @@ import json
 import os
 import time
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -255,22 +258,68 @@ def test_mcp_result_releases_roots():
         assert set(pn.state._views) == before
 
 
-def test_mcp_snapshot_has_local_config():
-    from concurrent.futures import ThreadPoolExecutor
-
+def snapshot_globals():
+    from panel.config import panel_extension
     from panel.io.resources import get_resource_mode
+    from panel.models.tabulator import DataTabulator
+    from panel.reactive import ReactiveMetaBase
 
-    original = pn.config.theme, pn.config.inline, get_resource_mode()
+    return {
+        'config': (pn.config.theme, pn.config.inline, pn.config.lazy_resources),
+        'resources': get_resource_mode(),
+        'theme': pn.widgets.Tabulator.theme,
+        'raw_css': tuple(DataTabulator.__css_raw__),
+        'css': tuple(DataTabulator.__css__),
+        'js': tuple(DataTabulator.__javascript__),
+        'extensions': tuple(panel_extension._loaded_extensions),
+        'session_extensions': tuple(pn.state._extensions or ()),
+        'reactive': set(ReactiveMetaBase._loaded_extensions),
+        'document': pn.state.curdoc,
+    }
+
+
+@pytest.mark.parametrize('fail', [False, True])
+def test_mcp_snapshot_preserves_globals(monkeypatch, fail):
+    def raise_error(*args, **kwargs):
+        raise RuntimeError('serialization failed')
+
+    before = snapshot_globals()
+    table = pn.widgets.Tabulator(pd.DataFrame({'a': [1]}), theme='site')
+    if fail:
+        monkeypatch.setattr('panel.io.mcp_static.standalone_docs_json_and_render_items', raise_error)
+        with pytest.raises(RuntimeError, match='serialization failed'):
+            pn.io.mcp_result(table, theme='dark')
+    else:
+        pn.io.mcp_result(table, theme='dark')
+    assert snapshot_globals() == before
+
+
+def test_mcp_concurrent_snapshots_preserve_globals():
+    before = snapshot_globals()
+    barrier = Barrier(3, timeout=15)
 
     class Capture(pn.Column):
         def get_root(self, *args, **kwargs):
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                other = pool.submit(lambda: (pn.config.theme, pn.config.inline, get_resource_mode()))
-                assert other.result() == original
-            assert pn.config.theme != original[0]
-            return super().get_root(*args, **kwargs)
+            root = super().get_root(*args, **kwargs)
+            barrier.wait()
+            barrier.wait()
+            assert pn.config.theme == self.name
+            return root
 
-    pn.io.mcp_result(Capture('Test'), theme='default' if original[0] == 'dark' else 'dark')
+    def snapshot(theme, table_theme):
+        table = pn.widgets.Tabulator(pd.DataFrame({'a': [1]}), theme=table_theme)
+        pn.io.mcp_result(Capture(table, name=theme), theme=theme)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        light = pool.submit(snapshot, 'default', 'site')
+        dark = pool.submit(snapshot, 'dark', 'midnight')
+        barrier.wait()
+        during = snapshot_globals()
+        barrier.wait()
+        light.result()
+        dark.result()
+    assert during == before
+    assert snapshot_globals() == before
 
 
 @pytest.mark.parametrize('authenticated', [False, True])
