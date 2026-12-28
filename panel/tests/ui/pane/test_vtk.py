@@ -22,18 +22,7 @@ PIL = pytest.importorskip("PIL.Image")
 
 from playwright.sync_api import expect
 
-pytestmark = [pytest.mark.ui, pytest.mark.xdist_group("vtk")]
-
-
-@pytest.fixture(scope="module")
-def browser(launch_browser, browser_name, browser_type_launch_args):
-    # Headless Chromium on Linux doesn't reliably fall back to software WebGL.
-    args = list(browser_type_launch_args.get("args", []))
-    if browser_name == "chromium":
-        args.extend(["--use-gl=angle", "--use-angle=swiftshader"])
-    instance = launch_browser(args=args)
-    yield instance
-    instance.close()
+pytestmark = [pytest.mark.ui, pytest.mark.webgl]
 
 
 def count_colors(locator):
@@ -43,8 +32,8 @@ def count_colors(locator):
 
 def expect_rendered(page, min_colors=50):
     canvas = page.locator("canvas").first
-    expect(canvas).to_be_visible()
-    wait_until(lambda: count_colors(canvas) > min_colors, page, timeout=15000)
+    canvas.wait_for(state="visible")
+    wait_until(lambda: count_colors(canvas) > min_colors, page)
     return canvas
 
 
@@ -118,7 +107,7 @@ def test_remove_volume_releases_webgl(page):
     assert not page.evaluate("window.contextLost()")
     page.get_by_role("button", name="Remove").click()
     expect(canvas).not_to_be_attached()
-    page.wait_for_function("window.contextLost()", timeout=5000)
+    page.wait_for_function("window.contextLost()")
 
 
 def test_vtkvolume_slices_follow_python(page):
