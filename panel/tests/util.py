@@ -87,6 +87,7 @@ pyarrow_available = pytest.mark.skipif(pyarrow is None, reason="requires pyarrow
 
 APP_PATTERN = re.compile(r'Bokeh app running at: http://localhost:(\d+)/')
 ON_POSIX = 'posix' in sys.builtin_module_names
+WAIT_TIMEOUT = 5000
 
 linux_only = pytest.mark.skipif(platform.system() != 'Linux', reason="Only supported on Linux")
 unix_only = pytest.mark.skipif(platform.system() == 'Windows', reason="Only supported on unix-like systems")
@@ -231,7 +232,7 @@ def open_jupyter_preview(page, url):
     page.locator('#confirm-run').click()
 
 
-def wait_until(fn, page=None, timeout=5000, interval=100):
+def wait_until(fn, page=None, timeout=None, interval=100):
     """
     Exercise a test function in a loop until it evaluates to True
     or times out.
@@ -254,7 +255,7 @@ def wait_until(fn, page=None, timeout=5000, interval=100):
     page : playwright.sync_api.Page, optional
         Playwright page
     timeout : int, optional
-        Total timeout in milliseconds, by default 10000
+        Total timeout in milliseconds, by default 5000
     interval : int, optional
         Waiting interval, by default 100
 
@@ -263,6 +264,8 @@ def wait_until(fn, page=None, timeout=5000, interval=100):
     # Hide this function traceback from the pytest output if the test fails
     __tracebackhide__ = True
 
+    if timeout is None:
+        timeout = WAIT_TIMEOUT
     start = time.time()
 
     def timed_out():
