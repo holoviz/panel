@@ -367,7 +367,7 @@ class PageTheme:
             _theme_for(theme_config, dark).get('typography', {}).get('fontFamily')
             for dark in (False, True)
         ]
-        links = [] if all(fonts) else [ROBOTO_URL]
+        links = [] if all(fonts) or config.inline else [ROBOTO_URL]
         links += list(self.config.get('css_files') or [])
         tags = [f'<style>\n{self.css}</style>']
         tags += [f'<link rel="stylesheet" href="{html.escape(url)}">' for url in links]
