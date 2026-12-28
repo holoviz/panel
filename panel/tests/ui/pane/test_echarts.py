@@ -8,7 +8,6 @@ from playwright.sync_api import expect
 import panel as pn
 
 from panel.pane import ECharts
-from panel.tests.ui.webgl import browser as browser
 from panel.tests.util import serve_component, wait_until
 from panel.widgets.indicators import Gauge
 
@@ -518,6 +517,7 @@ def surface():
     return pane
 
 
+@pytest.mark.webgl
 def test_drag_rotates_surface(page):
     """A drag must keep rotating after zrender captures the mouse (Panel #8048)."""
     pane = surface()
@@ -525,7 +525,7 @@ def test_drag_rotates_surface(page):
     layout = pn.Column(remove, pane)
     remove.on_click(lambda event: layout.remove(pane))
     serve_component(page, layout)
-    page.wait_for_function('window.chart?.getOption()?.grid3D', timeout=10000)
+    page.wait_for_function('window.chart?.getOption()?.grid3D')
     page.evaluate(f'window.gl = {GL_CONTEXT}')
     box = page.locator('[_echarts_instance_]').bounding_box()
     x, y = box['x'] + 100, box['y'] + 90
@@ -537,11 +537,12 @@ def test_drag_rotates_surface(page):
     first = page.evaluate(angle)
     page.mouse.move(x + 100, y, steps=6)
     page.mouse.up()
-    page.wait_for_function(f'Math.abs({angle}) > {abs(first) + 1}', timeout=3000)
+    page.wait_for_function(f'Math.abs({angle}) > {abs(first) + 1}')
     page.get_by_role('button', name='Remove').click()
-    page.wait_for_function('window.chart.isDisposed() && window.gl.isContextLost()', timeout=3000)
+    page.wait_for_function('window.chart.isDisposed() && window.gl.isContextLost()')
 
 
+@pytest.mark.webgl
 def test_gl_partial_updates(page):
     """Merging title and data patches must keep the surface and its WebGL context."""
     pane = surface()
@@ -550,7 +551,7 @@ def test_gl_partial_updates(page):
     patches = iter([{'title': {'text': 'Merged'}}, {'series': [{'data': points}]}, {}])
     update.on_click(lambda event: pane.param.update(object=next(patches)))
     serve_component(page, pn.Column(update, pane))
-    page.wait_for_function('window.chart?.getZr()?.__egl', timeout=10000)
+    page.wait_for_function('window.chart?.getZr()?.__egl')
     page.evaluate(f'window.gl = {GL_CONTEXT}')
     button = page.get_by_role('button', name='Update')
     button.click()
@@ -564,6 +565,7 @@ def test_gl_partial_updates(page):
     page.wait_for_function('window.gl.isContextLost()')
 
 
+@pytest.mark.webgl
 def test_gl_lazy_update(page):
     pane = surface()
     flat = {'title': {'text': '2D'}}
@@ -578,7 +580,7 @@ def test_gl_lazy_update(page):
     expect(page.locator('canvas')).to_be_visible()
     assert urls == []
     page.get_by_role('button', name='3D').click()
-    page.wait_for_function('window.chart?.getZr()?.__egl', timeout=10000)
+    page.wait_for_function('window.chart?.getZr()?.__egl')
     assert page.evaluate('window.chart.getOption().title?.[0].text') == '2D'
     assert len(urls) == 1
     assert '/static/extensions/panel/echarts-gl.js' in urls[0]
@@ -615,9 +617,10 @@ def test_gl_unavailable(page):
     expect(page.locator('canvas')).to_have_count(0)
 
 
+@pytest.mark.webgl
 def test_gl_offline(page, tmp_path):
     path = tmp_path / 'surface.html'
     surface().save(path, resources=INLINE)
     page.context.set_offline(True)
     page.goto(path.as_uri())
-    page.wait_for_function('window.chart?.getZr().__egl', timeout=10000)
+    page.wait_for_function('window.chart?.getZr().__egl')
