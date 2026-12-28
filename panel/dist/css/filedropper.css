@@ -1,3 +1,12 @@
+.filepond--browser.filepond--browser {
+  display: none;
+}
+
+.filepond--label-action:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
 .bk-input.filepond--root {
   background-color: var(--panel-surface-color, #f1f1f1);
   border: unset;

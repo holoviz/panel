@@ -184,7 +184,7 @@ def _enable_jupyter_bokeh(page):
         ('tabulator', "pn.widgets.Tabulator(pd.DataFrame({'x': [1, 2, 3]}), height=160)", '.pnx-tabulator.tabulator'),
         ('perspective', "pn.pane.Perspective(pd.DataFrame({'x': [1, 2, 3]}), height=200)", 'perspective-viewer'),
         ('filedropper', 'pn.widgets.FileDropper(height=100)', '.filepond--root'),
-        ('codeeditor', "pn.widgets.CodeEditor(value='print(1)', height=100)", '.ace_editor'),
+        ('codeeditor', "pn.widgets.CodeEditor(value='print(1)', height=100)", '.cm-editor'),
         ('jsoneditor', "pn.widgets.JSONEditor(value={'answer': 42}, height=160)", '.jsoneditor'),
         ('echarts', "pn.pane.ECharts({'xAxis': {}, 'yAxis': {}, 'series': []}, height=180)", '[_echarts_instance_]'),
         ('vega', "pn.pane.Vega({'$schema': 'https://vega.github.io/schema/vega-lite/v5.json', 'mark': 'bar', 'data': {'values': []}}, height=180)", '.vega-embed'),
@@ -251,6 +251,20 @@ def test_nbclassic_component_comm(page, nbclassic_server):
 
     page.get_by_role('button', name='Increment').click()
     expect(page.locator('.nbclassic-counter')).to_have_text('1')
+
+
+def test_nbclassic_filedropper_comm(page, nbclassic_server):
+    run_notebook(page, nbclassic_server, 'filedropper_comm', [
+        'import panel as pn\npn.extension(comms="default", inline=False)',
+        'dropper = pn.widgets.FileDropper(chunk_size=2)\n'
+        'text = pn.bind(lambda files: files.get("a.txt", ""), dropper)\n'
+        'pn.Column(dropper, pn.pane.Markdown(text, css_classes=["uploaded-text"]))',
+    ])
+
+    page.locator('.filepond--browser').set_input_files({
+        'name': 'a.txt', 'mimeType': 'text/plain', 'buffer': b'Hello',
+    })
+    expect(page.locator('.uploaded-text')).to_have_text('Hello', timeout=20000)
 
 
 def test_nbclassic_bokeh_data_source_callback(page, nbclassic_server):

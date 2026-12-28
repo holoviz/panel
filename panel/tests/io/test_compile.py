@@ -210,6 +210,19 @@ def test_esbuild_preserves_code_loaders(tmp_path, monkeypatch, extra):
     assert (bundle.parent / 'chart.wasm').read_bytes() == b'wasm'
 
 
+def test_esbuild_isolates_library_globals(tmp_path, monkeypatch):
+    class Local(_BundledJSComponent):
+        _bundle_globals = ('library',)
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'index.js').write_text('globalThis.library = 1; globalThis.other = globalThis.library')
+    bundle = tmp_path / 'bundle.js'
+    esbuild([Local], None, True, False, bundle)
+    source = bundle.read_text()
+    assert 'globalThis.library' not in source
+    assert 'globalThis.other' in source
+
+
 def test_esbuild_marks_externals(monkeypatch, external_esm):
     commands = []
 
