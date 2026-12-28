@@ -77,7 +77,7 @@ from tornado.web import (
 from tornado.wsgi import WSGIContainer
 
 # Internal imports
-from ..config import config
+from ..config import config, panel_extension
 from ..util import HTML_SANITIZER, edit_readonly, fullpath
 from ..util.warnings import warn
 from .admin_auth import (
@@ -602,6 +602,10 @@ def server_html_page_for_session(
 
     with set_curdoc(doc):
         bundle = bundle_resources(doc.roots, resources)
+        if resources.mode in ('server', 'cdn') and state._is_server_session:
+            for name in config._bundle_preloads:
+                if component := panel_extension._bundled.get(name):
+                    bundle.preloads.update(component._preload_urls())
         html = html_page_for_render_items(
             bundle, {}, [render_item], title, template=template,
             template_variables=template_variables
