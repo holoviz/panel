@@ -177,7 +177,7 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
   ui_test_suite:
-    name: ui:${{ matrix.environment }}:${{ matrix.os }}
+    name: ${{ matrix.suite }}:${{ matrix.environment }}:${{ matrix.os }}
     needs: [pre_commit, setup, pixi_lock]
     runs-on: ${{ matrix.os }}
     if: needs.setup.outputs.code_change == 'true' || needs.setup.outputs.doc_change == 'true'
@@ -186,6 +186,15 @@ jobs:
       matrix:
         os: ["ubuntu-latest", "macos-latest", "windows-latest"]
         environment: ["test-ui"]
+        suite: [ui]
+        # Running Pyodide alongside software WebGL can exhaust the Windows job's time limit.
+        include:
+          - os: windows-latest
+            markers: not pyodide
+          - os: windows-latest
+            environment: test-ui
+            suite: pyodide
+            markers: pyodide
     timeout-minutes: 60
     env:
       PANEL_LOG_LEVEL: info
@@ -210,6 +219,7 @@ jobs:
           environments: ${{ matrix.environment }}
         id: install
       - name: Build pyodide wheels
+        if: matrix.markers != 'not pyodide'
         run: pixi run -e test-ui "python ./scripts/build_pyodide_wheels.py"
       - name: Launch JupyterLab
         shell: pixi run -e test-ui bash -e {0}
@@ -218,6 +228,7 @@ jobs:
           (jupyter lab --config panel/tests/ui/jupyter_server_test_config.py --port 8887 > /tmp/jupyterlab_server.log 2>&1) &
           curl -fsS --retry 180 --retry-delay 1 --retry-connrefused http://127.0.0.1:8887/lab >/dev/null
       - name: Build JupyterLite
+        if: matrix.markers != 'not pyodide'
         shell: pixi run -e test-ui bash -e {0}
         run: pixi run -e lite lite-build
       - name: Check if auth should run
@@ -233,16 +244,18 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .pytest_cache/d/remote-requests
-          key: ui-remote-requests-${{ runner.os }}-${{ steps.week.outputs.week }}
-          restore-keys: ui-remote-requests-${{ runner.os }}-
+          key: ${{ matrix.suite }}-remote-requests-${{ runner.os }}-${{ steps.week.outputs.week }}
+          restore-keys: ${{ matrix.suite }}-remote-requests-${{ runner.os }}-
       - name: Test UI
+        env:
+          MARKERS: ${{ matrix.markers }}
         run: |
           FAIL="--screenshot only-on-failure --full-page-screenshot --output ui_screenshots --tracing retain-on-failure"
-          pixi run -e "${ENV}" test-ui --jupyter $COV $FAIL
+          pixi run -e "${ENV}" test-ui --jupyter -m "$MARKERS" $COV $FAIL
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: ui_screenshots_${{ runner.os }}
+          name: ${{ matrix.suite }}_screenshots_${{ runner.os }}
           path: ./ui_screenshots
           if-no-files-found: ignore
       - name: Stop JupyterLab
