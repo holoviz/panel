@@ -12,7 +12,7 @@ from panel._extensions.codemirror._base import _PACKAGES
 from panel.config import config
 from panel.custom import JSComponent
 from panel.io.compile import extract_dependencies
-from panel.io.resources import CDN_DIST
+from panel.io.resources import CDN_DIST, DIST_DIR
 from panel.layout.float import DOMPURIFY_VERSION, JSPANEL_VERSION, FloatPanel
 from panel.layout.gridstack import GRIDSTACK_VERSION, GridStack
 from panel.models.tabulator import TABULATOR_VERSION
@@ -271,6 +271,12 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     # A stale entry is as bad as a missing one, since it pins a version that
     # nothing is bundled from any more.
     assert set(compiler.LICENSE_PACKAGES.values()) <= set(compiler._LICENSE_SOURCES)
+
+
+def test_codemirror_emacs_registers_commands():
+    chunk = (DIST_DIR / 'codemirror/chunks/emacs.js').read_text(encoding='utf-8')
+    assert '.bindKey(' in chunk
+    assert '.addCommands(' in chunk
 
 
 def test_vizzu_bundle_matches_license_version():

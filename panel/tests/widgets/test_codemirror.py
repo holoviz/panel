@@ -9,6 +9,7 @@ from bokeh.document import Document
 
 from panel import Param, config
 from panel._extensions.codemirror._base import _apply_changes
+from panel.io.logging import panel_logger
 from panel.io.state import state
 from panel.models.esm import DataEvent
 from panel.widgets import CodeEditor, CodeMirror, CodeMirrorDiff
@@ -120,14 +121,17 @@ def test_ascii_patch_with_unicode_insert():
     assert _apply_changes('abc', changes, 3) == 'a🌍c!'
 
 
-async def test_patch_order_after_cursor_update(server_document, monkeypatch):
+@pytest.mark.parametrize('blocked', [False, True])
+async def test_patch_order_after_cursor_update(server_document, monkeypatch, blocked):
     """A patch must not overtake one waiting for the document lock."""
-    editor = CodeEditor(value='abc')
+    editor = CodeEditor(value='abc', run_key='Ctrl-Enter')
     model = editor.get_root(server_document)
     server_document.add_root(model)
     ticks = []
+    runs = []
+    editor.param.watch(lambda event: runs.append((editor.cursor, editor.value)), 'run')
     monkeypatch.setattr(server_document, 'add_next_tick_callback', ticks.append)
-    monkeypatch.setattr(state, '_unblocked', lambda doc: True)
+    monkeypatch.setattr(state, '_unblocked', lambda doc: not blocked)
 
     def send(pos, char):
         changes = [{'from': pos, 'to': pos, 'insert': char}]
@@ -136,24 +140,32 @@ async def test_patch_order_after_cursor_update(server_document, monkeypatch):
 
     editor._server_change(server_document, model.id, None, 'cursor', (0, 0), (0, 1))
     send(0, 'x')
+    if blocked:
+        assert editor.value == 'abc'
+        assert editor.cursor == (0, 0)
+        blocked = False
     change, = state._change_callbacks[server_document].values()
     await change()
     send(1, 'y')
+    editor._server_event(server_document, DataEvent(model, {'action': 'run'}))
     while ticks:
-        result = ticks.pop(0)()
+        result = ticks.pop()()
         if asyncio.iscoroutine(result):
             await result
     assert editor.value == editor.value_input == 'xyabc'
+    assert runs == [((0, 1), 'xyabc')]
 
 
-def test_patch_log_omits_document(document, caplog):
+def test_patch_log_omits_document(document, caplog, monkeypatch):
+    monkeypatch.setattr(panel_logger, 'propagate', True)
     editor = CodeEditor(value='x' * 200_000)
     model = editor.get_root(document)
     document.add_root(model)
     changes = [{'from': 0, 'to': 0, 'insert': 'a'}]
     with caplog.at_level('DEBUG', logger=editor._logger.name):
         editor._process_event(DataEvent(model, dict(action='patch', revision=0, length=200_000, commit=True, changes=changes)))
-    assert 'received events' in caplog.text
+    assert 'received events <patch: value_input, value>' in caplog.text
+    assert editor.value.startswith('axx')
     assert editor.value not in caplog.text
 
 

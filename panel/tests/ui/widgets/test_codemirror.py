@@ -338,6 +338,24 @@ def test_codeeditor_legacy_callback(page, code):
     wait_until(lambda: editor.value == 'x = 1', page)
 
 
+def test_codeeditor_disabled_before_render(page):
+    requests = []
+    page.route('**/codemirror.bundle.js*', lambda route: requests.append(route))
+    editor = CodeEditor()
+    lock = pn.widgets.Checkbox(label='Lock')
+    lock.jslink(editor, code={'value': 'target.disabled = source.active'})
+    show = pn.widgets.Button(label='Show editor')
+    layout = pn.Column(lock, show)
+    show.on_click(lambda event: layout.append(editor))
+    serve_component(page, layout)
+    page.get_by_role('button', name='Show editor').click()
+    wait_until(lambda: bool(requests), page)
+    page.get_by_role('checkbox').check()
+    wait_until(lambda: editor.disabled and editor.readonly, page)
+    requests.pop().continue_()
+    expect(page.locator('.cm-content')).to_have_attribute('contenteditable', 'false')
+
+
 def test_codeeditor_legacy_disabled_callback(page):
     editor = CodeEditor(readonly=True)
     lock = pn.widgets.Checkbox(value=True, label='Lock')

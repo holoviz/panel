@@ -3,11 +3,12 @@
 import json
 import re
 
+from collections import deque
 from functools import lru_cache, partial
 from importlib.util import find_spec
 from pathlib import Path
 from threading import Lock
-from weakref import WeakSet
+from weakref import WeakSet, WeakValueDictionary
 
 import param
 
@@ -18,6 +19,7 @@ from panel.io.notebook import push
 from panel.io.resources import DIST_DIR
 from panel.io.state import state
 from panel.models.esm import DataEvent, ESMEvent
+from panel.reactive import _EVENTS_LOCK
 from panel.util import classproperty, param_reprs
 from panel.util.parameters import CodeTheme
 from panel.widgets.base import Widget
@@ -159,6 +161,8 @@ class EditorBase(_BundledJSComponent, Widget):
 
     def __init__(self, **params):
         self._edit_queues = {}
+        # The scheduled callbacks own the queue so closing a session releases its edits.
+        self._deferred_edits = WeakValueDictionary()
         self._pending_patches: WeakSet[DataEvent] = WeakSet()
         self._transport_params = [name for name in type(self).param if name.startswith('_')]
         super().__init__(**params)
@@ -203,6 +207,13 @@ class EditorBase(_BundledJSComponent, Widget):
     def _language_source(self, *events):
         # A move can create a new model. Remember even an explicit switch to plain text.
         self._infer_language = events[-1].name == 'filename'
+
+    def _get_model(self, doc, root=None, parent=None, comm=None):
+        model = super()._get_model(doc, root, parent, comm)
+        # Bokeh owns disabled, so it cannot be a data alias. Links work before render.
+        model.js_link('disabled', model.data, 'disabled')
+        model.data.js_link('disabled', model, 'disabled')
+        return model
 
     def _get_properties(self, doc):
         props = super()._get_properties(doc)
@@ -272,15 +283,31 @@ class EditorBase(_BundledJSComponent, Widget):
             push(doc, comm)
 
     def _server_event(self, doc, event):
-        if event.data.get('action') != 'patch':
+        patch = event.data.get('action') == 'patch'
+        if not state._thread_pool and doc.session_context and (
+            self._deferred_edits.get(id(doc)) or (patch and not state._unblocked(doc))
+        ):
+            # Locked callbacks can run out of order. Each takes the oldest edit.
+            with _EVENTS_LOCK:
+                changes = self._events.pop(doc, {})
+            queue = self._deferred_edits.setdefault(id(doc), deque())
+            queue.append((changes, event))
+            doc.add_next_tick_callback(partial(self._process_next_edit, doc, queue))
+            return
+        if not patch:
             return super()._server_event(doc, event)
-        # Relative edits must enter the edit queue in websocket order. Separate
-        # next-tick callbacks can run out of order after a cursor change.
+        # Flush earlier property changes before applying a relative edit.
         if self._events.get(doc):
             if state._thread_pool:
                 self._submit_events(doc)
             else:
                 self._change_event(doc)
+        self._comm_event(doc, event)
+
+    def _process_next_edit(self, doc, queue):
+        changes, event = queue.popleft()
+        if changes:
+            self._change_event(doc, changes)
         self._comm_event(doc, event)
 
     def _event_queues(self, event):

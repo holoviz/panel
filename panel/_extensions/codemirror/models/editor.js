@@ -392,9 +392,6 @@ export function render({model, data, el, view}) {
     adjustScheme()
   })
   const watched = ["label", "filename", "disabled", "keyboard_accessible", "indent", "soft_tabs"]
-  // Bokeh already defines disabled, so it cannot be a data alias.
-  view.connect(view.model.properties.disabled.change, () => { model.disabled = view.model.disabled })
-  model.on("disabled", () => { view.model.disabled = model.disabled })
   if (legacy) {
     watched.push("readonly", "soft_wrap", "run_key", "format_key", "on_keyup", "completions")
     model.on(["completions", "disabled", "readonly"], () => suggestions.close(editor))
