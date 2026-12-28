@@ -137,7 +137,9 @@ def test_vtkjs_file_renders_and_syncs_camera(page, vtkjs_file, remote):
     canvas = expect_rendered(page)
     wait_until(lambda: pane.camera is not None, page)
     position = list(pane.camera["position"])
-    drag(page, canvas)
+    # vtk.js ignores isolated drag moves more than 200 ms apart on slow renderers.
+    canvas.hover()
+    page.mouse.wheel(0, -100)
     wait_until(lambda: list(pane.camera["position"]) != position, page)
 
 
