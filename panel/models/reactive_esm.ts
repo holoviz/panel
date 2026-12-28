@@ -913,13 +913,13 @@ export class ReactiveESM extends HTMLBox {
         continue
       }
       // Like Bokeh aliases, these share a change signal but aren't serialized twice.
-      Object.defineProperty(this.properties, name, {get: () => this.data.properties[field]})
       const descriptor = {
         get: () => this.data[field],
         set: (value: unknown) => { this.data[field] = value },
       }
+      Object.defineProperty(this.properties, name, {get: () => this.data.properties[field]})
       Object.defineProperty(this, name, descriptor)
-      // jslink can pass the data model itself as the callback source.
+      // A jscallback on a data property receives the data model as cb_obj.
       if (!(name in this.data)) {
         Object.defineProperty(this.data, name, descriptor)
       }

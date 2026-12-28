@@ -12,6 +12,30 @@ Ace plugins, workers and CSS selectors for internal elements no longer apply. Us
 
 For selections, custom completion sources and lint fixes, see [CodeMirror](reference/widgets/CodeMirror.md). To compare two documents, see [CodeMirrorDiff](reference/widgets/CodeMirrorDiff.md).
 
+### DeckGL
+
+Panel loads deck.gl 9.4 and MapLibre GL 5 when you display a `DeckGL` pane. You can remove `'deckgl'` from `pn.extension()`. Mapbox GL JS loads only for `mapbox://` styles. You can now assign a saved camera position to `view_state`.
+
+In raw JavaScript callbacks, replace `target.data` with `target.data.spec` to access the top-level specification. The new `JSComponent` reserves `data` for its data model. `target.layers`, `target.initialViewState`, `target.data_sources` and `target.tooltip` still work. Panel no longer sets `window.deck` or `window.maplibregl`. To add custom layers, pass `layer_modules` or call `DeckGL.register_layer_module`.
+
+### FileDropper
+
+Panel loads FilePond on demand. You can remove `'filedropper'` from `pn.extension()`. The widget no longer sets `window.FilePond`.
+
+Python now checks file count and size limits as chunks arrive. Set these limits in Python. A JavaScript callback can still change the browser's limits, but it cannot raise the server's limits.
+
+### Perspective
+
+Panel loads Perspective on demand. You can remove `'perspective'` from `pn.extension()`. Standalone HTML with inline resources now includes the viewer, themes and WebAssembly files once per document. Use `resources='cdn'` for a smaller file that needs an internet connection.
+
+The pane is now a `JSComponent`. Its Bokeh model is `panel.models.esm.ReactiveESM` instead of the removed `panel.models.perspective.Perspective`. JavaScript callbacks can still use `model.source`, `model.schema` and the other viewer properties. For direct access to Bokeh properties in Python, use `model.data`, for example `model.data.on_change('plugin', callback)`. Use `pane.on_click(callback)` for clicks. Panel no longer sets `window.perspective` or `window.perspective_viewer`.
+
+### Terminal, Textual and Debugger
+
+Panel loads xterm.js on demand for `Terminal`, `Textual` and `Debugger`. You can remove `'terminal'` from `pn.extension()`. Existing JavaScript callbacks can still use `target.output` and `target.history`, but Panel no longer sets `window.Terminal`. If you inspect the Bokeh model from Python, use `model.data.history` for the transcript.
+
+Only Python can start a command with `Terminal.subprocess.run()`. On Unix, Panel stops the process group when the last view closes. On Windows, `run()` raises `NotImplementedError`. Displaying logs and handling keyboard input still work on Windows.
+
 ### Vizzu
 
 Panel now loads Vizzu on demand. You can remove `'vizzu'` from `pn.extension()`. Existing calls, including `jslink` and JavaScript callbacks such as `target.tooltip = source.value`, still work.

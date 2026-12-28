@@ -913,9 +913,7 @@ class panel_extension(_pyviz_extension):
 
     _imports: t.ClassVar[dict[str, str]] = {
         'bokeh-tables': 'bokeh.models.widgets.tables',
-        'deckgl': 'panel.models.deckgl',
         'echarts': 'panel.models.echarts',
-        'filedropper': 'panel.models.file_dropper',
         'floatpanel': 'panel.layout.float',
         'gridstack': 'panel.layout.gridstack',
         'ipywidgets': 'panel.io.ipywidget',
@@ -923,10 +921,8 @@ class panel_extension(_pyviz_extension):
         'katex': 'panel.models.katex',
         'mathjax': 'panel.models.mathjax',
         'modal': 'panel.models.modal',
-        'perspective': 'panel.models.perspective',
         'plotly': 'panel.models.plotly',
         'tabulator': 'panel.models.tabulator',
-        'terminal': 'panel.models.terminal',
         'texteditor': 'panel.models.quill',
         'vega': 'panel.models.vega',
         'vtk': 'panel.models.vtk'
@@ -936,16 +932,12 @@ class panel_extension(_pyviz_extension):
     # in the list is available the extension will be confidered as
     # loaded)
     _globals: t.ClassVar[dict[str, list[str]]] = {
-        'deckgl': ['deck'],
         'echarts': ['echarts'],
-        'filedropper': ['FilePond'],
         'katex': ['katex'],
         'mathjax': ['MathJax'],
         'modal': ['A11yDialog'],
-        'perspective': ["customElements.get('perspective-viewer')"],
         'plotly': ['Plotly'],
         'tabulator': ['Tabulator'],
-        'terminal': ['Terminal', 'xtermjs'],
         'vega': ['vega'],
         'vtk': ['vtk']
     }

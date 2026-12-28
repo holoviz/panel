@@ -306,7 +306,7 @@ def pane_builders():
 
 
 def render_tiles(only: list[str] | None = None) -> None:
-    pn.extension('tabulator', 'terminal', 'jsoneditor', 'texteditor', 'codeeditor', 'perspective',
+    pn.extension('tabulator', 'terminal', 'jsoneditor', 'texteditor', 'codeeditor',
                  'plotly', 'vega', 'echarts', 'deckgl')
 
     targets = {f'components/{k}': v for k, v in component_builders().items()}

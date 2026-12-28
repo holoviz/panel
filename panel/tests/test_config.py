@@ -256,10 +256,10 @@ def extension(monkeypatch):
         yield panel_extension
 
 
-@pytest.mark.parametrize('name', ['ace', 'codeeditor', 'codemirror', 'vizzu'])
+@pytest.mark.parametrize('name', ['ace', 'codeeditor', 'codemirror', 'deckgl', 'filedropper', 'perspective', 'vizzu'])
 def test_bundled_extension_is_noop(extension, caplog, name):
     extension(name)
-    assert not extension._loaded_extensions
+    assert name not in extension._loaded_extensions
     assert name not in caplog.text
 
 

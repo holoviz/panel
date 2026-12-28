@@ -8,7 +8,11 @@ In a served app, declare the bundle name in `pn.extension` to preload its JavaSc
 
 For files such as Vizzu's WebAssembly module, import the file in JavaScript and list its filename and MIME type in `_bundle_files`. The build places it beside the bundle in `panel/dist`. Read the inline URL from `model.esm.files?.[filename]` or, for URL bundles, resolve the imported path with `new URL(path, import.meta.url)`.
 
-To keep existing JavaScript callbacks working, set `props['_data_aliases']` in `_get_properties` to the old model's parameter names. Where a name changed, use a pair such as `('code', 'value')`. The aliases forward reads, writes and change signals to `model.data`. Names already on the model, such as `name` and `data`, take precedence. List any such conflicts in the upgrade guide.
+If a library checks for another copy of itself on `globalThis`, list the property names in `_bundle_globals`. For example, DeckGL sets `_bundle_globals = ('deck', 'luma')` so esbuild redirects reads and writes of `globalThis.deck` and `globalThis.luma` to the bundle's own variables.
+
+To keep existing JavaScript callbacks working, set `props['_data_aliases']` in `_get_properties` to the old model's parameter names. For a renamed property, use an `(old_name, data_field)` pair instead of a string. The aliases forward reads, writes and change signals to `model.data`. Names already on the model, such as `name` and `data`, take precedence. List any such conflicts in the upgrade guide.
+
+Run `pixi run build-components` to build all bundles, or name the ones you need, e.g. `pixi run build-components vizzu`. Add `--watch` to rebuild a bundle when JavaScript, TypeScript or CSS files change in its source folder. Watch mode leaves unminified bundles in `panel/dist`, so rerun the command without `--watch` before measuring bundle sizes or building a wheel.
 
 ## Plugin support
 
