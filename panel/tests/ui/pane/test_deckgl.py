@@ -16,19 +16,13 @@ from panel.tests.util import serve_component, wait_until
 pytestmark = pytest.mark.ui
 
 
-def _require_webgl2(page):
-    # Linux CI runs headless Chromium without a GPU, where neither deck.gl
-    # nor the MapLibre basemap can create a WebGL context.
-    if not page.evaluate("() => !!document.createElement('canvas').getContext('webgl2')"):
-        pytest.skip('WebGL2 is not available in this browser')
-
-
 def _red_pixels(page):
     png = page.locator('.deckgl').screenshot()
     img = np.array(Image.open(io.BytesIO(png)).convert('RGB')).astype(int)
     return (img[..., 0] > 200) & (img[..., 1] < 60) & (img[..., 2] < 60)
 
 
+@pytest.mark.webgl
 def test_deckgl_path_layer_equal_length_paths_issue_3953(page):
     records = [
         {'coordinates': [[6.0 + 0.1 * i, 46.0], [6.0 + 0.1 * i, 46.05], [6.05 + 0.1 * i, 46.05]]}
@@ -45,9 +39,8 @@ def test_deckgl_path_layer_equal_length_paths_issue_3953(page):
     pane = pn.pane.DeckGL(spec, height=500, width=800)
 
     serve_component(page, pane)
-    _require_webgl2(page)
 
-    wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
+    wait_until(lambda: _red_pixels(page).any(), page)
     red = _red_pixels(page)
     # Each path turns a right angle; flattened coordinates draw only diagonals
     assert red.sum(axis=1).max() > 100
@@ -110,23 +103,23 @@ def _basemap_spec(longitude, latitude, zoom):
     }
 
 
+@pytest.mark.webgl
 def test_deckgl_basemap_starts_at_initial_view_state(page):
     page.add_init_script(_NO_VIEW_STATE_CHANGE)
     _stub_basemap_style(page)
     pane = pn.pane.DeckGL(_basemap_spec(-100, 40, 3), height=400, width=600)
 
     serve_component(page, pane)
-    _require_webgl2(page)
 
     wait_until(lambda: _basemap_center(page) == pytest.approx([-100, 40, 3]), page)
 
 
+@pytest.mark.webgl
 def test_deckgl_basemap_follows_initial_view_state_update(page):
     _stub_basemap_style(page)
     pane = pn.pane.DeckGL(_basemap_spec(-100, 40, 3), height=400, width=600)
 
     serve_component(page, pane)
-    _require_webgl2(page)
 
     wait_until(lambda: _basemap_center(page) == pytest.approx([-100, 40, 3]), page)
 
@@ -225,12 +218,12 @@ HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
 _LIVE_CONTEXTS = "() => window._webglContexts.filter((gl) => !gl.isContextLost()).length"
 
 
+@pytest.mark.webgl
 def test_deckgl_rerender_releases_webgl_contexts(page):
     page.add_init_script(_COUNT_CONTEXTS)
     _stub_basemap_style(page)
     pane = pn.pane.DeckGL(_SCATTER_SPEC, height=400, width=600)
     serve_component(page, pane)
-    _require_webgl2(page)
     expect(page.locator('.deckgl canvas')).to_have_count(2)
     page.wait_for_timeout(500)
     live = page.evaluate(_LIVE_CONTEXTS)

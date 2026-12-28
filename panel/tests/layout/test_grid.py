@@ -213,6 +213,30 @@ def test_gridspec_setitem_span_override():
     assert gspec.objects[(0, 0, 1, 1)].object is div2
 
 
+def test_gridspec_setitem_override_spanning_empty_cell():
+    div = Div()
+    div2 = Div()
+    gspec = GridSpec(ncols=3, nrows=2, mode='override')
+    gspec[0, 0] = div
+    gspec[0, 0:2] = div2
+    assert list(gspec.objects) == [(0, 0, 1, 2)]
+    assert gspec.objects[(0, 0, 1, 2)].object is div2
+
+
+def test_gridspec_getitem_and_delitem_skip_empty_cells():
+    div = Div()
+    div2 = Div()
+    gspec = GridSpec(ncols=3, nrows=2)
+    gspec[0, 0] = div
+    gspec[1, 2] = div2
+    assert list(gspec[0, :].objects) == [(0, 0, 1, 1)]
+    assert gspec[0, 1] is None
+    del gspec[0, 1]
+    assert list(gspec.objects) == [(0, 0, 1, 1), (1, 2, 2, 3)]
+    del gspec[0, :]
+    assert list(gspec.objects) == [(1, 2, 2, 3)]
+
+
 def test_gridspec_fixed_with_int_setitem(document, comm):
     div1 = Div()
     div2 = Div()
