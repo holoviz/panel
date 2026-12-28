@@ -29,6 +29,7 @@ from .io.resources import CDN_DIST, RESOURCE_URLS
 from .layout.float import FloatPanel
 from .layout.gridstack import GridStack
 from .layout.swipe import Swipe
+from .pane.perspective import Perspective
 from .pane.vizzu import Vizzu
 from .reactive import ReactiveHTML
 from .template.base import BasicTemplate
@@ -38,7 +39,7 @@ from .util import _descendents
 BASE_DIR = pathlib.Path(__file__).parent
 BUNDLE_DIR = pathlib.Path(__file__).parent / 'dist' / 'bundled'
 LICENSE_DIR = BUNDLE_DIR / 'licenses'
-ESM_COMPONENTS = (FloatPanel, GridStack, Swipe, Vizzu)
+ESM_COMPONENTS = (FloatPanel, GridStack, Perspective, Swipe, Vizzu)
 
 # npm mandates no filename for license text, so each conventional spelling is
 # tried in turn.

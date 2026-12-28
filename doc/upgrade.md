@@ -4,6 +4,12 @@ Welcome to the Upgrade Guide for Panel! When we make backward-incompatible chang
 
 ## Version 1.13
 
+### Perspective
+
+Panel loads Perspective on demand. You can remove `'perspective'` from `pn.extension()`. Standalone HTML with inline resources now includes the viewer, themes and WebAssembly files once per document. Use `resources='cdn'` for a smaller file that needs an internet connection.
+
+The pane is now a `JSComponent`. Its Bokeh model is `panel.models.esm.ReactiveESM` instead of the removed `panel.models.perspective.Perspective`. JavaScript callbacks can still use `model.source`, `model.schema` and the other viewer properties. For direct access to Bokeh properties in Python, use `model.data`, for example `model.data.on_change('plugin', callback)`. Use `pane.on_click(callback)` for clicks. Panel no longer sets `window.perspective` or `window.perspective_viewer`.
+
 ### Vizzu
 
 Panel now loads Vizzu on demand. You can remove `'vizzu'` from `pn.extension()`. Existing calls, including `jslink` and JavaScript callbacks such as `target.tooltip = source.value`, still work.

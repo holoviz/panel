@@ -101,7 +101,7 @@ def _parse_probe(expression: str) -> dict[str, str] | None:
     Converts a ``__js_skip__`` key into a structured probe.
 
     ``__js_skip__`` keys are JavaScript expressions today, e.g.
-    ``Perspective`` uses ``customElements.get('perspective-viewer')``.
+    ``customElements.get('my-viewer')``.
     Structuring them means nothing has to be evaluated client-side, which
     keeps strict CSP deployments (no ``unsafe-eval``) working.
     """

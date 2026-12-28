@@ -1,6 +1,8 @@
 import base64
+import gc
 import os
 import re
+import weakref
 
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
@@ -32,7 +34,7 @@ from panel.layout import (
     FloatPanel, GridStack, Row, Swipe,
 )
 from panel.models.tabulator import TABULATOR_VERSION
-from panel.pane import Vizzu
+from panel.pane import Perspective, Vizzu
 from panel.theme.native import Native
 from panel.util import edit_readonly
 from panel.widgets import Button
@@ -84,7 +86,7 @@ def test_module_tags_appends_unlisted_exports():
 def test_render_js_emits_one_tag_per_module(document):
     resources = Resources(mode='cdn')
     with set_resource_mode('cdn'), set_curdoc(document):
-        modules = ('filedropper', 'perspective')
+        modules = ('filedropper', 'modal')
         extension(*modules)
         assert set(modules).issubset(extension._loaded_extensions)
         rendered = resources.render_js
@@ -364,51 +366,77 @@ def test_no_bundle_preloads_for_inline_or_notebook(server_document, mode):
 
 
 @pytest.mark.parametrize('autoreload', [False, True])
-def test_vizzu_server(server_document, autoreload):
+@pytest.mark.parametrize('component', [Perspective, Vizzu])
+def test_bundled_component_server(component, server_document, autoreload):
     with config.set(autoreload=autoreload):
-        model = Vizzu().get_root(server_document)
+        model = component().get_root(server_document)
     assert model.bundle == 'url'
-    assert model.esm.split('?')[0] == './static/extensions/panel/vizzu.bundle.js'
+    assert model.esm.split('?')[0] == f'./static/extensions/panel/{component._bundle.name}'
     assert not model.importmap
     assert 'files' not in model.data.esm_constants
 
 
 @pytest.mark.parametrize('mode', ['inline', 'cdn'])
-def test_vizzu_save(mode, monkeypatch, jupyter_endpoint):
+@pytest.mark.parametrize('component', [Perspective, Vizzu])
+def test_bundled_component_save(component, mode, monkeypatch, jupyter_endpoint):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     output = StringIO()
-    Row(Vizzu(), Vizzu()).save(output, resources=mode)
+    Row(component(), component()).save(output, resources=mode)
     html = output.getvalue()
-    assert (f'{CDN_DIST}vizzu.bundle.js' in html) == (mode == 'cdn')
-    wasm = base64.b64encode((DIST_DIR / 'cvizzu.wasm').read_bytes()).decode('ascii')
-    assert html.count(wasm) == (1 if mode == 'inline' else 0)
-    assert '/panel-preview/static/extensions/panel/vizzu.bundle' not in html
+    assert (f'{CDN_DIST}{component._bundle.name}' in html) == (mode == 'cdn')
+    for name in component._bundle_files:
+        encoded = base64.b64encode((DIST_DIR / name).read_bytes()).decode('ascii')
+        assert html.count(encoded) == (1 if mode == 'inline' else 0)
+    assert f'/panel-preview/static/extensions/panel/{component._bundle.name}' not in html
     assert 'vizzu@' not in html
+    assert '/bundled/perspective/' not in html
+    if mode == 'cdn':
+        assert '@perspective-dev/' not in html
+        assert len(html) < 50_000
 
 
-def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path):
+@pytest.mark.parametrize('component', [Perspective, Vizzu])
+def test_pyodide_without_local_bundle(component, document, monkeypatch, tmp_path):
     monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
     monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
-    monkeypatch.setattr(Vizzu, '_bundle', tmp_path / 'vizzu.bundle.js')
+    monkeypatch.setattr(component, '_bundle', tmp_path / component._bundle.name)
 
-    class CustomVizzu(Vizzu):
+    class Custom(component):
         pass
 
     with set_resource_mode('cdn'):
-        model = CustomVizzu().get_root(document)
+        model = Custom().get_root(document)
     assert model.bundle == 'url'
-    assert model.class_name == 'Vizzu'
-    assert model.esm == f'{CDN_DIST}vizzu.bundle.js'
+    assert model.class_name == component.__name__
+    assert model.esm == f'{CDN_DIST}{component._bundle.name}'
     assert not model.importmap
 
 
-def test_vizzu_notebook(document, comm, monkeypatch, jupyter_endpoint):
+@pytest.mark.parametrize('component', [Perspective, Vizzu])
+def test_bundled_component_notebook(component, document, comm, monkeypatch, jupyter_endpoint):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     with config.set(inline=False):
-        model = Vizzu().get_root(document, comm)
+        model = component().get_root(document, comm)
     assert model.bundle == 'url'
-    assert model.esm == '/panel-preview/static/extensions/panel/vizzu.bundle.js'
+    assert model.esm == f'/panel-preview/static/extensions/panel/{component._bundle.name}'
     assert 'files' not in model.data.esm_constants
+
+
+def test_perspective_inline_notebook(document, comm):
+    with config.set(inline=True):
+        first = Perspective().get_root(document, comm)
+        second = Perspective().get_root(document, comm)
+    assert first.esm is second.esm
+    assert first.esm.files.keys() == Perspective._bundle_files.keys()
+
+
+def test_inline_bundle_cache_releases_document():
+    doc = Document()
+    doc.add_root(Perspective._bundle_esm(doc, 'inline', Perspective._bundle.read_text(encoding='utf-8')))
+    reference = weakref.ref(doc)
+    del doc
+    gc.collect()
+    assert reference() is None
 
 
 def test_inline_bundle_files(tmp_path, document):
