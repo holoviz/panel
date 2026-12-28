@@ -415,7 +415,7 @@ def test_pyodide_without_local_bundle(component, document, monkeypatch, tmp_path
 
 
 @pytest.mark.parametrize('component', [Perspective, Vizzu])
-def test_bundled_component_notebook(component, document, comm, monkeypatch, jupyter_endpoint):
+def test_bundled_component_files_notebook(component, document, comm, monkeypatch, jupyter_endpoint):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     with config.set(inline=False):
         model = component().get_root(document, comm)
