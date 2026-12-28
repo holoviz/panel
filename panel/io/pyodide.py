@@ -32,7 +32,7 @@ from js import JSON, XMLHttpRequest
 
 from ..util import edit_readonly, isurl
 from . import resources
-from .document import MockSessionContext
+from .document import MockSessionContext, _take_held_events, retrigger_events
 from .mime_render import WriteCallbackStream, exec_with_return, format_mime
 from .state import state
 
@@ -399,7 +399,7 @@ def _link_docs(pydoc: Document, jsdoc: t.Any) -> None:
     pydoc.on_change(pysync)
 
     try:
-        pydoc.unhold()
+        retrigger_events(pydoc, _take_held_events(pydoc, unhold=True))
         pydoc.on_event('document_ready', functools.partial(state._schedule_on_load, pydoc))
         state._loaded[pydoc] = state._connected[pydoc] = True
         pydoc.callbacks.trigger_event(DocumentReady())
@@ -432,7 +432,7 @@ def _link_docs_worker(doc: Document, dispatch_fn: t.Any, msg_id: str | None = No
         dispatch_fn(json_patch, buffers, msg_id)
 
     doc.on_change(pysync)
-    doc.unhold()
+    retrigger_events(doc, _take_held_events(doc, unhold=True))
     doc.on_event('document_ready', functools.partial(state._schedule_on_load, doc))
     doc.callbacks.trigger_event(DocumentReady())
 

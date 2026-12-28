@@ -207,6 +207,8 @@ def _drop_unsent_model_changes(
     """
     Drops changes to models the client has not been sent yet, since the
     message that first defines a model serializes its current state.
+    When a client has the Document, also drops changes targeting models
+    that are no longer in it, unless an in-flight message defines them.
 
     Combining merges a later change into the slot of an earlier one,
     which can discard the only definition of a model that a change
@@ -220,15 +222,24 @@ def _drop_unsent_model_changes(
     predate the change. They wait for the message to be written, see
     _drop_undefined_changes.
     """
+    live = getattr(doc.models, '_models', {})
     unsent = getattr(doc.models, '_new_models', None)
-    if not unsent or len(unsent) >= len(doc.models):
+    has_document = _client_has_document(doc)
+    if unsent is None:
+        unsent = set()
+    drop_unsent = bool(unsent) and len(unsent) < len(live)
+    if not drop_unsent and not has_document:
         return events
     with _WRITE_LOCK:
         records = list(_UNWRITTEN.get(doc, []))
     return [
         event for event in events
         if not (
-            isinstance(event, _MODEL_CHANGE_EVENTS) and event.model in unsent
+            isinstance(event, _MODEL_CHANGE_EVENTS)
+            and (
+                (drop_unsent and event.model in unsent)
+                or (has_document and event.model.id not in live)
+            )
             and not _is_unwritten(event.model, records)
         )
     ]
