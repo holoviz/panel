@@ -447,7 +447,7 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
             value = values.index(self.value)
             label = labels[value]
         disabled = True if len(values) in (0, 1) else self.disabled
-        end = 1 if disabled else len(self.options)-1
+        end = max(1, len(values) - 1)
 
         self._slider = IntSlider(
             start=0, end=end, value=value, tooltips=False,
