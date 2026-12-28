@@ -89,7 +89,7 @@ def test_render_js_emits_one_tag_per_module(document):
     with set_resource_mode('cdn'), set_curdoc(document):
         modules = ('filedropper', 'modal')
         extension(*modules)
-        assert 'perspective' in extension._loaded_extensions
+        assert 'modal' in extension._loaded_extensions
         assert 'filedropper' not in extension._loaded_extensions
         rendered = resources.render_js
         tags = module_tags(resources.js_modules, resources.js_module_exports)
