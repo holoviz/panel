@@ -23,6 +23,21 @@ def test_no_blocklist_imports():
     assert output == b""
 
 
+def test_extension_does_not_import_unrelated_components():
+    check = """\
+    import sys
+    import panel as pn
+
+    before = set(sys.modules)
+    pn.extension('tabulator')
+    assert 'panel.compiler' not in sys.modules
+    components = ('panel._extensions.', 'panel.layout.', 'panel.pane.', 'panel.widgets.')
+    imported = {name for name in sys.modules.keys() - before if name.startswith(components)}
+    assert not imported, imported
+    """
+    check_output([sys.executable, '-c', dedent(check)])
+
+
 BLOCK_PANDAS = """\
 import importlib.machinery
 import sys
