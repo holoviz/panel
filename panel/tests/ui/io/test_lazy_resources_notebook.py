@@ -33,7 +33,7 @@ def test_notebook_components_load_resources_on_demand(page, jupyter_preview):
     expect(page.locator('perspective-viewer')).to_have_count(1, timeout=30000)
 
     assert _script_count(page, 'tabulator.min.js') == 1
-    assert _script_count(page, 'perspective-viewer-datagrid.js') == 1
+    expect(page.locator('perspective-viewer td').first).to_be_visible()
     assert _script_count(page, 'es-module-shims') == 1
 
     urls = page.evaluate(
@@ -55,13 +55,13 @@ def test_notebook_declared_extensions_load_each_module_once(page, jupyter_previe
     expect(page.locator('perspective-viewer')).to_have_count(1, timeout=30000)
     expect(page.locator('.filepond--root')).to_have_count(1, timeout=30000)
 
-    # A module with an exported global is imported by an inline script, so it
-    # has no src of its own; one without keeps its bare tag.
+    # FilePond is imported by an inline script. Perspective now loads its own bundle.
     assert _script_count(page, 'perspective-viewer.js') == 0
     assert _script_count(page, 'filepond.esm.min.js') == 0
-    assert _script_count(page, 'perspective-viewer-datagrid.js') == 1
+    assert _script_count(page, 'perspective-viewer-datagrid.js') == 0
+    expect(page.locator('perspective-viewer td').first).to_be_visible()
 
     globals_defined = page.evaluate(
         """() => ({perspective: window.perspective != null, filepond: window.FilePond != null})"""
     )
-    assert globals_defined == {'perspective': True, 'filepond': True}
+    assert globals_defined == {'perspective': False, 'filepond': False}

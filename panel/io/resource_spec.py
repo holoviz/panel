@@ -101,7 +101,7 @@ def _parse_probe(expression: str) -> dict[str, str] | None:
     Converts a ``__js_skip__`` key into a structured probe.
 
     ``__js_skip__`` keys are JavaScript expressions today, e.g.
-    ``Perspective`` uses ``customElements.get('perspective-viewer')``.
+    ``customElements.get('my-viewer')``.
     Structuring them means nothing has to be evaluated client-side, which
     keeps strict CSP deployments (no ``unsafe-eval``) working.
     """
@@ -210,8 +210,7 @@ def _build_libs(cls: type, entries: list[_Entry], skip: dict[str, list[str]]) ->
 
     ``__js_skip__`` maps a global name to the subset of urls providing it,
     which is exactly the grouping wanted. Urls no global claims become one
-    anonymous group loaded in declared order (deck.gl's loaders, filepond's
-    plugins, echarts-gl).
+    anonymous group loaded in declared order (deck.gl's loaders, echarts-gl).
     """
     index_of: dict[str, int] = {}
     for i, entry in enumerate(entries):
