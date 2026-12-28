@@ -101,7 +101,10 @@ function syntaxErrors(view) {
 }
 
 export function annotations(items) {
-  return [lintGutter(), items.length ? [] : linter(syntaxErrors, {delay: 150})]
+  return [lintGutter(), items.length ? [] : linter(syntaxErrors, {
+    delay: 150,
+    needsRefresh: update => syntaxTree(update.startState) !== syntaxTree(update.state),
+  })]
 }
 
 export function diagnostic(from, to, severity, message, actions) {

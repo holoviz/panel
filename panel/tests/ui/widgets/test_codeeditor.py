@@ -159,11 +159,11 @@ def _get_annotations(page):
     }""")
 
 
-def _get_linter(page):
-    return page.evaluate("""() => {
+def _get_linter(page, *, idle=False):
+    return page.evaluate("""idle => {
         const view = [...Bokeh.documents[0].all_models].find(m => m.editor).editor
-        return view.plugins.some(plugin => plugin.value && 'lintTime' in plugin.value)
-    }""")
+        return view.plugins.some(({value}) => value && 'lintTime' in value && (!idle || value.set === false))
+    }""", idle)
 
 
 def _assert_annotations_stable(page, expected_count, checks=5, interval=200):
@@ -295,6 +295,28 @@ def test_code_editor_annotations_persist_on_value_change(page):
     # Annotations should still be present after value change
     _assert_annotations_stable(page, expected_count=1)
     assert _get_annotations(page)[0]["text"] == "flagged"
+
+
+def test_code_editor_late_language(page):
+    """A parser loaded after the first lint pass must diagnose the unchanged buffer."""
+    requests = []
+    page.route('**/chunks/lang-javascript.js*', lambda route: requests.append(route))
+    editor = CodeEditor(value='const = 1;\n' + '// padding\n' * 20_000, language='javascript')
+    serve_component(page, editor)
+    content = page.locator('.cm-content')
+    expect(content).to_be_visible()
+    wait_until(lambda: bool(requests) and _get_linter(page, idle=True), page)
+    requests.pop().continue_()
+    error = page.locator('.cm-lintRange-error').first
+    expect(error).to_be_visible()
+
+    content.focus()
+    page.keyboard.press('ControlOrMeta+a')
+    page.keyboard.press('Backspace')
+    wait_until(lambda: editor.value == '', page)
+    expect(error).to_have_count(0)
+    page.keyboard.insert_text('const = 2;')
+    expect(error).to_be_visible()
 
 
 def test_code_editor_worker_resumes_after_clear(page):

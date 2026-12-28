@@ -31,10 +31,11 @@ def _metrics(editor, selector):
 @pytest.mark.parametrize('count', [9, 99, 1000])
 def test_codeeditor_matches_ace(page, count, marked):
     """Fixed-height apps should show the same rows and start code at the same column."""
-    pn.extension('codeeditor')
     options = dict(value='\n'.join(['value = 1'] * count), width=400, height=168, language='python',
                    markers=[{'start_row': 2, 'gutter_class': 'changed'}] if marked else [])
-    serve_component(page, CodeEditor(**options))
+    with pn.config.set():
+        pn.extension('codeeditor')
+        serve_component(page, CodeEditor(**options))
     cm = page.locator('.cm-editor')
     expect(cm.locator('.cm-line').first).to_be_visible()
     metrics = _metrics(cm, '.cm-line')

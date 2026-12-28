@@ -344,6 +344,16 @@ def test_bundle_declared_before_component_import(server_document, monkeypatch):
     assert 'rel="preload" as="fetch" crossorigin="anonymous" href="./static/extensions/panel/swipe.bundle.js"' in html
 
 
+@pytest.mark.parametrize('name', ['ace', 'codeeditor'])
+def test_codeeditor_alias_preloads_codemirror(server_document, name):
+    with config.set(_bundle_preloads=[]):
+        extension(name)
+        html = server_html_page_for_session(
+            Mock(document=server_document), Resources(mode='server'), 'App', token='test',
+        )
+    assert 'rel="preload" as="fetch" crossorigin="anonymous" href="./static/extensions/panel/codemirror.bundle.js"' in html
+
+
 def test_bundle_preloads_inherit_module_declarations():
     with config.set(_bundle_preloads=[]):
         extension('swipe')
