@@ -945,6 +945,20 @@ class NamedListLike(param.Parameterized):
             self._names.extend(new_names)
             self.objects = objects
 
+    def index(self, obj: Viewable) -> int:
+        """
+        Returns the integer index of the supplied object in the tabs.
+
+        Parameters
+        ----------
+        obj (Viewable): Panel component to look up the index for.
+
+        Returns
+        -------
+        index (int): Integer index of the object in the tabs.
+        """
+        return self.objects.index(obj)
+
     def insert(self, index: int, pane: t.Any) -> None:
         """
         Inserts an object in the tabs at the specified index.

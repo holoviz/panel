@@ -225,6 +225,21 @@ def test_tabs_reverse(document, comm):
     assert tab2.title == tab2.name == p1.name == 'Div1'
 
 
+def test_tabs_index():
+    p1, p2 = pn.panel('A'), pn.panel('B')
+    tabs = Tabs(('Tab1', p1), ('Tab2', p2))
+
+    assert tabs.index(p1) == 0
+    assert tabs.index(p2) == 1
+
+
+def test_tabs_index_missing_object():
+    tabs = Tabs(('Tab1', pn.panel('A')))
+
+    with pytest.raises(ValueError):
+        tabs.index(pn.panel('B'))
+
+
 def test_tabs_append(document, comm, tabs):
     model = tabs.get_root(document, comm=comm)
     tab1_before, tab2_before = model.tabs
