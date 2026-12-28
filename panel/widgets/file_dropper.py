@@ -135,7 +135,6 @@ class FileDropper(_BundledJSComponent, Widget):
 
     def _get_properties(self, doc):
         props = super()._get_properties(doc)
-        props['data'].title = props.pop('title', '')
         props['_data_aliases'] = [
             'accepted_filetypes', 'chunk_size', 'layout', 'max_file_size',
             'max_files', 'max_total_file_size', 'mime_type', 'multiple', 'previews', 'title',
