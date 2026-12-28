@@ -17,7 +17,12 @@ def test_large_document(page, cls, record_testsuite_property):
     text = ('x' * 49 + '\n') * 100_000
     editor = cls(value=text)
     frames = []
-    page.on('websocket', lambda socket: socket.on('framesent', lambda message: frames.append(len(message))))
+
+    def track_frames(socket):
+        socket.on('framesent', lambda message: frames.append(len(message)))
+        socket.on('framereceived', lambda message: frames.append(len(message)))
+
+    page.on('websocket', track_frames)
     serve_component(page, editor)
     content = page.locator('.cm-content')
     content.focus()
@@ -32,7 +37,8 @@ def test_large_document(page, cls, record_testsuite_property):
     keys = 'abcdefghijklmnopqrstuvwxyz0123456789'
     page.keyboard.type(keys)
     page.wait_for_function('latencies.length === 36')
-    wait_until(lambda: editor.value == keys + text, page, timeout=15000)
+    expected = keys + text
+    wait_until(lambda: editor.value == expected, page, timeout=15000)
     assert max(frames) < 10_000
     latencies = page.evaluate('window.latencies')
     record_testsuite_property(f'{cls.__name__}.median_ms', statistics.median(latencies))

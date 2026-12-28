@@ -82,19 +82,31 @@ def _document(text):
     return text.replace('\r\n', '\n').replace('\r', '\n') if '\r' in text else text
 
 
-def _apply_changes(text, changes):
-    # Slice in CodeMirror coordinates without rescanning the prefix for each edit.
-    raw = text.encode('utf-16-le')
-    parts: list[bytes] = []
+def _apply_changes(text, changes, length):
+    # CodeMirror's UTF-16 offsets already index ASCII strings directly.
+    width = 1 if text.isascii() else 2
+    raw = text if width == 1 else text.encode('utf-16-le')
+    if length != len(raw) // width:
+        return None
+    if not changes:
+        return text
+    parts = []
     end = 0
     for change in changes:
-        start, stop = 2 * change['from'], 2 * change['to']
+        start, stop = width * change['from'], width * change['to']
         if not end <= start <= stop <= len(raw):
             raise ValueError('Invalid document patch.')
-        parts.extend((raw[end:start], change['insert'].encode('utf-16-le')))
+        insert = change['insert']
+        parts.extend((raw[end:start], insert if width == 1 else insert.encode('utf-16-le')))
         end = stop
     parts.append(raw[end:])
-    return b''.join(parts).decode('utf-16-le')
+    return ''.join(parts) if width == 1 else b''.join(parts).decode('utf-16-le')
+
+
+class _DocumentPatch(dict):
+    def __repr__(self):
+        # Debug logs otherwise format the entire document twice per keystroke.
+        return f'<patch: {", ".join(self)}>'
 
 
 class _EditorTheme(CodeTheme):
@@ -259,6 +271,18 @@ class EditorBase(_BundledJSComponent, Widget):
         if comm and 'embedded' not in root.tags:
             push(doc, comm)
 
+    def _server_event(self, doc, event):
+        if event.data.get('action') != 'patch':
+            return super()._server_event(doc, event)
+        # Relative edits must enter the edit queue in websocket order. Separate
+        # next-tick callbacks can run out of order after a cursor change.
+        if self._events.get(doc):
+            if state._thread_pool:
+                self._submit_events(doc)
+            else:
+                self._change_event(doc)
+        self._comm_event(doc, event)
+
     def _event_queues(self, event):
         if event is not None:
             action = event.data.get('action')
@@ -295,12 +319,14 @@ class EditorBase(_BundledJSComponent, Widget):
             return
         attr = 'value_input' if 'value_input' in self.param else 'value'
         draft = attr == 'value_input' and model.data._has_input
-        text = _document(model.data.value_input if draft else model.data.value)
-        if data['revision'] != model.data._revision or data['length'] != len(text.encode('utf-16-le')) // 2:
+        value = None
+        if data['revision'] == model.data._revision:
+            text = _document(model.data.value_input if draft else model.data.value)
+            value = _apply_changes(text, data['changes'], data['length'])
+        if value is None:
             self._resync_document(view, model, data['revision'])
             return
-        value = _apply_changes(text, data['changes']) if data['changes'] else text
-        changes = {attr: value}
+        changes = _DocumentPatch({attr: value})
         if data['commit']:
             changes['value'] = value
         elif attr == 'value_input' and not draft:

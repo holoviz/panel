@@ -9,6 +9,7 @@ from bokeh.document import Document
 
 from panel import Param, config
 from panel._extensions.codemirror._base import _apply_changes
+from panel.io.state import state
 from panel.models.esm import DataEvent
 from panel.widgets import CodeEditor, CodeMirror, CodeMirrorDiff
 from panel.widgets.base import Widget
@@ -108,9 +109,52 @@ def test_shortcut_alternatives():
 
 def test_utf16_patch():
     changes = [{'from': 0, 'to': 0, 'insert': '🌍'}, {'from': 3, 'to': 4, 'insert': '!'}]
-    assert _apply_changes('a🌎b', changes) == '🌍a🌎!'
+    assert _apply_changes('a🌎b', changes, 4) == '🌍a🌎!'
+    assert _apply_changes('a🌎b', changes, 3) is None
     with pytest.raises(ValueError):
-        _apply_changes('a', changes)
+        _apply_changes('a', changes, 1)
+
+
+def test_ascii_patch_with_unicode_insert():
+    changes = [{'from': 1, 'to': 2, 'insert': '🌍'}, {'from': 3, 'to': 3, 'insert': '!'}]
+    assert _apply_changes('abc', changes, 3) == 'a🌍c!'
+
+
+async def test_patch_order_after_cursor_update(server_document, monkeypatch):
+    """A patch must not overtake one waiting for the document lock."""
+    editor = CodeEditor(value='abc')
+    model = editor.get_root(server_document)
+    server_document.add_root(model)
+    ticks = []
+    monkeypatch.setattr(server_document, 'add_next_tick_callback', ticks.append)
+    monkeypatch.setattr(state, '_unblocked', lambda doc: True)
+
+    def send(pos, char):
+        changes = [{'from': pos, 'to': pos, 'insert': char}]
+        event = DataEvent(model, dict(action='patch', revision=0, length=3 + pos, commit=True, changes=changes))
+        editor._server_event(server_document, event)
+
+    editor._server_change(server_document, model.id, None, 'cursor', (0, 0), (0, 1))
+    send(0, 'x')
+    change, = state._change_callbacks[server_document].values()
+    await change()
+    send(1, 'y')
+    while ticks:
+        result = ticks.pop(0)()
+        if asyncio.iscoroutine(result):
+            await result
+    assert editor.value == editor.value_input == 'xyabc'
+
+
+def test_patch_log_omits_document(document, caplog):
+    editor = CodeEditor(value='x' * 200_000)
+    model = editor.get_root(document)
+    document.add_root(model)
+    changes = [{'from': 0, 'to': 0, 'insert': 'a'}]
+    with caplog.at_level('DEBUG', logger=editor._logger.name):
+        editor._process_event(DataEvent(model, dict(action='patch', revision=0, length=200_000, commit=True, changes=changes)))
+    assert 'received events' in caplog.text
+    assert editor.value not in caplog.text
 
 
 def test_callback_configuration(document, comm):
