@@ -37,9 +37,8 @@ from panel.models.tabulator import TABULATOR_VERSION
 from panel.pane import Perspective, Vizzu
 from panel.theme.native import Native
 from panel.util import edit_readonly
-from panel.widgets import Button, Terminal
+from panel.widgets import Button, FileDropper, Terminal
 from panel.widgets.debugger import DebuggerButtons
-from panel.widgets import Button, FileDropper
 from panel.widgets.file_dropper import FILEPOND_PACKAGES
 
 from ..conftest import TEST_DIR
@@ -417,7 +416,7 @@ def test_pyodide_without_local_bundle(component, document, monkeypatch, tmp_path
 
 
 @pytest.mark.parametrize('component', [Perspective, Vizzu])
-def test_bundled_component_notebook(component, document, comm, monkeypatch, jupyter_endpoint):
+def test_bundled_component_files_notebook(component, document, comm, monkeypatch, jupyter_endpoint):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     with config.set(inline=False):
         model = component().get_root(document, comm)
