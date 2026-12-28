@@ -15,6 +15,7 @@ from panel.io.resources import CDN_DIST
 from panel.layout.float import DOMPURIFY_VERSION, JSPANEL_VERSION, FloatPanel
 from panel.layout.gridstack import GRIDSTACK_VERSION, GridStack
 from panel.models.tabulator import TABULATOR_VERSION
+from panel.pane.perspective import PERSPECTIVE_VERSION, Perspective
 from panel.pane.vizzu import VIZZU_VERSION, Vizzu
 from panel.theme.bootstrap import Bootstrap
 from panel.widgets.file_dropper import FILEPOND_PACKAGES, FileDropper
@@ -264,6 +265,10 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
 
     for package, version in FILEPOND_PACKAGES.items():
         assert f'{package}@{version}' in compiler._LICENSE_SOURCES
+    _, dependencies = extract_dependencies(Perspective)
+    for pkg in ('client', 'server', 'viewer', 'viewer-charts', 'viewer-datagrid'):
+        assert dependencies[f'@perspective-dev/{pkg}'] == PERSPECTIVE_VERSION
+        assert f'@perspective-dev/{pkg}@{PERSPECTIVE_VERSION}' in compiler._LICENSE_SOURCES
     assert f'vizzu@{VIZZU_VERSION}' in compiler._LICENSE_SOURCES
     assert f'gridstack@{GRIDSTACK_VERSION}' in compiler._LICENSE_SOURCES
     assert f'jspanel4@{JSPANEL_VERSION}' in compiler._LICENSE_SOURCES

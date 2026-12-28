@@ -256,7 +256,7 @@ def extension(monkeypatch):
         yield panel_extension
 
 
-@pytest.mark.parametrize('name', ['filedropper', 'vizzu'])
+@pytest.mark.parametrize('name', ['filedropper', 'perspective', 'vizzu'])
 def test_bundled_extension_is_noop(extension, caplog, name):
     extension(name)
     assert name not in extension._loaded_extensions
