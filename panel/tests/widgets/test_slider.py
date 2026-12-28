@@ -584,6 +584,21 @@ def test_discrete_slider_single_option(document, comm):
     assert box.children[1].end == 1
 
 
+def test_discrete_slider_throttled_on_options_change():
+    slider = DiscreteSlider(options=[10, 20], value=10)
+
+    seen = []
+    slider.param.watch(lambda event: seen.append(event.new), 'value_throttled')
+
+    slider.options = [30, 40]
+    assert slider.value == slider.value_throttled == 30
+    assert seen == [30]
+
+    slider.options = []
+    assert slider.value is slider.value_throttled is None
+    assert seen == [30, None]
+
+
 def test_discrete_slider_disabled(document, comm):
     # Check that the widget can be disabled on instantiation
     discrete_slider = DiscreteSlider(label='DiscreteSlider', options=[0, 1], disabled=True)
