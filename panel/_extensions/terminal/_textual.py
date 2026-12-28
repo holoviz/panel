@@ -2,10 +2,15 @@ from __future__ import annotations
 
 from threading import get_ident
 
+from textual import constants
 from textual._xterm_parser import XTermParser
 from textual.driver import Driver
 from textual.events import Resize
 from textual.geometry import Size
+
+# Timers can fire early on a coarse clock, e.g. by 16 ms on Windows, and the
+# parser only gives up on an escape sequence after its full delay.
+ESCAPE_TIMEOUT = getattr(constants, 'ESCAPE_DELAY', 0.1) + 0.05
 
 
 class PanelDriver(Driver):
@@ -33,7 +38,7 @@ class PanelDriver(Driver):
         if self._tick is not None:
             self._tick.cancel()
         if self._input_watcher is not None:
-            self._tick = self._loop.call_later(0.1, self._expire_input)
+            self._tick = self._loop.call_later(ESCAPE_TIMEOUT, self._expire_input)
 
     def _expire_input(self):
         for message in self._parser.tick():

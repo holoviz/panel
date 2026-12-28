@@ -143,6 +143,27 @@ async def test_driver_input_from_worker_thread():
         driver.stop_application_mode()
 
 
+async def test_driver_escape_with_early_timer(monkeypatch):
+    app = pytest.importorskip('textual.app').App()
+    from panel.pane._textual import PanelDriver
+
+    app.__panel__ = pane = Textual(app)
+    driver = PanelDriver(app)
+    driver.send_message = Mock()
+    keys = []
+    driver.process_message = lambda message: keys.append(message.key)
+    loop = asyncio.get_running_loop()
+    call_later = loop.call_later
+    driver.start_application_mode()
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(loop, 'call_later', lambda delay, *args, **kwargs: call_later(delay - 0.016, *args, **kwargs))
+            pane._terminal._handle_msg({'key': '\x1b'})
+        await async_wait_until(lambda: keys == ['escape'])
+    finally:
+        driver.stop_application_mode()
+
+
 async def test_driver_escape_and_disable_during_keypress():
     app = pytest.importorskip('textual.app').App()
     from panel.pane._textual import PanelDriver
