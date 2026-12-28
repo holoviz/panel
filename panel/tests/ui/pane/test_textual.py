@@ -74,7 +74,7 @@ def test_textual_visibility(page):
 
 
 def test_textual_in_dynamic_tabs(page):
-    apps = []
+    mounted = []
 
     class CounterApp(App):
         clicks = 0
@@ -85,16 +85,19 @@ def test_textual_in_dynamic_tabs(page):
             button.active_effect_duration = 0
             yield button
 
+        def on_mount(self):
+            mounted.append(self)
+
         def on_button_pressed(self, event):
             self.clicks += 1
             event.button.label = f'Count: {self.clicks}'
 
     def app():
-        counter = CounterApp()
-        apps.append(counter)
-        return pn.Tabs(('Other', 'Other pane'), ('Counter', Textual(counter)), dynamic=True)
+        return pn.Tabs(('Other', 'Other pane'), ('Counter', Textual(CounterApp())), dynamic=True)
 
     serve_component(page, app, check_unused_sessions_milliseconds=100, unused_session_lifetime_milliseconds=100)
+    # Leave an unmounted app, as when a session expires before its WebSocket connects.
+    page.reload()
     screen = page.locator('.xterm-rows')
     for i in range(2):
         page.locator('.bk-tab').nth(1).click()
@@ -103,10 +106,17 @@ def test_textual_in_dynamic_tabs(page):
         expect(screen).to_contain_text(f'Count: {i + 1}')
         page.locator('.bk-tab').nth(0).click()
         expect(screen).to_have_count(0)
+    counter, = mounted
+    assert counter.is_running
+    driver = counter._driver
     page.goto('about:blank')
-    wait_until(lambda: not apps[0].is_running, page)
-    assert apps[0]._driver._input_watcher is None
-    assert apps[0]._driver._size_watcher is None
+
+    def check_cleanup():
+        assert not counter.is_running
+        assert driver._input_watcher is None
+        assert driver._size_watcher is None
+
+    wait_until(check_cleanup, page)
 
 
 def test_textual_replacement_and_removal(page):
