@@ -8,13 +8,12 @@ import requests
 from bokeh.model import Model
 
 from panel import compiler
-from panel._extensions.codemirror._base import _PACKAGES
 from panel._extensions.echarts.echarts import ECHARTS_VERSION, ECharts
 from panel._extensions.terminal.terminal import XTERM_VERSION
 from panel.config import config
 from panel.custom import JSComponent
 from panel.io.compile import extract_dependencies
-from panel.io.resources import CDN_DIST, DIST_DIR
+from panel.io.resources import CDN_DIST
 from panel.layout.float import DOMPURIFY_VERSION, JSPANEL_VERSION, FloatPanel
 from panel.layout.gridstack import GRIDSTACK_VERSION, GridStack
 from panel.models.tabulator import TABULATOR_VERSION
@@ -269,7 +268,6 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
 
     assert f'echarts@{ECHARTS_VERSION}' in compiler._LICENSE_SOURCES
     assert 'echarts-gl@2.1.0' in compiler._LICENSE_SOURCES
-    assert f"@codemirror/view@{_PACKAGES['@codemirror/view']}" in compiler._LICENSE_SOURCES
     assert f'@deck.gl/core@{DECKGL_VERSION}' in compiler._LICENSE_SOURCES
     assert f'maplibre-gl@{MAPLIBRE_VERSION}' in compiler._LICENSE_SOURCES
     for package, version in FILEPOND_PACKAGES.items():
@@ -292,21 +290,15 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     assert set(compiler.LICENSE_PACKAGES.values()) <= set(compiler._LICENSE_SOURCES)
 
 
-def test_codemirror_emacs_registers_commands():
-    chunk = (DIST_DIR / 'codemirror/chunks/emacs.js').read_text(encoding='utf-8')
-    assert '.bindKey(' in chunk
-    assert '.addCommands(' in chunk
+def test_echarts_bundle_matches_license_versions():
+    _, dependencies = extract_dependencies(ECharts)
+    assert dependencies == {'echarts': ECHARTS_VERSION, 'echarts-gl': '2.1.0'}
 
 
 def test_deckgl_bundle_matches_license_version():
     _, dependencies = extract_dependencies(DeckGL)
     assert dependencies['@deck.gl/core'] == DECKGL_VERSION
     assert dependencies['maplibre-gl'] == MAPLIBRE_VERSION
-
-
-def test_echarts_bundle_matches_license_versions():
-    _, dependencies = extract_dependencies(ECharts)
-    assert dependencies == {'echarts': ECHARTS_VERSION, 'echarts-gl': '2.1.0'}
 
 
 def test_vizzu_bundle_matches_license_version():

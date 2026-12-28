@@ -24,7 +24,6 @@ from bokeh.model import Model
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
-from ._extensions.codemirror._base import EditorBase
 from ._extensions.terminal import DebuggerButtons, Terminal
 from .config import config, panel_extension
 from .io.resources import CDN_DIST, RESOURCE_URLS
@@ -45,7 +44,7 @@ from .widgets.indicators import Gauge
 BASE_DIR = pathlib.Path(__file__).parent
 BUNDLE_DIR = pathlib.Path(__file__).parent / 'dist' / 'bundled'
 LICENSE_DIR = BUNDLE_DIR / 'licenses'
-ESM_COMPONENTS = (DebuggerButtons, DeckGL, ECharts, EditorBase, FileDropper, FloatPanel, Gauge, GridStack, Perspective, Swipe, Terminal, Vizzu)
+ESM_COMPONENTS = (DebuggerButtons, DeckGL, ECharts, FileDropper, FloatPanel, Gauge, GridStack, Perspective, Swipe, Terminal, Vizzu)
 
 # npm mandates no filename for license text, so each conventional spelling is
 # tried in turn.

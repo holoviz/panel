@@ -41,8 +41,7 @@ from panel.pane import (
 from panel.theme.native import Native
 from panel.util import edit_readonly
 from panel.widgets import (
-    Button, CodeEditor, CodeMirror, CodeMirrorDiff, FileDropper, Gauge,
-    Terminal,
+    Button, FileDropper, Gauge, Terminal,
 )
 from panel.widgets.debugger import DebuggerButtons
 from panel.widgets.file_dropper import FILEPOND_PACKAGES
@@ -353,16 +352,6 @@ def test_bundle_declared_before_component_import(server_document, monkeypatch):
     assert 'rel="preload" as="fetch" crossorigin="anonymous" href="./static/extensions/panel/swipe.bundle.js"' in html
 
 
-@pytest.mark.parametrize('name', ['ace', 'codeeditor'])
-def test_codeeditor_alias_preloads_codemirror(server_document, name):
-    with config.set(_bundle_preloads=[]):
-        extension(name)
-        html = server_html_page_for_session(
-            Mock(document=server_document), Resources(mode='server'), 'App', token='test',
-        )
-    assert 'rel="preload" as="fetch" crossorigin="anonymous" href="./static/extensions/panel/codemirror.bundle.js"' in html
-
-
 def test_bundle_preloads_inherit_module_declarations():
     with config.set(_bundle_preloads=[]):
         extension('swipe')
@@ -417,10 +406,11 @@ def test_bundled_component_save(component, mode, monkeypatch, jupyter_endpoint):
 
 
 @pytest.mark.parametrize('component', [DeckGL, ECharts, Gauge, Perspective, Vizzu])
-def test_pyodide_without_local_bundle(component, document, monkeypatch, tmp_path):
+def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path, component):
     monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
     monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
-    monkeypatch.setattr(component._bundle_owner(), '_bundle', tmp_path / component._bundle.name)
+    name = component._bundle.name
+    monkeypatch.setattr(component._bundle_owner(), '_bundle', tmp_path / name)
 
     class Custom(component):
         pass
@@ -445,6 +435,23 @@ def test_bundled_component_files_notebook(component, document, comm, monkeypatch
     if component is DeckGL:
         assert model.css_bundle == '/panel-preview/static/extensions/panel/deckgl.bundle.css'
     assert 'files' not in model.data.esm_constants
+
+
+def test_perspective_inline_notebook(document, comm):
+    with config.set(inline=True):
+        first = Perspective().get_root(document, comm)
+        second = Perspective().get_root(document, comm)
+    assert first.esm is second.esm
+    assert first.esm.files.keys() == Perspective._bundle_files.keys()
+
+
+def test_inline_bundle_cache_releases_document():
+    doc = Document()
+    doc.add_root(Perspective._bundle_esm(doc, 'inline', Perspective._bundle.read_text(encoding='utf-8')))
+    reference = weakref.ref(doc)
+    del doc
+    gc.collect()
+    assert reference() is None
 
 
 @pytest.mark.parametrize('mode', ['inline', 'cdn'])
@@ -507,83 +514,6 @@ def test_optional_file_relative_to_resolved_bundle(tmp_path, document):
         model = component.get_root(document)
         component.use_plugin = True
         assert model.esm.files == {'plugin.js': 'data:text/javascript;base64,anM='}
-
-
-@pytest.mark.parametrize('autoreload', [False, True])
-def test_codemirror_server(server_document, autoreload):
-    with config.set(autoreload=autoreload):
-        model = CodeEditor().get_root(server_document)
-    assert model.bundle == 'url'
-    assert model.esm.split('?')[0] == './static/extensions/panel/codemirror.bundle.js'
-    assert not model.importmap
-
-
-def test_codemirror_notebook(document, comm, monkeypatch, jupyter_endpoint):
-    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
-    with config.set(inline=False):
-        model = CodeMirrorDiff().get_root(document, comm)
-    assert model.bundle == 'url'
-    assert model.esm == '/panel-preview/static/extensions/panel/codemirror.bundle.js'
-    assert not model.importmap
-
-
-@pytest.mark.parametrize('mode', ['inline', 'cdn'])
-def test_codemirror_save(mode, monkeypatch, jupyter_endpoint):
-    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
-    output = StringIO()
-    Row(CodeEditor(), CodeMirror(keymap='vim'), CodeMirrorDiff(keymap='vim')).save(output, resources=mode)
-    html = output.getvalue()
-    assert (f'{CDN_DIST}codemirror.bundle.js' in html) == (mode == 'cdn')
-    for keymap in ('vim', 'emacs'):
-        plugin = base64.b64encode((DIST_DIR / f'codemirror/chunks/{keymap}.js').read_bytes()).decode('ascii')
-        assert html.count(plugin) == int(keymap == 'vim' and mode == 'inline')
-    assert 'ace-builds@' not in html
-
-
-def test_codemirror_inline_keymap_update(document):
-    with set_resource_mode('inline'):
-        widget = CodeMirror()
-        model = widget.get_root(document)
-        assert not model.esm.files
-        widget.language = 'ace/mode/py'
-        assert set(model.esm.files) == {'codemirror/chunks/lang-python.js'}
-        widget.keymap = 'emacs'
-        assert model.esm.files['codemirror/chunks/emacs.js'].startswith('data:text/javascript;base64,')
-        assert CodeEditor().get_root(document).esm is model.esm
-        assert 'codemirror/chunks/emacs.js' not in CodeMirror().get_root(Document()).esm.files
-
-
-def test_codemirror_lite(document, monkeypatch, tmp_path):
-    monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
-    monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
-    monkeypatch.setattr(CodeMirror._bundle_owner(), '_bundle', tmp_path / 'codemirror.bundle.js')
-
-    class CustomEditor(CodeMirror):
-        pass
-
-    with set_resource_mode('cdn'):
-        model = CustomEditor().get_root(document)
-    assert model.bundle == 'url'
-    assert model.esm == f'{CDN_DIST}codemirror.bundle.js'
-    assert not model.importmap
-
-
-def test_perspective_inline_notebook(document, comm):
-    with config.set(inline=True):
-        first = Perspective().get_root(document, comm)
-        second = Perspective().get_root(document, comm)
-    assert first.esm is second.esm
-    assert first.esm.files.keys() == Perspective._bundle_files.keys()
-
-
-def test_inline_bundle_cache_releases_document():
-    doc = Document()
-    esm = Perspective._bundle.read_text(encoding='utf-8')
-    doc.add_root(Perspective._bundle_esm(doc, 'inline', esm, Perspective()._get_properties(doc)['data']))
-    reference = weakref.ref(doc)
-    del doc
-    gc.collect()
-    assert reference() is None
 
 
 def test_inline_bundle_files(tmp_path, document):

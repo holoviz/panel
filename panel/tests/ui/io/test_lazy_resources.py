@@ -93,7 +93,7 @@ def _modal():
 
 # name -> (factory, selector that only exists once the library ran)
 COMPONENTS = {
-    'codeeditor': (_codeeditor, '.cm-editor'),
+    'codeeditor': (_codeeditor, '.ace_editor'),
     'echarts': (_echarts, 'canvas'),
     'filedropper': (_filedropper, '.filepond--root'),
     'jsoneditor': (_jsoneditor, '.jsoneditor'),

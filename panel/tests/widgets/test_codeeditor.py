@@ -5,49 +5,15 @@ from unittest.mock import patch
 import pytest
 
 from panel import config, state
-from panel.custom import JSComponent
-from panel.models.esm import DataEvent
+from panel.models.ace import AceEvent
 from panel.widgets import CodeEditor
-
-
-def test_editor_imports_are_lazy():
-    import subprocess
-    import sys
-
-    subprocess.run([sys.executable, '-c', """
-import inspect
-import sys
-import panel as pn
-
-assert 'CodeEditor' in dir(pn.widgets)
-assert 'panel._extensions.codemirror' not in sys.modules
-pn.extension(apply_signatures=True)
-for cls in (pn.widgets.CodeEditor, pn.widgets.CodeMirror, pn.widgets.CodeMirrorDiff):
-    params = inspect.signature(cls.__init__).parameters
-    assert params['language'].kind == inspect.Parameter.KEYWORD_ONLY
-    assert ('original' in params) == (cls is pn.widgets.CodeMirrorDiff)
-assert pn.widgets.CodeEditor is pn.widgets.codeeditor.CodeEditor
-assert pn.ui.CodeMirror is pn.widgets.CodeMirror
-assert pn.ui.CodeMirrorDiff is pn.widgets.CodeMirrorDiff
-"""], check=True)
-
-
-def test_ace_compatibility(document):
-    import panel as pn
-
-    from panel.models.ace import AcePlot, ace_themes
-    from panel.widgets.codeeditor import CodeEditor as Editor
-
-    assert Editor is pn.widgets.CodeEditor
-    assert Editor.param.theme.objects == list(ace_themes)
-    assert isinstance(Editor().get_root(document), AcePlot)
 
 
 def test_ace(document, comm):
     editor = CodeEditor(value="Hello, World", language="python")
     widget = editor.get_root(document, comm=comm)
 
-    assert isinstance(widget, JSComponent._bokeh_model)
+    assert isinstance(widget, editor._widget_type)
     assert editor.value == "Hello, World"
     assert editor.language == "python"
 
@@ -59,10 +25,10 @@ def test_ace(document, comm):
 def test_ace_keyboard_accessible_and_soft_wrap(document, comm):
     editor = CodeEditor(value="x", keyboard_accessible=True, soft_wrap=True)
     model = editor.get_root(document, comm=comm)
-    assert model.data.keyboard_accessible and model.data.soft_wrap
+    assert model.keyboard_accessible and model.soft_wrap
 
     editor.param.update(keyboard_accessible=False, soft_wrap=False)
-    assert not model.data.keyboard_accessible and not model.data.soft_wrap
+    assert not model.keyboard_accessible and not model.soft_wrap
 
 
 def test_ace_input(document, comm):
@@ -93,13 +59,13 @@ def test_ace_markers(document, comm):
     markers = [{"start_row": 0, "end_row": 1, "gutter_class": "changed"}]
     editor = CodeEditor(value="a\nb\nc", markers=markers)
     model = editor.get_root(document, comm=comm)
-    assert model.data.markers == markers
+    assert model.markers == markers
 
     editor.markers = [{"start_row": 2, "class": "only"}]
-    assert model.data.markers == [{"start_row": 2, "class": "only"}]
+    assert model.markers == [{"start_row": 2, "class": "only"}]
 
     editor.markers = []
-    assert model.data.markers == []
+    assert model.markers == []
 
 
 @pytest.mark.parametrize("marker", [
@@ -131,7 +97,7 @@ def _code_theme_sheets(model):
 def test_code_editor_without_code_theme(document, comm):
     editor = CodeEditor(value="x = 1")
     model = editor.get_root(document, comm=comm)
-    assert model.data.theme == "github_light_default"
+    assert model.theme == "github_light_default"
     assert not _code_theme_sheets(model)
 
 
@@ -139,19 +105,19 @@ def test_code_editor_code_theme(document, comm):
     pytest.importorskip('pygments')
     editor = CodeEditor(value="x = 1", theme="monokai", code_theme="github")
     model = editor.get_root(document, comm=comm)
-    assert model.data.theme == "panel"
+    assert model.theme == "panel"
     sheets = _code_theme_sheets(model)
     assert len(sheets) == 1 and '--code-keyword: light-dark(#cf222e, ' in sheets[0]
 
     editor.theme = "dracula"
-    assert model.data.theme == "panel"
+    assert model.theme == "panel"
 
     editor.code_theme = ("friendly", "monokai")
     sheets = _code_theme_sheets(model)
     assert len(sheets) == 1 and 'light-dark(#f0f0f0, #272822)' in sheets[0]
 
     editor.code_theme = None
-    assert model.data.theme == "dracula"
+    assert model.theme == "dracula"
     assert not _code_theme_sheets(model)
 
 
@@ -161,7 +127,7 @@ def test_code_editor_code_theme_set_after_render(document, comm):
     model = editor.get_root(document, comm=comm)
 
     editor.code_theme = "solarized"
-    assert model.data.theme == "panel"
+    assert model.theme == "panel"
     assert ':host { --custom: 1; }' in model.stylesheets
     sheets = _code_theme_sheets(model)
     assert len(sheets) == 1 and '--code-block-bg: light-dark(#fdf6e3, #002b36);' in sheets[0]
@@ -174,7 +140,7 @@ def test_code_editor_code_theme_set_after_render(document, comm):
 def test_code_editor_code_theme_default(document, comm):
     editor = CodeEditor(value="x = 1", code_theme="default")
     model = editor.get_root(document, comm=comm)
-    assert model.data.theme == "panel"
+    assert model.theme == "panel"
     assert model.stylesheets == CodeEditor(value="x = 1").get_root(document, comm=comm).stylesheets
 
 
@@ -186,7 +152,7 @@ def test_code_editor_code_theme_invalid_keeps_value(document, comm, theme):
     with pytest.raises(ValueError):
         editor.code_theme = theme
     assert editor.code_theme == "monokai"
-    assert model.data.theme == "panel"
+    assert model.theme == "panel"
     sheets = _code_theme_sheets(model)
     assert len(sheets) == 1 and '#272822' in sheets[0]
 
@@ -200,11 +166,11 @@ def test_code_editor_code_theme_unknown():
 def test_code_editor_cursor(document, comm):
     editor = CodeEditor(value='a\nbc', cursor=(0, 1))
     model = editor.get_root(document, comm=comm)
-    assert model.data.cursor == (0, 1)
-    model.data.cursor = (1, 2)
+    assert model.cursor == (0, 1)
+    model.cursor = (1, 2)
     assert editor.cursor == (1, 2)
     editor.goto(1)
-    assert editor.cursor == model.data.cursor == (1, 0)
+    assert editor.cursor == model.cursor == (1, 0)
 
 
 @pytest.mark.parametrize('position', [(-1, 0), (0, -1), (False, 1), (0, 0.5), (1,), 'ab'])
@@ -226,11 +192,11 @@ def test_code_editor_invalid_range(start, end):
 def test_code_editor_completions(document, comm):
     editor = CodeEditor(completions=['foo', {'value': 'bar', 'meta': 'column'}])
     model = editor.get_root(document, comm=comm)
-    assert model.data.completions == [{'value': 'foo'}, {'value': 'bar', 'meta': 'column'}]
+    assert model.completions == [{'value': 'foo'}, {'value': 'bar', 'meta': 'column'}]
     editor.completions = lambda prefix: [prefix + 'bar']
-    assert model.data.completions == 'python'
+    assert model.completions == 'python'
     editor.completions = None
-    assert model.data.completions is None
+    assert model.completions is None
 
 
 @pytest.mark.parametrize('items', [[1], [{}], [{'value': 'abc', 'meta': 1}]])
@@ -262,14 +228,14 @@ async def test_code_editor_shortcut_waits_for_inflight_edit(server_document, com
     editor.param.watch(record, action)
     with config.set(nthreads=2):
         if transport == 'server':
-            editor._server_change(server_document, 'ref', None, 'value', 'old', 'new')
+            editor._server_change(server_document, 'ref', None, 'code', 'old', 'new')
             change, = state._change_callbacks[server_document].values()
             await change()
         else:
-            editor._comm_change(server_document, 'ref', comm, None, 'value', 'old', 'new')
+            editor._comm_change(server_document, 'ref', comm, None, 'code', 'old', 'new')
         try:
             assert started.wait(5)
-            event = DataEvent(None, {'action': action})
+            event = AceEvent(None, {'action': action})
             if transport == 'server':
                 await editor._event_coroutine(server_document, event)
             else:
@@ -287,8 +253,8 @@ def test_code_editor_recovers_after_failed_submit(document, comm):
     with config.set(nthreads=1):
         with patch.object(state._thread_pool, 'submit', side_effect=RuntimeError('shutdown')):
             with pytest.raises(RuntimeError, match='shutdown'):
-                editor._comm_change(document, 'ref', comm, None, 'value', '', 'first')
-        editor._comm_change(document, 'ref', comm, None, 'value', 'first', 'second')
+                editor._comm_change(document, 'ref', comm, None, 'code', '', 'first')
+        editor._comm_change(document, 'ref', comm, None, 'code', 'first', 'second')
         state._thread_pool.submit(lambda: None).result(timeout=5)
         assert editor.value == 'second'
 
@@ -311,11 +277,11 @@ def test_code_editor_completions_bypass_blocked_shortcut(document, comm):
     editor.param.watch(run, 'run')
     editor.param.watch(lambda event: edited.set(), 'value')
     with config.set(nthreads=2):
-        editor._comm_event(document, DataEvent(None, {'action': 'run'}))
+        editor._comm_event(document, AceEvent(None, {'action': 'run'}))
         try:
             assert started.wait(5)
-            editor._comm_change(document, 'ref', comm, None, 'value', '', 'later')
-            editor._comm_event(document, DataEvent(None, {'action': 'complete', 'prefix': '', 'request': 1}))
+            editor._comm_change(document, 'ref', comm, None, 'code', '', 'later')
+            editor._comm_event(document, AceEvent(None, {'action': 'complete', 'prefix': '', 'request': 1}))
             assert completed.wait(5)
             assert not edited.is_set()
         finally:
@@ -330,7 +296,7 @@ def test_code_editor_readonly_shortcut(action):
     editor = CodeEditor(readonly=True, run_key='Ctrl-Enter', format_key='Shift-Alt-F')
     events = []
     editor.param.watch(events.append, action)
-    editor._process_event(DataEvent(None, {'action': action}))
+    editor._process_event(AceEvent(None, {'action': action}))
     assert not events
 
 
@@ -338,4 +304,4 @@ def test_code_editor_invalid_completion_result():
     """Callable results must satisfy the same constraints as static suggestions."""
     editor = CodeEditor(completions=lambda prefix: [1])
     with pytest.raises(ValueError, match='Completions must be strings or dicts'):
-        editor._process_event(DataEvent(None, {'action': 'complete', 'prefix': 'a', 'request': '1'}))
+        editor._process_event(AceEvent(None, {'action': 'complete', 'prefix': 'a', 'request': '1'}))
