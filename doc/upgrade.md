@@ -16,6 +16,12 @@ Panel loads Perspective on demand. You can remove `'perspective'` from `pn.exten
 
 The pane is now a `JSComponent`. Its Bokeh model is `panel.models.esm.ReactiveESM` instead of the removed `panel.models.perspective.Perspective`. JavaScript callbacks can still use `model.source`, `model.schema` and the other viewer properties. For direct access to Bokeh properties in Python, use `model.data`, for example `model.data.on_change('plugin', callback)`. Use `pane.on_click(callback)` for clicks. Panel no longer sets `window.perspective` or `window.perspective_viewer`.
 
+### Terminal, Textual and Debugger
+
+Panel loads xterm.js on demand for `Terminal`, `Textual` and `Debugger`. You can remove `'terminal'` from `pn.extension()`. Existing JavaScript callbacks can still use `target.output` and `target.history`, but Panel no longer sets `window.Terminal`. If you inspect the Bokeh model from Python, use `model.data.history` for the transcript.
+
+Only Python can start a command with `Terminal.subprocess.run()`. On Unix, Panel stops the process group when the last view closes. On Windows, `run()` raises `NotImplementedError`. Displaying logs and handling keyboard input still work on Windows.
+
 ### Vizzu
 
 Panel now loads Vizzu on demand. You can remove `'vizzu'` from `pn.extension()`. Existing calls, including `jslink` and JavaScript callbacks such as `target.tooltip = source.value`, still work.

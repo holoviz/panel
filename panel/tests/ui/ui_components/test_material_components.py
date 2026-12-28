@@ -12,9 +12,8 @@ from playwright.sync_api import expect
 
 pytestmark = pytest.mark.ui
 
-# xterm renders to a canvas, so the text has to be read from its buffer.
 TERMINAL_TEXT = """() => {
-  const model = [...Bokeh.documents[0].all_models].find(m => m.type.endsWith('Terminal'))
+  const model = [...Bokeh.documents[0].all_models].find(m => m.class_name === 'Terminal')
   const buffer = Bokeh.index.find_one_by_id(model.id).term.buffer.active
   return [...Array(buffer.length).keys()].map(i => buffer.getLine(i).translateToString(true)).join('\\n')
 }"""

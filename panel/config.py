@@ -925,7 +925,6 @@ class panel_extension(_pyviz_extension):
         'modal': 'panel.models.modal',
         'plotly': 'panel.models.plotly',
         'tabulator': 'panel.models.tabulator',
-        'terminal': 'panel.models.terminal',
         'texteditor': 'panel.models.quill',
         'vega': 'panel.models.vega',
         'vtk': 'panel.models.vtk'
@@ -942,7 +941,6 @@ class panel_extension(_pyviz_extension):
         'modal': ['A11yDialog'],
         'plotly': ['Plotly'],
         'tabulator': ['Tabulator'],
-        'terminal': ['Terminal', 'xtermjs'],
         'vega': ['vega'],
         'vtk': ['vtk']
     }

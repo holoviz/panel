@@ -8,6 +8,7 @@ import requests
 from bokeh.model import Model
 
 from panel import compiler
+from panel._extensions.terminal.terminal import XTERM_VERSION
 from panel.config import config
 from panel.custom import JSComponent
 from panel.io.compile import extract_dependencies
@@ -18,6 +19,7 @@ from panel.models.tabulator import TABULATOR_VERSION
 from panel.pane.perspective import PERSPECTIVE_VERSION, Perspective
 from panel.pane.vizzu import VIZZU_VERSION, Vizzu
 from panel.theme.bootstrap import Bootstrap
+from panel.widgets import Terminal
 from panel.widgets.file_dropper import FILEPOND_PACKAGES, FileDropper
 
 NPM_CDN = config.npm_cdn.rstrip('/')
@@ -270,6 +272,10 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
         assert dependencies[f'@perspective-dev/{pkg}'] == PERSPECTIVE_VERSION
         assert f'@perspective-dev/{pkg}@{PERSPECTIVE_VERSION}' in compiler._LICENSE_SOURCES
     assert f'vizzu@{VIZZU_VERSION}' in compiler._LICENSE_SOURCES
+    _, dependencies = extract_dependencies(Terminal)
+    assert dependencies['@xterm/xterm'] == XTERM_VERSION
+    for package, version in dependencies.items():
+        assert f'{package}@{version}' in compiler._LICENSE_SOURCES
     assert f'gridstack@{GRIDSTACK_VERSION}' in compiler._LICENSE_SOURCES
     assert f'jspanel4@{JSPANEL_VERSION}' in compiler._LICENSE_SOURCES
     assert f'dompurify@{DOMPURIFY_VERSION}' in compiler._LICENSE_SOURCES
