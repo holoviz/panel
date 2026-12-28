@@ -1,6 +1,5 @@
 import statistics
 import threading
-import time
 
 import pytest
 
@@ -135,20 +134,32 @@ def test_resync_after_stale_patch(page):
 
 
 def test_slow_callback_does_not_replay_edits(page, threads):
-    editor = CodeMirror(value='🌎' * 110_000)
+    text = '🌎' * 110_000
+    editor = CodeMirror(value=text)
+    started, release = threading.Event(), threading.Event()
     seen = []
 
     def slow_change(event):
         seen.append(len(event.new))
-        time.sleep(0.03)
+        if len(seen) == 1:
+            started.set()
+            assert release.wait(5)
 
     editor.param.watch(slow_change, 'value')
     serve_component(page, editor)
     content = page.locator('.cm-content')
     content.focus()
     keys = 'thequickbrownfoxjumpsoverthelazydog'
-    page.keyboard.type(keys)
-    expected = keys + '🌎' * 110_000
-    wait_until(lambda: editor.value == expected, page, timeout=10000)
+    expected = keys + text
+    page.keyboard.type(keys[0])
+    try:
+        wait_until(started.is_set, page)
+        page.keyboard.type(keys[1:])
+        assert content.inner_text().startswith(keys)
+        assert seen == [len(text) + 1]
+    finally:
+        release.set()
+    wait_until(lambda: seen[-1] == len(expected), page)
     assert seen == sorted(set(seen))
+    assert editor.value == expected
     assert page.evaluate('Object.values(Bokeh.index)[0].model.editor.state.doc.toString()') == expected

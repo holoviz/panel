@@ -432,14 +432,21 @@ def test_lazy_bindings_and_filename(page, keymap):
     expect(page.locator(f'.cm-{keymap}Mode')).to_be_visible()
     assert [url.split('/')[-1] for url in urls if '/chunks/' in url] == [f'{keymap}.js']
     page.locator('.cm-content').focus()
-    page.keyboard.press('i' if keymap == 'vim' else 'Control+a')
+    if keymap == 'vim':
+        page.keyboard.press('i')
+    else:
+        page.keyboard.press('End')
+        page.keyboard.press('Control+a')
     page.keyboard.type('X')
+    wait_until(lambda: editor.value == 'Xfn main() {}' and editor.selections[0]['head'] == 1, page)
     if keymap == 'vim':
         page.keyboard.press('Escape')
+        wait_until(lambda: editor.selections[0]['head'] == 0, page)
     else:
+        # Ctrl+A and Ctrl+E alone also work in the default macOS keymap.
+        page.keyboard.press('Control+Space')
         page.keyboard.press('Control+e')
-    wait_until(lambda: editor.value == 'Xfn main() {}', page)
-    assert editor.selections[0]['head'] == (0 if keymap == 'vim' else len(editor.value))
+        wait_until(lambda: editor.selections == [{'anchor': 1, 'head': len(editor.value)}], page)
 
 
 def test_failed_lazy_imports(page, check_page):

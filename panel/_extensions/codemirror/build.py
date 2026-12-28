@@ -73,12 +73,16 @@ def prepare_bundle(modules: Path, dist: Path) -> None:
     esbuild = check_cli_tool('esbuild')
     if esbuild is None:
         raise RuntimeError('Building CodeMirror requires esbuild.')
-    subprocess.run([
-        esbuild, *(f'{name}.js' for name in plugins), '--bundle', '--minify', '--format=cjs',
+    options = [
+        '--bundle', '--minify', '--format=cjs',
         *(f'--external:{package}' for package in shared), f'--outdir={chunks}',
         '--banner:js=export default function(require){const module={exports:{}},exports=module.exports;',
         '--footer:js=return module.exports}',
-    ], cwd=project, check=True)
+    ]
+    entries = [f'{name}.js' for name in plugins if name != 'emacs']
+    subprocess.run([esbuild, *entries, *options], cwd=project, check=True)
+    # codemirror-emacs marks its bindKey and addCommands calls as pure.
+    subprocess.run([esbuild, 'emacs.js', '--ignore-annotations', *options], cwd=project, check=True)
 
     # Include transitive dependencies of both the main bundle and the plugins.
     packages = [*modules.glob('*/package.json'), *modules.glob('@*/*/package.json')]
