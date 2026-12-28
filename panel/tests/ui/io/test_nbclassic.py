@@ -12,6 +12,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import TimeoutError, expect
 
 from panel.io.resources import CDN_DIST, DIST_DIR
+from panel.tests import util
 
 pytestmark = [pytest.mark.ui, pytest.mark.jupyter, pytest.mark.flaky(reruns=3)]
 
@@ -230,7 +231,7 @@ def test_nbclassic_component_resources(page, nbclassic_server, extension, compon
     ])
 
     try:
-        expect(page.locator(selector)).to_have_count(1, timeout=10000)
+        expect(page.locator(selector)).to_have_count(1, timeout=max(10_000, util.WAIT_TIMEOUT))
     except AssertionError as error:
         raise AssertionError(f'{error}\nConsole errors:\n' + '\n'.join(console_errors)) from error
 
