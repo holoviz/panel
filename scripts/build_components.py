@@ -9,9 +9,11 @@ import sys
 import tempfile
 
 from collections import defaultdict
+from contextlib import suppress
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from panel.command.compile import run_compile
 from panel.compiler import ESM_COMPONENTS
@@ -50,14 +52,22 @@ def watch_bundles(bundles, build_root):
                 path for source, path in sources.items() if file.is_relative_to(source.parent)
             }
         for path in stale:
-            failed = build(path, bundles[path], build_root, unminified=True, skip_npm=True)
+            failed = build(path, bundles[path], build_root)
             print(f"{'Failed to rebuild' if failed else 'Rebuilt'} {path.name}", flush=True)  # noqa: T201
 
 
-def build(path, components, build_root, **kwargs):
+def build(path, components, build_root=None):
     # A folder per bundle keeps their npm packages apart
     build_dir = Path(build_root) / path.name.split('.')[0] if build_root else None
-    return run_compile({path: components}, build_dir=build_dir, file_loaders=['woff', 'woff2'], **kwargs)
+    try:
+        return run_compile(
+            {path: components}, build_dir=build_dir, file_loaders=['woff', 'woff2'],
+            unminified=build_dir is not None,
+            skip_npm=build_dir is not None and (build_dir / 'node_modules').is_dir(),
+        )
+    except RuntimeError as exc:
+        print(f'{path.name}: {exc}', file=sys.stderr)
+        return 1
 
 
 def main():
@@ -68,14 +78,11 @@ def main():
 
     bundles = find_bundles(args.names)
     if not args.watch:
-        return sum(build(path, components, None) for path, components in bundles.items())
-    with tempfile.TemporaryDirectory() as build_root:
+        return sum(build(path, components) for path, components in bundles.items())
+    with tempfile.TemporaryDirectory() as build_root, suppress(KeyboardInterrupt):
         for path, components in bundles.items():
-            build(path, components, build_root, unminified=True)
-        try:
-            watch_bundles(bundles, build_root)
-        except KeyboardInterrupt:
-            pass
+            build(path, components, build_root)
+        watch_bundles(bundles, build_root)
     return 0
 
 

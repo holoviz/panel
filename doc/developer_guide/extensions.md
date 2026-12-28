@@ -8,7 +8,7 @@ For files such as Vizzu's WebAssembly module, import the file in JavaScript and 
 
 To keep existing JavaScript callbacks working, set `props['_data_aliases']` in `_get_properties` to the old model's parameter names. The aliases forward reads, writes and change signals to `model.data`. Names already on the model, such as `name` and `data`, take precedence. List any such conflicts in the upgrade guide.
 
-Run `pixi run build-components` to build all bundles, or name the ones you need, e.g. `pixi run build-components vizzu`. Add `--watch` to rebuild them whenever their JavaScript or CSS changes.
+Run `pixi run build-components` to build all bundles, or name the ones you need, e.g. `pixi run build-components vizzu`. Add `--watch` to rebuild a bundle when JavaScript, TypeScript or CSS files change in its source folder. Watch mode leaves unminified bundles in `panel/dist`, so rerun the command without `--watch` before measuring bundle sizes or building a wheel.
 
 ## Plugin support
 
