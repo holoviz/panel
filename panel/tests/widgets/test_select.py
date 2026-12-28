@@ -1238,7 +1238,7 @@ def test_toggle_group_radio(document, comm):
 
 
 class _ToggleParams(param.Parameterized):
-    single = param.Selector(default='b', objects=['a', 'b', 'c'])
+    single: param.Selector = param.Selector(default='b', objects=['a', 'b', 'c'])
     multi = param.ListSelector(default=['b'], objects=['a', 'b', 'c'])
 
 

@@ -350,15 +350,18 @@ async def _run_session_callback(callback: SessionCallback) -> None:
     except Exception as e:
         state._handle_exception(e)
 
-def _start_session_callback(callback: SessionCallback) -> None:
+def _start_session_callback(callback: SessionCallback) -> asyncio.Task:
     task = asyncio.ensure_future(_run_session_callback(callback))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
+    return task
 
 async def _repeat_session_callback(callback: PeriodicCallback) -> None:
     while True:
         await asyncio.sleep(callback.period / 1000)
-        await _run_session_callback(callback)
+        # In a task of its own, so that an error does not end the loop and a
+        # callback that removes itself is not cancelled halfway.
+        await asyncio.wait([_start_session_callback(callback)])
 
 def _dispatch_session_callback_event(event: SessionCallbackAdded | SessionCallbackRemoved) -> None:
     """
