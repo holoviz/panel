@@ -77,11 +77,6 @@ def _serve_actions(page, pane, **actions):
     serve_component(page, pn.Column(pane, pn.Row(*buttons)))
 
 
-def _require_webgl2(page):
-    if not page.evaluate("() => !!document.createElement('canvas').getContext('webgl2')"):
-        pytest.skip("WebGL2 is not available in this browser")
-
-
 def _red_pixels(page):
     png = page.locator(".deckgl").screenshot()
     img = np.array(Image.open(io.BytesIO(png)).convert("RGB")).astype(int)
@@ -94,6 +89,7 @@ def _blue_pixels(page):
     return (img[..., 0] < 60) & (img[..., 1] < 60) & (img[..., 2] > 200)
 
 
+@pytest.mark.webgl
 def test_deckgl_path_layer_equal_length_paths_issue_3953(page):
     records = [
         {"coordinates": [[6.0 + 0.1 * i, 46.0], [6.0 + 0.1 * i, 46.05], [6.05 + 0.1 * i, 46.05]]}
@@ -116,7 +112,6 @@ def test_deckgl_path_layer_equal_length_paths_issue_3953(page):
     pane = DeckGL(spec, height=500, width=800)
 
     serve_component(page, pane)
-    _require_webgl2(page)
 
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     red = _red_pixels(page)
@@ -126,6 +121,7 @@ def test_deckgl_path_layer_equal_length_paths_issue_3953(page):
 
 
 @pytest.mark.parametrize("layer", ["PathLayer", "PolygonLayer"])
+@pytest.mark.webgl
 def test_deckgl_numpy_geometry_update(page, layer):
     """NumPy paths and rings must retain their corners on the wire (#9522)."""
     def square(offset):
@@ -152,7 +148,6 @@ def test_deckgl_numpy_geometry_update(page, layer):
         Patch=lambda: pane.patch({"points": [(0, square(5)), (1, square(5))]}),
         Slice=lambda: pane.patch({"points": [(slice(0, 2), [None, square(-5)])]}),
     )
-    _require_webgl2(page)
 
     def square_on(side):
         red = _red_pixels(page)
@@ -211,29 +206,30 @@ def _basemap_spec(longitude, latitude, zoom):
     }
 
 
+@pytest.mark.webgl
 def test_deckgl_basemap_starts_at_initial_view_state(page):
     _stub_basemap_style(page)
     pane = DeckGL(_basemap_spec(-100, 40, 3), height=400, width=600)
 
     serve_component(page, pane)
-    _require_webgl2(page)
 
     wait_until(lambda: _basemap_center(page) == pytest.approx([-100, 40, 3]), page)
 
 
+@pytest.mark.webgl
 def test_deckgl_saved_camera_keeps_finite_bounds(page):
     _stub_basemap_style(page)
     bounds = [[5, 45], [7, 47]]
     saved = {**_SCATTER_SPEC["initialViewState"], "maxBounds": bounds}
     pane = DeckGL(_basemap_spec(-100, 40, 3), view_state=saved)
     serve_component(page, pane)
-    _require_webgl2(page)
 
     wait_until(lambda: _basemap_center(page) == pytest.approx([6.2, 46.03, 11]), page)
     wait_until(lambda: "nw" in pane.view_state, page)
     assert pane.view_state["maxBounds"] == bounds
 
 
+@pytest.mark.webgl
 def test_deckgl_saved_camera_survives_layer_update(page):
     _stub_basemap_style(page)
     spec = _basemap_spec(-100, 40, 11)
@@ -246,13 +242,13 @@ def test_deckgl_saved_camera_survives_layer_update(page):
         pane.param.trigger("object")
 
     _serve_actions(page, pane, Recolor=recolor)
-    _require_webgl2(page)
     wait_until(lambda: _red_pixels(page).any(), page)
     page.get_by_role("button", name="Recolor").click()
     wait_until(lambda: _blue_pixels(page).any(), page)
     assert _basemap_center(page) == pytest.approx([6.2, 46.03, 11])
 
 
+@pytest.mark.webgl
 def test_deckgl_current_camera_survives_rebuild(page):
     _stub_basemap_style(page)
     spec = dict(_SCATTER_SPEC, initialViewState={"longitude": -100, "latitude": 40, "zoom": 3})
@@ -264,7 +260,6 @@ def test_deckgl_current_camera_survives_rebuild(page):
         Tooltips=lambda: pane.param.update(tooltips=False),
         Interleave=lambda: pane.param.update(interleaved=True),
     )
-    _require_webgl2(page)
     wait_until(lambda: _basemap_center(page) == pytest.approx([-100, 40, 3]), page)
     page.get_by_role("button", name="Move").click()
     wait_until(lambda: _red_pixels(page).any(), page)
@@ -276,11 +271,11 @@ def test_deckgl_current_camera_survives_rebuild(page):
         wait_until(lambda: _red_pixels(page).any(), page)
 
 
+@pytest.mark.webgl
 def test_deckgl_controls_keep_camera_on_layer(page):
     _stub_basemap_style(page)
     pane = DeckGL(_SCATTER_SPEC)
     serve_component(page, pn.Row(pane.controls(), pane))
-    _require_webgl2(page)
 
     wait_until(lambda: "nw" in pane.view_state, page)
     json.dumps(pane.view_state, allow_nan=False)
@@ -288,6 +283,7 @@ def test_deckgl_controls_keep_camera_on_layer(page):
     assert _basemap_center(page) == pytest.approx([6.2, 46.03, 11])
 
 
+@pytest.mark.webgl
 def test_deckgl_restore_json_view_state(page):
     _stub_basemap_style(page)
     pane = DeckGL(_SCATTER_SPEC)
@@ -300,7 +296,6 @@ def test_deckgl_restore_json_view_state(page):
     """)
     restore.jscallback(args={"map": pane}, clicks="map.view_state = JSON.parse(window.saved)")
     serve_component(page, pn.Column(pane, save, restore))
-    _require_webgl2(page)
 
     wait_until(lambda: "nw" in pane.view_state, page)
     json.dumps(pane.view_state, allow_nan=False)
@@ -311,12 +306,12 @@ def test_deckgl_restore_json_view_state(page):
     assert _basemap_center(page) == pytest.approx([6.2, 46.03, 11])
 
 
+@pytest.mark.webgl
 def test_deckgl_basemap_follows_initial_view_state_update(page):
     _stub_basemap_style(page)
     pane = DeckGL(_basemap_spec(-100, 40, 3), height=400, width=600)
 
     _serve_actions(page, pane, Move=lambda: pane.param.update(object=_basemap_spec(-120, 37, 6)))
-    _require_webgl2(page)
 
     wait_until(lambda: _basemap_center(page) == pytest.approx([-100, 40, 3]), page)
 
@@ -382,13 +377,13 @@ def test_deckgl_device_failure_shows_message(page, map_style):
     _assert_unavailable_message(page, errors)
 
 
+@pytest.mark.webgl
 def test_deckgl_rerender_releases_webgl_contexts(page):
     page.add_init_script(_COUNT_CONTEXTS)
     _stub_basemap_style(page)
     pane = DeckGL(_SCATTER_SPEC, height=400, width=600)
     updates = iter(range(20))
     _serve_actions(page, pane, Change=lambda: pane.param.update(tooltips={"text": str(next(updates))}))
-    _require_webgl2(page)
     expect(page.locator(".deckgl canvas")).to_have_count(2)
     page.wait_for_timeout(500)
     live = page.evaluate(_LIVE_CONTEXTS)
@@ -402,6 +397,7 @@ def test_deckgl_rerender_releases_webgl_contexts(page):
     assert page.evaluate(_LIVE_CONTEXTS) <= live
 
 
+@pytest.mark.webgl
 def test_deckgl_offline_renders_without_cdn(page):
     external_requests = []
 
@@ -432,13 +428,13 @@ def test_deckgl_offline_renders_without_cdn(page):
     }
     pane = DeckGL(spec, height=400, width=600)
     serve_component(page, pane)
-    _require_webgl2(page)
 
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     assert external_requests == []
     assert not errors
 
 
+@pytest.mark.webgl
 def test_deckgl_on_click_picks_object(page):
     events = []
     spec = {
@@ -461,7 +457,6 @@ def test_deckgl_on_click_picks_object(page):
     errors = _watch_errors(page)
 
     serve_component(page, pane)
-    _require_webgl2(page)
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
 
     box = page.locator(".deckgl").bounding_box()
@@ -491,13 +486,13 @@ def test_deckgl_on_click_picks_object(page):
     ],
     ids=["layer-id", "layer-index", "disabled-index", "id-before-index", "unmatched", "style-only"],
 )
+@pytest.mark.webgl
 def test_deckgl_per_layer_tooltip_and_hover_state(page, tooltips, expected):
     errors = _watch_errors(page)
     point = {"p": [6.2, 46.03], "name": "A$&B", "properties": {"label": "{name}"}}
     layer = dict(_SCATTER_SPEC["layers"][0], id="points", pickable=True, data=[point])
     pane = DeckGL(dict(_SCATTER_SPEC, layers=[layer], mapStyle=None), tooltips=tooltips)
     serve_component(page, pane)
-    _require_webgl2(page)
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     page.locator(".deckgl").hover()
     wait_until(lambda: pane.hover_state.get("layer") == "points", page)
@@ -512,13 +507,13 @@ def test_deckgl_per_layer_tooltip_and_hover_state(page, tooltips, expected):
 
 
 @pytest.mark.parametrize(("key", "hovered"), [(0, "0"), ("0", "points")], ids=["index", "layer-id"])
+@pytest.mark.webgl
 def test_deckgl_tooltip_index_and_numeric_layer_id_are_distinct(page, key, hovered):
     """Index 0 is the first layer, while '0' is the layer with that id."""
     layer = _SCATTER_SPEC["layers"][0]
     layers = [dict(layer, id=id, pickable=id == hovered) for id in ("points", "0")]
     pane = DeckGL(dict(_SCATTER_SPEC, layers=layers, mapStyle=None), tooltips={key: {"text": "Tooltip"}})
     serve_component(page, pane)
-    _require_webgl2(page)
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     page.locator(".deckgl").hover()
     wait_until(lambda: pane.hover_state.get("layer") == hovered, page)
@@ -526,6 +521,7 @@ def test_deckgl_tooltip_index_and_numeric_layer_id_are_distinct(page, key, hover
 
 
 @pytest.mark.parametrize("interleaved", [False, True])
+@pytest.mark.webgl
 def test_deckgl_remove_releases_contexts_and_pending_hover(page, interleaved):
     errors = _watch_errors(page)
     page.add_init_script(_COUNT_CONTEXTS)
@@ -548,7 +544,6 @@ def test_deckgl_remove_releases_contexts_and_pending_hover(page, interleaved):
     layout = pn.Column(remove, pane)
     remove.on_click(lambda _: layout.remove(pane))
     serve_component(page, layout)
-    _require_webgl2(page)
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     page.locator(".deckgl").evaluate("""el => {
       window._webglContexts = window._webglContexts.filter(gl => el.contains(gl.canvas))
@@ -563,6 +558,7 @@ def test_deckgl_remove_releases_contexts_and_pending_hover(page, interleaved):
     assert not errors
 
 
+@pytest.mark.webgl
 def test_deckgl_camera_fly_to_fit_bounds_and_writable_view_state(page):
     errors = _watch_errors(page)
     spec = {
@@ -583,7 +579,6 @@ def test_deckgl_camera_fly_to_fit_bounds_and_writable_view_state(page):
         Fly=lambda: pane.fly_to(2.35, 48.85, zoom=8, duration=150),
         Fit=lambda: pane.fit_bounds([6.0, 46.0, 6.4, 46.2], padding=20, duration=0),
     )
-    _require_webgl2(page)
 
     wait_until(lambda: _basemap_center(page) == pytest.approx([-100, 40, 3], abs=1e-2), page)
 
@@ -613,6 +608,7 @@ def test_deckgl_camera_fly_to_fit_bounds_and_writable_view_state(page):
     assert not errors
 
 
+@pytest.mark.webgl
 def test_deckgl_interleaved_maplibre_overlay(page):
     errors = _watch_errors(page)
     spec = {
@@ -631,7 +627,6 @@ def test_deckgl_interleaved_maplibre_overlay(page):
     }
     pane = DeckGL(spec, map_style="blank", interleaved=True, height=400, width=600)
     _serve_actions(page, pane, Fly=lambda: pane.fly_to(7.0, 47.0, zoom=9, duration=0))
-    _require_webgl2(page)
 
     # Interleaved mode shares MapLibre's single WebGL canvas.
     expect(page.locator(".deckgl canvas")).to_have_count(1)
@@ -648,6 +643,7 @@ def test_deckgl_interleaved_maplibre_overlay(page):
     assert not errors
 
 
+@pytest.mark.webgl
 def test_deckgl_stream_and_patch_updates_canvas(page):
     errors = _watch_errors(page)
     spec = {
@@ -671,7 +667,6 @@ def test_deckgl_stream_and_patch_updates_canvas(page):
         Stream=lambda: pane.stream({"p": [[6.2, 46.03]], "color": [[255, 0, 0]]}, layer="live-pts"),
         Patch=lambda: pane.patch({"color": [(1, [0, 0, 255])]}, layer="live-pts"),
     )
-    _require_webgl2(page)
     expect(page.locator(".deckgl canvas")).to_have_count(1)
     page.wait_for_timeout(500)
     assert not _red_pixels(page).any()
@@ -686,6 +681,7 @@ def test_deckgl_stream_and_patch_updates_canvas(page):
     assert not errors
 
 
+@pytest.mark.webgl
 def test_deckgl_binary_attributes_render(page):
     errors = _watch_errors(page)
     positions = np.array([[6.2, 46.03]], dtype=np.float32)
@@ -714,7 +710,6 @@ def test_deckgl_binary_attributes_render(page):
     _serve_actions(page, pane, Stream=lambda: pane.stream([{
         "getPosition": [6.25, 46.03], "getFillColor": [0, 0, 255, 255], "getRadius": 500,
     }]))
-    _require_webgl2(page)
 
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     page.get_by_role("button", name="Stream").click()
@@ -723,6 +718,7 @@ def test_deckgl_binary_attributes_render(page):
     assert not errors
 
 
+@pytest.mark.webgl
 def test_deckgl_geodataframe_and_polars_render(page):
     gpd = pytest.importorskip("geopandas")
     pl = pytest.importorskip("polars")
@@ -755,12 +751,12 @@ def test_deckgl_geodataframe_and_polars_render(page):
     }
     pane = DeckGL(spec, height=400, width=600)
     serve_component(page, pane)
-    _require_webgl2(page)
 
     wait_until(lambda: _red_pixels(page).any() and _blue_pixels(page).any(), page, timeout=15000)
     assert not errors
 
 
+@pytest.mark.webgl
 def test_deckgl_js_callbacks(page):
     """The JSON editor and callbacks can still address the old model properties."""
     layer = dict(_SCATTER_SPEC["layers"][0], id="points", pickable=True)
@@ -777,7 +773,6 @@ def test_deckgl_js_callbacks(page):
     """})
     errors = _watch_errors(page)
     serve_component(page, pn.Column(pane, toggle))
-    _require_webgl2(page)
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     canvas = page.locator(".deckgl")
     canvas.hover()
@@ -794,6 +789,7 @@ def test_deckgl_js_callbacks(page):
     assert not errors
 
 
+@pytest.mark.webgl
 def test_deckgl_both_packages(page):
     external = pytest.importorskip("panel_deckgl")
     spec = dict(_SCATTER_SPEC, mapStyle=None)
@@ -801,7 +797,6 @@ def test_deckgl_both_packages(page):
     other = external.DeckGL(spec, width=320, height=250)
     errors = _watch_errors(page)
     serve_component(page, pn.Row(builtin, other))
-    _require_webgl2(page)
     maps = page.locator(".deckgl")
     expect(maps).to_have_count(2)
     for i in range(2):
@@ -811,6 +806,7 @@ def test_deckgl_both_packages(page):
 
 
 @pytest.mark.parametrize("mode", ["inline", "cdn"])
+@pytest.mark.webgl
 def test_deckgl_maplibre_workers_and_css(page, document, tmp_path, mode):
     """An inline style can render local GeoJSON through a MapLibre worker offline."""
     point = {"type": "Point", "coordinates": [0, 0]}
@@ -835,12 +831,12 @@ def test_deckgl_maplibre_workers_and_css(page, document, tmp_path, mode):
         pane.save(str(out), resources="inline")
         page.context.set_offline(True)
         page.goto(out.as_uri())
-    _require_webgl2(page)
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     expect(page.locator(".maplibregl-canvas")).to_have_css("position", "absolute")
     assert not errors
 
 
+@pytest.mark.webgl
 def test_deckgl_save_inline_offline(page, tmp_path):
     spec = {
         "initialViewState": {"latitude": 46.03, "longitude": 6.2, "zoom": 11},
@@ -873,7 +869,6 @@ def test_deckgl_save_inline_offline(page, tmp_path):
     page.route("**/*", block_external)
     errors = _watch_errors(page)
     page.goto(out.as_uri())
-    _require_webgl2(page)
 
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
     assert external_requests == []

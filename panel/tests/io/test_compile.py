@@ -179,6 +179,16 @@ def test_minified_shared_bundle_importmap(tmp_path, external_esm, outfile):
     assert 'react/jsx-runtime' in bundle.read_text(encoding='utf-8').split('\n', 1)[1]
 
 
+def test_compile_components_esbuild_warning(tmp_path, capsys):
+    class DuplicateKey(ReactiveESM):
+        _esm = 'const data = {a: 1, a: 2}\nexport function render() { return data }'
+
+    (tmp_path / 'node_modules').mkdir()
+
+    assert compile_components([DuplicateKey], build_dir=tmp_path, skip_npm=True, verbose=False) is None
+    assert 'Duplicate key' in capsys.readouterr().out
+
+
 @pytest.mark.parametrize('extra', [
     {'lazy.js': 'text/javascript'}, {'theme.css': 'text/css'}, {'LICENSE': 'text/plain'},
 ])

@@ -13,10 +13,10 @@ from panel.pane.deckgl import DeckGL, DeckGLLayerMessage
 from panel.tests.util import serve_component, wait_until
 
 from .test_deckgl import (
-    _blue_pixels, _red_pixels, _require_webgl2, _serve_actions, _watch_errors,
+    _blue_pixels, _red_pixels, _serve_actions, _watch_errors,
 )
 
-pytestmark = pytest.mark.ui
+pytestmark = [pytest.mark.ui, pytest.mark.webgl]
 
 PAYLOAD_SIZE = 4 * 1024 * 1024
 
@@ -183,7 +183,6 @@ def test_custom_layer_module_renders_and_round_trips_buffers(page, echo_module):
     errors = _watch_errors(page)
 
     serve_component(page, pane)
-    _require_webgl2(page)
 
     wait_until(lambda: len(received) == 1, page, timeout=15000)
     message = received[0]
@@ -220,7 +219,6 @@ def test_custom_layer_module_sent_as_binary_frames(page, echo_module):
 
     page.on("websocket", on_ws)
     serve_component(page, pane)
-    _require_webgl2(page)
 
     wait_until(lambda: page.evaluate("() => window.__echo") is not None, page, timeout=15000)
     large = [frame for frame in frames if frame[2] >= PAYLOAD_SIZE]
@@ -238,7 +236,6 @@ def test_custom_layer_channel_in_interleaved_overlay(page, echo_module):
     pane.on_layer_msg("echo", _echo_handler(received))
     errors = _watch_errors(page)
     serve_component(page, pane)
-    _require_webgl2(page)
 
     wait_until(lambda: page.evaluate("() => window.__echo") is not None, page, timeout=15000)
     assert received[0].msg == {"kind": "ping", "size": PAYLOAD_SIZE}
@@ -251,7 +248,6 @@ def test_layer_module_instance_param_and_unknown_layer_ids(page, echo_module):
     pane = DeckGL(SPEC, height=400, width=600, layer_modules={"echo": echo_module})
     pane.on_layer_msg("other", received.append)
     serve_component(page, pane)
-    _require_webgl2(page)
 
     wait_until(lambda: _blue_pixels(page).any(), page, timeout=15000)
     page.wait_for_timeout(300)
@@ -262,7 +258,6 @@ def test_layer_module_added_after_render_reconverts(page, echo_module):
     pane = DeckGL(SPEC, height=400, width=600)
     errors = _watch_errors(page)
     _serve_actions(page, pane, Add=lambda: pane.param.update(layer_modules={"echo": echo_module}))
-    _require_webgl2(page)
 
     page.wait_for_timeout(500)
     assert not _shows_blue(page)
@@ -280,7 +275,6 @@ def test_layer_module_served_from_extension_dir(page, echo_module):
         requests = []
         page.on("request", lambda request: requests.append(request.url))
         serve_component(page, pane)
-        _require_webgl2(page)
 
         wait_until(lambda: _blue_pixels(page).any(), page, timeout=15000)
         assert any("static/extensions/panel-deckgl-test-layers/echo_layer.js" in url for url in requests), (requests, get_resource_mode())
@@ -307,7 +301,6 @@ def test_layer_module_save_inline_offline(page, echo_module, tmp_path):
     page.route("**/*", block_external)
     errors = _watch_errors(page)
     page.goto(out.as_uri())
-    _require_webgl2(page)
 
     wait_until(lambda: _blue_pixels(page).any(), page, timeout=15000)
     assert external_requests == []
@@ -353,7 +346,6 @@ def test_layer_module_set_change_keeps_deck_and_camera(page, echo_module):
         Add=lambda: pane.param.update(object=dict(spec, layers=[red, echo])),
         Remove=lambda: pane.param.update(object=spec),
     )
-    _require_webgl2(page)
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
 
     page.get_by_role("button", name="Move", exact=True).click()
@@ -395,7 +387,6 @@ def test_new_initial_view_state_with_module_change_jumps_camera(page, echo_modul
         "mapStyle": None,
         "layers": [red, echo],
     }))
-    _require_webgl2(page)
     wait_until(lambda: _red_pixels(page).any(), page, timeout=15000)
 
     # The new initialViewState arrives in the same update that loads a module.
@@ -413,7 +404,6 @@ def test_rebuild_requested_while_module_loads_is_kept(page, echo_module):
         page, pane,
         Update=lambda: pane.param.update(object=dict(spec, layers=[dict(SPEC["layers"][0], payloadSize=16)]), interleaved=True),
     )
-    _require_webgl2(page)
     wait_until(lambda: page.evaluate(_deck_js("return view.deckGL != null")), page, timeout=15000)
     assert not page.evaluate(_deck_js("return typeof view.deckGL.onAdd === 'function'"))
 
@@ -442,7 +432,6 @@ def test_python_pushes_binary_message_unprompted(page, listen_module):
         page, pane,
         Send=lambda: pane.send_layer_msg("selection", {"kind": "select"}, [np.arange(1_000_000, dtype=np.float32)]),
     )
-    _require_webgl2(page)
     wait_until(lambda: page.evaluate("() => Boolean(window.__channels?.selection)"), page, timeout=15000)
 
     page.get_by_role("button", name="Send", exact=True).click()
@@ -462,7 +451,6 @@ def test_browser_sends_typed_array_view_unprompted(page, listen_module):
     received = []
     pane.on_layer_msg("selection", received.append)
     serve_component(page, pane)
-    _require_webgl2(page)
     wait_until(lambda: page.evaluate("() => Boolean(window.__channels?.selection)"), page, timeout=15000)
 
     # A subarray with a non-zero offset only sends the bytes it covers.
