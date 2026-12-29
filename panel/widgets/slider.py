@@ -11,6 +11,7 @@ import datetime as dt
 import typing as t
 
 from contextlib import nullcontext
+from numbers import Number
 
 import numpy as np
 import param
@@ -562,6 +563,17 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
                              f"in the {type(self).__name__} widgets' values list.")
         return self, model, values, lambda x: x.value, 'value', 'cb_obj.value'
 
+    def _format_option(self, option):
+        if isinstance(option, str):
+            return option
+        try:
+            return self.formatter % option
+        except TypeError:
+            if isinstance(option, Number):
+                raise
+            # The default formatter only takes numbers, not e.g. dates
+            return str(option)
+
     @property
     def labels(self):
         """The list of labels to display"""
@@ -569,8 +581,8 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         if isinstance(self.options, dict):
             return [title + (f'<b>{o}</b>') for o in self.options]
         else:
-            return [title + ('<b>%s</b>' % (o if isinstance(o, str) else (self.formatter % o)))
-                    for o in self.options]
+            return [title + f'<b>{self._format_option(o)}</b>' for o in self.options]
+
     @property
     def values(self):
         """The list of option values"""
