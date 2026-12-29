@@ -7,7 +7,9 @@ import type {LayoutDOM} from "@bokehjs/models/layouts/layout_dom"
 import type {UIElementView} from "@bokehjs/models/ui/ui_element"
 
 import {Column as PanelColumn, SCROLL_CLASSES} from "./column"
-import {HTML, TEX_DELIMITERS, html_decode, run_scripts} from "./html"
+import html_css from "styles/models/html.css"
+import {HTML, TEX_DELIMITERS, decorate, html_decode, run_scripts, update_blocks} from "./html"
+import type {Block} from "./html"
 import {HostStyles, style_box} from "./host_styles"
 import {await_resources} from "./resources"
 import {ReactiveHTML} from "./reactive_html"
@@ -382,7 +384,7 @@ export class HostRenderer {
         ids.delete(entry.el.id)
         parent.elements.delete(slot)
       }, [entry])
-      const bundle = model instanceof ReactiveESM ? model.css_bundle : null
+      const bundle = model instanceof ReactiveESM ? model.css_bundle : model instanceof HTML ? html_css : null
       const imported = model instanceof ReactiveESM && model.bundle === "url"
       React.useLayoutEffect(() => sheets.install(view.style_root, entry.el, model, bundle, imported), [model.stylesheets, bundle, imported])
       React.useLayoutEffect(() => {
@@ -414,7 +416,7 @@ export class HostRenderer {
       } : undefined
       const attrs = use_box(entry, props, flex)
       if (model instanceof HTML) {
-        return create("div", attrs, create(Markup, {model, text: model.text}))
+        return create("div", attrs, create(Markup, {model}))
       }
       const children = entry.list().map(slot => entry.node(slot, flex != null ? {direction} : {}))
       if (is_flex(model)) {
@@ -429,12 +431,43 @@ export class HostRenderer {
       return create("div", attrs, children)
     }
 
-    function Markup({model, text}: {model: HTML, text: string}): any {
+    function Markup({model}: {model: HTML}): any {
       const ref = React.useRef(null)
       React.useLayoutEffect(() => {
-        ref.current.innerHTML = html_decode(text) ?? text
-        if (model.run_scripts) { run_scripts(ref.current) }
-      }, [text])
+        const el = ref.current
+        const blocks: Block[] = []
+        let dirty = Infinity
+        let frame: number | null = null
+        const cancel = () => {
+          if (frame != null) { cancelAnimationFrame(frame) }
+          frame = null
+          dirty = Infinity
+        }
+        const render = () => {
+          cancel()
+          blocks.length = 0
+          el.innerHTML = html_decode(model.text) ?? model.text
+          if (model.run_scripts) { run_scripts(el) }
+          decorate([el], model, view.root)
+        }
+        const stream = (start: number) => {
+          dirty = Math.min(dirty, start)
+          frame ??= requestAnimationFrame(() => {
+            const added = update_blocks(el, model, blocks, model.stream_text, dirty)
+            frame = null
+            dirty = Infinity
+            decorate(added, model, view.root)
+          })
+        }
+        render()
+        model.properties.text.change.connect(render)
+        model.streamed.connect(stream)
+        return () => {
+          cancel()
+          model.properties.text.change.disconnect(render)
+          model.streamed.disconnect(stream)
+        }
+      }, [model])
       return create("div", {ref, style: {width: "100%", height: "100%"}})
     }
 

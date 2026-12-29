@@ -393,6 +393,36 @@ def test_hosted_preserves_component_styles(page):
     expect(page.locator('[data-pn-host][data-pn-css]')).to_have_count(0)
 
 
+def test_hosted_markup_decorations(page):
+    code = Markdown('''```python
+x = 1
+```''')
+    link = HTML('<a href="#destination">Jump</a>')
+    destination = HTML('<span id="destination">Target</span>')
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[code, link, destination]))
+    expect(page.locator('.codehilite .copybtn')).to_have_css('position', 'sticky')
+    target = page.locator('#destination')
+    target.evaluate("el => el.scrollIntoView = () => el.dataset.scrolled = 'yes'")
+    page.get_by_role('link', name='Jump').click()
+    expect(target).to_have_attribute('data-scrolled', 'yes')
+
+
+def test_hosted_stream_keeps_completed_blocks(page):
+    script = '<script>window.runs = (window.runs || 0) + 1</script>'
+    pane = HTML(script + '<p>First</p>', enable_streaming=True)
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[pane]))
+    expect(page.locator('p')).to_have_text('First')
+    pane.object += '<p>Second</p>'
+    expect(page.locator('p')).to_have_text(['First', 'Second'])
+    page.locator('p').first.evaluate("el => el.dataset.marker = 'kept'")
+    pane.object += '<p>Third</p>'
+    expect(page.locator('p')).to_have_text(['First', 'Second', 'Third'])
+    expect(page.locator('p').first).to_have_attribute('data-marker', 'kept')
+    assert page.evaluate('window.runs') == 1
+
+
 def test_hosted_style_boundaries(page):
     island = Counter(css_classes=['island'])
     layout = HostedBox(items=[HTML('<span>inside</span>', css_classes=['inner']), island],
