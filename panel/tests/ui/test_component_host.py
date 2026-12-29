@@ -11,7 +11,7 @@ from panel.config import config
 from panel.custom import (
     AnyWidgetComponent, Child, Children, JSComponent, ReactComponent,
 )
-from panel.layout import Card, Column, Row
+from panel.layout import Card, Column, FlexBox, Row
 from panel.pane import HTML, Markdown
 from panel.tests.util import serve_component, wait_until
 
@@ -217,6 +217,21 @@ def test_hosted_native_layout_and_scoped_styles(page, nesting):
       model.stylesheets = ['strong { color: rgb(4, 5, 6) }']
     }""")
     expect(rows.locator('strong').first).to_have_css('color', 'rgb(4, 5, 6)')
+
+
+def test_hosted_flexbox_updates(page):
+    layout = FlexBox(HTML('first'), gap='3px')
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[layout]))
+    flex = page.locator('[data-pn-host] > [id^="flexbox-"]')
+    expect(flex).to_have_css('flex-direction', 'row')
+    expect(flex).to_have_css('gap', '3px')
+    layout.param.update(flex_direction='column', gap='9px')
+    layout.append(HTML('second'))
+    expect(flex).to_have_css('flex-direction', 'column')
+    expect(flex).to_have_css('gap', '9px')
+    expect(flex.locator('[data-pn-host]')).to_have_text(['first', 'second'])
+    assert page.evaluate('Bokeh.index.roots[0].child_views.length') == 0
 
 
 def test_hosted_layout_keeps_specialized_views(page):
