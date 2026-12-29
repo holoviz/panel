@@ -1362,7 +1362,7 @@ class Trend(SyncableData, Indicator):
         processed = ColumnDataSource.from_df(self.data)
         if (
             self.plot_x in getattr(self.data, 'columns', []) and
-            np.issubdtype(self.data[self.plot_x].dtype, np.datetime64)
+            getattr(self.data[self.plot_x].dtype, 'kind', None) == 'M'
         ):
             x_ns = self.data[self.plot_x].astype(np.int64).to_numpy()
             diffs = np.diff(x_ns)
