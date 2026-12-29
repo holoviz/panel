@@ -532,7 +532,7 @@ class MaterialTextField(ReactiveHTML):
 
     _dom_events = {'text-input': ['change']}
 
-    # By declaring an _extension_name the component should be loaded explicitly with pn.extension('material-components')
+    # Allow apps to preload the resources with pn.extension('material-components').
     _extension_name = 'material-components'
 
     _scripts = {
