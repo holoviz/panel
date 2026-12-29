@@ -318,7 +318,7 @@ class Button(_ButtonBase, _ClickButton, IconMixin, TooltipMixin):
     It also provides an additional `clicks` parameter, that can be
     watched to subscribe to click events.
 
-    Reference: https://panel.holoviz.org/reference/widgets/Button.html#widgets-gallery-button
+    Reference: https://panel.holoviz.org/reference/widgets/Button.html
 
     :Example:
 
