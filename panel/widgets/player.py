@@ -194,7 +194,9 @@ class DiscretePlayer(PlayerBase, SelectBase):
             elif values:
                 self.value = values[0]
         if 'value_throttled' in params:
-            del params['value_throttled']
+            throttled = params.pop('value_throttled')
+            if isIn(throttled, values):
+                params['value_throttled'] = indexOf(throttled, values)
         return super()._process_param_change(params)
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
