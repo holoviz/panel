@@ -47,7 +47,7 @@ CLASSIC_PAGES = {
 REPO_PATH = Path(__file__).parents[2]
 REPO_RAW_URL = "https://raw.githubusercontent.com/holoviz/panel/main/"
 DOC_PATH = REPO_PATH / "doc"
-IGNORED = ['vtk']
+IGNORED = ['vtk', 'node_modules']
 doc_files = [
     df for df in sorted(DOC_PATH.rglob("*.md"))
     if not any(ig in str(df.relative_to(DOC_PATH)).lower() for ig in IGNORED)
