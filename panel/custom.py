@@ -289,7 +289,7 @@ class ReactiveESMMetaclass(ReactiveMetaBase):
             state.curdoc and state.curdoc.session_context and state._connected.get(state.curdoc, None)
         )
         mcs._data_model = construct_data_model(
-            mcs, name=model_name, ignore=ignored, extras={'esm_constants': param.Dict}
+            mcs, name=model_name, ignore=[*ignored, *mcs._model_props], extras={'esm_constants': param.Dict}
         )
 
 
@@ -336,6 +336,9 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
     '''
 
     _bokeh_model = _BkReactiveESM
+
+    # Parameters that must use an existing Bokeh property rather than shadow it in data.
+    _model_props: t.ClassVar[tuple[str, ...]] = ()
 
     _esm_child_params: t.ClassVar[tuple[dict[str, param.Parameter], tuple[str, ...]] | None] = None
 
@@ -607,7 +610,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                 popped.append(k)
                 if viewable and mapping.get(k, "") is not None:
                     children.append(k)
-            elif k in ignored:
+            elif k in ignored or k in cls._model_props:
                 # The model is named after the class, the name parameter
                 # is neither an ESM nor a data model property.
                 if k == 'name':
@@ -615,9 +618,10 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             elif (p.precedence or 0) < 0:
                 continue
             else:
-                data.append(k)
+                field = mapping.get(k, k)
+                data.append(field)
                 if isinstance(p, param.Event):
-                    events.append(k)
+                    events.append(field)
         _ESM_SPECS[cls] = spec = _ESMSpec(
             ignored, tuple(popped), tuple(data), tuple(events), tuple(children)
         )
@@ -822,7 +826,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         model_msg, data_msg, data_resets = {}, {}, {}
         spec = type(self)._esm_spec()
         for prop, value in msg.items():
-            if prop in _ESM_MODEL_PROPERTIES:
+            if prop in _ESM_MODEL_PROPERTIES or prop in self._model_props:
                 model_msg[prop] = value
                 continue
             elif prop in model.children:
@@ -1035,13 +1039,19 @@ class _BundledJSComponent(JSComponent):
 
     _bundle: t.ClassVar[pathlib.Path]
     _bundle_files: t.ClassVar[dict[str, str]] = {}
-    _esm_css: t.ClassVar[str | None] = None
+    _bundle_globals: t.ClassVar[tuple[str, ...]] = ()
+    _esm_css: t.ClassVar[str | tuple[str, ...] | None] = None
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         bundle = vars(cls).get('_bundle')
         if isinstance(bundle, pathlib.Path) and bundle.parent == DIST_DIR:
             panel_extension._bundled[bundle.name.removesuffix('.bundle.js')] = cls
+
+    @classmethod
+    def _requires_bundle(cls):
+        # Relative imports and isolated globals need esbuild even in dev mode.
+        return bool(cls._bundle_files or cls._esm_shared or cls._bundle_globals)
 
     @classmethod
     def _bundle_owner(cls):
@@ -1051,14 +1061,13 @@ class _BundledJSComponent(JSComponent):
     @classmethod
     def _resolve_bundle_path(cls):
         bundle = vars(cls._bundle_owner()).get('_bundle')
-        if bundle and bundle.is_file() and (cls._bundle_files or not config.autoreload):
+        if bundle and bundle.is_file() and (cls._requires_bundle() or not config.autoreload):
             return bundle
         return None
 
     @classmethod
     def _esm_path(cls, compiled=True):
-        # Browsers cannot resolve esbuild file imports, even in dev mode.
-        if cls._bundle_files and compiled is False:
+        if cls._requires_bundle() and compiled is False:
             compiled = True
         return super()._esm_path(compiled)
 
@@ -1085,10 +1094,11 @@ class _BundledJSComponent(JSComponent):
     def _render_esm(cls, compiled=True, server=False):
         if compiled == 'compiling':
             esm = super()._render_esm(compiled)
-            return f'import "{cls._esm_css}"\n' + esm if cls._esm_css else esm
+            css = (cls._esm_css,) if isinstance(cls._esm_css, str) else cls._esm_css or ()
+            return ''.join(f'import "{path}"\n' for path in css) + esm
         if compiled and not server and get_resource_mode() == 'cdn':
             bundle = cls._bundle_path
-            if not bundle and state._is_pyodide and cls._bundle_files:
+            if not bundle and state._is_pyodide and cls._requires_bundle():
                 # Lite wheels omit compiled assets, but file imports still need esbuild's output.
                 bundle = vars(cls._bundle_owner()).get('_bundle')
             resources = _settings.resources(default='server')

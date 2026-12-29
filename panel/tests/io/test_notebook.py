@@ -21,7 +21,6 @@ from panel.io.resources import (
 )
 from panel.layout import Column
 from panel.models.echarts import ECharts
-from panel.models.perspective import Perspective
 from panel.models.tabulator import TABULATOR_VERSION, DataTabulator
 from panel.pane import DataFrame, Str
 from panel.widgets import TextEditor
@@ -176,13 +175,13 @@ def test_require_components_only_includes_active_panel_extensions(monkeypatch):
         _default_resolver._known_models, 'panel.models.echarts.ECharts', ECharts
     )
     monkeypatch.setitem(
-        _default_resolver._known_models, 'panel.models.perspective.Perspective', Perspective
+        _default_resolver._known_models, 'panel.models.tabulator.DataTabulator', DataTabulator
     )
 
     configs, requirements, *_ = require_components()
 
     assert 'echarts' in requirements
-    assert not any(name.startswith('perspective') for name in requirements)
+    assert not any(name.startswith('tabulator') for name in requirements)
     assert any('echarts' in config['paths'] for config in configs)
 
 

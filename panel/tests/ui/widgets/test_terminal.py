@@ -14,7 +14,7 @@ from panel.widgets import Button, Terminal
 pytestmark = pytest.mark.ui
 
 TERMINAL_TEXT = r"""async () => {
-  const model = [...Bokeh.documents[0].all_models].find(m => m.type.endsWith('Terminal'))
+  const model = [...Bokeh.documents[0].all_models].find(m => m.class_name === 'Terminal')
   const term = Bokeh.index.find_one_by_id(model.id).term
   await new Promise(resolve => term.write('', resolve))
   const buffer = term.buffer.active
@@ -51,6 +51,20 @@ def _switch_tab(page, tabs, active):
         expect(page.locator('.xterm')).to_be_visible()
     else:
         expect(page.locator('.xterm')).to_be_hidden()
+
+
+@pytest.mark.parametrize('dynamic', [False, True])
+def test_terminal_initially_hidden(page, dynamic):
+    terminal = Terminal('before', height=200, sizing_mode='stretch_width')
+    tabs = Tabs(('Other', Markdown('other tab')), ('Log', terminal), dynamic=dynamic, active=0)
+    write = Button(label='Write', on_click=lambda _: terminal.write(' first display'))
+    serve_component(page, Column(write, tabs))
+    expect(page.locator('.xterm')).to_be_hidden()
+    page.get_by_role('button', name='Write').click()
+    wait_until(lambda: terminal.output == 'before first display', page)
+    _switch_tab(page, tabs, 1)
+    _assert_terminal_text(page, 'before first display')
+    wait_until(lambda: terminal.nrows > 0 and terminal.ncols > 0, page)
 
 
 @pytest.mark.parametrize('dynamic', [False, True])

@@ -851,8 +851,8 @@ export interface ExternalResourcesModel {
  * Bokeh property declaration for models that carry a resource spec.
  *
  * The resource bearing models do not share a single base (`HTMLBox`
- * covers most of them, but `KaTeX` derives from `Markup`, `FileDropper`
- * from `InputWidget` and so on) and TypeScript has no multiple
+ * covers most of them, but `KaTeX` derives from `Markup`, `Modal`
+ * from `Column` and so on) and TypeScript has no multiple
  * inheritance, so the declaration is applied per class instead.
  */
 export function define_external_resources(cls: any): void {

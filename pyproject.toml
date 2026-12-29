@@ -219,6 +219,7 @@ skip = "doc/generate_modules.py,examples/reference/templates/FastGridTemplate.ip
 write-changes = true
 
 [tool.pytest.ini_options]
+markers = ["webgl: requires a working WebGL renderer"]
 # addopts = "-v --pyargs --doctest-ignore-import-errors --color=yes"
 addopts = "--pyargs --doctest-ignore-import-errors --color=yes"
 norecursedirs = "doc .git dist build _build .ipynb_checkpoints panel/examples"
@@ -319,6 +320,7 @@ module = [
     "s3fs.*",
     "scipy.*",
     "setuptools_scm.*",
+    "shapely.*",
     "snakeviz.*",
     "streamz.*",
     "textual",

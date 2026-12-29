@@ -815,6 +815,16 @@ def test_gauge_background_is_transparent():
     assert Gauge(value=25)._process_param_change({})['data']['backgroundColor'] == 'transparent'
 
 
+def test_trend_plot_y_updates_auto_values(document, comm):
+    trend = Trend(data={'x': [0, 1], 'y': [1, 2], 'sales': [10, 15]})
+    model = trend.get_root(document, comm)
+
+    trend.plot_y = 'sales'
+
+    assert model.value == 15
+    assert model.value_change == 0.5
+
+
 def test_trend_stream_updates_auto_values(document, comm):
     pd = pytest.importorskip('pandas')
     trend = Trend(data=pd.DataFrame({'x': [0, 1], 'y': [1., 2.]}))
