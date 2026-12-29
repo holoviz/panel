@@ -1390,6 +1390,11 @@ class Trend(SyncableData, Indicator):
         if trigger:
             self.param.trigger(*trigger)
 
+    def _patch(self, patch):
+        super()._patch(patch)
+        if self.plot_y in patch:
+            self._trigger_auto_values()
+
     @updating
     def _stream(self, stream, rollover=None):
         self._trigger_auto_values()
