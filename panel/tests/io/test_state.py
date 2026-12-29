@@ -860,6 +860,18 @@ def _session_doc():
     return doc
 
 
+@pytest.mark.parametrize(('title', 'expected'), [
+    (None, 'App title'), ('Override', 'Override'), ({'/app': 'Custom'}, 'Custom'),
+])
+def test_function_app_document_title(title, expected):
+    def app():
+        state.curdoc.title = 'App title'
+        return Markdown('a')
+
+    application = build_applications({'/app': app}, title=title)['/app']
+    assert application.create_document().title == expected
+
+
 def test_function_app_schedules_onload_once(monkeypatch):
     scheduled = []
 

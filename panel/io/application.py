@@ -51,7 +51,7 @@ logger = logging.getLogger('panel.io.application')
 
 
 def _eval_panel(
-    panel: TViewableFuncOrPath | None, server_id: str | None, title: str,
+    panel: TViewableFuncOrPath | None, server_id: str | None, title: str | None,
     location: bool | Location, admin: bool, doc: Document
 ):
     from ..pane import panel as as_panel
@@ -319,10 +319,8 @@ def build_applications(
                     "Keys of the title dictionary and of the apps "
                     f"dictionary must match. No {slug} key found in the "
                     "title dictionary.") from None
-        elif title:
-            title_ = title
         else:
-            title_ = 'Panel Application'
+            title_ = title
         slug = slug if slug.startswith('/') else '/'+slug
 
         # Handle other types of apps using a custom handler
