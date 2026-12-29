@@ -9,6 +9,7 @@ import type {UIElementView} from "@bokehjs/models/ui/ui_element"
 import {Column as PanelColumn, SCROLL_CLASSES} from "./column"
 import {HTML, TEX_DELIMITERS, html_decode, run_scripts} from "./html"
 import {HostStyles, style_box} from "./host_styles"
+import {await_resources} from "./resources"
 import {ReactiveHTML} from "./reactive_html"
 import {handle, layout, size_child} from "./component_host"
 import type {ChildOptions, ChildPlacement, ComponentHost} from "./component_host"
@@ -477,15 +478,27 @@ export class HostRenderer {
       }, [model])
       const adapted = model instanceof ReactiveESM && model.data.esm_constants?.hostable === true &&
         (model instanceof ReactComponent ? model.root_node == null : model.default_view === ReactiveESMView && portal != null)
-      const pending = adapted && model.compile_error == null && (model.resolved_module === undefined || !model.resolved_render_module)
+      const compiled = adapted ? model.compiled_module : null
+      const [settled, settle] = React.useState(null)
+      const pending = adapted && compiled != null && model.compile_error == null && settled?.compiled !== compiled &&
+        (model.external_resources != null || model.resolved_module === undefined ||
+          (model.resolved_module != null && model.resolved_render_module == null))
       React.useLayoutEffect(() => {
         if (!pending) { return }
         const done = renderer.begin()
         let active = true
-        model.compiled_module?.then(() => model.render_module).then(() => { if (active) { refresh() } }, done)
+        const modules = compiled.then(mod => mod == null ? null : model.render_module)
+        void Promise.all([modules, await_resources(model)]).then(([, error]) => {
+          if (active) { settle({compiled, error}) }
+        }, error => {
+          console.error(error)
+          if (active) { settle({compiled, failed: true}) }
+        })
         return () => { active = false; done() }
-      }, [pending, adapted && model.compiled_module])
-      if (pending) { return null }
+      }, [pending, compiled])
+      if (pending || (adapted && model.compile_error == null &&
+          (model.resolved_module == null || (settled?.compiled === compiled && settled.failed)))) { return null }
+      if (settled?.compiled === compiled && settled.error != null) { return create(Island, props) }
       if (native(model)) { return create(Native, props) }
       if (!adapted || !model.resolved_module || (model instanceof ReactComponent &&
           (model.resolved_render_module?.default.React.useState !== React.useState || (model.usesMui && !libs.createCache)))) {

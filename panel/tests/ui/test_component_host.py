@@ -264,6 +264,46 @@ def test_hosted_imported_stylesheet_urls(page):
     expect(span).to_have_css('--icon', 'url(data:image/png;base64,abc)')
 
 
+def test_hosted_failed_initializer_reaches_idle(page):
+    class Broken(HostedBox):
+        _esm = """
+        export function initialize() { throw new Error('initializer failed') }
+        export function render() { return <span>unexpected</span> }
+        """
+
+    with config.set(hosted=True):
+        msgs, _ = serve_component(page, HostedBox(items=[Broken(), HTML('sibling')]), wait=False)
+    expect(page.get_by_text('sibling')).to_be_visible()
+    wait_until(lambda: any('initializer failed' in msg.text for msg in msgs), page)
+    page.wait_for_function('Bokeh.index.roots[0].has_finished() && Bokeh.documents[0].is_idle', timeout=5000)
+    expect(page.get_by_text('unexpected')).to_have_count(0)
+
+
+def test_hosted_lazy_resources(page):
+    class Lazy(JSComponent):
+        _constants = {'hostable': True}
+        _esm = """
+        export function render({el}) { el.textContent = 'lib=' + window.hostLibrary }
+        """
+
+        def _get_model(self, *args, **kwargs):
+            model = super()._get_model(*args, **kwargs)
+            model.external_resources = {'v': 1, 'libs': [{'name': 'host-library', 'js': ['/host-library.js']}]}
+            return model
+
+    requests = []
+    page.route('**/host-library.js', lambda route: requests.append(route))
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[Lazy(), HTML('sibling')]), wait=False)
+    expect(page.get_by_text('sibling')).to_be_visible()
+    wait_until(lambda: bool(requests), page)
+    expect(page.get_by_text('lib=undefined')).to_have_count(0)
+    assert not page.evaluate('Bokeh.index.roots[0].has_finished()')
+    requests[0].fulfill(content_type='text/javascript', body='window.hostLibrary = "ready"')
+    expect(page.locator('[data-pn-host]').get_by_text('lib=ready')).to_be_visible()
+    page.wait_for_function('Bokeh.documents[0].is_idle')
+
+
 def test_hosted_style_boundaries(page):
     layout = HostedBox(items=[HTML('<span>inside</span>', css_classes=['inner'])],
                        css_classes=['outer'], stylesheets=['.inner, span { border: 7px solid red }'])
