@@ -35,15 +35,17 @@ from .base import (  # noqa
 from .card import Card  # noqa
 from .feed import Feed  # noqa
 from .flex import FlexBox  # noqa
-from .float import FloatPanel  # noqa
 from .grid import GridBox, GridSpec  # noqa
-from .gridstack import GridStack  # noqa
 from .modal import Modal
 from .spacer import (  # noqa
     Divider, HSpacer, Spacer, VSpacer,
 )
-from .swipe import Swipe  # noqa
 from .tabs import Tabs  # noqa
+
+# panel.custom imports panes that depend on the layouts above.
+from .float import FloatPanel  # isort:skip noqa
+from .gridstack import GridStack  # isort:skip noqa
+from .swipe import Swipe  # isort:skip noqa
 
 __all__ = (
     "Accordion",

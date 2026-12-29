@@ -964,7 +964,9 @@ class JSON(HTMLBasePane):
             data = json.loads(obj)
         except Exception:
             data = obj
-        text = json.dumps(data or {}, cls=self.encoder)
+        if data is None or (isinstance(data, str) and not data):
+            data = {}
+        text = json.dumps(data, cls=self.encoder)
         return dict(object=text)
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:

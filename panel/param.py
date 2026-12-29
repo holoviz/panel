@@ -796,14 +796,34 @@ class Param(Pane):
         self._widget_box.objects = widgets
 
     def _rerender_widget(self, p_name):
-        watchers = []
+        old = self._widgets[p_name]
+        callbacks, linked = [], set()
         for w in self._internal_callbacks:
-            if w.inst is self._widgets[p_name]:
-                w.inst.param.unwatch(w)
-            else:
-                watchers.append(w)
+            if w.inst is old:
+                old.param.unwatch(w)
+                continue
+            if self._is_object_link(w, p_name):
+                linked.add(w.what)
+            callbacks.append(w)
+        self._internal_callbacks = callbacks
+        n_callbacks = len(callbacks)
         self._widgets[p_name] = self.widget(p_name)
+        # The existing links look up the current widget, so discard the new
+        # duplicates instead. Unwatching a link while param dispatches to it
+        # would make param<2.6 skip the next watcher.
+        added = self._internal_callbacks[n_callbacks:]
+        del self._internal_callbacks[n_callbacks:]
+        for w in added:
+            if w.what in linked and self._is_object_link(w, p_name):
+                self.object.param.unwatch(w)
+            else:
+                self._internal_callbacks.append(w)
         self._rerender()
+
+    def _is_object_link(self, watcher, p_name):
+        # Watchers on a Parameterized class have no instance
+        owner = watcher.cls if watcher.inst is None else watcher.inst
+        return owner is self.object and watcher.parameter_names == (p_name,)
 
     def _get_widgets(self):
         """Return name,widget boxes for all parameters (i.e., a property sheet)"""

@@ -95,7 +95,7 @@ class SingleSelectBase(SelectBase):
     def __init__(self, **params):
         super().__init__(**params)
         values = self.values
-        if self.value is None and None not in values and values and not self._allows_none:
+        if self.value is None and not isIn(None, values) and values and not self._allows_none:
             self.value = values[0]
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
@@ -145,7 +145,7 @@ class SingleSelectBase(SelectBase):
         if 'value' in params:
             if not self.values:
                 pass
-            elif params['value'] == '':
+            elif params['value'] == '' and self._restrict:
                 params['value'] = self.values[0] if self.values else None
             else:
                 if isIn(params['value'], self.unicode_values):
@@ -1282,24 +1282,51 @@ class ToggleGroup(SingleSelectBase):
     _behaviors = ['check', 'radio']
 
     def __new__(cls, widget_type='button', behavior='check', **params):
-        if widget_type not in ToggleGroup._widgets_type:
-            raise ValueError(f'widget_type {widget_type} is not valid. Valid options are {ToggleGroup._widgets_type}')
-        if behavior not in ToggleGroup._behaviors:
-            raise ValueError(f'behavior {widget_type} is not valid. Valid options are {ToggleGroup._behaviors}')
+        widget_cls = cls._widget_class(widget_type, behavior)
+        if behavior == 'radio' and isinstance(params.get('value'), list):
+            raise ValueError('Radio buttons require a single value, '
+                             'found: {}'.format(params['value']))
+        return widget_cls(**params)
 
+    @classmethod
+    def _widget_class(cls, widget_type: str, behavior: str) -> type[Widget]:
+        if widget_type not in cls._widgets_type:
+            raise ValueError(f'widget_type {widget_type!r} is not valid. Valid options are {cls._widgets_type}')
+        if behavior not in cls._behaviors:
+            raise ValueError(f'behavior {behavior!r} is not valid. Valid options are {cls._behaviors}')
         if behavior == 'check':
-            if widget_type == 'button':
-                return CheckButtonGroup(**params)
-            else:
-                return CheckBoxGroup(**params)
-        else:
-            if isinstance(params.get('value'), list):
-                raise ValueError('Radio buttons require a single value, '
-                                 'found: {}'.format(params['value']))
-            if widget_type == 'button':
-                return RadioButtonGroup(**params)
-            else:
-                return RadioBoxGroup(**params)
+            return CheckButtonGroup if widget_type == 'button' else CheckBoxGroup
+        return RadioButtonGroup if widget_type == 'button' else RadioBoxGroup
+
+    @classmethod
+    def from_param(  # type: ignore[override]
+        cls, parameter: param.Parameter, widget_type: str = 'button',
+        behavior: str | None = None, **params
+    ) -> Widget:
+        """
+        Construct a toggle group from a Parameter and link the two
+        bi-directionally.
+
+        If no `behavior` is given it is inferred from the parameter,
+        `'check'` for `List` and `ListSelector` parameters and `'radio'`
+        otherwise.
+
+        Parameters
+        ----------
+        parameter: param.Parameter
+          A parameter to create the widget from.
+        widget_type: str
+          Either `'button'` (default) or `'box'`.
+        behavior: str | None
+          Either `'check'` or `'radio'`.
+
+        Returns
+        -------
+        Widget instance linked to the supplied parameter
+        """
+        if behavior is None:
+            behavior = 'check' if isinstance(parameter, (param.List, param.ListSelector)) else 'radio'
+        return cls._widget_class(widget_type, behavior).from_param(parameter, **params)
 
 
 

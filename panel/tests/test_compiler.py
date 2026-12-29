@@ -8,10 +8,19 @@ import requests
 from bokeh.model import Model
 
 from panel import compiler
+from panel._extensions.terminal.terminal import XTERM_VERSION
 from panel.config import config
+from panel.custom import JSComponent
+from panel.io.compile import extract_dependencies
 from panel.io.resources import CDN_DIST
+from panel.layout.float import DOMPURIFY_VERSION, JSPANEL_VERSION, FloatPanel
+from panel.layout.gridstack import GRIDSTACK_VERSION, GridStack
 from panel.models.tabulator import TABULATOR_VERSION
+from panel.pane.perspective import PERSPECTIVE_VERSION, Perspective
+from panel.pane.vizzu import VIZZU_VERSION, Vizzu
 from panel.theme.bootstrap import Bootstrap
+from panel.widgets import Terminal
+from panel.widgets.file_dropper import FILEPOND_PACKAGES, FileDropper
 
 NPM_CDN = config.npm_cdn.rstrip('/')
 
@@ -172,6 +181,8 @@ def test_bundled_resource_tarballs_have_a_cdn_dir():
     (f'{NPM_CDN}/filepond@^4/dist/filepond.esm.min.js', 'filepond@^4'),
     (f'{NPM_CDN}/luxon/build/global/luxon.min.js', 'luxon'),
     (f'{NPM_CDN}/vega@6.1.2', 'vega@6.1.2'),
+    ('https://esm.sh/gridstack@14.1.1?bundle', 'gridstack@14.1.1'),
+    ('https://esm.sh/@scope/pkg@1.2.3#module', '@scope/pkg@1.2.3'),
     ('https://registry.npmjs.org/bootstrap/-/bootstrap-5.3.0-alpha1.tgz', 'bootstrap@5.3.0-alpha1'),
     ('https://registry.npmjs.org/@microsoft/fast-components/-/fast-components-2.30.6.tgz',
      '@microsoft/fast-components@2.30.6'),
@@ -235,6 +246,7 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     inside the wheel without the terms it is licensed under.
     """
     monkeypatch.setattr(compiler, 'BUNDLE_DIR', tmp_path)
+    monkeypatch.setattr(compiler, 'ESM_COMPONENTS', (*compiler.ESM_COMPONENTS, JSComponent))
     # Templates and designs defined by other test modules (e.g. test_server's
     # CustomBootstrapTemplate) are BasicTemplate/Design subclasses too, and
     # linger in the process for the rest of the session. They are not part of
@@ -253,10 +265,48 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     compiler.bundle_templates(download_list=download_list)
     compiler.bundle_themes(download_list=download_list)
 
+    for package, version in FILEPOND_PACKAGES.items():
+        assert f'{package}@{version}' in compiler._LICENSE_SOURCES
+    _, dependencies = extract_dependencies(Perspective)
+    for pkg in ('client', 'server', 'viewer', 'viewer-charts', 'viewer-datagrid'):
+        assert dependencies[f'@perspective-dev/{pkg}'] == PERSPECTIVE_VERSION
+        assert f'@perspective-dev/{pkg}@{PERSPECTIVE_VERSION}' in compiler._LICENSE_SOURCES
+    assert f'vizzu@{VIZZU_VERSION}' in compiler._LICENSE_SOURCES
+    _, dependencies = extract_dependencies(Terminal)
+    assert dependencies['@xterm/xterm'] == XTERM_VERSION
+    for package, version in dependencies.items():
+        assert f'{package}@{version}' in compiler._LICENSE_SOURCES
+    assert f'gridstack@{GRIDSTACK_VERSION}' in compiler._LICENSE_SOURCES
+    assert f'jspanel4@{JSPANEL_VERSION}' in compiler._LICENSE_SOURCES
+    assert f'dompurify@{DOMPURIFY_VERSION}' in compiler._LICENSE_SOURCES
     assert len(compiler._LICENSE_SOURCES) > 40
     # A stale entry is as bad as a missing one, since it pins a version that
     # nothing is bundled from any more.
     assert set(compiler.LICENSE_PACKAGES.values()) <= set(compiler._LICENSE_SOURCES)
+
+
+def test_vizzu_bundle_matches_license_version():
+    source, dependencies = extract_dependencies(Vizzu)
+    assert dependencies['vizzu'] == VIZZU_VERSION
+    assert source == Vizzu._esm.read_text(encoding='utf-8')
+
+
+def test_filedropper_bundle_matches_license_versions():
+    source, dependencies = extract_dependencies(FileDropper)
+    assert dependencies == FILEPOND_PACKAGES
+    for path in FileDropper._esm_css:
+        assert f'import "{path}"' in source
+
+
+def test_gridstack_bundle_matches_license_version():
+    _, dependencies = extract_dependencies(GridStack)
+    assert dependencies['gridstack'] == GRIDSTACK_VERSION
+
+
+def test_floatpanel_bundle_matches_license_versions():
+    _, dependencies = extract_dependencies(FloatPanel)
+    assert dependencies['jspanel4'] == JSPANEL_VERSION
+    assert dependencies['dompurify'] == DOMPURIFY_VERSION
 
 
 def test_unminified_duplicates():
@@ -264,7 +314,7 @@ def test_unminified_duplicates():
         'tabulator.js', 'tabulator.min.js',
         'bootstrap.css', 'bootstrap.min.css',
         # Only one build published, so there is nothing to drop.
-        'quill.js', 'gridstack.min.css',
+        'quill.js', 'example.min.css',
         # Not a build of the same file.
         'perspective.wasm', 'LICENSE',
     ]

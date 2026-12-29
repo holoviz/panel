@@ -5,9 +5,11 @@ import gc
 import random
 import string
 import threading
+import time
 import warnings
 import weakref
 
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -4233,6 +4235,91 @@ def test_edit_with_datetime_aware_column():
     assert events[0].value == 'new'
     assert events[0].old == 'b'
 
+
+@pytest.fixture
+def us_eastern_server(monkeypatch):
+    if not hasattr(time, 'tzset'):  # Windows
+        yield
+        return
+    monkeypatch.setenv('TZ', 'US/Eastern')
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def _edit_dates(df, row, value, **params):
+    """
+    Sends the 'date' column back the way the client does after a cell edit.
+    """
+    table = Tabulator(df, **params)
+    model = table.get_root()
+    values = np.array(model.source.data['date'])
+    values[row] = np.nan if value is None else pd.Timestamp(value, tz='UTC').timestamp() * 1000
+    table._process_events({'data': {'date': values}})
+    return list(table.value['date'])
+
+
+@pytest.mark.usefixtures('us_eastern_server')
+def test_edit_date_column_on_server_behind_utc():
+    df = pd.DataFrame({'date': [dt.date(2024, 1, 1), dt.date(2024, 1, 2)]})
+
+    assert _edit_dates(df, 1, '2024-05-05') == [dt.date(2024, 1, 1), dt.date(2024, 5, 5)]
+
+
+def test_edit_date_column_before_epoch():
+    df = pd.DataFrame({'date': [dt.date(1950, 3, 1), dt.date(2024, 1, 2)]})
+
+    assert _edit_dates(df, 1, '1949-05-05') == [dt.date(1950, 3, 1), dt.date(1949, 5, 5)]
+
+
+@pytest.mark.parametrize('missing', [None, np.nan, pd.NaT, pd.NA])
+def test_edit_date_column_with_missing_value(missing):
+    dates = pd.Series([dt.date(2024, 1, 1), missing, dt.date(2024, 1, 3)], dtype=object)
+
+    edited = _edit_dates(pd.DataFrame({'date': dates}), 2, '2024-05-05')
+    assert edited[::2] == [dt.date(2024, 1, 1), dt.date(2024, 5, 5)]
+    assert pd.isna(edited[1])
+
+
+def test_clear_cell_in_date_column():
+    df = pd.DataFrame({'date': [dt.date(2024, 1, 1), dt.date(2024, 1, 2)]})
+
+    assert _edit_dates(df, 1, None) == [dt.date(2024, 1, 1), None]
+
+
+def test_edit_object_datetime_column_keeps_time():
+    times = [dt.datetime(2024, 1, 1, 10, 30), dt.datetime(2024, 1, 2)]
+    df = pd.DataFrame({'date': pd.Series(times, dtype=object)})
+
+    assert _edit_dates(df, 1, '2024-05-05 12:00') == [times[0], dt.datetime(2024, 5, 5, 12)]
+
+
+@pytest.mark.parametrize('index', [None, ['x', 'y', 'z'], [5, 6, 7]])
+@pytest.mark.parametrize('params', [{}, {'pagination': 'remote', 'page_size': 3}])
+def test_edit_tz_aware_column_keeps_other_rows(index, params):
+    # 07:30 UTC on 10 March 2024 falls into the DST gap if read as local time
+    times = pd.to_datetime(
+        ['2024-01-01 15:00', '2024-03-10 07:30', '2024-03-10 02:30'], utc=True
+    ).tz_convert('US/Eastern')
+    df = pd.DataFrame({'date': times}, index=index)
+
+    # Tabulator displays tz-aware columns in UTC
+    expected = [times[0], times[1], pd.Timestamp('2024-05-05 12:00', tz='UTC')]
+    assert _edit_dates(df, 2, '2024-05-05 12:00', **params) == expected
+
+
+def test_tz_aware_column_sent_back_unchanged_does_not_trigger():
+    times = pd.date_range('2024-01-01 10:00', periods=2, tz='US/Eastern')
+    table = Tabulator(pd.DataFrame({'date': times}, index=['x', 'y']))
+    model = table.get_root()
+    events = []
+    table.param.watch(events.append, 'value')
+
+    table._process_events({'data': {'date': np.array(model.source.data['date'])}})
+
+    assert events == []
+
 def test_tabulator_cell_click_event():
     df = makeMixedDataFrame()
     table = Tabulator(df)
@@ -4917,6 +5004,32 @@ def test_tabulator_sort_strings_case_insensitive_with_ties():
     assert list(table.current_view['n']) == [0, 4, 1, 2, 5, 3]
 
 
+@pytest.mark.parametrize('low,mid,high', [
+    (dt.date(2024, 1, 1), dt.date(2024, 2, 1), dt.date(2024, 3, 1)),
+    (dt.time(1), dt.time(2), dt.time(3)),
+    (Decimal('2'), Decimal('10'), Decimal('30')),
+    (2, 10, 30),
+], ids=['date', 'time', 'decimal', 'int'])
+def test_tabulator_sort_object_column_with_missing(low, mid, high):
+    df = pd.DataFrame({'a': pd.Series([high, low, None, mid], dtype=object), 'n': range(4)})
+    table = Tabulator(df, sorters=[{'field': 'a', 'dir': 'asc'}])
+    assert list(table.current_view['n']) == [1, 3, 0, 2]
+    table.sorters = [{'field': 'a', 'dir': 'desc'}]
+    assert list(table.current_view['n']) == [0, 3, 1, 2]
+
+
+def test_tabulator_sort_mixed_object_column():
+    df = pd.DataFrame({'a': pd.Series([10, 'b', 2, 'A', None], dtype=object), 'n': range(5)})
+    table = Tabulator(df, sorters=[{'field': 'a', 'dir': 'asc'}])
+    assert list(table.current_view['n']) == [4, 3, 1, 0, 2]
+
+
+def test_tabulator_sort_categorical_with_missing():
+    cats = pd.Categorical(['mid', 'High', None, 'low'], categories=['low', 'mid', 'High'], ordered=True)
+    table = Tabulator(pd.DataFrame({'a': cats, 'n': range(4)}), sorters=[{'field': 'a', 'dir': 'asc'}])
+    assert list(table.current_view['n']) == [3, 0, 1, 2]
+
+
 def test_tabulator_sort_multiple_columns():
     df = pd.DataFrame({'a': [1, 0, 1, 0], 'b': ['x', 'y', 'w', 'z'], 'n': range(4)})
     table = Tabulator(df, sorters=[{'field': 'a', 'dir': 'asc'}, {'field': 'b', 'dir': 'desc'}])
@@ -5335,3 +5448,181 @@ def test_tabulator_filter_from_other_thread_synced_during_edit(dataframe, docume
         edit.join(5)
 
     assert list(model.source.data['int']) == [7, 9]
+
+
+def test_tabulator_multiindex_editable(document, comm):
+    df = pd.DataFrame(
+        {'A': [1, 2, 3, 4], 'B': [10, 20, 30, 40]},
+        index=pd.MultiIndex.from_tuples(
+            [('A', 'a'), ('A', 'b'), ('B', 'a'), ('B', 'b')],
+            names=['Level1', 'Level2'],
+        ),
+    )
+
+    table = Tabulator(df)
+    model = table.get_root(document, comm=comm)
+    assert model.editable is True
+
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    data = {k: list(v) for k, v in table._get_data()[1].items()}
+    data['A'][1] = 99
+    table._process_event(TableEditEvent(model, column='A', row=1, value=99, old=2))
+    table._process_data(data)
+
+    assert table.value.iloc[1]['A'] == 99
+    assert edits == [('A', 1, 2, 99)]
+
+    hier_table = Tabulator(df, hierarchical=True)
+    hier_model = hier_table.get_root(document, comm=comm)
+    assert hier_model.editable is False
+    hier_hidden = Tabulator(df, hierarchical=True, show_index=False)
+    hier_hidden_model = hier_hidden.get_root(document, comm=comm)
+    assert hier_hidden_model.editable is False
+
+
+@pytest.mark.parametrize('show_index', [True, False])
+@pytest.mark.parametrize('order', ['event_first', 'patch_first'])
+def test_tabulator_multiindex_remote_pagination_filtered_edit(document, comm, show_index, order):
+    df = pd.DataFrame(
+        {'A': ['A', 'A', 'B', 'B'], 'B': [10, 20, 30, 40]},
+        index=pd.MultiIndex.from_tuples(
+            [('A', 'a'), ('A', 'b'), ('B', 'a'), ('B', 'b')],
+            names=['Level1', 'Level2'],
+        ),
+    )
+
+    table = Tabulator(
+        df, pagination='remote', page_size=2, header_filters=True, show_index=show_index
+    )
+    model = table.get_root(document, comm)
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'A', 'type': '=', 'value': 'B'}]
+    data = {k: list(v) for k, v in model.source.data.items()}
+    data['A'][0] = 'Q'
+    event = TableEditEvent(model, column='A', row=0, value='Q', old='B')
+    if order == 'event_first':
+        table._process_event(event)
+        assert edits == []
+        table._process_events({'data': data})
+    else:
+        table._process_events({'data': data})
+        assert edits == []
+        table._process_event(event)
+
+    assert table.value.iloc[2]['A'] == 'Q'
+    assert edits == [('A', 2, 'B', 'Q')]
+    assert table._pending_edits == {}
+    table._process_events({'data': data})
+    assert edits == [('A', 2, 'B', 'Q')]
+
+
+def test_tabulator_multiindex_datetime_remote_pagination_filtered_edit():
+    dates = pd.date_range('2024-01-01', periods=4, freq='D')
+    df = pd.DataFrame(
+        {'A': ['A', 'A', 'B', 'B']},
+        index=pd.MultiIndex.from_arrays([dates, ['a', 'b', 'a', 'b']], names=['Date', 'Level2']),
+    )
+
+    table = Tabulator(
+        df, pagination='remote', page_size=2, header_filters=True, show_index=True
+    )
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'A', 'type': '=', 'value': 'B'}]
+    data = {k: list(v) for k, v in table._get_data()[1].items()}
+    # Simulate browser sending datetime index values as epoch milliseconds
+    data['Date'] = [int(pd.Timestamp(v).value // 10**6) for v in data['Date']]
+    table._process_event(TableEditEvent(None, column='A', row=0, value='Q', old='B'))
+    data['A'][0] = 'Q'
+    table._process_data(data)
+
+    assert table.value.iloc[2]['A'] == 'Q'
+    assert edits == [('A', 2, 'B', 'Q')]
+
+
+@pytest.mark.parametrize('pagination', [None, 'remote'])
+def test_tabulator_multiindex_index_level_filter_edit_callback(pagination):
+    df = pd.DataFrame(
+        {'A': [1, 2, 3, 4], 'B': [10, 20, 30, 40]},
+        index=pd.MultiIndex.from_tuples(
+            [('A', 'a'), ('A', 'b'), ('B', 'a'), ('B', 'b')],
+            names=['Level1', 'Level2'],
+        ),
+    )
+
+    table = Tabulator(df, pagination=pagination, header_filters=True)
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'Level2', 'type': '=', 'value': 'b'}]
+    data = {k: list(v) for k, v in table._get_data()[1].items()}
+    row = 0 if pagination == 'remote' else 1
+    table._process_event(TableEditEvent(None, column='A', row=row, value=99, old=2))
+    data['A'][row] = 99
+    table._process_data(data)
+
+    assert table.value.iloc[1]['A'] == 99
+    assert edits == [('A', 1, 2, 99)]
+
+
+@pytest.mark.parametrize('order', ['event_first', 'patch_first'])
+def test_tabulator_multiindex_keywords_match_all_remove_second_keyword(document, comm, order):
+    df = pd.DataFrame(
+        {'A': ['red blue', 'green yellow', 'red blue']},
+        index=pd.MultiIndex.from_tuples([('a', 0), ('a', 1), ('b', 0)], names=['L1', 'L2']),
+    )
+
+    table = Tabulator(
+        df,
+        pagination='remote',
+        page_size=2,
+        header_filters={'A': {'type': 'input', 'func': 'keywords', 'matchAll': True}},
+    )
+    model = table.get_root(document, comm)
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'A', 'type': 'keywords', 'value': 'red blue'}]
+    data = {k: list(v) for k, v in model.source.data.items()}
+    data['A'][0] = 'red'
+    event = TableEditEvent(model, column='A', row=0, value='red', old='red blue')
+    if order == 'event_first':
+        table._process_event(event)
+        table._process_events({'data': data})
+    else:
+        table._process_events({'data': data})
+        table._process_event(event)
+
+    assert table.value.iloc[0]['A'] == 'red'
+    assert edits == [('A', 0, 'red blue', 'red')]
+    assert ('a', 0) in table.current_view.index
+
+
+def test_tabulator_hierarchical_editable_updates_on_value_change(document, comm):
+    multi_df = pd.DataFrame(
+        {'A': [1, 2]},
+        index=pd.MultiIndex.from_tuples([('A', 'a'), ('A', 'b')], names=['L1', 'L2']),
+    )
+    flat_df = pd.DataFrame({'A': [1, 2]})
+
+    table = Tabulator(None, hierarchical=True, show_index=False)
+    model = table.get_root(document, comm)
+    assert model.editable is True
+
+    table.value = multi_df
+    assert model.editable is False
+
+    table.value = flat_df
+    assert model.editable is True
+
+    table.disabled = True
+    assert model.editable is False
+    table.value = multi_df
+    assert model.editable is False
+    table.value = flat_df
+    assert model.editable is False
+
+    table.disabled = False
+    assert model.editable is True
+    table.value = multi_df
+    assert model.editable is False

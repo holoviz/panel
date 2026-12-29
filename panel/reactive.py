@@ -62,9 +62,10 @@ from .util import (
 from .util.checks import import_available
 from .util.dataframe import (
     ROW_INDEX, coerce_frame, column_names, column_to_numpy, concat_rows,
-    copy_data, has_index, is_indexless, patch_rows, set_values, to_column_data,
+    copy_data, has_index, is_indexless, is_missing, patch_rows, set_values,
+    to_column_data,
 )
-from .util.parameters import watch_ref_weakly, watch_weakly
+from .util.parameters import _init_parameter, watch_ref_weakly, watch_weakly
 from .viewable import (
     _SYNC_CLOCK, Child, Children, Layoutable, Renderable, Viewable,
 )
@@ -1064,12 +1065,26 @@ class Reactive(Syncable, Viewable):
         # Class Parameters are shared by all instances so refs only have to
         # be enabled once per class; the count catches Parameters added to
         # the class afterwards via cls.param.add_parameter.
-        if cls.__dict__.get('_refs_enabled') != len(pobjs):
+        count, readonly = cls.__dict__.get('_refs_enabled', (None, ()))
+        if count != len(pobjs):
             no_refs = cls._param__private.explicit_no_refs
+            readonly = []
             for name, pobj in pobjs.items():
                 if name not in no_refs and not isinstance(pobj, Child):
                     pobj.allow_refs = True
-            cls._refs_enabled = len(pobjs)
+                if pobj.readonly:
+                    readonly.append((name, pobj))
+            cls._refs_enabled = (len(pobjs), readonly)
+
+        # edit_readonly may have made copies before references were enabled.
+        private = self.__dict__.get('_param__private')
+        if private is not None:
+            for name, pobj in private.params.items():
+                pobj.allow_refs = pobjs[name].allow_refs
+        # Material components edit existing parameters in on_init callbacks.
+        for name, pobj in readonly:
+            _init_parameter(self, name, pobj)
+
         if refs is not None:
             self._refs = refs
             if iscoroutinefunction(refs):
@@ -1890,27 +1905,36 @@ class ReactiveData(SyncableData):
                 if tz:
                     import pandas as pd
 
-                    # Using pandas to convert from milliseconds
-                    # timezone-aware, to UTC nanoseconds, to datetime64.
+                    # The client holds UTC timestamps. Returned without an
+                    # index so that assignment does not align on row labels.
                     converted = (
-                        pd.Series(pd.to_datetime(values, unit="ms"))
-                        .dt.tz_localize(tz)
+                        pd.to_datetime(values, unit="ms", utc=True)
+                        .astype(dtype).array
                     )
                 else:
                     # Timestamps converted from milliseconds to nanoseconds,
                     # to datetime.
                     converted = values.astype("datetime64[ms]").astype(dtype)
         elif dtype.kind == 'O':
-            if (all(isinstance(ov, dt.date) for ov in old_values) and
+            if (all(isinstance(ov, dt.date) or is_missing(ov) for ov in old_values) and
                 not all(isinstance(iv, dt.date) for iv in values)):
-                new_values = []
-                for iv in values:
-                    if isinstance(iv, dt.datetime):
-                        iv = iv.date()
-                    elif not isinstance(iv, dt.date):
-                        iv = dt.date.fromtimestamp(iv/1000)
-                    new_values.append(iv)
-                converted = new_values
+                missing = [ov for ov in old_values if is_missing(ov)]
+                if len(missing) < len(old_values):
+                    has_time = all(
+                        isinstance(ov, dt.datetime) or is_missing(ov) for ov in old_values
+                    )
+                    new_values = []
+                    for iv in values:
+                        if is_missing(iv):
+                            iv = missing[0] if missing else None
+                        else:
+                            if not isinstance(iv, dt.date):
+                                # The client holds UTC timestamps
+                                iv = dt.datetime(1970, 1, 1) + dt.timedelta(milliseconds=float(iv))
+                            if isinstance(iv, dt.datetime) and not has_time:
+                                iv = iv.date()
+                        new_values.append(iv)
+                    converted = new_values
         elif 'pandas' in sys.modules:
             import pandas as pd
             tmp_values: np.ndarray | list[t.Any] | pd.api.extensions.ExtensionArray = values
@@ -2524,6 +2548,8 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
                 (isinstance(v, Viewable) and not isinstance(pobj, param.ClassSelector))
             ):
                 continue
+            if v is not None and self._child_config.get(k) == 'literal':
+                v = str(v)
             if isinstance(v, str):
                 v = HTML_SANITIZER.clean(v)
             data_params[k] = v
@@ -2789,7 +2815,7 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
             if prop in child_params:
                 new_children[prop] = prop
                 if self._child_config.get(prop) == 'literal':
-                    data_msg[prop] = HTML_SANITIZER.clean(v)
+                    data_msg[prop] = HTML_SANITIZER.clean(str(v)) if v is not None else None
                 elif prop in model.data.properties():
                     data_msg[prop] = v
             elif prop in list(Reactive.param)+['events']:

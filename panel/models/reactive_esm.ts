@@ -7,9 +7,10 @@ import type {StyleSheetLike} from "@bokehjs/core/dom"
 import {ImportedStyleSheet} from "@bokehjs/core/dom"
 import {DOMView} from "@bokehjs/core/dom_view"
 import type {View} from "@bokehjs/core/view"
+import type {HasProps} from "@bokehjs/core/has_props"
 import {Enum} from "@bokehjs/core/kinds"
 import type * as p from "@bokehjs/core/properties"
-import type {Attrs} from "@bokehjs/core/types"
+import type {Attrs, Dict} from "@bokehjs/core/types"
 import type {LayoutDOM} from "@bokehjs/models/layouts/layout_dom"
 import {LayoutDOMView} from "@bokehjs/models/layouts/layout_dom"
 import {isArray} from "@bokehjs/core/util/types"
@@ -844,7 +845,10 @@ export class ReactiveESMView extends HTMLBoxView {
 export const RenderPolicy = Enum("manual", "children")
 
 export namespace ESMBundle {
-  export type Props = Model.Props & {source: p.Property<string>}
+  export type Props = Model.Props & {
+    files: p.Property<Dict<string>>
+    source: p.Property<string>
+  }
 }
 
 export interface ESMBundle extends p.AttrsOf<ESMBundle.Props> {}
@@ -855,7 +859,10 @@ export class ESMBundle extends Model {
   static override __module__ = "panel.models.esm"
 
   static {
-    this.define<ESMBundle.Props>(({Str}) => ({source: [Str, ""]}))
+    this.define<ESMBundle.Props>(({Dict, Str}) => ({
+      files: [Dict(Str), {}],
+      source: [Str, ""],
+    }))
   }
 }
 
@@ -863,6 +870,7 @@ export namespace ReactiveESM {
   export type Attrs = p.AttrsOf<Props>
 
   export type Props = HTMLBox.Props & {
+    _data_aliases: p.Property<string[]>
     _defs: p.Property<any[]>
     css_bundle: p.Property<string | null>
     bundle: p.Property<string | null>
@@ -899,11 +907,35 @@ export class ReactiveESM extends HTMLBox {
 
   override initialize(): void {
     super.initialize()
+    for (const name of this._data_aliases) {
+      if (name in this || !(name in this.data.properties)) {
+        continue
+      }
+      // Like Bokeh aliases, these share a change signal but aren't serialized twice.
+      Object.defineProperty(this.properties, name, {get: () => this.data.properties[name]})
+      Object.defineProperty(this, name, {
+        get: () => this.data[name],
+        set: (value) => { this.data[name] = value },
+      })
+    }
     this.model_proxy = new Proxy(this, {
       get: init_model_getter,
       set: init_model_setter,
     })
     this.recompile()
+  }
+
+  override setv(attrs: Attrs, options?: HasProps.SetOptions): void {
+    if (!this._data_aliases.length) {
+      return super.setv(attrs, options)
+    }
+    const own: Attrs = {}, aliases: Attrs = {}
+    for (const [name, value] of Object.entries(attrs)) {
+      const target = this.property(name).obj === this.data ? aliases : own
+      target[name] = value
+    }
+    this.data.setv(aliases, options)
+    super.setv(own, options)
   }
 
   override connect_signals(): void {
@@ -1232,6 +1264,7 @@ export class ReactiveESM extends HTMLBox {
   static {
     this.prototype.default_view = ReactiveESMView
     this.define<ReactiveESM.Props>(({Any, Array, Bool, Nullable, Or, Ref, Str}) => ({
+      _data_aliases: [ Array(Str),        [] ],
       _defs:       [ Array(Any),          [] ],
       css_bundle:  [ Nullable(Str),     null ],
       bundle:      [ Nullable(Str),     null ],
