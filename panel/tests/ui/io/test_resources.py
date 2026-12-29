@@ -11,7 +11,8 @@ except ImportError:
     pytestmark = pytest.mark.skip("playwright not available")
 
 from panel.config import panel_extension as extension
-from panel.pane import Markdown
+from panel.layout import FloatPanel, GridStack
+from panel.pane import Markdown, Vizzu
 from panel.tests.util import _STYLESHEETS_SETTLED, serve_component, wait_until
 from panel.theme import DefaultTheme, Design, Inherit
 
@@ -46,6 +47,25 @@ def _failed_requests(page):
     page.on('response', lambda r: failed.append((r.status, r.url)) if r.status >= 400 else None)
     page.on('requestfailed', lambda r: failed.append(('failed', r.url)))
     return failed
+
+
+@pytest.mark.parametrize('path', ['/', '/foo/bar'])
+def test_bundle_preloads_requested_once(page, path):
+    def app():
+        extension('gridstack', 'floatpanel', 'vizzu')
+        grid = GridStack(width=500, height=300, ncols=1, nrows=1)
+        grid[0, 0] = Vizzu({'x': ['A', 'B'], 'y': [1, 2]}, config={'x': 'x', 'y': 'y'})
+        return FloatPanel(grid, width=550, height=400)
+
+    # Routing disables the HTTP cache shared by FloatPanel's global and shadow stylesheets.
+    page.context.unroute_all()
+    requests = []
+    page.on('request', lambda r: requests.append(r.url) if '.bundle.' in r.url or '.wasm' in r.url else None)
+    serve_component(page, {path: app}, suffix=path)
+    expect(page.locator('.grid-stack canvas')).to_be_visible()
+    links = page.locator('head link[rel=preload]').evaluate_all('links => links.map(link => link.href)')
+    assert len(links) == 6
+    assert sorted(requests) == sorted(links)
 
 
 def test_serve_page_on_nested_route(page):

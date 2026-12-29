@@ -103,6 +103,8 @@ install = { cmd = 'python -m pip install --no-deps --disable-pip-version-check -
 # recompiles on every JSX change for the `panel serve --dev` loop.
 build-ui = { cmd = 'panel compile panel.ui --file-loaders woff woff2', description = "Rebuild the panel.ui bundle" }
 watch-ui = { cmd = 'panel compile panel.ui --file-loaders woff woff2 --unminified --watch', description = "Rebuild the panel.ui bundle on every change" }
+# Rebuilds the components in ESM_COMPONENTS, e.g. `build-components vizzu --watch`
+build-components = { cmd = 'python scripts/build_components.py', description = "Rebuild the bundles of GridStack, Vizzu and other ESM components" }
 
 [feature.py312.dependencies]
 python = "3.12.*"

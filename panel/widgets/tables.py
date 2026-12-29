@@ -45,7 +45,7 @@ from ..util.dataframe import (
     ROW_INDEX, add_row_index, all_of, coerce_frame, column_names,
     column_to_numpy, concat_rows, drop_row_index, dtype_kind, evaluate_mask,
     filter_expr, frame_from_columns, has_index, header_filter_exprs,
-    indexed_column_data, is_date, is_indexless, is_scalar_filter,
+    indexed_column_data, is_date, is_indexless, is_missing, is_scalar_filter,
     numeric_header_filter, patch_rows, row_dict, row_position_array,
     row_positions, set_values, sort_frame, take_rows, to_column_data,
     to_narwhals,
@@ -108,23 +108,10 @@ def _convert_datetime_array_ignore_list(v):
         return convert_datetime_array(v)
     return v
 
-def _is_missing(value) -> bool:
-    if value is None:
-        return True
-    # pd.NA and pd.NaT can only exist once pandas was imported, and Tabulator
-    # must work on polars or pyarrow data without importing it.
-    pd = sys.modules.get('pandas')
-    if pd is not None and pd.api.types.is_scalar(value):
-        return bool(pd.isna(value))
-    try:
-        return bool(value != value)
-    except (TypeError, ValueError):
-        return False
-
 def _values_equal(a, b) -> bool:
     # A cleared cell may come back as NaN, None, NaT or pd.NA depending on
     # the dtype, and none of these compare equal to each other.
-    a_missing, b_missing = _is_missing(a), _is_missing(b)
+    a_missing, b_missing = is_missing(a), is_missing(b)
     if a_missing or b_missing:
         return a_missing and b_missing
     try:
@@ -1012,12 +999,16 @@ class BaseTable(ReactiveData, Widget):
             df, getattr(self, 'filters', []), getattr(self, 'header_filters', {}) or {}
         )
 
-    def _get_header_filters(self, df: pd.DataFrame) -> list[pd.Series | np.ndarray]:
+    def _get_header_filters(
+        self, df: pd.DataFrame, columns: Sequence[str] | None = None
+    ) -> list[pd.Series | np.ndarray]:
         filters = []
         header_filters = getattr(self, 'header_filters', None)
         filt_def = header_filters if isinstance(header_filters, dict) else {}
         for filt in getattr(self, 'filters', []):
             col_name = filt['field']
+            if columns is not None and col_name not in columns:
+                continue
             op = filt['type']
             val = filt['value']
             if col_name in df.columns:
@@ -2108,7 +2099,6 @@ class Tabulator(BaseTable):
         self._on_edit_callbacks = []
         self._on_click_callbacks = {}
         self._pending_edits = {}
-        self._moving_row = False
         super().__init__(value=value, **params)
         self._configuration = configuration
         self.param.watch(self._update_children, self._content_params)
@@ -2256,7 +2246,9 @@ class Tabulator(BaseTable):
 
             if indexed:
                 import pandas as pd
-                filters = self._get_header_filters(pd.DataFrame({event.column: [event.value]}))
+                filters = self._get_header_filters(
+                    pd.DataFrame({event.column: [event.value]}), columns=(event.column,)
+                )
             else:
                 filter_df = frame_from_columns({event.column: [event.value]}, self.value)
                 exprs = self._header_filter_exprs(filter_df)
@@ -2267,8 +2259,9 @@ class Tabulator(BaseTable):
             # row range _update_column assumes it is writing (the full
             # column, or - for remote pagination - the full current page).
             # Track it so the mask keeps it included.
-            if filters and not filters[0].any():
-                self._edited_indexes.append(idx)
+            if filters and any(not f.any() for f in filters):
+                if idx not in self._edited_indexes:
+                    self._edited_indexes.append(idx)
 
             # Firing on_edit is deferred to _update_column, which is where
             # this same edit's value actually lands in self.value once the
@@ -2332,11 +2325,7 @@ class Tabulator(BaseTable):
             unselectable = self._get_unselectable(new['selection'])
             new['selection'] = [iloc for iloc in new['selection'] if iloc not in unselectable]
             self.param.update(**new)
-        self._moving_row = True
-        try:
-            self.param.trigger('value')
-        finally:
-            self._moving_row = False
+        self.param.trigger('value')
         for name, ilocs in new.items():
             if ilocs != old[name]:
                 self.param.trigger(name)
@@ -2383,6 +2372,10 @@ class Tabulator(BaseTable):
                 # update to config
                 return
         model.configuration = self._get_configuration(model.columns)
+        if event.name == 'value':
+            model.editable = not self.disabled and not (
+                self.hierarchical and has_index(self.value) and self.value.index.nlevels > 1
+            )
 
     def _process_data(self, data):
         # Extending _process_data to cover the case when header filters are
@@ -2398,13 +2391,18 @@ class Tabulator(BaseTable):
 
         import pandas as pd
         df = pd.DataFrame(data)
+        if self.pagination == 'remote' and has_index(self._processed):
+            nrows = self.page_size or self.initial_page_size
+            start = (self.page - 1) * nrows
+            if len(df) == len(self._processed.iloc[start:start+nrows]):
+                return super()._process_data(data)
         filters = self._get_header_filters(df) if self.pagination == 'remote' else []
         if filters:
             mask = filters[0]
             for f in filters:
                 mask &= f
             if self._edited_indexes:
-                edited_mask = (df[self.value.index.name or 'index'].isin(self._edited_indexes))
+                edited_mask = df[self.value.index.name or 'index'].isin(self._edited_indexes)
                 mask = mask | edited_mask
             df = df[mask]
         data = {
@@ -2573,7 +2571,7 @@ class Tabulator(BaseTable):
 
     def _get_children(self):
         if self.row_content is None or self.value is None:
-            return {}, [], []
+            return {}, []
         df = self._processed
         if is_indexless(df):
             return self._get_indexless_children(df)
@@ -2599,23 +2597,21 @@ class Tabulator(BaseTable):
         else:
             expanded = []
             for i in self.expanded:
+                if i >= len(self.value):
+                    continue
                 idx = self.value.index[i]
-                if idx in self._indexed_children:
-                    child = self._indexed_children[idx]
-                else:
-                    child = self._get_row_content_panel(self.value.iloc[i])
                 try:
                     loc = df.index.get_loc(idx)
                 except KeyError:
                     continue
+                if idx in self._indexed_children:
+                    child = self._indexed_children[idx]
+                else:
+                    child = self._get_row_content_panel(self.value.iloc[i])
                 expanded.append(loc)
                 indexed_children[idx] = children[loc] = child
-        removed = [
-            child for idx, child in self._indexed_children.items()
-            if idx not in indexed_children
-        ]
         self._indexed_children = indexed_children
-        return children, removed, expanded
+        return children, expanded
 
     def _get_indexless_children(self, df):
         """
@@ -2643,23 +2639,17 @@ class Tabulator(BaseTable):
             expanded = []
             locs = {idx: i for i, idx in enumerate(positions)}
             for idx in self.expanded:
-                if idx >= len(self.value):
+                if idx not in locs:
                     continue
                 elif idx in self._indexed_children:
                     child = self._indexed_children[idx]
                 else:
                     child = self._get_row_content_panel(row_dict(self.value, idx))
-                if idx not in locs:
-                    continue
                 loc = locs[idx]
                 expanded.append(loc)
                 indexed_children[idx] = children[loc] = child
-        removed = [
-            child for idx, child in self._indexed_children.items()
-            if idx not in indexed_children
-        ]
         self._indexed_children = indexed_children
-        return children, removed, expanded
+        return children, expanded
 
     def _get_model_children(self, doc, root, parent, comm=None):
         ref = root.ref['id']
@@ -2674,21 +2664,28 @@ class Tabulator(BaseTable):
         return models
 
     def _update_children(self, *events):
-        page_event = all(e.name in ('page', 'page_size', 'pagination', 'sorters') for e in events)
-        if (page_event and self.pagination != 'remote'):
+        page_event = events and all(e.name in ('page', 'page_size', 'sorters') for e in events)
+        if page_event and self.pagination != 'remote':
             return
         for event in events:
-            if event.name == 'value' and self._indexes_changed(event.old, event.new):
-                self.expanded = []
-                self._indexed_children.clear()
+            if event.name == 'value' and event.type == 'triggered' and self._updating:
+                # _stream updates the children once it has processed the new rows
                 return
+            elif event.name == 'value' and self._indexes_changed(event.old, event.new):
+                self._indexed_children.clear()
+                self.expanded = []
             elif event.name == 'row_content':
                 self._indexed_children.clear()
-        self._child_panels, removed, expanded = self._get_children()
+        if not self._models:
+            return
+        old = self._child_panels
+        self._child_panels, expanded = self._get_children()
+        changed = self._child_panels != old
+        removed = set(old.values()) - set(self._child_panels.values())
         for ref, (m, _) in self._models.copy().items():
             msg = {'expanded': expanded}
-            if not self.embed_content or self._moving_row or any(e.name == 'row_content' for e in events):
-                root, doc, comm = state._views[ref][1:]
+            if changed and (view := self._get_live_view(ref)):
+                _, root, doc, comm = view
                 for child_panel in removed:
                     child_panel._cleanup(root)
                 msg['children'] = self._get_model_children(doc, root, m, comm)
@@ -2714,6 +2711,7 @@ class Tabulator(BaseTable):
         super()._stream(stream, rollover)
         self._update_style()
         self._update_selectable()
+        self._update_children()
 
     def stream(self, stream_value, rollover=None, reset_index=True, follow=True):
         for ref, (model, _) in self._models.copy().items():
@@ -2830,6 +2828,9 @@ class Tabulator(BaseTable):
         self._update_selected()
         self._update_style(recompute)
         self._update_selectable()
+        if not any(e.obj is self and e.name in self._content_params for e in events):
+            # Filters added with add_filter do not trigger _update_children
+            self._update_children()
 
     def _update_selectable(self):
         selectable = self._get_selectable()
@@ -2910,6 +2911,20 @@ class Tabulator(BaseTable):
                 self._processed.loc[index, column] = array
             else:
                 self._processed[column] = array
+        if remote and self.filters:
+            import pandas as pd
+            col_filters = self._get_header_filters(
+                pd.DataFrame({column: array}), columns=(column,)
+            )
+            if col_filters:
+                mask = np.ones(len(array), dtype=bool)
+                for f in col_filters:
+                    if hasattr(f, 'fillna'):
+                        f = f.fillna(False)
+                    mask &= np.asarray(f, dtype=bool)
+                for idx in index[~mask]:
+                    if idx not in self._edited_indexes:
+                        self._edited_indexes.append(idx)
         self._fire_pending_edits(column, index)
 
     def _map_indexes(self, indexes: list[int], existing: list[int] = [], add: bool = True) -> list[int]:
@@ -2999,7 +3014,9 @@ class Tabulator(BaseTable):
                 ]
         params = Reactive._process_param_change(self, params)
         if 'disabled' in params:
-            params['editable'] = not params.pop('disabled') and len(self.indexes) <= 1
+            params['editable'] = not params.pop('disabled') and not (
+                self.hierarchical and has_index(self.value) and self.value.index.nlevels > 1
+            )
         if 'frozen_rows' in params:
             length = self._length
             params['frozen_rows'] = [
@@ -3021,7 +3038,7 @@ class Tabulator(BaseTable):
         )
         model = super()._get_model(doc, root, parent, comm)
         root = root or model
-        self._child_panels, removed, expanded = self._get_children()
+        self._child_panels, expanded = self._get_children()
         model.expanded = expanded
         model.children = self._get_model_children(doc, root, parent, comm)
         self._link_props(model, ['page', 'sorters', 'expanded', 'filters', 'page_size'], doc, root, comm)
