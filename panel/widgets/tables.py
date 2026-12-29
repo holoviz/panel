@@ -1504,7 +1504,7 @@ class BaseTable(ReactiveData, Widget):
         Patch a Dataframe with a Dictionary of Columns.
         >>> value = pd.DataFrame({"x": [1, 2], "y": ["a", "b"]})
         >>> tabulator = Tabulator(value=value)
-        >>> patch_value = {"x": [(slice(2), (3,4))], "y": [(1,'d')]}
+        >>> patch_value = {"x": [(slice(0, 2), (3,4))], "y": [(1,'d')]}
         >>> tabulator.patch(patch_value)
         >>> tabulator.value.to_dict("list")
         {'x': [3, 4], 'y': ['a', 'd']}
