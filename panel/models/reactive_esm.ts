@@ -85,6 +85,12 @@ export function css_class_name(class_name: string): string {
   return class_name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase()
 }
 
+export function lifecycle_handlers(): Map<string, ((...args: any[]) => void)[]> {
+  return new Map([
+    ["update_layout", []], ["after_layout", []], ["after_render", []], ["resize", []], ["remove", []], ["mounted", []],
+  ])
+}
+
 export type ProxyTarget = Pick<ReactiveESMView,
   "model" | "accessed_properties" | "accessed_children" | "_lifecycle_handlers" | "_proxy_methods" |
   "on_event" | "remove_on_event" | "_dispatch_event"
@@ -295,14 +301,7 @@ export class ReactiveESMView extends HTMLBoxView {
   _child_callbacks: Map<string, ((new_views: UIElementView[]) => void)[]>
   _child_rendered: Map<UIElementView, boolean> = new Map()
   _event_handlers: ((data: unknown) => void)[] = []
-  _lifecycle_handlers: Map<string, ((...args: any[]) => void)[]> =  new Map([
-    ["update_layout", []],
-    ["after_layout", []],
-    ["after_render", []],
-    ["resize", []],
-    ["remove", []],
-    ["mounted", []],
-  ])
+  _lifecycle_handlers = lifecycle_handlers()
   _module_cache: Map<string, any>
   _rendered: boolean = false
   _stale_children: boolean = false

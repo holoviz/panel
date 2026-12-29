@@ -261,6 +261,10 @@ export class ReactComponentView extends ReactiveESMView {
     return root
   }
 
+  override user_stylesheets(): StyleSheetLike[] {
+    return this.hosts_children ? [] : super.user_stylesheets()
+  }
+
   protected override _apply_stylesheets(stylesheets: StyleSheetLike[]): void {
     const resolved_stylesheets = stylesheets.map((style) => isString(style) ? new InlineStyleSheet(style) : style)
     const root_view = this.root_view
@@ -879,7 +883,8 @@ function react_model_proxy(view: ProxyTarget, libs: ReactLibs, Child?: any): any
           }
           return use_model_state(React, react_proxy, prop, model, attr)
         }
-      } else if (name === "get_child" && target instanceof ReactComponentView && !target.hosts_children) {
+      } else if (name === "get_child" && target instanceof ReactComponentView) {
+        if (target.hosts_children) { return model_getter(target, "render_children") }
         return (child: string) => {
           const data_model = target.model.data
           const value = data_model.attributes[child]

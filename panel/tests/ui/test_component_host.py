@@ -175,6 +175,40 @@ def test_hosted_native_layout_and_scoped_styles(page, nesting):
     expect(rows.locator('strong').first).to_have_css('color', 'rgb(4, 5, 6)')
 
 
+def test_hosted_style_boundaries(page):
+    layout = HostedBox(items=[HTML('<span>inside</span>', css_classes=['inner'])],
+                       css_classes=['outer'], stylesheets=['.inner, span { border: 7px solid red }'])
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[layout], stylesheets=[
+            ':host { padding-top: 3px } section { border: 5px solid red } span { border: 9px solid red }'
+        ]))
+    expect(page.locator('section').first).to_have_css('border-top-width', '5px')
+    expect(page.locator('section').last).to_have_css('border-top-width', '0px')
+    expect(page.locator('.inner')).to_have_css('border-top-width', '0px')
+    expect(page.get_by_text('inside')).to_have_css('border-top-width', '0px')
+    expect(page.locator('section').first).to_have_css('display', 'flex')
+    assert page.evaluate('getComputedStyle(Bokeh.index.roots[0].el).paddingTop') == '3px'
+
+
+@pytest.mark.parametrize('embed', [False, True])
+def test_hosted_saved_root(page, tmp_path, embed):
+    class Layout(ReactComponent):
+        items = Children()
+        _constants = {'hostable': True}
+        _esm = """
+        export function render({model}) {
+          return <section>{model.get_child('items')}</section>
+        }
+        """
+
+    path = tmp_path / 'hosted.html'
+    with config.set(hosted=True, inline=True):
+        Layout(items=[Markdown('**Saved**')]).save(path, resources='inline', embed=embed)
+    page.goto(path.as_uri())
+    expect(page.locator('section [data-pn-host] strong')).to_have_text('Saved')
+    assert page.evaluate('Bokeh.index.roots[0].model.class_name') == 'Layout'
+
+
 def test_model_messages_and_unsubscribe(page, serve_host):
     counter = Counter()
     clicks = []

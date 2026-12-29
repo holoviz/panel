@@ -11,14 +11,14 @@ import {HostStyles, style_box} from "./host_styles"
 import {ReactiveHTML} from "./reactive_html"
 import {handle, layout, size_child} from "./component_host"
 import type {ChildOptions, ChildPlacement, ComponentHost} from "./component_host"
-import type {ReactComponentView, ReactLibs} from "./react_component"
-import {ReactiveESM, ReactiveESMView, css_class_name, model_getter, model_setter} from "./reactive_esm"
+import type {ReactComponent as ReactModel, ReactComponentView, ReactLibs} from "./react_component"
+import {ReactiveESM, ReactiveESMView, css_class_name, lifecycle_handlers, model_getter, model_setter} from "./reactive_esm"
 import type {ProxyTarget} from "./reactive_esm"
 
 type Host = ComponentHost<unknown>
 type Slot = {key: string, model: LayoutDOM}
 type NodeProps = {model: LayoutDOM, parent: Children, slot: string, options: ChildOptions}
-type ReactClass = typeof import("./react_component").ReactComponent
+type ReactClass = typeof ReactModel
 
 // A model may appear in multiple parents, properties or positions in one list.
 function slots(name: string, value: LayoutDOM | LayoutDOM[] | null): Slot[] {
@@ -41,7 +41,7 @@ function native(model: LayoutDOM): boolean {
   }
   if (model instanceof PanelColumn) {
     return !model.css_classes.some(cls => SCROLL_CLASSES.includes(cls)) && !model.view_latest &&
-      !model.auto_scroll_limit && !model.scroll_button_threshold && !model.scroll_position && model.scroll_index == null
+      model.auto_scroll_limit === 0 && model.scroll_button_threshold === 0 && model.scroll_position === 0 && model.scroll_index == null
   }
   return model.constructor === Row || model.constructor === Column || is_flex(model)
 }
@@ -79,13 +79,13 @@ class Children {
   }
 
   on_children_change(callback: () => void): () => void {
-    if (!this.listeners.size) { this.snapshot = this.child_elements() }
+    if (this.listeners.size === 0) { this.snapshot = this.child_elements() }
     this.listeners.add(callback)
     return () => this.listeners.delete(callback)
   }
 
   notify(): void {
-    if (!this.listeners.size || !this.children_ready()) { return }
+    if (this.listeners.size === 0 || !this.children_ready()) { return }
     const elements = this.child_elements()
     if (elements.length === this.snapshot.length && elements.every((el, i) => el === this.snapshot[i])) { return }
     this.snapshot = elements
@@ -156,9 +156,7 @@ class ComponentTarget implements ProxyTarget {
   accessed_properties: string[] = []
   accessed_children: string[] = []
   _proxy_methods = new Map()
-  _lifecycle_handlers = new Map<string, (() => void)[]>([
-    ["update_layout", []], ["after_layout", []], ["after_render", []], ["resize", []], ["remove", []], ["mounted", []],
-  ])
+  _lifecycle_handlers = lifecycle_handlers()
   events = new Set<(data: unknown) => void>()
 
   constructor(readonly model: ReactiveESM, readonly host: Host) {}
@@ -198,17 +196,21 @@ export class HostRenderer {
 
   // Keep the original ready promise pending while one commit starts more work.
   begin(): () => void {
-    if (!this.pending++) {
+    this.pending++
+    if (this.resolve == null) {
       this.view.track_mount(new Promise<void>(resolve => { this.resolve = resolve }))
     }
     let done = false
     return () => {
       if (done) { return }
       done = true
-      if (!--this.pending) {
-        this.resolve!()
+      if (--this.pending !== 0) { return }
+      queueMicrotask(() => {
+        if (this.pending !== 0 || this.resolve == null) { return }
+        this.resolve()
+        this.resolve = undefined
         if (!this.view.is_destroyed) { this.view.notify_finished() }
-      }
+      })
     }
   }
 
@@ -235,6 +237,14 @@ export class HostRenderer {
 
     this.Root = (props: any) => {
       use_children(children)
+      React.useLayoutEffect(() => {
+        const signal = view.model.properties.stylesheets.change
+        const install = () => sheets.install(view.style_root, view.model.root_node != null ? view.content_el : view.el, view.model)
+        let release = install()
+        const update = () => { release(); release = install() }
+        signal.connect(update)
+        return () => { signal.disconnect(update); release() }
+      }, [])
       React.useLayoutEffect(() => view.model_proxy.on("lifecycle:update_layout", () => {
         renderer.layout_callbacks.forEach(cb => cb())
       }), [])
@@ -252,7 +262,7 @@ export class HostRenderer {
         let island: UIElementView | undefined
         const done = renderer.begin()
         const size = () => { if (island != null) { size_child(island, sizing.current) } }
-        build_view(model, {parent: view}).then(async child => {
+        void build_view(model, {parent: view}).then(async child => {
           if (!active || view.is_destroyed) { child.remove(); return }
           island = child
           renderer.islands.set(child, {parent: parent.host, root: false})
@@ -291,7 +301,7 @@ export class HostRenderer {
           const current = ++generation
           target.clear()
           el.replaceChildren()
-          Promise.resolve(render({model: host.model, host, el, data: model.data})).then(out => {
+          void Promise.resolve(render({model: host.model, host, el, data: model.data})).then(out => {
             if (generation !== current) { return }
             if (out instanceof Element) { el.replaceChildren(out) }
             refresh()
@@ -325,7 +335,7 @@ export class HostRenderer {
     let next_id = 0
 
     function use_box(entry: Placement, {parent, slot, options, model}: NodeProps, extra?: CSSStyles) {
-      const bind = React.useCallback((el: HTMLElement) => {
+      const bind = React.useCallback((el: HTMLElement | null) => {
         if (el == null) { return }
         entry.el = el
         parent.elements.set(slot, el)
@@ -344,8 +354,7 @@ export class HostRenderer {
         entry.notify()
       })
       const classes = [...model.css_classes]
-      if (model instanceof ReactiveESM) { classes.push(css_class_name(model.class_name)) }
-      else { classes.push("bk-" + model.type.replaceAll(".", "-")) }
+      classes.push(model instanceof ReactiveESM ? css_class_name(model.class_name) : `bk-${model.type.replaceAll(".", "-")}`)
       return {ref: bind, className: classes.join(" "), "data-pn-host": ""}
     }
 
@@ -366,12 +375,14 @@ export class HostRenderer {
       if (model instanceof HTML) {
         return create("div", attrs, create(Markup, {model, text: model.text}))
       }
-      const children = entry.list().map(slot => entry.node(slot, flex ? {direction} : {}))
+      const children = entry.list().map(slot => entry.node(slot, flex != null ? {direction} : {}))
       if (is_flex(model)) {
         const data = model.data as any
-        const style = {display: "flex", flexWrap: data.flex_wrap, justifyContent: data.justify_content,
+        const style = {
+          display: "flex", flexWrap: data.flex_wrap, justifyContent: data.justify_content,
           flexDirection: data.flex_direction, alignContent: data.align_content, alignItems: data.align_items,
-          gap: data.gap, height: "100%"}
+          gap: data.gap, height: "100%",
+        }
         return create("div", attrs, create("div", {style, id: `flexbox-${model.id}`}, children))
       }
       return create("div", attrs, children)
@@ -419,7 +430,7 @@ export class HostRenderer {
       const host = entry.host
       const content = entry.portals == null ? mounted && create(render, {model: host.model, host}) :
         create(React.Fragment, null, create("div", {
-          ref: (el: HTMLElement) => { if (el != null) { entry.content = el } }, style: {width: "100%", height: "100%"},
+          ref: (el: HTMLElement | null) => { if (el != null) { entry.content = el } }, style: {width: "100%", height: "100%"},
         }), mounted && create(Script, {entry, target, render}))
       return create("div", attrs, content)
     }
@@ -437,7 +448,7 @@ export class HostRenderer {
       }, [model])
       const adapted = model instanceof ReactiveESM && model.data.esm_constants?.hostable === true &&
         (model instanceof ReactComponent ? model.root_node == null : model.default_view === ReactiveESMView && portal != null)
-      const pending = adapted && !model.compile_error && (model.resolved_module === undefined || !model.resolved_render_module)
+      const pending = adapted && model.compile_error == null && (model.resolved_module === undefined || !model.resolved_render_module)
       React.useLayoutEffect(() => {
         if (!pending) { return }
         const done = renderer.begin()
@@ -448,7 +459,7 @@ export class HostRenderer {
       if (pending) { return null }
       if (native(model)) { return create(Native, props) }
       if (!adapted || !model.resolved_module || (model instanceof ReactComponent &&
-          model.resolved_render_module?.default.React.useState !== React.useState)) {
+          (model.resolved_render_module?.default.React.useState !== React.useState || (model.usesMui && !libs.createCache)))) {
         return create(Island, props)
       }
       return create(Component, props)

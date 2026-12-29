@@ -11,6 +11,7 @@ function sizing(model: LayoutDOM): DOMBoxSizing {
   const {align, width, height, sizing_mode} = model
   let {width_policy, height_policy, aspect_ratio} = model
   switch (sizing_mode) {
+    case null: case "inherit": break
     case "fixed": width_policy = height_policy = "fixed"; break
     case "stretch_both": case "scale_both": width_policy = height_policy = "max"; break
     case "stretch_width": width_policy = "max"; break
@@ -18,7 +19,7 @@ function sizing(model: LayoutDOM): DOMBoxSizing {
     case "scale_width": width_policy = "max"; height_policy = "min"; break
     case "scale_height": width_policy = "min"; height_policy = "max"; break
   }
-  if (sizing_mode?.startsWith("scale_")) { aspect_ratio ??= "auto" }
+  if (sizing_mode?.startsWith("scale_") === true) { aspect_ratio ??= "auto" }
   const [halign, valign] = align === "auto" ? [] : Array.isArray(align) ? align : [align, align]
   return {width_policy, height_policy, width, height, halign, valign, aspect_ratio}
 }
@@ -26,7 +27,7 @@ function sizing(model: LayoutDOM): DOMBoxSizing {
 function px(value: number): string { return `${value}px` }
 
 function dimension(policy: string, value: number | null, margin: number): string {
-  if (policy === "max") { return margin ? `calc(100% - ${margin}px)` : "100%" }
+  if (policy === "max") { return margin !== 0 ? `calc(100% - ${margin}px)` : "100%" }
   if (policy === "min") { return "min-content" }
   return policy === "fit" || value == null ? "fit-content" : px(value)
 }
@@ -41,8 +42,8 @@ export function style_box(el: HTMLElement, model: LayoutDOM, {direction, style}:
     position: "relative", box_sizing: "border-box",
     width: dimension(x, width, left + right), height: dimension(y, height, top + bottom),
     min_width: min_width == null ? null : px(min_width), min_height: min_height == null ? null : px(min_height),
-    max_width: max_width != null ? px(max_width) : direction && x !== "fixed" ? "100%" : null,
-    max_height: max_height != null ? px(max_height) : direction && y !== "fixed" ? "100%" : null,
+    max_width: max_width != null ? px(max_width) : direction != null && x !== "fixed" ? "100%" : null,
+    max_height: max_height != null ? px(max_height) : direction != null && y !== "fixed" ? "100%" : null,
     "--pn-margin": margins.map(px).join(" "),
   }
   if (aspect_ratio != null) {
@@ -69,8 +70,10 @@ export function style_box(el: HTMLElement, model: LayoutDOM, {direction, style}:
 
 function scoped(css: string, selector: string): string {
   const scope = "CSSScopeRule" in window
+  const root = selector === ":host"
   const host = scope ? ":scope" : "&"
-  const body = css.replace(/:host\(/g, `${host}:is(`).replace(/:host\b/g, host)
+  const arg = root ? ":host" : ":is"
+  const body = css.replace(/:host(\()?/g, (_, open) => open ? `${host}${arg}(` : host)
   // These rules cannot live inside a style or scope rule.
   const outer: string[] = []
   let inner = body
@@ -79,12 +82,11 @@ function scoped(css: string, selector: string): string {
     sheet.replaceSync(body.replace(/@import\s+[^;]+;/gi, rule => { outer.push(rule); return "" }))
     const rules = []
     for (const rule of sheet.cssRules) {
-      if (/^@(font-face|(?:-webkit-)?keyframes|property)\b/i.test(rule.cssText)) { outer.push(rule.cssText) }
-      else { rules.push(rule.cssText) }
+      if (/^@(font-face|(?:-webkit-)?keyframes|property)\b/i.test(rule.cssText)) { outer.push(rule.cssText) } else { rules.push(rule.cssText) }
     }
     inner = rules.join("\n")
   }
-  const prefix = scope ? `@scope (${selector}) to (:scope [data-pn-host])` : selector
+  const prefix = scope ? `@scope (${selector}) to ([data-pn-host])` : selector
   return `${outer.join("\n")}\n${prefix} { ${inner} }`
 }
 
@@ -105,12 +107,13 @@ export class HostStyles {
       const url = source instanceof ImportedStyleSheet ? new URL(source.url, this.base).href : null
       const css = typeof source === "string" ? source : source instanceof InlineStyleSheet ? source.css :
         source instanceof StyleSheet ? "" : compose_stylesheet(source)
-      const key = url == null ? css : `url:${url}`
+      const shadow_host = root instanceof ShadowRoot && root.host === el
+      const key = (shadow_host ? "root:" : "child:") + (url ?? css)
       let sheet = this.sheets.get(key)
       if (sheet == null) {
         const id = `s${next_sheet++}`
         const style = document.createElement("style")
-        const selector = `[data-pn-css~="${id}"]`
+        const selector = shadow_host ? ":host" : `[data-pn-css~="${id}"]`
         sheet = {el: style, id, count: 0}
         this.sheets.set(key, sheet)
         root.append(style)
@@ -136,7 +139,7 @@ export class HostStyles {
     return () => {
       for (const key of keys) {
         const sheet = this.sheets.get(key)!
-        if (!--sheet.count) {
+        if (--sheet.count === 0) {
           this.sheets.delete(key)
           sheet.el.remove()
           sheet.done?.()

@@ -359,7 +359,9 @@ def test_hosted_react_requires_both_opt_ins(document):
     class Adapted(ReactWithChildren):
         _constants = {'hostable': True}
 
-    assert not Adapted().get_root(document).hosted
+    assert config.param.hosted.default is False
+    with config.set(hosted=False):
+        assert not Adapted().get_root(document).hosted
     with config.set(hosted=True):
         assert not ReactWithChildren().get_root(document).hosted
         component = Adapted(items=[Markdown('child')])
