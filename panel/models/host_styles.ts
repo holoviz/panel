@@ -39,8 +39,11 @@ const declaration = document.createElement("div").style
 const important = /\s*!\s*important\s*$/i
 const writer = {
   setProperty(key: string, value: string) {
-    if (important.test(value)) { declaration.setProperty(key, value.replace(important, ""), "important") }
-    else { declaration.setProperty(key, value) }
+    if (important.test(value)) {
+      declaration.setProperty(key, value.replace(important, ""), "important")
+    } else {
+      declaration.setProperty(key, value)
+    }
   },
   removeProperty: (key: string) => declaration.removeProperty(key),
 } as CSSStyleDeclaration
@@ -88,7 +91,7 @@ export function style_box(el: HTMLElement, previous: Record<string, string>, mod
   for (const key of declaration) {
     const value = declaration.getPropertyValue(key)
     const priority = declaration.getPropertyPriority(key)
-    const css = priority ? `${value} !important` : value
+    const css = priority !== "" ? `${value} !important` : value
     if (previous[key] !== css) {
       el.style.setProperty(key, value, priority)
       previous[key] = css
@@ -164,11 +167,15 @@ export class HostStyles {
       keys.push(key)
       ids.push(sheet.id)
     }
-    if (bundle) { install(imported ? "" : bundle, imported ? bundle : undefined) }
+    if (bundle != null && bundle !== "") { install(imported ? "" : bundle, imported ? bundle : undefined) }
     for (const source of model.stylesheets) {
-      if (source instanceof ImportedStyleSheet) { install("", source.url) }
-      else if (source instanceof InlineStyleSheet) { install(source.css) }
-      else if (!(source instanceof StyleSheet)) { install(typeof source === "string" ? source : compose_stylesheet(source)) }
+      if (source instanceof ImportedStyleSheet) {
+        install("", source.url)
+      } else if (source instanceof InlineStyleSheet) {
+        install(source.css)
+      } else if (!(source instanceof StyleSheet)) {
+        install(typeof source === "string" ? source : compose_stylesheet(source))
+      }
     }
     if (ids.length > 0) { el.dataset.pnCss = ids.join(" ") } else { delete el.dataset.pnCss }
     return () => {

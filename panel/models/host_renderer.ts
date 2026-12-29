@@ -394,9 +394,11 @@ export class HostRenderer {
       React.useLayoutEffect(() => sheets.install(view.style_root, entry.el, model, bundle, imported), [model.stylesheets, bundle, imported])
       React.useLayoutEffect(() => {
         style_box(entry.el, entry.styles, model, options, extra)
-      }, [entry, options, extra, model.align, model.width, model.height, model.width_policy, model.height_policy,
+      }, [
+        entry, options, extra, model.align, model.width, model.height, model.width_policy, model.height_policy,
         model.sizing_mode, model.aspect_ratio, model.margin, model.min_width, model.min_height, model.max_width,
-        model.max_height, model.styles, model.css_variables, model.visible])
+        model.max_height, model.styles, model.css_variables, model.visible,
+      ])
       React.useLayoutEffect(() => {
         parent.notify()
         entry.notify()

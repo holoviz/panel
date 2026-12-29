@@ -11,7 +11,9 @@ from panel.config import config
 from panel.custom import (
     AnyWidgetComponent, Child, Children, JSComponent, ReactComponent,
 )
-from panel.layout import Card, Column, FlexBox, Row
+from panel.layout import (
+    Card, Column, FlexBox, Row,
+)
 from panel.pane import HTML, Markdown
 from panel.tests.util import serve_component, wait_until
 
