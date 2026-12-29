@@ -56,6 +56,7 @@ class Children {
   listeners = new Set<() => void>()
   snapshot: HTMLElement[] = []
   portals?: Map<string, {el: HTMLElement, options: ChildOptions}>
+  finish_update?: () => void
 
   constructor(readonly renderer: HostRenderer, readonly model: LayoutDOM) {}
 
@@ -240,16 +241,31 @@ export class HostRenderer {
     children.host = view.host
     const portal = libs.createPortal ?? libs.react_dom?.createPortal
 
-    function use_children(entry: Children): void {
+    function use_children(entry: Children): number {
       const {model} = entry
-      const [, refresh] = React.useReducer((n: number) => n + 1, 0)
+      const [version, refresh] = React.useReducer((n: number) => n + 1, 0)
       React.useLayoutEffect(() => {
         if (!(model instanceof ReactiveESM)) { return }
         const signals = model.children.map((name: string) => model.data.property(name).change)
-        for (const signal of signals) { signal.connect(refresh) }
-        return () => { for (const signal of signals) { signal.disconnect(refresh) } }
-      }, [model])
-      React.useLayoutEffect(() => entry.notify())
+        const update = () => {
+          // Keep the root busy until the new portals have committed and started their mounts.
+          if (entry.portals != null && model.render_policy !== "manual") { entry.finish_update ??= renderer.begin() }
+          refresh()
+        }
+        for (const signal of signals) { signal.connect(update) }
+        return () => {
+          for (const signal of signals) { signal.disconnect(update) }
+          entry.finish_update?.()
+        }
+      }, [entry])
+      React.useLayoutEffect(() => {
+        if (entry.finish_update != null) {
+          entry.finish_update()
+          entry.finish_update = undefined
+        }
+        entry.notify()
+      })
+      return version
     }
 
     function use_mount(entry: Children, target: ProxyTarget, active: boolean): void {
@@ -330,35 +346,25 @@ export class HostRenderer {
       return create("div", {ref, className: "child-wrapper"})
     }
 
-    function Script({entry, target, render}: {entry: Placement, target: ComponentTarget, render: any}): any {
+    function Script({entry, target, render, version}: {entry: Placement, target: ComponentTarget, render: any, version: number}): any {
       const {model, host} = target
       const [, refresh] = React.useReducer((n: number) => n + 1, 0)
       React.useLayoutEffect(() => when_connected(host.content_el, host, () => {
-        let pending: (() => void) | undefined
+        let active = true
         const el = host.content_el
-        const run = () => {
-          pending?.()
-          const done = pending = renderer.begin()
-          target.clear()
-          el.replaceChildren()
-          void Promise.resolve().then(() => render({model: host.model, host, el, data: model.data})).then(out => {
-            if (pending !== done) { return }
-            if (out instanceof Element) { el.replaceChildren(out) }
-            refresh()
-            target.call("after_render")
-            target.call("mounted")
-            target.call("after_layout")
-          }).catch(error => console.error(error)).finally(done)
-        }
-        run()
-        const signals = model.render_policy === "manual" ? [] : model.children.map((name: string) => model.data.property(name).change)
-        for (const signal of signals) { signal.connect(run) }
-        return () => {
-          pending?.()
-          pending = undefined
-          for (const signal of signals) { signal.disconnect(run) }
-        }
-      }), [render])
+        const done = renderer.begin()
+        target.clear()
+        el.replaceChildren()
+        void Promise.resolve().then(() => render({model: host.model, host, el, data: model.data})).then(out => {
+          if (!active || entry.finish_update != null) { return }
+          if (out instanceof Element) { el.replaceChildren(out) }
+          refresh()
+          target.call("after_render")
+          target.call("mounted")
+          target.call("after_layout")
+        }).catch(error => console.error(error)).finally(done)
+        return () => { active = false; done() }
+      }), [render, version])
       const slots = entry.list()
       React.useLayoutEffect(() => {
         const live = new Set(slots.map(slot => slot.key))
@@ -497,7 +503,7 @@ export class HostRenderer {
           new Proxy(target, {get: model_getter, set: model_setter})})
         return [entry, target]
       }, [model])
-      use_children(entry)
+      const version = use_children(entry)
       const attrs = use_box(entry, props)
       const [mounted, mount] = React.useState(false)
       use_mount(entry, target, mounted && entry.portals == null)
@@ -523,7 +529,7 @@ export class HostRenderer {
       const content = entry.portals == null ? mounted && create(render, {model: host.model, host}) :
         create(React.Fragment, null, create("div", {
           ref: (el: HTMLElement | null) => { if (el != null) { entry.content = el } }, style: {width: "100%", height: "100%"},
-        }), mounted && create(Script, {entry, target, render}))
+        }), mounted && create(Script, {entry, target, render, version: model.render_policy === "manual" ? 0 : version}))
       return create("div", attrs, content)
     }
 

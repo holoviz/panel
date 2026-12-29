@@ -325,6 +325,30 @@ def test_hosted_lazy_resources(page):
     page.wait_for_function('Bokeh.documents[0].is_idle')
 
 
+def test_hosted_script_sees_added_children_after_render(page):
+    class Slot(JSComponent):
+        items = Children()
+        _constants = {'hostable': True}
+        _esm = """
+        export function render({model, host, el}) {
+          el.append(...host.render_children('items'))
+          model.on('after_render', () => {
+            el.dataset.children = `${host.children_ready()}:${host.child_elements('items').length}`
+          })
+        }
+        """
+
+    first = HTML('first')
+    slot = Slot(items=[first])
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[slot]))
+    content = page.locator('[data-children]')
+    expect(content).to_have_attribute('data-children', 'true:1')
+    slot.items = [first, HTML('second')]
+    expect(content.get_by_text('second')).to_be_visible()
+    expect(content).to_have_attribute('data-children', 'true:2')
+
+
 def test_hosted_async_script_waits_for_island(page):
     class Slot(JSComponent):
         items = Children()
