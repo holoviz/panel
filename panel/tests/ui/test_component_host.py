@@ -304,6 +304,40 @@ def test_hosted_lazy_resources(page):
     page.wait_for_function('Bokeh.documents[0].is_idle')
 
 
+def test_hosted_async_script_waits_for_island(page):
+    class Slot(JSComponent):
+        items = Children()
+        _constants = {'hostable': True}
+        _esm = """
+        export async function render({el, host}) {
+          await new Promise(resolve => window.finishSlot = resolve)
+          el.append(...host.render_children('items'))
+        }
+        """
+
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[Slot(items=[Counter()])]), wait=False)
+    page.wait_for_function('window.finishSlot != null')
+    assert not page.evaluate('Bokeh.index.roots[0].has_finished()')
+    assert not page.evaluate('Bokeh.documents[0].is_idle')
+    page.evaluate('window.finishSlot()')
+    page.wait_for_function('Bokeh.documents[0].is_idle')
+    assert page.evaluate('Bokeh.index.roots[0].child_views.length') == 1
+    expect(page.get_by_role('button')).to_have_text('Counter: 0')
+
+
+def test_hosted_script_error_leaves_siblings_mounted(page):
+    class Broken(JSComponent):
+        _constants = {'hostable': True}
+        _esm = "export function render() { throw new Error('script failed') }"
+
+    with config.set(hosted=True):
+        msgs, _ = serve_component(page, HostedBox(items=[Broken(), HTML('sibling')]), wait=False)
+    wait_until(lambda: any('script failed' in msg.text for msg in msgs), page)
+    page.wait_for_function('Bokeh.documents[0].is_idle', timeout=5000)
+    expect(page.get_by_text('sibling')).to_be_visible()
+
+
 def test_hosted_style_boundaries(page):
     layout = HostedBox(items=[HTML('<span>inside</span>', css_classes=['inner'])],
                        css_classes=['outer'], stylesheets=['.inner, span { border: 7px solid red }'])

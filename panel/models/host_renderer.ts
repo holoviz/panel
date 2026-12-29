@@ -319,27 +319,29 @@ export class HostRenderer {
     function Script({entry, target, render}: {entry: Placement, target: ComponentTarget, render: any}): any {
       const {model, host} = target
       const [, refresh] = React.useReducer((n: number) => n + 1, 0)
-      React.useEffect(() => when_connected(host.content_el, host, () => {
-        let generation = 0
+      React.useLayoutEffect(() => when_connected(host.content_el, host, () => {
+        let pending: (() => void) | undefined
         const el = host.content_el
         const run = () => {
-          const current = ++generation
+          pending?.()
+          const done = pending = renderer.begin()
           target.clear()
           el.replaceChildren()
-          void Promise.resolve(render({model: host.model, host, el, data: model.data})).then(out => {
-            if (generation !== current) { return }
+          void Promise.resolve().then(() => render({model: host.model, host, el, data: model.data})).then(out => {
+            if (pending !== done) { return }
             if (out instanceof Element) { el.replaceChildren(out) }
             refresh()
             target.call("after_render")
             target.call("mounted")
             target.call("after_layout")
-          })
+          }).catch(error => console.error(error)).finally(done)
         }
         run()
         const signals = model.render_policy === "manual" ? [] : model.children.map((name: string) => model.data.property(name).change)
         for (const signal of signals) { signal.connect(run) }
         return () => {
-          generation++
+          pending?.()
+          pending = undefined
           for (const signal of signals) { signal.disconnect(run) }
         }
       }), [render])
