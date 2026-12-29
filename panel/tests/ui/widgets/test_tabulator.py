@@ -24,12 +24,13 @@ from bokeh.transform import transform
 from playwright.sync_api import Error, expect
 
 from panel import extension
+from panel.custom import JSComponent
 from panel.depends import bind
 from panel.io.model import JSCode
 from panel.io.state import state
 from panel.layout.base import Column
 from panel.models.tabulator import _TABULATOR_THEMES_MAPPING
-from panel.pane import Markdown
+from panel.pane import HTML, Markdown
 from panel.tests.util import get_ctrl_modifier, serve_component, wait_until
 from panel.widgets import (
     Button, Select, Switch, Tabulator, TextInput,
@@ -2416,6 +2417,103 @@ def test_tabulator_row_content_expand_after_filtered(page, df_mixed, embed_conte
     expect(rows.nth(1).locator('.markdown')).to_have_text('Hello 2')
 
 
+def test_tabulator_content_embed_remote_pagination(page):
+    clicks = []
+    widget = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=True, pagination='remote', page_size=2,
+        row_content=lambda row: Button(label=f'Row {row.a}', on_click=lambda _: clicks.append(row.a)),
+    )
+
+    serve_component(page, widget)
+
+    page.locator('.tabulator-page', has_text='Next').click()
+    cells = page.locator('.tabulator-cell[tabulator-field="a"]')
+    expect(cells).to_have_text(['2', '3'])
+    page.locator('.tabulator-cell.pnx-expand').first.click()
+    page.locator('.row-content button').click()
+
+    wait_until(lambda: clicks == [2], page)
+
+
+@pytest.mark.parametrize('embed_content', [False, True])
+def test_tabulator_row_content_follows_filtered_row(page, embed_content):
+    widget = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=embed_content, expanded=[2],
+        row_content=lambda row: HTML('<input>'),
+    )
+
+    serve_component(page, widget)
+
+    page.locator('.row-content input').fill('typed')
+
+    widget.add_filter([2, 3], 'a')
+
+    rows = page.locator('.tabulator-row')
+    expect(rows).to_have_count(2)
+    # The content is moved rather than rendered again
+    expect(rows.nth(0).locator('.row-content input')).to_have_value('typed')
+    expect(page.locator('.row-content')).to_have_count(1)
+
+
+@pytest.mark.parametrize('embed_content', [False, True])
+def test_tabulator_row_content_replaced_before_it_is_drawn(page, embed_content):
+    widget = Tabulator(
+        pd.DataFrame({'a': range(4), 'b': 'x'}), embed_content=embed_content,
+        expanded=[0, 1, 2, 3], pagination='remote', page_size=2,
+        row_content=lambda row: f'Row {row.a}',
+    )
+
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    serve_component(page, widget)
+
+    contents = page.locator('.row-content')
+    expect(contents).to_have_text(['Row 0', 'Row 1'])
+
+    # Content is only drawn once the table itself has finished
+    hold = '() => { Object.values(Bokeh.index)[0]._table_finished = () => false }'
+    release = '() => { delete Object.values(Bokeh.index)[0]._table_finished }'
+
+    page.evaluate(hold)
+    widget.page = 2
+    expect(page.locator('.tabulator-cell[tabulator-field="a"]')).to_have_text(['2', '3'])
+    page.evaluate(release)
+    expect(contents).to_have_text(['Row 2', 'Row 3'])
+
+    # Replaces the rows but not their content
+    page.evaluate(hold)
+    for value in 'yz':
+        widget.value = widget.value.assign(b=value)
+        expect(page.locator('.tabulator-cell[tabulator-field="b"]')).to_have_text([value, value])
+    page.evaluate(release)
+    expect(contents).to_have_text(['Row 2', 'Row 3'])
+    assert errors == []
+
+
+def test_tabulator_row_content_custom_component(page):
+    class Detail(JSComponent):
+
+        text = param.String()
+
+        _esm = """
+        export function render({ model }) {
+          const el = document.createElement('div')
+          el.textContent = model.text
+          return el
+        }
+        """
+
+    widget = Tabulator(
+        pd.DataFrame({'a': range(3)}), row_content=lambda row: Detail(text=f'Row {row.a}')
+    )
+
+    serve_component(page, widget)
+
+    page.locator('.tabulator-cell.pnx-expand').nth(1).click()
+
+    expect(page.locator('.row-content')).to_have_text(['Row 1'])
+
+
 def test_tabulator_groups(page, df_mixed):
     widget = Tabulator(
         df_mixed,
@@ -3452,24 +3550,33 @@ def test_tabulator_sorters_from_client(page, df_mixed):
     assert widget.current_view.equals(expected_df_sorted)
 
 
-@pytest.mark.xfail(reason='See https://github.com/holoviz/panel/issues/3658')
-def test_tabulator_sorters_pagination_no_page_reset(page, df_mixed):
-    widget = Tabulator(df_mixed, pagination='remote', page_size=2)
+def test_tabulator_sorters_pagination_no_page_reset(page):
+    widget = Tabulator(
+        pd.DataFrame({'score': list(range(12, 0, -1))}),
+        pagination='remote', page_size=4, show_index=False,
+    )
 
     serve_component(page, widget)
 
-    page.locator('text="Next"').click()
+    active_page = page.locator('.tabulator-page.active')
+    cells = page.locator('.tabulator-row [tabulator-field="score"]')
+    page.locator('[aria-label="Show Page 2"]').click()
+    expect(cells).to_have_text(['8', '7', '6', '5'])
 
-    expect(page.locator('text="idx2"')).to_have_count(1)
-
-    widget.sorters = [{'field': 'float', 'dir': 'asc'}]
-
-    page.locator('.tabulator-col', has_text='index').locator('.tabulator-col-sorter').click()
-
-    # This fails, explicit timeout required
-    page.wait_for_timeout(500)
-    expect(page.locator('text="idx2"')).to_have_count(1, timeout=1000)
+    widget.sorters = [{'field': 'score', 'dir': 'asc'}]
+    expect(cells).to_have_text(['5', '6', '7', '8'])
+    expect(active_page).to_have_text('2')
     assert widget.page == 2
+
+    page.locator('.tabulator-col[tabulator-field="score"] .tabulator-col-sorter').click()
+    expect(cells).to_have_text(['8', '7', '6', '5'])
+    expect(active_page).to_have_text('2')
+    assert widget.page == 2
+
+    page.locator('[aria-label="Show Page 3"]').click()
+    expect(cells).to_have_text(['4', '3', '2', '1'])
+    expect(active_page).to_have_text('3')
+    assert widget.page == 3
 
 
 @pytest.mark.parametrize('pagination', ['remote', 'local'])

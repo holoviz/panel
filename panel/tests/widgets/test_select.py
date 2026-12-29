@@ -1,14 +1,15 @@
 import numpy as np
 import pandas as pd
+import param
 import pytest
 
 from panel.layout import Column, GridBox, Row
 from panel.pane import panel
 from panel.tests.util import mpl_available
 from panel.widgets import (
-    AutocompleteInput, ColorMap, CrossSelector, DiscreteSlider, MultiChoice,
-    MultiSelect, NestedSelect, RadioBoxGroup, RadioButtonGroup, Select,
-    ToggleGroup,
+    AutocompleteInput, CheckBoxGroup, CheckButtonGroup, ColorMap,
+    CrossSelector, DiscreteSlider, MultiChoice, MultiSelect, NestedSelect,
+    RadioBoxGroup, RadioButtonGroup, Select, ToggleGroup,
 )
 
 
@@ -1070,6 +1071,42 @@ def test_select_disabled_options_set_value_and_disabled_options(options, size, d
     assert widget.disabled_options == [10]
 
 
+@pytest.mark.parametrize('options', [
+    {'2024': pd.DataFrame({'a': [1, 2]}), '2025': pd.DataFrame({'a': [3, 4]})},
+    {'2024': np.array([1, 2]), '2025': np.array([3, 4])},
+], ids=['DataFrame', 'array'])
+def test_select_disabled_options_ambiguous_options(options, document, comm):
+    first, second = options.values()
+    select = Select(options=options, value=first, disabled_options=[second])
+
+    widget = select.get_root(document, comm=comm)
+
+    assert len(widget.disabled_options) == 1
+    assert widget.disabled_options[0] is second
+
+    with pytest.raises(ValueError, match='as it is a disabled option'):
+        Select(options=options, value=first, disabled_options=[second]).value = second
+
+    with pytest.raises(ValueError, match='Cannot set disabled_options'):
+        select.disabled_options = [first]
+
+    with pytest.raises(ValueError, match='All the options'):
+        Select(options=options, value=first, disabled_options=[second, first])
+
+    with pytest.raises(ValueError, match='as it is one of the disabled options'):
+        Select(options=options, value=second, disabled_options=[second])
+
+
+@pytest.mark.parametrize('options,invalid', [
+    ({'2024': pd.DataFrame({'a': [1, 2]}), '2025': pd.DataFrame({'a': [3, 4]})}, pd.DataFrame({'a': [5, 6]})),
+    ({'2024': np.array([1, 2]), '2025': np.array([3, 4])}, np.array([5, 6])),
+], ids=['DataFrame', 'array'])
+def test_select_disabled_options_ambiguous_non_existing(options, invalid):
+    first, _ = options.values()
+    with pytest.raises(ValueError, match='Cannot disable non existing options'):
+        Select(options=options, value=first, disabled_options=[invalid])
+
+
 def test_multi_select_from_list():
     select = MultiSelect.from_values(['A', 'B', 'A', 'B', 'C'])
 
@@ -1234,6 +1271,61 @@ def test_toggle_group_radio(document, comm):
         select.value = 'A'
         assert widget.active == 0
 
+
+
+class _ToggleParams(param.Parameterized):
+    single: param.Selector = param.Selector(default='b', objects=['a', 'b', 'c'])
+    multi = param.ListSelector(default=['b'], objects=['a', 'b', 'c'])
+
+
+@pytest.mark.parametrize(('widget_cls', 'kwargs', 'expected'), [
+    (RadioButtonGroup, {}, RadioButtonGroup),
+    (RadioBoxGroup, {}, RadioBoxGroup),
+    (ToggleGroup, {}, RadioButtonGroup),
+    (ToggleGroup, {'widget_type': 'button'}, RadioButtonGroup),
+    (ToggleGroup, {'widget_type': 'box'}, RadioBoxGroup),
+    (ToggleGroup, {'behavior': 'radio', 'widget_type': 'box'}, RadioBoxGroup),
+])
+def test_single_select_group_from_param_selector(widget_cls, kwargs, expected):
+    obj = _ToggleParams()
+    group = widget_cls.from_param(obj.param.single, **kwargs)
+
+    assert type(group) is expected
+    assert list(group.options) == ['a', 'b', 'c']
+    assert group.value == 'b'
+
+    group.value = 'c'
+    assert obj.single == 'c'
+    obj.single = 'a'
+    assert group.value == 'a'
+
+
+@pytest.mark.parametrize(('kwargs', 'expected'), [
+    ({}, CheckButtonGroup),
+    ({'widget_type': 'button'}, CheckButtonGroup),
+    ({'widget_type': 'box'}, CheckBoxGroup),
+    ({'behavior': 'check', 'widget_type': 'box'}, CheckBoxGroup),
+])
+def test_toggle_group_from_param_list_selector_builds_check_group(kwargs, expected):
+    obj = _ToggleParams()
+    group = ToggleGroup.from_param(obj.param.multi, **kwargs)
+
+    assert type(group) is expected
+    assert list(group.options) == ['a', 'b', 'c']
+    assert group.value == ['b']
+
+    group.value = ['a', 'c']
+    assert obj.multi == ['a', 'c']
+    obj.multi = ['c']
+    assert group.value == ['c']
+
+
+def test_toggle_group_from_param_validates_arguments():
+    obj = _ToggleParams()
+    with pytest.raises(ValueError, match='widget_type'):
+        ToggleGroup.from_param(obj.param.single, widget_type='switch')
+    with pytest.raises(ValueError, match='behavior'):
+        ToggleGroup.from_param(obj.param.single, behavior='toggle')
 
 def test_cross_select_constructor():
     cross_select = CrossSelector(options=['A', 'B', 'C', 1, 2, 3], value=['A', 1], size=5)
