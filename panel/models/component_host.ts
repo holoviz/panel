@@ -135,11 +135,13 @@ export function size_child(view: UIElementView, options: ChildOptions): void {
 }
 
 function apply_size(view: UIElementView, {direction, style}: ChildOptions): void {
-  if (direction == null) {
-    view.parent_style.replace(":host", style ?? {})
-  } else {
+  if (direction != null) {
     view.parent_style.replace(":host", flex_style(view.box_sizing(), direction))
     if (style != null) { view.parent_style.append(":host", style) }
+  } else if (style != null) {
+    view.parent_style.replace(":host", style)
+  } else {
+    view.parent_style.clear()
   }
 }
 

@@ -338,9 +338,32 @@ def test_hosted_script_error_leaves_siblings_mounted(page):
     expect(page.get_by_text('sibling')).to_be_visible()
 
 
+def test_hosted_island_style_updates(page):
+    class Layout(HostedBox):
+        _esm = """
+        export function render({host}) {
+          const [width, setWidth] = React.useState(3)
+          const options = width ? {direction: 'row', style: {border: width + 'px solid red'}} : {}
+          return <><button onClick={() => setWidth(width === 3 ? 9 : 0)}>Resize</button>
+            {host.render_children('items', options)}</>
+        }
+        """
+
+    with config.set(hosted=True):
+        serve_component(page, Layout(items=[Counter(css_classes=['island'])]))
+    island = page.locator('.island')
+    button = page.get_by_role('button', name='Resize')
+    expect(island).to_have_css('border-top-width', '3px')
+    button.click()
+    expect(island).to_have_css('border-top-width', '9px')
+    button.click()
+    expect(island).to_have_css('border-top-width', '0px')
+
+
 def test_hosted_style_boundaries(page):
-    layout = HostedBox(items=[HTML('<span>inside</span>', css_classes=['inner'])],
-                       css_classes=['outer'], stylesheets=['.inner, span { border: 7px solid red }'])
+    island = Counter(css_classes=['island'])
+    layout = HostedBox(items=[HTML('<span>inside</span>', css_classes=['inner']), island],
+                       css_classes=['outer'], stylesheets=['.inner, .island, span { border: 7px solid red }'])
     with config.set(hosted=True):
         serve_component(page, HostedBox(items=[layout], stylesheets=[
             ':host { padding-top: 3px } section { border: 5px solid red } span { border: 9px solid red }'
@@ -348,6 +371,7 @@ def test_hosted_style_boundaries(page):
     expect(page.locator('section').first).to_have_css('border-top-width', '5px')
     expect(page.locator('section').last).to_have_css('border-top-width', '0px')
     expect(page.locator('.inner')).to_have_css('border-top-width', '0px')
+    expect(page.locator('.island')).to_have_css('border-top-width', '0px')
     expect(page.get_by_text('inside')).to_have_css('border-top-width', '0px')
     expect(page.locator('section').first).to_have_css('display', 'flex')
     assert page.evaluate('getComputedStyle(Bokeh.index.roots[0].el).paddingTop') == '3px'

@@ -281,7 +281,11 @@ export class HostRenderer {
     function Island({model, parent, slot, options}: NodeProps): any {
       const ref = React.useRef(null)
       const sizing = React.useRef(options)
-      sizing.current = options
+      const resize = React.useRef(null)
+      React.useLayoutEffect(() => {
+        sizing.current = options
+        resize.current?.()
+      }, [options])
       React.useLayoutEffect(() => when_connected(ref.current, parent.host, () => {
         let active = true
         let island: UIElementView | undefined
@@ -291,6 +295,7 @@ export class HostRenderer {
           if (!active || view.is_destroyed) { child.remove(); return }
           island = child
           renderer.islands.set(child, parent.placement(options))
+          resize.current = size
           renderer.layout_callbacks.add(size)
           view.observe_island(child, true)
           parent.elements.set(slot, child.el)
@@ -306,6 +311,7 @@ export class HostRenderer {
           active = false
           done()
           if (island == null) { return }
+          resize.current = null
           renderer.layout_callbacks.delete(size)
           renderer.islands.delete(island)
           parent.elements.delete(slot)

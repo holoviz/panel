@@ -92,7 +92,7 @@ function scoped(css: string, selector: string): string {
     }
     inner = rules.join("\n")
   }
-  const prefix = scope ? `@scope (${selector}) to ([data-pn-host])` : selector
+  const prefix = scope ? `@scope (${selector}) to ([data-pn-host], .child-wrapper)` : selector
   return `${outer.join("\n")}\n${prefix} { ${inner} }`
 }
 
