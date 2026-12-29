@@ -11,13 +11,16 @@ import type * as p from "@bokehjs/core/properties"
 import {difference} from "@bokehjs/core/util/array"
 import {assert} from "@bokehjs/core/util/assert"
 import {isArray, isString} from "@bokehjs/core/util/types"
-import type {UIElementView} from "@bokehjs/models/ui/ui_element"
+import type {LayoutDOM} from "@bokehjs/models/layouts/layout_dom"
+import type {UIElement, UIElementView} from "@bokehjs/models/ui/ui_element"
 import type {Transform} from "sucrase"
 
 import {release_subscriptions, resolve_property} from "./component_host"
+import {HostRenderer} from "./host_renderer"
+import type {ProxyTarget} from "./reactive_esm"
 import {discard_if_removed} from "./layout"
 import {
-  ReactiveESM, ReactiveESMView, model_getter, model_setter,
+  ReactiveESM, ReactiveESMView, css_class_name, model_getter, model_setter,
 } from "./reactive_esm"
 
 export class HostedStyleSheet extends InlineStyleSheet {
@@ -98,6 +101,7 @@ export class ReactComponentView extends ReactiveESMView {
   declare style_cache: HTMLHeadElement
   model_getter = model_getter
   model_setter = model_setter
+  renderer?: HostRenderer
   react_root: any = null
   mounted: boolean = false
 
@@ -116,7 +120,36 @@ export class ReactComponentView extends ReactiveESMView {
   }
 
   get use_shadow_dom(): boolean {
-    return this.model.use_shadow_dom || !(this.parent instanceof ReactComponentView)
+    return this.model.use_shadow_dom || !(this.parent instanceof ReactComponentView) || this.parent.hosts_children
+  }
+
+  override get hosts_children(): boolean {
+    return this.model.hosted && this.use_shadow_dom
+  }
+
+  override get child_models(): LayoutDOM[] {
+    return this.hosts_children ? this.child_views.map(view => view.model as LayoutDOM) : super.child_models
+  }
+
+  override get child_views(): UIElementView[] {
+    return this.hosts_children ? [...this.renderer?.islands.keys() ?? []] : super.child_views
+  }
+
+  override get_child_view(model: UIElement): UIElementView | undefined {
+    return this.hosts_children ? this.child_views.find(child => child.model === model) : super.get_child_view(model)
+  }
+
+  track_mount(pending: Promise<void>): void {
+    this._await_ready(pending)
+  }
+
+  observe_island(view: UIElementView, observe: boolean): void {
+    if (observe) {
+      this._resize_observer.observe(view.el, {box: "border-box"})
+    } else {
+      this._resize_observer.unobserve(view.el)
+      this._child_rendered.delete(view)
+    }
   }
 
   override render_esm(): void {
@@ -321,6 +354,7 @@ export class ReactComponentView extends ReactiveESMView {
   override get emotion_cache() { return this.root_view.mui_cache ?? null }
 
   override async build_child_views(): Promise<UIElementView[]> { // TODO BuildResult<UIElement>
+    if (this.hosts_children) { return [] }
     const build_fn = this.model.use_shadow_dom ? build_views_no_remove : build_views
     const {created, removed} = await build_fn(this._child_views, this.child_models, {parent: this})
 
@@ -388,7 +422,7 @@ export class ReactComponentView extends ReactiveESMView {
   }
 
   override has_finished(): boolean {
-    return super.has_finished() && this._rendered
+    return super.has_finished() && this._rendered && !this.renderer?.pending
   }
 
   patch_container(container: HTMLDivElement): void {
@@ -424,9 +458,10 @@ export class ReactComponentView extends ReactiveESMView {
   }
 }
 
-type ReactLibs = {
+export type ReactLibs = {
   React: any
   createRoot: any
+  createPortal?: any
   flushSync?: any
   react_dom?: any
   createCache?: any
@@ -439,17 +474,17 @@ function react_libs_code(mui: boolean): string {
   if (mui) {
     return `
 import * as React from "react"
-import { flushSync } from "react-dom"
+import { flushSync, createPortal } from "react-dom"
 import { createRoot } from "react-dom/client"
 import createCache from "@emotion/cache"
 import { CacheProvider } from "@emotion/react"
-export default {React, createRoot, flushSync, createCache, CacheProvider}`
+export default {React, createRoot, flushSync, createPortal, createCache, CacheProvider}`
   }
   return `
 import * as React from "react"
-import { flushSync } from "react-dom"
+import { flushSync, createPortal } from "react-dom"
 import { createRoot } from "react-dom/client"
-export default {React, createRoot, flushSync}`
+export default {React, createRoot, flushSync, createPortal}`
 }
 
 type ReactWrappers = {
@@ -756,20 +791,16 @@ function define_component(React: any, ErrorBoundary: any, createCache: any, Cach
 
     render() {
       const {view} = this.props
-      let rendered = React.createElement(view.render_fn, this.props)
+      let rendered = React.createElement(view.renderer?.Root ?? view.render_fn, this.props)
       if (view.model.dev) {
         rendered = React.createElement(ErrorBoundary, {view}, rendered)
       }
-      if (CacheProvider != null && rendered && (view.parent?.react_root === undefined || view.model.use_shadow_dom)) {
+      if (CacheProvider != null && rendered && view.use_shadow_dom) {
         rendered = React.createElement(CacheProvider, {value: view.mui_cache}, rendered)
       }
       return rendered
     }
   }
-}
-
-function css_class_name(class_name: string): string {
-  return class_name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase()
 }
 
 // A repeated model shares one view, whose element can only be mounted once.
@@ -829,14 +860,13 @@ function use_event_state(React: any, react_proxy: any, prop: string, model: any,
   return [count, setCount]
 }
 
-function react_model_proxy(view: ReactComponentView, libs: ReactLibs, Child: any): any {
+function react_model_proxy(view: ProxyTarget, libs: ReactLibs, Child?: any): any {
   const {React} = libs
   const react_proxy: any = new Proxy(view, {
-    get(target: ReactComponentView, name: string) {
+    get(target: ProxyTarget, name: string) {
       if (name === "useMount") {
         return (callback: () => void) => React.useEffect(() => {
-          target.model_proxy.on("lifecycle:mounted", callback)
-          return () => target.model_proxy.off("lifecycle:mounted", callback)
+          return react_proxy.on("lifecycle:mounted", callback)
         }, [])
       } else if (name === "useState") {
         return (prop: string) => {
@@ -849,7 +879,7 @@ function react_model_proxy(view: ReactComponentView, libs: ReactLibs, Child: any
           }
           return use_model_state(React, react_proxy, prop, model, attr)
         }
-      } else if (name === "get_child") {
+      } else if (name === "get_child" && target instanceof ReactComponentView && !target.hosts_children) {
         return (child: string) => {
           const data_model = target.model.data
           const value = data_model.attributes[child]
@@ -1001,7 +1031,12 @@ function render_react(view: ReactComponentView, libs: ReactLibs): any {
   if (view.is_destroyed) {
     return null
   }
-  if (uses_emotion(libs) && view.container != null) {
+  if (view.hosts_children) {
+    view.renderer = new HostRenderer(view, libs, ReactComponent, target => react_model_proxy(target, libs))
+    view.hosted_children = view.renderer.children
+    view.child_placement = (_, island) => view.renderer?.islands.get(island)
+  }
+  if (uses_emotion(libs) && view.use_shadow_dom && view.container != null) {
     view.setup_style_cache()
   }
   const {React, createRoot} = libs
@@ -1010,7 +1045,7 @@ function render_react(view: ReactComponentView, libs: ReactLibs): any {
   view.host_model = react_model_proxy(view, libs, Child)
   const props = {view, host: view.host, model: view.host_model, data: view.model.data, el: view.container}
   const rendered = React.createElement(Component, {...props, key: view_key(view)})
-  if (!view.model.use_shadow_dom && ((view.parent as any)?.react_root !== undefined)) {
+  if (!view.use_shadow_dom) {
     return rendered
   }
   let container
@@ -1037,6 +1072,7 @@ export namespace ReactComponent {
   export type Attrs = p.AttrsOf<Props>
 
   export type Props = ReactiveESM.Props & {
+    hosted: p.Property<boolean>
     root_node: p.Property<string | null>
     use_shadow_dom: p.Property<boolean>
   }
@@ -1079,7 +1115,7 @@ export class ReactComponent extends ReactiveESM {
       } else {
         libs = (await this._import_source(react_libs_code(this.usesMui))).default
       }
-      return {default: {render: (view: ReactComponentView) => render_react(view, libs)}}
+      return {default: {React: libs.React, render: (view: ReactComponentView) => render_react(view, libs)}}
     })
   }
 
@@ -1101,6 +1137,7 @@ ${compiled}`
   static {
     this.prototype.default_view = ReactComponentView
     this.define<ReactComponent.Props>(({Bool, Nullable, Str}) => ({
+      hosted:     [ Bool, false ],
       root_node:  [ Nullable(Str), null ],
       use_shadow_dom:   [ Bool,    true ],
     }))

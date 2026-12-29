@@ -164,6 +164,10 @@ class _config(_base_config):
     global_loading_spinner = param.Boolean(default=False, doc="""
         Whether to add a global loading spinner for the whole application.""")
 
+    hosted = param.Boolean(default=False, doc="""
+        Allow adapted React components to render their children in a shared
+        React root. Components opt in with _constants = {'hostable': True}.""")
+
     lazy_resources = param.Boolean(default=True, doc="""
         Whether components load the external libraries they need on demand
         if they were not already declared with pn.extension. Disabling this

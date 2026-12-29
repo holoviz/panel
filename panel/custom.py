@@ -1200,7 +1200,7 @@ class ReactComponent(ReactiveESM):
         imports = cls._importmap.get('imports', {})
         exports: dict[str, list[str | tuple[str, ...]]] = {
             "react": ["*React"],
-            "react-dom": [("flushSync",)],
+            "react-dom": [("flushSync",), ("createPortal",)],
             "react-dom/client": [("createRoot",)]
         }
         if any('@mui' in v for v in imports.values()):
@@ -1254,6 +1254,8 @@ class ReactComponent(ReactiveESM):
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         props = super()._get_properties(doc)
+        if config.hosted and self._constants.get('hostable') is True:
+            props['hosted'] = True
         props['use_shadow_dom'] = self.use_shadow_dom
         return props
 
@@ -1316,6 +1318,7 @@ class AnyWidgetComponent(ReactComponent):
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         props = super()._get_properties(doc)
+        props.pop('hosted', None)
         del props['use_shadow_dom']
         return props
 

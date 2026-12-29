@@ -74,7 +74,7 @@ export interface ComponentHost<Output = HTMLElement> {
   on_children_change(callback: () => void): Unsubscribe
 }
 
-function layout(model: LayoutDOM): ComponentLayout {
+export function layout(model: LayoutDOM): ComponentLayout {
   return Object.fromEntries(layout_keys.map(key => [key, model[key]])) as ComponentLayout
 }
 
@@ -96,7 +96,7 @@ export function get_property(model: UIElement, path: string) {
   return prop == null ? target?.[name] : prop.is_unset ? undefined : prop.get_value()
 }
 
-function handle(model: UIElement): ChildHandle {
+export function handle(model: UIElement): ChildHandle {
   const child = model as ReactiveESM
   return {
     id: child.id,
@@ -108,7 +108,7 @@ function handle(model: UIElement): ChildHandle {
 
 const child_options = new WeakMap<UIElementView, ChildOptions>()
 
-function size_child(view: UIElementView, options: ChildOptions): void {
+export function size_child(view: UIElementView, options: ChildOptions): void {
   // The parent is not laid out again when a component resizes itself or any
   // child changes its alignment.
   if (!child_options.has(view) && view instanceof LayoutDOMView) {
@@ -204,7 +204,7 @@ class ViewHost implements ComponentHost<unknown> {
 
   get #placement() {
     const {parent, model} = this.#view
-    return parent instanceof LayoutDOMView && is_component(parent) ? parent.child_placement?.(model.id) : undefined
+    return parent instanceof LayoutDOMView && is_component(parent) ? parent.child_placement?.(model.id, this.#view) : undefined
   }
 
   get parent(): ComponentHost<unknown> | null {
@@ -271,7 +271,10 @@ class ViewHost implements ComponentHost<unknown> {
 
   invalidate_layout(): void { this.#view.invalidate_layout() }
 
+  get #hosted() { return is_component(this.#view) ? this.#view.hosted_children : undefined }
+
   has_child(host: ComponentHost<unknown>): boolean {
+    if (this.#hosted != null) { return this.#hosted.has_child(host) }
     return host instanceof ViewHost && this.#view.child_views.includes(host.#view)
   }
 
@@ -292,6 +295,7 @@ class ViewHost implements ComponentHost<unknown> {
   }
 
   child_elements(name?: string): HTMLElement[] {
+    if (this.#hosted != null) { return this.#hosted.child_elements(name) }
     const view = this.#view
     if (name == null) {
       return view.child_views.map(child => child.el)
@@ -310,6 +314,7 @@ class ViewHost implements ComponentHost<unknown> {
   }
 
   children_ready(): boolean {
+    if (this.#hosted != null) { return this.#hosted.children_ready() }
     const view = this.#view
     return !view.is_destroyed && view.child_views.length === view.child_models.length
   }
@@ -319,6 +324,7 @@ class ViewHost implements ComponentHost<unknown> {
       return () => {}
     }
     const listener = () => callback()
+    if (this.#hosted != null) { return this.#subscribe(this.#hosted.on_children_change(listener)) }
     const view = this.#view
     if (is_component(view)) {
       const callbacks = view.child_changes ??= new Set()
@@ -341,6 +347,7 @@ class ViewHost implements ComponentHost<unknown> {
   }
 
   render_children(name: string, options: ChildOptions = {}): unknown {
+    if (this.#hosted != null) { return this.#hosted.render_children(name, options) }
     const view = this.#view
     if (!is_component(view)) {
       return undefined

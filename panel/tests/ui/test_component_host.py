@@ -7,6 +7,7 @@ pytest.importorskip('playwright')
 
 from playwright.sync_api import expect
 
+from panel.config import config
 from panel.custom import (
     AnyWidgetComponent, Child, Children, JSComponent, ReactComponent,
 )
@@ -71,6 +72,79 @@ class Box(ReactComponent):
       </section>
     }
     """
+
+
+class HostedBox(Box):
+    _constants = {'hostable': True}
+
+
+def test_hosted_placements_keep_independent_state(page):
+    class Button(ReactComponent):
+        value = param.Integer()
+        _constants = {'hostable': True}
+        _esm = """
+        export function render({model, host, view}) {
+          const [count, setCount] = React.useState(0)
+          const [value, setValue] = model.useState('value')
+          const inline = host.shares_style_root && !view && host.parent.has_child(host)
+          return <button onClick={() => {setCount(count + 1); setValue(v => v + 1)}}>
+            {String(inline)}:{count}:{value}
+          </button>
+        }
+        """
+
+    child = Button()
+    first = HostedBox(items=[child, child])
+    second = HostedBox(items=[child])
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[first, second]))
+    buttons = page.get_by_role('button')
+    expect(buttons).to_have_text(['true:0:0'] * 3)
+    assert page.evaluate('Bokeh.index.roots[0].child_views.length') == 0
+    assert buttons.evaluate_all('els => new Set(els.map(el => el.parentNode.id)).size') == 3
+    buttons.last.click()
+    expect(buttons).to_have_text(['true:0:1', 'true:0:1', 'true:1:1'])
+    wait_until(lambda: child.value == 1, page)
+    first.items = []
+    expect(buttons).to_have_text(['true:1:1'])
+    child.value = 2
+    expect(buttons).to_have_text(['true:1:2'])
+
+
+def test_hosted_js_slots_and_unadapted_islands(page):
+    class Slot(JSComponent):
+        items = Children()
+        _constants = {'hostable': True}
+        _esm = """
+        export function render({model, host, el}) {
+          el.dataset.shared = host.shares_style_root
+          el.append(...model.get_child('items'))
+          model.on('msg', msg => el.dataset.message = msg)
+        }
+        """
+
+    class Legacy(ReactComponent):
+        _esm = """
+        export function render({view, host}) {
+          return <span>{view.model.class_name}:{host.parent.model.kind}</span>
+        }
+        """
+
+    counter = Counter()
+    slot = Slot(items=[counter, Legacy(), counter])
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[slot]))
+    content = page.locator('[data-shared=true]')
+    expect(content.get_by_text('Legacy:Slot')).to_be_visible()
+    buttons = content.get_by_role('button')
+    expect(buttons).to_have_count(2)
+    buttons.first.click()
+    expect(buttons).to_have_text(['Counter: 2', 'Counter: 2'])
+    slot.items = [counter]
+    expect(buttons).to_have_count(1)
+    slot._send_msg('updated')
+    expect(content).to_have_attribute('data-message', 'updated')
+    assert page.evaluate('Bokeh.index.roots[0].child_views.length') == 1
 
 
 def test_model_messages_and_unsubscribe(page, serve_host):
