@@ -1,8 +1,12 @@
 import builtins
 import gc
 import os
+import shutil
+import subprocess
 import sys
 import weakref
+
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -64,6 +68,27 @@ def test_py_component_cleanup(document, comm):
 
     assert not spy._models
     assert not spy._view__._models
+
+
+def test_component_host_types(tmp_path):
+    """Consumers can type cleanup callbacks using only Panel's public entry point."""
+    panel = Path(__file__).resolve().parents[1]
+    tsc = panel / 'node_modules/typescript/bin/tsc'
+    entry = panel / 'dist/lib/index'
+    if not (shutil.which('node') and tsc.exists() and entry.with_suffix('.d.ts').exists()):
+        pytest.skip('Requires a local Panel TypeScript build')
+    consumer = tmp_path / 'consumer.ts'
+    consumer.write_text(f"""
+        import type {{ComponentHost, ComponentModel, Unsubscribe}} from '{entry.as_posix()}'
+        declare const host: ComponentHost
+        declare const model: ComponentModel
+        const stops: Unsubscribe[] = [
+          host.on('connection_lost', () => {{}}), host.on_children_change(() => {{}}),
+          model.on('change', () => {{}}),
+        ]
+        stops.forEach(stop => stop())
+    """)
+    subprocess.run(['node', tsc, '--noEmit', '--strict', '--skipLibCheck', consumer], check=True)
 
 
 def test_mounted_documents(document):
