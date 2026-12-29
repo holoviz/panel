@@ -542,8 +542,11 @@ export class HostRenderer {
         (model instanceof ReactComponent ? model.root_node == null : model.default_view === ReactiveESMView && portal != null)
       const compiled = adapted ? model.compiled_module : null
       const [settled, settle] = React.useState(null)
+      // A shim alone is already loaded by the module import. Keep ready portal children synchronous.
+      const spec = adapted ? model.external_resources : null
+      const resources = (spec?.libs?.length ?? 0) > 0 || (spec?.css?.length ?? 0) > 0
       const pending = adapted && compiled != null && model.compile_error == null && settled?.compiled !== compiled &&
-        (model.external_resources != null || model.resolved_module === undefined ||
+        (resources || model.resolved_module === undefined ||
           (model.resolved_module != null && model.resolved_render_module == null))
       React.useLayoutEffect(() => {
         if (!pending) { return }

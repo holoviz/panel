@@ -576,7 +576,8 @@ def test_children_and_layout(page, serve_host):
     expect(page.locator('body')).to_have_attribute('data-removed', removed)
 
 
-def test_repeated_child_ready(page, serve_host):
+@pytest.mark.parametrize('hosted', [False, True])
+def test_repeated_child_ready(page, serve_host, hosted):
     class Slot(JSComponent):
         items = Children()
         _esm = """
@@ -589,7 +590,13 @@ def test_repeated_child_ready(page, serve_host):
         """
 
     child = Counter()
-    serve_host(Slot(items=[child, child]))
+    component = Slot(items=[child, child])
+    if hosted:
+        component._constants = child._constants = {'hostable': True}
+        with config.set(hosted=True):
+            serve_component(page, HostedBox(items=[component]))
+    else:
+        serve_host(component)
     slot = page.locator('[data-repeated=true]')
     expect(slot).to_have_attribute('data-ready', 'true')
     expect(slot.get_by_role('button', name='Counter: 0').first).to_be_visible()
