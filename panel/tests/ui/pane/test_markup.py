@@ -8,6 +8,7 @@ import pytest
 
 pytest.importorskip("playwright")
 
+from bokeh.models import Div
 from playwright.sync_api import expect
 
 from panel.config import config
@@ -283,6 +284,23 @@ def test_markdown_pane_stream_emoji(page):
 
     expect(page.locator('.markdown p')).to_have_text('Hi 😀 there 🎉🎉 bold 👍 end')
     expect(page.locator('.markdown strong')).to_have_text('bold')
+
+
+def test_html_stream_without_view(page):
+    html = HTML(text='Start')
+    # A model referenced only through tags has no view.
+    serve_component(page, Div(text='Parent', tags=[html]))
+    doc = html.document
+    model = f"Bokeh.documents[0].get_model_by_id('{html.id}')"
+
+    def append(suffix, start):
+        doc.callbacks.send_event(HTMLStreamEvent(model=html, patch=suffix, start=start))
+
+    doc.add_next_tick_callback(lambda: append(' continued', 5))
+    wait_until(lambda: page.evaluate(f'{model}.stream_text') == 'Start continued', page)
+    page.evaluate(f"{model}.text = 'New'")
+    doc.add_next_tick_callback(lambda: append(' text', 3))
+    wait_until(lambda: page.evaluate(f'{model}.stream_text') == 'New text', page)
 
 
 def test_html_pane_stream_events_applied_in_order(page):

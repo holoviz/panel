@@ -310,7 +310,6 @@ export class HTMLView extends PanelMarkupView {
 
     const {text, visible, events} = this.model.properties
     this.on_change(text, () => {
-      this.model.reset_stream()
       this._dirty = null
       const html = this.process_tex()
       this.set_html(html)
@@ -327,7 +326,6 @@ export class HTMLView extends PanelMarkupView {
       this._setup_event_listeners()
     })
 
-    this.model.on_event(HTMLStreamEvent, (event: HTMLStreamEvent) => this.model.apply_stream(event))
     this.connect(this.model.streamed, (start: number) => {
       this._dirty = Math.min(this._dirty ?? start, start)
       if (this._frame == null) {
@@ -589,6 +587,12 @@ export class HTML extends Markup {
 
   constructor(attrs?: Partial<HTML.Attrs>) {
     super(attrs)
+  }
+
+  override connect_signals(): void {
+    super.connect_signals()
+    this.on_event(HTMLStreamEvent, (event) => this.apply_stream(event))
+    this.connect(this.properties.text.change, () => this.reset_stream())
   }
 
   get stream_text(): string {
