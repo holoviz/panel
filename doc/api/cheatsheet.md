@@ -42,7 +42,34 @@ All of Panel's documentation is built from Jupyter notebooks that you can explor
 
 #### ``pn.extension()``
 
-> The Panel extension loads BokehJS, any custom models required, and optionally additional custom JS and CSS in Jupyter notebook environments. It also allows passing any [`pn.config`](../api/config.md) variables.
+Call `pn.extension()` before displaying Panel objects in a notebook. It sets up communication with Python and loads BokehJS and Panel's resources. In notebooks and served apps, keyword arguments set [`pn.config`](config.md) options. For example, `pn.extension('vtk', sizing_mode='stretch_width')` sets the sizing mode even if you leave out `'vtk'`.
+
+Panel loads bundled components when you display them. In a served app using server or CDN resources, naming a bundle also tells the browser to start fetching it while the page loads. These preload links don't apply to notebooks or inline exports.
+
+| Bundle name | Components | Additional files preloaded |
+| --- | --- | --- |
+| `deckgl` | DeckGL | CSS |
+| `echarts` | ECharts, Gauge | |
+| `filedropper` | FileDropper | CSS |
+| `floatpanel` | FloatPanel | CSS |
+| `gridstack` | GridStack | CSS |
+| `perspective` | Perspective | WebAssembly |
+| `swipe` | Swipe | |
+| `terminal` | Terminal, Textual, Debugger | CSS |
+| `vizzu` | Vizzu | WebAssembly |
+| `vtk` | VTK, VTKJS, VTKVolume | |
+
+`floatpanel` and `gridstack` also import their Python layout modules.
+
+Other names have different effects:
+
+- `plotly`, `vega`, `tabulator`, `jsoneditor`, `codeeditor`, `texteditor` and `modal` load the models and resources for Plotly, Vega, Tabulator, JSONEditor, CodeEditor, TextEditor and the classic Modal up front. By default these libraries can also load on demand. The older `ace` name imports the same model as `codeeditor`, but use `codeeditor` to include Ace up front in a served app.
+- `bokeh-tables` includes Bokeh's table models, for example if a callback will add a classic DataFrame widget. Tabulator doesn't use them.
+- `katex` and `mathjax` load math renderers. The LaTeX pane uses KaTeX unless only MathJax is loaded or you set `renderer` explicitly.
+- `ipywidgets` registers the models needed to serve ipywidgets and adds Font Awesome. In a notebook Panel normally uses the notebook's own ipywidget renderer.
+- `notifications` enables notifications, as does `notifications=True`.
+
+See [Control when resources load](../how_to/performance/resources.md) for inline exports and custom components.
 
 #### ``pn.ipywidget()``
 
