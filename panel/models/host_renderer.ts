@@ -476,6 +476,15 @@ export class HostRenderer {
       return create("div", {ref, style: {width: "100%", height: "100%"}})
     }
 
+    const targets = new WeakMap<Element, ComponentTarget>()
+    const observer = new ResizeObserver(entries => {
+      for (const {target: el} of entries) {
+        const target = targets.get(el)
+        target?.call("resize")
+        target?.call("after_layout")
+      }
+    })
+
     function Component(props: NodeProps & {model: ReactiveESM}): any {
       const {model, parent} = props
       const [entry, target]: [Placement, ComponentTarget] = React.useMemo(() => {
@@ -494,11 +503,12 @@ export class HostRenderer {
         model._event_views.add(target)
         const layout = () => target.call("update_layout")
         renderer.layout_callbacks.add(layout)
-        const observer = new ResizeObserver(() => { target.call("resize"); target.call("after_layout") })
+        targets.set(entry.el, target)
         observer.observe(entry.el)
         mount(true)
         return () => {
-          observer.disconnect()
+          observer.unobserve(entry.el)
+          targets.delete(entry.el)
           renderer.layout_callbacks.delete(layout)
           model._event_views.delete(target)
           target.call("remove")

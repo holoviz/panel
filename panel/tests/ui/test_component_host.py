@@ -451,6 +451,38 @@ def test_hosted_bundle_needing_emotion_gets_own_cache(page):
     assert page.evaluate('Bokeh.index.roots[0].child_views.length') == 1
 
 
+def test_hosted_shared_resize_observer(page):
+    page.add_init_script("""
+      window.hostObservers = new Set()
+      const observe = ResizeObserver.prototype.observe
+      ResizeObserver.prototype.observe = function(el, options) {
+        if (el.hasAttribute('data-pn-host')) window.hostObservers.add(this)
+        observe.call(this, el, options)
+      }
+    """)
+
+    class Meter(HostedBox):
+        _esm = """
+        export function render({model, host}) {
+          React.useLayoutEffect(() => model.on('resize', () => {
+            host.host_el.dataset.measured = host.host_el.offsetWidth
+          }), [])
+          return <span>meter</span>
+        }
+        """
+
+    first, second = Meter(width=100), Meter(width=150)
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[first, second]))
+    boxes = page.locator('[data-pn-host]')
+    expect(boxes.first).to_have_attribute('data-measured', '100')
+    expect(boxes.last).to_have_attribute('data-measured', '150')
+    first.width = 120
+    expect(boxes.first).to_have_attribute('data-measured', '120')
+    expect(boxes.last).to_have_attribute('data-measured', '150')
+    assert page.evaluate('window.hostObservers.size') == 1
+
+
 def test_hosted_style_boundaries(page):
     island = Counter(css_classes=['island'])
     layout = HostedBox(items=[HTML('<span>inside</span>', css_classes=['inner']), island],
