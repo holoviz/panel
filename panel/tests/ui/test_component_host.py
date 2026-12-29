@@ -11,7 +11,7 @@ from panel.config import config
 from panel.custom import (
     AnyWidgetComponent, Child, Children, JSComponent, ReactComponent,
 )
-from panel.layout import Column, Row
+from panel.layout import Card, Column, Row
 from panel.pane import HTML, Markdown
 from panel.tests.util import serve_component, wait_until
 
@@ -173,6 +173,19 @@ def test_hosted_native_layout_and_scoped_styles(page, nesting):
       model.stylesheets = ['strong { color: rgb(4, 5, 6) }']
     }""")
     expect(rows.locator('strong').first).to_have_css('color', 'rgb(4, 5, 6)')
+
+
+def test_hosted_layout_keeps_specialized_views(page):
+    pane = Markdown('Start', enable_streaming=True)
+    layout = Column(pane, Card('Details', title='Section', collapsed=True))
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[layout]))
+    expect(page.get_by_text('Section')).to_be_visible()
+    assert page.evaluate('Bokeh.index.roots[0].child_views.map(v => v.model.type.split(".").pop())') == ['Card']
+    pane.object += ' and **end**'
+    expect(page.locator('.markdown strong')).to_have_text('end')
+    page.get_by_text('Section').click()
+    expect(page.get_by_text('Details')).to_be_visible()
 
 
 def test_hosted_style_boundaries(page):

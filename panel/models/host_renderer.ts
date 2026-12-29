@@ -2,6 +2,7 @@ import type {CSSStyles} from "@bokehjs/core/css"
 import {Column} from "@bokehjs/models/layouts/column"
 import {Row} from "@bokehjs/models/layouts/row"
 import {build_view} from "@bokehjs/core/build_views"
+import {is_equal} from "@bokehjs/core/util/eq"
 import type {LayoutDOM} from "@bokehjs/models/layouts/layout_dom"
 import type {UIElementView} from "@bokehjs/models/ui/ui_element"
 
@@ -40,7 +41,7 @@ function native(model: LayoutDOM): boolean {
     return Object.keys(model.events).length === 0 && (model.disable_math || !TEX_DELIMITERS.test(model.text))
   }
   if (model instanceof PanelColumn) {
-    return !model.css_classes.some(cls => SCROLL_CLASSES.includes(cls)) && !model.view_latest &&
+    return model.constructor === PanelColumn && !model.css_classes.some(cls => SCROLL_CLASSES.includes(cls)) && !model.view_latest &&
       model.auto_scroll_limit === 0 && model.scroll_button_threshold === 0 && model.scroll_position === 0 && model.scroll_index == null
   }
   return model.constructor === Row || model.constructor === Column || is_flex(model)
@@ -97,18 +98,23 @@ class Children {
     return libs.React.createElement(Node, {key, id: model.id, slot: key, parent: this, model, options})
   }
 
+  portal(key: string) {
+    let target = this.portals!.get(key)
+    if (target == null) {
+      const el = document.createElement("div")
+      el.style.display = "contents"
+      target = {el, options: {}}
+      this.portals!.set(key, target)
+    }
+    return target
+  }
+
   render_children(name: string, options: ChildOptions = {}): any {
     const {model} = this
     if (!(model instanceof ReactiveESM) || !model.children.includes(name)) { return undefined }
     const nodes = this.list(name).map(slot => {
       if (this.portals == null) { return this.node(slot, options) }
-      let portal = this.portals.get(slot.key)
-      if (portal == null) {
-        const el = document.createElement("div")
-        el.style.display = "contents"
-        portal = {el, options}
-        this.portals.set(slot.key, portal)
-      }
+      const portal = this.portal(slot.key)
       portal.options = options
       return portal.el
     })
@@ -318,14 +324,15 @@ export class HostRenderer {
           for (const signal of signals) { signal.disconnect(run) }
         }
       }), [render])
-      const children = entry.list().map(slot => {
-        let target = entry.portals!.get(slot.key)
-        if (target == null) {
-          const el = document.createElement("div")
-          el.style.display = "contents"
-          target = {el, options: {}}
-          entry.portals!.set(slot.key, target)
+      const slots = entry.list()
+      React.useLayoutEffect(() => {
+        const live = new Set(slots.map(slot => slot.key))
+        for (const key of entry.portals!.keys()) {
+          if (!live.has(key)) { entry.portals!.delete(key) }
         }
+      })
+      const children = slots.map(slot => {
+        const target = entry.portal(slot.key)
         return portal(entry.node(slot, target.options), target.el, slot.key)
       })
       return create(React.Fragment, null, ...children)
@@ -349,9 +356,10 @@ export class HostRenderer {
       }, [entry])
       React.useLayoutEffect(() => sheets.install(view.style_root, entry.el, model), [model.stylesheets])
       React.useLayoutEffect(() => {
-        style_box(entry.el, model, options, extra)
+        const clear = style_box(entry.el, model, options, extra)
         parent.notify()
         entry.notify()
+        return clear
       })
       const classes = [...model.css_classes]
       classes.push(model instanceof ReactiveESM ? css_class_name(model.class_name) : `bk-${model.type.replaceAll(".", "-")}`)
@@ -463,6 +471,7 @@ export class HostRenderer {
         return create(Island, props)
       }
       return create(Component, props)
-    })
+    }, (a: NodeProps, b: NodeProps) => a.model === b.model && a.parent === b.parent &&
+      a.slot === b.slot && is_equal(a.options, b.options))
   }
 }

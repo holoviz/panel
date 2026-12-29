@@ -32,7 +32,9 @@ function dimension(policy: string, value: number | null, margin: number): string
   return policy === "fit" || value == null ? "fit-content" : px(value)
 }
 
-export function style_box(el: HTMLElement, model: LayoutDOM, {direction, style}: ChildOptions, extra?: CSSStyles): void {
+const declaration = document.createElement("div").style
+
+export function style_box(el: HTMLElement, model: LayoutDOM, {direction, style}: ChildOptions, extra?: CSSStyles): () => void {
   const box = sizing(model)
   const {width_policy: x, height_policy: y, width, height, aspect_ratio} = box
   const {margin, min_width, min_height, max_width, max_height} = model
@@ -59,13 +61,16 @@ export function style_box(el: HTMLElement, model: LayoutDOM, {direction, style}:
     const {align_self, ...flex} = flex_style(box, direction)
     Object.assign(styles, flex, {"--pn-align": align_self ?? "auto"})
   }
-  el.style.cssText = ""
-  apply_styles(el.style, Object.assign(styles, extra, style))
-  apply_styles(el.style, model.styles)
+  declaration.cssText = ""
+  apply_styles(declaration, Object.assign(styles, extra, style))
+  apply_styles(declaration, model.styles)
   for (const [key, value] of entries(model.css_variables)) {
-    if (typeof value === "string") { el.style.setProperty(`--${key}`, value) }
+    if (typeof value === "string") { declaration.setProperty(`--${key}`, value) }
   }
-  if (!model.visible) { el.style.display = "none" }
+  if (!model.visible) { declaration.display = "none" }
+  const keys = [...declaration]
+  for (const key of keys) { el.style.setProperty(key, declaration.getPropertyValue(key)) }
+  return () => { for (const key of keys) { el.style.removeProperty(key) } }
 }
 
 function scoped(css: string, selector: string): string {
@@ -73,7 +78,7 @@ function scoped(css: string, selector: string): string {
   const root = selector === ":host"
   const host = scope ? ":scope" : "&"
   const arg = root ? ":host" : ":is"
-  const body = css.replace(/:host(\()?/g, (_, open) => open ? `${host}${arg}(` : host)
+  const body = css.replace(/:host\b(\()?/g, (_, open) => open != null ? `${host}${arg}(` : host)
   // These rules cannot live inside a style or scope rule.
   const outer: string[] = []
   let inner = body
