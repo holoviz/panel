@@ -114,6 +114,20 @@ def test_gridspec_clone():
     assert gspec.param.values() == clone.param.values()
 
 
+@pytest.mark.parametrize('layout', [GridSpec, GridStack])
+def test_gridspec_clone_override_nrows_ncols(layout):
+    grid = layout()
+    grid[0, 0] = 'A'
+    grid[1, 1:3] = 'B'
+    assert (grid.nrows, grid.ncols) == (2, 3)
+
+    clone = grid.clone(nrows=4, ncols=6)
+
+    assert (clone.nrows, clone.ncols) == (4, 6)
+    clone = grid.clone(ncols=6)
+    assert (clone.nrows, clone.ncols) == (2, 6)
+
+
 def test_gridspec_slice_setitem():
     div = Div()
     gspec = GridSpec()
