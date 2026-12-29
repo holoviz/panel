@@ -35,7 +35,17 @@ function dimension(policy: string, value: number | null, margin: number): string
 
 const declaration = document.createElement("div").style
 
-export function style_box(el: HTMLElement, model: LayoutDOM, {direction, style}: ChildOptions, extra?: CSSStyles): () => void {
+// CSSOM rejects a priority embedded in the value passed to setProperty.
+const important = /\s*!\s*important\s*$/i
+const writer = {
+  setProperty(key: string, value: string) {
+    if (important.test(value)) { declaration.setProperty(key, value.replace(important, ""), "important") }
+    else { declaration.setProperty(key, value) }
+  },
+  removeProperty: (key: string) => declaration.removeProperty(key),
+} as CSSStyleDeclaration
+
+export function style_box(el: HTMLElement, previous: Record<string, string>, model: LayoutDOM, {direction, style}: ChildOptions, extra?: CSSStyles): void {
   const box = sizing(model)
   const {width_policy: x, height_policy: y, width, height, aspect_ratio} = box
   const {margin, min_width, min_height, max_width, max_height} = model
@@ -63,15 +73,27 @@ export function style_box(el: HTMLElement, model: LayoutDOM, {direction, style}:
     Object.assign(styles, flex, {"--pn-align": align_self ?? "auto"})
   }
   declaration.cssText = ""
-  apply_styles(declaration, Object.assign(styles, extra, style))
-  apply_styles(declaration, model.styles)
+  apply_styles(writer, Object.assign(styles, extra, style))
+  apply_styles(writer, model.styles)
   for (const [key, value] of entries(model.css_variables)) {
     if (typeof value === "string") { declaration.setProperty(`--${key}`, value) }
   }
   if (!model.visible) { declaration.display = "none" }
-  const keys = [...declaration]
-  for (const key of keys) { el.style.setProperty(key, declaration.getPropertyValue(key)) }
-  return () => { for (const key of keys) { el.style.removeProperty(key) } }
+  for (const key in previous) {
+    if (declaration.getPropertyValue(key) === "") {
+      el.style.removeProperty(key)
+      delete previous[key]
+    }
+  }
+  for (const key of declaration) {
+    const value = declaration.getPropertyValue(key)
+    const priority = declaration.getPropertyPriority(key)
+    const css = priority ? `${value} !important` : value
+    if (previous[key] !== css) {
+      el.style.setProperty(key, value, priority)
+      previous[key] = css
+    }
+  }
 }
 
 function scoped(css: string, selector: string): string {
@@ -148,7 +170,7 @@ export class HostStyles {
       else if (source instanceof InlineStyleSheet) { install(source.css) }
       else if (!(source instanceof StyleSheet)) { install(typeof source === "string" ? source : compose_stylesheet(source)) }
     }
-    el.dataset.pnCss = ids.join(" ")
+    if (ids.length > 0) { el.dataset.pnCss = ids.join(" ") } else { delete el.dataset.pnCss }
     return () => {
       for (const key of keys) {
         const sheet = this.sheets.get(key)!

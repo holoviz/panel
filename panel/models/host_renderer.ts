@@ -131,6 +131,7 @@ class Children {
 class Placement extends Children {
   el: HTMLElement
   content?: HTMLElement
+  styles: Record<string, string> = {}
 
   constructor(renderer: HostRenderer, model: LayoutDOM, placement: ChildPlacement) {
     super(renderer, model)
@@ -385,10 +386,13 @@ export class HostRenderer {
       const imported = model instanceof ReactiveESM && model.bundle === "url"
       React.useLayoutEffect(() => sheets.install(view.style_root, entry.el, model, bundle, imported), [model.stylesheets, bundle, imported])
       React.useLayoutEffect(() => {
-        const clear = style_box(entry.el, model, options, extra)
+        style_box(entry.el, entry.styles, model, options, extra)
+      }, [entry, options, extra, model.align, model.width, model.height, model.width_policy, model.height_policy,
+        model.sizing_mode, model.aspect_ratio, model.margin, model.min_width, model.min_height, model.max_width,
+        model.max_height, model.styles, model.css_variables, model.visible])
+      React.useLayoutEffect(() => {
         parent.notify()
         entry.notify()
-        return clear
       })
       const classes = [...model.css_classes]
       classes.push(model instanceof ReactiveESM ? css_class_name(model.class_name) : `bk-${model.type.replaceAll(".", "-")}`)

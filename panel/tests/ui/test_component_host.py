@@ -360,6 +360,39 @@ def test_hosted_island_style_updates(page):
     expect(island).to_have_css('border-top-width', '0px')
 
 
+def test_hosted_style_priority(page):
+    pane = HTML('important', styles={'color': 'rgb(7, 8, 9) !important'})
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[pane]))
+    box = page.locator('[data-pn-host]')
+    expect(box).to_have_css('color', 'rgb(7, 8, 9)')
+    assert box.evaluate("el => el.style.getPropertyPriority('color')") == 'important'
+    pane.styles = {'color': 'red'}
+    expect(box).to_have_css('color', 'rgb(255, 0, 0)')
+    assert box.evaluate("el => el.style.getPropertyPriority('color')") == ''
+
+
+def test_hosted_preserves_component_styles(page):
+    class Styled(HostedBox):
+        _esm = """
+        export function render({host}) {
+          React.useLayoutEffect(() => { host.host_el.style.position = 'sticky' }, [])
+          return <span>styled</span>
+        }
+        """
+
+    styled = Styled()
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[styled]))
+    box = page.locator('[data-pn-host]')
+    expect(box).to_have_css('position', 'sticky')
+    styled.width = 123
+    expect(box).to_have_css('width', '123px')
+    expect(box).to_have_css('position', 'sticky')
+    box.evaluate('el => Bokeh.index.roots[0].model.data.items[0].stylesheets = []')
+    expect(page.locator('[data-pn-host][data-pn-css]')).to_have_count(0)
+
+
 def test_hosted_style_boundaries(page):
     island = Counter(css_classes=['island'])
     layout = HostedBox(items=[HTML('<span>inside</span>', css_classes=['inner']), island],
