@@ -24,7 +24,11 @@ Finally, if a 'png' file extension is specified, the exported plot will be rende
 pane.save('test.png')
 ```
 
-By default Panel uses the backend Bokeh would choose, i.e. the one set with the `BOKEH_EXPORT_BACKEND` environment variable, otherwise Selenium if it is installed and Playwright if it is not. To pick one explicitly, use `pane.save('test.png', backend='playwright')` instead.
+By default Panel uses the backend Bokeh would choose, i.e. the one set with the `BOKEH_EXPORT_BACKEND` environment variable, otherwise Selenium if it is installed and Playwright if it is not. Pass `backend` to pick one explicitly:
+
+```python
+pane.save('test.png', backend='playwright')
+```
 
 ## Customize the favicon
 

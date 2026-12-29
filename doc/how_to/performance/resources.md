@@ -97,15 +97,15 @@ A custom component declares its resources as class attributes and gets on-demand
 ```python
 import panel as pn
 
-class Confetti(pn.custom.JSComponent):
+class Toast(pn.custom.JSComponent):
 
-    __javascript__ = ['https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js']
-
-    __js_skip__ = {'confetti': __javascript__}
+    __javascript__ = ['https://cdn.jsdelivr.net/npm/notyf@3/notyf.min.js']
+    __css__ = ['https://cdn.jsdelivr.net/npm/notyf@3/notyf.min.css']
+    __js_skip__ = {'Notyf': __javascript__}
 
     _esm = """
     export function render() {
-      confetti()
+      new Notyf().success("Ready!")
     }
     """
 ```
