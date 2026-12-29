@@ -444,9 +444,9 @@ class GridSpec(Panel):
         Cloned GridSpec object
         """
         p = dict({p: getattr(self, p) for p in self.param}, **params)
-        if not self._cols_fixed:
+        if not self._cols_fixed and 'ncols' not in params:
             del p['ncols']
-        if not self._rows_fixed:
+        if not self._rows_fixed and 'nrows' not in params:
             del p['nrows']
         return type(self)(**p)
 
