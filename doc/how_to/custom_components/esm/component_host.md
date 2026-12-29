@@ -86,6 +86,8 @@ Click either button. The two placements share one model, but each keeps its own 
 
 Panel keeps the original document root. Inside it, Panel can render plain rows, columns, Markdown and HTML directly. Components without the marker, components that load another copy of React, and specialized layouts such as cards keep their own views. A `JSComponent` can opt in to share the root as a child, but it doesn't start a React root itself.
 
+A transparent wrapper that hosts a single child can call `host.render_children('object', {root: true})` at the React root. This passes the wrapper's parent and root status to the child without replacing the document model. Omit this option for ordinary layouts so that their children see them as their parent.
+
 Only opt in if your component can use `host` instead of `view` and doesn't require a private shadow root. Panel scopes component stylesheets with CSS `@scope` where available. The CSS nesting fallback limits rules to the component's subtree but can also match its descendants.
 
 ## Find the right element
