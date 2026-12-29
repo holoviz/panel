@@ -49,12 +49,12 @@ export class TrendIndicatorView extends HTMLBoxView {
     super.connect_signals()
 
     const {
-      pos_color, neg_color, plot_color, plot_type, width,
+      pos_color, neg_color, plot_color, plot_type, plot_y, width,
       height, sizing_mode, title, value, value_change, layout,
     } = this.model.properties
 
     this.on_change([pos_color, neg_color], () => this.updateValueChange())
-    this.on_change([plot_color, plot_type, width, height, sizing_mode], () => this.rerender_())
+    this.on_change([plot_color, plot_type, plot_y, width, height, sizing_mode], () => this.rerender_())
     this.on_change(title, () => this.updateTitle(true))
     this.on_change(value, () => this.updateValue(true))
     this.on_change(value_change, () => this.updateValue2(true))

@@ -870,7 +870,7 @@ export namespace ReactiveESM {
   export type Attrs = p.AttrsOf<Props>
 
   export type Props = HTMLBox.Props & {
-    _data_aliases: p.Property<string[]>
+    _data_aliases: p.Property<(string | [string, string])[]>
     _defs: p.Property<any[]>
     css_bundle: p.Property<string | null>
     bundle: p.Property<string | null>
@@ -907,16 +907,22 @@ export class ReactiveESM extends HTMLBox {
 
   override initialize(): void {
     super.initialize()
-    for (const name of this._data_aliases) {
-      if (name in this || !(name in this.data.properties)) {
+    for (const alias of this._data_aliases) {
+      const [name, field] = typeof alias === "string" ? [alias, alias] : alias
+      if (name in this || !(field in this.data.properties)) {
         continue
       }
       // Like Bokeh aliases, these share a change signal but aren't serialized twice.
-      Object.defineProperty(this.properties, name, {get: () => this.data.properties[name]})
-      Object.defineProperty(this, name, {
-        get: () => this.data[name],
-        set: (value) => { this.data[name] = value },
-      })
+      const descriptor = {
+        get: () => this.data[field],
+        set: (value: unknown) => { this.data[field] = value },
+      }
+      Object.defineProperty(this.properties, name, {get: () => this.data.properties[field]})
+      Object.defineProperty(this, name, descriptor)
+      // A jscallback on a data property receives the data model as cb_obj.
+      if (!(name in this.data)) {
+        Object.defineProperty(this.data, name, descriptor)
+      }
     }
     this.model_proxy = new Proxy(this, {
       get: init_model_getter,
@@ -931,8 +937,12 @@ export class ReactiveESM extends HTMLBox {
     }
     const own: Attrs = {}, aliases: Attrs = {}
     for (const [name, value] of Object.entries(attrs)) {
-      const target = this.property(name).obj === this.data ? aliases : own
-      target[name] = value
+      const prop = this.property(name)
+      if (prop.obj === this.data) {
+        aliases[prop.attr] = value
+      } else {
+        own[name] = value
+      }
     }
     this.data.setv(aliases, options)
     super.setv(own, options)
@@ -1263,8 +1273,8 @@ export class ReactiveESM extends HTMLBox {
 
   static {
     this.prototype.default_view = ReactiveESMView
-    this.define<ReactiveESM.Props>(({Any, Array, Bool, Nullable, Or, Ref, Str}) => ({
-      _data_aliases: [ Array(Str),        [] ],
+    this.define<ReactiveESM.Props>(({Any, Array, Bool, Nullable, Or, Ref, Str, Tuple}) => ({
+      _data_aliases: [ Array(Or(Str, Tuple(Str, Str))), [] ],
       _defs:       [ Array(Any),          [] ],
       css_bundle:  [ Nullable(Str),     null ],
       bundle:      [ Nullable(Str),     null ],

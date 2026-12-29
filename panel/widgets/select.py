@@ -243,7 +243,12 @@ class Select(SingleSelectBase):
         return params
 
     def _validate_disabled_options(self, *events):
-        if self.disabled_options and self.disabled_options == self.values:
+        values = self.values or []
+        if (
+            self.disabled_options
+            and len(self.disabled_options) == len(values)
+            and all(isIn(v, self.disabled_options) for v in values)
+        ):
             raise ValueError(
                 f'All the options of a {type(self).__name__} '
                 'widget cannot be disabled.'
@@ -251,24 +256,24 @@ class Select(SingleSelectBase):
         not_in_opts = [
             dopts
             for dopts in self.disabled_options
-            if dopts not in (self.values or [])
+            if not isIn(dopts, values)
         ]
         if not_in_opts:
             raise ValueError(
                 f'Cannot disable non existing options of {type(self).__name__}: {not_in_opts}'
             )
         if len(events) == 1:
-            if events[0].name == 'value' and self.value in self.disabled_options:
+            if events[0].name == 'value' and isIn(self.value, self.disabled_options):
                 raise ValueError(
                     f'Cannot set the value of {type(self).__name__} to '
                     f'{self.value!r} as it is a disabled option.'
                 )
-            elif events[0].name == 'disabled_options' and self.value in self.disabled_options:
+            elif events[0].name == 'disabled_options' and isIn(self.value, self.disabled_options):
                 raise ValueError(
                     f'Cannot set disabled_options of {type(self).__name__} to a list that '
                     f'includes the current value {self.value!r}.'
                 )
-        if self.value in self.disabled_options:
+        if isIn(self.value, self.disabled_options):
             raise ValueError(
                 f'Cannot initialize {type(self).__name__} with value {self.value!r} '
                 'as it is one of the disabled options.'

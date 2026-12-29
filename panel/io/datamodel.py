@@ -104,6 +104,8 @@ def list_param_to_ppt(p, kwargs):
         pass
     elif issubclass(p.item_type, Viewable):
         item_type = bp.Instance(Model)
+    elif issubclass(p.item_type, Model):
+        item_type = bp.Instance(p.item_type)
     elif issubclass(p.item_type, pm.Parameterized):
         return bp.List(bp.Instance(DataModel)), [(ParameterizedList, lambda ps: [create_linked_datamodel(p) for p in ps])]
     return bp.List(item_type, **kwargs)
