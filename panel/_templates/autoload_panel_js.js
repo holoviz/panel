@@ -70,17 +70,27 @@ calls it with the rendered model.
   }
   setTimeout(bootstrap_done, Math.max({{ timeout|default(0)|json }}, 15000));
 
-  // jupyter_bokeh, which renders Panel output for comms='ipywidgets' and in
-  // VS Code, builds a view as soon as its output arrives, so a notebook run
-  // top to bottom can render before BokehJS has loaded or before panel.js
-  // has registered the models the view needs. Both the classic notebook and
-  // VS Code load jupyter_bokeh through RequireJS, so its fetch is held until
-  // the bootstrap is done, and should it already be loaded, ipywidgets
-  // awaits render(), which is held instead.
+  // BokehView needs Bokeh.require in its constructor, before render().
+  // ipywidgets awaits deserialization of render_bundle before creating views.
   function hold_bokeh_views(module) {
     const View = module?.BokehView;
     if (View == null || View.prototype.__panel_hold__ === true) {
       return;
+    }
+    const Model = module.BokehModel;
+    if (Model != null) {
+      const bundle = Model.serializers?.render_bundle;
+      Model.serializers = {
+        ...Model.serializers,
+        render_bundle: {
+          ...bundle,
+          deserialize(value, manager) {
+            const data = bundle?.deserialize ? bundle.deserialize(value, manager) : value;
+            const pending = root.__panel_bootstrap__;
+            return pending == null ? data : pending.then(() => data);
+          },
+        },
+      };
     }
     const render = View.prototype.render;
     View.prototype.render = function(...args) {
@@ -88,6 +98,10 @@ calls it with the rendered model.
       return pending == null ? render.apply(this, args) : pending.then(() => render.apply(this, args));
     };
     View.prototype.__panel_hold__ = true;
+  }
+  const lab_extension = root._JUPYTERLAB?.["@bokeh/jupyter_bokeh"];
+  if (lab_extension?.get != null) {
+    lab_extension.get("./extension").then(factory => hold_bokeh_views(factory())).catch(console.warn);
   }
   if (root.requirejs != null) {
     for (const name of ["@bokeh/jupyter_bokeh", "nbextensions/jupyter_bokeh/index"]) {
