@@ -85,6 +85,12 @@ class PlayerBase(Widget):
             params['value_throttled'] = params['value']
         super().__init__(**params)
 
+    def _apply_throttling(self, props: dict[str, t.Any]) -> None:
+        if config.throttled:
+            props.pop('value', None)
+            if 'value_throttled' in props:
+                props['value'] = props['value_throttled']
+
     def play(self):
         self.direction = 1
 
@@ -132,11 +138,7 @@ class Player(PlayerBase):
         super().__init__(**params)
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
-        if config.throttled:
-            if "value" in props:
-                del props["value"]
-            if "value_throttled" in props:
-                props["value"] = props["value_throttled"]
+        self._apply_throttling(props)
         return super()._process_property_change(props)
 
     def _get_embed_state(self, root, values=None, max_opts=3):
@@ -205,4 +207,5 @@ class DiscretePlayer(PlayerBase, SelectBase):
                 value = props.pop(prop)
                 if value < len(self.options):
                     props[prop] = self.values[value]
+        self._apply_throttling(props)
         return props
