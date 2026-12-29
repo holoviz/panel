@@ -20,7 +20,7 @@ When we ask you to *run the code* in the sections below, you may either execute 
 
 ```{pyodide}
 import panel as pn
-pn.extension("echarts", "plotly", "vega", "vizzu")
+pn.extension("echarts", "plotly", "vega")
 ```
 
 ## Display Strings
@@ -294,7 +294,7 @@ Run the code below.
 import pandas as pd
 import panel as pn
 
-pn.extension("vizzu")
+pn.extension()
 
 data = pd.DataFrame([
     ('Monday', 7), ('Tuesday', 4), ('Wednesday', 9), ('Thursday', 4),
@@ -307,11 +307,7 @@ pn.ui.Vizzu(
 ).servable()
 ```
 
-:::{note}
-We must add `"vizzu"` as an argument to `pn.extension` in the example to load the Vizzu JavaScript dependencies in the browser.
-
-If we forget to add `"vizzu"` to `pn.extension`, then the Vizzu figure might not display.
-:::
+Panel loads Vizzu when it displays the first chart.
 
 ::::
 

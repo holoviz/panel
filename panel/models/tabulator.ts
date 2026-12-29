@@ -1,5 +1,6 @@
 import {display, undisplay} from "@bokehjs/core/dom"
 import {sum} from "@bokehjs/core/util/arrayable"
+import {is_equal} from "@bokehjs/core/util/eq"
 import {delay, paint} from "@bokehjs/core/util/defer"
 import {isArray, isBoolean, isFunction, isString, isNumber} from "@bokehjs/core/util/types"
 import {ModelEvent} from "@bokehjs/core/bokeh_events"
@@ -469,6 +470,9 @@ export class DataTabulatorView extends HTMLBoxView {
   _updating_page: boolean = false
   _updating_expanded: boolean = false
   _updating_sort: boolean = false
+  _updating_columns: boolean = false
+  _rebuilding: number = 0
+  _regular_filters: any[] = []
   _updating_page_size: boolean = false
   _selection_updating: boolean = false
   _selection_pending: boolean = true
@@ -508,16 +512,28 @@ export class DataTabulatorView extends HTMLBoxView {
       page_size_options, placeholder, row_count,
     } = this.model.properties
 
-    this.on_change([configuration, layout, groupby, movable_columns, page_size_options, placeholder], debounce(() => {
+    const rebuild = debounce(() => {
+      if (this.tabulator != null && !this._building) {
+        this._regular_filters = this.tabulator.getFilters()
+      }
       this.invalidate_render()
-    }, 20, false))
+    }, 20, false)
+    this.on_change([configuration, layout, groupby, movable_columns, page_size_options, placeholder], () => {
+      this._rebuilding++
+      rebuild()
+    })
 
     this.on_change(columns, () => {
       if (this.tabulator == null) {
         return
       }
-      this.tabulator.setColumns(this.getColumns())
-      this.setHidden()
+      this._updating_columns = true
+      try {
+        this.tabulator.setColumns(this.getColumns())
+        this.setHidden()
+      } finally {
+        this._updating_columns = false
+      }
     })
 
     this.on_change(download, () => {
@@ -922,7 +938,13 @@ export class DataTabulatorView extends HTMLBoxView {
   init_callbacks(): void {
     // Initialization
     this.tabulator.on("tableBuilding", () => this.tableInit())
-    this.tabulator.on("tableBuilt", () => this.tableBuilt())
+    const table = this.tabulator
+    const rebuild = this._rebuilding
+    table.on("tableBuilt", () => {
+      if (table === this.tabulator && rebuild === this._rebuilding) {
+        this.tableBuilt()
+      }
+    })
 
     // Rendering callbacks
     this.tabulator.on("selectableRowsCheck", (row: any) => {
@@ -942,7 +964,11 @@ export class DataTabulatorView extends HTMLBoxView {
     this.tabulator.on("rowClick", (e: any, row: any) => this.rowClicked(e, row))
     this.tabulator.on("cellEdited", (cell: any) => this.cellEdited(cell))
     this.tabulator.on("columnResized", (column: any) => this._resized_columns.set(column.getField(), column.getWidth()))
-    this.tabulator.on("dataFiltering", (filters: any) => {
+    table.on("dataFiltering", (filters: any[]) => {
+      // An old column may now have the field name of a different column.
+      if (this._updating_columns || this._rebuilding || table !== this.tabulator) {
+        return
+      }
       this.record_scroll()
       this.model.filters = filters
     })
@@ -1021,6 +1047,14 @@ export class DataTabulatorView extends HTMLBoxView {
     } else if (this.model.pagination === "local") {
       this.setMaxPage()
       this.tabulator.setPage(this.model.page)
+    }
+    if (this._rebuilding) {
+      this._rebuilding = 0
+      // A removed or reconfigured header may no longer apply the old rule.
+      const filters = this.tabulator.getFilters(true)
+      if (!is_equal(filters, this.model.filters)) {
+        this.model.filters = filters
+      }
     }
     this._initializing = this._building = false
     this.setVisibility()
@@ -1169,6 +1203,24 @@ export class DataTabulatorView extends HTMLBoxView {
         this._render_row(row, false)
       },
     }
+    if (this._rebuilding) {
+      // Tabulator appends ordinary filters after header filters, even on the same field.
+      const headers = [...this.model.filters].reverse()
+      const initial = configuration.initialFilter
+      const regular = Array.isArray(initial) ? initial : this._regular_filters
+      for (const rule of regular) {
+        // getFilters() omits configuration-only options such as params.
+        const {field, type, value} = rule
+        const filter = isArray(rule) ? rule : {field, type, value}
+        const index = headers.findIndex((header) => is_equal(header, filter))
+        if (index !== -1) {
+          headers.splice(index, 1)
+        }
+      }
+      configuration.initialHeaderFilter = headers.reverse()
+        .filter(({field}) => this.columns.get(field)?.headerFilter)
+        .map(({field, value}) => ({field, value}))
+    }
     if (this.model.max_height != null) {
       configuration.maxHeight = this.model.max_height
     }
@@ -1230,6 +1282,8 @@ export class DataTabulatorView extends HTMLBoxView {
     if (table == null) {
       return
     }
+    // `expanded` and `children` often change together, so wait until both did.
+    await Promise.resolve()
     await this.build_child_views()
     if (table !== this.tabulator) {
       return
@@ -1244,6 +1298,11 @@ export class DataTabulatorView extends HTMLBoxView {
     }
   }
 
+  /** Like `has_finished` but ignores the row content, which may only finish once it is drawn. */
+  _table_finished(): boolean {
+    return this._has_finished && (!this.is_layout_root || (this as any)._layout_computed)
+  }
+
   _render_row(row: any, resize: boolean = true): void {
     const index = row._row?.data._index
     if (!as_set(this.model.expanded).has(index)) {
@@ -1256,10 +1315,11 @@ export class DataTabulatorView extends HTMLBoxView {
     }
     const table = this.tabulator
     schedule_when(() => {
-      if (table !== this.tabulator) {
+      const rowEl = row.getElement()
+      // The row or its content may have been replaced since this was scheduled.
+      if (table !== this.tabulator || !rowEl || model !== this.get_child(index)) {
         return
       }
-      const rowEl = row.getElement()
       const neg_margin = rowEl.style.paddingLeft ? `-${rowEl.style.paddingLeft}` : "0"
       const prev_child = rowEl.children[rowEl.children.length-1]
       let viewEl
@@ -1282,7 +1342,7 @@ export class DataTabulatorView extends HTMLBoxView {
         this._update_children()
         this.resize_table()
       }
-    }, () => this.has_finished())
+    }, () => this._table_finished())
   }
 
   resize_table(): void {

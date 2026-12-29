@@ -36,6 +36,7 @@ from bokeh.core.property.descriptors import UnsetValueError
 from bokeh.model import DataModel
 from bokeh.model.util import visit_value_and_its_immediate_references
 from bokeh.models import ColumnDataSource, ImportedStyleSheet, InlineStyleSheet
+from bokeh.util.serialization import convert_datetime_array
 from packaging.version import Version
 from param.parameterized import (
     ParameterizedMetaclass, Watcher, _syncing, iscoroutinefunction,
@@ -1950,14 +1951,24 @@ class ReactiveData(SyncableData):
             converted = values.astype(dtype)  # type: ignore
         return values if converted is None else converted
 
-    def _get_old_column(self, raw, col):
-        return column_to_numpy(raw, col) if is_indexless(raw) else raw[col]
+    @staticmethod
+    def _object_edit_context(visible: pd.Series, column: pd.Series) -> pd.Series:
+        # Only borrow a date type from hidden rows if the page is empty and the type is unambiguous.
+        if len(visible) == len(column) or not visible.isna().all():
+            return visible
+        present = column.dropna()
+        if all(isinstance(v, dt.datetime) for v in present) or all(type(v) is dt.date for v in present):
+            return column
+        return visible
+
+    def _get_edit_data(self) -> tuple[TData, DataDict]:
+        return self._get_data()
 
     def _process_data(self, data: Mapping[str, list | dict[int, t.Any] | np.ndarray]) -> None:
         if self._updating:
             return
         # Get old data to compare to
-        old_raw, old_data = self._get_data()
+        old_raw, old_data = self._get_edit_data()
         # The pre-edit state reported on the value event and on Tabulator's
         # table-edit event must be the unprocessed data, so a separate snapshot
         # is only needed when old_raw was filtered, sorted or paginated.
@@ -1965,6 +1976,8 @@ class ReactiveData(SyncableData):
         raw_is_value = old_raw is value
         old_raw = copy_data(old_raw)
         self._old_value = old_value = old_raw if raw_is_value else copy_data(value)
+        indexless = is_indexless(old_raw)
+        pandas_like = has_index(old_raw)
         columns = [col for col in column_names(old_raw) if col != ROW_INDEX]
 
         updated = False
@@ -1976,8 +1989,7 @@ class ReactiveData(SyncableData):
                 sorted_values = sorted(values.items(), key=lambda it: int(it[0]))
                 values = [v for _, v in sorted_values]
             values = np.asarray(values)
-            old_col: t.Any = self._get_old_column(old_raw, col)
-            pandas_like = has_index(old_raw)
+            old_col: t.Any = column_to_numpy(old_raw, col) if indexless else old_raw[col]
             changed = None
             if pandas_like and field in old_data and len(old_data[field]) == len(values) == len(old_col):
                 import pandas as pd
@@ -1987,6 +1999,8 @@ class ReactiveData(SyncableData):
                 if previous.dtype.kind == 'M' and values.dtype.kind in 'if':
                     previous = previous.astype('datetime64[ms]')
                     previous = np.where(np.isnat(previous), np.nan, previous.astype('int64'))
+                elif previous.dtype.kind == 'O' and values.dtype.kind in 'if':
+                    previous = convert_datetime_array(previous)
                 try:
                     before, after = pd.Series(previous), pd.Series(values)
                     equal = (
@@ -1998,9 +2012,11 @@ class ReactiveData(SyncableData):
                     changed = None
             if changed is not None and not changed.any():
                 continue
+            object_col = pandas_like and old_col.dtype.kind == 'O'
+            context = self._object_edit_context(old_col, old_value[col]) if object_col else old_col
             if changed is not None and getattr(old_col.dtype, 'kind', None) not in ('S', 'U'):
                 try:
-                    edits = self._convert_column(values[changed], old_col[changed])
+                    edits = self._convert_column(values[changed], context if object_col else old_col[changed])
                     if isinstance(old_col.dtype, pd.DatetimeTZDtype):
                         if values.dtype.kind == 'M':
                             edits = pd.to_datetime(edits, utc=True).tz_convert(old_col.dtype.tz)
@@ -2008,9 +2024,9 @@ class ReactiveData(SyncableData):
                     converted: t.Any = old_col.array.copy()
                     converted[changed] = edits
                 except (TypeError, ValueError):
-                    converted = self._convert_column(values, old_col)
+                    converted = self._convert_column(values, context)
             else:
-                converted = self._convert_column(values, old_col)
+                converted = self._convert_column(values, context)
 
             isequal = None
             if not isinstance(old_raw, dict) and isinstance(converted, np.ndarray):

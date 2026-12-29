@@ -107,6 +107,14 @@ def _convert_datetime_array_ignore_list(v):
         return convert_datetime_array(v)
     return v
 
+def _edit_index(idx):
+    # Pandas can return distinct, unequal NaNs for the same row.
+    if isinstance(idx, tuple):
+        return tuple(_edit_index(part) for part in idx)
+    if isinstance(idx, (float, np.floating)) and np.isnan(idx):
+        return np.nan
+    return idx
+
 def _values_equal(a, b) -> bool:
     # A cleared cell may come back as NaN, None, NaT or pd.NA depending on
     # the dtype, and none of these compare equal to each other.
@@ -382,8 +390,10 @@ class BaseTable(ReactiveData, Widget):
         self._filter_watchers = {}
         self._edited_indexes = []
         super().__init__(value=value, **params)
+        field_params = [p for p in ('value', 'sorters', 'filters', 'header_filters') if p in self.param]
         self._internal_callbacks.extend([
             self.param.watch(self._setup_on_change, ['editors', 'formatters']),
+            self.param._watch(self._update_fields, field_params, onlychanged=False, precedence=-2),
             self.param._watch(self._reset_selection, ['value'], precedence=-1)
         ])
         self.param.trigger('editors')
@@ -497,11 +507,57 @@ class BaseTable(ReactiveData, Widget):
                 relay._subscriptions.append((names, watcher))
         return copied
 
-    @param.depends('value', 'show_index', watch=True, on_init=True)
+    def _update_fields(self, *events):
+        supplied = {e.name for e in events}
+        if 'value' not in supplied:
+            return
+        previous = self._renamed_cols
+        had_tuples = bool(self._tuple_fields)
+        self._compute_renamed_cols()
+        if (had_tuples or self._tuple_fields) and previous != self._renamed_cols:
+            self._remap_fields(previous, supplied)
+
+    @updating
+    def _remap_fields(self, previous, supplied):
+        # A collision can give the same field name to a different column.
+        fields = {col: field for field, col in self._renamed_cols.items()}
+        changes = {f: fields.get(c) for f, c in previous.items() if fields.get(c) != f}
+        updates: dict[str, t.Any] = {}
+        for name in ('sorters', 'filters'):
+            rules = getattr(self, name, [])
+            if name in supplied or not any(r['field'] in changes for r in rules):
+                continue
+            updates[name] = [
+                dict(rule, field=field) for rule in rules
+                if (field := changes.get(rule['field'], rule['field'])) is not None
+            ]
+        # Tabulator reapplies initial filters on rebuild, even after a field was renamed.
+        for name in ('initialFilter', 'initialHeaderFilter'):
+            config = getattr(self, '_configuration', {})
+            rules = config.get(name)
+            if not isinstance(rules, list):
+                continue
+            remapped = []
+            for rule in rules:
+                if not isinstance(rule, dict) or rule.get('field') not in changes:
+                    remapped.append(rule)
+                elif (field := changes[rule['field']]) is not None:
+                    remapped.append(dict(rule, field=field))
+            self._configuration = {**config, name: remapped}
+        headers = getattr(self, 'header_filters', None)
+        if isinstance(headers, dict) and 'header_filters' not in supplied and headers.keys() & changes.keys():
+            updates['header_filters'] = {
+                field: spec for key, spec in headers.items()
+                if (field := changes.get(key, key)) is not None
+            }
+        if updates:
+            self.param.update(**updates)
+
+    @param.depends('show_index', watch=True, on_init=True)
     def _compute_renamed_cols(self):
         self._tuple_fields.clear()
         if self.value is None:
-            self._renamed_cols.clear()
+            self._renamed_cols = {}
             return
         fields = self._get_fields()
         reserved = {'_index', *map(str, self._get_index_names())}
@@ -1012,12 +1068,16 @@ class BaseTable(ReactiveData, Widget):
             df, getattr(self, 'filters', []), getattr(self, 'header_filters', {}) or {}
         )
 
-    def _get_header_filters(self, df: pd.DataFrame) -> list[pd.Series | np.ndarray]:
+    def _get_header_filters(
+        self, df: pd.DataFrame, columns: Sequence[str] | None = None
+    ) -> list[pd.Series | np.ndarray]:
         filters = []
         header_filters = getattr(self, 'header_filters', None)
         filt_def = header_filters if isinstance(header_filters, dict) else {}
         for filt in getattr(self, 'filters', []):
             col_name = filt['field']
+            if columns is not None and col_name not in columns:
+                continue
             op = filt['type']
             val = filt['value']
             orig_col = self._renamed_cols.get(col_name, col_name)
@@ -1408,12 +1468,7 @@ class BaseTable(ReactiveData, Widget):
                 self.param.trigger('value')
             finally:
                 self._updating = False
-            stream_value, stream_data = self._process_df_and_convert_to_cds(stream_value)
-            try:
-                self._updating = True
-                self._stream(stream_data, rollover)
-            finally:
-                self._updating = False
+            self._stream_frame(stream_value, rollover)
         elif isinstance(stream_value, pd.Series):
             if numeric_index:
                 label = value_index_start
@@ -1437,12 +1492,7 @@ class BaseTable(ReactiveData, Widget):
             if rollover is not None and len(self.value) > rollover:
                 with param.discard_events(self):
                     self.value = self.value.iloc[-rollover:]
-            stream_value, stream_data = self._process_df_and_convert_to_cds(self.value.iloc[-1:])
-            try:
-                self._updating = True
-                self._stream(stream_data, rollover)
-            finally:
-                self._updating = False
+            self._stream_frame(self.value.iloc[-1:], rollover)
         elif isinstance(stream_value, dict):
             if stream_value and not numeric_index:
                 raise ValueError(
@@ -1460,6 +1510,14 @@ class BaseTable(ReactiveData, Widget):
                 BaseTable.stream(self, stream_value, rollover)
         else:
             raise ValueError("The stream value provided is not a DataFrame, Series or Dict!")
+
+    def _stream_frame(self, frame, rollover):
+        _, stream_data = self._process_df_and_convert_to_cds(frame)
+        try:
+            self._updating = True
+            self._stream(stream_data, rollover)
+        finally:
+            self._updating = False
 
     def _stream_indexless(self, stream_value, rollover=None):
         if isinstance(stream_value, dict) and not stream_value:
@@ -2111,6 +2169,7 @@ class Tabulator(BaseTable):
         self._on_edit_callbacks = []
         self._on_click_callbacks = {}
         self._pending_edits = {}
+        self._cleared_cells: dict[tuple[t.Any, t.Any], t.Any] = {}
         super().__init__(value=value, **params)
         self._configuration = configuration
         self.param.watch(self._update_children, self._content_params)
@@ -2127,6 +2186,7 @@ class Tabulator(BaseTable):
     def __copy__(self):
         copied = super().__copy__()
         copied._pending_edits = {}
+        copied._cleared_cells = {}
         copied._on_edit_callbacks = self._on_edit_callbacks.copy()
         copied._on_click_callbacks = {
             column: callbacks.copy() for column, callbacks in self._on_click_callbacks.items()
@@ -2216,7 +2276,8 @@ class Tabulator(BaseTable):
         event_col = self._renamed_cols.get(event.column, event.column)
         if self.pagination == 'remote':
             nrows = self.page_size or self.initial_page_size
-            event.row = event.row+(self.page-1)*nrows
+            start = (self.page-1)*nrows
+            event.row += start
 
         idx = self._processed_index(event.row)
         indexed = has_index(self.value)
@@ -2231,24 +2292,28 @@ class Tabulator(BaseTable):
         if event.event_name == 'table-edit':
             if event_col not in columns or event.value is None:
                 return
-            # value/old arrive as raw values straight from the frontend cell.
-            # Convert them to self.value's dtype instead of reading
-            # self.value/self._old_value: the ColumnDataSource patch for this
-            # same edit is applied via a different, independently-scheduled
-            # server-side dispatch path and is not guaranteed to have landed
-            # by the time this event is processed, so self.value may still
-            # reflect the pre-edit state.
+            # The data patch and the edit event can arrive in either order.
             if indexed:
-                old_col_values = self.value[event_col].values
+                column = self.value[event_col]
+                if column.dtype.kind == 'O' and has_index(self._processed):
+                    visible = self._processed[event_col]
+                    if self.pagination == 'remote':
+                        visible = visible.iloc[start:start+nrows]
+                    column = self._object_edit_context(visible, column)
+                old_col_values = column.values
             else:
                 old_col_values = column_to_numpy(self.value, event_col)
             event.value = self._convert_column(np.asarray([event.value]), old_col_values)[0]
-            if event.old is not None:
+            if indexed and column.dtype == object and is_missing(event.value) and not is_missing(event.old):
+                event.old = self._cleared_cell_old(event, event_col, idx)
+            elif event.old is not None:
                 event.old = self._convert_column(np.asarray([event.old]), old_col_values)[0]
 
             if indexed:
                 import pandas as pd
-                filters = self._get_header_filters(pd.DataFrame({event.column: [event.value]}))
+                filters = self._get_header_filters(
+                    pd.DataFrame({event.column: [event.value]}), columns=(event.column,)
+                )
             else:
                 filter_df = frame_from_columns({event.column: [event.value]}, self.value)
                 exprs = self._header_filter_exprs(filter_df)
@@ -2259,8 +2324,9 @@ class Tabulator(BaseTable):
             # row range _update_column assumes it is writing (the full
             # column, or - for remote pagination - the full current page).
             # Track it so the mask keeps it included.
-            if filters and not filters[0].any():
-                self._edited_indexes.append(idx)
+            if filters and any(not f.any() for f in filters):
+                if idx not in self._edited_indexes:
+                    self._edited_indexes.append(idx)
 
             # Firing on_edit is deferred to _update_column, which is where
             # this same edit's value actually lands in self.value once the
@@ -2272,7 +2338,7 @@ class Tabulator(BaseTable):
             # after the pending changes, so the patch may have landed already.
             # While an earlier edit to the cell is queued, the current value
             # may match only because that patch has not landed yet (A -> B -> A).
-            key = (event_col, idx)
+            key = (event_col, _edit_index(idx))
             if key not in self._pending_edits and self._edit_applied(event, event_col, indexed):
                 self._fire_edits([event])
             else:
@@ -2292,6 +2358,16 @@ class Tabulator(BaseTable):
         for cb in self._on_click_callbacks.get(event_col, []):
             state.execute(partial(cb, event), schedule=False)
 
+    def _cleared_cell_old(self, event, column, idx):
+        # A different patch may have arrived since this cell was cleared.
+        old = self._cleared_cells.pop((column, _edit_index(idx)), None)
+        if old is None:
+            old = self.value[column].iloc[event.row]
+        if is_missing(old):
+            return event.old
+        wire = convert_datetime_array(np.asarray([old], dtype=object))[0]
+        return old if _values_equal(wire, event.old) else event.old
+
     def _edit_applied(self, event: TableEditEvent, column: str, indexed: bool) -> bool:
         if _values_equal(event.old, event.value) or not (0 <= event.row < len(self.value)):
             return False
@@ -2305,7 +2381,7 @@ class Tabulator(BaseTable):
         if not self._pending_edits:
             return
         for ind in index:
-            events = self._pending_edits.pop((column, ind), None)
+            events = self._pending_edits.pop((column, _edit_index(ind)), None)
             if events:
                 self._fire_edits(events)
 
@@ -2333,16 +2409,16 @@ class Tabulator(BaseTable):
                 # update to config
                 return
         model.configuration = self._get_configuration(model.columns)
+        if event.name == 'value':
+            model.editable = not self.disabled and not (
+                self.hierarchical and has_index(self.value) and self.value.index.nlevels > 1
+            )
 
-    def _get_old_column(self, raw, col):
-        column = super()._get_old_column(raw, col)
-        if self.pagination != 'remote':
-            return column
-        nrows = self.page_size or self.initial_page_size
-        start = (self.page-1)*nrows
-        if is_indexless(raw):
-            return column[start:start+nrows]
-        return column.iloc[start:start+nrows]
+    def _get_edit_data(self):
+        # An edit can change the sort order before the client requests a new page.
+        if self.pagination == 'remote' and self._processed is not None:
+            return self._get_page_data(self._processed)
+        return super()._get_edit_data()
 
     def _process_data(self, data):
         # Extending _process_data to cover the case when header filters are
@@ -2358,13 +2434,18 @@ class Tabulator(BaseTable):
 
         import pandas as pd
         df = pd.DataFrame(data)
+        if self.pagination == 'remote' and has_index(self._processed):
+            nrows = self.page_size or self.initial_page_size
+            start = (self.page - 1) * nrows
+            if len(df) == len(self._processed.iloc[start:start+nrows]):
+                return super()._process_data(data)
         filters = self._get_header_filters(df) if self.pagination == 'remote' else []
         if filters:
             mask = filters[0]
             for f in filters:
                 mask &= f
             if self._edited_indexes:
-                edited_mask = (df[self.value.index.name or 'index'].isin(self._edited_indexes))
+                edited_mask = df[self.value.index.name or 'index'].isin(self._edited_indexes)
                 mask = mask | edited_mask
             df = df[mask]
         data = {
@@ -2405,18 +2486,22 @@ class Tabulator(BaseTable):
         indexless = is_indexless(self.value)
         value = add_row_index(self.value) if indexless else self.value
         df = self._sort_df(self._filter_dataframe(value))
+        _, data = self._get_page_data(df)
+        return df, data
+
+    def _get_page_data(self, df):
         nrows = self.page_size or self.initial_page_size
         page = max(1, min(self.page, self._max_page(len(df), nrows)))
         start = (page-1)*nrows
-        if indexless:
+        if is_indexless(df):
             page_df = take_rows(df, slice(start, start+nrows))
-            return df, {
+            return page_df, {
                 k: self._process_column(v, k, page_df)
                 for k, v in to_column_data(page_df).items()
             }
 
         import pandas as pd
-        page_df = df.iloc[start: start+nrows]
+        rows = page_df = df.iloc[start: start+nrows]
         if isinstance(self.value.index, pd.MultiIndex):
             indexes = [
                 f'level_{i}' if n is None else n
@@ -2428,7 +2513,7 @@ class Tabulator(BaseTable):
         if len(indexes) > 1:
             page_df = page_df.reset_index()
         data = indexed_column_data(page_df).items()
-        return df, {self._field_name(k): self._process_column(v, k, page_df) for k, v in data}
+        return rows, {self._field_name(k): self._process_column(v, k, page_df) for k, v in data}
 
     def _get_style_data(self, recompute=True):
         if not has_index(self.value) or self.style is None or self.value.empty:
@@ -2518,7 +2603,7 @@ class Tabulator(BaseTable):
 
     def _get_children(self):
         if self.row_content is None or self.value is None:
-            return {}, [], []
+            return {}, []
         df = self._processed
         if is_indexless(df):
             return self._get_indexless_children(df)
@@ -2544,23 +2629,21 @@ class Tabulator(BaseTable):
         else:
             expanded = []
             for i in self.expanded:
+                if i >= len(self.value):
+                    continue
                 idx = self.value.index[i]
-                if idx in self._indexed_children:
-                    child = self._indexed_children[idx]
-                else:
-                    child = self._get_row_content_panel(self.value.iloc[i])
                 try:
                     loc = df.index.get_loc(idx)
                 except KeyError:
                     continue
+                if idx in self._indexed_children:
+                    child = self._indexed_children[idx]
+                else:
+                    child = self._get_row_content_panel(self.value.iloc[i])
                 expanded.append(loc)
                 indexed_children[idx] = children[loc] = child
-        removed = [
-            child for idx, child in self._indexed_children.items()
-            if idx not in indexed_children
-        ]
         self._indexed_children = indexed_children
-        return children, removed, expanded
+        return children, expanded
 
     def _get_indexless_children(self, df):
         """
@@ -2588,23 +2671,17 @@ class Tabulator(BaseTable):
             expanded = []
             locs = {idx: i for i, idx in enumerate(positions)}
             for idx in self.expanded:
-                if idx >= len(self.value):
+                if idx not in locs:
                     continue
                 elif idx in self._indexed_children:
                     child = self._indexed_children[idx]
                 else:
                     child = self._get_row_content_panel(row_dict(self.value, idx))
-                if idx not in locs:
-                    continue
                 loc = locs[idx]
                 expanded.append(loc)
                 indexed_children[idx] = children[loc] = child
-        removed = [
-            child for idx, child in self._indexed_children.items()
-            if idx not in indexed_children
-        ]
         self._indexed_children = indexed_children
-        return children, removed, expanded
+        return children, expanded
 
     def _get_model_children(self, doc, root, parent, comm=None):
         ref = root.ref['id']
@@ -2619,21 +2696,28 @@ class Tabulator(BaseTable):
         return models
 
     def _update_children(self, *events):
-        page_event = all(e.name in ('page', 'page_size', 'pagination', 'sorters') for e in events)
-        if (page_event and self.pagination != 'remote'):
+        page_event = events and all(e.name in ('page', 'page_size', 'sorters') for e in events)
+        if page_event and self.pagination != 'remote':
             return
         for event in events:
-            if event.name == 'value' and self._indexes_changed(event.old, event.new):
-                self.expanded = []
-                self._indexed_children.clear()
+            if event.name == 'value' and event.type == 'triggered' and self._updating:
+                # _stream updates the children once it has processed the new rows
                 return
+            elif event.name == 'value' and self._indexes_changed(event.old, event.new):
+                self._indexed_children.clear()
+                self.expanded = []
             elif event.name == 'row_content':
                 self._indexed_children.clear()
-        self._child_panels, removed, expanded = self._get_children()
+        if not self._models:
+            return
+        old = self._child_panels
+        self._child_panels, expanded = self._get_children()
+        changed = self._child_panels != old
+        removed = set(old.values()) - set(self._child_panels.values())
         for ref, (m, _) in self._models.copy().items():
             msg = {'expanded': expanded}
-            if not self.embed_content or any(e.name == 'row_content' for e in events):
-                root, doc, comm = state._views[ref][1:]
+            if changed and (view := self._get_live_view(ref)):
+                _, root, doc, comm = view
                 for child_panel in removed:
                     child_panel._cleanup(root)
                 msg['children'] = self._get_model_children(doc, root, m, comm)
@@ -2650,6 +2734,28 @@ class Tabulator(BaseTable):
         else:
             super()._apply_stream(ref, model, stream, rollover, data)
 
+    def _retain_edits(self, nrows: int) -> None:
+        # A label can disappear, move or become ambiguous after an in-place change.
+        index, columns = self.value.index, self.value.columns
+        for key in self._pending_edits.keys() | self._cleared_cells.keys():
+            column, label = key
+            row = index.get_loc(label) if label in index else None
+            col = columns.get_loc(column) if column in columns else None
+            if not isinstance(row, int) or row >= nrows or not isinstance(col, int):
+                self._pending_edits.pop(key, None)
+                self._cleared_cells.pop(key, None)
+                continue
+            if key in self._cleared_cells and not is_missing(self.value.iat[row, col]):
+                del self._cleared_cells[key]
+            for event in self._pending_edits.get(key, ()):
+                event.row = row
+
+    def _stream_frame(self, frame, rollover):
+        if rollover is not None and (self._cleared_cells or self._pending_edits):
+            # Even filtered-out rows can evict an old row and reuse its label.
+            self._retain_edits(max(0, len(self.value) - len(frame)))
+        super()._stream_frame(frame, rollover)
+
     @updating
     def _stream(self, stream, rollover=None):
         if self.pagination == 'remote':
@@ -2659,6 +2765,7 @@ class Tabulator(BaseTable):
         super()._stream(stream, rollover)
         self._update_style()
         self._update_selectable()
+        self._update_children()
 
     def stream(self, stream_value, rollover=None, reset_index=True, follow=True):
         for ref, (model, _) in self._models.copy().items():
@@ -2723,6 +2830,10 @@ class Tabulator(BaseTable):
 
     @updating
     def _patch(self, patch):
+        for key in list(self._cleared_cells):
+            column, idx = key
+            if column in patch and not is_missing(self.value.at[idx, column]):
+                del self._cleared_cells[key]
         remote = self.pagination == 'remote'
         # Locally the ColumnDataSource holds the unsorted, header-unfiltered
         # data so only Python-side filters change the row positions.
@@ -2746,9 +2857,20 @@ class Tabulator(BaseTable):
         if any(e.obj is self and e.name == 'filters' for e in events):
             self._edited_indexes = []
         page_only = events and all(e.obj is self and e.name in ('page', 'page_size', 'sorters') for e in events)
+        for event in events:
+            if event.obj is not self or event.name != 'value':
+                continue
+            # The pre-edit snapshot used during sync belongs to the same table.
+            if self._updating and event.old is self._old_value:
+                continue
+            if event.old is not event.new:
+                self._cleared_cells.clear()
+                self._pending_edits.clear()
+            elif not self._updating and (self._pending_edits or self._cleared_cells) and has_index(self.value):
+                self._retain_edits(len(self.value))
         if self._updating:
             return
-        elif page_only and self.pagination == 'local':
+        if page_only and self.pagination == 'local':
             return
         elif page_only and not self.pagination:
             self._processed, _ = self._get_data()
@@ -2775,6 +2897,9 @@ class Tabulator(BaseTable):
         self._update_selected()
         self._update_style(recompute)
         self._update_selectable()
+        if not any(e.obj is self and e.name in self._content_params for e in events):
+            # Filters added with add_filter do not trigger _update_children
+            self._update_children()
 
     def _update_selectable(self):
         selectable = self._get_selectable()
@@ -2852,6 +2977,20 @@ class Tabulator(BaseTable):
             # be mapped onto the current rows.
             return
 
+        if self.value[column].dtype == object:
+            import pandas as pd
+            before = self._processed[column]
+            if remote:
+                before = before.iloc[start:start+nrows]
+            missing = np.asarray(pd.isna(array))
+            # Only retain cleared cells whose edit event hasn't arrived yet.
+            for pos in np.flatnonzero(before.isna().to_numpy() != missing):
+                key = (column, _edit_index(row_index[pos]))
+                if missing[pos] and key not in self._pending_edits:
+                    self._cleared_cells[key] = before.iloc[pos]
+                else:
+                    self._cleared_cells.pop(key, None)
+
         flat_tuple = isinstance(column, tuple) and self.value.columns.nlevels == 1
         with _stringdtype_error(self.value, column, array):
             if flat_tuple:
@@ -2867,8 +3006,24 @@ class Tabulator(BaseTable):
                 self._processed.iloc[start:start+nrows, self._processed.columns.get_loc(column)] = array
             elif remote:
                 self._processed.loc[row_index, column] = array
-            else:
-                self._processed[column] = array
+            elif self._processed is not self.value:
+                # Replacing the column would let pandas infer a new dtype before the edit event.
+                self._processed.iloc[:, self._processed.columns.get_loc(column)] = array
+        if remote and self.filters:
+            import pandas as pd
+            field = self._field_name(column)
+            col_filters = self._get_header_filters(
+                pd.DataFrame({field: array}), columns=(field,)
+            )
+            if col_filters:
+                mask = np.ones(len(array), dtype=bool)
+                for f in col_filters:
+                    if hasattr(f, 'fillna'):
+                        f = f.fillna(False)
+                    mask &= np.asarray(f, dtype=bool)
+                for idx in row_index[~mask]:
+                    if idx not in self._edited_indexes:
+                        self._edited_indexes.append(idx)
         self._fire_pending_edits(column, row_index)
 
     def _map_indexes(self, indexes: list[int], existing: list[int] = [], add: bool = True) -> list[int]:
@@ -2958,7 +3113,9 @@ class Tabulator(BaseTable):
                 ]
         params = Reactive._process_param_change(self, params)
         if 'disabled' in params:
-            params['editable'] = not params.pop('disabled') and len(self.indexes) <= 1
+            params['editable'] = not params.pop('disabled') and not (
+                self.hierarchical and has_index(self.value) and self.value.index.nlevels > 1
+            )
         if 'frozen_rows' in params:
             length = self._length
             params['frozen_rows'] = [
@@ -2980,7 +3137,7 @@ class Tabulator(BaseTable):
         )
         model = super()._get_model(doc, root, parent, comm)
         root = root or model
-        self._child_panels, removed, expanded = self._get_children()
+        self._child_panels, expanded = self._get_children()
         model.expanded = expanded
         model.children = self._get_model_children(doc, root, parent, comm)
         self._link_props(model, ['page', 'sorters', 'expanded', 'filters', 'page_size'], doc, root, comm)

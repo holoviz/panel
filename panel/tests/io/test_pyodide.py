@@ -1,0 +1,132 @@
+import asyncio
+import importlib
+import sys
+
+from types import ModuleType, SimpleNamespace
+
+import param
+import pytest
+
+from bokeh.document import Document
+
+import panel.io
+
+from panel.io import resources
+from panel.io.document import MockSessionContext
+from panel.pane import Markdown
+
+
+@pytest.fixture
+def pyodide_io(monkeypatch):
+    """
+    Imports panel.io.pyodide against stand-ins for the modules Pyodide
+    provides and undoes the global changes the import makes.
+    """
+    js = ModuleType('js')
+    js.JSON = js.XMLHttpRequest = js.document = SimpleNamespace()
+    js.Map = SimpleNamespace(new=lambda entries: entries)
+    js.Object = SimpleNamespace(entries=lambda obj: obj)
+    pyodide = ModuleType('pyodide')
+    pyodide.ffi = SimpleNamespace(
+        to_js=lambda obj, **kwargs: SimpleNamespace(buffer=obj) if isinstance(obj, bytes) else obj,
+        create_proxy=lambda fn: fn
+    )
+    pyodide.code = SimpleNamespace(run_js=lambda code: dict)
+    pyodide.http = SimpleNamespace()
+    for name, module in (('js', js), ('pyodide', pyodide), ('_pyodide', ModuleType('_pyodide'))):
+        monkeypatch.setitem(sys.modules, name, module)
+
+    monkeypatch.setattr(param.parameterized, 'async_executor', param.parameterized.async_executor)
+    monkeypatch.setattr(resources, 'RESOURCE_MODE', resources.RESOURCE_MODE)
+    monkeypatch.setenv('BOKEH_RESOURCES', 'cdn')
+    try:
+        import pandas
+    except ImportError:
+        pass
+    else:
+        monkeypatch.setattr(pandas, 'read_csv', pandas.read_csv)
+        monkeypatch.setattr(pandas, 'read_json', pandas.read_json)
+    monkeypatch.setitem(sys.modules, 'panel.io.pyodide', None)
+    monkeypatch.setattr(panel.io, 'pyodide', None, raising=False)
+    del sys.modules['panel.io.pyodide']
+    return importlib.import_module('panel.io.pyodide')
+
+
+def _converted_doc():
+    """
+    A Document in the state a converted app leaves it in before it is
+    linked to the frontend, see init_doc and write_doc.
+    """
+    doc = Document()
+    doc.hold()
+    doc._session_context = lambda: MockSessionContext(document=doc)
+    md = Markdown('Initial')
+    md.server_doc(doc)
+    return doc, md
+
+
+async def test_link_docs_worker_runs_session_callbacks(pyodide_io):
+    doc, md = _converted_doc()
+    calls = []
+    doc.add_next_tick_callback(lambda: calls.append('next_tick'))
+    doc.add_timeout_callback(lambda: calls.append('timeout'), 10)
+    removed = doc.add_timeout_callback(lambda: calls.append('removed'), 10)
+    doc.remove_timeout_callback(removed)
+    doc._session_context = None
+
+    patches = []
+    pyodide_io._link_docs_worker(doc, lambda patch, buffers, msg_id: patches.append(patch), setter='js')
+    await asyncio.sleep(0.05)
+
+    assert calls == ['next_tick', 'timeout']
+    assert not doc.session_callbacks
+    assert all(
+        event['kind'] not in ('SessionCallbackAdded', 'SessionCallbackRemoved')
+        for patch in patches for event in patch['events']
+    )
+
+    patches.clear()
+    md.object = 'Updated'
+    assert [event['kind'] for patch in patches for event in patch['events']] == ['ModelChanged']
+
+
+async def test_link_docs_worker_runs_periodic_session_callback(pyodide_io):
+    doc, _ = _converted_doc()
+    calls = []
+    callback = doc.add_periodic_callback(lambda: calls.append(1), 10)
+    doc._session_context = None
+
+    pyodide_io._link_docs_worker(doc, lambda patch, buffers, msg_id: None, setter='js')
+    await asyncio.sleep(0.1)
+    doc.remove_periodic_callback(callback)
+    count = len(calls)
+    await asyncio.sleep(0.05)
+
+    assert count > 1
+    assert len(calls) == count
+
+
+async def test_link_docs_runs_session_callbacks(pyodide_io):
+    doc, md = _converted_doc()
+    calls = []
+
+    async def async_callback():
+        calls.append('async')
+
+    doc.add_next_tick_callback(async_callback)
+    doc._session_context = None
+
+    patches = []
+    jsdoc = SimpleNamespace(
+        on_change=lambda *args: None,
+        apply_json_patch=lambda patch, buffers: patches.append(patch)
+    )
+    pyodide_io._link_docs(doc, jsdoc)
+    await asyncio.sleep(0.05)
+
+    assert calls == ['async']
+    assert not doc.session_callbacks
+
+    patches.clear()
+    md.object = 'Updated'
+    assert [event['kind'] for patch in patches for event in patch['events']] == ['ModelChanged']

@@ -24,12 +24,13 @@ from bokeh.transform import transform
 from playwright.sync_api import Error, expect
 
 from panel import extension
+from panel.custom import JSComponent
 from panel.depends import bind
 from panel.io.model import JSCode
 from panel.io.state import state
 from panel.layout.base import Column
 from panel.models.tabulator import _TABULATOR_THEMES_MAPPING
-from panel.pane import Markdown
+from panel.pane import HTML, Markdown
 from panel.tests.util import get_ctrl_modifier, serve_component, wait_until
 from panel.widgets import (
     Button, Select, Switch, Tabulator, TextInput,
@@ -2416,6 +2417,103 @@ def test_tabulator_row_content_expand_after_filtered(page, df_mixed, embed_conte
     expect(rows.nth(1).locator('.markdown')).to_have_text('Hello 2')
 
 
+def test_tabulator_content_embed_remote_pagination(page):
+    clicks = []
+    widget = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=True, pagination='remote', page_size=2,
+        row_content=lambda row: Button(label=f'Row {row.a}', on_click=lambda _: clicks.append(row.a)),
+    )
+
+    serve_component(page, widget)
+
+    page.locator('.tabulator-page', has_text='Next').click()
+    cells = page.locator('.tabulator-cell[tabulator-field="a"]')
+    expect(cells).to_have_text(['2', '3'])
+    page.locator('.tabulator-cell.pnx-expand').first.click()
+    page.locator('.row-content button').click()
+
+    wait_until(lambda: clicks == [2], page)
+
+
+@pytest.mark.parametrize('embed_content', [False, True])
+def test_tabulator_row_content_follows_filtered_row(page, embed_content):
+    widget = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=embed_content, expanded=[2],
+        row_content=lambda row: HTML('<input>'),
+    )
+
+    serve_component(page, widget)
+
+    page.locator('.row-content input').fill('typed')
+
+    widget.add_filter([2, 3], 'a')
+
+    rows = page.locator('.tabulator-row')
+    expect(rows).to_have_count(2)
+    # The content is moved rather than rendered again
+    expect(rows.nth(0).locator('.row-content input')).to_have_value('typed')
+    expect(page.locator('.row-content')).to_have_count(1)
+
+
+@pytest.mark.parametrize('embed_content', [False, True])
+def test_tabulator_row_content_replaced_before_it_is_drawn(page, embed_content):
+    widget = Tabulator(
+        pd.DataFrame({'a': range(4), 'b': 'x'}), embed_content=embed_content,
+        expanded=[0, 1, 2, 3], pagination='remote', page_size=2,
+        row_content=lambda row: f'Row {row.a}',
+    )
+
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    serve_component(page, widget)
+
+    contents = page.locator('.row-content')
+    expect(contents).to_have_text(['Row 0', 'Row 1'])
+
+    # Content is only drawn once the table itself has finished
+    hold = '() => { Object.values(Bokeh.index)[0]._table_finished = () => false }'
+    release = '() => { delete Object.values(Bokeh.index)[0]._table_finished }'
+
+    page.evaluate(hold)
+    widget.page = 2
+    expect(page.locator('.tabulator-cell[tabulator-field="a"]')).to_have_text(['2', '3'])
+    page.evaluate(release)
+    expect(contents).to_have_text(['Row 2', 'Row 3'])
+
+    # Replaces the rows but not their content
+    page.evaluate(hold)
+    for value in 'yz':
+        widget.value = widget.value.assign(b=value)
+        expect(page.locator('.tabulator-cell[tabulator-field="b"]')).to_have_text([value, value])
+    page.evaluate(release)
+    expect(contents).to_have_text(['Row 2', 'Row 3'])
+    assert errors == []
+
+
+def test_tabulator_row_content_custom_component(page):
+    class Detail(JSComponent):
+
+        text = param.String()
+
+        _esm = """
+        export function render({ model }) {
+          const el = document.createElement('div')
+          el.textContent = model.text
+          return el
+        }
+        """
+
+    widget = Tabulator(
+        pd.DataFrame({'a': range(3)}), row_content=lambda row: Detail(text=f'Row {row.a}')
+    )
+
+    serve_component(page, widget)
+
+    page.locator('.tabulator-cell.pnx-expand').nth(1).click()
+
+    expect(page.locator('.row-content')).to_have_text(['Row 1'])
+
+
 def test_tabulator_groups(page, df_mixed):
     widget = Tabulator(
         df_mixed,
@@ -3668,6 +3766,164 @@ def test_tabulator_edit_event_and_header_filters(page):
     assert df['col2'][1] == 'BB'
     assert widget.value.equals(df)
     assert widget.current_view.equals(df.query('col1 == "a"'))
+
+
+@pytest.mark.parametrize('pagination', [None, 'remote'])
+@pytest.mark.parametrize('change', ['add', 'remove', 'reorder', 'keywords'])
+def test_tabulator_header_filter_survives_column_change(page, pagination, change):
+    label = ('a_b', 'c')
+    other = ('a', 'b_c') if change == 'reorder' else 'a_b_c'
+    df = pd.DataFrame([['red blue', 'none'], ['red', 'red blue'], ['none', 'red']], columns=[label, other])
+    single = df.iloc[:, :1].copy()
+    source = df if change in ('remove', 'reorder') else single
+    target = df.iloc[:, ::-1] if change == 'reorder' else single if change == 'remove' else df
+    original, renamed = ('a_b_c_', 'a_b_c') if change == 'remove' else ('a_b_c', 'a_b_c_')
+    keywords = change == 'keywords'
+    headers = {original: {'type': 'input', 'func': 'keywords', 'matchAll': True}} if keywords else True
+    widget = Tabulator(source, header_filters=headers, pagination=pagination, page_size=5)
+    serve_component(page, widget)
+
+    def header(field):
+        return page.locator(f'.tabulator-col[tabulator-field="{field}"] .tabulator-header-filter input')
+
+    query = 'red blue' if keywords else 'red'
+    expected = [0] if keywords else [0, 1]
+    apply_header_filter(page, widget, header(original), query)
+    rows = page.locator('.tabulator-row')
+    expect(rows).to_have_count(len(expected))
+    page.evaluate("""() => {
+        const view = Bokeh.index.query_one(v => v.model.type.endsWith('DataTabulator'))
+        window.oldTable = view.tabulator
+    }""")
+    widget.value = target
+    page.wait_for_function("""() => {
+        const view = Bokeh.index.query_one(v => v.model.type.endsWith('DataTabulator'))
+        return view.tabulator !== window.oldTable && !view._building
+    }""")
+    expect(header(renamed)).to_have_value(query)
+    expect(rows).to_have_count(len(expected))
+    expect(rows.locator('[tabulator-field="index"]')).to_have_text([str(i) for i in expected])
+    wait_for_data_synced(page, widget)
+    assert widget.filters[0]['field'] == renamed
+    assert list(widget.current_view.index) == expected
+
+    header(renamed).fill('')
+    header(renamed).press('Enter')
+    wait_until(lambda: not widget.filters, page)
+    expect(rows).to_have_count(3)
+
+
+@pytest.mark.parametrize('pagination', [None, 'remote'])
+@pytest.mark.parametrize('with_header', [False, True])
+@pytest.mark.parametrize('with_params', [False, True])
+def test_tabulator_regular_filter_survives_field_collision(page, pagination, with_header, with_params):
+    full = pd.DataFrame(
+        [['red blue', 'other'], ['blue', 'other'], ['none', 'other']], columns=[('a_b', 'c'), 'a_b_c']
+    )
+    original = full.iloc[:, :1].copy()
+    regular = {'field': 'a_b_c', 'type': '!=', 'value': 'red blue'}
+    initial = dict(regular, params={}) if with_params else regular
+    widget = Tabulator(
+        original, header_filters=True, pagination=pagination, page_size=5, configuration={'initialFilter': [initial]}
+    )
+    serve_component(page, widget)
+    wait_for_table(page)
+    wait_until(lambda: widget.filters == [regular], page)
+
+    def header(field):
+        return page.locator(f'.tabulator-col[tabulator-field="{field}"] .tabulator-header-filter input')
+
+    if with_header:
+        header('a_b_c').fill('blue')
+        header('a_b_c').press('Enter')
+        wait_until(lambda: len(widget.filters) == 2, page)
+        wait_for_data_synced(page, widget)
+
+    expected = [1] if with_header else [1, 2]
+    for frame, field in [(full, 'a_b_c_'), (original, 'a_b_c')]:
+        page.evaluate("""() => {
+            window.oldTable = Bokeh.index.query_one(v => v.model.type.endsWith('DataTabulator')).tabulator
+        }""")
+        widget.value = frame
+        page.wait_for_function("""() => {
+            const v = Bokeh.index.query_one(v => v.model.type.endsWith('DataTabulator'))
+            return v.tabulator != null && v.tabulator !== window.oldTable && !v._building
+        }""")
+        rules = [dict(regular, field=field)]
+        if with_header:
+            rules.insert(0, {'field': field, 'type': 'like', 'value': 'blue'})
+        expect(header(field)).to_have_value('blue' if with_header else '')
+        if frame is full:
+            expect(header('a_b_c')).to_have_value('')
+        expect(page.locator('.tabulator-row [tabulator-field="index"]')).to_have_text([str(i) for i in expected])
+        wait_for_data_synced(page, widget)
+        assert widget.filters == rules
+        assert list(widget.current_view.index) == expected
+
+
+@pytest.mark.parametrize('pagination', [None, 'remote'])
+@pytest.mark.parametrize('change', ['layout', 'params', 'no_initial', 'disable', 'operator', 'partial'])
+def test_tabulator_rebuild_filter_semantics(page, pagination, change):
+    frame = pd.DataFrame({'fruit': ['red blue', 'red', 'none'], 'tag': ['A', 'B', 'B']})
+    regular = {'field': 'fruit', 'type': '!=', 'value': 'red'}
+    config = {}
+    if change in ('layout', 'params'):
+        config['initialFilter'] = [dict(regular, params={}) if change == 'params' else regular]
+    elif change == 'no_initial':
+        config['initialFilter'] = False
+    widget = Tabulator(frame, pagination=pagination, page_size=5, header_filters=True, configuration=config)
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    def header(field):
+        return page.locator(f'.tabulator-col[tabulator-field="{field}"] .tabulator-header-filter input')
+
+    if change in ('layout', 'params'):
+        wait_until(lambda: widget.filters == [regular], page)
+        expect(header('fruit')).to_have_value('')
+    else:
+        apply_header_filter(page, widget, header('fruit'), 'red')
+        if change == 'partial':
+            header('tag').fill('B')
+            header('tag').press('Enter')
+            wait_until(lambda: len(widget.filters) == 2, page)
+            wait_for_data_synced(page, widget)
+
+    page.evaluate('''() => {
+        window.oldTable = Bokeh.index.query_one(v => v.model.type.endsWith('DataTabulator')).tabulator
+    }''')
+    if change in ('layout', 'params'):
+        widget.layout = 'fit_columns'
+        expected, rules = [0, 2], [regular]
+    elif change == 'no_initial':
+        widget.layout = 'fit_columns'
+        expected, rules = [0, 1], [{'field': 'fruit', 'type': 'like', 'value': 'red'}]
+    elif change == 'disable':
+        widget.param.update(value=frame.assign(extra=1), header_filters=False)
+        expected, rules = [0, 1, 2], []
+    elif change == 'operator':
+        widget.param.update(value=frame.assign(extra=1), header_filters={'fruit': {'type': 'input', 'func': '='}})
+        expected, rules = [1], [{'field': 'fruit', 'type': '=', 'value': 'red'}]
+    else:
+        widget.param.update(value=frame.assign(extra=1), header_filters={'tag': 'input'})
+        expected, rules = [1, 2], [{'field': 'tag', 'type': 'like', 'value': 'B'}]
+
+    page.wait_for_function('''() => {
+        const view = Bokeh.index.query_one(v => v.model.type.endsWith('DataTabulator'))
+        return view.tabulator != null && view.tabulator !== window.oldTable && !view._building
+    }''')
+    wait_until(lambda: widget.filters == rules, page)
+    wait_for_data_synced(page, widget)
+    if change in ('layout', 'params'):
+        expect(header('fruit')).to_have_value('')
+    elif change in ('operator', 'no_initial'):
+        expect(header('fruit')).to_have_value('red')
+    else:
+        expect(header('fruit')).to_have_count(0)
+        if change == 'partial':
+            expect(header('tag')).to_have_value('B')
+    expect(page.locator('.tabulator-row [tabulator-field="index"]')).to_have_text([str(i) for i in expected])
+    assert list(widget.current_view.index) == expected
 
 
 @pytest.mark.parametrize('show_index', [True, False])
