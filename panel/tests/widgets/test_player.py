@@ -3,13 +3,14 @@ from panel.widgets import DiscretePlayer, Player
 
 
 def test_discrete_player(document, comm):
-    discrete_player = DiscretePlayer(label='DiscretePlayer', value=1.,
-                                     options=[0.1, 1., 10, 100])
+    discrete_player = DiscretePlayer(label='DiscretePlayer', value=1.5,
+                                     options=[0.1, 1.5, 10, 100])
 
     widget = discrete_player.get_root(document, comm=comm)
 
     assert isinstance(widget, BkPlayer)
     assert widget.value == 1
+    assert widget.value_throttled == 1
     assert widget.start == 0
     assert widget.end == 3
     assert widget.step == 1
