@@ -7,6 +7,7 @@ import weakref
 import numpy as np
 import pandas as pd
 import param
+import pytest
 
 from bokeh.core.json_encoder import serialize_json
 from bokeh.document import Document
@@ -15,11 +16,14 @@ from bokeh.plotting import figure
 from bokeh.protocol import Protocol
 
 from panel.config import config
-from panel.custom import PyComponent, ReactComponent, ReactiveESM
+from panel.custom import (
+    JSComponent, PyComponent, ReactComponent, ReactiveESM,
+)
 from panel.io.document import _cleanup_doc
 from panel.io.state import set_curdoc, state
 from panel.layout import Row
 from panel.pane import Bokeh, Markdown
+from panel.template import VanillaTemplate
 from panel.util import edit_readonly
 from panel.viewable import Child, Children
 
@@ -79,6 +83,28 @@ def test_mounted_documents(document):
     row._cleanup(second)
     assert component.mounted_documents == {other}
     row._cleanup(third)
+    assert not component.mounted_documents
+
+
+@pytest.mark.parametrize('base', [JSComponent, ReactComponent])
+def test_mounted_documents_server_and_template(base):
+    class Probe(base):
+        _esm = "export function render() {}"
+
+    component = Probe()
+    standalone, embedded = Document(), Document()
+    component.server_doc(standalone)
+    VanillaTemplate(main=[component]).server_doc(embedded)
+    assert component.mounted_documents == {standalone, embedded}
+
+    def session(event):
+        pass
+
+    standalone.on_change(session)
+    standalone.destroy(session)
+    assert component.mounted_documents == {embedded}
+    embedded.on_change(session)
+    embedded.destroy(session)
     assert not component.mounted_documents
 
 
