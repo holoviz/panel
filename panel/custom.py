@@ -1200,7 +1200,7 @@ class ReactComponent(ReactiveESM):
         imports = cls._importmap.get('imports', {})
         exports: dict[str, list[str | tuple[str, ...]]] = {
             "react": ["*React"],
-            "react-dom": [("flushSync",), ("createPortal",)],
+            "react-dom": [("flushSync", "createPortal")],
             "react-dom/client": [("createRoot",)]
         }
         if any('@mui' in v for v in imports.values()):
