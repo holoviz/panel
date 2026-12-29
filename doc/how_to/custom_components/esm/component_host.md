@@ -48,7 +48,7 @@ A `Child` renders as a single element and `Children` as an array. A React compon
 
 - `host.children('items')` returns handles with `id`, `kind`, `layout` and `get(name)`. You can inspect a child's width or value without rendering it.
 - `host.child_elements('items')` returns the child boxes that exist so far, or all available child boxes if you omit the name. `host.has_child(otherHost)` checks a direct parent-child relationship.
-- `host.children_ready()` checks whether Panel has built the child views. It doesn't guarantee the browser has painted them. `host.on_children_change(callback)` returns a function that stops notifications. For DOM measurements, use a `ResizeObserver` on the element.
+- `host.children_ready()` checks whether every child has an element. It doesn't guarantee the browser has painted them. If a child loads asynchronously, use `host.on_children_change(callback)` to find out when the elements change. It returns a function that stops notifications. For DOM measurements, use a `ResizeObserver` on the element.
 
 ## Share a React root (experimental)
 
@@ -88,7 +88,7 @@ Panel keeps the original document root. Inside it, Panel can render plain rows, 
 
 A transparent wrapper that hosts a single child can call `host.render_children('object', {root: true})` at the React root. This passes the wrapper's parent and root status to the child without replacing the document model. Omit this option for ordinary layouts so that their children see them as their parent.
 
-Only opt in if your component can use `host` instead of `view` and doesn't require a private shadow root. Panel scopes component stylesheets with CSS `@scope` where available. The CSS nesting fallback limits rules to the component's subtree but can also match its descendants.
+Only opt in if your component can use `host` instead of `view` and doesn't require a private shadow root. Panel scopes component stylesheets with CSS `@scope` where available. The CSS nesting fallback limits rules to the component's subtree but can also match its descendants. Bokeh's `GlobalInlineStyleSheet` and `GlobalImportedStyleSheet` apply to the document, so their rules can affect elements outside the component.
 
 ## Find the right element
 
