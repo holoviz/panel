@@ -14,6 +14,7 @@ import {isArray, isString} from "@bokehjs/core/util/types"
 import type {UIElementView} from "@bokehjs/models/ui/ui_element"
 import type {Transform} from "sucrase"
 
+import {resolve_property} from "./component_host"
 import {discard_if_removed} from "./layout"
 import {
   ReactiveESM, ReactiveESMView, model_getter, model_setter,
@@ -92,6 +93,8 @@ async function build_views_no_remove<T extends HasProps>(
 
 export class ReactComponentView extends ReactiveESMView {
   declare model: ReactComponent
+  declare mui_cache?: unknown
+  declare render_target?: HTMLElement
   declare style_cache: HTMLHeadElement
   model_getter = model_getter
   model_setter = model_setter
@@ -216,10 +219,7 @@ export class ReactComponentView extends ReactiveESMView {
 
   get root_view(): ReactComponentView {
     let root: ReactComponentView = this
-    if (this.use_shadow_dom) {
-      return root
-    }
-    while (root.parent instanceof ReactComponentView) {
+    while (!root.use_shadow_dom && root.parent instanceof ReactComponentView) {
       root = root.parent
     }
     return root
@@ -310,13 +310,12 @@ export class ReactComponentView extends ReactiveESMView {
     sentinel.sheet?.insertRule(":host {}")
   }
 
-  override _update_layout(): void {
-    super._update_layout()
-    const handlers = (this._lifecycle_handlers.get("update_layout") || [])
-    for (const cb of handlers) {
-      cb()
-    }
+  override get content_el() { return this.render_target ?? this.container }
+  override get style_root() {
+    const root = this.root_view
+    return root.model.root_node ? document.head : root.shadow_el
   }
+  override get emotion_cache() { return this.root_view.mui_cache ?? null }
 
   override async build_child_views(): Promise<UIElementView[]> { // TODO BuildResult<UIElement>
     const build_fn = this.model.use_shadow_dom ? build_views_no_remove : build_views
@@ -792,8 +791,7 @@ function model_value(model: any, attr: string): any {
  */
 function use_model_state(React: any, react_proxy: any, prop: string, model: any, attr: string): [any, (update: any) => void] {
   const subscribe = React.useCallback((notify: () => void) => {
-    react_proxy.on(prop, notify, true)
-    return () => react_proxy.off(prop, notify)
+    return react_proxy.on(`change:${prop}`, notify, true)
   }, [model, prop])
   const value = React.useSyncExternalStore(subscribe, () => model_value(model, attr))
   const setValue = React.useCallback((update: any) => {
@@ -820,8 +818,7 @@ function use_event_state(React: any, react_proxy: any, prop: string, model: any,
         model.setv({[attr]: false})
       }
     }
-    react_proxy.on(prop, cb, true)
-    return () => react_proxy.off(prop, cb)
+    return react_proxy.on(`change:${prop}`, cb, true)
   }, [model, prop])
   return [count, setCount]
 }
@@ -837,18 +834,8 @@ function react_model_proxy(view: ReactComponentView, libs: ReactLibs, Child: any
         }, [])
       } else if (name === "useState") {
         return (prop: string) => {
-          const path = prop.split(".")
-          let model: any = target.model.data
-          for (let i = 0; i < path.length - 1; i++) {
-            if (model && model.properties && path[i] in model.properties) {
-              model = model[path[i]]
-            } else {
-              model = null
-              break
-            }
-          }
-          const attr = path[path.length - 1]
-          if (model == null || model.attributes == null || !(attr in model.attributes)) {
+          const {target: model, name: attr} = resolve_property(target.model, prop)
+          if (model?.properties?.[attr] == null) {
             throw ReferenceError(`Could not resolve ${prop} on ${target.model.class_name}`)
           }
           if (target.model.events.includes(attr)) {
@@ -1014,19 +1001,21 @@ function render_react(view: ReactComponentView, libs: ReactLibs): any {
   const {React, createRoot} = libs
   const {Child} = react_wrappers(libs)
   const Component = component_type(libs)
-  const props = {view, model: react_model_proxy(view, libs, Child), data: view.model.data, el: view.container}
+  view.host_model = react_model_proxy(view, libs, Child)
+  const props = {view, host: view.host, model: view.host_model, data: view.model.data, el: view.container}
   const rendered = React.createElement(Component, {...props, key: view_key(view)})
   if (!view.model.use_shadow_dom && ((view.parent as any)?.react_root !== undefined)) {
     return rendered
   }
   let container
   if (view.model.root_node) {
-    container = document.querySelector(view.model.root_node)
+    container = document.querySelector<HTMLElement>(view.model.root_node)
     if (container == null) {
       container = document.createElement("div")
       container.id = view.model.root_node.replace("#", "")
       document.body.append(container)
     }
+    view.render_target = container
   } else if (view.container == null) {
     view._resolve_mounted()
     return null

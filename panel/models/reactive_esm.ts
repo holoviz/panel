@@ -18,6 +18,8 @@ import {UIElementView} from "@bokehjs/models/ui/ui_element"
 import type {UIElement} from "@bokehjs/models/ui/ui_element"
 import {Model} from "@bokehjs/model"
 
+import {component_host, get_property, resolve_property} from "./component_host"
+import type {AnyWidgetModel, ChildPlacement, ComponentModel} from "./component_host"
 import {serializeEvent} from "./event-to-object"
 import {DOMEvent} from "./html"
 import {HTMLBox, HTMLBoxView, discard_if_removed, prepare_nested_layouts, rerender_view, reset_size, set_size} from "./layout"
@@ -77,10 +79,11 @@ export class ESMEvent extends DataEvent {
 }
 
 const PROXY_METHODS = new Set(["get_child", "send_msg", "send_event", "off", "on"])
+const HOST_METHODS = new Set(["get", "set", "children", "render_children"])
 
 export function model_getter(target: ReactiveESMView, name: string) {
   const model = target.model
-  if (PROXY_METHODS.has(name)) {
+  if (PROXY_METHODS.has(name) || (HOST_METHODS.has(name) && !(name in model.data.properties))) {
     // Cached so the methods are stable across accesses, e.g. as hook
     // dependencies, instead of a new closure per property read.
     let method = target._proxy_methods.get(name)
@@ -89,7 +92,15 @@ export function model_getter(target: ReactiveESMView, name: string) {
       target._proxy_methods.set(name, method)
     }
     return method
-  } else if (Reflect.has(model.data, name)) {
+  } else if (name === "id" || name === "tags") {
+    return model[name]
+  } else if (!(name in model.data.properties)) {
+    switch (name) {
+      case "kind": return model.class_name
+      case "constants": return model.data.esm_constants
+    }
+  }
+  if (Reflect.has(model.data, name)) {
     if (name in model.data.attributes && !target.accessed_properties.includes(name)) {
       target.accessed_properties.push(name)
     }
@@ -102,7 +113,25 @@ export function model_getter(target: ReactiveESMView, name: string) {
 
 function proxy_method(target: ReactiveESMView, name: string): (...args: any[]) => any {
   const model = target.model
-  if (name === "get_child") {
+  if (name === "get") {
+    return (path: string) => get_property(model, path)
+  } else if (name === "set") {
+    return (values: Attrs, options?: {sync?: boolean}) => {
+      const updates = new Map<Model, Attrs>()
+      for (const [path, value] of Object.entries(values)) {
+        const {target, name} = resolve_property(model, path)
+        if (target?.properties?.[name] == null) {
+          throw new ReferenceError(`Could not resolve ${path} on ${model.class_name}`)
+        }
+        const attrs = updates.get(target) ?? {}
+        attrs[name] = value
+        updates.set(target, attrs)
+      }
+      updates.forEach((attrs, owner) => owner.setv(attrs, options))
+    }
+  } else if (name === "children" || name === "render_children") {
+    return target.host[name].bind(target.host)
+  } else if (name === "get_child") {
     return (child: string) => {
       if (!target.accessed_children.includes(child)) {
         target.accessed_children.push(child)
@@ -128,56 +157,44 @@ function proxy_method(target: ReactiveESMView, name: string): (...args: any[]) =
       const serialized = convertUndefined(serializeEvent(event))
       model.trigger_event(new DOMEvent(name, serialized))
     }
-  } else if (name === "off") {
-    return (prop: string | string[], callback: any) => {
-      const props = isArray(prop) ? prop : [prop]
-      for (let p of props) {
-        if (p.startsWith("change:")) {
-          p = p.slice("change:".length)
-        }
-        if (p in model.attributes || p.split(".")[0] in model.data.attributes) {
-          model.unwatch(target, p, callback)
-          continue
-        } else if (p === "msg:custom") {
-          target.remove_on_event(callback)
-          continue
-        }
-        if (p.startsWith("lifecycle:")) {
-          p = p.slice("lifecycle:".length)
-        }
-        if (target._lifecycle_handlers.has(p)) {
-          const handlers = target._lifecycle_handlers.get(p)
-          if (handlers && handlers.includes(callback)) {
-            target._lifecycle_handlers.set(p, handlers.filter(v => v !== callback))
+  } else if (name === "on" || name === "off") {
+    const subscribe = name === "on"
+    return (prop: string | string[], callback: any, force: boolean = false) => {
+      const props = isArray(prop) ? [...prop] : [prop]
+      for (const event of props) {
+        if (event === "msg" || event === "msg:custom") {
+          if (subscribe) {
+            target.on_event(callback)
+          } else {
+            target.remove_on_event(callback)
           }
           continue
         }
-        console.warn(`Could not unregister callback for event type '${p}'`)
+        const change = event.startsWith("change:")
+        const key = change ? event.slice("change:".length) : event
+        const property = key in model.properties || key.split(".")[0] in model.data.properties
+        if (event === "change" || (property && event !== "layout" && event !== "remove")) {
+          const path = event === "change" ? "*" : key
+          if (subscribe) {
+            model.watch(target, path, callback, force)
+          } else {
+            model.unwatch(target, path, callback)
+          }
+          continue
+        }
+        const lifecycle = event === "layout" ? "update_layout" : event.replace(/^lifecycle:/, "")
+        const handlers = change ? undefined : target._lifecycle_handlers.get(lifecycle)
+        if (handlers != null) {
+          if (subscribe) {
+            handlers.push(callback)
+          } else {
+            target._lifecycle_handlers.set(lifecycle, handlers.filter(cb => cb !== callback))
+          }
+        } else {
+          console.warn(`Could not ${subscribe ? "register" : "unregister"} callback for event type '${event}'`)
+        }
       }
-    }
-  } else if (name === "on") {
-    return (prop: string | string[], callback: any, force: boolean = false) => {
-      const props = isArray(prop) ? prop : [prop]
-      for (let p of props) {
-        if (p.startsWith("change:")) {
-          p = p.slice("change:".length)
-        }
-        if (p in model.attributes || p.split(".")[0] in model.data.attributes) {
-          model.watch(target, p, callback, force)
-          continue
-        } else if (p === "msg:custom") {
-          target.on_event(callback)
-          continue
-        }
-        if (p.startsWith("lifecycle:")) {
-          p = p.slice("lifecycle:".length)
-        }
-        if (target._lifecycle_handlers.has(p)) {
-          (target._lifecycle_handlers.get(p) || []).push(callback)
-          continue
-        }
-        console.warn(`Could not register callback for event type '${p}'`)
-      }
+      return subscribe ? () => model_getter(target, "off")(props, callback) : undefined
     }
   }
   throw new Error(`unknown proxy method '${name}'`)
@@ -185,7 +202,7 @@ function proxy_method(target: ReactiveESMView, name: string): (...args: any[]) =
 
 export function model_setter(target: ReactiveESMView, name: string, value: any): boolean {
   const model = target.model
-  if (Reflect.has(model.data, name)) {
+  if (name !== "tags" && Reflect.has(model.data, name)) {
     return Reflect.set(model.data, name, value)
   } else if (Reflect.has(model, name)) {
     return Reflect.set(model, name, value)
@@ -215,7 +232,7 @@ function render_esm_view(view: ReactiveESMView): void {
     return
   }
   const output = view.render_fn!({
-    view, model: view.model_proxy, data: view.model.data, el: view.container,
+    view, host: view.host, model: view.model_proxy, data: view.model.data, el: view.container,
   })
   Promise.resolve(output).then((out) => {
     if (out instanceof Element) {
@@ -241,6 +258,15 @@ const PENDING_FINISHED = new Set<View>()
 export class ReactiveESMView extends HTMLBoxView {
   declare model: ReactiveESM
   container: HTMLDivElement
+  declare child_placement?: (id: string) => ChildPlacement | undefined
+  declare host_model: (ComponentModel<unknown> | AnyWidgetModel) & {get_child(name: string): unknown}
+  declare child_changes?: Set<() => void>
+
+  get host(): ReturnType<typeof component_host> { return component_host(this) }
+  get content_el(): HTMLElement { return this.container }
+  get style_root(): ShadowRoot | HTMLHeadElement { return this.shadow_el }
+  get emotion_cache(): unknown { return null }
+
   accessed_properties: string[] = []
   accessed_children: string[] = []
   compiled_module: any = null
@@ -273,6 +299,7 @@ export class ReactiveESMView extends HTMLBoxView {
       get: model_getter,
       set: model_setter,
     })
+    this.host_model = this.model_proxy
   }
 
   override async lazy_initialize(): Promise<void> {
@@ -403,6 +430,10 @@ export class ReactiveESMView extends HTMLBoxView {
       }
     }
     this._update_layout()
+    this.host.update_layout()
+    for (const cb of this._lifecycle_handlers.get("update_layout")!) {
+      cb()
+    }
   }
 
   notify_mount(child: string, id: string, remove: boolean = false): void {
@@ -595,7 +626,7 @@ export class ReactiveESMView extends HTMLBoxView {
       cb()
     }
     this.render_children()
-    this.model_proxy.on(this.accessed_children, () => { this._stale_children = true })
+    this.model_proxy.on(this.accessed_children.map(name => `change:${name}`), () => { this._stale_children = true })
     if (!this._rendered) {
       for (const cb of (this._lifecycle_handlers.get("after_layout") || [])) {
         cb()
@@ -753,7 +784,12 @@ export class ReactiveESMView extends HTMLBoxView {
    * passes makes the later one a no-op instead of a competing build.
    */
   override async update_children(): Promise<void> {
-    const run = this._update_children_chain.then(() => this._update_children_pass())
+    const run = this._update_children_chain.then(async () => {
+      await this._update_children_pass()
+      if (!this.is_destroyed) {
+        this.child_changes?.forEach(cb => cb())
+      }
+    })
     this._update_children_chain = run.then(() => undefined, () => undefined)
     return run
   }
@@ -967,21 +1003,12 @@ export class ReactiveESM extends HTMLBox {
    * own properties.
    */
   protected _resolve_watch(prop: string): {target: any, name: string, signal: any} | null {
-    const path = prop.split(".")
-    let target: any = this.data
-    for (let i = 0; i < path.length - 1; i++) {
-      if (target != null && target.properties != null && path[i] in target.properties) {
-        target = target[path[i]]
-      } else {
-        target = null
-        break
-      }
+    if (prop === "*") {
+      return {target: this.data, name: prop, signal: this.data.change}
     }
-    const name = path[path.length - 1]
-    if (target != null && target.properties != null && name in target.properties) {
+    const {target, name} = resolve_property(this, prop)
+    if (target?.properties?.[name] != null) {
       return {target, name, signal: target.property(name).change}
-    } else if (prop in this.properties) {
-      return {target: this, name: prop, signal: this.property(prop).change}
     }
     return null
   }

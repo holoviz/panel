@@ -1,0 +1,311 @@
+import type {BokehEvent, DocumentEventType} from "@bokehjs/core/bokeh_events"
+import type {CSSStyles} from "@bokehjs/core/css"
+import type {Document} from "@bokehjs/document/document"
+import {LayoutDOMView} from "@bokehjs/models/layouts/layout_dom"
+import type {LayoutDOM} from "@bokehjs/models/layouts/layout_dom"
+import type {UIElement, UIElementView} from "@bokehjs/models/ui/ui_element"
+
+import type {ReactiveESM, ReactiveESMView} from "./reactive_esm"
+
+const layout_keys = [
+  "sizing_mode", "width", "height", "min_width", "max_width", "min_height", "max_height",
+  "margin", "align", "aspect_ratio", "width_policy", "height_policy",
+] as const
+
+export type ComponentLayout = Readonly<Pick<LayoutDOM, typeof layout_keys[number]>>
+export type ChildOptions = {direction?: "row" | "column", style?: CSSStyles}
+export type Unsubscribe = () => void
+
+export interface ChildHandle {
+  readonly id: string
+  readonly kind: string
+  readonly layout: ComponentLayout
+  get<T = unknown>(name: string): T
+}
+
+export interface ComponentModel<Output = HTMLElement> {
+  readonly id: string
+  readonly kind: string
+  readonly constants: Readonly<Record<string, unknown>>
+  readonly tags: readonly unknown[]
+  get<T = unknown>(name: string): T
+  set(values: Record<string, unknown>, options?: {sync?: boolean}): void
+  children(name: string): ChildHandle[]
+  render_children(name: string, options?: ChildOptions): Output | Output[] | undefined
+  on(event: string | string[], callback: (...args: any[]) => void): Unsubscribe
+  send_event(name: string, event: Event): void
+  send_msg(data: unknown): void
+}
+
+export interface ReactComponentModel<Output> extends ComponentModel<Output> {
+  useState<T>(path: string): [T, (next: T | ((current: T) => T)) => void]
+}
+
+export interface AnyWidgetModel extends Omit<ComponentModel, "set"> {
+  set(name: string, value: unknown): void
+  save_changes(): void
+}
+
+export type ChildPlacement = {parent: ComponentHost<unknown> | null, root: boolean}
+
+export interface ComponentHost<Output = HTMLElement> {
+  readonly model: ComponentModel<Output> | AnyWidgetModel | ChildHandle
+  readonly parent: ComponentHost<unknown> | null
+  readonly root: ComponentHost<unknown>
+  readonly is_root: boolean
+  readonly is_document_root: boolean
+  readonly dev: boolean
+  readonly host_el: HTMLElement
+  readonly content_el: HTMLElement
+  readonly style_root: ShadowRoot | HTMLHeadElement
+  readonly shares_style_root: boolean
+  readonly overlay_root: HTMLElement
+  readonly page_el: HTMLElement | ShadowRoot
+  readonly emotion_cache: unknown
+  readonly layout: ComponentLayout
+  readonly document: Document | null
+  on(event: DocumentEventType, callback: (event: BokehEvent) => void): Unsubscribe
+  invalidate_layout(): void
+  has_child(host: ComponentHost<unknown>): boolean
+  children(name: string): ChildHandle[]
+  render_children(name: string, options?: ChildOptions): Output | Output[] | undefined
+  child_elements(name?: string): HTMLElement[]
+  children_ready(): boolean
+  on_children_change(callback: () => void): Unsubscribe
+}
+
+function layout(model: LayoutDOM): ComponentLayout {
+  return Object.fromEntries(layout_keys.map(key => [key, model[key]])) as ComponentLayout
+}
+
+export function resolve_property(model: UIElement, path: string) {
+  const parts = path.split(".")
+  const data = (model as ReactiveESM).data
+  let target: any = path !== "tags" && data?.properties?.[parts[0]] != null ? data : model
+  const name = parts.pop()!
+  for (const part of parts) {
+    target = target?.[part]
+  }
+  return {target, name}
+}
+
+export function get_property(model: UIElement, path: string) {
+  const {target, name} = resolve_property(model, path)
+  const prop = target?.properties?.[name]
+  return prop == null ? target?.[name] : prop.is_unset ? undefined : prop.get_value()
+}
+
+function handle(model: UIElement): ChildHandle {
+  const child = model as ReactiveESM
+  return {
+    id: child.id,
+    kind: child.class_name ?? child.type,
+    get layout() { return layout(child) },
+    get: (name) => get_property(child, name),
+  }
+}
+
+function size_child(view: UIElementView, {direction, style}: ChildOptions): void {
+  if (direction == null) {
+    if (style != null) {
+      view.parent_style.replace(":host", style)
+    }
+  } else {
+    const row = direction === "row"
+    const sizing = view.box_sizing()
+    const along = row ? sizing.width_policy : sizing.height_policy
+    const across = row ? sizing.height_policy : sizing.width_policy
+    const size = row ? sizing.width : sizing.height
+    const basis = typeof size === "number" ? `${size}px` : size ?? "auto"
+    const flex = along === "max" ? "1 0 0px" : along === "fit" ? "1 1 auto" : along === "min" ? "0 1 auto" : `0 0 ${basis}`
+    const align_self = across === "max" ? "stretch" : row ? sizing.valign : sizing.halign
+    view.parent_style.replace(":host", {flex, align_self})
+    if (across === "max") {
+      view.parent_style.append(":host", {[row ? "height" : "width"]: "auto"})
+    }
+    if (style != null) {
+      view.parent_style.append(":host", style)
+    }
+  }
+}
+
+// Documents have no off_event. Share one listener per event, not one per mount.
+type Listener = (event: BokehEvent) => void
+const listeners = new WeakMap<Document, Map<DocumentEventType, Set<Listener>>>()
+const hosts = new WeakMap<LayoutDOMView, ViewHost>()
+
+export function component_host(view: LayoutDOMView): ViewHost {
+  let host = hosts.get(view)
+  if (host == null) {
+    host = new ViewHost(view)
+    hosts.set(view, host)
+  }
+  return host
+}
+
+function is_component(view: LayoutDOMView): view is ReactiveESMView {
+  return "host_model" in view
+}
+
+class ViewHost implements ComponentHost<unknown> {
+  readonly #view: LayoutDOMView
+  #options?: Map<string, ChildOptions>
+
+  constructor(view: LayoutDOMView) {
+    this.#view = view
+  }
+
+  get model(): ComponentHost<unknown>["model"] {
+    const view = this.#view
+    return is_component(view) ? view.host_model : handle(view.model)
+  }
+
+  get #placement() {
+    const {parent, model} = this.#view
+    return parent instanceof LayoutDOMView && is_component(parent) ? parent.child_placement?.(model.id) : undefined
+  }
+
+  get parent(): ComponentHost<unknown> | null {
+    const placement = this.#placement
+    if (placement != null) {
+      return placement.parent
+    }
+    const {parent} = this.#view
+    return parent instanceof LayoutDOMView ? component_host(parent) : null
+  }
+
+  get root(): ViewHost {
+    const {root} = this.#view
+    return root instanceof LayoutDOMView ? component_host(root) : this
+  }
+
+  get #owner() { return this.#placement?.root ? this.#view.parent! : this.#view }
+  get is_root() { return this.#owner.is_root }
+  get is_document_root() {
+    const owner = this.#owner
+    return owner.is_root && !!this.document?.roots().includes(owner.model)
+  }
+  get dev() { return is_component(this.#view) && this.#view.model.dev }
+  get host_el() { return this.#view.el }
+  get content_el() { return is_component(this.#view) ? this.#view.content_el : this.host_el }
+  get overlay_root() { return this.content_el }
+  get style_root() { return is_component(this.#view) ? this.#view.style_root : this.#view.shadow_el }
+  get shares_style_root() { return this.style_root !== this.#view.shadow_el }
+  get emotion_cache() { return is_component(this.#view) ? this.#view.emotion_cache : null }
+  get layout() { return layout(this.#view.model) }
+  get document() { return this.#view.model.document }
+
+  get page_el(): HTMLElement | ShadowRoot {
+    const view = this.#view
+    if (is_component(view) && (view.model.class_name === "Page" || view.model.data.esm_constants?.session_theme_owner)) {
+      return this.style_root instanceof ShadowRoot && !this.shares_style_root ? this.style_root : this.content_el
+    }
+    return this.parent?.page_el ?? (is_component(view) ? this.content_el : view.shadow_el)
+  }
+
+  on(event: DocumentEventType, callback: Listener): Unsubscribe {
+    const doc = this.document
+    if (doc == null) {
+      return () => {}
+    }
+    let events = listeners.get(doc)
+    if (events == null) {
+      events = new Map()
+      listeners.set(doc, events)
+    }
+    const callbacks = events.get(event) ?? new Set<Listener>()
+    if (!events.has(event)) {
+      events.set(event, callbacks)
+      doc.on_event(event, (_, value) => callbacks.forEach(cb => cb(value)))
+    }
+    callbacks.add(callback)
+    return () => callbacks.delete(callback)
+  }
+
+  invalidate_layout(): void { this.#view.invalidate_layout() }
+
+  has_child(host: ComponentHost<unknown>): boolean {
+    return host instanceof ViewHost && this.#view.child_views.includes(host.#view)
+  }
+
+  #models(name?: string): UIElement[] {
+    const view = this.#view
+    if (name == null) {
+      return view.child_models
+    }
+    if (!is_component(view) || !view.model.children.includes(name)) {
+      return []
+    }
+    const value = view.model.data[name]
+    return value == null ? [] : Array.isArray(value) ? value : [value]
+  }
+
+  children(name: string): ChildHandle[] {
+    return this.#models(name).map(handle)
+  }
+
+  child_elements(name?: string): HTMLElement[] {
+    const view = this.#view
+    if (name == null) {
+      return view.child_views.map(child => child.el)
+    }
+    if (!is_component(view)) {
+      return []
+    }
+    const elements = []
+    for (const model of this.#models(name)) {
+      const child = view.get_child_view(model)
+      if (child != null) {
+        elements.push(child.el)
+      }
+    }
+    return elements
+  }
+
+  children_ready(): boolean {
+    const view = this.#view
+    return !view.is_destroyed && view.child_views.length === view.child_models.length
+  }
+
+  on_children_change(callback: () => void): Unsubscribe {
+    const view = this.#view
+    if (is_component(view)) {
+      const callbacks = view.child_changes ??= new Set()
+      callbacks.add(callback)
+      return () => callbacks.delete(callback)
+    }
+    const signal = "children" in view.model.properties ? view.model.property("children").change : view.model.change
+    signal.connect(callback)
+    return () => signal.disconnect(callback)
+  }
+
+  #size(name: string, options: ChildOptions): void {
+    const view = this.#view as ReactiveESMView
+    for (const model of this.#models(name)) {
+      const child = view.get_child_view(model)
+      if (child != null) {
+        size_child(child, options)
+      }
+    }
+  }
+
+  render_children(name: string, options: ChildOptions = {}): unknown {
+    const view = this.#view
+    if (!is_component(view)) {
+      return undefined
+    }
+    const rendered = view.host_model.get_child(name)
+    if (options.direction != null || options.style != null) {
+      this.#options ??= new Map()
+      this.#options.set(name, options)
+      this.#size(name, options)
+    } else {
+      this.#options?.delete(name)
+    }
+    return rendered
+  }
+
+  update_layout(): void {
+    this.#options?.forEach((options, name) => this.#size(name, options))
+  }
+}
