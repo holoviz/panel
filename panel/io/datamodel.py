@@ -111,6 +111,8 @@ def list_param_to_ppt(p, kwargs):
 def class_selector_to_model(p, kwargs):
     if isinstance(p.class_, type) and issubclass(p.class_, Viewable):
         return bp.Nullable(bp.Instance(Model), **kwargs)
+    elif isinstance(p.class_, type) and issubclass(p.class_, Model) and p.is_instance:
+        return bp.Instance(p.class_, **kwargs)
     elif isinstance(p.class_, type) and issubclass(p.class_, pm.Parameterized):
         return (bp.Instance(DataModel, **kwargs), [(Parameterized, create_linked_datamodel)])
     else:

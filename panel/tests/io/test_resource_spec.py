@@ -16,10 +16,9 @@ from panel.io.resources import (
 from panel.io.state import set_curdoc, state
 from panel.models.echarts import ECharts
 from panel.models.esm import ReactiveESM
-from panel.models.perspective import Perspective
 from panel.models.plotly import PlotlyPlot
 from panel.models.tabulator import TABULATOR_VERSION, DataTabulator
-from panel.models.vizzu import VizzuChart
+from panel.pane import Perspective
 from panel.reactive import ReactiveHTML
 
 MODES = ['cdn', 'server', 'inline']
@@ -146,9 +145,15 @@ def test_resource_spec_unclaimed_urls_grouped_separately():
 
 
 def test_resource_spec_custom_element_probe():
-    spec = resource_spec(Perspective, 'cdn')
+    class Custom(JSComponent):
+        _extension_name = 'test-lazy-resources'
+        _esm = "export function render() {}"
+        __javascript_modules__ = ['https://example.com/viewer.js']
+        __js_skip__ = {"customElements.get('my-viewer')": __javascript_modules__}
+
+    spec = resource_spec(Custom, 'cdn')
     assert [lib['probe'] for lib in spec['libs']] == [
-        {'custom_element': 'perspective-viewer'}
+        {'custom_element': 'my-viewer'}
     ]
 
 
@@ -205,8 +210,12 @@ def test_resource_spec_inline_falls_back_to_cdn():
 
 
 def test_resource_spec_module_urls_unbundled():
-    spec = resource_spec(VizzuChart, 'server')
-    assert _spec_urls(spec) == ['https://cdn.jsdelivr.net/npm/vizzu@0.17.1/dist/vizzu.min.js']
+    class Custom(JSComponent):
+        _extension_name = 'test-lazy-resources'
+        __javascript_modules__ = ['https://example.com/chart.js']
+
+    spec = resource_spec(Custom, 'server')
+    assert _spec_urls(spec) == ['https://example.com/chart.js']
 
 
 def test_resource_spec_esm_component():

@@ -2,6 +2,32 @@
 
 Welcome to the Upgrade Guide for Panel! When we make backward-incompatible changes, we will provide a detailed guide on how you can update your application to be compatible with the latest changes.
 
+## Version 1.13
+
+### FileDropper
+
+Panel loads FilePond on demand. You can remove `'filedropper'` from `pn.extension()`. The widget no longer sets `window.FilePond`.
+
+Python now checks file count and size limits as chunks arrive. Set these limits in Python. A JavaScript callback can still change the browser's limits, but it cannot raise the server's limits.
+
+### Perspective
+
+Panel loads Perspective on demand. You can remove `'perspective'` from `pn.extension()`. Standalone HTML with inline resources now includes the viewer, themes and WebAssembly files once per document. Use `resources='cdn'` for a smaller file that needs an internet connection.
+
+The pane is now a `JSComponent`. Its Bokeh model is `panel.models.esm.ReactiveESM` instead of the removed `panel.models.perspective.Perspective`. JavaScript callbacks can still use `model.source`, `model.schema` and the other viewer properties. For direct access to Bokeh properties in Python, use `model.data`, for example `model.data.on_change('plugin', callback)`. Use `pane.on_click(callback)` for clicks. Panel no longer sets `window.perspective` or `window.perspective_viewer`.
+
+### Terminal, Textual and Debugger
+
+Panel loads xterm.js on demand for `Terminal`, `Textual` and `Debugger`. You can remove `'terminal'` from `pn.extension()`. Existing JavaScript callbacks can still use `target.output` and `target.history`, but Panel no longer sets `window.Terminal`. If you inspect the Bokeh model from Python, use `model.data.history` for the transcript.
+
+Only Python can start a command with `Terminal.subprocess.run()`. On Unix, Panel stops the process group when the last view closes. On Windows, `run()` raises `NotImplementedError`. Displaying logs and handling keyboard input still work on Windows.
+
+### Vizzu
+
+Panel now loads Vizzu on demand. You can remove `'vizzu'` from `pn.extension()`. Existing calls, including `jslink` and JavaScript callbacks such as `target.tooltip = source.value`, still work.
+
+If you access the underlying Bokeh model directly, use `model.data._source` and `model.data._columns` instead of `model.source` and `model.columns`. The pane uses a `JSComponent` instead of `VizzuChart` and no longer sets `window.Vizzu`.
+
 ## Version 1.11
 
 Panel 1.11 makes pandas an optional dependency, lets the data components work with any DataFrame library supported by [Narwhals](https://narwhals-dev.github.io/narwhals/), and speeds up how updates and resources reach the browser. Most applications need no changes, but the sections below describe the changes in behavior you may notice.

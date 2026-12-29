@@ -97,9 +97,11 @@ def build_bundles(bundles):
             errors += 1
         # compile_components reports some build failures on stdout without
         # signalling them in its return value, so check the artifact itself.
-        if not (bundle.is_file() and bundle.stat().st_size):
-            print(f"{RED}[PANEL]{RESET} {bundle} was not written", flush=True)
-            errors += 1
+        assets = [bundle.parent / name for c in components for name in getattr(c, '_bundle_files', {})]
+        for path in [bundle, *assets]:
+            if not (path.is_file() and path.stat().st_size):
+                print(f"{RED}[PANEL]{RESET} {path} was not written", flush=True)
+                errors += 1
     reset_stdout()
 
     if errors:

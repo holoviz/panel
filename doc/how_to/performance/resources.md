@@ -4,7 +4,7 @@ This guide addresses how Panel loads the JavaScript and CSS a component needs, a
 
 ---
 
-Many Panel components are thin wrappers around a JavaScript library: `Tabulator` needs tabulator-tables, `Plotly` needs plotly.js, `Perspective` needs perspective-viewer. Those libraries are not part of Panel itself, they are fetched by the browser.
+Many Panel components are thin wrappers around a JavaScript library: `Tabulator` needs tabulator-tables, and `Plotly` needs plotly.js. Those libraries are not part of Panel itself, they are fetched by the browser.
 
 ## The default: load on demand
 
