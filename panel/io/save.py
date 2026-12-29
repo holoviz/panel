@@ -31,8 +31,8 @@ from ..config import config
 from .embed import embed_state
 from .model import add_to_doc
 from .resources import (
-    BASE_TEMPLATE, CDN_DIST, DEFAULT_TITLE, PANEL_DIR, Resources, bundle_resources,
-    dedupe_template_resources, set_resource_mode,
+    BASE_TEMPLATE, CDN_DIST, DEFAULT_TITLE, PANEL_DIR, Resources,
+    bundle_resources, dedupe_template_resources, set_resource_mode,
 )
 from .state import state
 
