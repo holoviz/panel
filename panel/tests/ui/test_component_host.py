@@ -119,15 +119,17 @@ def test_repeated_child_ready(page, serve_host):
         _esm = """
         export function render({host}) {
           const [first, second] = host.children('items')
-          if (first.id === second.id && host.children_ready()) {
-            host.content_el.append(...host.render_children('items'))
-          }
+          host.content_el.append(...host.render_children('items'))
+          host.host_el.dataset.repeated = first.id === second.id
+          host.host_el.dataset.ready = host.children_ready()
         }
         """
 
     child = Counter()
     serve_host(Slot(items=[child, child]))
-    expect(page.get_by_role('button', name='Counter: 0')).to_be_visible()
+    slot = page.locator('[data-repeated=true]')
+    expect(slot).to_have_attribute('data-ready', 'true')
+    expect(slot.get_by_role('button', name='Counter: 0').first).to_be_visible()
 
 
 def test_host_tree_and_local_state(page, serve_host):

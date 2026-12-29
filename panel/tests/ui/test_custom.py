@@ -3638,6 +3638,22 @@ def test_react_external_style_root(page):
     expect(page.locator('#external')).to_have_css('color', 'rgb(1, 2, 3)')
 
 
+def test_native_parent_repeated_child_ready(page):
+    """A Bokeh layout can reuse one child view for two positions."""
+    class Probe(JSComponent):
+        _esm = """
+        export function render({host}) {
+          const children = host.parent.child_elements()
+          host.content_el.textContent = [children.length, children[0] === children[1],
+            host.parent.children_ready()].join(':')
+        }
+        """
+
+    child = Probe()
+    serve_component(page, Row(child, child))
+    expect(page.get_by_text('2:true:true')).to_be_visible()
+
+
 def test_native_parent_readiness_and_css_basis(page):
     class Slot(JSComponent):
         items = Children()
