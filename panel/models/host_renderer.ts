@@ -1,7 +1,14 @@
+import type {CSSStyles} from "@bokehjs/core/css"
+import {Column} from "@bokehjs/models/layouts/column"
+import {Row} from "@bokehjs/models/layouts/row"
 import {build_view} from "@bokehjs/core/build_views"
 import type {LayoutDOM} from "@bokehjs/models/layouts/layout_dom"
 import type {UIElementView} from "@bokehjs/models/ui/ui_element"
 
+import {Column as PanelColumn, SCROLL_CLASSES} from "./column"
+import {HTML, TEX_DELIMITERS, html_decode, run_scripts} from "./html"
+import {HostStyles, style_box} from "./host_styles"
+import {ReactiveHTML} from "./reactive_html"
 import {handle, layout, size_child} from "./component_host"
 import type {ChildOptions, ChildPlacement, ComponentHost} from "./component_host"
 import type {ReactComponentView, ReactLibs} from "./react_component"
@@ -24,6 +31,21 @@ function slots(name: string, value: LayoutDOM | LayoutDOM[] | null): Slot[] {
   })
 }
 
+function is_flex(model: LayoutDOM): model is ReactiveHTML {
+  return model instanceof ReactiveHTML && model.nodes[0] === "flexbox" && "flex_direction" in model.data.properties
+}
+
+function native(model: LayoutDOM): boolean {
+  if (model instanceof HTML) {
+    return Object.keys(model.events).length === 0 && (model.disable_math || !TEX_DELIMITERS.test(model.text))
+  }
+  if (model instanceof PanelColumn) {
+    return !model.css_classes.some(cls => SCROLL_CLASSES.includes(cls)) && !model.view_latest &&
+      !model.auto_scroll_limit && !model.scroll_button_threshold && !model.scroll_position && model.scroll_index == null
+  }
+  return model.constructor === Row || model.constructor === Column || is_flex(model)
+}
+
 class Children {
   host: Host
   elements = new Map<string, HTMLElement>()
@@ -35,6 +57,12 @@ class Children {
 
   list(name?: string): Slot[] {
     const {model} = this
+    if (name == null && (model instanceof Row || model instanceof Column)) {
+      return slots("children", model.children as LayoutDOM[])
+    }
+    if (name == null && is_flex(model)) {
+      return slots("flex-item", ((model.children instanceof Map ? model.children.get("flex-item") : model.children["flex-item"]) ?? []) as LayoutDOM[])
+    }
     if (!(model instanceof ReactiveESM)) { return [] }
     const names: string[] = name == null ? model.children : model.children.includes(name) ? [name] : []
     return names.flatMap(key => slots(key, model.data[key]))
@@ -188,6 +216,7 @@ export class HostRenderer {
     const {React} = libs
     const create = React.createElement
     const renderer = this
+    const sheets = new HostStyles(() => this.begin())
     const children = this.children = new Children(this, view.model)
     children.host = view.host
     const portal = libs.createPortal ?? libs.react_dom?.createPortal
@@ -209,7 +238,9 @@ export class HostRenderer {
       React.useLayoutEffect(() => view.model_proxy.on("lifecycle:update_layout", () => {
         renderer.layout_callbacks.forEach(cb => cb())
       }), [])
-      return create(view.render_fn, props)
+      return create(React.Fragment, null,
+        create("style", null, ":where([data-pn-host]) {margin:var(--pn-margin,0);align-self:var(--pn-align,auto)} .child-wrapper,.error-wrapper {display:contents}"),
+        create(view.render_fn, props))
     }
 
     function Island({model, parent, slot, options}: NodeProps): any {
@@ -293,7 +324,70 @@ export class HostRenderer {
     const ids = new Set<string>()
     let next_id = 0
 
-    function Component({model, parent, slot, options}: NodeProps & {model: ReactiveESM}): any {
+    function use_box(entry: Placement, {parent, slot, options, model}: NodeProps, extra?: CSSStyles) {
+      const bind = React.useCallback((el: HTMLElement) => {
+        if (el == null) { return }
+        entry.el = el
+        parent.elements.set(slot, el)
+        const id = model.html_id ?? model.id
+        el.id = ids.has(id) ? `${id}-${++next_id}` : id
+        ids.add(el.id)
+      }, [entry])
+      React.useLayoutEffect(() => () => {
+        ids.delete(entry.el.id)
+        parent.elements.delete(slot)
+      }, [entry])
+      React.useLayoutEffect(() => sheets.install(view.style_root, entry.el, model), [model.stylesheets])
+      React.useLayoutEffect(() => {
+        style_box(entry.el, model, options, extra)
+        parent.notify()
+        entry.notify()
+      })
+      const classes = [...model.css_classes]
+      if (model instanceof ReactiveESM) { classes.push(css_class_name(model.class_name)) }
+      else { classes.push("bk-" + model.type.replaceAll(".", "-")) }
+      return {ref: bind, className: classes.join(" "), "data-pn-host": ""}
+    }
+
+    function Native(props: NodeProps): any {
+      const {model, parent} = props
+      const [entry]: [Placement] = React.useState(() => new Placement(renderer, model, parent.host))
+      const [, refresh] = React.useReducer((n: number) => n + 1, 0)
+      React.useLayoutEffect(() => {
+        if (!is_flex(model)) { return }
+        model.data.change.connect(refresh)
+        return () => model.data.change.disconnect(refresh)
+      }, [model])
+      const direction = model instanceof Column ? "column" : "row"
+      const flex = model instanceof Row || model instanceof Column ? {
+        display: "flex", flex_direction: direction, gap: `${model.spacing}px`,
+      } : undefined
+      const attrs = use_box(entry, props, flex)
+      if (model instanceof HTML) {
+        return create("div", attrs, create(Markup, {model, text: model.text}))
+      }
+      const children = entry.list().map(slot => entry.node(slot, flex ? {direction} : {}))
+      if (is_flex(model)) {
+        const data = model.data as any
+        const style = {display: "flex", flexWrap: data.flex_wrap, justifyContent: data.justify_content,
+          flexDirection: data.flex_direction, alignContent: data.align_content, alignItems: data.align_items,
+          gap: data.gap, height: "100%"}
+        return create("div", attrs, create("div", {style, id: `flexbox-${model.id}`}, children))
+      }
+      return create("div", attrs, children)
+    }
+
+    function Markup({model, text}: {model: HTML, text: string}): any {
+      const ref = React.useRef(null)
+      React.useLayoutEffect(() => {
+        ref.current.innerHTML = html_decode(text) ?? text
+        if (model.run_scripts) { run_scripts(ref.current) }
+      }, [text])
+      return create("div", {ref, style: {width: "100%", height: "100%"}})
+    }
+
+    function Component(props: NodeProps & {model: ReactiveESM}): any {
+      const {model, parent} = props
       const [entry, target]: [Placement, ComponentTarget] = React.useMemo(() => {
         const entry = new Placement(renderer, model, parent.host)
         const target = new ComponentTarget(model, entry.host)
@@ -303,6 +397,7 @@ export class HostRenderer {
         return [entry, target]
       }, [model])
       use_children(entry)
+      const attrs = use_box(entry, props)
       const [mounted, mount] = React.useState(false)
       React.useLayoutEffect(() => {
         model._event_views.add(target)
@@ -317,17 +412,6 @@ export class HostRenderer {
           model._event_views.delete(target)
           target.call("remove")
           target.clear()
-          ids.delete(entry.el.id)
-          parent.elements.delete(slot)
-        }
-      }, [entry])
-      const bind = React.useCallback((el: HTMLElement) => {
-        if (el != null) {
-          entry.el = el
-          const id = model.html_id ?? model.id
-          el.id = ids.has(id) ? `${id}-${++next_id}` : id
-          ids.add(el.id)
-          parent.elements.set(slot, el)
         }
       }, [entry])
       const mod = model.resolved_module
@@ -337,10 +421,7 @@ export class HostRenderer {
         create(React.Fragment, null, create("div", {
           ref: (el: HTMLElement) => { if (el != null) { entry.content = el } }, style: {width: "100%", height: "100%"},
         }), mounted && create(Script, {entry, target, render}))
-      const style = {width: model.width, height: model.height, ...options.style, ...model.styles}
-      if (!model.visible) { style.display = "none" }
-      return create("div", {ref: bind, style, "data-pn-host": "",
-        className: [css_class_name(model.class_name), ...model.css_classes].join(" ")}, content)
+      return create("div", attrs, content)
     }
 
     this.Node = React.memo((props: NodeProps) => {
@@ -348,7 +429,11 @@ export class HostRenderer {
       const [, refresh] = React.useReducer((n: number) => n + 1, 0)
       React.useLayoutEffect(() => {
         model.change.connect(refresh)
-        return () => model.change.disconnect(refresh)
+        if (model instanceof HTML) { model.streamed.connect(refresh) }
+        return () => {
+          model.change.disconnect(refresh)
+          if (model instanceof HTML) { model.streamed.disconnect(refresh) }
+        }
       }, [model])
       const adapted = model instanceof ReactiveESM && model.data.esm_constants?.hostable === true &&
         (model instanceof ReactComponent ? model.root_node == null : model.default_view === ReactiveESMView && portal != null)
@@ -361,6 +446,7 @@ export class HostRenderer {
         return () => { active = false; done() }
       }, [pending, adapted && model.compiled_module])
       if (pending) { return null }
+      if (native(model)) { return create(Native, props) }
       if (!adapted || !model.resolved_module || (model instanceof ReactComponent &&
           model.resolved_render_module?.default.React.useState !== React.useState)) {
         return create(Island, props)

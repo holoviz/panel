@@ -3,7 +3,7 @@ import type {CSSStyles} from "@bokehjs/core/css"
 import type {Document} from "@bokehjs/document/document"
 import {LayoutDOMView} from "@bokehjs/models/layouts/layout_dom"
 import type {LayoutDOM} from "@bokehjs/models/layouts/layout_dom"
-import type {UIElement, UIElementView} from "@bokehjs/models/ui/ui_element"
+import type {DOMBoxSizing, UIElement, UIElementView} from "@bokehjs/models/ui/ui_element"
 
 import type {ReactiveESM, ReactiveESMView} from "./reactive_esm"
 
@@ -106,6 +106,19 @@ export function handle(model: UIElement): ChildHandle {
   }
 }
 
+export function flex_style(sizing: DOMBoxSizing, direction: "row" | "column"): CSSStyles {
+  const row = direction === "row"
+  const along = row ? sizing.width_policy : sizing.height_policy
+  const across = row ? sizing.height_policy : sizing.width_policy
+  const size = row ? sizing.width : sizing.height
+  const basis = typeof size === "number" ? `${size}px` : size ?? "auto"
+  const flex = along === "max" ? "1 0 0px" : along === "fit" ? "1 1 auto" : along === "min" ? "0 1 auto" : `0 0 ${basis}`
+  const align_self = across === "max" ? "stretch" : row ? sizing.valign : sizing.halign
+  const style: CSSStyles = {flex, align_self}
+  if (across === "max") { style[row ? "height" : "width"] = "auto" }
+  return style
+}
+
 const child_options = new WeakMap<UIElementView, ChildOptions>()
 
 export function size_child(view: UIElementView, options: ChildOptions): void {
@@ -125,21 +138,8 @@ function apply_size(view: UIElementView, {direction, style}: ChildOptions): void
   if (direction == null) {
     view.parent_style.replace(":host", style ?? {})
   } else {
-    const row = direction === "row"
-    const sizing = view.box_sizing()
-    const along = row ? sizing.width_policy : sizing.height_policy
-    const across = row ? sizing.height_policy : sizing.width_policy
-    const size = row ? sizing.width : sizing.height
-    const basis = typeof size === "number" ? `${size}px` : size ?? "auto"
-    const flex = along === "max" ? "1 0 0px" : along === "fit" ? "1 1 auto" : along === "min" ? "0 1 auto" : `0 0 ${basis}`
-    const align_self = across === "max" ? "stretch" : row ? sizing.valign : sizing.halign
-    view.parent_style.replace(":host", {flex, align_self})
-    if (across === "max") {
-      view.parent_style.append(":host", {[row ? "height" : "width"]: "auto"})
-    }
-    if (style != null) {
-      view.parent_style.append(":host", style)
-    }
+    view.parent_style.replace(":host", flex_style(view.box_sizing(), direction))
+    if (style != null) { view.parent_style.append(":host", style) }
   }
 }
 

@@ -14,7 +14,7 @@ import {loadScript} from "./util"
 import html_css from "styles/models/html.css"
 
 // Pairs of the delimiters MathJax's TeX finder processes by default
-const TEX_DELIMITERS = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)/
+export const TEX_DELIMITERS = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)/
 
 /**
  * The url of the bokeh-mathjax bundle matching the BokehJS the page loaded,

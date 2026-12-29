@@ -11,8 +11,8 @@ from panel.config import config
 from panel.custom import (
     AnyWidgetComponent, Child, Children, JSComponent, ReactComponent,
 )
-from panel.layout import Column
-from panel.pane import HTML
+from panel.layout import Column, Row
+from panel.pane import HTML, Markdown
 from panel.tests.util import serve_component, wait_until
 
 pytestmark = [pytest.mark.ui, pytest.mark.usefixtures('cache_remote_requests')]
@@ -145,6 +145,34 @@ def test_hosted_js_slots_and_unadapted_islands(page):
     slot._send_msg('updated')
     expect(content).to_have_attribute('data-message', 'updated')
     assert page.evaluate('Bokeh.index.roots[0].child_views.length') == 1
+
+
+@pytest.mark.parametrize('nesting', [False, True])
+def test_hosted_native_layout_and_scoped_styles(page, nesting):
+    if nesting:
+        page.add_init_script('delete window.CSSScopeRule')
+    sheet = ':host(.selected, .other) strong { color: rgb(1, 2, 3) }'
+    text = Markdown('**Shared**', css_classes=['selected'], stylesheets=[sheet])
+    html = HTML('<strong>Plain</strong>', width=100)
+    layout = Column(Row(text), Row(text, html))
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[layout]))
+    rows = page.locator('[data-pn-host].bk-Row')
+    expect(rows).to_have_count(2)
+    expect(rows.first.locator('strong')).to_have_text('Shared')
+    expect(rows.last.locator('strong')).to_have_text(['Shared', 'Plain'])
+    assert page.evaluate('Bokeh.index.roots[0].child_views.length') == 0
+    expect(rows.first.locator('strong')).to_have_css('color', 'rgb(1, 2, 3)')
+    expect(rows.last.locator('strong').last).not_to_have_css('color', 'rgb(1, 2, 3)')
+    expect(rows.last.locator('[data-pn-host]').last).to_have_css('flex', '0 0 100px')
+    layout.pop(0)
+    text.object = '**Updated**'
+    expect(rows.locator('strong')).to_have_text(['Updated', 'Plain'])
+    rows.locator('strong').first.evaluate("""el => {
+      const model = Bokeh.index.roots[0].model.data.items[0].children[0].children[0]
+      model.stylesheets = ['strong { color: rgb(4, 5, 6) }']
+    }""")
+    expect(rows.locator('strong').first).to_have_css('color', 'rgb(4, 5, 6)')
 
 
 def test_model_messages_and_unsubscribe(page, serve_host):
