@@ -62,6 +62,26 @@ def test_py_component_cleanup(document, comm):
     assert not spy._view__._models
 
 
+def test_mounted_documents(document):
+    """Nested components can be mounted in several roots of the same or different documents."""
+    component = SimplePyComponent()
+    assert not component.mounted_documents
+
+    row = Row(component)
+    other = Document()
+    first = row.get_root(document)
+    second = row.get_root(document)
+    third = row.get_root(other)
+    assert component.mounted_documents == {document, other}
+
+    row._cleanup(first)
+    assert component.mounted_documents == {document, other}
+    row._cleanup(second)
+    assert component.mounted_documents == {other}
+    row._cleanup(third)
+    assert not component.mounted_documents
+
+
 class ESMDataFrame(ReactiveESM):
 
     df = param.DataFrame(doc="""A DataFrame to be displayed in the ESM.""")
