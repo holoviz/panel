@@ -14,7 +14,8 @@ import pytest
 from panel.models.tabulator import CellClickEvent, TableEditEvent
 from panel.tests.util import serve_and_request, wait_until
 from panel.util.dataframe import (
-    ROW_INDEX, has_index, is_dataframe, is_indexless, sort_frame, to_narwhals,
+    ROW_INDEX, add_row_index, has_index, is_dataframe, is_indexless,
+    sort_frame, to_narwhals,
 )
 from panel.widgets import TextInput
 from panel.widgets.tables import DataFrame, Tabulator
@@ -210,6 +211,13 @@ def test_tabulator_show_index_has_no_effect(frame, document, comm):
 def test_tabulator_rejects_row_index_column(backend):
     with pytest.raises(ValueError, match=ROW_INDEX):
         Tabulator(backend({ROW_INDEX: [1, 2]}))
+
+
+def test_add_row_index_rejects_existing_row_index_column(backend):
+    df = backend({ROW_INDEX: [100, 200, 300], 'name': ['A', 'B', 'C']})
+    with pytest.raises(ValueError, match=f'reserved.*{ROW_INDEX}') as exc_info:
+        add_row_index(df)
+    assert type(exc_info.value) is ValueError
 
 
 def test_tabulator_replace_value_backend(frame, document, comm):
