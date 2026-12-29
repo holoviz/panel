@@ -5,6 +5,8 @@ import pathlib
 import sys
 import tempfile
 
+from types import SimpleNamespace
+
 import pytest
 
 from panel.io.location import Location
@@ -21,6 +23,20 @@ def test_record_modules_not_stdlib():
         import dis  # noqa
     assert _modules == old_modules
     _modules.clear()
+
+def test_record_modules_tolerates_rolled_back_import(monkeypatch):
+    """An import can fail after the snapshot but before the module lookup."""
+    class Modules(dict):
+        def __iter__(self):
+            yield from self.keys()
+            self.clear()
+
+    modules = Modules()
+    monkeypatch.setattr('panel.io.reload.sys', SimpleNamespace(modules=modules))
+    with record_modules():
+        modules['failed_import'] = object()
+    assert not modules
+
 
 def test_check_file():
     modify_times = {}

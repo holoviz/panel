@@ -181,7 +181,9 @@ def record_modules(applications=None, handler=None):
     for module_name in set(sys.modules).difference(modules):
         if any(module_name.startswith(imodule) for imodule in IGNORED_MODULES):
             continue
-        module = sys.modules[module_name]
+        module = sys.modules.get(module_name)
+        if module is None:
+            continue
         try:
             spec = getattr(module, "__spec__", None)
             if spec is None:
