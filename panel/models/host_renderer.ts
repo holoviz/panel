@@ -372,7 +372,9 @@ export class HostRenderer {
         ids.delete(entry.el.id)
         parent.elements.delete(slot)
       }, [entry])
-      React.useLayoutEffect(() => sheets.install(view.style_root, entry.el, model), [model.stylesheets])
+      const bundle = model instanceof ReactiveESM ? model.css_bundle : null
+      const imported = model instanceof ReactiveESM && model.bundle === "url"
+      React.useLayoutEffect(() => sheets.install(view.style_root, entry.el, model, bundle, imported), [model.stylesheets, bundle, imported])
       React.useLayoutEffect(() => {
         const clear = style_box(entry.el, model, options, extra)
         parent.notify()

@@ -4,6 +4,7 @@ import {entries} from "@bokehjs/core/util/object"
 import {InlineStyleSheet, ImportedStyleSheet, StyleSheet} from "@bokehjs/models/dom/stylesheets"
 import type {LayoutDOM, DOMBoxSizing} from "@bokehjs/models/layouts/layout_dom"
 
+import {resource_url} from "./resources"
 import {flex_style} from "./component_host"
 import type {ChildOptions} from "./component_host"
 
@@ -105,13 +106,11 @@ export class HostStyles {
 
   constructor(private readonly begin: () => () => void) {}
 
-  install(root: ShadowRoot | HTMLHeadElement, el: HTMLElement, model: LayoutDOM): () => void {
+  install(root: ShadowRoot | HTMLHeadElement, el: HTMLElement, model: LayoutDOM, bundle?: string | null, imported = false): () => void {
     const keys: string[] = []
     const ids: string[] = []
-    for (const source of model.stylesheets) {
-      const url = source instanceof ImportedStyleSheet ? new URL(source.url, this.base).href : null
-      const css = typeof source === "string" ? source : source instanceof InlineStyleSheet ? source.css :
-        source instanceof StyleSheet ? "" : compose_stylesheet(source)
+    const install = (css: string, path?: string) => {
+      const url = path == null ? null : new URL(resource_url(path), this.base).href
       const shadow_host = root instanceof ShadowRoot && root.host === el
       const key = (shadow_host ? "root:" : "child:") + (url ?? css)
       let sheet = this.sheets.get(key)
@@ -130,8 +129,11 @@ export class HostStyles {
             if (!response.ok) { throw new Error(response.statusText) }
             return response.text()
           }).then(text => {
-            const absolute = text.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g,
-              (_, quote, path) => `url(${quote}${new URL(path, url).href}${quote})`)
+            const absolute = text.replace(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^()'"\s]+))\s*\)/gi, (match, double, single, bare) => {
+              const path = double ?? single ?? bare
+              if (/^(?:#|[a-z][a-z0-9+.-]*:|\/\/)/i.test(path) || !URL.canParse(path, url)) { return match }
+              return `url("${new URL(path, url).href}")`
+            })
             style.textContent = scoped(absolute, selector)
           }).catch(error => console.warn(`Could not load stylesheet ${url}`, error)).finally(done)
         }
@@ -139,6 +141,12 @@ export class HostStyles {
       sheet.count++
       keys.push(key)
       ids.push(sheet.id)
+    }
+    if (bundle) { install(imported ? "" : bundle, imported ? bundle : undefined) }
+    for (const source of model.stylesheets) {
+      if (source instanceof ImportedStyleSheet) { install("", source.url) }
+      else if (source instanceof InlineStyleSheet) { install(source.css) }
+      else if (!(source instanceof StyleSheet)) { install(typeof source === "string" ? source : compose_stylesheet(source)) }
     }
     el.dataset.pnCss = ids.join(" ")
     return () => {

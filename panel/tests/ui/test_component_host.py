@@ -228,6 +228,42 @@ def test_hosted_layout_keeps_specialized_views(page):
     expect(page.get_by_text('Details')).to_be_visible()
 
 
+def test_hosted_child_css_bundle(page):
+    class Bundled(HostedBox):
+        def _get_properties(self, doc):
+            props = super()._get_properties(doc)
+            props['css_bundle'] = 'section { color: rgb(12, 34, 56) }'
+            return props
+
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[Bundled(), HostedBox()]))
+    sections = page.locator('[data-pn-host] section')
+    expect(sections.first).to_have_css('color', 'rgb(12, 34, 56)')
+    expect(sections.last).not_to_have_css('color', 'rgb(12, 34, 56)')
+    page.evaluate("Bokeh.index.roots[0].model.data.items[0].css_bundle = 'section { color: red }'")
+    expect(sections.first).to_have_css('color', 'rgb(255, 0, 0)')
+
+
+def test_hosted_imported_stylesheet_urls(page):
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[HTML('<span>clip</span>')]))
+    page.route('**/cdn-test/theme.css', lambda route: route.fulfill(content_type='text/css', body='''
+        span { clip-path: url(#clip); background-image: url(images/icon.png);
+               --icon: url(data:image/png;base64,abc); --bad: url(http://[); }
+    '''))
+    page.evaluate("""() => {
+      window.__panel_live_notebook__ = false
+      window.__panel_cdn_map__ = [['static/extensions/panel-test/', location.origin + '/cdn-test/']]
+      const {ImportedStyleSheet} = Bokeh.require('models/dom/stylesheets')
+      const url = '/panel-preview/static/extensions/panel-test/theme.css'
+      Bokeh.index.roots[0].model.data.items[0].stylesheets = [new ImportedStyleSheet({url})]
+    }""")
+    span = page.get_by_text('clip')
+    expect(span).to_have_css('clip-path', 'url("#clip")')
+    assert '/cdn-test/images/icon.png' in span.evaluate('el => getComputedStyle(el).backgroundImage')
+    expect(span).to_have_css('--icon', 'url(data:image/png;base64,abc)')
+
+
 def test_hosted_style_boundaries(page):
     layout = HostedBox(items=[HTML('<span>inside</span>', css_classes=['inner'])],
                        css_classes=['outer'], stylesheets=['.inner, span { border: 7px solid red }'])
