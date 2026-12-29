@@ -39,6 +39,23 @@ def test_migrate_fix_rewrites_file_in_place(py_file):
     assert content.count('import panel as pn') == 1
 
 
+@pytest.mark.parametrize('newline', [b'\n', b'\r\n'])
+def test_migrate_fix_preserves_line_endings(tmp_path, newline):
+    path = tmp_path / 'app.py'
+    path.write_bytes(b''.join([
+        b'import panel as pn', newline,
+        b"pn.widgets.Button(name='Click me')", newline,
+    ]))
+
+    ret = _invoke([str(path)], fix=True)
+    assert ret == 0
+
+    assert path.read_bytes().splitlines(keepends=True) == [
+        b'import panel as pn' + newline,
+        b"pn.ui.Button(label='Click me')" + newline,
+    ]
+
+
 def test_migrate_dry_run_by_default(py_file, capsys):
     original = "import panel as pn\npn.widgets.Button(name='Click me')\n"
     py_file.write(original)

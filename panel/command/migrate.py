@@ -101,7 +101,8 @@ class Migrate(Subcommand):
         any_changed = False
         any_parse_error = False
         for path in files:
-            source = path.read_text(encoding='utf-8')
+            with path.open(mode='r', encoding='utf-8', newline='') as f:
+                source = f.read()
             result = migrate_source(source)
             report.add(
                 str(path), result.changed, result.rewrites, result.manual_reviews, result.parse_error,
@@ -120,7 +121,8 @@ class Migrate(Subcommand):
                 )
                 sys.stdout.writelines(diff)
             if args.fix:
-                path.write_text(result.source, encoding='utf-8')
+                with path.open(mode='w', encoding='utf-8', newline='') as f:
+                    f.write(result.source)
 
         if not args.diff:
             print(report.render(fixed=args.fix))  # noqa
