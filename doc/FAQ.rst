@@ -55,6 +55,10 @@ Conversely, what Panel adds on top of Bokeh is full bidirectional communication 
 
 As an example creating a simple plot might look like this::
 
+    import panel as pn
+    from matplotlib.figure import Figure
+
+    pn.extension()
     fig = Figure(figsize=(10, 6))
     ax = fig.subplots()
     ax.plot([1, 2, 3])
@@ -62,7 +66,11 @@ As an example creating a simple plot might look like this::
 
 When using the pandas plotting API we create the figure and axes in the same way as before but then pass the axis to the plotting call::
 
-    df = pd.DataFrame({"x": [1, 2, 3])
+    import pandas as pd
+
+    fig = Figure(figsize=(10, 6))
+    ax = fig.subplots()
+    df = pd.DataFrame({"x": [1, 2, 3]})
     df.plot(ax=ax)
     pn.ui.Matplotlib(fig)
 
