@@ -222,6 +222,23 @@ def test_dial_stretch_width_respects_max_width(page):
     assert canvas.bounding_box()['width'] <= 151
 
 
+def test_trend_plot_x_updates_glyph(page):
+    trend = pn.indicators.Trend(
+        data=dict(x=[0, 1, 2], elapsed=[0, 1, 9], y=[3, 5, 1]), plot_type="line",
+    )
+    serve_component(page, trend)
+
+    def x_field():
+        return page.evaluate("""() => {
+            const view = Bokeh.index.query_one(view => view.model.type.endsWith("TrendIndicator"))
+            return view?.plot?.renderers[0]?.glyph.x.field
+        }""")
+
+    wait_until(lambda: x_field() == "x", page)
+    trend.plot_x = "elapsed"
+    wait_until(lambda: x_field() == "elapsed", page)
+
+
 TQDM_TEXT = ' 45%|####5     | 45/100 [00:04<00:05, 10.00it/s]'
 
 # Composites each colour over the first opaque background up the tree,
