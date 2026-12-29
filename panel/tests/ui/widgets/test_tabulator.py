@@ -550,8 +550,8 @@ def test_tabulator_movable_rows_drag_while_move_is_processed(page):
     page.mouse.up()
     grab_row(page, 3)
     release.set()
+    wait_until(lambda: widget.value.A.tolist() == ['r1', 'r2', 'r0', 'r3'], page)
     wait_for_data_synced(page, widget)
-    assert widget.value.A.tolist() == ['r1', 'r2', 'r0', 'r3']
 
     page.mouse.move(100, 20, steps=5)
     drag_below_row(page, 0)
