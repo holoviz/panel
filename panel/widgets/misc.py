@@ -361,7 +361,7 @@ class JSONEditor(Widget):
     ...     'int'   : 1,
     ...     'list'  : [1, 2, 3],
     ...     'string': 'A string',
-    ... }, mode='code')
+    ... }, mode='text')
     """
 
     menu = param.Boolean(default=True, doc="""
@@ -375,9 +375,8 @@ class JSONEditor(Widget):
         "tree", "view", "form", "text", "preview"], doc="""
         Sets the editor mode. In 'view' mode, the data and
         datastructure is read-only. In 'form' mode, only the value can
-        be changed, the data structure is read-only. Mode 'code'
-        requires the Ace editor to be loaded on the page. Mode 'text'
-        shows the data as plain text. The 'preview' mode can handle
+        be changed, the data structure is read-only. Mode 'text' shows
+        the data as plain text. The 'preview' mode can handle
         large JSON documents up to 500 MiB. It shows a preview of the
         data, and allows to transform, sort, filter, format, or
         compact the data.""")  # type: ignore[assignment, ty:invalid-assignment]
