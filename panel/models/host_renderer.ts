@@ -255,10 +255,15 @@ export class HostRenderer {
     function use_mount(entry: Children, target: ProxyTarget, active: boolean): void {
       React.useEffect(() => {
         if (!active) { return }
-        const fire = () => target._lifecycle_handlers.get("mounted")!.forEach(cb => cb())
-        if (entry.children_ready()) { fire() }
-        if (target._lifecycle_handlers.get("mounted")!.length === 0) { return }
-        return entry.on_children_change(fire)
+        const handlers = target._lifecycle_handlers.get("mounted")!
+        if (handlers.length === 0) { return }
+        const fire = () => handlers.forEach(cb => cb())
+        if (entry.children_ready()) { fire(); return }
+        const stop = entry.on_children_change(() => {
+          stop()
+          fire()
+        })
+        return stop
       }, [entry, active])
     }
 

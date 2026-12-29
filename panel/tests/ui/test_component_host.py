@@ -122,12 +122,16 @@ def test_hosted_mount_waits_for_child_elements(page):
         }
         """
 
-    inner = Parent(items=[Counter()], css_classes=['inner'])
+    counter = Counter()
+    inner = Parent(items=[counter], css_classes=['inner'])
     with config.set(hosted=True):
         serve_component(page, Parent(items=[inner]))
     expect(page.get_by_role('button')).to_be_visible()
     expect(page.locator('.inner')).to_have_attribute('data-mounted', '1')
     assert page.evaluate('Bokeh.index.roots[0].el.dataset.mounted') == '1'
+    inner.items = [counter, Counter()]
+    expect(page.get_by_role('button')).to_have_count(2)
+    expect(page.locator('.inner')).to_have_attribute('data-mounted', '1')
 
 
 def test_hosted_transparent_root(page):
