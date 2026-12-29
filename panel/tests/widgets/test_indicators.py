@@ -824,3 +824,16 @@ def test_trend_stream_updates_auto_values(document, comm):
 
     assert model.value == 5.0
     assert model.value_change == 1.5
+
+
+def test_trend_with_timezone_aware_datetime_data(document, comm):
+    pd = pytest.importorskip('pandas')
+    trend = Trend(data=pd.DataFrame({
+        'Date': pd.date_range('2024-01-01', periods=3, tz='UTC'),
+        'Sales': [10, 12, 11],
+    }), plot_x='Date', plot_y='Sales')
+
+    model = trend.get_root(document, comm)
+
+    assert model is not None
+    assert len(model.data_source.data['Date']) == 3
