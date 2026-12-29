@@ -11,42 +11,49 @@ Many Panel components are thin wrappers around a JavaScript library: `Tabulator`
 By default a component ships the list of libraries it needs alongside itself, and the browser fetches whatever is missing the first time the component renders. You do not have to tell Panel in advance:
 
 ```python
+import pandas as pd
 import panel as pn
 
 pn.extension()
 
+df = pd.DataFrame({"value": [1, 2, 3]})
 pn.ui.Tabulator(df).servable()
 ```
 
 The same holds for components created long after the page loaded, e.g. in a callback:
 
 ```python
+layout = pn.ui.Column()
+
 def show_table(event):
     layout[:] = [pn.ui.Tabulator(df)]
 
-pn.ui.Button(name='Show', on_click=show_table)
+button = pn.ui.Button(label='Show', on_click=show_table)
+pn.ui.Column(button, layout).servable()
 ```
 
 A library is fetched at most once per page no matter how many components ask for it, and components that share a library share the download. If a library cannot be fetched the component renders an error message in place of itself and the rest of the page is unaffected.
 
 ## Declaring extensions up front
 
-Passing an extension to `pn.extension` still does something useful: it puts the `<script>` and `<link>` tags for that library directly into the page, so the browser starts fetching them while it is still parsing the HTML rather than after Panel has booted.
+For libraries such as Tabulator and Plotly, passing the name to `pn.extension` puts the `<script>` and `<link>` tags directly into the page. The browser starts fetching the files while it is still parsing the HTML.
 
 ```python
 pn.extension('tabulator', 'plotly')
 ```
 
+For a bundled component such as `VTK`, `pn.extension('vtk')` adds a preload link to a served page instead. The browser can download the bundle early without running it until you display the component. See [`pn.extension`](../../api/cheatsheet.md#pn-extension) for the list of names and what each one does.
+
 Declare your extensions when:
 
 - **Initial render latency matters.** An undeclared library costs one extra round trip after Panel has initialized. On a slow connection that is visible.
-- **You are exporting self-contained HTML.** `pn.panel(...).save('out.html', resources=INLINE)` and `panel convert` embed the libraries in the output. There is nothing to embed for a component Panel did not know about, so an undeclared component in an `INLINE` export falls back to the CDN, and Panel warns about it.
+- **You are exporting self-contained HTML with external libraries.** `pn.panel(...).save('out.html', resources=INLINE)` and `panel convert` embed the libraries in the output. There is nothing to embed for a component Panel did not know about, so an undeclared component in an `INLINE` export falls back to the CDN, and Panel warns about it.
 - **The deployment has no internet access.** In `server` mode the libraries are served from the Panel server either way, but declaring them means the page does not depend on a runtime decision.
 
 Conversely, leave them out when page weight matters: a dashboard that declares eight extensions loads eight libraries whether or not the user ever sees the components that need them.
 
 :::{note}
-Declaring an extension is a preloading hint, not a correctness requirement. Whether a library was preloaded or fetched on demand, it is registered in the same place on the client, so the two paths never load it twice.
+For libraries that load on demand, declaring the extension is optional. Whether a library was preloaded or fetched on demand, it is registered in the same place on the client, so the two paths never load it twice.
 :::
 
 ## Components that must be declared
@@ -59,7 +66,7 @@ pn.extension('ipywidgets')
 
 ## Configuration
 
-`pn.config.lazy_resources` (default `True`) switches on-demand loading off entirely. With it disabled, a component whose extension was not declared cannot load its libraries and warns, which is the pre-1.10 behaviour.
+Set `pn.config.lazy_resources = False` to disable on-demand loading of external libraries. The default is `True`. With it disabled, a component whose extension was not declared cannot load its libraries and warns, which is the pre-1.10 behaviour.
 
 `pn.config.resource_timeout` (default `15000`, in milliseconds) is how long a component waits for its libraries before it gives up and renders an error. Raise it for large libraries on slow connections, or set it to `0` to wait indefinitely.
 
@@ -80,7 +87,7 @@ The Tornado server compresses pages, scripts, stylesheets and JSON with gzip for
 If a reverse proxy in front of Panel already compresses responses, you can turn off Panel's compression when serving programmatically:
 
 ```python
-pn.serve(app, compress=False)
+pn.serve(pn.ui.Tabulator(df), compress=False)
 ```
 
 ## Authoring components
@@ -94,7 +101,7 @@ class Confetti(pn.custom.JSComponent):
 
     __javascript__ = ['https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js']
 
-    __css__ = ['https://example.com/confetti.css']
+    __js_skip__ = {'confetti': __javascript__}
 
     _esm = """
     export function render() {
@@ -103,11 +110,7 @@ class Confetti(pn.custom.JSComponent):
     """
 ```
 
-If several of your urls provide separate globals, declare `__js_skip__` so Panel can tell them apart and skip the ones the page already has:
-
-```python
-    __js_skip__ = {'confetti': __javascript__}
-```
+`__js_skip__` tells Panel which global each script provides so it can skip scripts the page already has.
 
 ## Related resources
 
