@@ -1042,6 +1042,13 @@ class BaseTable(ReactiveData, Widget):
                 op, val = numeric_header_filter(col.dtype.kind, op, val)
             elif col.dtype.kind != 'O':
                 val = col.dtype.type(val)
+                # A timezone-aware datetime column compares against naive
+                # filter values. Interpret those values in the column's
+                # timezone so the comparison does not raise or silently
+                # return wrong results (#9585).
+                tz = getattr(col.dtype, 'tz', None)
+                if tz is not None and isinstance(val, pd.Timestamp) and val.tzinfo is None:
+                    val = val.tz_localize(tz)
             if op == '=':
                 filters.append(col == val)
             elif op == '!=':
