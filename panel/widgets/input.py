@@ -1216,7 +1216,8 @@ class ArrayInput(LiteralInput):
 
     :Example:
 
-    >>> To be determined ...
+    >>> import numpy as np
+    >>> ArrayInput(value=np.array([1, 2, 3]))
     """
 
     max_array_size = param.Integer(default=1000, doc="""
