@@ -111,6 +111,25 @@ def test_hosted_placements_keep_independent_state(page):
     expect(buttons).to_have_text(['true:1:2'])
 
 
+def test_hosted_mount_waits_for_child_elements(page):
+    class Parent(HostedBox):
+        _esm = """
+        export function render({model, host}) {
+          model.useMount(() => {
+            host.host_el.dataset.mounted = host.child_elements('items').filter(el => el.isConnected).length
+          })
+          return host.render_children('items')
+        }
+        """
+
+    inner = Parent(items=[Counter()], css_classes=['inner'])
+    with config.set(hosted=True):
+        serve_component(page, Parent(items=[inner]))
+    expect(page.get_by_role('button')).to_be_visible()
+    expect(page.locator('.inner')).to_have_attribute('data-mounted', '1')
+    assert page.evaluate('Bokeh.index.roots[0].el.dataset.mounted') == '1'
+
+
 def test_hosted_js_slots_and_unadapted_islands(page):
     class Slot(JSComponent):
         items = Children()

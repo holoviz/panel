@@ -241,8 +241,19 @@ export class HostRenderer {
       React.useLayoutEffect(() => entry.notify())
     }
 
+    function use_mount(entry: Children, target: ProxyTarget, active: boolean): void {
+      React.useEffect(() => {
+        if (!active) { return }
+        const fire = () => target._lifecycle_handlers.get("mounted")!.forEach(cb => cb())
+        if (entry.children_ready()) { fire() }
+        if (target._lifecycle_handlers.get("mounted")!.length === 0) { return }
+        return entry.on_children_change(fire)
+      }, [entry, active])
+    }
+
     this.Root = (props: any) => {
       use_children(children)
+      use_mount(children, view, true)
       React.useLayoutEffect(() => {
         const signal = view.model.properties.stylesheets.change
         const install = () => sheets.install(view.style_root, view.model.root_node != null ? view.content_el : view.el, view.model)
@@ -418,6 +429,7 @@ export class HostRenderer {
       use_children(entry)
       const attrs = use_box(entry, props)
       const [mounted, mount] = React.useState(false)
+      use_mount(entry, target, mounted && entry.portals == null)
       React.useLayoutEffect(() => {
         model._event_views.add(target)
         const layout = () => target.call("update_layout")
