@@ -15,8 +15,9 @@ from ..io.resources import bundled_files
 from ..util import classproperty
 from .layout import HTMLBox
 
-# Recheck private Page module access in tabulator.ts on upgrade, especially
-# setRowCount, pageSizeSelector, setRemotePage and setPageSize.
+# Recheck private Page and MoveRows module access in tabulator.ts on upgrade,
+# especially setRowCount, pageSizeSelector, setRemotePage, setPageSize and
+# init_row_moves.
 TABULATOR_VERSION = "6.7.1"
 
 JS_SRC = f"{config.npm_cdn}/tabulator-tables@{TABULATOR_VERSION}/dist/js/tabulator.min.js"
@@ -96,6 +97,30 @@ class CellClickEvent(ModelEvent):
             f'{type(self).__name__}(column={self.column}, row={self.row}, '
             f'value={self.value})'
         )
+
+
+class RowMoveEvent(ModelEvent):
+
+    event_name = 'row-move'
+
+    def __init__(self, model, start, end):
+        """ Row Move Event
+
+        Parameters
+        ----------
+        model : ModelEvent
+            An event sent when a row is dragged to another position on the frontend.
+        start : int
+            The position the row was dragged from.
+        end : int
+            The position the row was dropped at.
+        """
+        self.start = start
+        self.end = end
+        super().__init__(model=model)
+
+    def __repr__(self):
+        return f'{type(self).__name__}(start={self.start}, end={self.end})'
 
 
 CSS_URLS = []
@@ -198,6 +223,8 @@ class DataTabulator(HTMLBox):
     max_page = Int()
 
     placeholder = Nullable(String)
+
+    reset_rows = Bool(default=False)
 
     row_count = Int(default=0)
 

@@ -30,7 +30,7 @@ from packaging.version import Version
 from panel.depends import bind
 from panel.io.state import set_curdoc, state
 from panel.models.tabulator import (
-    CellClickEvent, SelectionEvent, TableEditEvent,
+    CellClickEvent, RowMoveEvent, SelectionEvent, TableEditEvent,
 )
 from panel.pane import Str
 from panel.tests.util import (
@@ -954,6 +954,17 @@ def test_tabulator_content_embed(document, comm):
         assert row.text  == f"&lt;pre&gt;{r.A+1}&lt;/pre&gt;"
 
 
+def test_tabulator_content_embed_not_updated_with_value(document, comm, monkeypatch):
+    table = Tabulator(makeMixedDataFrame(), embed_content=True, row_content=lambda row: row.C)
+    table.get_root(document, comm)
+    updates = []
+    monkeypatch.setattr(table, '_get_model_children', lambda *args: updates.append(args))
+
+    table.value = table.value.assign(A=1)
+
+    assert updates == []
+
+
 def test_tabulator_content_embed_and_expand(document, comm):
     # https://github.com/holoviz/panel/issues/6200
     df = makeMixedDataFrame()
@@ -1810,6 +1821,155 @@ def test_tabulator_movable_columns(document, comm):
     assert model.movable_columns is False
 
 
+def test_tabulator_movable_rows(document, comm):
+    table = Tabulator(makeMixedDataFrame(), movable_rows=True, selectable='checkbox')
+
+    model = table.get_root(document, comm)
+
+    assert model.configuration['movableRows'] is True
+    formatters = [col.get('formatter') for col in model.configuration['columns']]
+    assert formatters == ['handle', 'rowSelection', None, None, None, None, None]
+
+    table.movable_rows = False
+
+    assert 'movableRows' not in model.configuration
+    assert model.configuration['columns'][0]['formatter'] == 'rowSelection'
+
+
+def test_tabulator_movable_rows_hierarchical(document, comm):
+    df = makeMixedDataFrame().set_index(['A', 'C'])
+    table = Tabulator(df, movable_rows=True, hierarchical=True)
+
+    model = table.get_root(document, comm)
+
+    assert 'movableRows' not in model.configuration
+    assert all(col.get('formatter') != 'handle' for col in model.configuration['columns'])
+
+
+@pytest.mark.parametrize('params, fields', [
+    ({'movable_rows': True}, [None, 'index', 'A', 'B', 'C', 'D']),
+    ({'selectable': 'checkbox'}, [None, 'index', 'A', 'B', 'C', 'D']),
+    ({'frozen_columns': ['C']}, ['C', 'index', 'A', 'B', 'D']),
+])
+def test_tabulator_column_configuration_matches_field(document, comm, params, fields):
+    configuration = {'columns': [{'field': 'A', 'title': 'First'}]}
+    table = Tabulator(makeMixedDataFrame(), configuration=configuration, **params)
+
+    columns = table.get_root(document, comm).configuration['columns']
+
+    assert [col.get('field') for col in columns] == fields
+    assert [col['field'] for col in columns if col.get('title') == 'First'] == ['A']
+
+
+@pytest.mark.parametrize('start, end, order', [
+    (0, 2, [1, 2, 0, 3, 4]),
+    (3, 1, [0, 3, 1, 2, 4]),
+])
+def test_tabulator_move_row(document, comm, start, end, order):
+    df = makeMixedDataFrame()
+    table = Tabulator(df, movable_rows=True)
+    model = table.get_root(document, comm)
+    events = []
+    table.param.watch(events.append, 'value')
+
+    table._process_event(RowMoveEvent(model, start, end))
+
+    pd.testing.assert_frame_equal(table.value, df.iloc[order])
+    assert model.source.data['index'].tolist() == order
+    assert len(events) == 1
+
+
+@pytest.mark.parametrize('pagination, start, end', [('local', 2, 3), ('remote', 0, 1)])
+def test_tabulator_move_row_on_second_page(document, comm, pagination, start, end):
+    table = Tabulator(
+        makeMixedDataFrame(), movable_rows=True, pagination=pagination, page=2, page_size=2
+    )
+    model = table.get_root(document, comm)
+
+    table._process_event(RowMoveEvent(model, start, end))
+
+    assert table.value.A.tolist() == [0, 1, 3, 2, 4]
+    assert table.page == 2
+
+
+def test_tabulator_move_row_next_to_filtered_rows(document, comm):
+    table = Tabulator(makeMixedDataFrame(), movable_rows=True)
+    table.add_filter([0, 2, 4], 'A')
+    model = table.get_root(document, comm)
+
+    table._process_event(RowMoveEvent(model, 2, 1))
+
+    assert table.value.A.tolist() == [0, 1, 4, 2, 3]
+    assert model.source.data['A'].tolist() == [0, 4, 2]
+
+
+@pytest.mark.parametrize('embed_content', [False, True])
+@pytest.mark.parametrize('pagination', [None, 'remote'])
+def test_tabulator_move_row_keeps_selected_and_expanded_rows(document, comm, embed_content, pagination):
+    table = Tabulator(
+        makeMixedDataFrame(), movable_rows=True, selection=[0, 1], expanded=[0],
+        row_content=lambda row: row.C, embed_content=embed_content, pagination=pagination
+    )
+    model = table.get_root(document, comm)
+    content = model.children[0]
+
+    table._process_event(RowMoveEvent(model, 0, 2))
+
+    assert table.selection == model.source.selected.indices == [2, 0]
+    assert table.expanded == model.expanded == [2]
+    assert model.children[2] is content
+
+
+def test_tabulator_move_row_deselects_unselectable_rows(document, comm):
+    table = Tabulator(
+        makeMixedDataFrame(), movable_rows=True, selection=[0, 2],
+        selectable_rows=lambda df: [0, 2, 4]
+    )
+    model = table.get_root(document, comm)
+
+    table._process_event(RowMoveEvent(model, 4, 1))
+
+    assert table.value.A.tolist() == [0, 4, 1, 2, 3]
+    assert table.selection == [0]
+
+
+@pytest.mark.parametrize('page, selection', [(1, [2]), (2, [3])])
+def test_tabulator_move_row_keeps_selection_across_pages(document, comm, page, selection):
+    table = Tabulator(
+        makeMixedDataFrame(), movable_rows=True, pagination='remote', page=page, page_size=2,
+        selection=[2], selectable_rows=lambda df: [0, 1]
+    )
+    model = table.get_root(document, comm)
+
+    table._process_event(RowMoveEvent(model, 0, 1))
+
+    assert table.selection == selection
+
+
+def test_tabulator_move_row_resets_table_with_duplicate_index(document, comm):
+    df = makeMixedDataFrame()
+    df.index = [0, 0, 1, 2, 3]
+    table = Tabulator(df, movable_rows=True)
+    model = table.get_root(document, comm)
+
+    with pytest.raises(ValueError, match='unique indexes'):
+        table._process_event(RowMoveEvent(model, 0, 2))
+
+    assert table.value is df
+    assert model.reset_rows
+
+
+def test_tabulator_move_row_resets_table_if_row_is_gone(document, comm):
+    df = makeMixedDataFrame()
+    table = Tabulator(df, movable_rows=True)
+    model = table.get_root(document, comm)
+
+    table._process_event(RowMoveEvent(model, 0, 10))
+
+    assert table.value is df
+    assert model.reset_rows
+
+
 def test_tabulator_frozen_rows(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(df, frozen_rows=[0, -1])
@@ -1830,6 +1990,38 @@ def test_tabulator_selectable_rows(document, comm):
     model = table.get_root(document, comm)
 
     assert model.selectable_rows == [3, 4]
+
+
+@pytest.mark.parametrize('params, iloc', [
+    ({'page': 2}, 3),
+    ({'sorters': [{'field': 'A', 'dir': 'desc'}]}, 4),
+    ({'filters': [{'field': 'A', 'type': '>', 'value': '2'}]}, 3),
+], ids=['page', 'sorted', 'filtered'])
+def test_tabulator_selectable_rows_remote_pagination_selection(document, comm, params, iloc):
+    table = Tabulator(
+        makeMixedDataFrame(), pagination='remote', page_size=3,
+        selectable_rows=lambda df: [0], **params
+    )
+    model = table.get_root(document, comm)
+
+    table._process_event(SelectionEvent(model, [0], True, True))
+    assert table.selection == [iloc]
+
+    with pytest.raises(ValueError, match="not available with 'selectable_rows'"):
+        table._process_event(SelectionEvent(model, [1], True, True))
+    assert table.selection == [iloc]
+
+
+def test_tabulator_selectable_rows_filtered_selection(document, comm):
+    table = Tabulator(makeMixedDataFrame(), selectable_rows=lambda df: [0])
+    table.add_filter([3, 4], 'A')
+    table.get_root(document, comm)
+
+    table._process_events({'indices': [0]})
+    assert table.selection == [3]
+
+    with pytest.raises(ValueError, match="not available with 'selectable_rows'"):
+        table._process_events({'indices': [1]})
 
 
 def test_tabulator_selectable_rows_nonallowed_selection_error(document, comm):

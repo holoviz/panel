@@ -1,6 +1,7 @@
 import {display, undisplay} from "@bokehjs/core/dom"
 import {sum} from "@bokehjs/core/util/arrayable"
 import {delay, paint} from "@bokehjs/core/util/defer"
+import {is_equal} from "@bokehjs/core/util/eq"
 import {isArray, isBoolean, isFunction, isString, isNumber} from "@bokehjs/core/util/types"
 import {ModelEvent} from "@bokehjs/core/bokeh_events"
 import type {StyleSheetLike} from "@bokehjs/core/dom"
@@ -63,6 +64,20 @@ export class SelectionEvent extends ModelEvent {
 
   static {
     this.prototype.event_name = "selection-change"
+  }
+}
+
+export class RowMoveEvent extends ModelEvent {
+  constructor(readonly start: number, readonly end: number) {
+    super()
+  }
+
+  protected override get event_values(): Attrs {
+    return {model: this.origin, start: this.start, end: this.end}
+  }
+
+  static {
+    this.prototype.event_name = "row-move"
   }
 }
 
@@ -473,6 +488,8 @@ export class DataTabulatorView extends HTMLBoxView {
   _selection_updating: boolean = false
   _selection_pending: boolean = true
   _last_selected_row: any = null
+  _moved_from: number = -1
+  _moved: boolean = false
   _initializing: boolean = true
   _lastVerticalScrollbarTopPosition: number = 0
   _lastHorizontalScrollbarLeftPosition: number = 0
@@ -505,7 +522,7 @@ export class DataTabulatorView extends HTMLBoxView {
       configuration, layout, columns, groupby, visible, download,
       children, expanded, cell_styles, hidden_columns, page_size,
       page, max_page, frozen_rows, movable_columns, sorters, theme_classes,
-      page_size_options, placeholder, row_count,
+      page_size_options, placeholder, reset_rows, row_count,
     } = this.model.properties
 
     this.on_change([configuration, layout, groupby, movable_columns, page_size_options, placeholder], debounce(() => {
@@ -585,9 +602,13 @@ export class DataTabulatorView extends HTMLBoxView {
       this.restore_scroll()
     })
     this.on_change(row_count, () => this.setRowCount())
+    this.on_change(reset_rows, () => {
+      this._moved = false
+      this.model.source.properties.data.change.emit()
+    })
 
     this.on_change(this.model.source.properties.data, () => {
-      if (this.tabulator == null) {
+      if (this.tabulator == null || this._reindex_moved()) {
         return
       }
       this._restore_scroll = "horizontal"
@@ -773,6 +794,7 @@ export class DataTabulatorView extends HTMLBoxView {
         this.container === null ||
         this.is_drawing ||
         this._has_active_editor() ||
+        this.tabulator?.modules.moveRow.moving ||
         !this.stylesheets_settled
       ) {
         // `root.ready` is usually already resolved, so a blocking condition that persists
@@ -917,6 +939,43 @@ export class DataTabulatorView extends HTMLBoxView {
     this.tabulator.modules.page._parseRemoteData = (): boolean => {
       return false
     }
+    this.init_row_moves()
+  }
+
+  init_row_moves(): void {
+    const {modules: {moveRow: move}, rowManager} = this.tabulator
+    const {startMove, endMove} = move
+    move.startMove = (event: any, row: any) => {
+      // A sort or group would undo the move, and Tabulator cannot drop a frozen row.
+      const {configuration, groupby, sorters} = this.model
+      if (sorters.length > 0 || groupby.length > 0 || configuration.dataTree || row.modules.frozen) {
+        return
+      }
+      this._moved_from = rowManager.getRows().indexOf(row)
+      // Rows never scrolled into view have no element yet to drop on.
+      rowManager.getDisplayRows().forEach((target: any) => target.getElement())
+      startMove.call(move, event, row)
+    }
+    move.endMove = (event?: any) => {
+      // Rows rendered during a drag, e.g. to stream, detach the elements needed to drop.
+      const rendered = !move.hoverElement.isConnected
+      if (rendered) {
+        rowManager.getTableElement().append(move.placeholderElement, move.hoverElement)
+      }
+      endMove(event)
+      if (rendered) {
+        this.tabulator.redraw()
+      }
+    }
+    // Tabulator misses a click that ends outside the handle and then starts a drag.
+    this.tabulator.element.addEventListener("mouseup", () => clearTimeout(move.checkTimeout), {capture: true})
+    this.tabulator.on("dataProcessing", () => {
+      // The dragged row is about to be replaced with all others.
+      if (move.moving) {
+        move.toRow = false
+        move.endMove()
+      }
+    })
   }
 
   init_callbacks(): void {
@@ -941,6 +1000,7 @@ export class DataTabulatorView extends HTMLBoxView {
     })
     this.tabulator.on("rowClick", (e: any, row: any) => this.rowClicked(e, row))
     this.tabulator.on("cellEdited", (cell: any) => this.cellEdited(cell))
+    this.tabulator.on("rowMoved", (row: any) => this.rowMoved(row))
     this.tabulator.on("columnResized", (column: any) => this._resized_columns.set(column.getField(), column.getWidth()))
     this.tabulator.on("dataFiltering", (filters: any) => {
       this.record_scroll()
@@ -2094,6 +2154,32 @@ export class DataTabulatorView extends HTMLBoxView {
     this._selection_updating = false
   }
 
+  rowMoved(row: any): void {
+    const end = this.tabulator.rowManager.getRows().indexOf(row._row)
+    if (end !== this._moved_from) {
+      this._moved = true
+      this.model.trigger_event(new RowMoveEvent(this._moved_from, end))
+    }
+  }
+
+  /**
+   * After a move Python sends back the order the table already shows, and
+   * rebuilding the rows for it would interrupt a drag that started since.
+   */
+  _reindex_moved(): boolean {
+    if (!this._moved) {
+      return false
+    }
+    this._moved = false
+    const rows = this.tabulator.rowManager.getRows()
+    const shown = rows.map((row: any, i: number) => ({...row.data, _index: i}))
+    if (!is_equal(shown, this.getData())) {
+      return false
+    }
+    rows.forEach((row: any, i: number) => row.data._index = i)
+    return true
+  }
+
   cellEdited(cell: any): void {
     const field = cell._cell.column.field
     const column_def = this.columns.get(field)
@@ -2193,6 +2279,7 @@ export namespace DataTabulator {
     page_size_options: p.Property<number[]>
     pagination: p.Property<string | null>
     placeholder: p.Property<string | null>
+    reset_rows: p.Property<boolean>
     row_count: p.Property<number>
     select_mode: p.Property<any>
     selectable_rows: p.Property<number[] | null>
@@ -2245,6 +2332,7 @@ export class DataTabulator extends HTMLBox {
       page_size:      [ Nullable(Float),       null ],
       page_size_options: [ List(Float),        [] ],
       placeholder:    [ Nullable(Str),      null ],
+      reset_rows:     [ Bool,              false ],
       row_count:      [ Float,                   0 ],
       select_mode:    [ Any,                   true ],
       selectable_rows: [ Nullable(List(Float)), null ],
