@@ -11,7 +11,7 @@ from playwright.sync_api import expect
 
 from panel.tests.util import wait_until
 
-pytestmark = pytest.mark.jupyter
+pytestmark = [pytest.mark.jupyter, pytest.mark.pyodide]
 
 
 def _assert_serves_mjs_as_javascript():
