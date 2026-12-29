@@ -423,6 +423,30 @@ def test_hosted_stream_keeps_completed_blocks(page):
     assert page.evaluate('window.runs') == 1
 
 
+def test_hosted_bundle_needing_emotion_gets_own_cache(page):
+    class Bundled(HostedBox):
+        _esm = """
+        import * as React from 'react'
+        import {createRoot} from 'react-dom/client'
+        import {flushSync, createPortal} from 'react-dom'
+        const createCache = () => ({})
+        const CacheProvider = ({children}) => children
+        const Bundled = {render: ({host}) => React.createElement('span', null,
+          host.emotion_cache ? 'cache available' : 'missing cache')}
+        export default {React, createRoot, flushSync, createPortal, createCache, CacheProvider, Bundled}
+        """
+
+        def _get_properties(self, doc):
+            props = super()._get_properties(doc)
+            props['bundle'] = 'emotion-test'
+            return props
+
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[Bundled()]))
+    expect(page.locator('span')).to_have_text('cache available')
+    assert page.evaluate('Bokeh.index.roots[0].child_views.length') == 1
+
+
 def test_hosted_style_boundaries(page):
     island = Counter(css_classes=['island'])
     layout = HostedBox(items=[HTML('<span>inside</span>', css_classes=['inner']), island],

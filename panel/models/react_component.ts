@@ -1120,7 +1120,7 @@ export class ReactComponent extends ReactiveESM {
       } else {
         libs = (await this._import_source(react_libs_code(this.usesMui))).default
       }
-      return {default: {React: libs.React, render: (view: ReactComponentView) => render_react(view, libs)}}
+      return {default: {React: libs.React, emotion: uses_emotion(libs), render: (view: ReactComponentView) => render_react(view, libs)}}
     })
   }
 

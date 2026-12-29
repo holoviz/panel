@@ -545,9 +545,12 @@ export class HostRenderer {
           (model.resolved_module == null || (settled?.compiled === compiled && settled.failed)))) { return null }
       if (settled?.compiled === compiled && settled.error != null) { return create(Island, props) }
       if (native(model)) { return create(Native, props) }
-      if (!adapted || !model.resolved_module || (model instanceof ReactComponent &&
-          (model.resolved_render_module?.default.React.useState !== React.useState || (model.usesMui && !libs.createCache)))) {
-        return create(Island, props)
+      if (!adapted || !model.resolved_module) { return create(Island, props) }
+      if (model instanceof ReactComponent) {
+        const child = model.resolved_render_module?.default
+        if (child?.React.useState !== React.useState || ((model.usesMui || child.emotion) && !libs.createCache)) {
+          return create(Island, props)
+        }
       }
       return create(Component, props)
     }, (a: NodeProps, b: NodeProps) => a.model === b.model && a.parent === b.parent &&
