@@ -323,6 +323,7 @@ module = [
     "s3fs.*",
     "scipy.*",
     "setuptools_scm.*",
+    "shapely.*",
     "snakeviz.*",
     "streamz.*",
     "textual",

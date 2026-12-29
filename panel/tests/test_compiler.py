@@ -16,6 +16,7 @@ from panel.io.resources import CDN_DIST
 from panel.layout.float import DOMPURIFY_VERSION, JSPANEL_VERSION, FloatPanel
 from panel.layout.gridstack import GRIDSTACK_VERSION, GridStack
 from panel.models.tabulator import TABULATOR_VERSION
+from panel.pane.deckgl import DECKGL_VERSION, MAPLIBRE_VERSION, DeckGL
 from panel.pane.perspective import PERSPECTIVE_VERSION, Perspective
 from panel.pane.vizzu import VIZZU_VERSION, Vizzu
 from panel.theme.bootstrap import Bootstrap
@@ -187,7 +188,6 @@ def test_bundled_resource_tarballs_have_a_cdn_dir():
     ('https://registry.npmjs.org/@microsoft/fast-components/-/fast-components-2.30.6.tgz',
      '@microsoft/fast-components@2.30.6'),
     ('https://cdn.plot.ly/plotly-3.1.0.min.js', 'plotly.js-dist-min@3.1.0'),
-    ('https://api.mapbox.com/mapbox-gl-js/v3.0.1/mapbox-gl.js', 'mapbox-gl@3.0.1'),
 ])
 def test_license_spec(url, expected):
     assert compiler._license_spec(url) == expected
@@ -265,6 +265,8 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     compiler.bundle_templates(download_list=download_list)
     compiler.bundle_themes(download_list=download_list)
 
+    assert f'@deck.gl/core@{DECKGL_VERSION}' in compiler._LICENSE_SOURCES
+    assert f'maplibre-gl@{MAPLIBRE_VERSION}' in compiler._LICENSE_SOURCES
     for package, version in FILEPOND_PACKAGES.items():
         assert f'{package}@{version}' in compiler._LICENSE_SOURCES
     _, dependencies = extract_dependencies(Perspective)
@@ -283,6 +285,12 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     # A stale entry is as bad as a missing one, since it pins a version that
     # nothing is bundled from any more.
     assert set(compiler.LICENSE_PACKAGES.values()) <= set(compiler._LICENSE_SOURCES)
+
+
+def test_deckgl_bundle_matches_license_version():
+    _, dependencies = extract_dependencies(DeckGL)
+    assert dependencies['@deck.gl/core'] == DECKGL_VERSION
+    assert dependencies['maplibre-gl'] == MAPLIBRE_VERSION
 
 
 def test_vizzu_bundle_matches_license_version():

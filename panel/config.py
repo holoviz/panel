@@ -914,7 +914,6 @@ class panel_extension(_pyviz_extension):
         'ace': 'panel.models.ace',
         'bokeh-tables': 'bokeh.models.widgets.tables',
         'codeeditor': 'panel.models.ace',
-        'deckgl': 'panel.models.deckgl',
         'echarts': 'panel.models.echarts',
         'floatpanel': 'panel.layout.float',
         'gridstack': 'panel.layout.gridstack',
@@ -934,7 +933,6 @@ class panel_extension(_pyviz_extension):
     # in the list is available the extension will be confidered as
     # loaded)
     _globals: t.ClassVar[dict[str, list[str]]] = {
-        'deckgl': ['deck'],
         'echarts': ['echarts'],
         'katex': ['katex'],
         'mathjax': ['MathJax'],

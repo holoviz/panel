@@ -34,7 +34,7 @@ from panel.layout import (
     FloatPanel, GridStack, Row, Swipe,
 )
 from panel.models.tabulator import TABULATOR_VERSION
-from panel.pane import Perspective, Vizzu
+from panel.pane import DeckGL, Perspective, Vizzu
 from panel.theme.native import Native
 from panel.util import edit_readonly
 from panel.widgets import Button, FileDropper, Terminal
@@ -369,12 +369,14 @@ def test_no_bundle_preloads_for_inline_or_notebook(server_document, mode):
 
 
 @pytest.mark.parametrize('autoreload', [False, True])
-@pytest.mark.parametrize('component', [Perspective, Vizzu])
+@pytest.mark.parametrize('component', [DeckGL, Perspective, Vizzu])
 def test_bundled_component_server(component, server_document, autoreload):
     with config.set(autoreload=autoreload):
         model = component().get_root(server_document)
     assert model.bundle == 'url'
     assert model.esm.split('?')[0] == f'./static/extensions/panel/{component._bundle.name}'
+    if component is DeckGL:
+        assert model.css_bundle.split('?')[0] == 'static/extensions/panel/deckgl.bundle.css'
     assert not model.importmap
     assert 'files' not in model.data.esm_constants
 
@@ -398,7 +400,7 @@ def test_bundled_component_save(component, mode, monkeypatch, jupyter_endpoint):
         assert len(html) < 50_000
 
 
-@pytest.mark.parametrize('component', [Perspective, Vizzu])
+@pytest.mark.parametrize('component', [DeckGL, Perspective, Vizzu])
 def test_pyodide_without_local_bundle(component, document, monkeypatch, tmp_path):
     monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
     monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
@@ -412,16 +414,20 @@ def test_pyodide_without_local_bundle(component, document, monkeypatch, tmp_path
     assert model.bundle == 'url'
     assert model.class_name == component.__name__
     assert model.esm == f'{CDN_DIST}{component._bundle.name}'
+    if component is DeckGL:
+        assert model.css_bundle == f'{CDN_DIST}deckgl.bundle.css'
     assert not model.importmap
 
 
-@pytest.mark.parametrize('component', [Perspective, Vizzu])
+@pytest.mark.parametrize('component', [DeckGL, Perspective, Vizzu])
 def test_bundled_component_files_notebook(component, document, comm, monkeypatch, jupyter_endpoint):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     with config.set(inline=False):
         model = component().get_root(document, comm)
     assert model.bundle == 'url'
     assert model.esm == f'/panel-preview/static/extensions/panel/{component._bundle.name}'
+    if component is DeckGL:
+        assert model.css_bundle == '/panel-preview/static/extensions/panel/deckgl.bundle.css'
     assert 'files' not in model.data.esm_constants
 
 
