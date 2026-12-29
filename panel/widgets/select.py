@@ -179,7 +179,7 @@ class Select(SingleSelectBase):
 
     :Example:
 
-    >>> Select(name='Study', options=['Biology', 'Chemistry', 'Physics'])
+    >>> Select(label='Study', options=['Biology', 'Chemistry', 'Physics'])
     """
 
     description = param.String(default=None, doc="""
@@ -737,7 +737,7 @@ class ColorMap(SingleSelectBase):
 
     :Example:
 
-    >>> ColorMap(name='Reds', options={'Reds': ['white', 'red'], 'Blues': ['#ffffff', '#0000ff']})
+    >>> ColorMap(label='Reds', options={'Reds': ['white', 'red'], 'Blues': ['#ffffff', '#0000ff']})
     """
 
     options = param.Dict(default={}, doc="""
@@ -846,7 +846,7 @@ class MultiSelect(_MultiSelectBase):
     :Example:
 
     >>> MultiSelect(
-    ...     name='Frameworks', value=['Bokeh', 'Panel'],
+    ...     label='Frameworks', value=['Bokeh', 'Panel'],
     ...     options=['Bokeh', 'Dash', 'Panel', 'Streamlit', 'Voila'], size=8
     ... )
     """
@@ -921,7 +921,7 @@ class MultiChoice(_MultiSelectBase):
     :Example:
 
     >>> MultiChoice(
-    ...     name='Favourites', value=['Panel', 'hvPlot'],
+    ...     label='Favourites', value=['Panel', 'hvPlot'],
     ...     options=['Panel', 'hvPlot', 'HoloViews', 'GeoViews', 'Datashader', 'Param', 'Colorcet'],
     ...     max_items=2
     ... )
@@ -971,7 +971,7 @@ class AutocompleteInput(SingleSelectBase):
     :Example:
 
     >>> AutocompleteInput(
-    ...     name='Study', options=['Biology', 'Chemistry', 'Physics'],
+    ...     label='Study', options=['Biology', 'Chemistry', 'Physics'],
     ...     placeholder='Write your study here ...'
     ... )
     """
@@ -1114,7 +1114,7 @@ class RadioButtonGroup(_RadioGroupBase, _ButtonBase, TooltipMixin):
     :Example:
 
     >>> RadioButtonGroup(
-    ...     name='Plotting library', options=['Matplotlib', 'Bokeh', 'Plotly'],
+    ...     label='Plotting library', options=['Matplotlib', 'Bokeh', 'Plotly'],
     ...     color='success'
     ... )
     """
@@ -1151,7 +1151,7 @@ class RadioBoxGroup(_RadioGroupBase):
     :Example:
 
     >>> RadioBoxGroup(
-    ...     name='Sponsor', options=['Anaconda', 'Blackstone'], inline=True
+    ...     label='Sponsor', options=['Anaconda', 'Blackstone'], inline=True
     ... )
     """
 
@@ -1217,7 +1217,7 @@ class CheckButtonGroup(_CheckGroupBase, _ButtonBase, TooltipMixin):
     :Example:
 
     >>> CheckButtonGroup(
-    ...     name='Regression Models', value=['Lasso', 'Ridge'],
+    ...     label='Regression Models', value=['Lasso', 'Ridge'],
     ...     options=['Lasso', 'Linear', 'Ridge', 'Polynomial']
     ... )
     """
@@ -1252,7 +1252,7 @@ class CheckBoxGroup(_CheckGroupBase):
     :Example:
 
     >>> CheckBoxGroup(
-    ...     name='Fruits', value=['Apple', 'Pear'], options=['Apple', 'Banana', 'Pear', 'Strawberry'],
+    ...     label='Fruits', value=['Apple', 'Pear'], options=['Apple', 'Banana', 'Pear', 'Strawberry'],
     ...     inline=True
     ... )
     """
@@ -1350,7 +1350,7 @@ class CrossSelector(CompositeWidget, MultiSelect):
     :Example:
 
     >>> CrossSelector(
-    ...     name='Fruits', value=['Apple', 'Pear'],
+    ...     label='Fruits', value=['Apple', 'Pear'],
     ...     options=['Apple', 'Banana', 'Pear', 'Strawberry']
     ... )
     """

@@ -1693,7 +1693,7 @@ class DataFrame(BaseTable):
 
     :Example:
 
-    >>> DataFrame(df, name='DataFrame')
+    >>> DataFrame(df, label='DataFrame')
     """
 
     auto_edit = param.Boolean(default=False, doc="""
