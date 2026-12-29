@@ -104,7 +104,6 @@ class Terminal(_BundledJSComponent, Widget):
         data = props["data"]
         data._output_generation = generation
         data._output = (0, self._clears, False, '')
-        data.history = props.pop('history', '')
         props['_data_aliases'] = ['ncols', 'nrows', 'options', 'output', 'history', '_clears']
         if not self._bundle_path:
             props['css_bundle'] = f'@import url("{config.npm_cdn}/@xterm/xterm@{XTERM_VERSION}/css/xterm.css");'
