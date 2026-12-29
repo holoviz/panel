@@ -4,6 +4,12 @@ Welcome to the Upgrade Guide for Panel! When we make backward-incompatible chang
 
 ## Version 1.13
 
+### DeckGL
+
+Panel loads deck.gl 9.4 and MapLibre GL 5 when you display a `DeckGL` pane. You can remove `'deckgl'` from `pn.extension()`. Mapbox GL JS loads only for `mapbox://` styles. You can now assign a saved camera position to `view_state`.
+
+In raw JavaScript callbacks, replace `target.data` with `target.data.spec` to access the top-level specification. The new `JSComponent` reserves `data` for its data model. `target.layers`, `target.initialViewState`, `target.data_sources` and `target.tooltip` still work. Panel no longer sets `window.deck` or `window.maplibregl`. To add custom layers, pass `layer_modules` or call `DeckGL.register_layer_module`.
+
 ### FileDropper
 
 Panel loads FilePond on demand. You can remove `'filedropper'` from `pn.extension()`. The widget no longer sets `window.FilePond`.
