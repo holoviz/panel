@@ -144,6 +144,21 @@ async def test_link_docs_worker_periodic_session_callback_removes_itself(pyodide
     assert calls == ['removed', 'finished']
 
 
+@pytest.mark.parametrize('kind', ['periodic', 'timeout'])
+async def test_link_docs_worker_skips_session_callback_removed_before_its_task_runs(pyodide_io, kind):
+    doc, _ = _converted_doc()
+    calls = []
+    callback = getattr(doc, f'add_{kind}_callback')(lambda: calls.append(1), 10_000)
+    doc._session_context = None
+
+    pyodide_io._link_docs_worker(doc, lambda patch, buffers, msg_id: None, setter='js')
+    task = pyodide_io._start_session_callback(callback)
+    getattr(doc, f'remove_{kind}_callback')(callback)
+    await task
+
+    assert not calls
+
+
 async def test_link_docs_runs_session_callbacks(pyodide_io):
     doc, md = _converted_doc()
     calls = []

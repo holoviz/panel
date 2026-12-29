@@ -343,6 +343,9 @@ _proxies: list = []
 _session_callbacks: dict[SessionCallback, asyncio.Handle | asyncio.Task] = {}
 
 async def _run_session_callback(callback: SessionCallback) -> None:
+    if callback not in _session_callbacks:
+        # Removed after its task was scheduled
+        return
     try:
         result = callback.callback()
         if inspect.isawaitable(result):
