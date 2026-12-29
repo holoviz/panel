@@ -4,6 +4,7 @@ resources via the panel.config object.
 """
 from __future__ import annotations
 
+import base64
 import functools
 import importlib
 import json
@@ -319,6 +320,23 @@ def get_dist_path(cdn: bool | t.Literal['auto'] = 'auto') -> str:
 
 def is_cdn_url(url: str) -> bool:
     return isurl(url) and url.startswith(CDN_DIST)
+
+@lru_cache(maxsize=16)
+def _inline_bundle_file(path: Path, mime: str, mtime_ns: int) -> str:
+    return f'data:{mime};base64,{base64.b64encode(path.read_bytes()).decode("ascii")}'
+
+def _inline_bundle_css(path: Path) -> str:
+    def font_url(match: re.Match[str]) -> str:
+        font = path.with_name(match[2])
+        if not font.is_file() or font.resolve().parent != path.parent:
+            return match[0]
+        uri = _inline_bundle_file(font, f'font/{font.suffix[1:]}', font.stat().st_mtime_ns)
+        return f'url("{uri}")'
+
+    return re.sub(
+        r'''url\(\s*(["']?)(?:\./)?([\w.-]+\.woff2?)\1\s*\)''', font_url,
+        path.read_text(encoding='utf-8'),
+    )
 
 def process_raw_css(raw_css: list[str]) -> list[str]:
     """
@@ -1253,6 +1271,12 @@ class Resources(BkResources):
             for resource in getattr(model, resource_type, []):
                 if isinstance(resource, pathlib.PurePath):
                     continue
+                if self.mode == 'inline' and resource_type == '_bundle_css' and os.path.isabs(resource):
+                    path = Path(resource).resolve()
+                    if path.is_file():
+                        if path not in resources:
+                            resources.append(path)
+                        continue
                 if self.mode == 'cdn' and not self._jupyter_endpoint:
                     resource = resolve_resource_cdn(resource)
                 if state.rel_path:
@@ -1340,11 +1364,12 @@ class Resources(BkResources):
 
         files = super().css_files
         self.extra_resources(files, '__css__')
-        self.extra_resources(files, '_bundle_css')
+        with set_resource_mode(self.mode):
+            self.extra_resources(files, '_bundle_css')
         if config.notifications and state.notifications:
             files += state.notifications._stylesheets
         css_files = self.adjust_paths([
-            css for css in files if self.mode != 'inline' or not is_cdn_url(css)
+            css for css in files if self.mode != 'inline' or not (isinstance(css, Path) or is_cdn_url(css))
         ])
         if config.design:
             css_files += list(config.design._resources.get('font', {}).values())
@@ -1358,6 +1383,11 @@ class Resources(BkResources):
     def css_raw(self):
         from ..config import config
         raw = super().css_raw
+        if self.mode == 'inline':
+            styles = []
+            with set_resource_mode(self.mode):
+                self.extra_resources(styles, '_bundle_css')
+            raw.extend(_inline_bundle_css(path) for path in styles if isinstance(path, Path))
 
         # Inline local dist resources
         css_files = self._collect_external_resources("__css__")
