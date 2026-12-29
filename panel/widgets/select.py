@@ -243,7 +243,12 @@ class Select(SingleSelectBase):
         return params
 
     def _validate_disabled_options(self, *events):
-        if self.disabled_options and self.disabled_options == self.values:
+        values = self.values or []
+        if (
+            self.disabled_options
+            and len(self.disabled_options) == len(values)
+            and all(isIn(v, self.disabled_options) for v in values)
+        ):
             raise ValueError(
                 f'All the options of a {type(self).__name__} '
                 'widget cannot be disabled.'
@@ -251,24 +256,24 @@ class Select(SingleSelectBase):
         not_in_opts = [
             dopts
             for dopts in self.disabled_options
-            if dopts not in (self.values or [])
+            if not isIn(dopts, values)
         ]
         if not_in_opts:
             raise ValueError(
                 f'Cannot disable non existing options of {type(self).__name__}: {not_in_opts}'
             )
         if len(events) == 1:
-            if events[0].name == 'value' and self.value in self.disabled_options:
+            if events[0].name == 'value' and isIn(self.value, self.disabled_options):
                 raise ValueError(
                     f'Cannot set the value of {type(self).__name__} to '
                     f'{self.value!r} as it is a disabled option.'
                 )
-            elif events[0].name == 'disabled_options' and self.value in self.disabled_options:
+            elif events[0].name == 'disabled_options' and isIn(self.value, self.disabled_options):
                 raise ValueError(
                     f'Cannot set disabled_options of {type(self).__name__} to a list that '
                     f'includes the current value {self.value!r}.'
                 )
-        if self.value in self.disabled_options:
+        if isIn(self.value, self.disabled_options):
             raise ValueError(
                 f'Cannot initialize {type(self).__name__} with value {self.value!r} '
                 'as it is one of the disabled options.'
@@ -1282,24 +1287,51 @@ class ToggleGroup(SingleSelectBase):
     _behaviors = ['check', 'radio']
 
     def __new__(cls, widget_type='button', behavior='check', **params):
-        if widget_type not in ToggleGroup._widgets_type:
-            raise ValueError(f'widget_type {widget_type} is not valid. Valid options are {ToggleGroup._widgets_type}')
-        if behavior not in ToggleGroup._behaviors:
-            raise ValueError(f'behavior {widget_type} is not valid. Valid options are {ToggleGroup._behaviors}')
+        widget_cls = cls._widget_class(widget_type, behavior)
+        if behavior == 'radio' and isinstance(params.get('value'), list):
+            raise ValueError('Radio buttons require a single value, '
+                             'found: {}'.format(params['value']))
+        return widget_cls(**params)
 
+    @classmethod
+    def _widget_class(cls, widget_type: str, behavior: str) -> type[Widget]:
+        if widget_type not in cls._widgets_type:
+            raise ValueError(f'widget_type {widget_type!r} is not valid. Valid options are {cls._widgets_type}')
+        if behavior not in cls._behaviors:
+            raise ValueError(f'behavior {behavior!r} is not valid. Valid options are {cls._behaviors}')
         if behavior == 'check':
-            if widget_type == 'button':
-                return CheckButtonGroup(**params)
-            else:
-                return CheckBoxGroup(**params)
-        else:
-            if isinstance(params.get('value'), list):
-                raise ValueError('Radio buttons require a single value, '
-                                 'found: {}'.format(params['value']))
-            if widget_type == 'button':
-                return RadioButtonGroup(**params)
-            else:
-                return RadioBoxGroup(**params)
+            return CheckButtonGroup if widget_type == 'button' else CheckBoxGroup
+        return RadioButtonGroup if widget_type == 'button' else RadioBoxGroup
+
+    @classmethod
+    def from_param(  # type: ignore[override]
+        cls, parameter: param.Parameter, widget_type: str = 'button',
+        behavior: str | None = None, **params
+    ) -> Widget:
+        """
+        Construct a toggle group from a Parameter and link the two
+        bi-directionally.
+
+        If no `behavior` is given it is inferred from the parameter,
+        `'check'` for `List` and `ListSelector` parameters and `'radio'`
+        otherwise.
+
+        Parameters
+        ----------
+        parameter: param.Parameter
+          A parameter to create the widget from.
+        widget_type: str
+          Either `'button'` (default) or `'box'`.
+        behavior: str | None
+          Either `'check'` or `'radio'`.
+
+        Returns
+        -------
+        Widget instance linked to the supplied parameter
+        """
+        if behavior is None:
+            behavior = 'check' if isinstance(parameter, (param.List, param.ListSelector)) else 'radio'
+        return cls._widget_class(widget_type, behavior).from_param(parameter, **params)
 
 
 
