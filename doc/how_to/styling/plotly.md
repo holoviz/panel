@@ -64,7 +64,7 @@ pn.ui.Column(
 This example shows how to apply a dark theme to a Plotly `go.Figure` plot.
 
 ```{pyodide}
-import pandas as pd
+import numpy as np
 import plotly.graph_objects as go
 import panel as pn
 
@@ -73,18 +73,11 @@ pn.extension("plotly")
 # Choose a template
 TEMPLATE = "plotly_dark"
 
-# Load data for the plot
-z_data = pd.read_csv("https://raw.githubusercontent.com/plotly/datasets/master/api_docs/mt_bruno_elevation.csv")
-
 # Create a 3D surface plot
-fig = go.Figure(
-    data=go.Surface(z=z_data.values),
-    layout=go.Layout(
-        title="Mt Bruno Elevation",
-    )
-)
-fig.layout.autosize = True
-fig.update_layout(template=TEMPLATE, title=f"Mt Bruno Elevation in '{TEMPLATE}' template")
+x, y = np.mgrid[-8:8:50j, -8:8:50j]
+z = np.sin(np.sqrt(x**2 + y**2))
+fig = go.Figure(go.Surface(x=x, y=y, z=z))
+fig.update_layout(autosize=True, template=TEMPLATE, title=f"Surface in '{TEMPLATE}' template")
 
 # Display the plot
 pn.ui.Plotly(fig, height=500, sizing_mode="stretch_width").servable()
