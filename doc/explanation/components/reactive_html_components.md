@@ -121,7 +121,7 @@ _template = '<div id="custom_id" onclick="${some_python_method}"></div>'
 and to trigger JavaScript scripts defined in the `_scripts` attribute:
 
 ```python
-_template = '<div id="custom_id" onclick="${script('some_javascript_script')}"></div>'
+_template = """<div id="custom_id" onclick="${script('some_javascript_script')}"></div>"""
 ```
 
 Note that you must declare an `id` on components that contain a template variable.
