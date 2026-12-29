@@ -69,6 +69,11 @@ class Children {
     return names.flatMap(key => slots(key, model.data[key]))
   }
 
+  placement(options: ChildOptions): ChildPlacement {
+    const root = this === this.renderer.children && options.root === true
+    return {parent: root ? this.host.parent : this.host, root}
+  }
+
   has_child(host: Host): boolean { return host.parent === this.host }
 
   child_elements(name?: string): HTMLElement[] {
@@ -126,12 +131,14 @@ class Placement extends Children {
   el: HTMLElement
   content?: HTMLElement
 
-  constructor(renderer: HostRenderer, model: LayoutDOM, parent: Host) {
+  constructor(renderer: HostRenderer, model: LayoutDOM, placement: ChildPlacement) {
     super(renderer, model)
     const entry = this
     const root = renderer.view.host
     this.host = {
-      parent, root: root.root, is_root: false, is_document_root: false, shares_style_root: true,
+      parent: placement.parent, root: root.root, shares_style_root: true,
+      get is_root() { return placement.root && root.is_root },
+      get is_document_root() { return placement.root && root.is_document_root },
       model: handle(model), dev: model instanceof ReactiveESM && model.dev,
       get host_el() { return entry.el },
       get content_el() { return entry.content ?? entry.el },
@@ -144,7 +151,7 @@ class Placement extends Children {
         if (model instanceof ReactiveESM && (model.class_name === "Page" || model.data.esm_constants?.session_theme_owner)) {
           return this.content_el
         }
-        return parent.page_el
+        return placement.parent?.page_el ?? this.content_el
       },
       on: (event, cb) => root.on(event, cb),
       invalidate_layout: () => root.invalidate_layout(),
@@ -282,7 +289,7 @@ export class HostRenderer {
         void build_view(model, {parent: view}).then(async child => {
           if (!active || view.is_destroyed) { child.remove(); return }
           island = child
-          renderer.islands.set(child, {parent: parent.host, root: false})
+          renderer.islands.set(child, parent.placement(options))
           renderer.layout_callbacks.add(size)
           view.observe_island(child, true)
           parent.elements.set(slot, child.el)
@@ -311,7 +318,7 @@ export class HostRenderer {
     function Script({entry, target, render}: {entry: Placement, target: ComponentTarget, render: any}): any {
       const {model, host} = target
       const [, refresh] = React.useReducer((n: number) => n + 1, 0)
-      React.useLayoutEffect(() => when_connected(host.content_el, host, () => {
+      React.useEffect(() => when_connected(host.content_el, host, () => {
         let generation = 0
         const el = host.content_el
         const run = () => {
@@ -379,7 +386,7 @@ export class HostRenderer {
 
     function Native(props: NodeProps): any {
       const {model, parent} = props
-      const [entry]: [Placement] = React.useState(() => new Placement(renderer, model, parent.host))
+      const [entry]: [Placement] = React.useState(() => new Placement(renderer, model, parent.placement(props.options)))
       const [, refresh] = React.useReducer((n: number) => n + 1, 0)
       React.useLayoutEffect(() => {
         if (!is_flex(model)) { return }
@@ -419,7 +426,7 @@ export class HostRenderer {
     function Component(props: NodeProps & {model: ReactiveESM}): any {
       const {model, parent} = props
       const [entry, target]: [Placement, ComponentTarget] = React.useMemo(() => {
-        const entry = new Placement(renderer, model, parent.host)
+        const entry = new Placement(renderer, model, parent.placement(props.options))
         const target = new ComponentTarget(model, entry.host)
         if (!(model instanceof ReactComponent)) { entry.portals = new Map() }
         Object.assign(entry.host, {model: entry.portals == null ? proxy(target) :

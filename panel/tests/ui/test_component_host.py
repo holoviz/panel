@@ -130,6 +130,27 @@ def test_hosted_mount_waits_for_child_elements(page):
     assert page.evaluate('Bokeh.index.roots[0].el.dataset.mounted') == '1'
 
 
+def test_hosted_transparent_root(page):
+    class Wrapper(HostedBox):
+        _esm = """
+        export function render({host}) {
+          return host.render_children('items', {root: true})
+        }
+        """
+
+    class Meter(JSComponent):
+        _constants = {'hostable': True}
+        _esm = """
+        export function render({el, host}) {
+          el.textContent = [host.is_root, host.is_document_root, el.offsetWidth, el.offsetHeight].join(':')
+        }
+        """
+
+    with config.set(hosted=True):
+        serve_component(page, Wrapper(items=[Meter(width=200, height=50)]))
+    expect(page.get_by_text('true:true:200:50')).to_be_visible()
+
+
 def test_hosted_js_slots_and_unadapted_islands(page):
     class Slot(JSComponent):
         items = Children()

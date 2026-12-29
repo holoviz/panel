@@ -13,7 +13,7 @@ const layout_keys = [
 ] as const
 
 export type ComponentLayout = Readonly<Pick<LayoutDOM, typeof layout_keys[number]>>
-export type ChildOptions = {direction?: "row" | "column", style?: CSSStyles}
+export type ChildOptions = {direction?: "row" | "column", style?: CSSStyles, root?: boolean}
 export type Unsubscribe = () => void
 
 export interface ChildHandle {
