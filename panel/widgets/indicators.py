@@ -398,7 +398,7 @@ class Number(ValueIndicator):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
-        if not any(p in self._source_transforms or p == 'name' for p in props):
+        if not any(p in self._source_transforms or p == 'label' for p in params):
             return props
         font_size = props.pop('font_size', self.font_size)
         title_font_size = props.pop('title_size', self.title_size)
@@ -454,7 +454,7 @@ class String(ValueIndicator):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
-        if not any(p in self._source_transforms or p == 'name' for p in props):
+        if not any(p in self._source_transforms or p == 'label' for p in params):
             return props
         font_size = props.pop('font_size', self.font_size)
         title_font_size = props.pop('title_size', self.title_size)
