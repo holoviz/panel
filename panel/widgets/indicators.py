@@ -1238,6 +1238,7 @@ class Trend(SyncableData, Indicator):
         props['source'] = ColumnDataSource(data=self._data)
         return props
 
+    @param.depends('plot_y', watch=True)
     def _trigger_auto_values(self):
         trigger = []
         if self.value == 'auto':
