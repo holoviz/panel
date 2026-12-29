@@ -584,6 +584,15 @@ def test_discrete_slider_single_option(document, comm):
     assert box.children[1].end == 1
 
 
+def test_discrete_slider_disabled_range(document, comm):
+    slider = DiscreteSlider(options=[10, 20, 30, 40], value=20, disabled=True)
+    model = slider.get_root(document, comm=comm).children[1]
+
+    assert model.disabled
+    assert model.value == 1
+    assert model.end == 3
+
+
 def test_discrete_slider_disabled(document, comm):
     # Check that the widget can be disabled on instantiation
     discrete_slider = DiscreteSlider(label='DiscreteSlider', options=[0, 1], disabled=True)
