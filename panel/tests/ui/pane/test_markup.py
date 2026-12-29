@@ -19,7 +19,7 @@ from panel.pane import (
     HTML as HTMLPane, JSON, Alert, DataFrame, Markdown, Str,
 )
 from panel.tests.util import serve_component, wait_until
-from panel.widgets import Button
+from panel.widgets import Button, IntSlider
 
 pytestmark = pytest.mark.ui
 
@@ -39,6 +39,16 @@ def test_dataframe_header_justify(page, justify, alignment):
     pane.text_align = 'center'
     expect(page.locator('.panel-df tbody td').first).to_have_css('text-align', 'center')
     expect(page.locator('.panel-df thead th').nth(1)).to_have_css('text-align', alignment)
+
+
+def test_numeric_jslink_to_html(page):
+    slider = IntSlider(start=0, end=3, value=1)
+    target = HTMLPane('Initial', css_classes=['target'])
+    slider.jslink(target, value='object')
+    serve_component(page, Column(slider, target))
+    expect(page.locator('.target')).to_have_text('1')
+    page.get_by_role('slider').press('ArrowLeft')
+    expect(page.locator('.target')).to_have_text('0')
 
 
 def test_json_links_open_in_new_tab(page):
