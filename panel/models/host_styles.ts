@@ -1,7 +1,7 @@
 import {apply_styles, compose_stylesheet} from "@bokehjs/core/css"
 import type {CSSStyles} from "@bokehjs/core/css"
 import {entries} from "@bokehjs/core/util/object"
-import {InlineStyleSheet, ImportedStyleSheet, StyleSheet} from "@bokehjs/models/dom/stylesheets"
+import {GlobalImportedStyleSheet, GlobalInlineStyleSheet, ImportedStyleSheet, InlineStyleSheet, StyleSheet} from "@bokehjs/models/dom/stylesheets"
 import type {LayoutDOM, DOMBoxSizing} from "@bokehjs/models/layouts/layout_dom"
 
 import {resource_url} from "./resources"
@@ -121,6 +121,8 @@ function scoped(css: string, selector: string): string {
   return `${outer.join("\n")}\n${prefix} { ${inner} }`
 }
 
+// Bokeh caches one global DOM sheet per model, even across host roots.
+const global_counts = new WeakMap<StyleSheet, number>()
 let next_sheet = 0
 
 type Sheet = {id: string, el: HTMLStyleElement, count: number, done?: () => void}
@@ -132,7 +134,7 @@ export class HostStyles {
   constructor(private readonly begin: () => () => void) {}
 
   install(root: ShadowRoot | HTMLHeadElement, el: HTMLElement, model: LayoutDOM, bundle?: string | null, imported = false): () => void {
-    const keys: string[] = []
+    const keys: (string | StyleSheet)[] = []
     const ids: string[] = []
     const install = (css: string, path?: string) => {
       const url = path == null ? null : new URL(resource_url(path), this.base).href
@@ -169,7 +171,12 @@ export class HostStyles {
     }
     if (bundle != null && bundle !== "") { install(imported ? "" : bundle, imported ? bundle : undefined) }
     for (const source of model.stylesheets) {
-      if (source instanceof ImportedStyleSheet) {
+      if (source instanceof GlobalImportedStyleSheet || source instanceof GlobalInlineStyleSheet) {
+        const count = global_counts.get(source) ?? 0
+        if (count === 0) { source.underlying().install(document.head) }
+        global_counts.set(source, count + 1)
+        keys.push(source)
+      } else if (source instanceof ImportedStyleSheet) {
         install("", source.url)
       } else if (source instanceof InlineStyleSheet) {
         install(source.css)
@@ -180,6 +187,16 @@ export class HostStyles {
     if (ids.length > 0) { el.dataset.pnCss = ids.join(" ") } else { delete el.dataset.pnCss }
     return () => {
       for (const key of keys) {
+        if (typeof key !== "string") {
+          const count = global_counts.get(key)! - 1
+          if (count === 0) {
+            global_counts.delete(key)
+            key.underlying().uninstall()
+          } else {
+            global_counts.set(key, count)
+          }
+          continue
+        }
         const sheet = this.sheets.get(key)!
         if (--sheet.count === 0) {
           this.sheets.delete(key)

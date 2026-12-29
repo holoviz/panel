@@ -265,6 +265,34 @@ def test_hosted_child_css_bundle(page):
     expect(sections.first).to_have_css('color', 'rgb(255, 0, 0)')
 
 
+@pytest.mark.parametrize('imported', [False, True])
+def test_hosted_global_stylesheet_lifetime(page, imported):
+    box = HostedBox(items=[HTML('child')])
+    with config.set(hosted=True):
+        serve_component(page, box)
+    css = '#global-target { color: rgb(11, 22, 33) }'
+    page.route('**/global.css', lambda route: route.fulfill(content_type='text/css', body=css))
+    page.evaluate("""([imported, css]) => {
+      const target = document.createElement('span')
+      target.id = 'global-target'
+      document.body.append(target)
+      const {GlobalInlineStyleSheet, GlobalImportedStyleSheet} = Bokeh.require('models/dom/stylesheets')
+      const sheet = imported ? new GlobalImportedStyleSheet({url: '/global.css'}) : new GlobalInlineStyleSheet({css})
+      Bokeh.index.roots[0].model.data.items[0].stylesheets = [sheet]
+    }""", [imported, css])
+    target = page.locator('#global-target')
+    expect(target).to_have_css('color', 'rgb(11, 22, 33)')
+    page.evaluate("""() => {
+      const root = Bokeh.index.roots[0].model
+      root.stylesheets = root.data.items[0].stylesheets
+    }""")
+    box.items = []
+    expect(page.get_by_text('child')).to_have_count(0)
+    expect(target).to_have_css('color', 'rgb(11, 22, 33)')
+    page.evaluate('Bokeh.index.roots[0].model.stylesheets = []')
+    expect(target).not_to_have_css('color', 'rgb(11, 22, 33)')
+
+
 def test_hosted_imported_stylesheet_urls(page):
     with config.set(hosted=True):
         serve_component(page, HostedBox(items=[HTML('<span>clip</span>')]))
