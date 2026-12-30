@@ -831,6 +831,38 @@ def test_esm_bulk_links_preserve_independent_callbacks(document, monkeypatch):
     assert messages == ['second']
 
 
+def test_esm_bulk_registration_preserves_child_cleanup(document):
+    leaf = ESMWithDefaults()
+
+    class CleanupSibling(ESMWithDefaults):
+        def _get_model(self, doc, root, parent, comm):
+            leaf._cleanup(root)
+            return super()._get_model(doc, root, parent, comm)
+
+    root = ReactWithChildren(items=[leaf, CleanupSibling()]).get_root(document)
+    cleaned, sibling = root.data.items
+    assert not cleaned._event_callbacks
+    assert sibling._event_callbacks['data_event']
+
+
+def test_esm_bulk_registration_preserves_replaced_data_callbacks(document):
+    changes = []
+
+    class CustomLinks(ESMWithDefaults):
+        def _get_model(self, *args, **kwargs):
+            model = super()._get_model(*args, **kwargs)
+            model.data._callbacks = {'value': [lambda attr, old, new: changes.append(new)]}
+            return model
+
+    child = CustomLinks()
+    root = ReactWithChildren(items=[child]).get_root(document)
+    model = root.data.items[0]
+    model.data.value = 9
+    assert changes == [9]
+    assert child.value == 1
+    assert model._event_callbacks['data_event']
+
+
 def test_esm_child_callbacks_available_during_build(document):
     from panel.models.esm import DataEvent
 

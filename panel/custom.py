@@ -226,17 +226,19 @@ class _ESMSubscriptions:
         doc, ref, comm = self.doc, self.root.id, self.comm
         for properties, group in self.groups.items():
             for component, model, data, callbacks, events in group:
-                del model.__dict__['_pending_subscriptions'], data.__dict__['_pending_subscriptions']
-                data.__dict__['_callbacks'] = callbacks
-                model.__dict__['_event_callbacks'] = events
-                if properties:
+                model.__dict__.pop('_pending_subscriptions', None)
+                data.__dict__.pop('_pending_subscriptions', None)
+                # Cleanup or an extension may have replaced either registry during render.
+                if data.__dict__.setdefault('_callbacks', callbacks) is callbacks and properties:
                     if comm:
                         change = partial(component._comm_change, doc, ref, comm, None)
                     else:
                         change = partial(component._server_change, doc, ref, None)
                     callbacks.update({name: [change] for name in properties})
-                event = partial(component._comm_event if comm else component._server_event, doc)
-                events.update(dom_event=[event], data_event=[event])
+                if '_event_callbacks' not in model.__dict__:
+                    event = partial(component._comm_event if comm else component._server_event, doc)
+                    events.update(dom_event=[event], data_event=[event])
+                    model.__dict__['_event_callbacks'] = events
         self.groups.clear()
 
 
