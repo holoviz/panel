@@ -38,10 +38,12 @@ from .models import (
     AnyWidgetComponent as _BkAnyWidgetComponent,
     ReactComponent as _BkReactComponent, ReactiveESM as _BkReactiveESM,
 )
-from .models.esm import DataEvent, ESMBundle, ESMEvent
+from .models.esm import (
+    DataEvent, ESMBundle, ESMEvent, _PendingCallbacks,
+)
 from .models.reactive_html import DOMEvent
 from .reactive import (  # noqa
-    Reactive, ReactiveCustomBase, ReactiveHTML, ReactiveMetaBase,
+    Reactive, ReactiveCustomBase, ReactiveHTML, ReactiveMetaBase, Syncable,
     drop_default_properties,
 )
 from .util import classproperty
@@ -141,6 +143,39 @@ def _construct_esm_model(model_type: type[Model], properties: dict[str, t.Any]) 
     model = model_type(**properties)
     model._property_values.update(initial)
     return model
+
+
+class _ESMSubscriptions:
+
+    def __init__(self, doc: Document, root: Model, comm: Comm | None):
+        self.doc = doc
+        self.root = root
+        self.comm = comm
+        self.groups = defaultdict(list)
+
+    def add(self, component, model, data, properties):
+        # Unshadow the non-data descriptors until the batch is registered.
+        callbacks = data.__dict__.pop('_callbacks')
+        events = model.__dict__.pop('_event_callbacks')
+        model.__dict__['_pending_subscriptions'] = data.__dict__['_pending_subscriptions'] = self
+        self.groups[properties].append((component, model, data, callbacks, events))
+
+    def register(self):
+        doc, ref, comm = self.doc, self.root.id, self.comm
+        for properties, group in self.groups.items():
+            for component, model, data, callbacks, events in group:
+                del model.__dict__['_pending_subscriptions'], data.__dict__['_pending_subscriptions']
+                data.__dict__['_callbacks'] = callbacks
+                model.__dict__['_event_callbacks'] = events
+                if properties:
+                    if comm:
+                        change = partial(component._comm_change, doc, ref, comm, None)
+                    else:
+                        change = partial(component._server_change, doc, ref, None)
+                    callbacks.update({name: [change] for name in properties})
+                event = partial(component._comm_event if comm else component._server_event, doc)
+                events.update(dom_event=[event], data_event=[event])
+        self.groups.clear()
 
 
 def _read_esm_source(path: pathlib.Path) -> str:
@@ -338,6 +373,7 @@ class ReactiveESMMetaclass(ReactiveMetaBase):
         mcs._data_model = construct_data_model(
             mcs, name=model_name, ignore=[*ignored, *mcs._model_props], extras={'esm_constants': param.Dict}
         )
+        mcs._data_model._callbacks = _PendingCallbacks('_callbacks')
 
 
 class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
@@ -814,15 +850,36 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         properties['subscribed_events'] = {*properties.get('subscribed_events', ()), *events}
         model = _construct_esm_model(self._bokeh_model, properties)
         root = root or model
-        children, _ = self._get_children(model.data, doc, root, model, comm)
-        if children:
-            model.data.update(**children)
-            model.children = list(children)  # type: ignore
-        ref = root.ref['id']
-        self._models[ref] = (model, parent)
-        self._patch_datamodel_ref(model.data, ref)
-        self._link_props(props['data'], self._linked_properties, doc, root, comm)
-        self._register_events(*events, model=model, doc=doc, comm=comm)
+        subscriptions = root.__dict__.get('_esm_subscriptions')
+        outer = subscriptions is None
+        if outer:
+            root.__dict__['_esm_subscriptions'] = subscriptions = _ESMSubscriptions(doc, root, comm)
+        try:
+            children, _ = self._get_children(model.data, doc, root, model, comm)
+            if children:
+                model.data.update(**children)
+                model.children = list(children)  # type: ignore
+            ref = root.ref['id']
+            self._models[ref] = (model, parent)
+            self._patch_datamodel_ref(model.data, ref)
+            data = props['data']
+            linked = self._linked_properties
+            cls = type(self)
+            if (
+                subscriptions.doc is doc and subscriptions.comm is comm
+                and type(model) in (_BkReactiveESM, _BkReactComponent, _BkAnyWidgetComponent)
+                and type(data) is cls._data_model and linked is _LINKED_PROPERTIES.get(cls)
+                and not self._events and not data._callbacks and not model._event_callbacks
+                and cls._link_props is Syncable._link_props and cls._register_events is Syncable._register_events
+            ):
+                subscriptions.add(self, model, data, () if config.embed else linked)
+            else:
+                self._link_props(data, linked, doc, root, comm)
+                self._register_events(*events, model=model, doc=doc, comm=comm)
+        finally:
+            if outer:
+                del root.__dict__['_esm_subscriptions']
+                subscriptions.register()
         self._setup_autoreload()
         return model
 

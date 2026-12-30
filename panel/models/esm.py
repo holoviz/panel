@@ -38,7 +38,25 @@ class ESMBundle(Model):
     source = bp.String()
 
 
+class _PendingCallbacks:
+    """Flush a render batch if an extension uses a child before its parent returns."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __get__(self, obj, owner):
+        if obj is None:
+            return self
+        batch = obj.__dict__.get('_pending_subscriptions')
+        if batch is None:
+            raise AttributeError(self.name)
+        batch.register()
+        return obj.__dict__[self.name]
+
+
 class ReactiveESM(HTMLBox):
+
+    _event_callbacks = _PendingCallbacks('_event_callbacks')
 
     _data_aliases = bp.List(bp.Either(bp.String, bp.Tuple(bp.String, bp.String)))
 

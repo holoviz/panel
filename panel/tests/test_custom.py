@@ -785,6 +785,59 @@ def test_esm_layout_plan_validates_transformed_values(document):
         Transformed().get_root(document)
 
 
+def test_esm_bulk_links_preserve_independent_callbacks(document, monkeypatch):
+    from panel.models.esm import DataEvent
+
+    left, right = ESMWithDataDefaults(), ESMWithDataDefaults()
+    layout = ReactWithChildren(items=[left, right])
+    messages = []
+    left.on_msg(lambda event: messages.append(event.data))
+    right.on_msg(lambda event: messages.append(event.data))
+    model_type = left._data_model
+    properties = model_type.properties
+    lookups = []
+
+    def record(*args, **kwargs):
+        if not args and not kwargs:
+            lookups.append(True)
+        return properties(*args, **kwargs)
+
+    assert 'count' in left._linked_properties
+    with monkeypatch.context() as m:
+        m.setattr(model_type, 'properties', staticmethod(record))
+        root = layout.get_root(document)
+    assert len(lookups) <= 1
+    first, second = root.data.items
+    assert first.data._callbacks['count'] is not first.data._callbacks['label']
+    assert first.data._callbacks['count'] is not second.data._callbacks['count']
+    first.data.count = 4
+    assert (left.count, right.count) == (4, 1)
+    document.add_root(root)
+    document.callbacks.trigger_event(DataEvent(second, 'second'))
+    assert messages == ['second']
+    layout._cleanup(root)
+    document.callbacks.trigger_event(DataEvent(second, 'after cleanup'))
+    assert messages == ['second']
+
+
+def test_esm_child_callbacks_available_during_build(document):
+    from panel.models.esm import DataEvent
+
+    class ChildWithHook(ESMWithDefaults):
+        def _get_model(self, *args, **kwargs):
+            model = super()._get_model(*args, **kwargs)
+            model.data.value = 9
+            model._trigger_event(DataEvent(model, 'during build'))
+            return model
+
+    child = ChildWithHook()
+    messages = []
+    child.on_msg(lambda event: messages.append(event.data))
+    ReactWithChildren(items=[child]).get_root(document)
+    assert child.value == 9
+    assert messages == ['during build']
+
+
 def test_esm_leaf_keeps_default_children(document, monkeypatch):
     leaf = ESMWithDefaults()
     model_type = leaf._bokeh_model
