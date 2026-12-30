@@ -140,7 +140,6 @@ def _auth0_login(page, user, password):
     expect(password_input).not_to_have_value('')
     page.get_by_role("button", name="Continue", exact=True).click(force=True)
 
-@pytest.mark.internet
 @linux_only
 @pytest.mark.parametrize('prefix', ['', 'prefix'])
 def test_basic_auth(py_file, page, prefix):
@@ -163,7 +162,6 @@ def test_basic_auth(py_file, page, prefix):
 
         expect(page.locator('.markdown')).to_have_text('test_user', timeout=10000)
 
-@pytest.mark.internet
 @linux_only
 @pytest.mark.parametrize('prefix', ['', 'prefix'])
 def test_basic_auth_via_proxy(py_file, page, prefix, reverse_proxy):
@@ -467,7 +465,6 @@ def test_auth0_oauth_via_proxy(py_file, page):
 
             expect(page.locator('.markdown')).to_have_text(auth0_user, timeout=10000)
 
-@pytest.mark.internet
 @linux_only
 @pytest.mark.parametrize('logout_template', [None, (pathlib.Path(__file__).parent / 'logout.html').absolute()])
 def test_basic_auth_logout(py_file, page, logout_template):
@@ -502,7 +499,6 @@ def test_basic_auth_logout(py_file, page, logout_template):
         assert 'id_token' not in cookies
 
 
-@pytest.mark.internet
 @linux_only
 @pytest.mark.parametrize('logout_template', [None, (pathlib.Path(__file__).parent / 'logout.html').absolute()])
 def test_basic_auth_logout_via_proxy(py_file, page, logout_template, reverse_proxy):
@@ -542,7 +538,6 @@ def test_basic_auth_logout_via_proxy(py_file, page, logout_template, reverse_pro
         assert 'id_token' not in cookies
 
 
-@pytest.mark.internet
 @linux_only
 def test_authorize_callback_redirect(page):
 
@@ -580,7 +575,6 @@ def test_authorize_callback_redirect(page):
         expect(page.locator(".markdown").locator("div")).to_have_text('Page B\n')
 
 
-@pytest.mark.internet
 @linux_only
 def test_global_authorize_callback(page):
     users, sessions = [], []

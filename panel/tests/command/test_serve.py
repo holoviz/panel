@@ -50,7 +50,6 @@ def test_autoreload_app(server, py_file):
 
 
 @linux_only
-@pytest.mark.flaky(reruns=3, reason="See test_reload_on_update_of_module_recorded_after_watching")
 def test_autoreload_app_local_module(py_files):
     py_file1, py_file2 = py_files
     app_name = os.path.basename(py_file1.name)[:-3]
