@@ -1068,7 +1068,7 @@ class FloatInput(_SpinnerBase, _FloatInputBase):
 class NumberInput(_SpinnerBase):
 
     def __new__(self, **params):
-        param_list = ["value", "start", "stop", "step"]
+        param_list = ["value", "start", "end", "step"]
         if all(isinstance(params.get(p, 0), int) for p in param_list):
             return IntInput(**params)
         else:
