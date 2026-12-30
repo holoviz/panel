@@ -369,6 +369,21 @@ class _InteractFactory:
 
 
 interact = interactive.factory()
+interact.__doc__ = """
+Create a layout with widgets that update a function's output.
+
+Pass a function to ``interact`` or use it as a decorator. Panel infers widgets
+from the function's default arguments. To specify a widget or its range,
+pass a keyword argument with the same name as the function parameter.
+
+For example, create an integer slider from 0 to 10 and display the square
+of its current value:
+
+>>> import panel as pn
+>>> def square(x):
+...     return x**2
+>>> layout = pn.interact(square, x=(0, 10))
+"""
 interact_manual = interact.options(manual_update=True, manual_name="Run Interact")
 
 
