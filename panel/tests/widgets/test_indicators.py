@@ -483,6 +483,7 @@ def test_dial_label_and_background_update(document, comm):
 
     assert labels.data['text'][0] == 'Speed'
     assert model.background_fill_alpha == 0
+    assert model.background_fill_color == '#ffffff'
 
     dial.label = 'RPM'
     assert labels.data['text'][0] == 'RPM'
@@ -493,6 +494,7 @@ def test_dial_label_and_background_update(document, comm):
 
     dial.background = None
     assert model.background_fill_alpha == 0
+    assert model.background_fill_color == '#ffffff'
 
     dial.background = 'blue'
     assert model.background_fill_alpha == 1
@@ -500,6 +502,7 @@ def test_dial_label_and_background_update(document, comm):
 
     dial.background = 'transparent'
     assert model.background_fill_alpha == 0
+    assert model.background_fill_color == '#ffffff'
 
 
 def test_dial_hides_needle_for_none(document, comm):
@@ -996,10 +999,12 @@ def test_linear_gauge_display_updates(document, comm):
     needle = model.select_one({'name': 'needle_renderer'})
     text_renderers = [r for r in model.renderers if hasattr(r.glyph, 'text')]
 
+    assert model.name == 'Load'
     assert model.xaxis[0].axis_label == 'Load'
     assert model.yaxis[0].axis_label == 'Load'
 
     gauge.label = 'Usage'
+    assert model.name == 'Usage'
     assert model.xaxis[0].axis_label == 'Usage'
     assert model.yaxis[0].axis_label == 'Usage'
 
@@ -1015,6 +1020,29 @@ def test_linear_gauge_display_updates(document, comm):
 
     gauge.value_size = '20px'
     assert text_renderers[0].glyph.text_font_size == '20px'
+
+
+def test_linear_gauge_show_boundaries_live_toggle(document, comm):
+    gauge = LinearGauge(colors=['red', 'green'], value=65, show_boundaries=False)
+    model = gauge.get_root(document, comm)
+    bar_source = model.select_one({'name': 'bar_source'})
+
+    assert model.yaxis[0].ticker.ticks == [0, 100]
+    assert list(bar_source.data['y0']) == [0, 65]
+    assert list(bar_source.data['y1']) == [65, 100]
+    assert list(bar_source.data['color']) == ['green', gauge._unfilled_color]
+
+    gauge.show_boundaries = True
+    assert model.yaxis[0].ticker.ticks == [0, 50.0, 100]
+    assert list(bar_source.data['y0']) == [0, 50.0, 65]
+    assert list(bar_source.data['y1']) == [50.0, 65, 100]
+    assert list(bar_source.data['color']) == ['red', 'green', gauge._unfilled_color]
+
+    gauge.show_boundaries = False
+    assert model.yaxis[0].ticker.ticks == [0, 100]
+    assert list(bar_source.data['y0']) == [0, 65]
+    assert list(bar_source.data['y1']) == [65, 100]
+    assert list(bar_source.data['color']) == ['green', gauge._unfilled_color]
 
 
 def test_trend_plot_y_updates_auto_values(document, comm):

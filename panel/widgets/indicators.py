@@ -804,7 +804,7 @@ class Dial(ValueIndicator):
     def _update_background(self, model):
         if self.background in (None, "transparent"):
             model.background_fill_alpha = 0
-            model.background_fill_color = None
+            del model.background_fill_color
         else:
             model.background_fill_alpha = 1
             model.background_fill_color = self.background
@@ -1038,6 +1038,7 @@ class LinearGauge(ValueIndicator):
         return model
 
     def _update_name(self, model):
+        model.name = self.label
         model.xaxis.axis_label = self.label
         model.yaxis.axis_label = self.label
 
