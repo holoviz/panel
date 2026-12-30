@@ -6,8 +6,8 @@ from playwright.sync_api import expect
 
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import (
-    AutocompleteInput, ColorMap, MultiSelect, NestedSelect, RadioBoxGroup,
-    Select,
+    AutocompleteInput, ColorMap, MultiChoice, MultiSelect, NestedSelect,
+    RadioBoxGroup, Select,
 )
 
 pytestmark = pytest.mark.ui
@@ -73,6 +73,28 @@ def test_radio_reorder_options(page):
 
     expect(page.get_by_role('radio').first).to_be_checked()
     expect(page.get_by_role('radio', name='b')).to_be_checked()
+
+
+@pytest.mark.parametrize(('widget', 'selected'), [
+    (MultiSelect, 'option:checked'),
+    (MultiChoice, '.choices__list--multiple .choices__item'),
+])
+def test_multi_select_relabel_options(page, widget, selected):
+    select = widget(options=['a', 'b'], value=['b'])
+    serve_component(page, select)
+
+    select.options = {'Alpha': 'a', 'Beta': 'b'}
+
+    expect(page.locator(selected)).to_contain_text('Beta')
+
+
+def test_autocomplete_relabel_options(page):
+    select = AutocompleteInput(options=['a', 'b'], value='b')
+    serve_component(page, select)
+
+    select.options = {'Alpha': 'a', 'Beta': 'b'}
+
+    expect(page.locator('input')).to_have_value('Beta')
 
 
 def test_multi_select_double_click(page):
