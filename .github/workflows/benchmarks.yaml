@@ -1,0 +1,64 @@
+name: benchmarks
+
+on:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+  schedule:
+    - cron: '17 4 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event.label.name == 'run-benchmarks' ||
+      (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: benchmarks-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select baseline
+        id: baseline
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base=${BASE_SHA:-$(git rev-list --first-parent -1 --before='7 days ago' "$HEAD_SHA")}
+          if [[ "$base" == "$HEAD_SHA" ]]; then
+            echo 'No changes on main this week.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "base=$base" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Install ASV and test the count check
+        run: |
+          python -m pip install asv==0.6.6 asv-runner==0.3.2 virtualenv==21.19.0 \
+            pytest==9.1.1 pytest-asyncio==1.5.0 pytest-timeout==2.4.0
+          python -m pytest --timeout=30 scripts/test_check_benchmark_tracks.py
+          asv machine --yes
+      - name: Compare timings and counts
+        if: steps.baseline.outputs.base
+        shell: bash
+        env:
+          BASE_SHA: ${{ steps.baseline.outputs.base }}
+        run: |
+          status=0
+          asv continuous "$BASE_SHA" "$HEAD_SHA" --factor 1.15 --no-stats \
+            --show-stderr --interleave-rounds --launch-method forkserver \
+            -b 'track_|NamedLayout|SyncedQuery|Cache\.time_hit' \
+            -b 'time_(create|get_root|to_json|roundtrip).*(slider|pmui:IntSlider|markdown|bind|row|react)' || status=$?
+          asv compare "$BASE_SHA" "$HEAD_SHA" --split --factor 1.15 --no-stats >> "$GITHUB_STEP_SUMMARY"
+          python scripts/check_benchmark_tracks.py "$BASE_SHA" "$HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
