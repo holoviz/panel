@@ -1811,6 +1811,15 @@ def test_update_skips_view_destroyed_after_lookup(document, monkeypatch):
     assert model.value == ''
 
 
+def test_private_reactive_html_subclass_registers_data_model(document):
+    class _PrivateHTML(ReactiveHTML):
+        _template = '<div></div>'
+
+    model = _PrivateHTML().get_root(document)
+    data_type = type(model.data)
+    assert data_type.model_class_reverse_map[data_type.__qualified_model__] is data_type
+
+
 def test_reactive_html_classes_defined_concurrently_get_unique_model_names():
     n_threads, n_classes = 8, 10
     barrier = threading.Barrier(n_threads, timeout=5)

@@ -103,6 +103,16 @@ def _blue_pixels(page):
 
 
 @pytest.mark.webgl
+def test_deckgl_private_subclass(page):
+    class _DeckGLPane(DeckGL):
+        pass
+
+    pane = _DeckGLPane(dict(_SCATTER_SPEC, mapStyle=None), width=300, height=300)
+    _serve_deckgl(page, pane)
+    wait_until(lambda: _red_pixels(page).any(), page)
+
+
+@pytest.mark.webgl
 def test_deckgl_path_layer_equal_length_paths_issue_3953(page):
     records = [
         {"coordinates": [[6.0 + 0.1 * i, 46.0], [6.0 + 0.1 * i, 46.05], [6.05 + 0.1 * i, 46.05]]}

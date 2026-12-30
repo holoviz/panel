@@ -2056,8 +2056,10 @@ class ReactiveMetaBase(ParameterizedMetaclass):
 
     @staticmethod
     def _unique_model_name(name: str) -> str:
-        # Classes are defined concurrently when sessions run an app script
-        # declaring them, and two of them must not share a model name
+        # Bokeh skips model names starting with an underscore.
+        if name.startswith('_'):
+            name = f'Panel{name}'
+        # Concurrent sessions can define the same class in an app script.
         with ReactiveMetaBase._name_counter_lock:
             ReactiveMetaBase._name_counter[name] += 1
             return f'{name}{ReactiveMetaBase._name_counter[name]}'
