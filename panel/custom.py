@@ -18,6 +18,7 @@ from weakref import WeakKeyDictionary, WeakValueDictionary
 
 import param
 
+from bokeh.core.property.bases import validation_on
 from bokeh.settings import settings as _settings
 from param.parameterized import ParameterizedMetaclass
 
@@ -94,6 +95,52 @@ class _ESMSpec(t.NamedTuple):
     data: tuple[str, ...]
     events: tuple[str, ...]
     children: tuple[str, ...]
+
+
+@lru_cache(maxsize=256)
+def _is_identity_layout_value(model_type: type[Model], name: str, value: str | int | tuple[int, ...]) -> bool:
+    prop = model_type.lookup(name).property
+    try:
+        return prop.prepare_value(model_type, name, value) is value
+    except ValueError:
+        # Let the descriptor report the error with the model id.
+        return False
+
+
+@lru_cache(maxsize=3)
+def _initial_properties(model_type: type[Model]):
+    strings = ('name', 'class_name', 'bundle', 'css_bundle', 'esm', 'root_node')
+    layout = ('align', 'margin', 'width', 'height', 'min_width', 'min_height', 'max_width', 'max_height')
+    return tuple(
+        (name, name in strings, descriptor.property)
+        for name in (*strings, *layout)
+        if (descriptor := model_type.lookup(name, raises=False)) is not None
+    )
+
+
+def _construct_esm_model(model_type: type[Model], properties: dict[str, t.Any]) -> Model:
+    if model_type not in (_BkReactiveESM, _BkReactComponent, _BkAnyWidgetComponent) or not validation_on():
+        return model_type(**properties)
+
+    # Only these built-in descriptors store immutable scalars unchanged. Keep
+    # instance assertions, containers and model references on Bokeh's path.
+    initial = {}
+    for name, string, prop in _initial_properties(model_type):
+        value = properties.get(name)
+        if value is None or prop.assertions:
+            continue
+        if string:
+            if type(value) is not str:
+                continue
+        elif type(value) in (str, int) or (type(value) is tuple and all(type(v) is int for v in value)):
+            if not _is_identity_layout_value(model_type, name, value):
+                continue
+        else:
+            continue
+        initial[name] = properties.pop(name)
+    model = model_type(**properties)
+    model._property_values.update(initial)
+    return model
 
 
 def _read_esm_source(path: pathlib.Path) -> str:
@@ -765,7 +812,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         properties['external_resources'] = resource_spec(type(self))
         events = ('dom_event', 'data_event')
         properties['subscribed_events'] = {*properties.get('subscribed_events', ()), *events}
-        model = self._bokeh_model(**properties) # type: ignore[abstract]
+        model = _construct_esm_model(self._bokeh_model, properties)
         root = root or model
         children, _ = self._get_children(model.data, doc, root, model, comm)
         if children:

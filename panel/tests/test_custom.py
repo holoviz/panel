@@ -754,6 +754,37 @@ def test_reactive_esm_get_model_drops_default_properties(document, comm, monkeyp
     assert model.visible is True
 
 
+def test_esm_reuses_layout_validation_only_at_construction(document, monkeypatch):
+    first = ESMWithDefaults(width=123, margin=(7, 9)).get_root(document)
+    prop = first.lookup('margin').property
+    prepare = prop.prepare_value
+    calls = []
+
+    def record(owner, name, value, **kwargs):
+        calls.append(value)
+        return prepare(owner, name, value, **kwargs)
+
+    monkeypatch.setattr(prop, 'prepare_value', record)
+    second = ESMWithDefaults(width=321, margin=(7, 9)).get_root(document)
+    assert (7, 9) not in calls
+    assert second.margin == first.margin == (7, 9)
+    assert second.width == second.min_width == 321
+    assert first.width == first.min_width == 123
+    second.margin = (8, 10)
+    assert (8, 10) in calls
+
+
+def test_esm_layout_plan_validates_transformed_values(document):
+    class Transformed(ESMWithDefaults):
+        def _process_param_change(self, params):
+            props = super()._process_param_change(params)
+            props['width'] = -1
+            return props
+
+    with pytest.raises(ValueError, match='width'):
+        Transformed().get_root(document)
+
+
 def test_esm_leaf_keeps_default_children(document, monkeypatch):
     leaf = ESMWithDefaults()
     model_type = leaf._bokeh_model
