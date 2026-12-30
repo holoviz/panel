@@ -293,13 +293,19 @@ class Widget(Reactive, WidgetBase):
         properties = drop_default_properties(self._widget_type, self._get_properties(doc))
         if (
             doc is not None
-            and doc in self._pending_value_input
             and isinstance(self._widget_type, type)
             and issubclass(self._widget_type, TextLikeInput)
         ):
-            properties['value_input'] = self._pending_value_input[doc]
-            if 'restore_value_input' in self._widget_type.properties():
-                properties['restore_value_input'] = True
+            if doc in self._pending_value_input:
+                properties['value_input'] = self._pending_value_input[doc]
+                if 'restore_value_input' in self._widget_type.properties():
+                    properties['restore_value_input'] = True
+            else:
+                displayed = properties.get('value', '')
+                if displayed != '':
+                    properties['value_input'] = displayed
+                else:
+                    properties.pop('value_input', None)
         model = self._widget_type(**properties)
         root = root or model
         self._models[root.ref['id']] = (model, parent)

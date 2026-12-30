@@ -4,6 +4,7 @@ import time
 
 from datetime import datetime
 
+import param
 import pytest
 
 pytest.importorskip("playwright")
@@ -304,6 +305,46 @@ def test_text_inputs_initial_render_and_empty_draft_remount(page):
     expect(draft_dt).to_have_count(1)
     expect(draft_dt).to_have_value("")
     assert dt_expr_widget.value == dt
+
+
+@pytest.mark.parametrize("factory, initial_display, edit_value, expected_value", [
+    pytest.param(
+        lambda: AutocompleteInput(label="Field", value="old", restrict=False),
+        "old", "", "old", id="AutocompleteInput-clear",
+    ),
+    pytest.param(
+        lambda: type("DefaultTextInput", (TextInput,), {"value": param.String(default="starting")})(label="Field"),
+        "starting", "", "starting", id="TextInput-subclass-clear",
+    ),
+    pytest.param(
+        lambda: TextInput(label="Field", value="old").clone(value="new"),
+        "new", "old", "new", id="TextInput-clone-previous",
+    ),
+])
+def test_reactive_expr_preserves_edit_matching_stale_value_input(
+    page, factory, initial_display, edit_value, expected_value
+):
+    from panel.param import ReactiveExpr
+
+    widget = factory()
+    expr = ReactiveExpr(widget.rx() + "!")
+    serve_component(page, expr)
+
+    control = page.get_by_label("Field")
+    expect(control).to_have_value(initial_display)
+    assert next(iter(widget._models.values()))[0].value_input == initial_display
+
+    control.fill(edit_value)
+    wait_until(lambda: next(iter(widget._models.values()))[0].value_input == edit_value, page)
+    assert widget.value == expected_value
+
+    expr.show_widgets = False
+    expect(control).to_have_count(0)
+
+    expr.show_widgets = True
+    expect(control).to_have_count(1)
+    expect(control).to_have_value(edit_value)
+    assert widget.value == expected_value
 
 
 @pytest.mark.parametrize("widget_cls", [
