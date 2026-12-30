@@ -46,6 +46,19 @@ def test_file_download_label():
     assert file_download.label == 'Download abc.py'
 
 
+def test_file_download_clone_label():
+    download = FileDownload('sample.pdf')
+    clone = download.clone(filename='other.pdf')
+    assert clone.label == 'Download other.pdf'
+    clone.auto = False
+    assert clone.label == 'Transfer other.pdf'
+    assert download.clone(auto=False).label == 'Transfer sample.pdf'
+    assert download.clone(label='Save').label == 'Save'
+
+    download.label = 'Save'
+    assert download.clone(filename='other.pdf').label == 'Save'
+
+
 def test_file_download_filename(tmpdir):
     file_download = FileDownload()
 

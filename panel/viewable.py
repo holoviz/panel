@@ -1198,8 +1198,11 @@ class Viewable(Renderable, Layoutable, ServableMixin):
         """
         if objects:
             raise TypeError(f"{type(self).__name__}.clone does not accept positional arguments.")
-        inherited = get_params_to_inherit(self)
+        inherited = self._clone_params(params)
         return type(self)(**dict(inherited, **params))
+
+    def _clone_params(self, overrides: dict[str, t.Any]) -> dict[str, t.Any]:
+        return get_params_to_inherit(self)
 
     def select(
         self, selector: type | Callable[[Viewable], bool] | None = None

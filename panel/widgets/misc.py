@@ -224,6 +224,14 @@ class FileDownload(IconMixin):
             ] + params.get('css_classes', self.css_classes)
         return super()._process_param_change(params)
 
+    def _clone_params(self, overrides):
+        params = super()._clone_params(overrides)
+        if self._default_label:
+            params.pop('label', None)
+        else:
+            params['label'] = self.label
+        return params
+
     @param.depends('label', watch=True)
     def _update_default(self):
         self._default_label = False
