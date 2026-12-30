@@ -2004,3 +2004,50 @@ def test_reactive_html_replace_list_of_dicts_with_parameterized(document, comm):
 
     comp.items = []
     assert model.data.items == []
+
+
+@pytest.mark.parametrize('factory,prop,initial,target', [
+    (lambda: __import__('panel').widgets.IntSlider(format='0.00'), 'format', '0.00', lambda m: m),
+    (lambda: __import__('panel').widgets.FloatSlider(format='0.00'), 'format', '0.00', lambda m: m),
+    (lambda: __import__('panel').widgets.RangeSlider(format='0.00'), 'format', '0.00', lambda m: m),
+    (lambda: __import__('panel').widgets.IntRangeSlider(format='0.00'), 'format', '0.00', lambda m: m),
+    (lambda: __import__('panel').widgets.DateSlider(format='%Y'), 'format', '%Y', lambda m: m),
+    (lambda: __import__('panel').widgets.DatetimeSlider(format='%Y'), 'format', '%Y', lambda m: m),
+    (lambda: __import__('panel').widgets.DateRangeSlider(format='%Y'), 'format', '%Y', lambda m: m),
+    (lambda: __import__('panel').widgets.DatetimeRangeSlider(format='%Y'), 'format', '%Y', lambda m: m),
+    (lambda: __import__('panel').widgets.EditableIntSlider(format='0.00'), 'format', '0.00', lambda m: m.children[1]),
+    (lambda: __import__('panel').widgets.EditableFloatSlider(format='0.00'), 'format', '0.00', lambda m: m.children[1]),
+    (lambda: __import__('panel').widgets.FileInput(accept='.csv'), 'accept', '.csv', lambda m: m),
+    (lambda: __import__('panel').widgets.AutocompleteInput(options=['a', 'b'], value='a'), 'value', 'a', lambda m: m),
+    (lambda: __import__('panel').widgets.AutocompleteInput(options=['a', 'b'], value_input='a'), 'value_input', 'a', lambda m: m),
+    (lambda: __import__('panel').widgets.FileDownload(filename='a.txt'), 'filename', 'a.txt', lambda m: m),
+    (lambda: __import__('panel').widgets.ButtonIcon(icon='star', size='2em'), 'size', '2em', lambda m: m),
+    (lambda: __import__('panel').widgets.ToggleIcon(icon='star', size='2em'), 'size', '2em', lambda m: m),
+    (lambda: __import__('panel').widgets.SpeechToText(lang='en-US'), 'lang', 'en-US', lambda m: m),
+    (lambda: __import__('panel').pane.Plotly(config={'displayModeBar': False}), 'config', {'displayModeBar': False}, lambda m: m),
+])
+def test_reset_non_nullable_model_property_to_none_restores_default(factory, prop, initial, target, document, comm):
+    obj = factory()
+    model = obj.get_root(document, comm)
+    bk_model = target(model)
+    assert getattr(bk_model, prop) == initial
+
+    setattr(obj, prop, None)
+    assert getattr(bk_model, prop) == bk_model.lookup(prop).instance_default(bk_model)
+
+    fresh = factory()
+    setattr(fresh, prop, None)
+    fresh_model = target(fresh.get_root(document, comm))
+    assert getattr(obj, prop) == getattr(fresh, prop)
+    assert getattr(bk_model, prop) == getattr(fresh_model, prop)
+
+
+def test_reset_nullable_model_property_to_none_preserves_none(document, comm):
+    from panel.widgets import IntSlider
+
+    slider = IntSlider(width=120)
+    model = slider.get_root(document, comm)
+    assert model.width == 120
+
+    slider.width = None
+    assert model.width is None
