@@ -250,9 +250,7 @@ export class AutocompleteInputView extends BkAutocompleteInputView {
   protected _commit_restored_value(): void {
     if (this._restore_pending) {
       this._restore_pending = false
-      if (!this.model.restrict) {
-        this.model.value = this.input_el.value
-      }
+      this.change_input()
     }
   }
 }

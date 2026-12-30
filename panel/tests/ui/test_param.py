@@ -206,6 +206,14 @@ def test_reactive_expr_show_widgets_dynamic(page):
         AutocompleteInput, {"label": "Msg", "restrict": False, "value": "old"},
         "old", "draft", "draft", id="AutocompleteInput",
     ),
+    pytest.param(
+        AutocompleteInput, {"label": "Msg", "options": ["old", "draft"], "restrict": True, "value": "old"},
+        "old", "dra", "draft", id="AutocompleteInput-completion-restrict",
+    ),
+    pytest.param(
+        AutocompleteInput, {"label": "Msg", "options": ["old", "draft"], "restrict": False, "value": "old"},
+        "old", "dra", "draft", id="AutocompleteInput-completion-unrestricted",
+    ),
     pytest.param(LiteralInput, {"label": "Msg", "value": "old"}, "'old'", "'draft'", "draft", id="LiteralInput"),
 ])
 def test_reactive_expr_show_widgets_preserves_uncommitted_input(
@@ -237,6 +245,8 @@ def test_reactive_expr_show_widgets_preserves_uncommitted_input(
     if expected_committed is not None:
         wait_until(lambda: widget.value == expected_committed, page)
         expect(page.locator("p")).to_have_text(f"{expected_committed}!")
+        if widget_cls is AutocompleteInput:
+            expect(control).to_have_value(expected_committed)
     else:
         expect(control).to_have_value(draft_text)
         expect(page.locator("p")).to_have_text("old!")
