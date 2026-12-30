@@ -550,7 +550,7 @@ class Dial(ValueIndicator):
         'tick_size', 'title_size', 'value_size', 'colors',
         'default_color', 'unfilled_color', 'height',
         'width', 'max_width', 'max_height', 'nan_format',
-        'needle_color', 'label_color'
+        'needle_color', 'label_color', 'label'
     ]
 
     _data_params: t.ClassVar[list[str]] = _manual_params
@@ -747,11 +747,7 @@ class Dial(ValueIndicator):
         model.xaxis.visible = False
         model.yaxis.visible = False
         model.grid.visible = False
-        if self.background in (None, "transparent"):
-            model.background_fill_alpha = 0
-        else:
-            model.background_fill_alpha = 1
-            model.background_fill_color = self.background
+        self._update_background(model)
 
         annulus, needle, threshold, text = self._get_data(properties)
 
@@ -798,6 +794,14 @@ class Dial(ValueIndicator):
         self._models[root.ref['id']] = (model, parent)
         return model
 
+    def _update_background(self, model):
+        if self.background in (None, "transparent"):
+            model.background_fill_alpha = 0
+            model.background_fill_color = None
+        else:
+            model.background_fill_alpha = 1
+            model.background_fill_color = self.background
+
     def _manual_update(self, events, model, doc, root, parent, comm):
         update_data = False
         for event in events:
@@ -808,7 +812,9 @@ class Dial(ValueIndicator):
                     max_width=self.max_width, max_height=self.max_height
                 )
                 update_data = True
-            if event.name in self._data_params:
+            if event.name == 'background':
+                self._update_background(model)
+            elif event.name in self._data_params:
                 update_data = True
             if event.name == 'needle_color':
                 needle_r = model.select_one({'name': 'needle_renderer'})
@@ -889,20 +895,21 @@ class LinearGauge(ValueIndicator):
 
     _manual_params = [
         'value', 'bounds', 'format', 'title_size', 'value_size',
-        'horizontal', 'height', 'colors', 'tick_size',
-        'unfilled_color', 'width', 'nan_format', 'needle_color'
+        'horizontal', 'height', 'colors', 'tick_size', 'default_color',
+        'unfilled_color', 'width', 'nan_format', 'needle_color', 'label',
+        'show_boundaries'
     ]
 
     _data_params = [
-        'value', 'bounds', 'format', 'nan_format', 'needle_color',
-        'colors'
+        'value', 'bounds', 'format', 'nan_format',
+        'colors', 'default_color', 'unfilled_color', 'show_boundaries'
     ]
 
     _rerender_params = ['horizontal']
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
         'background': 'background_fill_color',
-        'label': 'name',
+        'label': None,
         'show_boundaries': None,
         'default_color': None
     }
@@ -1024,8 +1031,8 @@ class LinearGauge(ValueIndicator):
         return model
 
     def _update_name(self, model):
-        model.xaxis.axis_label = self.name
-        model.yaxis.axis_label = self.name
+        model.xaxis.axis_label = self.label
+        model.yaxis.axis_label = self.label
 
     def _update_title_size(self, model):
         title_size = self.title_size or f'{self.width/6}px'
@@ -1036,6 +1043,13 @@ class LinearGauge(ValueIndicator):
         tick_size = self.tick_size or f'{self.width/9}px'
         model.xaxis.major_label_text_font_size = tick_size
         model.yaxis.major_label_text_font_size = tick_size
+
+    def _update_value_size(self, model):
+        value_size = self.value_size or f'{self.width/8}px'
+        renderer = model.select_one({'name': 'value_renderer'})
+        for glyph in (renderer.glyph, renderer.nonselection_glyph, renderer.muted_glyph):
+            if glyph is not None:
+                glyph.text_font_size = value_size
 
     def _update_renderers(self, model):
         model.renderers = []
@@ -1071,7 +1085,7 @@ class LinearGauge(ValueIndicator):
         value_size = self.value_size or f'{self.width/8}px'
         model.text(
             text='text', source=needle_source, text_font_size=value_size,
-            text_color=_theme_text_color(), **text_params
+            text_color=_theme_text_color(), name='value_renderer', **text_params
         )
 
     def _update_bounds(self, model):
@@ -1116,24 +1130,28 @@ class LinearGauge(ValueIndicator):
                 self._update_axes(model)
                 self._update_renderers(model)
             elif event.name in self._data_params:
-                if event.name == 'colors' and self.show_boundaries:
+                if (event.name == 'colors' and self.show_boundaries) or event.name == 'show_boundaries':
                     self._update_axes(model)
                 update_data = True
             elif event.name == 'needle_color':
-                needle_r = model.select(name='needle_renderer')
-                needle_r.glyph.line_color = self._needle_color
-                needle_r.glyph.fill_color = self._needle_color
+                needle_r = model.select_one({'name': 'needle_renderer'})
+                for glyph in (needle_r.glyph, needle_r.nonselection_glyph, needle_r.muted_glyph):
+                    if glyph is not None:
+                        glyph.line_color = self._needle_color
+                        glyph.fill_color = self._needle_color
             elif event.name == 'horizontal':
                 self._update_bounds(model)
                 self._update_figure(model)
                 self._update_axes(model)
                 self._update_renderers(model)
-            elif event.name == 'name':
+            elif event.name == 'label':
                 self._update_name(model)
             elif event.name == 'tick_size':
                 self._update_tick_size(model)
             elif event.name == 'title_size':
                 self._update_title_size(model)
+            elif event.name == 'value_size':
+                self._update_value_size(model)
         if not update_data:
             return
         properties = self._get_properties(model.document)

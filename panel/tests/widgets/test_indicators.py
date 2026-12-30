@@ -447,6 +447,32 @@ def test_dial_is_transparent(document, comm):
     assert model.border_fill_alpha == 0
 
 
+def test_dial_label_and_background_update(document, comm):
+    dial = Dial(label='Speed', value=25)
+    model = dial.get_root(document, comm)
+    labels = model.select_one({'name': 'label_source'})
+
+    assert labels.data['text'][0] == 'Speed'
+    assert model.background_fill_alpha == 0
+
+    dial.label = 'RPM'
+    assert labels.data['text'][0] == 'RPM'
+
+    dial.background = 'red'
+    assert model.background_fill_alpha == 1
+    assert model.background_fill_color == 'red'
+
+    dial.background = None
+    assert model.background_fill_alpha == 0
+
+    dial.background = 'blue'
+    assert model.background_fill_alpha == 1
+    assert model.background_fill_color == 'blue'
+
+    dial.background = 'transparent'
+    assert model.background_fill_alpha == 0
+
+
 def test_dial_hides_needle_for_none(document, comm):
     dial = Dial(value=None)
     model = dial.get_root(document, comm)
@@ -932,6 +958,34 @@ def test_linear_gauge_orientation_change_updates_ticks_and_label(document, comm)
     assert model.yaxis[0].ticker.ticks == [20, 60.0, 100]
     text_renderers = [r for r in model.renderers if hasattr(r.glyph, 'text')]
     assert text_renderers[0].glyph.y == 20
+
+
+def test_linear_gauge_display_updates(document, comm):
+    gauge = LinearGauge(label='Load', value=25)
+    model = gauge.get_root(document, comm)
+    bar_source = model.select_one({'name': 'bar_source'})
+    needle = model.select_one({'name': 'needle_renderer'})
+    text_renderers = [r for r in model.renderers if hasattr(r.glyph, 'text')]
+
+    assert model.xaxis[0].axis_label == 'Load'
+    assert model.yaxis[0].axis_label == 'Load'
+
+    gauge.label = 'Usage'
+    assert model.xaxis[0].axis_label == 'Usage'
+    assert model.yaxis[0].axis_label == 'Usage'
+
+    gauge.default_color = 'green'
+    assert bar_source.data['color'][0] == 'green'
+
+    gauge.unfilled_color = 'gray'
+    assert bar_source.data['color'][1] == 'gray'
+
+    gauge.needle_color = 'red'
+    assert needle.glyph.line_color == 'red'
+    assert needle.glyph.fill_color == 'red'
+
+    gauge.value_size = '20px'
+    assert text_renderers[0].glyph.text_font_size == '20px'
 
 
 def test_trend_plot_y_updates_auto_values(document, comm):

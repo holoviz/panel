@@ -391,13 +391,14 @@ class StaticText(Widget):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
-        if 'text' in props:
-            text = props.pop('text')
+        if 'text' in props or 'label' in params:
+            text = props.pop('text', self.value)
             if not isinstance(text, str):
                 text = escape("" if text is None else str(text))
-            partial = self._format.replace('{value}', '').format(title=self.label)
-            if self.label:
-                text = self._format.format(title=self.label, value=text.replace(partial, ''))
+            label = params.get('label', self.label)
+            partial = self._format.replace('{value}', '').format(title=label)
+            if label:
+                text = self._format.format(title=label, value=text.replace(partial, ''))
             props['text'] = text
         return props
 
