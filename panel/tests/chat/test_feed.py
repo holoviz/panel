@@ -8,6 +8,7 @@ import pytest
 
 from panel.chat.feed import CallbackState, ChatFeed
 from panel.chat.icon import ChatReactionIcons
+from panel.chat.interface import ChatInterface
 from panel.chat.message import DEFAULT_AVATARS, ChatMessage, _FileInputMessage
 from panel.chat.step import ChatStep
 from panel.chat.utils import avatar_lookup
@@ -52,6 +53,16 @@ class TestChatFeed:
         assert clone.objects[1:] == [message]
         clone.clear()
         assert feed.objects[1:] == [message]
+
+    @pytest.mark.parametrize("feed_type", [ChatFeed, ChatInterface])
+    @pytest.mark.parametrize(("adaptive", "when_busy"), [(True, "interrupt"), (False, "block")])
+    def test_clone_adaptive(self, feed_type, adaptive, when_busy):
+        feed = feed_type(adaptive=not adaptive)
+        clone = feed.clone(adaptive=adaptive)
+
+        assert clone.adaptive is adaptive
+        assert clone.when_busy == when_busy
+        assert feed.clone(adaptive=adaptive, when_busy="queue").when_busy == "queue"
 
     def test_init_with_help_text(self):
         chat_feed = ChatFeed(help_text="Instructions")

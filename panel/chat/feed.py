@@ -444,6 +444,8 @@ class ChatFeed(ListPanel):
     def _clone_params(self, overrides):
         params = super()._clone_params(overrides)
         del params["queued"]
+        if "adaptive" in overrides:
+            del params["when_busy"]
         if self.objects and self.objects[0] is self._help_message:
             params["objects"] = self.objects[1:]
         return params
