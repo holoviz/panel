@@ -73,6 +73,16 @@ class TestChatFeed:
         assert clone.message_params == {**feed.message_params, "show_avatar": False}
         assert params == {"show_timestamp": False}
 
+    def test_clone_with_message_before_help(self):
+        feed = ChatFeed(help_text="Instructions")
+        pinned = ChatMessage("Pinned")
+        feed.insert(0, pinned)
+
+        clone = feed.clone(help_text="Updated instructions")
+
+        assert clone[0].object == "Updated instructions"
+        assert clone.objects[1:] == [pinned]
+
     def test_init_with_help_text(self):
         chat_feed = ChatFeed(help_text="Instructions")
         message = chat_feed.objects[0]

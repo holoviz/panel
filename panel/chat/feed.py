@@ -446,8 +446,8 @@ class ChatFeed(ListPanel):
         del params["queued"]
         if "adaptive" in overrides:
             del params["when_busy"]
-        if self.objects and self.objects[0] is self._help_message:
-            params["objects"] = self.objects[1:]
+        if self._help_message is not None:
+            params["objects"] = [obj for obj in self.objects if obj is not self._help_message]
         return params
 
     @param.depends("adaptive", watch=True)
