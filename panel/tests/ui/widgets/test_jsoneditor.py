@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 
 import panel as pn
 
+from panel.models.jsoneditor import JSONEditEvent
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import JSONEditor
 
@@ -235,6 +236,23 @@ def test_json_editor_schema_without_eval(page):
     wait_until(lambda: any('schema validation unavailable' in msg.text for msg in messages), page)
     value.fill('2')
     wait_until(lambda: editor.value == {'a': 2}, page)
+
+
+def test_json_editor_legacy_edit_event(page):
+    events = []
+
+    def subscribe(editor, root):
+        model, _ = editor._models[root.id]
+        model.on_event(JSONEditEvent, events.append)
+
+    editor = JSONEditor(value={'a': 1}, height=300, hooks=[subscribe])
+    editor.jscallback(**{'event:json_edit': 'window.edited = cb_obj.data'})
+    serve_component(page, editor)
+    page.locator('.jsoneditor-number').fill('2')
+    wait_until(lambda: editor.value == {'a': 2}, page)
+    assert page.evaluate('window.edited') == {'a': 2}
+    wait_until(lambda: len(events) == 1, page)
+    assert events[0].data == editor.value
 
 
 def test_json_editor_callbacks(page):

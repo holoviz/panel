@@ -67,6 +67,17 @@ export function render({model, el, view}) {
         editing = false
       }
       model.send_event("json_edit", new CustomEvent("json_edit", {detail: value}))
+      // Direct Bokeh listeners expect the JSON itself, not a serialized DOM event.
+      const callbacks = view.model.js_event_callbacks
+      if (view.model.subscribed_events.has("json_edit") || callbacks.has?.("json_edit") || callbacks.json_edit) {
+        const {ModelEvent} = window.Bokeh.require("core/bokeh_events")
+        class JSONEditEvent extends ModelEvent {
+          event_name = "json_edit"
+          data = value
+          get event_values() { return {model: this.origin, data: this.data} }
+        }
+        view.model.trigger_event(new JSONEditEvent())
+      }
     },
   })
   editor.set(model.value)
