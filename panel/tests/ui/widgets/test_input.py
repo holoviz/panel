@@ -680,6 +680,22 @@ def test_text_area_auto_grow(page):
     expect(page.locator('.bk-input')).to_have_js_property('rows', 8)
 
 
+def test_text_area_updates_auto_grow_and_rows(page):
+    text_area = TextAreaInput(value="1\n2\n3\n4\n5", rows=2)
+    serve_component(page, text_area)
+    field = page.locator('textarea')
+    expect(field).to_have_js_property('rows', 2)
+
+    text_area.auto_grow = True
+    expect(field).to_have_js_property('rows', 5)
+    text_area.rows = 6
+    expect(field).to_have_js_property('rows', 6)
+    text_area.rows = 3
+    expect(field).to_have_js_property('rows', 5)
+    text_area.auto_grow = False
+    expect(field).to_have_js_property('rows', 3)
+
+
 def test_text_area_auto_grow_max_rows(page):
     text_area = TextAreaInput(auto_grow=True, value="1\n2\n3\n4\n", max_rows=7)
 
