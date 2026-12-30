@@ -40,6 +40,12 @@ Panel now loads Vizzu on demand. You can remove `'vizzu'` from `pn.extension()`.
 
 If you access the underlying Bokeh model directly, use `model.data._source` and `model.data._columns` instead of `model.source` and `model.columns`. The pane uses a `JSComponent` instead of `VizzuChart` and no longer sets `window.Vizzu`.
 
+### VTK
+
+Panel loads vtk.js on demand for `VTK` and `VTKVolume`. You can remove `'vtk'` from `pn.extension()`. Existing JavaScript callbacks can still use `target.camera`, `target.orientation_widget` and `target.renderer_el`.
+
+The panes use `JSComponent` instead of `panel.models.vtk` and no longer set `window.vtk`. If you read the underlying model directly, use `model.data._scene` for a render window, `model.data._volume_data` for a volume and `model.data._data` for a local `.vtkjs` file.
+
 ## Version 1.11
 
 Panel 1.11 makes pandas an optional dependency, lets the data components work with any DataFrame library supported by [Narwhals](https://narwhals-dev.github.io/narwhals/), and speeds up how updates and resources reach the browser. Most applications need no changes, but the sections below describe the changes in behavior you may notice.

@@ -36,7 +36,7 @@ from panel.layout import (
 )
 from panel.models.tabulator import TABULATOR_VERSION
 from panel.pane import (
-    DeckGL, ECharts, Perspective, Vizzu,
+    DeckGL, ECharts, Perspective, Vizzu, VTKVolume,
 )
 from panel.theme.native import Native
 from panel.util import edit_readonly
@@ -374,7 +374,7 @@ def test_no_bundle_preloads_for_inline_or_notebook(server_document, mode):
 
 
 @pytest.mark.parametrize('autoreload', [False, True])
-@pytest.mark.parametrize('component', [DeckGL, Perspective, Vizzu])
+@pytest.mark.parametrize('component', [DeckGL, Perspective, Vizzu, VTKVolume])
 def test_bundled_component_server(component, server_document, autoreload):
     with config.set(autoreload=autoreload):
         model = component().get_root(server_document)
@@ -405,7 +405,18 @@ def test_bundled_component_save(component, mode, monkeypatch, jupyter_endpoint):
         assert len(html) < 50_000
 
 
-@pytest.mark.parametrize('component', [DeckGL, ECharts, Gauge, Perspective, Vizzu])
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_vtk_save(mode, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    output = StringIO()
+    VTKVolume().save(output, resources=mode)
+    html = output.getvalue()
+    assert (f'{CDN_DIST}vtk.bundle.js' in html) == (mode == 'cdn')
+    assert ('vtkOpenGLRenderWindow' in html) == (mode == 'inline')
+    assert '/panel-preview/static/extensions/panel/vtk.bundle' not in html
+
+
+@pytest.mark.parametrize('component', [DeckGL, ECharts, Gauge, Perspective, Vizzu, VTKVolume])
 def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path, component):
     monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
     monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
@@ -413,7 +424,7 @@ def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path, component
     monkeypatch.setattr(component._bundle_owner(), '_bundle', tmp_path / name)
 
     class Custom(component):
-        pass
+        __abstract = True  # Keep the test subclass out of automatic pane selection.
 
     with set_resource_mode('cdn'):
         model = Custom().get_root(document)
@@ -425,7 +436,7 @@ def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path, component
     assert not model.importmap
 
 
-@pytest.mark.parametrize('component', [DeckGL, Perspective, Vizzu])
+@pytest.mark.parametrize('component', [DeckGL, Perspective, Vizzu, VTKVolume])
 def test_bundled_component_files_notebook(component, document, comm, monkeypatch, jupyter_endpoint):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     with config.set(inline=False):

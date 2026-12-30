@@ -925,7 +925,6 @@ class panel_extension(_pyviz_extension):
         'tabulator': 'panel.models.tabulator',
         'texteditor': 'panel.models.quill',
         'vega': 'panel.models.vega',
-        'vtk': 'panel.models.vtk'
     }
 
     # Check whether these are loaded before rendering (if any item
@@ -938,7 +937,6 @@ class panel_extension(_pyviz_extension):
         'plotly': ['Plotly'],
         'tabulator': ['Tabulator'],
         'vega': ['vega'],
-        'vtk': ['vtk']
     }
 
     _loaded_extensions: list[str] = []
@@ -1029,13 +1027,6 @@ class panel_extension(_pyviz_extension):
         with self._registration_lock:
             loaded = self._loaded
             panel_extension._loaded = True
-
-            # Short circuit pyvista extension load if VTK is already initialized
-            if loaded and args == ('vtk',) and 'vtk' in self._loaded_extensions:
-                curframe = inspect.currentframe()
-                calframe = inspect.getouterframes(curframe, 2)
-                if len(calframe) >= 3 and 'pyvista' in calframe[2].filename:
-                    return
 
             if hv is not None:
                 loaded = loaded or getattr(hv.extension, '_loaded', False)

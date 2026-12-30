@@ -34,6 +34,9 @@ from .pane.deckgl import DeckGL
 from .pane.echarts import ECharts
 from .pane.perspective import Perspective
 from .pane.vizzu import Vizzu
+from .pane.vtk.vtk import (
+    VTKJS, VTKRenderWindow, VTKRenderWindowSynchronized, VTKVolume,
+)
 from .reactive import ReactiveHTML
 from .template.base import BasicTemplate
 from .theme import Design
@@ -44,7 +47,10 @@ from .widgets.indicators import Gauge
 BASE_DIR = pathlib.Path(__file__).parent
 BUNDLE_DIR = pathlib.Path(__file__).parent / 'dist' / 'bundled'
 LICENSE_DIR = BUNDLE_DIR / 'licenses'
-ESM_COMPONENTS = (DebuggerButtons, DeckGL, ECharts, FileDropper, FloatPanel, Gauge, GridStack, Perspective, Swipe, Terminal, Vizzu)
+ESM_COMPONENTS = (
+    DebuggerButtons, DeckGL, ECharts, FileDropper, FloatPanel, Gauge, GridStack, Perspective, Swipe,
+    Terminal, Vizzu, VTKJS, VTKRenderWindow, VTKRenderWindowSynchronized, VTKVolume,
+)
 
 # npm mandates no filename for license text, so each conventional spelling is
 # tried in turn.
