@@ -18,6 +18,7 @@ export class TextAreaInputView extends BkTextAreaInputView {
     this.on_change([max_rows, value], () => this.update_rows())
     this.on_change(value, () => {
       this._restore_pending = false
+      this.model.restore_value_input = false
     })
   }
 
@@ -48,6 +49,14 @@ export class TextAreaInputView extends BkTextAreaInputView {
   override change_input(): void {
     this._restore_pending = false
     super.change_input()
+  }
+
+  override change_input_value(): void {
+    const unchanged = this.model.value_input === this.input_el.value
+    super.change_input_value()
+    if (unchanged && !this.model.restore_value_input) {
+      this.model.restore_value_input = true
+    }
   }
 
   protected _commit_restored_value(): void {

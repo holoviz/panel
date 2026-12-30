@@ -32,6 +32,7 @@ export class TextInputView extends BkTextInputView {
     super.connect_signals()
     this.on_change(this.model.properties.value, () => {
       this._restore_pending = false
+      this.model.restore_value_input = false
     })
   }
 
@@ -46,6 +47,14 @@ export class TextInputView extends BkTextInputView {
   override change_input(): void {
     this._restore_pending = false
     super.change_input()
+  }
+
+  override change_input_value(): void {
+    const unchanged = this.model.value_input === this.input_el.value
+    super.change_input_value()
+    if (unchanged && !this.model.restore_value_input) {
+      this.model.restore_value_input = true
+    }
   }
 
   protected _commit_restored_value(): void {
@@ -104,6 +113,7 @@ export class PasswordInputView extends BkPasswordInputView {
     super.connect_signals()
     this.on_change(this.model.properties.value, () => {
       this._restore_pending = false
+      this.model.restore_value_input = false
     })
   }
 
@@ -118,6 +128,14 @@ export class PasswordInputView extends BkPasswordInputView {
   override change_input(): void {
     this._restore_pending = false
     super.change_input()
+  }
+
+  override change_input_value(): void {
+    const unchanged = this.model.value_input === this.input_el.value
+    super.change_input_value()
+    if (unchanged && !this.model.restore_value_input) {
+      this.model.restore_value_input = true
+    }
   }
 
   protected _commit_restored_value(): void {
@@ -168,6 +186,7 @@ export class AutocompleteInputView extends BkAutocompleteInputView {
     super.connect_signals()
     this.on_change(this.model.properties.value, () => {
       this._restore_pending = false
+      this.model.restore_value_input = false
     })
   }
 
@@ -182,6 +201,14 @@ export class AutocompleteInputView extends BkAutocompleteInputView {
   override change_input(): void {
     this._restore_pending = false
     super.change_input()
+  }
+
+  override change_input_value(): void {
+    const unchanged = this.model.value_input === this.input_el.value
+    super.change_input_value()
+    if (unchanged && !this.model.restore_value_input) {
+      this.model.restore_value_input = true
+    }
   }
 
   protected _commit_restored_value(): void {

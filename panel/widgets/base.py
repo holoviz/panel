@@ -293,19 +293,13 @@ class Widget(Reactive, WidgetBase):
         properties = drop_default_properties(self._widget_type, self._get_properties(doc))
         if (
             doc is not None
+            and doc in self._pending_value_input
             and isinstance(self._widget_type, type)
             and issubclass(self._widget_type, TextLikeInput)
         ):
-            if doc in self._pending_value_input:
-                properties['value_input'] = self._pending_value_input[doc]
-                if 'restore_value_input' in self._widget_type.properties():
-                    properties['restore_value_input'] = True
-            else:
-                displayed = properties.get('value', '')
-                if displayed != '':
-                    properties['value_input'] = displayed
-                else:
-                    properties.pop('value_input', None)
+            properties['value_input'] = self._pending_value_input[doc]
+            if 'restore_value_input' in self._widget_type.properties():
+                properties['restore_value_input'] = True
         model = self._widget_type(**properties)
         root = root or model
         self._models[root.ref['id']] = (model, parent)
@@ -323,6 +317,13 @@ class Widget(Reactive, WidgetBase):
             self._pending_value_input[doc] = new
 
         model.on_change('value_input', _on_value_input)
+        if 'restore_value_input' in model.properties():
+            def _on_restore_value_input(attr, old, new):
+                if not new or 'restore_value_input' in self._changing.get(ref, ()):
+                    return
+                self._pending_value_input[doc] = model.value_input
+
+            model.on_change('restore_value_input', _on_restore_value_input)
         if 'value' in self._linked_properties:
             def _on_value(attr, old, new):
                 if 'value' in self._changing.get(ref, ()):

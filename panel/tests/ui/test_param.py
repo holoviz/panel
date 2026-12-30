@@ -337,10 +337,9 @@ def test_reactive_expr_preserves_edit_matching_stale_value_input(
 
     control = page.get_by_label("Field")
     expect(control).to_have_value(initial_display)
-    assert next(iter(widget._models.values()))[0].value_input == initial_display
 
     control.fill(edit_value)
-    wait_until(lambda: next(iter(widget._models.values()))[0].value_input == edit_value, page)
+    wait_until(lambda: next(iter(widget._models.values()))[0].restore_value_input, page)
     assert widget.value == expected_value
 
     expr.show_widgets = False
