@@ -440,6 +440,28 @@ def test_datetimepicker_enabled_dates(page, march_2021, enabled_dates):
     expect(disabled_days).to_have_count(0)
 
 
+@pytest.mark.parametrize('widget', [DatetimePicker, DatetimeRangePicker])
+def test_datetimepicker_updates_controls(page, widget):
+    start = datetime.datetime(2024, 2, 1, 18, 30)
+    value = start if widget is DatetimePicker else (start, start + datetime.timedelta(days=1))
+    picker = widget(value=value)
+    serve_component(page, picker)
+    field = page.locator('.flatpickr-input')
+    field.click()
+    expect(page.locator('.flatpickr-second')).to_be_visible()
+    initial = field.input_value()
+
+    picker.enable_seconds = False
+    expect(page.locator('.flatpickr-second')).to_have_count(0)
+    picker.military_time = False
+    expect(page.locator('.flatpickr-am-pm')).to_have_text('PM')
+    picker.enable_time = False
+    expect(page.locator('.flatpickr-time')).to_have_count(0)
+    expect(page.locator('.flatpickr-calendar')).to_be_visible()
+    expect(field).to_have_value(initial)
+    assert picker.value == value
+
+
 def test_datetimepicker_enable_time(page):
     datetime_picker_widget = DatetimePicker(enable_time=False)
 
