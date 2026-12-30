@@ -6,7 +6,8 @@ from playwright.sync_api import expect
 
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import (
-    AutocompleteInput, MultiSelect, NestedSelect, RadioBoxGroup, Select,
+    AutocompleteInput, ColorMap, MultiSelect, NestedSelect, RadioBoxGroup,
+    Select,
 )
 
 pytestmark = pytest.mark.ui
@@ -83,6 +84,17 @@ def test_multi_select_double_click(page):
     page.locator('option').nth(1).dblclick()
 
     wait_until(lambda: bool(clicks) and clicks[0].option == 'B', page)
+
+
+def test_colormap_change_options(page):
+    color_map = ColorMap(options={'A': ['red'], 'B': ['blue']}, value_name='B')
+    serve_component(page, color_map)
+
+    color_map.options = {'A': ['red'], 'Blue': ['blue']}
+    expect(page.get_by_text('Blue', exact=True)).to_be_visible()
+
+    color_map.options = {'Green': ['green']}
+    expect(page.get_by_text('Green', exact=True)).to_be_visible()
 
 
 def test_nested_select_update_options(page):

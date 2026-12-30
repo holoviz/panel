@@ -605,6 +605,30 @@ def test_nested_select_update_options(document, comm):
     assert select.levels == levels
 
 
+def test_nested_select_reset_value(document, comm):
+    select = NestedSelect(options={'A': [1, 2], 'B': [3]}, value={0: 'B', 1: 3})
+    select.get_root(document, comm=comm)
+
+    select.value = None
+
+    assert select.value == {0: 'A', 1: 1}
+    assert select._widgets[1].options == [1, 2]
+    assert select._widgets[1].value == 1
+
+
+@pytest.mark.parametrize('levels', [[], ['Group', 'Item']])
+def test_nested_select_clear_options(levels, document, comm):
+    select = NestedSelect(options={'A': [1, 2]}, levels=levels)
+    select.get_root(document, comm=comm)
+
+    select.options = None
+    assert select.value is None
+    assert all(not widget.options for widget in select._widgets)
+
+    select.options = {'B': [3]}
+    assert list(select.value.values()) == ['B', 3]
+
+
 def test_nested_select_update_value(document, comm):
     options = {
         "Andrew": {
@@ -1471,6 +1495,55 @@ def test_cross_select_move_unselected_to_selected_not_definition_order():
 
     assert cross_select.value == ['A', 1, 'B', 3]
     assert cross_select._lists[True].options == ['A', '1', 'B', '3']
+
+def test_colormap_change_options(document, comm):
+    color_map = ColorMap(options={'A': ['red'], 'B': ['blue']}, value_name='B')
+    model = color_map.get_root(document, comm=comm)
+
+    color_map.options = {'A': ['red'], 'Blue': ['blue']}
+    assert color_map.value == ['blue']
+    assert color_map.value_name == model.value == 'Blue'
+
+    color_map.options = {'C': ['green']}
+    assert color_map.value == ['green']
+    assert color_map.value_name == model.value == 'C'
+
+    color_map.options = {}
+    assert color_map.value is None
+    assert color_map.value_name is None
+    assert model.value == ''
+    assert model.items == []
+
+
+def test_colormap_update_options_and_name(document, comm):
+    color_map = ColorMap(options={'A': ['red']})
+    model = color_map.get_root(document, comm=comm)
+
+    color_map.param.update(options={'A': ['red'], 'B': ['blue']}, value_name='B')
+    assert color_map.value == ['blue']
+    assert color_map.value_name == model.value == 'B'
+
+    color_map.options = {'Blue': ['blue']}
+    assert color_map.value_name == model.value == 'Blue'
+
+
+def test_colormap_clone_options():
+    color_map = ColorMap(options={'A': ['red']})
+    clone = color_map.clone(options={'A': ['blue'], 'B': ['red']})
+
+    assert clone.value == ['red']
+    assert clone.value_name == 'B'
+
+
+def test_colormap_clone_value(document, comm):
+    color_map = ColorMap(options={'A': ['red'], 'B': ['blue']})
+    clone = color_map.clone(value=['blue'])
+    model = clone.get_root(document, comm=comm)
+
+    assert color_map.value_name == 'A'
+    assert clone.value == ['blue']
+    assert clone.value_name == model.value == 'B'
+
 
 def test_colormap_set_value_name(document, comm):
     color_map = ColorMap(options={'A': ['#ff0', '#0ff'], 'B': ['#00f', '#f00']}, value=['#00f', '#f00'])

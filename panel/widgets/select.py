@@ -46,6 +46,7 @@ if t.TYPE_CHECKING:
     from bokeh.document import Document
     from bokeh.model import Model
     from pyviz_comms import Comm
+    from typing_extensions import Self
 
     from ..models.widgets import DoubleClickEvent
 
@@ -479,7 +480,9 @@ class NestedSelect(CompositeWidget):
         """
         When options is changed, reflect changes on the select widgets.
         """
-        if self._uses_callable(self.options):
+        if self.options is None:
+            self._max_depth = len(self.levels) or 1
+        elif self._uses_callable(self.options):
             if not self.levels:
                 raise ValueError("levels must be specified if options is callable")
             self._max_depth = len(self.levels)
@@ -497,10 +500,7 @@ class NestedSelect(CompositeWidget):
 
         self._widgets = []
 
-        # use [] as default because it's the last level if options is None
-        options = (self.options or [])
-        if isinstance(self.options, dict):
-            options = self.options.copy()
+        options = {} if self.options is None else self.options
 
         for i in range(self._max_depth):
             if callable(options):
@@ -528,8 +528,7 @@ class NestedSelect(CompositeWidget):
             )
 
         self._composite[:] = [layout_type(*self._widgets, **layout_kwargs)]
-        if self.options is not None:
-            self.value = self._gather_values_from_widgets()
+        self.value = None if self.options is None else self._gather_values_from_widgets()
 
     def _collect_layoutable_kwargs(self):
         layout_params = [p for p in Layoutable.param if p != 'name']
@@ -675,7 +674,7 @@ class NestedSelect(CompositeWidget):
 
         # must define these or else it gets mutated in the loop
         options = self.options if callable(self.options) else self.options.copy()
-        set_values = self.value.copy()
+        set_values = None if self.value is None else self.value.copy()
         original_values = self._gather_values_from_widgets()
 
         if set_values == original_values:
@@ -701,12 +700,14 @@ class NestedSelect(CompositeWidget):
                         curr_select.param.update(
                             options=curr_options,
                             value=curr_value,
-                            visible=callable(curr_options) or len(curr_options) > 0
+                            visible=i == 0 or callable(curr_options) or len(curr_options) > 0
                         )
                     if curr_value is None:
                         break
                     if i < self._max_depth - 1:
                         options = options[curr_value]
+                if set_values is None:
+                    self.value = self._gather_values_from_widgets()
             except Exception:
                 # revert to original values if there is an error
                 # so it's not in a limbo state
@@ -747,14 +748,38 @@ class ColorMap(SingleSelectBase):
 
     _widget_type: t.ClassVar[type[Model]] = PaletteSelect
 
+    def __init__(self, **params):
+        super().__init__(**params)
+        # Apply an explicit value or name in the same batch before choosing a fallback.
+        self._internal_callbacks.append(self.param.watch(self._sync_options, 'options'))
+
+    def clone(self, *objects: t.Any, **params: t.Any) -> Self:
+        if 'value' in params:
+            params.setdefault('value_name', None)
+        elif 'options' in params:
+            params['value'] = None
+            params.setdefault('value_name', self._selected_name(params['options']))
+        return super().clone(*objects, **params)
+
+    def _selected_name(self, options):
+        try:
+            index = indexOf(self.value, options.values())
+        except ValueError:
+            return self.value_name if self.value_name in options else next(iter(options), None)
+        return list(options)[index]
+
+    def _sync_options(self, event):
+        name = self._selected_name(self.options)
+        self.param.update(value_name=name, value=self.options.get(name))
+
     @param.depends('value_name', watch=True, on_init=True)
     def _sync_value_name(self):
-        if self.value_name and self.value_name in self.options:
+        if self.value_name in self.options:
             self.value = self.options[self.value_name]
 
     @param.depends('value', watch=True, on_init=True)
     def _sync_value(self):
-        if self.value:
+        if self.value is not None:
             idx = indexOf(self.value, self.values)
             self.value_name = self.labels[idx]
 
@@ -772,9 +797,8 @@ class ColorMap(SingleSelectBase):
                     ]
                 options.append((name, cmap))
             params['options'] = options
-        if 'value' in params and not isinstance(params['value'], (str, type(None))):
-            idx = indexOf(params['value'], self.values)
-            params['value'] = self.labels[idx]
+        if 'options' in params or 'value' in params or 'value_name' in params:
+            params['value'] = self.value_name or ''
         return {
             self._property_mapping.get(p, p): v for p, v in params.items()
             if self._property_mapping.get(p, False) is not None
