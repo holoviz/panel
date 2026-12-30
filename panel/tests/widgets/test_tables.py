@@ -1823,6 +1823,20 @@ def test_tabulator_frozen_rows(document, comm):
     assert model.frozen_rows == [1, 3]
 
 
+def test_tabulator_change_selectable(document, comm):
+    table = Tabulator(makeMixedDataFrame(), selectable_rows=lambda df: [1])
+    model = table.get_root(document, comm)
+
+    table.selectable = False
+    assert model.select_mode is False
+    assert model.configuration['selectable'] is False
+
+    table.selectable = 'checkbox-single'
+    assert model.select_mode == 'checkbox'
+    assert model.configuration['columns'][0]['formatter'] == 'rowSelection'
+    assert model.selectable_rows == [1]
+
+
 def test_tabulator_selectable_rows(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(df, selectable_rows=lambda df: list(df[df.A>2].index.values))

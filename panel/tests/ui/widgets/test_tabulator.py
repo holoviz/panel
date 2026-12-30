@@ -2040,6 +2040,21 @@ def test_tabulator_selection_selectable_disabled(page, df_mixed):
         assert 'tabulator-selected' not in rows.nth(i).get_attribute('class')
 
 
+def test_tabulator_change_selectable(page, df_mixed):
+    widget = Tabulator(df_mixed)
+    serve_component(page, widget)
+    selectable = page.locator('.tabulator-row.tabulator-selectable')
+    expect(selectable).to_have_count(len(df_mixed))
+
+    widget.selectable = False
+    expect(selectable).to_have_count(0)
+    expect(page.locator('.tabulator-row')).to_have_count(len(df_mixed))
+
+    widget.selectable = True
+    selectable.first.click()
+    wait_until(lambda: widget.selection == [0], page)
+
+
 def test_tabulator_selectable_disabled_rows_not_marked_selectable(page, df_mixed):
     widget = Tabulator(df_mixed, selectable=False)
 
