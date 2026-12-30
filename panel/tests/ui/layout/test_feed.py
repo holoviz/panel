@@ -5,6 +5,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect
 
 from panel import Feed
+from panel.custom import JSComponent
 from panel.layout.spacer import Spacer
 from panel.tests.util import serve_component, wait_until
 
@@ -150,6 +151,29 @@ def test_feed_scroll_to_latest_while_building_latest_children(page):
         assert int(page.locator('pre').last.inner_text() or 0) == pytest.approx(ITEMS - 1, abs=1)
         assert feed_el.evaluate('(el) => el.scrollHeight - el.scrollTop - el.clientHeight') <= 1
     wait_until(at_latest, page)
+
+
+def test_feed_scroll_to_latest_while_earlier_children_load(page):
+    """Replacing a slow child can finish before its siblings are rendered."""
+    class SlowChild(JSComponent):
+        _esm = """
+        await new Promise(resolve => { window.finishLoading = resolve })
+        export function render({el}) { el.textContent = 'Loaded' }
+        """
+
+    feed = Feed(*range(30), height=250)
+    serve_component(page, feed)
+    feed.extend([*range(30, 39), SlowChild()])
+    page.wait_for_function("typeof window.finishLoading === 'function'")
+    feed[-1] = 39
+    entries = page.locator('pre')
+    expect(entries.last).to_have_text('39')
+
+    feed.scroll_to_latest()
+    wait_until(lambda: feed.visible_range is not None and feed.visible_range[-1] == 39, page)
+    page.evaluate('window.finishLoading()')
+    expect(entries).to_have_count(40)
+    expect(entries.last).to_be_in_viewport()
 
 
 def test_feed_scroll_to_latest_outside_limit_stays(page):
