@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import re
 import sys
+import threading
 import typing as t
+import weakref
 
 from functools import partial
 from html import escape
@@ -124,6 +126,8 @@ class Bokeh(Pane):
         self._orig_object: Model | None = None
         self._orig_props: dict[str, t.Any] = {}
         self._derived_overrides: set[str] = set()
+        self._pending_lock = threading.Lock()
+        self._pending_props: weakref.WeakKeyDictionary[Model, dict[str, tuple[int, t.Any]]] = weakref.WeakKeyDictionary()
         self._overrides = [
             p for p in self._explicit_layout_params
             if p in self._synced_layout_params
@@ -156,9 +160,49 @@ class Bokeh(Pane):
             self._orig_props = {}
             self._derived_overrides = set()
 
+    def _mark_pending(self, model: Model, msg: Mapping[str, t.Any]) -> None:
+        if not msg:
+            return
+        with self._pending_lock:
+            pending = self._pending_props.get(model)
+            if pending is None:
+                pending = {}
+                self._pending_props[model] = pending
+            for k, v in msg.items():
+                count = pending[k][0] if k in pending else 0
+                pending[k] = (count + 1, self._copy_prop(v))
+
+    def _unmark_pending(self, model: Model, keys: t.Iterable[str]) -> None:
+        with self._pending_lock:
+            pending = self._pending_props.get(model)
+            if not pending:
+                return
+            for k in keys:
+                entry = pending.get(k)
+                if entry is None:
+                    continue
+                if entry[0] <= 1:
+                    del pending[k]
+                else:
+                    pending[k] = (entry[0] - 1, entry[1])
+            if not pending:
+                self._pending_props.pop(model, None)
+
+    def _pending_keys(self, model: Model) -> set[str]:
+        with self._pending_lock:
+            pending = self._pending_props.get(model)
+            return set(pending) if pending else set()
+
+    def _effective_model_prop(self, model: Model, prop: str) -> t.Any:
+        with self._pending_lock:
+            pending = self._pending_props.get(model)
+            if pending and prop in pending:
+                return self._copy_prop(pending[prop][1])
+        return self._copy_prop(getattr(model, prop, None))
+
     def _record_orig_prop(self, model: Model, prop: str) -> None:
         if prop not in self._orig_props and hasattr(model, prop):
-            self._orig_props[prop] = self._copy_prop(getattr(model, prop))
+            self._orig_props[prop] = self._effective_model_prop(model, prop)
 
     def _param_change(self, *events: param.parameterized.Event) -> None:
         if self._object_changing or self._syncing_props:
@@ -201,8 +245,37 @@ class Bokeh(Pane):
         for wrapper in self._callback_wrappers.pop(ref, ()):
             wrapper.release()
 
+    def _apply_update(
+        self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
+        model: Model, ref: str
+    ) -> bool:
+        keys = tuple(msg)
+        self._mark_pending(model, msg)
+        try:
+            applied = super()._apply_update(events, msg, model, ref)
+        except BaseException:
+            self._unmark_pending(model, keys)
+            raise
+        if applied:
+            self._unmark_pending(model, keys)
+        return applied
+
+    def _scheduled_update_model(
+        self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
+        root: Model, model: Model, doc: Document, comm: Comm | None,
+        curdoc_events: dict[str, t.Any]
+    ) -> None:
+        keys = tuple(msg)
+        try:
+            super()._scheduled_update_model(events, msg, root, model, doc, comm, curdoc_events)
+        finally:
+            self._unmark_pending(model, keys)
+
     def _cleanup_model_callbacks(self, model: Model, ref: str) -> None:
         self._release_callback_wrappers(ref)
+        with self._pending_lock:
+            if not any(m is model for m, _ in self._models.values()):
+                self._pending_props.pop(model, None)
 
     def _track_overrides(self, *events) -> set[str]:
         if self._syncing_props:
@@ -320,13 +393,14 @@ class Bokeh(Pane):
         if self.object is None:
             return
         skip_derived = self._derived_overrides if self.object is self._orig_object else ()
+        skip_pending = self._pending_keys(self.object)
         self._syncing_props = True
         try:
             self.param.update({
                 p: v for p, v in self.object.properties_with_values().items()
                 if p not in self._overrides and p not in skip_derived
-                and p not in skip and p in self._synced_layout_params
-                and p != 'css_classes'
+                and p not in skip_pending and p not in skip
+                and p in self._synced_layout_params and p != 'css_classes'
             })
         finally:
             self._syncing_props = False

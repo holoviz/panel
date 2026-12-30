@@ -1,3 +1,5 @@
+import threading
+
 import pytest
 
 pytest.importorskip("playwright")
@@ -11,6 +13,7 @@ import panel as pn
 from panel.layout import Column, Row
 from panel.pane import Bokeh
 from panel.tests.util import serve_component, wait_until
+from panel.widgets import Button
 
 pytestmark = pytest.mark.ui
 
@@ -77,3 +80,57 @@ def test_bound_function_bokeh_figure_and_hidden_div(page):
         and abs(box['height'] - 300) <= 20,
         page,
     )
+
+
+def test_bokeh_pane_queued_reset_before_visibility_change(page):
+    div = Div(text='Queued Reset')
+    pane = Bokeh(div)
+    entered = threading.Event()
+    release = threading.Event()
+    hold_btn = Button(label='Hold')
+
+    def hold_loop(_):
+        entered.set()
+        release.wait(5)
+
+    hold_btn.on_click(hold_loop)
+    serve_component(page, Column(hold_btn, Row(pane)))
+
+    text = page.locator('.bk-clearfix', has_text='Queued Reset')
+    expect(text).to_be_visible()
+    initial_color = text.evaluate("el => getComputedStyle(el).color")
+
+    pane.stylesheets = [':host { color: rgb(255, 0, 0) !important; }']
+    expect(text).to_have_css('color', 'rgb(255, 0, 0)')
+
+    page.get_by_role('button', name='Hold').click()
+    assert entered.wait(5)
+    try:
+        pane.stylesheets = []
+        pane.visible = False
+    finally:
+        release.set()
+
+    expect(text).to_be_hidden()
+    pane.visible = True
+    expect(text).to_be_visible()
+    expect(text).to_have_css('color', initial_color)
+    assert pane.stylesheets == []
+
+    entered.clear()
+    release.clear()
+    pane.width = 220
+    wait_until(lambda: div.width == 220, page)
+
+    page.get_by_role('button', name='Hold').click()
+    assert entered.wait(5)
+    try:
+        pane.width = None
+        pane.visible = False
+    finally:
+        release.set()
+
+    expect(text).to_be_hidden()
+    wait_until(lambda: div.width is None and div.min_width is None, page)
+    assert pane.width is None
+    assert pane.min_width is None
