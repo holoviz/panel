@@ -35,6 +35,7 @@ export class FileDownloadView extends InputWidgetView {
   declare model: FileDownload
 
   protected icon_view?: IconView
+  protected _icon_build_id: number = 0
 
   anchor_el: HTMLAnchorElement
   button_el: HTMLButtonElement
@@ -67,16 +68,19 @@ export class FileDownloadView extends InputWidgetView {
     this.on_change(_transfers, () => this._handle_click())
     this.on_change(label, () => this._update_label())
     this.on_transitive_change(icon, async () => {
-      await this._rebuild_icon()
-      this.rerender()
+      if (await this._rebuild_icon()) {
+        this.rerender()
+      }
     })
   }
 
   override remove(): void {
     this._revoke_object_url()
+    this._icon_build_id++
 
     if (this.icon_view != null) {
       this.icon_view.remove()
+      this.icon_view = undefined
     }
     super.remove()
   }
@@ -102,15 +106,22 @@ export class FileDownloadView extends InputWidgetView {
     await this._rebuild_icon()
   }
 
-  protected async _rebuild_icon(): Promise<void> {
+  protected async _rebuild_icon(): Promise<boolean> {
+    const build_id = ++this._icon_build_id
     if (this.icon_view != null) {
       this.icon_view.remove()
       this.icon_view = undefined
     }
     const {icon} = this.model
     if (icon != null) {
-      this.icon_view = await build_view(icon, {parent: this})
+      const icon_view = await build_view(icon, {parent: this})
+      if (build_id !== this._icon_build_id) {
+        icon_view.remove()
+        return false
+      }
+      this.icon_view = icon_view
     }
+    return build_id === this._icon_build_id
   }
 
   _render_input(): HTMLElement {

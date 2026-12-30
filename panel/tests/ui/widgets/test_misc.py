@@ -193,3 +193,28 @@ def test_file_download_icon_updates(page):
 
     download.icon = None
     expect(link.locator('.ti-star')).to_have_count(0)
+
+
+def test_file_download_icon_set_and_clear_without_waiting(page):
+    import panel as pn
+
+    download = FileDownload()
+    trigger = Button(label='Flash icon')
+
+    def flash(_):
+        with pn.io.hold(policy='collect'):
+            download.icon = 'star'
+            download.icon = None
+        download.label = 'Done'
+
+    trigger.on_click(flash)
+    serve_component(page, Column(download, trigger))
+
+    link = page.locator('.bk-btn a')
+    expect(link).to_be_visible()
+    expect(link.locator('.bk-icon')).to_have_count(0)
+
+    page.get_by_role('button', name='Flash icon').click()
+    expect(link).to_have_text('Done')
+    expect(link.locator('.ti-star')).to_have_count(0)
+    expect(link.locator('.bk-icon')).to_have_count(0)
