@@ -135,23 +135,34 @@ def wait_for_data_synced(page, widget):
     wait_until(_synced, page)
 
 
-def apply_header_filter(page, widget, header, value):
-    # The server resends the data whenever the filters change, which matches
-    # the data the table holds and closes an editor opened before it arrives.
+@contextmanager
+def wait_for_data_update(page):
+    # Replacing even identical data closes an editor opened before it arrives.
     page.evaluate("""() => {
       const view = Bokeh.index.query_one((view) => view.model.type.endsWith('DataTabulator'))
       window.__data_changes = 0
       view.model.source.properties.data.change.connect(() => { window.__data_changes += 1 })
     }""")
-    header.click()
-    header.fill(value)
-    header.press('Enter')
-    wait_until(lambda: len(widget.filters) == 1, page)
+    yield
     wait_until(lambda: page.evaluate("""() => {
       const view = Bokeh.index.query_one((view) => view.model.type.endsWith('DataTabulator'))
       return window.__data_changes > 0 && !view._updating_data
     }"""), page)
+
+
+def apply_header_filter(page, widget, header, value):
+    with wait_for_data_update(page):
+        header.click()
+        header.fill(value)
+        header.press('Enter')
+        wait_until(lambda: len(widget.filters) == 1, page)
     wait_for_data_synced(page, widget)
+
+
+def click_sorter(page, field, direction):
+    header = page.locator(f'.tabulator-col[tabulator-field="{field}"]')
+    header.locator('.tabulator-col-sorter').click()
+    expect(header).to_have_attribute('aria-sort', direction)
 
 
 def wait_for_table(page):
@@ -2790,7 +2801,7 @@ def test_tabulator_pagination(page, df_mixed, pagination):
         assert page.locator(f'[aria-label="Show Page {i+1}"]').count() == 1
         df_page = df_mixed.iloc[i * page_size: (i + 1) * page_size]
         for idx in df_page.index:
-            assert page.locator(f'text="{idx}"').count() == 1
+            expect(page.locator(f'text="{idx}"')).to_have_count(1)
         if i < len(counts) - 1:
             page.locator(f'[aria-label="Show Page {i+2}"]').click()
             i += 1
@@ -3587,12 +3598,8 @@ def test_tabulator_sorters_pagination(page, df_mixed, pagination):
 
     serve_component(page, widget)
 
-    s = page.locator('.tabulator-col', has_text='str').locator('.tabulator-col-sorter')
-    s.click()
-    # Having to wait when pagination is set to remote before the next click,
-    # maybe there's a better way.
-    page.wait_for_timeout(100)
-    s.click()
+    click_sorter(page, 'str', 'ascending')
+    click_sorter(page, 'str', 'descending')
 
     sheader = page.locator('[aria-sort="descending"]:visible')
     expect(sheader).to_have_count(1)
@@ -3603,9 +3610,9 @@ def test_tabulator_sorters_pagination(page, df_mixed, pagination):
 
     # Check that if we go to the next page the current_view hasn't changed
     page.locator('text="Next"').click()
-
-    page.wait_for_timeout(200)
-    wait_until(lambda: widget.current_view.equals(expected_sorted_df), page)
+    wait_until(lambda: widget.page == 2, page)
+    expect(page.locator('.tabulator-cell[tabulator-field="str"]')).to_have_text(['B', 'A'])
+    assert widget.current_view.equals(expected_sorted_df)
 
 
 def test_tabulator_edit_event_sorters_not_automatically_applied(page, df_mixed):
@@ -3681,19 +3688,13 @@ def test_tabulator_click_event_and_header_filters_and_streamed_data(page):
 
     # Set a filter on col1
     str_header = page.locator('input[type="search"]')
-    str_header.click()
-    str_header.fill('D')
-    str_header.press('Enter')
-    wait_until(lambda: len(widget.filters) == 1, page)
-
-    page.wait_for_timeout(100)
+    apply_header_filter(page, widget, str_header, 'D')
 
     # Stream data in ensuring that it does not mess up the index
     widget.stream(pd.DataFrame([('D', 'Y')], columns=['col1', 'col2'], index=[5]))
 
-    page.wait_for_timeout(100)
+    expect(page.locator('text="Y"')).to_be_visible()
 
-    # Click on the last cell
     cell = page.locator('text="Z"')
     cell.click(force=True)
 
@@ -3990,13 +3991,8 @@ def test_tabulator_edit_event_integrations(page, sorter, python_filter, header_f
     serve_component(page, widget)
 
     if sorter == 'sorter':
-        s = page.locator('.tabulator-col', has_text=sorter_col).locator('.tabulator-col-sorter')
-        s.click()
-        # Having to wait when pagination is set to remote before the next click,
-        # maybe there's a better way.
-        page.wait_for_timeout(200)
-        s.click()
-        page.wait_for_timeout(200)
+        click_sorter(page, sorter_col, 'ascending')
+        click_sorter(page, sorter_col, 'descending')
 
     if header_filter == 'header_filter':
         str_header = page.locator('input[type="search"]')
@@ -4067,13 +4063,8 @@ def test_tabulator_click_event_selection_integrations(page, sorter, python_filte
     serve_component(page, widget)
 
     if sorter == 'sorter':
-        s = page.locator('.tabulator-col', has_text=sorter_col).locator('.tabulator-col-sorter')
-        s.click()
-        # Having to wait when pagination is set to remote before the next click,
-        # maybe there's a better way.
-        page.wait_for_timeout(200)
-        s.click()
-        page.wait_for_timeout(200)
+        click_sorter(page, sorter_col, 'ascending')
+        click_sorter(page, sorter_col, 'descending')
 
     if header_filter == 'header_filter':
         str_header = page.locator('input[type="search"]')
@@ -4732,10 +4723,8 @@ def test_selection_indices_on_paginated_sorted_and_filtered_data(page, df_string
 
     page.locator('.tabulator-col-title-holder').nth(3).click()
 
-    # Wait for sorting
-    page.wait_for_timeout(100)
-
     row = page.locator('.tabulator-row').nth(1)
+    expect(row.locator('[tabulator-field="index"]')).to_have_text('8')
     row.click()
 
     wait_until(lambda: tbl.selection == [8], page)
@@ -4744,10 +4733,9 @@ def test_selection_indices_on_paginated_sorted_and_filtered_data(page, df_string
 
     page.locator('.tabulator-col-title-holder').nth(3).click()
 
-    # Wait for sorting
-    page.wait_for_timeout(100)
-
-    page.locator('.tabulator-row').nth(0).click()
+    row = page.locator('.tabulator-row').first
+    expect(row.locator('[tabulator-field="index"]')).to_have_text('3')
+    row.click()
 
     wait_until(lambda: tbl.selection == [3], page)
 
@@ -4848,11 +4836,13 @@ class Test_RemotePagination:
 
     def goto_page(self, page, page_number):
         page.locator(f'button.tabulator-page[data-page="{page_number}"]').click()
-        page.wait_for_timeout(100)
+        first = (page_number - 1) * self.widget.page_size
+        expect(self.get_rows(page).first.locator('[tabulator-field="index"]')).to_have_text(str(first))
 
     def click_sorting(self, page):
-        page.locator('div.tabulator-col-title').get_by_text("index").click()
-        page.wait_for_timeout(100)
+        header = page.locator('.tabulator-col[tabulator-field="index"]')
+        direction = 'descending' if header.get_attribute('aria-sort') == 'ascending' else 'ascending'
+        click_sorter(page, 'index', direction)
 
     def set_filtering(self, page, number):
         number_input = page.locator('input[type="number"]').first
@@ -5794,8 +5784,8 @@ def test_tabulator_edit_after_value_trigger_is_processed(page, df_mixed):
 
     # Re-sending identical data must neither register as an edit nor
     # swallow the edit that follows it.
-    widget.param.trigger('value')
-    page.wait_for_timeout(200)
+    with wait_for_data_update(page):
+        widget.param.trigger('value')
     assert values == []
 
     cell = page.locator('text="A"')
@@ -5809,8 +5799,8 @@ def test_tabulator_edit_after_value_trigger_is_processed(page, df_mixed):
     assert df_mixed.at['idx0', 'str'] == 'AA'
     expect(page.locator('text="AA"')).to_have_count(1)
 
-    widget.param.trigger('value')
-    page.wait_for_timeout(200)
+    with wait_for_data_update(page):
+        widget.param.trigger('value')
     assert len(values) == 1
     expect(page.locator('text="AA"')).to_have_count(1)
 
