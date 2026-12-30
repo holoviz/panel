@@ -1118,6 +1118,13 @@ export class DataTabulatorView extends HTMLBoxView {
     return new Promise((resolve: any, reject: any) => {
       try {
         if (page != null && sorters != null) {
+          // Tabulator reads the column direction on click but only updates it when rows arrive.
+          const directions = new Map(sorters.map(({field, dir}) => [field, dir]))
+          for (const column of this.tabulator.columnManager.getRealColumns()) {
+            if (column.modules.sort) {
+              column.modules.sort.dir = directions.get(column.getField()) ?? "none"
+            }
+          }
           this._updating_sort = true
           const sorts = []
           for (const s of sorters) {

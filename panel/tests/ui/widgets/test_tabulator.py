@@ -3563,6 +3563,52 @@ def test_tabulator_sorters_from_client(page, df_mixed):
     assert widget.current_view.equals(expected_df_sorted)
 
 
+@pytest.fixture
+def hold_server_messages(page):
+    pending = []
+    holding = False
+
+    def connect(ws):
+        server = ws.connect_to_server()
+        server.on_message(lambda msg: pending.append((ws, msg)) if holding else ws.send(msg))
+
+    page.route_web_socket('**/ws', connect)
+
+    @contextmanager
+    def hold():
+        nonlocal holding
+        holding = True
+        try:
+            yield
+        finally:
+            for ws, msg in pending:
+                ws.send(msg)
+            pending.clear()
+            holding = False
+
+    return hold
+
+
+@pytest.mark.parametrize('multi', [False, True])
+def test_tabulator_quick_remote_sort_clicks(page, hold_server_messages, multi):
+    df = pd.DataFrame({'group': [1, 1, 1], 'letter': ['A', 'B', 'C']})
+    initial = [{'field': 'group', 'dir': 'asc'}] if multi else []
+    widget = Tabulator(df, pagination='remote', page_size=2, sorters=initial)
+    serve_component(page, widget)
+    header = page.locator('.tabulator-col[tabulator-field="letter"]')
+    sorter = header.locator('.tabulator-col-sorter')
+    expect(sorter).to_be_visible()
+    modifiers = ['Shift'] if multi else []
+    with hold_server_messages():
+        sorter.click(modifiers=modifiers)
+        wait_until(lambda: widget.sorters == initial + [{'field': 'letter', 'dir': 'asc'}], page)
+        sorter.click(modifiers=modifiers)
+
+    expect(page.locator('.tabulator-cell[tabulator-field="letter"]')).to_have_text(['C', 'B'])
+    expect(header).to_have_attribute('aria-sort', 'descending')
+    assert widget.sorters == initial + [{'field': 'letter', 'dir': 'desc'}]
+
+
 def test_tabulator_sorters_pagination_no_page_reset(page):
     widget = Tabulator(
         pd.DataFrame({'score': list(range(12, 0, -1))}),
