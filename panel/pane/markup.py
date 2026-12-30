@@ -697,7 +697,8 @@ class Markdown(HTMLBasePane):
     }
 
     _rerender_params: t.ClassVar[list[str]] = [
-        'object', 'dedent', 'extensions', 'css_classes', 'plugins', 'disable_anchors'
+        'object', 'dedent', 'extensions', 'css_classes', 'plugins',
+        'disable_anchors', 'hard_line_break', 'renderer', 'renderer_options'
     ]
 
     _target_transforms: t.ClassVar[Mapping[str, str | None]] = {

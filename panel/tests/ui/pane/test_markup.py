@@ -617,3 +617,22 @@ def test_markdown_code_block_bg_follows_code_bg_color(page):
     serve_component(page, pane)
 
     expect(page.locator('.codehilite')).to_have_css('background-color', 'rgb(255, 0, 0)')
+
+
+def test_markdown_renderer_and_options_update(page):
+    pane = Markdown('# Heading\n\none\ntwo\n\n<b>x</b>')
+    serve_component(page, pane)
+
+    expect(page.locator('.header-anchor')).to_have_count(1)
+    expect(page.locator('br')).to_have_count(0)
+    expect(page.locator('b')).to_have_text('x')
+
+    pane.hard_line_break = True
+    expect(page.locator('br')).to_have_count(1)
+
+    pane.renderer_options = {'html': False}
+    expect(page.locator('b')).to_have_count(0)
+    expect(page.locator('p').last).to_have_text('<b>x</b>')
+
+    pane.renderer = 'markdown'
+    expect(page.locator('.header-anchor')).to_have_count(0)
