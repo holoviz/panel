@@ -105,8 +105,8 @@ def test_chat_interface_edit_message(page):
     chat_input.press("Enter")
 
     expect(page.locator(".message").first).to_have_text("Edited")
-    for object in chat_interface.objects:
-        assert object.object == "Edited"
+    # The callback that edits the response runs after the browser shows the edit
+    wait_until(lambda: [m.object for m in chat_interface.objects] == ["Edited", "Edited"], page)
 
 
 def test_chat_interface_adaptive(page):
