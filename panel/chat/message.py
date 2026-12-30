@@ -187,6 +187,12 @@ def _get_batch_events(obj):
 
 class _Timestamp(param.Date):
 
+    def _set_normalized(self, obj, val, old=None):
+        # Ensure Param sees a change even when instants fall in the same microsecond.
+        obj._param__private.values[self.name] = None if old is None or old == val else old
+        with param.parameterized._syncing(obj, (self.name,)):
+            super().__set__(obj, val)
+
     @instance_descriptor
     def __set__(self, obj, val):
         if obj is None:
@@ -204,23 +210,24 @@ class _Timestamp(param.Date):
             super().__set__(obj, val)
             return
         already_batched = _get_batch_events(obj) is not None
+        prev = obj._param__private.values.get(self.name, self.default)
+        obj._timestamp_needs_reset = False
         with param.parameterized.batch_call_watchers(obj):
             super().__set__(obj, val)
-            reset_val = getattr(obj, "_timestamp_reset_value", None)
-            if reset_val is not None:
-                events = _get_batch_events(obj)
-                if events is not None:
-                    for i, event in enumerate(events):
-                        if event.name == self.name and event.new is None:
-                            events[i] = event._replace(new=reset_val)
+            if obj._timestamp_needs_reset:
+                obj._timestamp_needs_reset = False
+                reset_val = obj._default_timestamp(obj.timestamp_tz)
+                obj._timestamp_reset_value = reset_val
+                self._set_normalized(obj, reset_val, old=prev)
         if not already_batched:
             obj._timestamp_reset_value = None
 
     def _post_setter(self, obj, val):
         if obj is not None and val is None:
-            new_ts = obj._default_timestamp(obj.timestamp_tz)
-            obj._param__private.values[self.name] = new_ts
-            obj._timestamp_reset_value = new_ts
+            if not obj._param__private.initialized:
+                obj._param__private.values[self.name] = obj._default_timestamp(obj.timestamp_tz)
+            else:
+                obj._timestamp_needs_reset = True
         super()._post_setter(obj, val)
 
 
@@ -237,14 +244,13 @@ class _TimestampTz(param.String):
         events = _get_batch_events(obj)
         if events is None:
             return
-        if not any(e.name == "timestamp" and e.new is reset_val for e in events):
+        ts_events = [e for e in events if e.name == "timestamp"]
+        if not any(e.new is reset_val for e in ts_events):
             return
+        prev = ts_events[0].old
         new_ts = obj._default_timestamp(obj.timestamp_tz)
-        obj._param__private.values["timestamp"] = new_ts
         obj._timestamp_reset_value = new_ts
-        for i, event in enumerate(events):
-            if event.name == "timestamp" and event.new is reset_val:
-                events[i] = event._replace(new=new_ts)
+        obj.param["timestamp"]._set_normalized(obj, new_ts, old=prev)
 
 
 class ChatMessage(Pane):

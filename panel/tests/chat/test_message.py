@@ -684,6 +684,8 @@ class TestChatMessage:
         )
         target = Target()
         seen = []
+        zone = message.param.timestamp.rx().strftime("%Z")
+        assert zone.rx.value in ("NZST", "NZDT")
         message.link(target, timestamp="value")
         message.param.watch(lambda event: seen.append(event.new), "timestamp")
         message.get_root()
@@ -694,6 +696,28 @@ class TestChatMessage:
         assert message._timestamp_html[0].object.endswith("UTC")
         assert target.value == message.timestamp
         assert seen == [message.timestamp]
+        assert zone.rx.value == "UTC"
+
+        # Reading an rx expression mid-batch must still invalidate on tz correction
+        batched = ChatMessage(
+            "Hello",
+            timestamp_tz="Pacific/Auckland",
+            timestamp_format="%Z",
+        )
+        batched_seen = []
+        batched_zone = batched.param.timestamp.rx().strftime("%Z")
+        assert batched_zone.rx.value in ("NZST", "NZDT")
+        batched.param.watch(lambda event: batched_seen.append(event.new), "timestamp")
+        batched.get_root()
+        with param.parameterized.batch_call_watchers(batched):
+            for key, value in updates.items():
+                setattr(batched, key, value)
+                _ = batched_zone.rx.value
+        assert batched.timestamp_tz == "UTC"
+        assert batched.timestamp.tzinfo == ZoneInfo("UTC")
+        assert batched._timestamp_html[0].object == "UTC"
+        assert batched_seen == [batched.timestamp]
+        assert batched_zone.rx.value == "UTC"
 
         # A subsequent tz-only update must not overwrite the existing timestamp
         previous = message.timestamp
@@ -724,6 +748,8 @@ class TestChatMessage:
         )
         target = Target()
         seen = []
+        zone = message.param.timestamp.rx().strftime("%Z")
+        assert zone.rx.value in ("NZST", "NZDT")
         message.link(target, timestamp="value")
         message.param.watch(lambda event: seen.append(event.new), "timestamp")
         message.get_root()
@@ -740,6 +766,7 @@ class TestChatMessage:
         assert message._timestamp_html[0].object == first.strftime(message.timestamp_format)
         assert target.value == first
         assert seen == [first]
+        assert zone.rx.value == "UTC"
 
         explicit = datetime.datetime(2024, 5, 6, 7, 8, tzinfo=ZoneInfo("UTC"))
         clock.dt = explicit
@@ -756,6 +783,41 @@ class TestChatMessage:
         assert message._timestamp_html[0].object == second.strftime(message.timestamp_format)
         assert target.value == second
         assert seen == [first, explicit, second]
+        assert zone.rx.value == "UTC"
+
+        # Reading an rx expression mid-batch must still invalidate and keep ref bound
+        batched_clock = Clock()
+        batched = ChatMessage(
+            "Hello",
+            timestamp_tz="Pacific/Auckland",
+            timestamp_format="%Z",
+        )
+        batched_seen = []
+        batched_zone = batched.param.timestamp.rx().strftime("%Z")
+        assert batched_zone.rx.value in ("NZST", "NZDT")
+        batched.param.watch(lambda event: batched_seen.append(event.new), "timestamp")
+        batched.get_root()
+        batched_updates = (
+            {"timestamp_tz": "UTC", "timestamp": batched_clock.param.dt}
+            if tz_first else
+            {"timestamp": batched_clock.param.dt, "timestamp_tz": "UTC"}
+        )
+        with param.parameterized.batch_call_watchers(batched):
+            for key, value in batched_updates.items():
+                setattr(batched, key, value)
+                _ = batched_zone.rx.value
+        b_first = batched.timestamp
+        assert b_first.tzinfo == ZoneInfo("UTC")
+        assert batched._timestamp_html[0].object == "UTC"
+        assert batched_seen == [b_first]
+        assert batched_zone.rx.value == "UTC"
+        batched_clock.dt = explicit
+        assert batched.timestamp == explicit
+        assert batched_zone.rx.value == "UTC"
+        batched_clock.dt = None
+        assert batched.timestamp != explicit
+        assert batched.timestamp.tzinfo == ZoneInfo("UTC")
+        assert batched_zone.rx.value == "UTC"
 
         # Direct assignment of an initially null reference outside param.update
         clock2 = Clock()
