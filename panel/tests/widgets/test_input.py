@@ -17,8 +17,8 @@ from panel.widgets import (
     ArrayInput, Checkbox, ColorPicker, DatePicker, DateRangePicker,
     DatetimeInput, DatetimePicker, DatetimeRangeInput, DatetimeRangePicker,
     DatetimeRangeSlider, FileDropper, FileInput, FloatInput, IntInput,
-    LiteralInput, PasswordInput, StaticText, TextAreaInput, TextInput,
-    TimePicker,
+    LiteralInput, NumberInput, PasswordInput, StaticText, TextAreaInput,
+    TextInput, TimePicker,
 )
 
 
@@ -835,6 +835,14 @@ def test_datetime_range_input_without_value(bounds):
     expected = (bounds.get('start'), bounds.get('end'))
     assert dt_input.value == expected
     assert (dt_input._start.value, dt_input._end.value) == expected
+
+
+@pytest.mark.parametrize(('end', 'expected'), [(10, IntInput), (10.5, FloatInput)])
+def test_number_input_end_type(end, expected):
+    widget = NumberInput(value=1, start=0, end=end, step=1)
+
+    assert isinstance(widget, expected)
+    assert widget.end == end
 
 
 def test_int_input(document, comm):
