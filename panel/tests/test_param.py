@@ -2354,7 +2354,8 @@ def test_sorted_dynamic_preserves_widgets_and_input(document, comm):
 
 def test_reorder_preserves_expanded_subforms_and_input(document, comm):
     class Nested(param.Parameterized):
-        text = param.String(default="")
+        z = param.String(default="")
+        a = param.Integer(default=2, precedence=2)
 
     class Form(param.Parameterized):
         z = param.Parameter(default=None)
@@ -2369,10 +2370,13 @@ def test_reorder_preserves_expanded_subforms_and_input(document, comm):
     subpane = pane._widget_box.objects[-1]
     submodel = model.children[-1]
     toggle = pane._widgets['z'][1]
-    sub_input = subpane._widgets['text']
+    sub_z = subpane._widgets['z']
+    sub_a = subpane._widgets['a']
     assert isinstance(subpane, Param)
     assert toggle.value is True
-    sub_input.value_input = 'draft'
+    assert subpane._widget_box.objects[1:] == [sub_z, sub_a]
+    assert [child.title for child in submodel.children[1:]] == ['Z', 'A']
+    sub_z.value_input = 'draft'
 
     pane.sort = True
     assert len(pane._widget_box.objects) == 4
@@ -2381,14 +2385,20 @@ def test_reorder_preserves_expanded_subforms_and_input(document, comm):
     assert pane._widget_box.objects[2] is pane._widgets['z']
     assert pane._widget_box.objects[-1] is subpane
     assert model.children[-1] is submodel
-    assert subpane._widgets['text'] is sub_input
-    assert sub_input.value_input == 'draft'
+    assert subpane._widgets['z'] is sub_z
+    assert subpane._widgets['a'] is sub_a
+    assert subpane._widget_box.objects[1:] == [sub_a, sub_z]
+    assert [child.title for child in submodel.children[1:]] == ['A', 'Z']
+    assert sub_z.value_input == 'draft'
     assert toggle.value is True
 
     pane.sort = False
     assert pane._widget_box.objects[1] is pane._widgets['z']
     assert pane._widget_box.objects[2] is pane._widgets['a']
     assert pane._widget_box.objects[-1] is subpane
+    assert subpane._widget_box.objects[1:] == [sub_z, sub_a]
+    assert [child.title for child in submodel.children[1:]] == ['Z', 'A']
+    assert sub_z.value_input == 'draft'
 
     pane.default_precedence = 3
     assert len(pane._widget_box.objects) == 4
@@ -2397,13 +2407,26 @@ def test_reorder_preserves_expanded_subforms_and_input(document, comm):
     assert pane._widget_box.objects[2] is pane._widgets['z']
     assert pane._widget_box.objects[-1] is subpane
     assert model.children[-1] is submodel
-    assert subpane._widgets['text'] is sub_input
-    assert sub_input.value_input == 'draft'
+    assert subpane._widgets['z'] is sub_z
+    assert subpane._widgets['a'] is sub_a
+    assert subpane._widget_box.objects[1:] == [sub_a, sub_z]
+    assert [child.title for child in submodel.children[1:]] == ['A', 'Z']
+    assert sub_z.value_input == 'draft'
     assert toggle.value is True
 
     toggle.value = False
     assert len(pane._widget_box.objects) == 3
     assert len(model.children) == 3
+
+    tabs_pane = Param(Form(z=Nested()), expand=True, expand_layout=Tabs)
+    tabs_subpane = tabs_pane._expand_layout.objects[-1]
+    tabs_sub_z = tabs_subpane._widgets['z']
+    tabs_sub_a = tabs_subpane._widgets['a']
+    tabs_sub_z.value_input = 'draft'
+    tabs_pane.sort = True
+    assert tabs_subpane._widget_box.objects == [tabs_sub_a, tabs_sub_z]
+    assert tabs_subpane._widgets['z'] is tabs_sub_z
+    assert tabs_sub_z.value_input == 'draft'
 
 
 def test_param_editablerangeslider_with_bounds():
