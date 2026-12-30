@@ -251,6 +251,7 @@ class BaseFileSelector(param.Parameterized):
         elif self._periodic.running:
             self._periodic.stop()
 
+    @param.depends('file_pattern', watch=True)
     def _refresh(self):
         self._update_files(refresh=True)
 
