@@ -772,6 +772,38 @@ def test_tabs_clone_explicit_active():
     assert tabs.clone(objects=['x', 'y']).active == 1
 
 
+def test_tabs_active_minus_one(document, comm):
+    tabs = Tabs(('a', 1), ('b', 2), active=-1)
+    assert tabs.active == -1
+    assert tabs.param.active.bounds == (-1, 1)
+    assert tabs.get_root(document, comm=comm).active == -1
+
+    empty = Tabs(active=-1)
+    assert empty.active == -1
+    assert empty.param.active.bounds == (-1, -1)
+    assert empty.get_root(document, comm=comm).active == -1
+
+    with pytest.raises(ValueError, match="must be at least -1"):
+        Tabs(('a', 1), active=-2)
+
+
+def test_tabs_clone_preserves_active_minus_one(document, comm):
+    tabs = Tabs(('a', 1), ('b', 2), active=-1)
+    clone = tabs.clone()
+    assert clone.active == -1
+    assert clone.param.active.bounds == (-1, 1)
+    assert clone.get_root(document, comm=comm).active == -1
+
+    clone_empty = tabs.clone(objects=[])
+    assert clone_empty.active == -1
+    assert clone_empty.param.active.bounds == (-1, -1)
+    assert clone_empty.get_root(document, comm=comm).active == -1
+
+    clone_other = tabs.clone('x')
+    assert clone_other.active == -1
+    assert clone_other.param.active.bounds == (-1, 0)
+
+
 def test_tabs_labels_follow_mutations():
     tabs = Tabs(('A', Div()), ('B', Div()))
     assert tabs.labels == ('A', 'B')
