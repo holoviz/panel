@@ -354,6 +354,19 @@ def test_radio_reorder_options(widget, document, comm):
     assert model.active is None
 
 
+@pytest.mark.parametrize('widget', [RadioBoxGroup, RadioButtonGroup])
+@pytest.mark.parametrize('option', [np.array, pd.DataFrame])
+def test_radio_reorder_array_options(widget, option, document, comm):
+    a, b = option([1, 2]), option([3, 4])
+    radio = widget(options=[a, b])
+    model = radio.get_root(document, comm=comm)
+
+    radio.options = [b, a]
+
+    assert radio.value is a
+    assert model.active == 1
+
+
 @pytest.mark.parametrize('widget', [MultiSelect, MultiChoice])
 def test_multi_select_relabel_options(widget, document, comm):
     select = widget(options=['a', 'b', 'c'], value=['c', 'b'])

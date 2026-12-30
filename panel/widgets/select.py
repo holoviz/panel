@@ -1082,15 +1082,13 @@ class _RadioGroupBase(SingleSelectBase):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super(SingleSelectBase, self)._process_param_change(params)
-        values = self.values
         if 'labels' in props:
             props['labels'] = self.labels
             props.setdefault('active', self.value)
         if 'active' in props:
-            value = props['active']
-            if value in values:
-                props['active'] = indexOf(value, values)
-            else:
+            try:
+                props['active'] = indexOf(props['active'], self.values)
+            except ValueError:
                 if self.value is not None:
                     self.value = None
                 props['active'] = None
