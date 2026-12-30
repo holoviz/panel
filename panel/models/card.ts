@@ -34,16 +34,28 @@ export class CardView extends ColumnView {
   override connect_signals(): void {
     super.connect_signals()
 
-    const {active_header_background, collapsed, header_background, header_color, hide_header} = this.model.properties
+    const {active_header_background, collapsed, header_background, header_color, header_tag, hide_header} = this.model.properties
     this.on_change(collapsed, () => this._collapse())
     this.on_change([header_color, hide_header], () => this.render())
-
-    this.on_change([active_header_background, collapsed, header_background], () => {
-      const header_background = this.header_background
-      if (header_background == null) {
+    this.on_change(header_tag, () => {
+      if (this.model.collapsible) {
         return
       }
-      this.child_views[0].el.style.backgroundColor = header_background
+      const header_el = DOM.create_element((this.model.header_tag as any), {class: this.model.header_css_classes})
+      const header_background = this.header_background
+      header_el.style.backgroundColor = header_background != null ? header_background : ""
+      header_el.style.color = this.model.header_color != null ? this.model.header_color : ""
+      header_el.appendChild(this.child_views[0].el)
+      if (!this.model.hide_header) {
+        this.header_el.replaceWith(header_el)
+      }
+      this.header_el = header_el
+      this.invalidate_layout()
+    })
+
+    this.on_change([active_header_background, collapsed, header_background], () => {
+      const header_background = this.header_background ?? ""
+      this.child_views[0].el.style.backgroundColor = this.model.collapsible ? header_background : ""
       this.header_el.style.backgroundColor = header_background
     })
 

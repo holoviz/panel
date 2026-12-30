@@ -343,3 +343,36 @@ def test_loading_spinner_css_classes_and_size_update(page):
         lambda: inner.evaluate('el => getComputedStyle(el, "::after").width') == '50px',
         page,
     )
+
+
+def test_trend_model_formatter_updates(page):
+    from bokeh.models import ColumnDataSource, NumeralTickFormatter
+
+    from panel.models import TrendIndicator
+
+    model = TrendIndicator(
+        title='Sales',
+        value=8,
+        value_change=1,
+        source=ColumnDataSource(data={'x': [0, 1], 'y': [4, 8]}),
+        width=260,
+        height=160,
+    )
+    update_value = pn.widgets.Button(
+        label='Format value',
+        on_click=lambda _: setattr(model, 'formatter', NumeralTickFormatter(format='0.000')),
+    )
+    update_change = pn.widgets.Button(
+        label='Format change',
+        on_click=lambda _: setattr(model, 'change_formatter', NumeralTickFormatter(format='0.000')),
+    )
+    serve_component(page, pn.Column(pn.pane.Bokeh(model), update_value, update_change))
+
+    expect(page.get_by_text('8', exact=True)).to_be_visible()
+    expect(page.get_by_text('100.00%', exact=True)).to_be_visible()
+
+    page.get_by_role('button', name='Format value').click()
+    expect(page.get_by_text('8.000', exact=True)).to_be_visible()
+
+    page.get_by_role('button', name='Format change').click()
+    expect(page.get_by_text('1.000', exact=True)).to_be_visible()
