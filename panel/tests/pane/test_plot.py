@@ -674,6 +674,42 @@ def test_bokeh_pane_explicit_default_overrides_before_and_after_render(document,
     assert div2.css_classes == []
 
 
+@pytest.mark.parametrize('object_first', [True, False])
+def test_bokeh_pane_batch_object_and_layout_update(document, comm, object_first):
+    div1 = Div(text='one')
+    pane = Bokeh(div1)
+    row = pn.Row(pane)
+    row.get_root(document, comm=comm)
+
+    div2 = Div(text='two', width=400)
+    updates = (
+        {'object': div2, 'visible': False, 'width': 200}
+        if object_first else
+        {'visible': False, 'width': 200, 'object': div2}
+    )
+    pane.param.update(**updates)
+
+    assert div1.visible is True
+    assert div1.width is None
+    assert pane.visible is False
+    assert div2.visible is False
+    assert pane.width == 200
+    assert div2.width == 200
+    assert div2.min_width == 200
+
+    row.clear()
+    row.append(pane)
+    assert pane.visible is False
+    assert div2.visible is False
+    assert pane.width == 200
+    assert div2.width == 200
+    assert div2.min_width == 200
+
+    pane.width = None
+    assert div2.width == 400
+    assert div2.min_width is None
+
+
 @mpl_available
 def test_get_matplotlib_pane_type():
     assert PaneBase.get_pane_type(mpl_figure()) is Matplotlib

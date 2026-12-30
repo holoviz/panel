@@ -136,6 +136,16 @@ class Bokeh(Pane):
             p for p in self._explicit_layout_params
             if p in self._synced_layout_params
         ]
+        for watcher in list(self._internal_callbacks):
+            if watcher.fn == self._update_pane:
+                self.param.unwatch(watcher)
+                self._internal_callbacks.remove(watcher)
+
+    def _link_params(self) -> None:
+        params = [*self._rerender_params, *self._synced_params]
+        if params:
+            watcher = self.param.watch(self._param_change, params)
+            self._internal_callbacks.append(watcher)
 
     def clone(self, object: t.Any | None = None, **params):
         inherited = {
@@ -218,10 +228,16 @@ class Bokeh(Pane):
     def _param_change(self, *events: param.parameterized.Event) -> None:
         if self._object_changing or self._syncing_props:
             return
+        object_events = tuple(e for e in events if e.name in self._rerender_params)
         layout_events = [e for e in events if e.name in self._synced_layout_params]
+        if object_events:
+            self._reset_orig_props(self.object)
         removed = self._track_overrides(*layout_events)
-        if layout_events:
+        if object_events or layout_events:
             self._sync_properties(skip={e.name for e in layout_events})
+        if object_events:
+            self._update_pane(*object_events)
+            return
         active = tuple(
             e for e in events
             if e.name in self._overrides or e.name in removed
@@ -426,7 +442,6 @@ class Bokeh(Pane):
             return False
         return True
 
-    @param.depends('object', watch=True)
     def _sync_properties(self, skip=()):
         if self.object is None:
             self._reset_orig_props(None)

@@ -169,3 +169,38 @@ def test_holoviews_hidden_plot_and_responsive_opts(page):
     assert model.aspect_ratio == 2
     assert model.min_width == 140
     assert model.margin == 22
+
+
+@pytest.mark.parametrize('object_first', [True, False])
+def test_bokeh_pane_batch_replace_and_hide_persists_after_reinsert(page, object_first):
+    pane = Bokeh(Div(text='one'))
+    row = Row(pane)
+    serve_component(page, row)
+
+    expect(page.locator('.bk-clearfix', has_text='one')).to_be_visible()
+
+    div2 = Div(text='two', width=400)
+    updates = (
+        {'object': div2, 'visible': False, 'width': 200}
+        if object_first else
+        {'visible': False, 'width': 200, 'object': div2}
+    )
+    pane.param.update(**updates)
+
+    two = page.locator('.bk-clearfix', has_text='two')
+    wait_until(lambda: two.count() == 1, page)
+    expect(two).to_be_hidden()
+    assert pane.visible is False
+    assert div2.visible is False
+    assert pane.width == 200
+    assert div2.width == 200
+
+    row.clear()
+    wait_until(lambda: page.locator('.bk-clearfix', has_text='two').count() == 0, page)
+    row.append(pane)
+    wait_until(lambda: two.count() == 1, page)
+    expect(two).to_be_hidden()
+    assert pane.visible is False
+    assert div2.visible is False
+    assert pane.width == 200
+    assert div2.width == 200
