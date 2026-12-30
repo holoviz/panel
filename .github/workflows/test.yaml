@@ -276,9 +276,10 @@ jobs:
       - name: Test UI
         env:
           MARKERS: ${{ matrix.markers }}
+          WORKERS: ${{ matrix.workers }}
         run: |
           FAIL="--screenshot only-on-failure --full-page-screenshot --output ui_screenshots --tracing retain-on-failure"
-          pixi run -e "${ENV}" test-ui --jupyter ${{ matrix.workers }} -m "$MARKERS" $COV $FAIL
+          pixi run -e "${ENV}" test-ui --jupyter $WORKERS -m "$MARKERS" $COV $FAIL
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
