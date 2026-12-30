@@ -177,6 +177,7 @@ def test_feed_stays_at_top_while_replacement_loads(page):
 
     page.evaluate('window.finishReplacement()')
     expect(page.locator('pre')).to_have_count(34)
+    page.evaluate('() => new Promise(requestAnimationFrame)')
     assert feed_el.evaluate('(el) => el.scrollTop') == 0
 
 
