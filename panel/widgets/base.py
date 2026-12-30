@@ -143,6 +143,13 @@ class WidgetBase(param.Parameterized):
         return self.param.value.rx
 
 
+class _PendingValueInput(WeakKeyDictionary):
+
+    def __reduce__(self):
+        # Document-scoped drafts do not survive pickling.
+        return type(self), ()
+
+
 class Widget(Reactive, WidgetBase):
     """
     Widgets allow syncing changes in bokeh widget models with the
@@ -187,7 +194,7 @@ class Widget(Reactive, WidgetBase):
         else:
             self._param_pane = None
         super().__init__(**params)
-        self._pending_value_input: WeakKeyDictionary[Document, str] = WeakKeyDictionary()
+        self._pending_value_input: _PendingValueInput = _PendingValueInput()
         self._internal_callbacks.append(
             self.param.watch(self._sync_name_and_label, ['name', 'label'])
         )

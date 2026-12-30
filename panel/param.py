@@ -126,6 +126,12 @@ def set_values(*parameterizeds, **param_values):
             parameterized.param.update(**old_values)
 
 
+class _Subpanes(WeakSet):
+
+    def __reduce__(self):
+        return type(self), ()
+
+
 class Param(Pane):
     """
     Param panes render a Parameterized class into a set of interactive widgets
@@ -279,7 +285,7 @@ class Param(Pane):
             params['name'] = param_name(object.name)
         super().__init__(object, **params)
         self._updating_params = []
-        self._subpanes: WeakSet[Param] = WeakSet()
+        self._subpanes: _Subpanes = _Subpanes()
 
         # Construct Layout
         kwargs = {p: v for p, v in self.param.values().items()
