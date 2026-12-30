@@ -224,11 +224,13 @@ def test_autocomplete_restricted_reset_on_new_options(document, comm):
     select.options = {'A': 'a', '2': 2}
     assert widget.value == ''
 
-def test_autocomplete_removed_label_keeps_free_text(document, comm):
+
+@pytest.mark.parametrize('options', [{'A': 'a'}, []])
+def test_autocomplete_removed_label_keeps_free_text(options, document, comm):
     select = AutocompleteInput(options={'Bee': 'b'}, value='b', restrict=False)
     model = select.get_root(document, comm=comm)
 
-    select.options = {'A': 'a'}
+    select.options = options
 
     assert select.value == 'b'
     assert model.value == 'b'
