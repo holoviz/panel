@@ -946,9 +946,8 @@ def test_tabulator_editors_panel_date(page, df_mixed):
     # Need to Enter to validate the change
     page.locator('input[type="date"]').press('Enter')
     expect(page.locator(f'text="{new_date}"')).to_have_count(1)
-    page.wait_for_timeout(200)
     new_date = dt.datetime.strptime(new_date, '%Y-%m-%d').date()
-    assert new_date in widget.value['date'].tolist()
+    wait_until(lambda: new_date in widget.value['date'].tolist(), page)
 
     cell = page.locator(f'text="{new_date}"')
     cell.click()
@@ -958,7 +957,7 @@ def test_tabulator_editors_panel_date(page, df_mixed):
     # Escape invalidates the change
     page.locator('input[type="date"]').press('Escape')
     expect(page.locator(f'text="{new_date2}"')).to_have_count(0)
-    page.wait_for_timeout(200)
+    expect(cell).to_have_count(1)
     new_date2 = dt.datetime.strptime(new_date2, '%Y-%m-%d').date()
     assert new_date2 not in widget.value['date'].tolist()
 
@@ -1221,7 +1220,8 @@ def test_tabulator_editable(page, df_mixed):
 
     # Disable the Tabulator to check that all cell are non editable
     widget.disabled = True
-    page.wait_for_timeout(200)
+    model = next(iter(widget._models.values()))[0]
+    page.wait_for_function('id => !Bokeh.documents[0].get_model_by_id(id).editable', arg=model.id)
 
     cell = page.locator('text="A"')
     cell.click()
