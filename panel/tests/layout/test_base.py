@@ -712,6 +712,24 @@ def test_pass_objects_param_ref_named_tuples(layout, document, comm):
     assert [o.object for o in obj.objects] == ['C', 'A', 'B']
 
 @pytest.mark.parametrize('layout', [Accordion, Tabs])
+def test_named_list_batch_visibility_and_objects(layout, document, comm):
+    view = layout(('First', 'A'), ('Second', 'B'))
+    model = view.get_root(document, comm=comm)
+
+    view.param.update(visible=False, objects=[view[1]])
+
+    assert view.labels == ('Second',)
+    assert not model.visible
+    assert len(model.tabs if layout is Tabs else model.children) == 1
+
+    view.param.update(visible=True, objects=[])
+
+    assert view.labels == ()
+    assert model.visible
+    assert not (model.tabs if layout is Tabs else model.children)
+
+
+@pytest.mark.parametrize('layout', [Accordion, Tabs])
 def test_named_list_bulk_replacement(layout):
     class CountingList(list):
         searches = 0

@@ -729,10 +729,7 @@ class NamedListLike(param.Parameterized):
         _isolate_watchers(self)
         self._names = self._init_names
         self._panels: defaultdict[str, dict[int, Viewable]] = defaultdict(dict)
-        self.param.watch(self._sync_names, 'objects')
-        # ALERT: Ensure that name update happens first, should be
-        #        replaced by watch precedence support in param
-        self.param.watchers['objects']['value'].reverse()
+        self.param._watch(self._sync_names, ['objects'], precedence=-1)
 
     @property
     def labels(self) -> tuple[str, ...]:
