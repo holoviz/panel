@@ -43,6 +43,21 @@ def test_discrete_player_clear_options(options, document, comm):
     assert player.value == player.value_throttled == 'c'
 
 
+@pytest.mark.parametrize('updates', [
+    {'options': [], 'value': 'a'},
+    {'value': 'a', 'options': []},
+], ids=['options-first', 'value-first'])
+def test_discrete_player_clear_options_with_value(updates, document, comm):
+    player = DiscretePlayer(options=['a', 'b'], value='b')
+    model = player.get_root(document, comm=comm)
+
+    player.param.update(**updates)
+
+    assert player.value is None
+    assert player.value_throttled is None
+    assert model.value == model.value_throttled == 0
+
+
 def test_discrete_player_clear_during_drag():
     player = DiscretePlayer(options=['a', None], value='a')
     player._process_events({'value': 1})

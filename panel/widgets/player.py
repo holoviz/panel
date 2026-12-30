@@ -184,8 +184,12 @@ class DiscretePlayer(PlayerBase, SelectBase):
 
     _widget_type: t.ClassVar[type[Model]] = _BkDiscretePlayer
 
-    @param.depends('options', watch=True)
-    def _clear_selection(self):
+    def __init__(self, **params):
+        super().__init__(**params)
+        # Clear after Widget syncs value_throttled, regardless of batch order.
+        self._internal_callbacks.append(self.param.watch(self._clear_selection, 'options', precedence=1))
+
+    def _clear_selection(self, event):
         if not self.options:
             with param.edit_constant(self):
                 self.param.update(value=None, value_throttled=None)
