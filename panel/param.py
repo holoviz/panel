@@ -20,7 +20,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from functools import partial
 from types import FunctionType
-from weakref import WeakSet
+from weakref import WeakKeyDictionary
 
 import param
 
@@ -126,7 +126,7 @@ def set_values(*parameterizeds, **param_values):
             parameterized.param.update(**old_values)
 
 
-class _Subpanes(WeakSet):
+class _Subpanes(WeakKeyDictionary):
 
     def __reduce__(self):
         return type(self), ()
@@ -386,14 +386,6 @@ class Param(Pane):
                    if (self.object.param[alias.get(p, p)].precedence is None)
                    or (self.object.param[alias.get(p, p)].precedence >= self.display_threshold)]
         self._widget_box.objects = widgets
-        ordering = {
-            e.name: e.new for e in events
-            if e.name in ('sort', 'default_precedence')
-        }
-        if ordering and self._expand_layout is not None:
-            for obj in list(self._expand_layout.objects):
-                if obj in self._subpanes:
-                    obj.param.update(**ordering)
         if not (self.expand_button == False and not self.expand):
             self._link_subobjects()
 
@@ -416,7 +408,8 @@ class Param(Pane):
                             if isinstance(p, Param) and
                             p.object in recursive_parameterized(parameterized)]
                 if not change.new:
-                    self._subpanes.difference_update(existing)
+                    for p in existing:
+                        self._subpanes.pop(p, None)
                     self._expand_layout[:] = [
                         e for e in self._expand_layout.objects
                         if e not in existing
@@ -426,7 +419,7 @@ class Param(Pane):
                               if k not in ['name', 'object', 'parameters']}
                     pane = type(self)(parameterized, name=parameterized.name,
                                  **kwargs)
-                    self._subpanes.add(pane)
+                    self._subpanes[pane] = parameter
                     if isinstance(self._expand_layout, Tabs):
                         title = self.object.param[parameter].label
                         pane = (title, pane)
@@ -448,11 +441,11 @@ class Param(Pane):
                               if k not in ['name', 'object', 'parameters']}
                     pane = type(self)(parameterized, name=parameterized.name,
                                  **kwargs)
-                    self._subpanes.discard(existing[0])
-                    self._subpanes.add(pane)
+                    self._subpanes.pop(existing[0], None)
+                    self._subpanes[pane] = parameter
                     layout[layout.objects.index(existing[0])] = pane
                 else:
-                    self._subpanes.discard(existing[0])
+                    self._subpanes.pop(existing[0], None)
                     layout.remove(existing[0])
 
             watchers = [selector.param.watch(update_pane, 'value')]
@@ -806,11 +799,12 @@ class Param(Pane):
     # Model API
     #----------------------------------------------------------------
 
-    def _rerender(self, *events):
+    def _rerender(self, *events, _replaced=None):
         if self.object is None:
             return
         precedence = lambda k: self.object.param['name' if k == '_title' else k].precedence
         params = self._ordered_params
+        param_order = {name: i for i, name in enumerate(params)}
         if self.show_name and '_title' in self._widgets:
             params.insert(0, '_title')
         self._widgets = {k: self._widgets[k] for k in params if k in self._widgets}
@@ -820,11 +814,45 @@ class Param(Pane):
                 widgets.append(widget)
         if self._expand_layout is self._widget_box:
             widget_ids = {id(w) for w in self._widgets.values()}
-            widgets.extend(
+            if _replaced is not None:
+                widget_ids.add(id(_replaced))
+            extra = [
                 obj for obj in self._widget_box.objects
-                if isinstance(obj, Param) and id(obj) not in widget_ids
-            )
+                if id(obj) not in widget_ids
+            ]
+            sub_indices = [i for i, obj in enumerate(extra) if obj in self._subpanes]
+            if len(sub_indices) > 1:
+                ordered_subs = sorted(
+                    (extra[i] for i in sub_indices),
+                    key=lambda obj: param_order.get(self._subpanes[obj], len(param_order)),
+                )
+                for i, obj in zip(sub_indices, ordered_subs):
+                    extra[i] = obj
+            widgets.extend(extra)
         self._widget_box.objects = widgets
+        if self._expand_layout is not None and self._expand_layout is not self._widget_box:
+            objects = list(self._expand_layout.objects)
+            sub_indices = [i for i, obj in enumerate(objects) if obj in self._subpanes]
+            if len(sub_indices) > 1:
+                if isinstance(self._expand_layout, NamedListLike):
+                    entries = list(zip(self._expand_layout._names, objects))
+                    ordered_entries = sorted(
+                        (entries[i] for i in sub_indices),
+                        key=lambda pair: param_order.get(self._subpanes[pair[1]], len(param_order)),
+                    )
+                    if [pair[1] for pair in ordered_entries] != [objects[i] for i in sub_indices]:
+                        for i, pair in zip(sub_indices, ordered_entries):
+                            entries[i] = pair
+                        self._expand_layout[:] = entries
+                else:
+                    ordered_subs = sorted(
+                        (objects[i] for i in sub_indices),
+                        key=lambda obj: param_order.get(self._subpanes[obj], len(param_order)),
+                    )
+                    if ordered_subs != [objects[i] for i in sub_indices]:
+                        for i, obj in zip(sub_indices, ordered_subs):
+                            objects[i] = obj
+                        self._expand_layout.objects = objects
         ordering = {
             e.name: e.new for e in events
             if e.name in ('sort', 'default_precedence')
@@ -857,7 +885,7 @@ class Param(Pane):
                 self.object.param.unwatch(w)
             else:
                 self._internal_callbacks.append(w)
-        self._rerender()
+        self._rerender(_replaced=old)
 
     def _is_object_link(self, watcher, p_name):
         # Watchers on a Parameterized class have no instance

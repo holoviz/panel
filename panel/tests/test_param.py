@@ -2429,6 +2429,59 @@ def test_reorder_preserves_expanded_subforms_and_input(document, comm):
     assert tabs_sub_z.value_input == 'draft'
 
 
+def test_reorder_sorts_sibling_expanded_subforms(document, comm):
+    class Nested(param.Parameterized):
+        z = param.String(default="")
+        a = param.Integer(default=2, precedence=2)
+
+    class Form(param.Parameterized):
+        z = param.Parameter(default=None)
+        a = param.Parameter(default=None, precedence=2)
+
+    note_col = Markdown('note')
+    col_pane = Param(Form(z=Nested(), a=Nested()), expand=True, expand_button=True)
+    col_pane._widget_box.insert(len(col_pane._widget_box.objects) - 1, note_col)
+    col_pane.get_root(document, comm)
+
+    sub_z, _, sub_a = col_pane._widget_box.objects[-3:]
+    sub_z._widgets['z'].value_input = 'draft-z'
+    sub_a._widgets['z'].value_input = 'draft-a'
+
+    col_pane.sort = True
+    assert col_pane._widget_box.objects[-3:] == [sub_a, note_col, sub_z]
+    assert sub_a._widget_box.objects[1:] == [sub_a._widgets['a'], sub_a._widgets['z']]
+    assert sub_z._widget_box.objects[1:] == [sub_z._widgets['a'], sub_z._widgets['z']]
+    assert sub_z._widgets['z'].value_input == 'draft-z'
+    assert sub_a._widgets['z'].value_input == 'draft-a'
+
+    col_pane.sort = False
+    assert col_pane._widget_box.objects[-3:] == [sub_z, note_col, sub_a]
+
+    col_pane.default_precedence = 3
+    assert col_pane._widget_box.objects[-3:] == [sub_a, note_col, sub_z]
+
+    note_tab = Markdown('extra')
+    tabs_pane = Param(Form(z=Nested(), a=Nested()), expand=True, expand_layout=Tabs)
+    tabs_pane._expand_layout.insert(2, ('Extra', note_tab))
+    tabs_pane.get_root(document, comm)
+
+    tabs = tabs_pane._expand_layout
+    main_tab, tab_z, extra_tab, tab_a = tabs.objects
+    assert tabs._names == [tabs._names[0], 'Z', 'Extra', 'A']
+    tab_z._widgets['z'].value_input = 'tab-draft'
+
+    tabs_pane.sort = True
+    assert tabs.objects == [main_tab, tab_a, extra_tab, tab_z]
+    assert tabs._names == [tabs._names[0], 'A', 'Extra', 'Z']
+    assert tab_a._widget_box.objects == [tab_a._widgets['a'], tab_a._widgets['z']]
+    assert tab_z._widget_box.objects == [tab_z._widgets['a'], tab_z._widgets['z']]
+    assert tab_z._widgets['z'].value_input == 'tab-draft'
+
+    tabs_pane.sort = False
+    assert tabs.objects == [main_tab, tab_z, extra_tab, tab_a]
+    assert tabs._names == [tabs._names[0], 'Z', 'Extra', 'A']
+
+
 def test_param_editablerangeslider_with_bounds():
     class Test(param.Parameterized):
         i = param.Range(default=(1, 2), softbounds=(1, 5), bounds=(0, 10))
