@@ -27,6 +27,7 @@ function update(editor, value) {
     active.setSelectionRange(selectionStart, selectionEnd, selectionDirection)
   } else if (active?.isContentEditable && editor.frame.contains(active)) {
     const selection = root.getSelection?.() ?? window.getSelection()
+    if (!selection) return editor.update(value)
     const {anchorOffset, focusOffset} = selection
     editor.update(value)
     if (active.isConnected && active.firstChild?.nodeType === Node.TEXT_NODE) {

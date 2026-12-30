@@ -148,6 +148,16 @@ def test_json_editor_disable_incomplete_text(page):
     assert editor.value == {'a': 1}
 
 
+def test_json_editor_update_without_selection(page):
+    editor = JSONEditor(value={'a': 'before'}, height=300)
+    serve_component(page, editor)
+    value = page.locator('.jsoneditor-string')
+    value.click()
+    value.evaluate('el => { el.getRootNode().getSelection = window.getSelection = () => null }')
+    editor.value = {'a': 'after'}
+    expect(value).to_have_text('after')
+
+
 def test_json_editor_tree_cursor(page):
     editor = JSONEditor(value={'a': 'edit', 'b': 0}, height=300)
     serve_component(page, editor)
