@@ -420,12 +420,16 @@ class Pane(PaneBase, Reactive):
 
     @property
     def _linkable_params(self) -> list[str]:
-        return [p for p in self._synced_params if self._property_mapping.get(p, False) is not None]
+        return [
+            p for p in self._synced_params
+            if self._property_mapping.get(p, False) is not None
+            and p not in ('design', 'stylesheets')
+        ]
 
     @property
     def _synced_params(self) -> list[str]:
         ignored_params = [
-            'name', 'default_layout', 'loading', 'stylesheets'
+            'name', 'default_layout', 'loading'
         ] + self._rerender_params
         return [p for p in self.param if p not in ignored_params and not p.startswith('_')]
 

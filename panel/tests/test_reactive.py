@@ -1947,3 +1947,27 @@ def test_reactive_html_linkable_params_excludes_only_exact_loading():
     assert 'load' in linkable
     assert 'children' not in linkable
     assert 'loading' not in linkable
+
+
+@pytest.mark.parametrize('component_fn', [
+    lambda **kw: IntSlider(**kw),
+    lambda **kw: Button(**kw),
+    lambda **kw: Markdown('Hello', **kw),
+], ids=['IntSlider', 'Button', 'Markdown'])
+def test_design_change_updates_model_stylesheets(component_fn, document, comm):
+    from panel.theme import Material, Native
+
+    obj = component_fn(design=Native)
+    model = obj.get_root(document, comm)
+
+    urls = lambda: [s.url.split('/')[-1] for s in model.stylesheets if hasattr(s, 'url')]
+    assert 'native.css' in urls()
+    assert 'material.css' not in urls()
+
+    obj.design = Material
+    assert 'material.css' in urls()
+    assert 'native.css' not in urls()
+
+    obj.design = Native
+    assert 'native.css' in urls()
+    assert 'material.css' not in urls()
