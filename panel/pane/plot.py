@@ -388,6 +388,13 @@ class Bokeh(Pane):
                             self._derived_overrides.discard(min_dim)
         return props
 
+    def _is_compatible_prop(self, name: str, value: t.Any) -> bool:
+        try:
+            self.param[name]._validate(value)
+        except (TypeError, ValueError):
+            return False
+        return True
+
     @param.depends('object', watch=True)
     def _sync_properties(self, skip=()):
         if self.object is None:
@@ -401,6 +408,7 @@ class Bokeh(Pane):
                 if p not in self._overrides and p not in skip_derived
                 and p not in skip_pending and p not in skip
                 and p in self._synced_layout_params and p != 'css_classes'
+                and self._is_compatible_prop(p, v)
             })
         finally:
             self._syncing_props = False

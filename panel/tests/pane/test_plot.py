@@ -7,7 +7,9 @@ import pytest
 
 from bokeh.events import Tap
 from bokeh.layouts import column as bk_column
-from bokeh.models import ColumnDataSource, Div, Row as BkRow
+from bokeh.models import (
+    ColumnDataSource, Div, InlineStyleSheet, Row as BkRow, Styles,
+)
 from bokeh.plotting import figure
 from bokeh.themes import Theme
 
@@ -524,6 +526,33 @@ def test_bokeh_pane_clone_preserves_model_defaults_and_overrides(document, comm)
     assert div2.css_classes == []
     assert div2.styles == {'color': 'blue'}
     assert div2.width == 250
+
+
+def test_bokeh_pane_preserves_bokeh_styles_and_stylesheet_objects(document, comm):
+    orig_styles = Styles(color='red')
+    div = Div(text='hi', styles=orig_styles)
+    pane = Bokeh(div)
+    pn.Row(pane).get_root(document, comm=comm)
+
+    rule = ':host { opacity: 0.5; }'
+    pane.stylesheets = [rule]
+    assert rule in div.stylesheets
+    assert div.styles is orig_styles
+    assert div.styles.color == 'red'
+
+    pane.styles = {'color': 'blue'}
+    assert div.styles == {'color': 'blue'}
+    pane.styles = {}
+    assert div.styles is orig_styles
+
+    orig_sheet = InlineStyleSheet(css=':host { font-weight: bold; }')
+    div2 = Div(text='hi', stylesheets=[orig_sheet])
+    pane2 = Bokeh(div2)
+    pn.Row(pane2).get_root(document, comm=comm)
+
+    pane2.visible = False
+    assert div2.visible is False
+    assert div2.stylesheets == [orig_sheet]
 
 
 @mpl_available
