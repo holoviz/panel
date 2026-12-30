@@ -16,6 +16,7 @@ from playwright.sync_api import expect
 from panel.layout import Column
 from panel.pane import Markdown, Vega
 from panel.tests.util import serve_component, wait_until
+from panel.widgets import Select
 
 pytestmark = pytest.mark.ui
 
@@ -88,6 +89,50 @@ def test_vega_update_inline_data(page):
     vega.object = new_obj
     wait_until(lambda: vega_plot.locator('path[aria-label*="Apr"]').count() > 0, page)
     wait_until(lambda: vega_plot.locator('path[aria-label*="Jan"]').count() == 0, page)
+
+
+def test_vega_updates_named_lookup_dataset(page):
+    reports = {'Forecast': [10, 25], 'Actual': [70, 95], 'Revised': [40, 60]}
+
+    def spec(report):
+        return {
+            '$schema': 'https://vega.github.io/schema/vega-lite/v6.json',
+            'title': 'Forecast sales' if report == 'Forecast' else 'Reported sales',
+            'data': {'values': [{'month': 'Jan'}, {'month': 'Feb'}]},
+            'datasets': {'sales': [
+                {'month': 'Jan', 'sales': reports[report][0]},
+                {'month': 'Feb', 'sales': reports[report][1]},
+            ]},
+            'transform': [{
+                'lookup': 'month',
+                'from': {'data': {'name': 'sales'}, 'key': 'month', 'fields': ['sales']},
+            }],
+            'mark': 'bar',
+            'encoding': {
+                'x': {'field': 'month', 'type': 'ordinal'},
+                'y': {'field': 'sales', 'type': 'quantitative'},
+            },
+        }
+
+    report = Select(label='Report', options=list(reports))
+    pane = Vega(spec('Forecast'))
+    report.param.watch(lambda event: pane.param.update(object=spec(event.new)), 'value')
+    serve_component(page, Column(report, pane))
+
+    plot = page.locator('.vega-embed')
+    january = plot.locator('path[aria-label^="month: Jan; sales:"]')
+    february = plot.locator('path[aria-label^="month: Feb; sales:"]')
+    expect(january).to_have_attribute('aria-label', 'month: Jan; sales: 10')
+    expect(february).to_have_attribute('aria-label', 'month: Feb; sales: 25')
+
+    page.get_by_role('combobox').select_option(label='Actual')
+    expect(plot.get_by_text('Reported sales', exact=True)).to_be_visible()
+    expect(january).to_have_attribute('aria-label', 'month: Jan; sales: 70')
+    expect(february).to_have_attribute('aria-label', 'month: Feb; sales: 95')
+
+    page.get_by_role('combobox').select_option(label='Revised')
+    expect(january).to_have_attribute('aria-label', 'month: Jan; sales: 40')
+    expect(february).to_have_attribute('aria-label', 'month: Feb; sales: 60')
 
 
 @altair_available
