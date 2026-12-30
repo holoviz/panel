@@ -554,6 +554,11 @@ def compile_components(
                 print(f"An error occurred while running npm install:\n{RED}{e.stderr}{RESET}")  # noqa
                 return None
 
+        if out:
+            for prepare in dict.fromkeys(getattr(c, '_prepare_bundle', None) for c in components):
+                if prepare:
+                    prepare(out_dir / 'node_modules', pathlib.Path(out).parent)
+
         try:
             ret = esbuild(components, file_loaders, minify, verbose, out)
         except BuildError as e:

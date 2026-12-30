@@ -8,7 +8,19 @@ from panel.pane import Markdown
 from panel.template import EditableTemplate
 from panel.tests.util import serve_component, wait_until
 
-pytestmark = [pytest.mark.ui, pytest.mark.internet]
+pytestmark = pytest.mark.ui
+
+
+def wait_for_reordered_items(page):
+    # Muuri lays out the items after they are rendered
+    items = page.locator(".muuri-grid-item")
+
+    def reordered():
+        first, second = (items.nth(i).bounding_box() for i in range(2))
+        return first and second and second['y'] < first['y']
+
+    wait_until(reordered, page)
+    return items
 
 
 def test_editable_template_no_console_errors(page):
@@ -34,10 +46,7 @@ def test_editable_template_order(page):
 
     serve_component(page, tmpl)
 
-    items = page.locator(".muuri-grid-item")
-    md1_bbox = items.nth(0).bounding_box()
-    md2_bbox = items.nth(1).bounding_box()
-    assert md2_bbox['y'] < md1_bbox['y']
+    wait_for_reordered_items(page)
 
 
 def test_editable_template_reset_order(page):
@@ -50,10 +59,7 @@ def test_editable_template_reset_order(page):
 
     serve_component(page, tmpl)
 
-    items = page.locator(".muuri-grid-item")
-    md1_bbox = items.nth(0).bounding_box()
-    md2_bbox = items.nth(1).bounding_box()
-    assert md2_bbox['y'] < md1_bbox['y']
+    items = wait_for_reordered_items(page)
 
     page.locator('#grid-reset').click(force=True)
 
@@ -72,8 +78,7 @@ def test_editable_template_size(page):
     serve_component(page, tmpl)
 
     items = page.locator(".muuri-grid-item")
-    md2_bbox = items.nth(1).bounding_box()
-    assert md2_bbox['height'] == 60
+    wait_until(lambda: (items.nth(1).bounding_box() or {}).get('height') == 60, page)
 
 
 def test_editable_template_reset_size(page):
@@ -86,10 +91,8 @@ def test_editable_template_reset_size(page):
 
     serve_component(page, tmpl)
 
-    items = page.locator(".muuri-grid-item")
-    md1_bbox = items.nth(0).bounding_box()
+    items = wait_for_reordered_items(page)
     md2_bbox = items.nth(1).bounding_box()
-    assert md2_bbox['y'] < md1_bbox['y']
 
     page.locator('#grid-reset').click()
 

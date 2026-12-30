@@ -134,7 +134,6 @@ def _assert_no_duplicates(page):
     assert not duplicates, f'resources loaded more than once: {sorted(duplicates)}'
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('name', list(COMPONENTS))
 def test_undeclared_component_renders(page, name):
     factory, selector = COMPONENTS[name]
@@ -149,7 +148,6 @@ def test_undeclared_component_renders(page, name):
     assert _errors(msgs) == []
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('name', list(COMPONENTS))
 def test_undeclared_component_renders_after_load(page, name):
     """
@@ -220,7 +218,6 @@ def test_late_component_reuses_loaded_library(page):
     assert _errors(msgs) == []
 
 
-@pytest.mark.internet
 def test_esm_components_share_one_shim(page):
     def app():
         extension()
@@ -743,12 +740,12 @@ def test_component_renders_when_host_does_not_serve_extension_routes(page):
 
     def app():
         extension()
-        return _echarts()
+        return _plotly()
 
     msgs, _ = serve_component(page, app)
 
-    expect(page.locator('canvas').first).to_be_visible(timeout=20000)
-    assert [url for url in requests if url.startswith(f'{CDN_DIST}bundled/echarts/')]
+    expect(page.locator('.js-plotly-plot')).to_be_visible(timeout=20000)
+    assert [url for url in requests if url.startswith(f'{CDN_DIST}bundled/plotlyplot/')]
 
 
 def test_library_not_loaded_until_module_exports_assigned(page):

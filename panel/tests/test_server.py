@@ -688,6 +688,17 @@ def test_versioned_path_matches_native_separators(path):
     assert _VERSIONED_PATH_RE.search(path)
 
 
+def test_server_sends_small_stylesheet_in_one_uncompressed_response():
+    port = serve_and_wait(Markdown('# Title'))
+    url = f'http://127.0.0.1:{port}/static/extensions/panel/css/layout.css'
+    response = requests.get(url, headers={'Accept-Encoding': 'gzip'}, timeout=30)
+    assert response.content == (DIST_DIR / 'css' / 'layout.css').read_bytes()
+    assert 'Content-Encoding' not in response.headers
+    assert int(response.headers['Content-Length']) == len(response.content)
+    cached = requests.get(url, headers={'If-None-Match': response.headers['ETag']}, timeout=30)
+    assert cached.status_code == 304
+
+
 def test_server_serves_static_files_precompressed():
     from panel.io.server import _GZIP_CACHE
     port = serve_and_wait(Markdown('# Title'))
