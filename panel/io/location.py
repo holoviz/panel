@@ -18,7 +18,6 @@ from .._param import Margin
 from ..models.location import Location as _BkLocation
 from ..reactive import Syncable
 from ..util import edit_readonly, isIn as is_in, parse_query
-from .auth import _is_websocket
 from .cache import is_equal
 from .document import create_doc_if_none_exists
 from .proxy import normalize_root_path
@@ -315,6 +314,7 @@ class Location(Syncable):
         except ImportError:
             return cls()
 
+        from .auth import _is_websocket
         protocol, uri = request.protocol, request.uri
         if _is_websocket(request):
             # The page's session can expire before BokehJS connects.
