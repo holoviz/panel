@@ -8,7 +8,10 @@ function colorPicker(parent, color, onChange) {
   const picker = new Picker({
     parent, color, popup: top > 300 && window.innerHeight - top < 300 ? "top" : "bottom",
     onDone: color => onChange(color.rgba[3] === 1 ? color.hex.slice(0, 7) : color.hex),
-    onClose: () => parent.destroy(),
+    onClose() {
+      picker.destroy()
+      parent.destroy()
+    },
   })
   picker.show()
   parent.querySelector("input").focus()
@@ -95,12 +98,20 @@ export function render({model, el, view}) {
     editor.setMode(mode())
     controls()
   }
+  function keydown(event) {
+    if (event.target.matches(".jsoneditor-color:not(.jsoneditor-color-readonly)") && ["Enter", " "].includes(event.key)) {
+      event.preventDefault()
+      event.target.click()
+    }
+  }
   function dispose() {
+    el.removeEventListener("keydown", keydown)
     removed = true
     el.querySelector(".jsoneditor-modal .pico-close")?.click()
     editor.destroy()
     cleanup.delete(view)
   }
+  el.addEventListener("keydown", keydown)
   controls()
   validate()
   model.on("value", () => { if (!editing) update(editor, model.value) })

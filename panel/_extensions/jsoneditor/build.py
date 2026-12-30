@@ -23,15 +23,20 @@ def prepare_bundle(modules: Path, dist: Path) -> None:
         css.write_text(f':host {{ --jsoneditor-icons: url(data:image/svg+xml;base64,{icons}); }}\n' + source, encoding='utf-8')
     shutil.copyfile(Path(__file__).with_name('jsoneditor.css'), package / 'dist/panel.css')
 
-    # PicoModal needs the focused control, not the outer shadow host.
+    # The upstream context menu defines its keyboard handler but never binds it.
+    # PicoModal must trap keys inside this dialog, not every dialog on the page.
     script = package / 'dist/jsoneditor-minimalist.js'
     source = script.read_text(encoding='utf-8')
     for before, after in (
+        ("menu.className = 'jsoneditor-contextmenu';", "menu.className = 'jsoneditor-contextmenu'; menu.onkeydown = this._onKeyDown.bind(this);"),
+        ("this.dom.color.className = 'jsoneditor-color';", "this.dom.color.className = 'jsoneditor-color'; this.dom.color.tabIndex = this.editable.value ? 0 : -1;"),
         ('focused = document.activeElement', 'focused = iface.modalElem().getRootNode().activeElement'),
         ('from === document.activeElement', 'from === from.getRootNode().activeElement'),
     ):
-        if before not in source and after not in source:
-            raise RuntimeError('Recheck PicoModal focus handling before updating JSONEditor')
+        if after in source:
+            continue
+        if source.count(before) != 1:
+            raise RuntimeError(f'Recheck JSONEditor keyboard support: {before}')
         source = source.replace(before, after)
     script.write_text(source, encoding='utf-8')
 

@@ -4,6 +4,7 @@ import pytest
 
 pytest.importorskip("playwright")
 
+from bokeh.resources import INLINE
 from playwright.sync_api import expect
 
 import panel as pn
@@ -81,8 +82,11 @@ def test_json_editor_toggle_controls(page, option):
 
 def test_json_editor_schema_changes(page):
     editor = JSONEditor(value={'a': 1}, height=300)
-    serve_component(page, editor)
+    requests = []
+    page.on('request', lambda request: requests.append(request.url))
+    serve_component(page, editor, prefix='/prefix', suffix='/prefix')
     expect(page.locator('.jsoneditor-number')).to_be_visible()
+    assert not any('jsoneditor-ajv.js' in url for url in requests)
     editor.schema = {'properties': {'a': {'type': 'string'}}}
     errors = page.locator('button.jsoneditor-schema-error')
     expect(errors.first).to_be_visible()
@@ -92,6 +96,7 @@ def test_json_editor_schema_changes(page):
     expect(errors.first).to_be_visible()
     editor.schema = None
     expect(errors).to_have_count(0)
+    assert sum('/prefix/static/extensions/panel/jsoneditor-ajv.js' in url for url in requests) == 1
 
 
 def test_json_editor_templates(page):
@@ -180,9 +185,97 @@ def test_json_editor_dialog(page, action):
 def test_json_editor_color_picker(page):
     editor = JSONEditor(value={'color': '#abcdef'}, height=480)
     serve_component(page, editor)
-    page.locator('.jsoneditor-color').click()
+    color = page.locator('.jsoneditor-color')
+    color.press('Enter')
     picker = page.locator('.picker_wrapper')
     expect(picker).to_have_css('display', 'flex')
     picker.locator('input').fill('#112233')
     picker.locator('.picker_done button').click()
     wait_until(lambda: editor.value['color'] == '#112233', page)
+
+
+def test_json_editor_offline(page, tmp_path):
+    path = tmp_path / 'editor.html'
+    editor = JSONEditor(value={'a': 1}, schema={'required': ['b']}, height=300)
+    editor.save(path, resources=INLINE)
+    page.context.set_offline(True)
+    page.add_init_script("window.define = () => {throw Error('anonymous AMD module')}; window.define.amd = {}")
+    page.goto(path.as_uri())
+    expect(page.locator('button.jsoneditor-schema-error').first).to_be_visible()
+    expect(page.locator('button.jsoneditor-sort')).not_to_have_css('background-image', 'none')
+    page.locator('.jsoneditor-field').fill('b')
+    expect(page.locator('button.jsoneditor-schema-error')).to_have_count(0)
+    assert page.evaluate('window.JSONEditor === undefined && window.ace === undefined')
+
+
+def test_json_editor_callbacks(page):
+    editor = JSONEditor(value={'a': 1}, height=300)
+    events = []
+    editor.on_event('json_edit', events.append)
+    change = pn.widgets.Button(label='Update')
+    change.js_on_click(args={'target': editor}, code="target.mode = 'form'; target.data.value = {a: 2}")
+    editor.jscallback(mode='window.mode = cb_obj.mode')
+    serve_component(page, pn.Column(change, editor))
+    page.get_by_role('button', name='Update').click()
+    wait_until(lambda: editor.mode == 'form' and editor.value == {'a': 2}, page)
+    assert page.evaluate('window.mode') == 'form'
+    assert not events
+    page.locator('.jsoneditor-number').fill('3')
+    wait_until(lambda: editor.value == {'a': 3} and len(events) == 1, page)
+    assert events[0].data['detail'] == editor.value
+
+
+@pytest.mark.parametrize('host', ['tabs', 'modal', 'template'])
+def test_json_editor_keyboard(page, host):
+    editor = JSONEditor(value=[{'title': 'First'}, {'title': 'Second'}], sizing_mode='stretch_width', height=400)
+    if host == 'tabs':
+        app = pn.Tabs(('Other', 'Other'), ('Editor', editor), width=640)
+    elif host == 'modal':
+        app = pn.Modal(editor, open=True, width=640)
+    else:
+        app = pn.template.BootstrapTemplate(main=[editor])
+    serve_component(page, app)
+    if host == 'tabs':
+        app.active = 1
+    button = page.locator('button.jsoneditor-sort')
+    expect(button).to_be_visible()
+    button.press('Enter')
+    dialog = page.locator('.jsoneditor-modal')
+    expect(dialog.locator('select')).to_be_focused()
+    page.keyboard.press('Shift+Tab')
+    expect(dialog.locator('.pico-close')).to_be_focused()
+    page.keyboard.press('Escape')
+    expect(dialog).to_have_count(0)
+    expect(button).to_be_focused()
+    menu = page.locator('button.jsoneditor-contextmenu-button').first
+    menu.press('Enter')
+    expect(page.locator('.jsoneditor-contextmenu')).to_be_visible()
+    expect(page.locator('.jsoneditor-contextmenu button').first).to_be_focused()
+    page.keyboard.press('ArrowDown')
+    expect(page.locator('.jsoneditor-contextmenu button:focus')).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(page.locator('.jsoneditor-contextmenu')).to_have_count(0)
+    expect(menu).to_be_focused()
+    if host == 'modal':
+        assert app.open
+
+
+def test_json_editor_dark(page):
+    editor = JSONEditor(value={'a': 1}, width=500, height=300)
+    with pn.config.set(theme='dark'):
+        serve_component(page, editor)
+    tree = page.locator('div.jsoneditor-tree')
+    expect(tree).to_have_css('background-color', 'rgb(33, 37, 41)')
+    page.locator('button.jsoneditor-sort').click()
+    expect(page.locator('.jsoneditor-modal')).to_have_css('background-color', 'rgb(33, 37, 41)')
+
+
+def test_json_editor_material(page, panel_ui):
+    editor = panel_ui.JSONEditor(value={'a': 'hello'}, width=500, height=300)
+    with pn.config.set(design=panel_ui.MaterialUIDesign):
+        serve_component(page, panel_ui.Column(panel_ui.ThemeToggle(variant='icon'), editor))
+    field = page.locator('.jsoneditor-field')
+    expect(field).to_be_visible()
+    light = field.evaluate('el => getComputedStyle(el).color')
+    page.get_by_role('button', name='Toggle theme').click()
+    expect(field).not_to_have_css('color', light)
