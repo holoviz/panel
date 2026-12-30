@@ -4,7 +4,6 @@ import os
 import sys
 import weakref
 
-from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
@@ -809,6 +808,36 @@ def test_esm_layout_plan_validates_transformed_values(document):
 
     with pytest.raises(ValueError, match='width'):
         Transformed().get_root(document)
+
+
+@pytest.mark.parametrize('model_name', ['ReactiveESM', 'ReactComponent', 'AnyWidgetComponent'])
+@pytest.mark.parametrize('name, value', [
+    ('class_name', 1), ('class_name', None), ('name', 1), ('bundle', b'x'), ('css_bundle', 1),
+    ('esm', 1), ('width', -1), ('width', 'x'), ('width', 1.5), ('width', True),
+    ('min_width', -5), ('max_height', (1,)), ('margin', (1, 2, 3)), ('margin', (1, 'a')),
+    ('margin', 'x'), ('margin', (1, -2)), ('align', 'bogus'), ('align', ('start', 'bogus')),
+    ('align', 1),
+])
+def test_esm_constructor_shortcut_matches_bokeh_validation(model_name, name, value):
+    import re
+
+    import panel.models as models
+
+    from panel.custom import _construct_esm_model
+    from panel.reactive import drop_default_properties
+
+    model_type = getattr(models, model_name)
+    props = {'esm': 'export function render() {}', name: value}
+
+    def outcome(construct):
+        try:
+            model = construct()
+        except Exception as e:
+            return type(e), re.sub(r"id='p\d+'", "id=''", str(e))
+        return getattr(model, name)
+
+    expected = outcome(lambda: model_type(**drop_default_properties(model_type, props)))
+    assert outcome(lambda: _construct_esm_model(model_type, props)) == expected
 
 
 def test_esm_bulk_links_preserve_independent_callbacks(document, monkeypatch):

@@ -215,7 +215,7 @@ class _ESMSubscriptions:
         self.doc = doc
         self.root = root
         self.comm = comm
-        self.groups = defaultdict(list)
+        self.groups: defaultdict[tuple[str, ...], list[tuple[t.Any, ...]]] = defaultdict(list)
 
     def add(self, component, model, data, properties):
         # Unshadow the non-data descriptors until the batch is registered.
@@ -853,10 +853,11 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             subscribed_events={*props.get('subscribed_events', ()), *events},
         )
         root = root or model
-        subscriptions = root.__dict__.get('_esm_subscriptions')
-        outer = subscriptions is None
+        pending: _ESMSubscriptions | None = root.__dict__.get('_esm_subscriptions')
+        outer = pending is None
+        subscriptions = pending or _ESMSubscriptions(doc, root, comm)
         if outer:
-            root.__dict__['_esm_subscriptions'] = subscriptions = _ESMSubscriptions(doc, root, comm)
+            root.__dict__['_esm_subscriptions'] = subscriptions
         try:
             children, _ = self._get_children(model.data, doc, root, model, comm)
             if children:
