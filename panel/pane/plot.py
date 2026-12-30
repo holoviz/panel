@@ -41,6 +41,7 @@ if t.TYPE_CHECKING:
 
 FOLIUM_BEFORE = '<div style="width:100%;"><div style="position:relative;width:100%;height:0;padding-bottom:60%;">'
 FOLIUM_AFTER = '<div style="width:100%;height:100%"><div style="position:relative;width:100%;height:100%;padding-bottom:0%;">'
+_UNSET = object()
 
 
 class _BokehNotebookCallback:
@@ -224,7 +225,6 @@ class Bokeh(Pane):
         active = tuple(
             e for e in events
             if e.name in self._overrides or e.name in removed
-            or e.name in ('css_classes', 'visible')
             or (e.name == 'design' and 'stylesheets' in self._overrides)
         )
         if active:
@@ -294,12 +294,15 @@ class Bokeh(Pane):
         removed: set[str] = set()
         for e in events:
             if e.name in overrides and self.param[e.name].default == e.new:
-                if (
-                    e.name in ('visible', 'css_classes')
-                    and e.name in self._orig_props
-                    and self._orig_props[e.name] != e.new
-                ):
-                    continue
+                if e.name in ('visible', 'css_classes'):
+                    if e.name in self._orig_props:
+                        orig = self._orig_props[e.name]
+                    elif self.object is not None and hasattr(self.object, e.name):
+                        orig = self._effective_model_prop(self.object, e.name)
+                    else:
+                        orig = _UNSET
+                    if orig != e.new:
+                        continue
                 overrides.remove(e.name)
                 removed.add(e.name)
             elif e.name not in overrides:

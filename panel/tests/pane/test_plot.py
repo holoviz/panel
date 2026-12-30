@@ -643,6 +643,37 @@ def test_bokeh_pane_recomputes_derived_minima_on_reset_and_mode_change(document,
     assert div2.min_height is None
 
 
+@pytest.mark.parametrize('before_render', [True, False])
+def test_bokeh_pane_explicit_default_overrides_before_and_after_render(document, comm, before_render):
+    div = Div(text='hi', visible=False, css_classes=['red'])
+    pane = Bokeh(div, visible=False, css_classes=['green'])
+    row = pn.Row(pane)
+
+    if not before_render:
+        row.get_root(document, comm=comm)
+        assert div.visible is False
+        assert div.css_classes == ['green']
+
+    pane.visible = True
+    pane.css_classes = []
+
+    if before_render:
+        row.get_root(document, comm=comm)
+
+    assert div.visible is True
+    assert div.css_classes == []
+
+    # Same behavior when overrides are toggled before an object is attached.
+    delayed = Bokeh(None, visible=False, css_classes=['green'])
+    delayed.visible = True
+    delayed.css_classes = []
+    div2 = Div(text='later', visible=False, css_classes=['red'])
+    delayed.object = div2
+    pn.Row(delayed).get_root(document, comm=comm)
+    assert div2.visible is True
+    assert div2.css_classes == []
+
+
 @mpl_available
 def test_get_matplotlib_pane_type():
     assert PaneBase.get_pane_type(mpl_figure()) is Matplotlib
