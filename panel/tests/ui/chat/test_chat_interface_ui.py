@@ -105,62 +105,35 @@ def test_chat_interface_edit_message(page):
     chat_input.press("Enter")
 
     expect(page.locator(".message").first).to_have_text("Edited")
-    for object in chat_interface.objects:
-        assert object.object == "Edited"
+    # The callback that edits the response runs after the browser shows the edit
+    wait_until(lambda: [m.object for m in chat_interface.objects] == ["Edited", "Edited"], page)
 
 
 def test_chat_interface_adaptive(page):
-    import os
-
-    # Use longer delays in CI environments
-    delay = 1.0 if os.getenv('CI') or os.getenv('GITHUB_ACTIONS') else 0.5
+    cancelled = []
 
     async def echo_callback(content, user, instance):
-        for i in range(3):
-            await asyncio.sleep(delay)
-            instance.send(content + str(i), respond=False)
+        instance.send(content + "0", respond=False)
+        if content == "Hello":
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.append(content)
+                raise
 
-    chat_interface = ChatInterface(adaptive=True, callback=echo_callback)
-
+    chat_interface = ChatInterface(adaptive=True, callback=echo_callback, placeholder_threshold=0)
     serve_component(page, chat_interface)
 
     chat_input = page.locator(".bk-input").first
+    messages = page.locator(".message")
     chat_input.fill("Hello")
     chat_input.press("Enter")
-    expect(page.locator(".message").first).to_have_text("Hello")
+    expect(messages).to_have_text(["Hello", "Hello0"])
 
-    # Wait for the first callback response to appear
-    expect(page.locator(".message").nth(1)).to_have_text("Hello0", timeout=5000)
-
-    # Send another message while callback is still running
     chat_input.fill("World")
     chat_input.press("Enter")
-
-    # Use longer delays in CI environments
-    wait_time = 2000 if os.getenv('CI') or os.getenv('GITHUB_ACTIONS') else 1000
-    page.wait_for_timeout(wait_time)
-
-    # If not in expected positions, check all messages
-    world_found = False
-    for i in range(4):
-        messages = page.locator(".message")
-        try:
-            expect(messages.nth(i)).to_contain_text("World", timeout=1000)
-            world_found = True
-            break
-        except Exception:
-            # If the message is not found in this position, try the next one
-            continue
-    assert world_found, "Expected to find 'World' message after interruption"
-
-    # Wait for responses to complete
-    page.wait_for_timeout(wait_time)
-
-    # In adaptive mode, the second message interrupts the first callback
-    # So we should have fewer messages than if both callbacks completed fully
-    messages = page.locator(".message")  # Re-query to get final count
-    message_count = messages.count()
-    assert message_count < 8, f"Expected less than 8 messages, got {message_count}"
+    expect(messages).to_have_text(["Hello", "Hello0", "World", "World0"])
+    assert cancelled == ["Hello"]
 
 
 def test_chat_interface_enter_after_button_rebuild(page):
