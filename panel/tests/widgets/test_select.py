@@ -343,15 +343,16 @@ def test_select_clear_groups(groups, document, comm):
 
 
 @pytest.mark.parametrize('widget', [RadioBoxGroup, RadioButtonGroup])
-def test_radio_reorder_options(widget, document, comm):
-    radio = widget(options=['a', 'b'], value='b')
+@pytest.mark.parametrize(('first', 'second'), [('a', 'b'), (1, 2)])
+def test_radio_reorder_options(widget, first, second, document, comm):
+    radio = widget(options=[first, second], value=second)
     model = radio.get_root(document, comm=comm)
 
-    radio.options = ['b', 'a']
-    assert radio.value == 'b'
-    assert model.labels[model.active] == 'b'
+    radio.options = [second, first]
+    assert radio.value == second
+    assert model.labels[model.active] == str(second)
 
-    radio.options = ['a']
+    radio.options = [first]
     assert radio.value is None
     assert model.active is None
 

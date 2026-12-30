@@ -62,8 +62,8 @@ class SelectBase(Widget):
     def labels(self):
         labels = []
         for o in self.options:
-            if type(o) is str:
-                labels.append(o)
+            if type(o) is str or type(o) is int:
+                labels.append(str(o))
             elif isinstance(o, param.Parameterized) and not PARAM_NAME_PATTERN.match(o.name):
                 labels.append(o.name)
             else:
