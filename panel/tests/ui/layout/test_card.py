@@ -108,12 +108,16 @@ def test_card_update_header_classes(page):
 def test_card_update_header_color(page):
     card = Card(title='Heading', header_color='blue')
     serve_component(page, card)
+    header = page.locator('.card-header')
     title = page.get_by_text('Heading')
+    expect(header).to_have_css('color', 'rgb(0, 0, 255)')
     expect(title).to_have_css('color', 'rgb(0, 0, 255)')
 
     card.header_color = 'red'
+    expect(header).to_have_css('color', 'rgb(255, 0, 0)')
     expect(title).to_have_css('color', 'rgb(255, 0, 0)')
     card.header_color = ''
+    expect(header).not_to_have_css('color', 'rgb(255, 0, 0)')
     expect(title).not_to_have_css('color', 'rgb(255, 0, 0)')
 
 
