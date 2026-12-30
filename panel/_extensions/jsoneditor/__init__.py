@@ -42,7 +42,7 @@ class JSONEditor(_BundledJSComponent, Widget):
     mode: t.Literal['tree', 'view', 'form', 'text', 'preview'] = param.Selector(
         default='tree', objects=['tree', 'view', 'form', 'text', 'preview'], doc="""
         Edit the tree, view it read-only, edit values in a form, edit plain
-        JSON text or preview a large document.""")
+        JSON text or preview a large document.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     name = param.String(default='', constant=False, doc="""
         Alias for label.""")
@@ -55,10 +55,10 @@ class JSONEditor(_BundledJSComponent, Widget):
 
     selection: list[dict[str, t.Any]] = param.List(default=[], item_type=dict, doc="""
         Start and end nodes of the selection, each with a path and value,
-        or an empty list when no nodes are selected.""")
+        or an empty list when no nodes are selected.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     templates: list[dict[str, t.Any]] = param.List(item_type=dict, doc="""
-        Templates for inserting objects from the context menu.""")
+        Templates for inserting objects from the context menu.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     value = param.Parameter(default={}, instantiate=True, doc="""
         JSON data to edit.""")

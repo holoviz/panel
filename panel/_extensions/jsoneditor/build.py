@@ -64,7 +64,10 @@ def prepare_bundle(modules: Path, dist: Path) -> None:
         source = source.replace(before, after)
     (vendor / 'panel.js').write_text(source, encoding='utf-8')
 
+    esbuild = check_cli_tool('esbuild')
+    if esbuild is None:
+        raise RuntimeError('esbuild is required to build the JSONEditor bundle.')
     subprocess.run([
-        check_cli_tool('esbuild'), '--bundle', '--format=esm', '--minify',
+        esbuild, '--bundle', '--format=esm', '--minify',
         f'--outfile={dist / "jsoneditor-ajv.js"}',
     ], input=Path(__file__).with_name('ajv.js').read_bytes(), cwd=modules.parent, check=True)
