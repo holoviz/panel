@@ -2352,6 +2352,60 @@ def test_sorted_dynamic_preserves_widgets_and_input(document, comm):
     empty_pane.sort = True
 
 
+def test_reorder_preserves_expanded_subforms_and_input(document, comm):
+    class Nested(param.Parameterized):
+        text = param.String(default="")
+
+    class Form(param.Parameterized):
+        z = param.Parameter(default=None)
+        a = param.Integer(default=1, precedence=2)
+
+    form = Form(z=Nested())
+    pane = Param(form, expand=True, expand_button=True)
+    model = pane.get_root(document, comm)
+    assert len(pane._widget_box.objects) == 4
+    assert len(model.children) == 4
+
+    subpane = pane._widget_box.objects[-1]
+    submodel = model.children[-1]
+    toggle = pane._widgets['z'][1]
+    sub_input = subpane._widgets['text']
+    assert isinstance(subpane, Param)
+    assert toggle.value is True
+    sub_input.value_input = 'draft'
+
+    pane.sort = True
+    assert len(pane._widget_box.objects) == 4
+    assert len(model.children) == 4
+    assert pane._widget_box.objects[1] is pane._widgets['a']
+    assert pane._widget_box.objects[2] is pane._widgets['z']
+    assert pane._widget_box.objects[-1] is subpane
+    assert model.children[-1] is submodel
+    assert subpane._widgets['text'] is sub_input
+    assert sub_input.value_input == 'draft'
+    assert toggle.value is True
+
+    pane.sort = False
+    assert pane._widget_box.objects[1] is pane._widgets['z']
+    assert pane._widget_box.objects[2] is pane._widgets['a']
+    assert pane._widget_box.objects[-1] is subpane
+
+    pane.default_precedence = 3
+    assert len(pane._widget_box.objects) == 4
+    assert len(model.children) == 4
+    assert pane._widget_box.objects[1] is pane._widgets['a']
+    assert pane._widget_box.objects[2] is pane._widgets['z']
+    assert pane._widget_box.objects[-1] is subpane
+    assert model.children[-1] is submodel
+    assert subpane._widgets['text'] is sub_input
+    assert sub_input.value_input == 'draft'
+    assert toggle.value is True
+
+    toggle.value = False
+    assert len(pane._widget_box.objects) == 3
+    assert len(model.children) == 3
+
+
 def test_param_editablerangeslider_with_bounds():
     class Test(param.Parameterized):
         i = param.Range(default=(1, 2), softbounds=(1, 5), bounds=(0, 10))

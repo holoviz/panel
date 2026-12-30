@@ -797,6 +797,12 @@ class Param(Pane):
         for k, widget in self._widgets.items():
             if precedence(k) is None or precedence(k) >= self.display_threshold:
                 widgets.append(widget)
+        if self._expand_layout is self._widget_box:
+            widget_ids = {id(w) for w in self._widgets.values()}
+            widgets.extend(
+                obj for obj in self._widget_box.objects
+                if isinstance(obj, Param) and id(obj) not in widget_ids
+            )
         self._widget_box.objects = widgets
 
     def _rerender_widget(self, p_name):
