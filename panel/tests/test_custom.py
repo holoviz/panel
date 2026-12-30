@@ -774,6 +774,14 @@ def test_esm_reuses_layout_validation_only_at_construction(document, monkeypatch
     assert (8, 10) in calls
 
 
+def test_esm_owner_assertions_see_earlier_constructor_values(document, monkeypatch):
+    model = ESMWithDefaults().get_root(document)
+    prop = model.lookup('class_name').property
+    monkeypatch.setattr(prop, 'assertions', list(prop.assertions))
+    prop.asserts(lambda owner, value: owner.width == 123, 'missing initial width')
+    assert ESMWithDefaults(width=123).get_root(document).width == 123
+
+
 def test_esm_layout_plan_validates_transformed_values(document):
     class Transformed(ESMWithDefaults):
         def _process_param_change(self, params):

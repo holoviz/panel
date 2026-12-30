@@ -113,23 +113,24 @@ def _is_identity_layout_value(model_type: type[Model], name: str, value: str | i
 def _initial_properties(model_type: type[Model]):
     strings = ('name', 'class_name', 'bundle', 'css_bundle', 'esm', 'root_node')
     layout = ('align', 'margin', 'width', 'height', 'min_width', 'min_height', 'max_width', 'max_height')
-    return tuple(
-        (name, name in strings, descriptor.property)
-        for name in (*strings, *layout)
-        if (descriptor := model_type.lookup(name, raises=False)) is not None
-    )
+    descriptors = {name: model_type.lookup(name).property for name in model_type.properties()}
+    scalars = tuple((name, name in strings) for name in (*strings, *layout) if name in descriptors)
+    return descriptors, scalars
 
 
 def _construct_esm_model(model_type: type[Model], properties: dict[str, t.Any]) -> Model:
     if model_type not in (_BkReactiveESM, _BkReactComponent, _BkAnyWidgetComponent) or not validation_on():
         return model_type(**properties)
 
-    # Only these built-in descriptors store immutable scalars unchanged. Keep
-    # instance assertions, containers and model references on Bokeh's path.
+    # Assertions on any property can read earlier constructor arguments.
+    descriptors, scalars = _initial_properties(model_type)
+    if any(prop.assertions for prop in descriptors.values()):
+        return model_type(**properties)
+
     initial = {}
-    for name, string, prop in _initial_properties(model_type):
+    for name, string in scalars:
         value = properties.get(name)
-        if value is None or prop.assertions:
+        if value is None or descriptors[name].alternatives:
             continue
         if string:
             if type(value) is not str:
