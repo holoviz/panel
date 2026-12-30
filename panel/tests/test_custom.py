@@ -1,9 +1,13 @@
 import builtins
 import gc
 import os
+import re
 import sys
 import weakref
 
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import Context, copy_context
+from threading import Event
 from unittest.mock import Mock
 
 import numpy as np
@@ -17,12 +21,18 @@ from bokeh.models import ImportedStyleSheet
 from bokeh.plotting import figure
 from bokeh.protocol import Protocol
 
+import panel.models as models
+
 from panel.config import config
-from panel.custom import PyComponent, ReactComponent, ReactiveESM
+from panel.custom import (
+    PyComponent, ReactComponent, ReactiveESM, _construct_esm_model,
+)
 from panel.io.document import _cleanup_doc
 from panel.io.state import set_curdoc, state
 from panel.layout import Row
+from panel.models.esm import DataEvent
 from panel.pane import Bokeh, Markdown
+from panel.reactive import drop_default_properties
 from panel.util import edit_readonly
 from panel.viewable import Child, Children
 
@@ -757,8 +767,6 @@ def test_reactive_esm_get_model_drops_default_properties(document, comm, monkeyp
 
 
 def test_esm_constructor_omits_defaults_without_mutating_input():
-    from panel.custom import _construct_esm_model
-
     model_type = ESMWithDefaults._bokeh_model
     props = dict(align='auto', esm='', class_name='', width=123, data=ESMWithDefaults._data_model())
     original = props.copy()
@@ -814,18 +822,11 @@ def test_esm_layout_plan_validates_transformed_values(document):
 @pytest.mark.parametrize('name, value', [
     ('class_name', 1), ('class_name', None), ('name', 1), ('bundle', b'x'), ('css_bundle', 1),
     ('esm', 1), ('width', -1), ('width', 'x'), ('width', 1.5), ('width', True),
-    ('min_width', -5), ('max_height', (1,)), ('margin', (1, 2, 3)), ('margin', (1, 'a')),
-    ('margin', 'x'), ('margin', (1, -2)), ('align', 'bogus'), ('align', ('start', 'bogus')),
-    ('align', 1),
+    ('min_width', -5), ('max_height', (1,)), ('margin', ()), ('margin', (1, 2, 3)),
+    ('margin', (1, 'a')), ('margin', 'x'), ('margin', (1, -2)), ('align', 'bogus'),
+    ('align', ('start', 'bogus')), ('align', 1),
 ])
 def test_esm_constructor_shortcut_matches_bokeh_validation(model_name, name, value):
-    import re
-
-    import panel.models as models
-
-    from panel.custom import _construct_esm_model
-    from panel.reactive import drop_default_properties
-
     model_type = getattr(models, model_name)
     props = {'esm': 'export function render() {}', name: value}
 
@@ -841,8 +842,6 @@ def test_esm_constructor_shortcut_matches_bokeh_validation(model_name, name, val
 
 
 def test_esm_bulk_links_preserve_independent_callbacks(document, monkeypatch):
-    from panel.models.esm import DataEvent
-
     left, right = ESMWithDataDefaults(), ESMWithDataDefaults()
     layout = ReactWithChildren(items=[left, right])
     messages = []
@@ -875,6 +874,42 @@ def test_esm_bulk_links_preserve_independent_callbacks(document, monkeypatch):
     assert messages == ['second']
 
 
+@pytest.mark.parametrize('context', [Context, copy_context])
+def test_esm_concurrent_renders_register_independently(document, context):
+    started = Event()
+    resume = Event()
+
+    class Concurrent(ESMWithDefaults):
+        def _get_children(self, *args):
+            if self is first:
+                self.future = pool.submit(context().run, second._get_model, document, root)
+                assert started.wait(timeout=5)
+            else:
+                started.set()
+                assert resume.wait(timeout=5)
+            return super()._get_children(*args)
+
+    root = ReactWithChildren(items=[]).get_root(document)
+    first, second = Concurrent(), Concurrent()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            first_model = first._get_model(document, root)
+        finally:
+            resume.set()
+        second_model = first.future.result(timeout=5)
+
+    for component, model in ((first, first_model), (second, second_model)):
+        assert '_pending_subscriptions' not in vars(model)
+        assert '_pending_subscriptions' not in vars(model.data)
+        model.data.value = 9
+        assert component.value == 9
+        receive = Mock()
+        component.on_msg(receive)
+        event = DataEvent(model, 'received')
+        model._trigger_event(event)
+        receive.assert_called_once_with(event)
+
+
 @pytest.mark.parametrize('method', ['_link_props', '_register_events'])
 def test_esm_registration_honors_instance_override(document, method):
     child = ESMWithDefaults()
@@ -886,8 +921,6 @@ def test_esm_registration_honors_instance_override(document, method):
 
 def test_esm_bulk_registration_uses_each_child_comm(document, comm):
     from pyviz_comms import Comm
-
-    from panel.models.esm import DataEvent
 
     other = Comm()
 
@@ -944,8 +977,6 @@ def test_esm_bulk_registration_preserves_replaced_data_callbacks(document):
 
 
 def test_esm_child_callbacks_available_during_build(document):
-    from panel.models.esm import DataEvent
-
     class ChildWithHook(ESMWithDefaults):
         def _get_model(self, *args, **kwargs):
             model = super()._get_model(*args, **kwargs)
@@ -962,8 +993,6 @@ def test_esm_child_callbacks_available_during_build(document):
 
 
 def test_esm_bulk_registration_does_not_link_embedded_data(document):
-    from panel.models.esm import DataEvent
-
     child = ESMWithDefaults()
     messages = []
     child.on_msg(lambda event: messages.append(event.data))
@@ -985,7 +1014,8 @@ def test_esm_failed_render_finishes_pending_child_links(document):
     with pytest.raises(RuntimeError, match='cannot render'):
         ReactWithChildren(items=[child, Broken()]).get_root(document)
     (model, root), = child._models.values()
-    assert '_esm_subscriptions' not in vars(root)
+    sibling = ESMWithDefaults()._get_model(document, root)
+    assert '_pending_subscriptions' not in vars(sibling)
     assert '_pending_subscriptions' not in vars(model.data)
     model.data.value = 9
     assert child.value == 9
@@ -1168,8 +1198,6 @@ def test_reactive_esm_data_model_syncs_reset_to_default(document, comm):
 
 def test_reactive_esm_children_append_attaches_without_recompute(document, comm, monkeypatch):
     from bokeh.document.models import DocumentModelManager
-
-    from panel.config import config
 
     # Inlining the stylesheets of new children in a notebook replaces
     # models, which does require a recompute.

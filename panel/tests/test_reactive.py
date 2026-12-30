@@ -17,6 +17,9 @@ from bokeh.document import Document
 from bokeh.io.doc import patch_curdoc
 from bokeh.models import Div, ImportedStyleSheet, InlineStyleSheet
 
+import panel.reactive as reactive
+
+from panel.config import config
 from panel.depends import bind, depends
 from panel.io.document import _cleanup_doc
 from panel.io.loading import loading_css
@@ -1366,11 +1369,8 @@ def test_reactive_destroyed_stylesheet_dropped(document, comm):
     # The Document must remain serializable
     document.to_json()
 
+
 def test_reactive_stylesheet_resolution_reuses_static_css(document, monkeypatch):
-    import panel.reactive as reactive
-
-    from panel.config import config
-
     process = unittest.mock.Mock(wraps=reactive.process_raw_css)
     monkeypatch.setattr(reactive, 'process_raw_css', process)
     css = ':host { --test-plan: red; }'

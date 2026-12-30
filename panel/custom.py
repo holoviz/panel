@@ -10,10 +10,13 @@ import pathlib
 import sys
 import textwrap
 import typing as t
+import weakref
 
 from abc import abstractmethod
 from collections import defaultdict
+from contextvars import ContextVar
 from functools import lru_cache, partial
+from threading import get_ident
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
 import param
@@ -79,6 +82,10 @@ _BUNDLE_PATHS: WeakKeyDictionary[type, dict[bool, os.PathLike | None]] = WeakKey
 _ESM_PATHS: WeakKeyDictionary[type, dict[tuple[bool, bool], os.PathLike | None]] = WeakKeyDictionary()
 _RESOURCE_PATHS: WeakKeyDictionary[type, dict[tuple, str]] = WeakKeyDictionary()
 _LINKED_PROPERTIES: WeakKeyDictionary[type, tuple[str, ...]] = WeakKeyDictionary()
+# A copied context must not keep the document alive or share a batch across threads.
+_ESM_SUBSCRIPTIONS: ContextVar[weakref.ref[_ESMSubscriptions] | None] = ContextVar(
+    '_ESM_SUBSCRIPTIONS', default=None
+)
 
 # Dedented ESM sources by path, together with the mtime they were read at.
 _ESM_SOURCES: dict[str, tuple[int, str]] = {}
@@ -215,33 +222,33 @@ class _ESMSubscriptions:
         self.doc = doc
         self.root = root
         self.comm = comm
-        self.groups: defaultdict[tuple[str, ...], list[tuple[t.Any, ...]]] = defaultdict(list)
+        self.thread_id: int | None = get_ident()
+        self.entries: list[tuple[t.Any, ...]] = []
 
     def add(self, component, model, data, properties):
         # Unshadow the non-data descriptors until the batch is registered.
         callbacks = data.__dict__.pop('_callbacks')
         events = model.__dict__.pop('_event_callbacks')
         model.__dict__['_pending_subscriptions'] = data.__dict__['_pending_subscriptions'] = self
-        self.groups[properties].append((component, model, data, callbacks, events))
+        self.entries.append((component, model, data, properties, callbacks, events))
 
     def register(self):
         doc, ref, comm = self.doc, self.root.id, self.comm
-        for properties, group in self.groups.items():
-            for component, model, data, callbacks, events in group:
-                model.__dict__.pop('_pending_subscriptions', None)
-                data.__dict__.pop('_pending_subscriptions', None)
-                # Cleanup or an extension may have replaced either registry during render.
-                if data.__dict__.setdefault('_callbacks', callbacks) is callbacks and properties:
-                    if comm:
-                        change = partial(component._comm_change, doc, ref, comm, None)
-                    else:
-                        change = partial(component._server_change, doc, ref, None)
-                    callbacks.update({name: [change] for name in properties})
-                if '_event_callbacks' not in model.__dict__:
-                    event = partial(component._comm_event if comm else component._server_event, doc)
-                    events.update(dom_event=[event], data_event=[event])
-                    model.__dict__['_event_callbacks'] = events
-        self.groups.clear()
+        entries, self.entries = self.entries, []
+        for component, model, data, properties, callbacks, events in entries:
+            model.__dict__.pop('_pending_subscriptions', None)
+            data.__dict__.pop('_pending_subscriptions', None)
+            # Cleanup or an extension may have replaced either registry during render.
+            if data.__dict__.setdefault('_callbacks', callbacks) is callbacks and properties:
+                if comm:
+                    change = partial(component._comm_change, doc, ref, comm, None)
+                else:
+                    change = partial(component._server_change, doc, ref, None)
+                callbacks.update({name: [change] for name in properties})
+            if '_event_callbacks' not in model.__dict__:
+                event = partial(component._comm_event if comm else component._server_event, doc)
+                events.update(dom_event=[event], data_event=[event])
+                model.__dict__['_event_callbacks'] = events
 
 
 class PyComponent(Viewable, Layoutable):
@@ -853,11 +860,12 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             subscribed_events={*props.get('subscribed_events', ()), *events},
         )
         root = root or model
-        pending: _ESMSubscriptions | None = root.__dict__.get('_esm_subscriptions')
-        outer = pending is None
-        subscriptions = pending or _ESMSubscriptions(doc, root, comm)
-        if outer:
-            root.__dict__['_esm_subscriptions'] = subscriptions
+        pending = _ESM_SUBSCRIPTIONS.get()
+        subscriptions = pending() if pending is not None else None
+        token = None
+        if subscriptions is None or subscriptions.root is not root or subscriptions.thread_id != get_ident():
+            subscriptions = _ESMSubscriptions(doc, root, comm)
+            token = _ESM_SUBSCRIPTIONS.set(weakref.ref(subscriptions))
         try:
             children, _ = self._get_children(model.data, doc, root, model, comm)
             if children:
@@ -882,8 +890,9 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                 self._link_props(data, linked, doc, root, comm)
                 self._register_events(*events, model=model, doc=doc, comm=comm)
         finally:
-            if outer:
-                del root.__dict__['_esm_subscriptions']
+            if token is not None:
+                _ESM_SUBSCRIPTIONS.reset(token)
+                subscriptions.thread_id = None
                 subscriptions.register()
         self._setup_autoreload()
         return model
