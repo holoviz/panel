@@ -930,6 +930,16 @@ def test_trend_plot_y_updates_auto_values(document, comm):
     assert model.value_change == 0.5
 
 
+def test_trend_patch_updates_auto_values(document, comm):
+    trend = Trend(data={'x': [0, 1, 2], 'y': [1., 2., 3.]})
+    model = trend.get_root(document, comm)
+
+    trend.patch({'y': [(2, 6.)]})
+
+    assert model.value == 6.
+    assert model.value_change == 2.
+
+
 def test_trend_stream_updates_auto_values(document, comm):
     pd = pytest.importorskip('pandas')
     trend = Trend(data=pd.DataFrame({'x': [0, 1], 'y': [1., 2.]}))
