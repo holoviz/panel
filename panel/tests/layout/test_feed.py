@@ -7,6 +7,17 @@ def test_feed_init():
     assert feed.scroll
 
 
+def test_feed_clone():
+    feed = Feed('First', height=200)
+    feed.get_root()
+    clone = feed.clone(visible=False)
+
+    assert clone.height == 200
+    assert not clone.visible
+    assert clone.objects == feed.objects
+    assert clone.objects is not feed.objects
+
+
 def test_feed_scroll_false_renders_all():
     """A non-scrolling Feed cannot clip a viewport, so it renders every object
     instead of virtualizing; visible_range is measured against the page viewport

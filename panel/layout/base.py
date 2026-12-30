@@ -584,19 +584,21 @@ class ListLike(param.Parameterized):
         -------
         Cloned layout object
         """
-        if not objects:
-            if 'objects' in params:
-                objects = params.pop('objects')
-            else:
-                objects = self.objects
-        elif 'objects' in params:
+        if objects and 'objects' in params:
             raise ValueError(
                 f"A {type(self).__name__}'s objects should be supplied either "
                 "as arguments or as a keyword, not both."
             )
-        p = dict(self.param.values(), **params)
-        del p['objects']
-        return type(self)(*objects, **p)
+        inherited = self._clone_params(params)
+        inherited.update(params)
+        children = inherited.pop('objects', ())
+        return type(self)(*(objects or children), **inherited)
+
+    def _clone_params(self, overrides: dict[str, t.Any]) -> dict[str, t.Any]:
+        return {
+            k: v for k, v in self.param.values().items()
+            if not k.startswith('_') and not type(self).param[k].readonly
+        }
 
     def append(self, obj: t.Any) -> None:
         """

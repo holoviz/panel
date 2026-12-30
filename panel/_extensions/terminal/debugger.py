@@ -182,6 +182,11 @@ class Debugger(Card):
         self.param['objects'].constant = True
         self.collapsed = True
 
+    def _clone_params(self, overrides):
+        params = super()._clone_params(overrides)
+        del params['objects']
+        return params
+
     def _attach_handler(self):
         for name in self.logger_names:
             logging.getLogger(name).addHandler(self.stream_handler)

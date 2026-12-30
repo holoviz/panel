@@ -41,6 +41,18 @@ def chat_feed():
 @pytest.mark.xdist_group("chat")
 class TestChatFeed:
 
+    def test_clone(self):
+        message = ChatMessage("Hello")
+        feed = ChatFeed(message, header="Chat", help_text="Instructions")
+        clone = feed.clone(visible=False)
+
+        assert not clone.visible
+        assert clone.header == feed.header
+        assert clone[0].object == "Instructions"
+        assert clone.objects[1:] == [message]
+        clone.clear()
+        assert feed.objects[1:] == [message]
+
     def test_init_with_help_text(self):
         chat_feed = ChatFeed(help_text="Instructions")
         message = chat_feed.objects[0]

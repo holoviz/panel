@@ -31,6 +31,22 @@ def test_debugger_constructor(make_debugger, params):
 
 
 @pytest.mark.xdist_group("debugger")
+def test_debugger_clone(make_debugger, request):
+    debugger = make_debugger(level=logging.WARNING)
+    logging.getLogger('panel.callbacks').warning('first')
+    clone = debugger.clone(visible=False)
+    request.addfinalizer(clone._cleanup)
+
+    assert not clone.visible
+    assert clone.level == logging.WARNING
+    assert len(clone) == 2
+    assert clone.terminal is not debugger.terminal
+    assert clone.terminal.output == ''
+    logging.getLogger('panel.callbacks').warning('second')
+    assert 'w: </span>1' in clone.title
+
+
+@pytest.mark.xdist_group("debugger")
 def test_debugger_logging(make_debugger):
     logger = logging.getLogger('panel.callbacks')
     debugger = make_debugger()

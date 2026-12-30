@@ -372,17 +372,17 @@ class ChatFeed(ListPanel):
         elif self.adaptive:
             self._sync_when_busy()
 
+        self._help_message = None
         if self.help_text:
-            self.objects = [
-                self._message_type(
-                    self.help_text,
-                    user="Help",
-                    show_edit_icon=False,
-                    show_copy_icon=False,
-                    show_reaction_icons=False,
-                    **message_params
-                ), *self.objects
-            ]
+            self._help_message = self._message_type(
+                self.help_text,
+                user="Help",
+                show_edit_icon=False,
+                show_copy_icon=False,
+                show_reaction_icons=False,
+                **message_params
+            )
+            self.objects = [self._help_message, *self.objects]
 
         # instantiate the card's column
         linked_params = dict(
@@ -440,6 +440,13 @@ class ChatFeed(ListPanel):
 
         # handle async callbacks using this trick
         self.param.watch(self._prepare_response, '_callback_trigger')
+
+    def _clone_params(self, overrides):
+        params = super()._clone_params(overrides)
+        del params["queued"]
+        if self.objects and self.objects[0] is self._help_message:
+            params["objects"] = self.objects[1:]
+        return params
 
     @param.depends("adaptive", watch=True)
     def _sync_when_busy(self):
