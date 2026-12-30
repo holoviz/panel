@@ -580,6 +580,69 @@ def test_bokeh_pane_clearing_object_releases_old_figure(document, comm, pane_kwa
     row._cleanup(root)
 
 
+def test_bokeh_pane_retires_override_snapshots_across_cycles(document, comm):
+    div = Div(text='hi', width=320)
+    pane = Bokeh(div)
+    pn.Row(pane).get_root(document, comm=comm)
+
+    pane.width = 220
+    assert div.width == 220
+    pane.width = None
+    assert div.width == 320
+    assert 'width' not in pane._orig_props
+
+    div.width = 480
+    pane.visible = False
+    assert pane.width == 480
+
+    pane.width = 220
+    assert div.width == 220
+    pane.width = None
+    assert div.width == 480
+    assert div.min_width is None
+
+
+def test_bokeh_pane_recomputes_derived_minima_on_reset_and_mode_change(document, comm):
+    div = Div(text='hi')
+    pane = Bokeh(div, width=200)
+    pn.Row(pane).get_root(document, comm=comm)
+    assert div.min_width == 200
+
+    pane.min_width = 10
+    assert div.min_width == 10
+    pane.min_width = None
+    assert div.min_width == 200
+
+    pane.width = None
+    assert div.width is None
+    assert div.min_width is None
+
+    div2 = Div(text='mode')
+    pane2 = Bokeh(div2)
+    pn.Row(pane2).get_root(document, comm=comm)
+
+    pane2.sizing_mode = 'stretch_width'
+    assert div2.min_width == 0
+    assert div2.min_height is None
+
+    pane2.sizing_mode = 'stretch_height'
+    assert div2.min_width is None
+    assert div2.min_height == 0
+
+    pane2.sizing_mode = 'stretch_both'
+    assert div2.min_width == 0
+    assert div2.min_height == 0
+
+    pane2.sizing_mode = 'fixed'
+    assert div2.min_width is None
+    assert div2.min_height is None
+
+    pane2.sizing_mode = None
+    assert div2.sizing_mode is None
+    assert div2.min_width is None
+    assert div2.min_height is None
+
+
 @mpl_available
 def test_get_matplotlib_pane_type():
     assert PaneBase.get_pane_type(mpl_figure()) is Matplotlib

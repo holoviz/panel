@@ -115,6 +115,9 @@ class Bokeh(Pane):
     _synced_layout_params: t.ClassVar[tuple[str, ...]] = tuple(
         p for p in Layoutable.param if p not in ('design', 'name')
     )
+    _min_affecting_params: t.ClassVar[frozenset[str]] = frozenset({
+        'width', 'height', 'min_width', 'min_height', 'sizing_mode'
+    })
 
     # Whether layout properties are being synced from the Bokeh model
     # rather than set by the user
@@ -304,17 +307,66 @@ class Bokeh(Pane):
         self._overrides = overrides
         return removed
 
+    def _recompute_derived_minima(
+        self, props: dict[str, t.Any], model: Model,
+        touched: set[str], restored_names: set[str]
+    ) -> None:
+        if touched.isdisjoint(self._min_affecting_params):
+            return
+        if 'sizing_mode' in self._overrides:
+            eff_sm = props.get('sizing_mode', self.sizing_mode)
+        elif 'sizing_mode' in props:
+            eff_sm = props['sizing_mode']
+        elif 'sizing_mode' in self._orig_props:
+            eff_sm = self._orig_props['sizing_mode']
+        else:
+            eff_sm = self._effective_model_prop(model, 'sizing_mode')
+
+        for dim, min_dim in (('width', 'min_width'), ('height', 'min_height')):
+            if min_dim in self._overrides:
+                self._derived_overrides.discard(min_dim)
+                continue
+            orig_min = (
+                self._copy_prop(self._orig_props[min_dim])
+                if min_dim in self._orig_props
+                else self._effective_model_prop(model, min_dim)
+            )
+            derived = False
+            derived_val = None
+            if orig_min is None:
+                if (
+                    'sizing_mode' in self._overrides
+                    and eff_sm is not None
+                    and (dim in eff_sm or 'both' in eff_sm)
+                ):
+                    derived = True
+                    derived_val = 0
+                elif (
+                    dim in self._overrides
+                    and eff_sm is None
+                    and (dim_val := props.get(dim, getattr(self, dim))) is not None
+                ):
+                    derived = True
+                    derived_val = dim_val
+            if derived:
+                self._record_orig_prop(model, min_dim)
+                self._derived_overrides.add(min_dim)
+                props[min_dim] = derived_val
+            elif min_dim in self._derived_overrides or min_dim in restored_names:
+                props[min_dim] = orig_min
+                self._derived_overrides.discard(min_dim)
+                self._orig_props.pop(min_dim, None)
+            else:
+                props.pop(min_dim, None)
+
     def _compute_override_props(
-        self, applied: dict[str, t.Any], model: Model | None, doc: Document | None
+        self, applied: dict[str, t.Any], model: Model | None, doc: Document | None,
+        *, recompute_minima: bool = True
     ) -> dict[str, t.Any]:
-        orig_min_width = orig_min_height = orig_sizing_mode = None
         if model is not None:
             self._reset_orig_props(model)
             for k in applied:
                 self._record_orig_prop(model, k)
-            orig_min_width = self._orig_props.get('min_width', getattr(model, 'min_width', None))
-            orig_min_height = self._orig_props.get('min_height', getattr(model, 'min_height', None))
-            orig_sizing_mode = self._orig_props.get('sizing_mode', getattr(model, 'sizing_mode', None))
 
         changes = dict(applied)
         if 'design' in changes or not changes.keys().isdisjoint(self._stylesheet_params):
@@ -325,32 +377,8 @@ class Bokeh(Pane):
                     changes['stylesheets'] = params['stylesheets'] + changes['stylesheets']
 
         props = self._process_param_change(changes)
-        if model is not None:
-            eff_sm = (
-                applied['sizing_mode'] if 'sizing_mode' in applied
-                else self.sizing_mode if 'sizing_mode' in self._overrides
-                else orig_sizing_mode
-            )
-            for dim, min_dim, orig_min in (
-                ('width', 'min_width', orig_min_width),
-                ('height', 'min_height', orig_min_height),
-            ):
-                if min_dim in applied:
-                    self._derived_overrides.discard(min_dim)
-                    continue
-                if min_dim not in props:
-                    continue
-                eff_min = getattr(self, min_dim) if min_dim in self._overrides else orig_min
-                sm_derives = (
-                    'sizing_mode' in applied and eff_sm is not None
-                    and (dim in eff_sm or 'both' in eff_sm)
-                )
-                dim_derives = dim in applied and eff_sm is None
-                if eff_min is not None or not (sm_derives or dim_derives):
-                    props.pop(min_dim)
-                else:
-                    self._record_orig_prop(model, min_dim)
-                    self._derived_overrides.add(min_dim)
+        if model is not None and recompute_minima:
+            self._recompute_derived_minima(props, model, set(applied), set())
         return props
 
     def _update_properties(
@@ -359,40 +387,33 @@ class Bokeh(Pane):
         applied: dict[str, t.Any] = {}
         restored: list[param.parameterized.Event] = []
         for event in events:
-            if (
-                event.name in self._overrides
-                or event.name in ('css_classes', 'visible', 'design')
-            ):
+            if event.name in self._overrides or event.name == 'design':
                 applied[event.name] = event.new
             else:
                 restored.append(event)
 
         model = self.object
-        props = self._compute_override_props(applied, model, doc) if applied else {}
+        props = (
+            self._compute_override_props(applied, model, doc, recompute_minima=False)
+            if applied else {}
+        )
+        restored_names: set[str] = set()
         if restored:
             if model is not None:
                 self._reset_orig_props(model)
             for event in restored:
                 k = event.name
-                props[k] = self._copy_prop(self._orig_props[k]) if k in self._orig_props else event.new
-                for dim, min_dim in (('width', 'min_width'), ('height', 'min_height')):
-                    if (
-                        k in (dim, 'sizing_mode')
-                        and min_dim in self._derived_overrides
-                        and min_dim not in self._overrides
-                        and min_dim not in props
-                    ):
-                        eff_sm = (
-                            self.sizing_mode if 'sizing_mode' in self._overrides
-                            else self._orig_props.get('sizing_mode', getattr(model, 'sizing_mode', None))
-                        )
-                        if 'sizing_mode' in self._overrides and eff_sm and (dim in eff_sm or 'both' in eff_sm):
-                            props[min_dim] = 0
-                        elif dim in self._overrides and eff_sm is None:
-                            props[min_dim] = getattr(self, dim)
-                        else:
-                            props[min_dim] = self._copy_prop(self._orig_props.get(min_dim))
-                            self._derived_overrides.discard(min_dim)
+                restored_names.add(k)
+                if k in ('min_width', 'min_height') and model is not None:
+                    continue
+                if k in self._orig_props:
+                    props[k] = self._copy_prop(self._orig_props.pop(k))
+                else:
+                    props[k] = event.new
+        if model is not None:
+            self._recompute_derived_minima(
+                props, model, set(applied) | restored_names, restored_names
+            )
         return props
 
     def _is_compatible_prop(self, name: str, value: t.Any) -> bool:
