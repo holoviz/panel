@@ -536,6 +536,7 @@ class Perspective(_BundledJSComponent, Pane, ReactiveData):
         with param.discard_events(self):
             self._schema = schema
         props["data"].source = ColumnDataSource(data=self._data)
+        props["data"].source.selected.indices = self.selection
         props["data"].schema = schema
         props["_data_aliases"] = [
             "aggregates", "columns", "columns_config", "editable", "expressions",
