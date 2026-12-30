@@ -191,7 +191,7 @@ jobs:
       matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
     env:
       ENV: ${{ matrix.environment }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: holoviz-dev/holoviz_tasks/pixi-install@11eb638302f76ec64217e2eeddfb11df1f788b54 # v1.0.2
         with:
