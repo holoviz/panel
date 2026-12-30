@@ -193,7 +193,6 @@ def test_tabulator_no_console_error(page, df_mixed):
     assert [msg for msg in msgs if msg.type == 'error' and 'favicon' not in msg.location['url']] == []
 
 
-@pytest.mark.internet
 def test_tabulator_with_loading_ipywidgets_no_console_error(page, df_mixed):
 
     def app():
@@ -206,7 +205,6 @@ def test_tabulator_with_loading_ipywidgets_no_console_error(page, df_mixed):
     assert [msg for msg in msgs if msg.type == 'error' and 'favicon' not in msg.location['url']] == []
 
 
-@pytest.mark.internet
 def test_tabulator_default(page, df_mixed, df_mixed_as_string):
     nrows, ncols = df_mixed.shape
     widget = Tabulator(df_mixed)
@@ -248,7 +246,6 @@ def test_tabulator_default(page, df_mixed, df_mixed_as_string):
         assert cols.nth(i).get_attribute('aria-sort') == 'none'
 
 
-@pytest.mark.internet
 def test_tabulator_value_changed(page, df_mixed):
     widget = Tabulator(df_mixed)
 
@@ -264,7 +261,6 @@ def test_tabulator_value_changed(page, df_mixed):
     expect(page.locator('text="AA"')).to_have_count(1)
 
 
-@pytest.mark.internet
 def test_tabulator_disabled(page, df_mixed):
     widget = Tabulator(df_mixed, disabled=True)
 
@@ -2425,10 +2421,17 @@ def test_tabulator_content_embed_remote_pagination(page):
     )
 
     serve_component(page, widget)
+    page.evaluate("""() => {
+      const view = Object.values(Bokeh.index)[0]
+      view.model.source.properties.data.change.connect(() => {
+        queueMicrotask(() => { window.rowLabel = view.get_child(0).label })
+      })
+    }""")
 
     page.locator('.tabulator-page', has_text='Next').click()
     cells = page.locator('.tabulator-cell[tabulator-field="a"]')
     expect(cells).to_have_text(['2', '3'])
+    assert page.evaluate('window.rowLabel') == 'Row 2'
     page.locator('.tabulator-cell.pnx-expand').first.click()
     page.locator('.row-content button').click()
 
@@ -3472,7 +3475,6 @@ def test_tabulator_editor_datetime_nan(page, df_mixed):
     wait_until(lambda: len(events) == 0, page)
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('col', ['index', 'int', 'float', 'str', 'date', 'datetime'])
 @pytest.mark.parametrize('dir', ['ascending', 'descending'])
 def test_tabulator_sorters_on_init(page, df_mixed, col, dir):
@@ -3948,7 +3950,6 @@ def test_tabulator_edit_event_and_header_filters_same_column_pagination(page, pa
     assert len(widget.current_view) == 4
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('sorter', ['sorter', 'no_sorter'])
 @pytest.mark.parametrize('python_filter', ['python_filter', 'no_python_filter'])
 @pytest.mark.parametrize('header_filter', ['header_filter', 'no_header_filter'])
@@ -3999,10 +4000,7 @@ def test_tabulator_edit_event_integrations(page, sorter, python_filter, header_f
 
     if header_filter == 'header_filter':
         str_header = page.locator('input[type="search"]')
-        str_header.click()
-        str_header.fill(header_filter_val)
-        str_header.press('Enter')
-        wait_until(lambda: len(widget.filters) == 1, page)
+        apply_header_filter(page, widget, str_header, header_filter_val)
 
     if pagination != 'no_pagination' and sorter == 'no_sorter':
         page.locator('text="Last"').click()
@@ -4010,7 +4008,6 @@ def test_tabulator_edit_event_integrations(page, sorter, python_filter, header_f
 
     wait_for_data_synced(page, widget)
 
-    # Change the cell concent
     cell = page.locator(f'text="{target_val}"')
     cell.click()
     editable_cell = page.locator('input[type="text"]')
@@ -4032,7 +4029,6 @@ def test_tabulator_edit_event_integrations(page, sorter, python_filter, header_f
     pd.testing.assert_frame_equal(widget.current_view, expected_current_view)
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('sorter', ['sorter', 'no_sorter'])
 @pytest.mark.parametrize('python_filter', ['python_filter', 'no_python_filter'])
 @pytest.mark.parametrize('header_filter', ['header_filter', 'no_header_filter'])
@@ -4081,14 +4077,10 @@ def test_tabulator_click_event_selection_integrations(page, sorter, python_filte
 
     if header_filter == 'header_filter':
         str_header = page.locator('input[type="search"]')
-        str_header.click()
-        str_header.fill(header_filter_val)
-        str_header.press('Enter')
-        wait_until(lambda: len(widget.filters) == 1, page)
+        apply_header_filter(page, widget, str_header, header_filter_val)
 
     if pagination != 'no_pagination' and sorter == 'no_sorter':
         page.locator('text="Last"').click()
-        page.wait_for_timeout(200)
 
     # Click on the cell
     cell = page.locator(f'text="{target_val}"')
@@ -4455,7 +4447,6 @@ def test_tabulator_sort_algorithm_no_show_index(page):
     assert values[1] == (target_col, target_index, target_val)
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize(
     ('col', 'vals'),
     (
@@ -4667,7 +4658,6 @@ def test_tabulator_local_pagination_auto_page_size_last_button(page):
     expect(page.locator('.tabulator-row').last).to_contain_text(str(df['value'].iloc[-1]))
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('pagination', ['local', 'remote', None])
 def test_selection_indices_on_paginated_and_filtered_data(page, df_strings, pagination):
     tbl = Tabulator(
@@ -4717,7 +4707,6 @@ def test_selection_indices_on_paginated_and_filtered_data(page, df_strings, pagi
     wait_until(lambda: tbl.selection == [8], page)
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('pagination', ['local', 'remote', None])
 def test_selection_indices_on_paginated_sorted_and_filtered_data(page, df_strings, pagination):
     tbl = Tabulator(
@@ -4777,7 +4766,6 @@ def test_selection_indices_on_paginated_sorted_and_filtered_data(page, df_string
     wait_until(lambda: tbl.selection == [7], page)
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('pagination', ['remote', 'local', None])
 def test_range_selection_on_sorted_data_downward(page, pagination):
     df = pd.DataFrame({'a': [1, 3, 2, 4, 5, 6, 7, 8, 9], 'b': [6, 5, 6, 7, 7, 7, 7, 7, 7]})
@@ -4798,7 +4786,6 @@ def test_range_selection_on_sorted_data_downward(page, pagination):
     wait_until(lambda: table.selection == [0, 2], page)
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('pagination', ['remote', 'local', None])
 def test_range_selection_on_sorted_data_upward(page, pagination):
     df = pd.DataFrame({'a': [1, 3, 2, 4, 5, 6, 7, 8, 9], 'b': [6, 5, 6, 7, 7, 7, 7, 7, 7]})
@@ -4876,7 +4863,6 @@ class Test_RemotePagination:
 class Test_RemotePagination_Selection(Test_RemotePagination):
     selectable = True
 
-    @pytest.mark.internet
     def test_one_item_first_page(self, page):
         rows = self.get_rows(page)
 
@@ -4887,7 +4873,6 @@ class Test_RemotePagination_Selection(Test_RemotePagination):
             rows.nth(0).click()
         self.check_selected(page, [])
 
-    @pytest.mark.internet
     def test_one_item_first_page_and_then_another(self, page):
         rows = self.get_rows(page)
 
@@ -4897,7 +4882,6 @@ class Test_RemotePagination_Selection(Test_RemotePagination):
         rows.nth(1).click()
         self.check_selected(page, [1])
 
-    @pytest.mark.internet
     def test_two_items_first_page(self, page):
         rows = self.get_rows(page)
 
@@ -4908,7 +4892,6 @@ class Test_RemotePagination_Selection(Test_RemotePagination):
             rows.nth(1).click()
         self.check_selected(page, [0, 1])
 
-    @pytest.mark.internet
     def test_one_item_first_page_goto_second_page(self, page):
         rows = self.get_rows(page)
 
@@ -4921,7 +4904,6 @@ class Test_RemotePagination_Selection(Test_RemotePagination):
         self.goto_page(page, 1)
         self.check_selected(page, [0], 1)
 
-    @pytest.mark.internet
     def test_one_item_both_pages_python(self, page):
         self.widget.selection = [0, 10]
         self.check_selected(page, [0, 10], 1)
@@ -4950,7 +4932,6 @@ class Test_RemotePagination_Selection(Test_RemotePagination):
         rows.nth(0).click()
         self.check_selected(page, [10], 1)
 
-    @pytest.mark.internet
     @pytest.mark.parametrize("selection", (0, 10), ids=["page1", "page2"])
     def test_sorting(self, page, selection):
         self.widget.selection = [selection]
@@ -4968,7 +4949,6 @@ class Test_RemotePagination_Selection(Test_RemotePagination):
         self.click_sorting(page)
         self.check_selected(page, [selection], int(selection == 0))
 
-    @pytest.mark.internet
     @pytest.mark.parametrize("selection", (0, 10), ids=["page1", "page2"])
     def test_filtering(self, page, selection):
         self.widget.selection = [selection]
@@ -5366,7 +5346,6 @@ def test_tabulator_hierarchical_mixed_index_labels(page):
     expect(children.nth(1).locator(".tabulator-cell[tabulator-field='sub']")).to_have_text("2")
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize("aggs", [
     {"region": "min", "gender": "max"},
     {"region": "min", "gender": {"salary": "max", "date_joined": "max"}},
@@ -6186,6 +6165,7 @@ def test_tabulator_scrolled_x_class(page):
     widget = Tabulator(df, width=300)
 
     serve_component(page, widget)
+    wait_for_table(page)
 
     table = page.locator('.pnx-tabulator')
     expect(table).not_to_have_class(re.compile('pnx-scrolled-x'))
@@ -6196,6 +6176,8 @@ def test_tabulator_scrolled_x_class(page):
 
     widget.theme_classes = ['compact']
     expect(table).to_have_class(re.compile('compact'))
+    wait_for_table(page)
+    expect(holder).to_have_js_property('scrollLeft', 200)
     expect(table).to_have_class(re.compile('pnx-scrolled-x'))
 
     holder.evaluate('el => { el.scrollLeft = 0 }')

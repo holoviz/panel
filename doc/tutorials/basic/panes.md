@@ -20,7 +20,7 @@ When we ask you to *run the code* in the sections below, you may either execute 
 
 ```{pyodide}
 import panel as pn
-pn.extension("echarts", "plotly", "vega")
+pn.extension("plotly", "vega")
 ```
 
 ## Display Strings
@@ -149,7 +149,7 @@ Run the code below.
 ```{pyodide}
 import panel as pn
 
-pn.extension("echarts")
+pn.extension()
 
 config = {
     'title': {
@@ -168,12 +168,6 @@ config = {
 }
 pn.ui.ECharts(config, height=400, sizing_mode="stretch_width").servable()
 ```
-
-:::{note}
-We must add `"echarts"` as an argument to `pn.extension` in the example to load the ECharts Javascript dependencies in the browser.
-
-If we forget to add `"echarts"` to `pn.extension`, then the ECharts figure might not display.
-:::
 
 ::::
 
