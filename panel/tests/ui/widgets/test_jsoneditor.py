@@ -135,6 +135,18 @@ def test_json_editor_text_cursor(page):
     expect(area).to_have_js_property('selectionStart', 6)
 
 
+def test_json_editor_disable_incomplete_text(page):
+    editor = JSONEditor(mode='text', value={'a': 1}, height=300)
+    serve_component(page, editor)
+    area = page.locator('textarea.jsoneditor-text')
+    area.fill('{"a":')
+    editor.disabled = True
+    expect(page.locator('.jsoneditor-number')).to_have_text('1')
+    editor.disabled = False
+    expect(area).to_have_value('{"a":')
+    assert editor.value == {'a': 1}
+
+
 def test_json_editor_tree_cursor(page):
     editor = JSONEditor(value={'a': 'edit', 'b': 0}, height=300)
     serve_component(page, editor)
@@ -258,6 +270,33 @@ def test_json_editor_keyboard(page, host):
     expect(menu).to_be_focused()
     if host == 'modal':
         assert app.open
+
+
+def test_json_editor_disable_with_menu_open(page):
+    editor = JSONEditor(value={'color': '#abcdef'}, height=420)
+    serve_component(page, editor)
+    page.locator('button.jsoneditor-contextmenu-button').last.click()
+    menu = page.locator('.jsoneditor-contextmenu')
+    expect(menu).to_be_visible()
+    editor.disabled = True
+    expect(menu).to_have_count(0)
+    editor.disabled = False
+    page.locator('.jsoneditor-color:not(.jsoneditor-color-readonly)').click()
+    picker = page.locator('.picker_wrapper')
+    expect(picker).to_be_visible()
+    editor.disabled = True
+    expect(picker).to_have_count(0)
+
+
+def test_json_editor_remove_popup(page):
+    editor = JSONEditor(value=[2, 1], width=500, height=300)
+    layout = pn.Column(editor)
+    serve_component(page, layout)
+    page.locator('button.jsoneditor-sort').click()
+    expect(page.locator('.jsoneditor-modal')).to_be_visible()
+    layout.clear()
+    expect(page.locator('.jsoneditor-modal')).to_have_count(0)
+    expect(page.locator('body')).not_to_have_css('overflow', 'hidden')
 
 
 def test_json_editor_dark(page):

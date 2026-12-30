@@ -15,6 +15,7 @@ function colorPicker(parent, color, onChange) {
   })
   picker.show()
   parent.querySelector("input").focus()
+  return picker
 }
 
 function update(editor, value) {
@@ -39,12 +40,13 @@ export function render({model, el, view}) {
   cleanup.get(view)?.()
   // The library reserves .jsoneditor for its own frame.
   el.classList.replace("jsoneditor", "jsoneditor-container")
+  let draft, picker
   let editing = false
   let removed = false
   const mode = () => model.disabled ? "view" : model.mode
   const editor = new JSONEditor(el, {
     mode: mode(), modalAnchor: el, popupAnchor: el, templates: model.templates,
-    onColorPicker: colorPicker,
+    onColorPicker(...args) { picker = colorPicker(...args) },
     onSelectionChange(start, end) {
       if (!removed) model.selection = start ? [start, end] : []
     },
@@ -54,9 +56,10 @@ export function render({model, el, view}) {
       try {
         value = JSON.parse(text)
       } catch {
-        // Incomplete JSON stays in the text editor until the edit is valid.
+        draft = text
         return
       }
+      draft = undefined
       editing = true
       try {
         model.value = value
@@ -94,8 +97,21 @@ export function render({model, el, view}) {
     }
   }
 
+  function dismiss() {
+    el.querySelector(".jsoneditor-modal .pico-close")?.click()
+    picker?.closeHandler()
+    picker = null
+    for (const anchor of el.querySelectorAll(".jsoneditor-anchor")) anchor.destroy()
+  }
   function changeMode() {
-    editor.setMode(mode())
+    const next = mode()
+    if (editor.getMode() === next) return
+    dismiss()
+    // setMode parses the current text, which may be an unfinished edit.
+    if (draft != null && editor.getMode() === "text") editor.set(model.value)
+    editor.setMode(next)
+    if (draft != null && next === "text") editor.setText(draft)
+    if (model.selection.length) model.selection = []
     controls()
   }
   function keydown(event) {
@@ -107,14 +123,18 @@ export function render({model, el, view}) {
   function dispose() {
     el.removeEventListener("keydown", keydown)
     removed = true
-    el.querySelector(".jsoneditor-modal .pico-close")?.click()
+    dismiss()
     editor.destroy()
     cleanup.delete(view)
   }
   el.addEventListener("keydown", keydown)
   controls()
   validate()
-  model.on("value", () => { if (!editing) update(editor, model.value) })
+  model.on("value", () => {
+    if (editing) return
+    draft = undefined
+    update(editor, model.value)
+  })
   model.on(["menu", "search"], controls)
   model.on(["mode", "disabled"], changeMode)
   model.on("templates", () => { editor.options.templates = model.templates })
