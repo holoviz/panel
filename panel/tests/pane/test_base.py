@@ -362,23 +362,3 @@ def test_scheduled_pane_update_after_session_destroyed(document, comm):
     pane._update_object(ref, document, root, parent, comm)
 
     assert ref not in pane._models
-
-
-@pytest.mark.parametrize(('pane_cls', 'obj'), [
-    (pn.pane.Markdown, 'Hello'),
-    (pn.pane.HTML, '<p>Hello</p>'),
-    (pn.pane.Str, 'Hello'),
-    (pn.pane.PNG, 'https://assets.holoviz.org/panel/samples/png_sample.png'),
-    (pn.pane.SVG, '<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
-    (pn.pane.JSON, {'a': 1}),
-])
-def test_pane_stylesheets_update(pane_cls, obj, document, comm):
-    pane = pane_cls(obj)
-    model = pane.get_root(document, comm)
-
-    rule = ':host {color: red;}'
-    pane.stylesheets = [rule]
-    assert rule in model.stylesheets
-
-    pane.stylesheets = []
-    assert rule not in model.stylesheets

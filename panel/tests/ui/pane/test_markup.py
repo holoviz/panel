@@ -636,17 +636,3 @@ def test_markdown_renderer_and_options_update(page):
 
     pane.renderer = 'markdown'
     expect(page.locator('.header-anchor')).to_have_count(0)
-
-
-def test_markdown_stylesheets_update(page):
-    pane = Markdown('Hello')
-    serve_component(page, pane)
-
-    text = page.locator('.markdown p')
-    expect(text).to_have_text('Hello')
-
-    pane.stylesheets = [':host { color: rgb(255, 0, 0) !important; }']
-    expect(text).to_have_css('color', 'rgb(255, 0, 0)')
-
-    pane.stylesheets = []
-    expect(text).not_to_have_css('color', 'rgb(255, 0, 0)')

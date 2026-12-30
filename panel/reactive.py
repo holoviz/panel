@@ -423,9 +423,9 @@ class Syncable(Renderable):
                 properties['min_width'] = 0
             if sm and ('height' in sm or 'both' in sm) and self.min_height is None:
                 properties['min_height'] = 0
-        if 'width' in properties and self.sizing_mode is None and properties.get('min_width', self.min_width) is None:
+        if 'width' in properties and self.sizing_mode is None:
             properties['min_width'] = properties['width']
-        if 'height' in properties and self.sizing_mode is None and properties.get('min_height', self.min_height) is None:
+        if 'height' in properties and self.sizing_mode is None:
             properties['min_height'] = properties['height']
         if 'stylesheets' in properties:
             from .config import config
@@ -1055,7 +1055,7 @@ class Reactive(Syncable, Viewable):
 
     # Parameters rendered into the model's stylesheets, so a change to
     # any of them has to resend the design's stylesheets too
-    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'design')
+    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets',)
 
     __abstract = True
 
@@ -1177,12 +1177,11 @@ class Reactive(Syncable, Viewable):
 
     def _update_properties(self, *events: param.parameterized.Event, doc: Document) -> dict[str, t.Any]:
         changes = {event.name: event.new for event in events}
-        if 'design' in changes or not changes.keys().isdisjoint(self._stylesheet_params):
-            changes.setdefault('stylesheets', list(self.stylesheets))
-            if design := self._design:
-                params, _ = design.params(self, doc)
-                if 'stylesheets' in params:
-                    changes['stylesheets'] = params['stylesheets'] + changes['stylesheets']
+        if not changes.keys().isdisjoint(self._stylesheet_params) and (design := self._design):
+            changes.setdefault('stylesheets', self.stylesheets)
+            params, _ = design.params(self, doc)
+            if 'stylesheets' in params:
+                changes['stylesheets'] = params['stylesheets'] + changes['stylesheets']
         return self._process_param_change(changes)
 
     #----------------------------------------------------------------

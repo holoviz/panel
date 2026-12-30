@@ -420,16 +420,12 @@ class Pane(PaneBase, Reactive):
 
     @property
     def _linkable_params(self) -> list[str]:
-        return [
-            p for p in self._synced_params
-            if self._property_mapping.get(p, False) is not None
-            and p not in ('design', 'stylesheets')
-        ]
+        return [p for p in self._synced_params if self._property_mapping.get(p, False) is not None]
 
     @property
     def _synced_params(self) -> list[str]:
         ignored_params = [
-            'name', 'default_layout', 'loading'
+            'name', 'default_layout', 'loading', 'stylesheets'
         ] + self._rerender_params
         return [p for p in self.param if p not in ignored_params and not p.startswith('_')]
 
@@ -788,10 +784,6 @@ class ReplacementPane(Pane):
         super().__init__(object, **params)
         self._run = 0
         self._internal = True
-        self._layout_overrides: set[str] = {
-            p for p in self._explicit_layout_params
-            if p not in ('design', 'name')
-        }
         # The placeholder pane is created on demand (see _init_placeholder)
         # since most panes replace it with the real content immediately.
         self._inner_layout = Column(**{k: v for k, v in params.items() if k in Column.param})
@@ -850,14 +842,6 @@ class ReplacementPane(Pane):
         self._init_placeholder()
         updates = {}
         for event in events:
-            if event.name not in ('design', 'name'):
-                if (
-                    event.new == self.param[event.name].default
-                    and event.name not in ('visible', 'css_classes')
-                ):
-                    self._layout_overrides.discard(event.name)
-                else:
-                    self._layout_overrides.add(event.name)
             value = event.new
             if event.name in ('css_classes', 'stylesheets'):
                 value = [
@@ -1003,11 +987,7 @@ class ReplacementPane(Pane):
         return pane, internal
 
     def _update_inner(self, new_object: t.Any, run: int | None = None) -> None:
-        kwargs = {
-            p: getattr(self, p) for p in self.param
-            if p not in Layoutable.param or p in ('design', 'name') or p in self._layout_overrides
-        }
-        kwargs.update(self._kwargs)
+        kwargs = dict({p: getattr(self, p) for p in self.param}, **self._kwargs)
         del kwargs['object']
         # Forwarding an unset design would opt the inner pane out of the
         # configured design, so only an explicit opt-out is forwarded.
@@ -1034,21 +1014,6 @@ class ReplacementPane(Pane):
                     self._pane = new_pane
                     self._internal = internal
                     self._inner_layout[:] = [new_pane]
-
-    def clone(self: T, object: t.Any | None = None, **params) -> T:
-        inherited = {
-            k: v for k, v in get_params_to_inherit(self).items()
-            if k not in Layoutable.param or k == 'design'
-        }
-        for k in self._layout_overrides:
-            v = getattr(self, k)
-            inherited[k] = list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v
-        inherited.update(self._kwargs)
-        params = dict(inherited, **params)
-        old_object = params.pop('object', None)
-        if object is None:
-            object = old_object
-        return type(self)(object, **params)
 
     def _cleanup(self, root: Model | None = None) -> None:
         self._inner_layout._cleanup(root)

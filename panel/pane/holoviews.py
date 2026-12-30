@@ -26,7 +26,7 @@ from ..layout import (
     Column, HSpacer, ListLike, Row, WidgetBox,
 )
 from ..util import thread_local_flag
-from ..util.parameters import get_params_to_inherit, watch_weakly
+from ..util.parameters import watch_weakly
 from ..viewable import Layoutable, Viewable, _added_subtrees
 from ..widgets import (
     DatetimeInput, DiscreteSlider, EditableFloatSlider, EditableIntSlider,
@@ -210,8 +210,8 @@ class HoloViews(Pane):
         self._widget_container = []
         self._plots = {}
         self._overrides = [
-            p for p in self._explicit_layout_params
-            if p not in ('design', 'name')
+            p for p, v in params.items()
+            if p in Layoutable.param and v != self.param[p].default
         ]
         sync_params = [p for p in Layoutable.param if p != 'name' and p not in self._skip_layoutable]
         self._internal_callbacks.extend([
@@ -222,23 +222,7 @@ class HoloViews(Pane):
         self._update_widgets()
         self._initialized = True
 
-    def clone(self, object: t.Any | None = None, **params):
-        inherited = {
-            k: v for k, v in get_params_to_inherit(self).items()
-            if k not in Layoutable.param or k == 'design'
-        }
-        for k in self._overrides:
-            v = getattr(self, k)
-            inherited[k] = list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v
-        params = dict(inherited, **params)
-        old_object = params.pop('object', None)
-        if object is None:
-            object = old_object
-        return type(self)(object, **params)
-
     def _sync_viewable_param(self, *events):
-        if self._syncing_props:
-            return
         params = {e.name: e.new for e in events}
         for _, pane in self._plots.copy().values():
             pane.param.update(params)
@@ -439,11 +423,9 @@ class HoloViews(Pane):
             return
         overrides = list(self._overrides)
         for e in events:
-            if e.name in ('design', 'name'):
-                continue
             if e.name in overrides and self.param[e.name].default == e.new:
                 overrides.remove(e.name)
-            elif e.name not in overrides:
+            else:
                 overrides.append(e.name)
         self._overrides = overrides
 
@@ -479,9 +461,6 @@ class HoloViews(Pane):
         try:
             self.param.update({k: v for k, v in params.items() if k not in self._overrides})
             if backend != 'bokeh':
-                return
-            pane_type = self._panes.get(backend, panel)
-            if isinstance(pane_type, type) and issubclass(pane_type, Bokeh):
                 return
             plot_props = plot.state.properties()
             props = {
@@ -555,29 +534,12 @@ class HoloViews(Pane):
                 elif layout is Column and len(self.layout) == 3:
                     self.layout[1].sizing_mode = smode
 
-        pane_type = self._panes.get(backend, panel)
-        if isinstance(pane_type, type) and issubclass(pane_type, Bokeh):
-            kwargs = {
-                p: getattr(self, p) for p in self._overrides
-                if p in Layoutable.param and p not in ('design', 'name')
-            }
-            if self.design is not None or getattr(self, '_assigned_design', None) is not None:
-                kwargs['design'] = self.design
-            if 'sizing_mode' in kwargs and kwargs['sizing_mode'] and (
-                kwargs['sizing_mode'].endswith('width') or kwargs['sizing_mode'].endswith('both')
-            ):
-                kwargs.pop('width', None)
-            if 'sizing_mode' in kwargs and kwargs['sizing_mode'] and (
-                kwargs['sizing_mode'].endswith('height') or kwargs['sizing_mode'].endswith('both')
-            ):
-                kwargs.pop('height', None)
-        else:
-            kwargs = {p: v for p, v in self.param.values().items()
-                      if p in Layoutable.param and p != 'name'}
-            if self.sizing_mode and (self.sizing_mode.endswith('width') or self.sizing_mode.endswith('both')):
-                del kwargs['width']
-            if self.sizing_mode and (self.sizing_mode.endswith('height') or self.sizing_mode.endswith('both')):
-                del kwargs['height']
+        kwargs = {p: v for p, v in self.param.values().items()
+                  if p in Layoutable.param and p != 'name'}
+        if self.sizing_mode and (self.sizing_mode.endswith('width') or self.sizing_mode.endswith('both')):
+            del kwargs['width']
+        if self.sizing_mode and (self.sizing_mode.endswith('height') or self.sizing_mode.endswith('both')):
+            del kwargs['height']
         child_pane = self._get_pane(backend, state, plot.renderer, **kwargs)
         self._update_plot(plot, child_pane)
         model = child_pane._get_model(doc, root, parent, comm)

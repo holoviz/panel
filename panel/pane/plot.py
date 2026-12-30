@@ -6,7 +6,6 @@ from __future__ import annotations
 import re
 import sys
 import typing as t
-import weakref
 
 from functools import partial
 from html import escape
@@ -22,10 +21,7 @@ from bokeh.util.callback_manager import _nargs
 
 from ..io import remove_root, state
 from ..io.notebook import push
-from ..io.resources import stylesheet_scope
-from ..io.state import set_curdoc
-from ..util import _UpdateLock, thread_local_flag
-from ..util.parameters import get_params_to_inherit
+from ..util import thread_local_flag
 from ..viewable import Layoutable
 from .base import Pane
 from .image import (
@@ -42,17 +38,6 @@ if t.TYPE_CHECKING:
 
 FOLIUM_BEFORE = '<div style="width:100%;"><div style="position:relative;width:100%;height:0;padding-bottom:60%;">'
 FOLIUM_AFTER = '<div style="width:100%;height:100%"><div style="position:relative;width:100%;height:100%;padding-bottom:0%;">'
-_UNSET = object()
-
-
-class _PendingProps(weakref.WeakKeyDictionary['Model', dict[str, tuple[int, t.Any]]]):
-
-    def __reduce__(self):
-        # Pending scheduled writes belong to the live pane's sessions.
-        return type(self), ()
-
-    def __deepcopy__(self, memo):
-        return type(self)()
 
 
 class _BokehNotebookCallback:
@@ -123,13 +108,10 @@ class Bokeh(Pane):
         'autodispatch': None, 'theme': None
     }
 
-    # Exclude wrapper metadata and Panel-only styling from Bokeh model sync.
+    # The design styles the Panel wrapper and has no Bokeh model property.
     _synced_layout_params: t.ClassVar[tuple[str, ...]] = tuple(
-        p for p in Layoutable.param if p not in ('design', 'name')
+        p for p in Layoutable.param if p != 'design'
     )
-    _min_affecting_params: t.ClassVar[frozenset[str]] = frozenset({
-        'width', 'height', 'min_width', 'min_height', 'sizing_mode'
-    })
 
     # Whether layout properties are being synced from the Bokeh model
     # rather than set by the user
@@ -138,163 +120,14 @@ class Bokeh(Pane):
     def __init__(self, object=None, **params):
         super().__init__(object, **params)
         self._callback_wrappers: dict[str, list[_BokehNotebookCallback]] = {}
-        self._orig_object: weakref.ref[Model] | None = None
-        self._orig_props: dict[str, t.Any] = {}
-        self._derived_overrides: set[str] = set()
-        self._pending_resets: set[str] = set()
-        self._pending_lock = _UpdateLock()
-        self._pending_props: _PendingProps = _PendingProps()
         self._overrides = [
-            p for p in self._explicit_layout_params
-            if p in self._synced_layout_params
+            p for p, v in params.items()
+            if p in self._synced_layout_params and v != self.param[p].default
         ]
-        for watcher in list(self._internal_callbacks):
-            if watcher.fn == self._update_pane:
-                self.param.unwatch(watcher)
-                self._internal_callbacks.remove(watcher)
-
-    def __getstate__(self):
-        state = super().__getstate__()
-        state['_callback_wrappers'] = {}
-        state['_orig_object'] = None
-        state['_orig_props'] = {}
-        state['_derived_overrides'] = set()
-        state['_pending_resets'] = set()
-        return state
-
-    def _link_params(self) -> None:
-        params = [*self._rerender_params, *self._synced_params]
-        if params:
-            watcher = self.param.watch(self._param_change, params)
-            self._internal_callbacks.append(watcher)
-
-    def clone(self, object: t.Any | None = None, **params):
-        inherited = {
-            k: v for k, v in get_params_to_inherit(self).items()
-            if k not in self._synced_layout_params
-        }
-        for k in self._overrides:
-            inherited[k] = self._copy_prop(getattr(self, k))
-        params = dict(inherited, **params)
-        old_object = params.pop('object', None)
-        if object is None:
-            object = old_object
-        return type(self)(object, **params)
-
-    @staticmethod
-    def _copy_prop(value: t.Any) -> t.Any:
-        if isinstance(value, list):
-            return list(value)
-        if isinstance(value, dict):
-            return dict(value)
-        return value
-
-    def _orig_model(self) -> Model | None:
-        return self._orig_object() if self._orig_object is not None else None
-
-    def _reset_orig_props(self, model: Model | None) -> None:
-        if model is None:
-            self._orig_object = None
-            self._orig_props = {}
-            self._derived_overrides = set()
-            self._pending_resets = set()
-        elif model is not self._orig_model():
-            self._orig_object = weakref.ref(model)
-            self._orig_props = {}
-            self._derived_overrides = set()
-            self._pending_resets = set()
-
-    def _mark_pending(self, model: Model, msg: Mapping[str, t.Any]) -> None:
-        if not msg:
-            return
-        with self._pending_lock:
-            pending = self._pending_props.get(model)
-            if pending is None:
-                pending = {}
-                self._pending_props[model] = pending
-            for k, v in msg.items():
-                count = pending[k][0] if k in pending else 0
-                pending[k] = (count + 1, self._copy_prop(v))
-
-    def _unmark_pending(self, model: Model, keys: t.Iterable[str]) -> None:
-        with self._pending_lock:
-            pending = self._pending_props.get(model)
-            if not pending:
-                return
-            for k in keys:
-                entry = pending.get(k)
-                if entry is None:
-                    continue
-                if entry[0] <= 1:
-                    del pending[k]
-                else:
-                    pending[k] = (entry[0] - 1, entry[1])
-            if not pending:
-                self._pending_props.pop(model, None)
-
-    def _pending_keys(self, model: Model) -> set[str]:
-        with self._pending_lock:
-            pending = self._pending_props.get(model)
-            return set(pending) if pending else set()
-
-    def _effective_model_prop(self, model: Model, prop: str) -> t.Any:
-        with self._pending_lock:
-            pending = self._pending_props.get(model)
-            if pending and prop in pending:
-                return self._copy_prop(pending[prop][1])
-        return self._copy_prop(getattr(model, prop, None))
-
-    def _record_orig_prop(self, model: Model, prop: str) -> None:
-        if prop not in self._orig_props and hasattr(model, prop):
-            self._orig_props[prop] = self._effective_model_prop(model, prop)
 
     def _param_change(self, *events: param.parameterized.Event) -> None:
-        if self._object_changing or self._syncing_props:
-            return
-        object_events = tuple(e for e in events if e.name in self._rerender_params)
-        layout_events = [e for e in events if e.name in self._synced_layout_params]
-        if object_events:
-            self._reset_orig_props(self.object)
-        removed = self._track_overrides(*layout_events)
-        if not object_events:
-            self._pending_resets.difference_update(self._overrides)
-            if removed and self.object is not None and self.object is self._orig_model():
-                self._pending_resets.update(removed)
-        if object_events or layout_events:
-            self._sync_properties(skip={e.name for e in layout_events})
-        if object_events:
-            self._update_pane(*object_events)
-            return
-        active = tuple(
-            e for e in events
-            if e.name in self._overrides or e.name in removed
-            or (e.name == 'design' and 'stylesheets' in self._overrides)
-        )
-        if not active:
-            return
-        models = self._models.copy()
-        if not models:
-            return
-        self._stamp_sync(active)
-        named_events = {event.name: event for event in active}
-        computed: dict[tuple[Document | None, Model], dict[str, t.Any]] = {}
-        applied_delta = None
-        for ref, (model, _) in models.items():
-            view = state._views.get(ref)
-            doc = model.document if view is None else view[2]
-            cache_key = (doc, model)
-            if cache_key in computed:
-                properties = computed[cache_key]
-            else:
-                with set_curdoc(doc), stylesheet_scope(doc):
-                    properties, delta = self._compute_update_properties(*active, doc=doc)
-                computed[cache_key] = properties
-                applied_delta = delta
-            if not properties:
-                continue
-            self._apply_update(named_events, dict(properties), model, ref)
-        if applied_delta is not None:
-            self._retire_snapshots(applied_delta)
+        self._track_overrides(*(e for e in events if e.name in self._synced_layout_params))
+        super()._param_change(*(e for e in events if e.name in self._overrides+['css_classes', 'visible']))
 
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
@@ -321,216 +154,37 @@ class Bokeh(Pane):
         for wrapper in self._callback_wrappers.pop(ref, ()):
             wrapper.release()
 
-    def _apply_update(
-        self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
-        model: Model, ref: str
-    ) -> bool:
-        keys = tuple(msg)
-        self._mark_pending(model, msg)
-        try:
-            applied = super()._apply_update(events, msg, model, ref)
-        except BaseException:
-            self._unmark_pending(model, keys)
-            raise
-        if applied:
-            self._unmark_pending(model, keys)
-        return applied
-
-    def _scheduled_update_model(
-        self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
-        root: Model, model: Model, doc: Document, comm: Comm | None,
-        curdoc_events: dict[str, t.Any]
-    ) -> None:
-        keys = tuple(msg)
-        try:
-            super()._scheduled_update_model(events, msg, root, model, doc, comm, curdoc_events)
-        finally:
-            self._unmark_pending(model, keys)
-
     def _cleanup_model_callbacks(self, model: Model, ref: str) -> None:
         self._release_callback_wrappers(ref)
-        with self._pending_lock:
-            if not any(m is model for m, _ in self._models.values()):
-                self._pending_props.pop(model, None)
 
-    def _track_overrides(self, *events) -> set[str]:
+    def _track_overrides(self, *events):
         if self._syncing_props:
-            return set()
+            return
         overrides = list(self._overrides)
-        removed: set[str] = set()
         for e in events:
             if e.name in overrides and self.param[e.name].default == e.new:
-                if e.name in ('visible', 'css_classes'):
-                    if e.name in self._orig_props:
-                        orig = self._orig_props[e.name]
-                    elif self.object is not None and hasattr(self.object, e.name):
-                        orig = self._effective_model_prop(self.object, e.name)
-                    else:
-                        orig = _UNSET
-                    if orig != e.new:
-                        continue
                 overrides.remove(e.name)
-                removed.add(e.name)
-            elif e.name not in overrides:
+            else:
                 overrides.append(e.name)
         self._overrides = overrides
-        return removed
+        self._sync_properties()
 
-    def _recompute_derived_minima(
-        self, props: dict[str, t.Any], model: Model,
-        touched: set[str], restored_names: set[str]
-    ) -> tuple[set[str], set[str], set[str]]:
-        derived_add: set[str] = set()
-        derived_discard: set[str] = set()
-        retire_orig: set[str] = set()
-        if touched.isdisjoint(self._min_affecting_params):
-            return derived_add, derived_discard, retire_orig
-        if 'sizing_mode' in self._overrides:
-            eff_sm = props.get('sizing_mode', self.sizing_mode)
-        elif 'sizing_mode' in props:
-            eff_sm = props['sizing_mode']
-        elif 'sizing_mode' in self._orig_props:
-            eff_sm = self._orig_props['sizing_mode']
-        else:
-            eff_sm = self._effective_model_prop(model, 'sizing_mode')
-
-        for dim, min_dim in (('width', 'min_width'), ('height', 'min_height')):
-            if min_dim in self._overrides:
-                derived_discard.add(min_dim)
-                continue
-            orig_min = (
-                self._copy_prop(self._orig_props[min_dim])
-                if min_dim in self._orig_props
-                else self._effective_model_prop(model, min_dim)
-            )
-            derived = False
-            derived_val = None
-            if orig_min is None:
-                if (
-                    'sizing_mode' in self._overrides
-                    and eff_sm is not None
-                    and (dim in eff_sm or 'both' in eff_sm)
-                ):
-                    derived = True
-                    derived_val = 0
-                elif (
-                    dim in self._overrides
-                    and eff_sm is None
-                    and (dim_val := props.get(dim, getattr(self, dim))) is not None
-                ):
-                    derived = True
-                    derived_val = dim_val
-            if derived:
-                self._record_orig_prop(model, min_dim)
-                derived_add.add(min_dim)
-                props[min_dim] = derived_val
-            elif min_dim in self._derived_overrides or min_dim in restored_names:
-                props[min_dim] = orig_min
-                derived_discard.add(min_dim)
-                retire_orig.add(min_dim)
-            else:
-                props.pop(min_dim, None)
-        return derived_add, derived_discard, retire_orig
-
-    def _compute_sync_props(
-        self, applied: dict[str, t.Any], restored: dict[str, t.Any],
-        model: Model | None, doc: Document | None,
-        *, fallback_unrecorded: bool = True
-    ) -> tuple[dict[str, t.Any], tuple[set[str], set[str], set[str], set[str]]]:
-        if model is not None:
-            self._reset_orig_props(model)
-            for k in applied:
-                self._record_orig_prop(model, k)
-
-        if applied:
-            changes = dict(applied)
-            if 'design' in changes or not changes.keys().isdisjoint(self._stylesheet_params):
-                changes.setdefault('stylesheets', list(self.stylesheets))
-                if design := self._design:
-                    params, _ = design.params(self, doc)
-                    if 'stylesheets' in params:
-                        changes['stylesheets'] = params['stylesheets'] + changes['stylesheets']
-            props = self._process_param_change(changes)
-        else:
-            props = {}
-
-        restored_names: set[str] = set()
-        retire_orig: set[str] = set()
-        for k, fallback in restored.items():
-            restored_names.add(k)
-            if k in ('min_width', 'min_height') and model is not None:
-                continue
-            if k in self._orig_props:
-                props[k] = self._copy_prop(self._orig_props[k])
-                retire_orig.add(k)
-            elif fallback_unrecorded:
-                props[k] = fallback
-
-        derived_add: set[str] = set()
-        derived_discard: set[str] = set()
-        if model is not None:
-            derived_add, derived_discard, derived_retire = self._recompute_derived_minima(
-                props, model, set(applied) | restored_names, restored_names
-            )
-            retire_orig |= derived_retire
-        return props, (derived_add, derived_discard, retire_orig, restored_names)
-
-    def _retire_snapshots(
-        self, delta: tuple[set[str], set[str], set[str], set[str]]
-    ) -> None:
-        derived_add, derived_discard, retire_orig, restored_names = delta
-        self._derived_overrides.update(derived_add)
-        self._derived_overrides.difference_update(derived_discard)
-        for k in retire_orig:
-            self._orig_props.pop(k, None)
-        self._pending_resets.difference_update(restored_names)
-
-    def _compute_update_properties(
-        self, *events: param.parameterized.Event, doc: Document
-    ) -> tuple[dict[str, t.Any], tuple[set[str], set[str], set[str], set[str]]]:
-        applied: dict[str, t.Any] = {}
-        restored: dict[str, t.Any] = {}
-        for event in events:
-            if event.name in self._overrides or event.name == 'design':
-                applied[event.name] = event.new
-            else:
-                restored[event.name] = event.new
-        for k in self._pending_resets:
-            if k not in applied and k not in restored:
-                restored[k] = getattr(self, k)
-        return self._compute_sync_props(applied, restored, self.object, doc)
-
-    def _update_properties(
-        self, *events: param.parameterized.Event, doc: Document
-    ) -> dict[str, t.Any]:
-        props, delta = self._compute_update_properties(*events, doc=doc)
-        self._retire_snapshots(delta)
-        return props
-
-    def _is_compatible_prop(self, name: str, value: t.Any) -> bool:
-        try:
-            self.param[name]._validate(value)
-        except (TypeError, ValueError):
-            return False
-        return True
-
-    def _sync_properties(self, skip=()):
+    @param.depends('object', watch=True)
+    def _sync_properties(self):
         if self.object is None:
-            self._reset_orig_props(None)
             return
-        self._reset_orig_props(self.object)
-        skip_derived = self._derived_overrides if self.object is self._orig_model() else ()
-        skip_resets = self._pending_resets if self.object is self._orig_model() else ()
-        skip_pending = self._pending_keys(self.object)
         self._syncing_props = True
         try:
             self.param.update({
                 p: v for p, v in self.object.properties_with_values().items()
-                if p not in self._overrides and p not in skip_derived
-                and p not in skip_resets and p not in skip_pending and p not in skip
-                and p in self._synced_layout_params and p != 'css_classes'
-                and self._is_compatible_prop(p, v)
+                if p not in self._overrides and p in self._synced_layout_params and
+                p not in ('css_classes', 'name')
             })
+            props = {
+                o: getattr(self, o) for o in self._overrides
+            }
+            if props:
+                self.object.update(**props)
         finally:
             self._syncing_props = False
 
@@ -542,24 +196,9 @@ class Bokeh(Pane):
             return self.get_root(doc, comm)
 
         if self.object is None:
-            self._reset_orig_props(None)
             model = BkSpacer()
         else:
             model = self.object
-            self._reset_orig_props(model)
-            if self._overrides or self._pending_resets:
-                applied = {o: getattr(self, o) for o in self._overrides}
-                restored = {
-                    k: getattr(self, k) for k in self._pending_resets
-                    if k not in applied
-                }
-                props, delta = self._compute_sync_props(
-                    applied, restored, model, doc, fallback_unrecorded=False
-                )
-                if props:
-                    self._resolve_stylesheets(props, doc)
-                    model.update(**props)
-                self._retire_snapshots(delta)
 
         ref = root.ref['id']
         self._release_callback_wrappers(ref)
