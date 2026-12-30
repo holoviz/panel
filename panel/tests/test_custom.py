@@ -765,6 +765,9 @@ def test_esm_reuses_layout_validation_only_at_construction(document, monkeypatch
         return prepare(owner, name, value, **kwargs)
 
     monkeypatch.setattr(prop, 'prepare_value', record)
+    unused = first.lookup('max_height').property
+    monkeypatch.setattr(unused, 'assertions', list(unused.assertions))
+    unused.asserts(lambda owner, value: False, 'unexpected max_height')
     second = ESMWithDefaults(width=321, margin=(7, 9)).get_root(document)
     assert (7, 9) not in calls
     assert second.margin == first.margin == (7, 9)

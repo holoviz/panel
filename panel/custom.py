@@ -122,9 +122,9 @@ def _construct_esm_model(model_type: type[Model], properties: dict[str, t.Any]) 
     if model_type not in (_BkReactiveESM, _BkReactComponent, _BkAnyWidgetComponent) or not validation_on():
         return model_type(**properties)
 
-    # Assertions on any property can read earlier constructor arguments.
+    # Only explicit assignments run owner assertions, which can read earlier arguments.
     descriptors, scalars = _initial_properties(model_type)
-    if any(prop.assertions for prop in descriptors.values()):
+    if any(descriptors[name].assertions for name in properties if name in descriptors):
         return model_type(**properties)
 
     initial = {}
