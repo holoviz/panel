@@ -1,4 +1,6 @@
+import gc
 import threading
+import weakref
 
 from importlib.util import find_spec
 from unittest.mock import Mock
@@ -553,6 +555,29 @@ def test_bokeh_pane_preserves_bokeh_styles_and_stylesheet_objects(document, comm
     pane2.visible = False
     assert div2.visible is False
     assert div2.stylesheets == [orig_sheet]
+
+
+@pytest.mark.parametrize('pane_kwargs', [{}, {'width': 300}])
+@pytest.mark.parametrize('replacement', [None, 'div'])
+def test_bokeh_pane_clearing_object_releases_old_figure(document, comm, pane_kwargs, replacement):
+    fig = figure()
+    fig.line([1, 2, 3], [4, 5, 6])
+    fig_ref = weakref.ref(fig)
+
+    pane = Bokeh(fig, **pane_kwargs)
+    row = pn.Row(pane)
+    root = row.get_root(document, comm=comm)
+
+    pane.object = None if replacement is None else Div(text='replacement')
+    del fig
+    gc.collect()
+
+    assert fig_ref() is None
+    if replacement is None:
+        assert pane._orig_object is None
+        assert pane._orig_props == {}
+        assert pane._derived_overrides == set()
+    row._cleanup(root)
 
 
 @mpl_available

@@ -123,7 +123,7 @@ class Bokeh(Pane):
     def __init__(self, object=None, **params):
         super().__init__(object, **params)
         self._callback_wrappers: dict[str, list[_BokehNotebookCallback]] = {}
-        self._orig_object: Model | None = None
+        self._orig_object: weakref.ref[Model] | None = None
         self._orig_props: dict[str, t.Any] = {}
         self._derived_overrides: set[str] = set()
         self._pending_lock = threading.Lock()
@@ -154,9 +154,16 @@ class Bokeh(Pane):
             return dict(value)
         return value
 
-    def _reset_orig_props(self, model: Model) -> None:
-        if model is not self._orig_object:
-            self._orig_object = model
+    def _orig_model(self) -> Model | None:
+        return self._orig_object() if self._orig_object is not None else None
+
+    def _reset_orig_props(self, model: Model | None) -> None:
+        if model is None:
+            self._orig_object = None
+            self._orig_props = {}
+            self._derived_overrides = set()
+        elif model is not self._orig_model():
+            self._orig_object = weakref.ref(model)
             self._orig_props = {}
             self._derived_overrides = set()
 
@@ -398,8 +405,10 @@ class Bokeh(Pane):
     @param.depends('object', watch=True)
     def _sync_properties(self, skip=()):
         if self.object is None:
+            self._reset_orig_props(None)
             return
-        skip_derived = self._derived_overrides if self.object is self._orig_object else ()
+        self._reset_orig_props(self.object)
+        skip_derived = self._derived_overrides if self.object is self._orig_model() else ()
         skip_pending = self._pending_keys(self.object)
         self._syncing_props = True
         try:
@@ -421,6 +430,7 @@ class Bokeh(Pane):
             return self.get_root(doc, comm)
 
         if self.object is None:
+            self._reset_orig_props(None)
             model = BkSpacer()
         else:
             model = self.object
