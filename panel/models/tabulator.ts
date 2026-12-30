@@ -914,8 +914,23 @@ export class DataTabulatorView extends HTMLBoxView {
     ajax.sendRequest = (_url: any, params: any, _config: any) => {
       return this.requestPage(params.page, params.sort)
     }
-    this.tabulator.modules.page._parseRemoteData = (): boolean => {
+    const page = this.tabulator.modules.page
+    page._parseRemoteData = (): boolean => {
       return false
+    }
+    if (this.model.pagination === "remote") {
+      const sort = this.tabulator.modules.sort
+      const refreshSort = sort.refreshSort.bind(sort)
+      sort.refreshSort = () => {
+        // Tabulator resets the page when a remote reload does not come from the paginator.
+        const dataChanging = page.dataChanging
+        page.dataChanging = true
+        try {
+          refreshSort()
+        } finally {
+          page.dataChanging = dataChanging
+        }
+      }
     }
   }
 
