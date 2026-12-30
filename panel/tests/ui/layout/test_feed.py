@@ -173,7 +173,8 @@ def test_feed_scroll_to_latest_while_earlier_children_load(page):
     wait_until(lambda: feed.visible_range is not None and feed.visible_range[-1] == 39, page)
     page.evaluate('window.finishLoading()')
     expect(entries).to_have_count(40)
-    expect(entries.last).to_be_in_viewport()
+    feed_el = page.locator('.bk-panel-models-feed-Feed')
+    wait_until(lambda: feed_el.evaluate('(el) => el.scrollHeight - el.scrollTop - el.clientHeight') <= 1, page)
 
 
 def test_feed_scroll_to_latest_outside_limit_stays(page):
