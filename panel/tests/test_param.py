@@ -2316,6 +2316,42 @@ def test_sorted_func():
     assert input3.label == "bac"
 
 
+def test_sorted_dynamic_preserves_widgets_and_input(document, comm):
+    class Options(param.Parameterized):
+        z = param.String(default="")
+        a = param.Integer(default=1, precedence=2)
+
+    opts = Options()
+    pane = Param(opts, show_name=False)
+    model = pane.get_root(document, comm)
+    assert [child.title for child in model.children] == ['Z', 'A']
+
+    text_widget = pane._widgets['z']
+    int_widget = pane._widgets['a']
+    text_widget.value_input = 'draft'
+
+    pane.sort = True
+    assert [child.title for child in model.children] == ['A', 'Z']
+    assert pane._widgets['z'] is text_widget
+    assert pane._widgets['a'] is int_widget
+    assert text_widget.value_input == 'draft'
+
+    pane.sort = False
+    assert [child.title for child in model.children] == ['Z', 'A']
+
+    pane.default_precedence = 3
+    assert [child.title for child in model.children] == ['A', 'Z']
+    assert pane._widgets['z'] is text_widget
+    assert text_widget.value_input == 'draft'
+
+    tabs_pane = Param(opts, expand_layout=Tabs)
+    tabs_pane.sort = True
+    assert [w.label for w in tabs_pane._widget_box.objects] == ['A', 'Z']
+
+    empty_pane = Param(None)
+    empty_pane.sort = True
+
+
 def test_param_editablerangeslider_with_bounds():
     class Test(param.Parameterized):
         i = param.Range(default=(1, 2), softbounds=(1, 5), bounds=(0, 10))

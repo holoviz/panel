@@ -299,6 +299,7 @@ class Param(Pane):
             'object', 'parameters', 'name', 'display_threshold', 'expand_button',
             'expand', 'expand_layout', 'widgets', 'show_labels', 'show_name',
             'hide_constant'])
+        self.param.watch(self._rerender, ['sort', 'default_precedence'])
         self._update_widgets()
 
     def __repr__(self, depth=0):
@@ -784,15 +785,18 @@ class Param(Pane):
     # Model API
     #----------------------------------------------------------------
 
-    def _rerender(self):
+    def _rerender(self, *events):
+        if self.object is None:
+            return
         precedence = lambda k: self.object.param['name' if k == '_title' else k].precedence
         params = self._ordered_params
-        if self.show_name:
+        if self.show_name and '_title' in self._widgets:
             params.insert(0, '_title')
+        self._widgets = {k: self._widgets[k] for k in params if k in self._widgets}
         widgets = []
-        for k in params:
+        for k, widget in self._widgets.items():
             if precedence(k) is None or precedence(k) >= self.display_threshold:
-                widgets.append(self._widgets[k])
+                widgets.append(widget)
         self._widget_box.objects = widgets
 
     def _rerender_widget(self, p_name):
@@ -1346,7 +1350,7 @@ class ReactiveExpr(Pane):
         super().__init__(object=object, **params)
         self._update_layout()
 
-    @param.depends('center', 'object', 'widget_layout', 'widget_location', watch=True)
+    @param.depends('center', 'object', 'show_widgets', 'widget_layout', 'widget_location', watch=True)
     def _update_layout(self, *events):
         if self.object is None:
             self.layout[:] = []

@@ -83,3 +83,22 @@ def test_reactive_dataframe_handler_opts(dataframe):
     i = rx(dataframe, max_rows=7)
     assert 'max_rows' in i._display_opts
     assert i._display_opts['max_rows'] == 7
+
+
+def test_reactive_show_widgets_dynamic(document, comm):
+    from bokeh.models import Slider
+
+    slider = IntSlider(value=2, start=0, end=10)
+    expr = ReactiveExpr(slider.rx() + 1)
+    model = expr.get_root(document, comm)
+    assert len(list(model.select({'type': Slider}))) == 1
+
+    slider.value = 6
+    expr.show_widgets = False
+    assert list(model.select({'type': Slider})) == []
+
+    expr.show_widgets = True
+    sliders = list(model.select({'type': Slider}))
+    assert len(sliders) == 1
+    assert sliders[0].value == 6
+    assert slider.value == 6

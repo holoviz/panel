@@ -138,3 +138,53 @@ def test_param_date_range_without_default(page, parameter_type):
     selected = ((datetime(2020, 1, 1, 0, 1), datetime(2020, 1, 5))
                 if parameter_type == 'DateRange' else (date(2020, 1, 2), date(2020, 1, 5)))
     wait_until(lambda: obj.value == selected, page)
+
+
+def test_param_sort_dynamic_preserves_input(page):
+    import param
+
+    from panel import Param
+
+    class Form(param.Parameterized):
+        z_text = param.String(default="")
+        a_count = param.Integer(default=1)
+
+    form = Form()
+    controls = Param(form, show_name=False)
+    serve_component(page, controls)
+
+    labels = page.locator("label")
+    expect(labels).to_have_text(["Z text", "A count"])
+
+    text_input = page.get_by_role("textbox", name="Z text")
+    text_input.click()
+    text_input.press_sequentially("draft")
+    expect(text_input).to_have_value("draft")
+    assert form.z_text == ""
+
+    controls.sort = True
+    expect(labels).to_have_text(["A count", "Z text"])
+    expect(text_input).to_have_value("draft")
+
+
+def test_reactive_expr_show_widgets_dynamic(page):
+    from panel.param import ReactiveExpr
+    from panel.widgets import IntSlider
+
+    slider = IntSlider(label="Factor", value=2, start=0, end=10)
+    expr = ReactiveExpr(slider.rx() + 1)
+    serve_component(page, expr)
+
+    expect(page.locator(".noUi-handle")).to_have_count(1)
+    expect(page.locator("pre")).to_have_text("3")
+
+    slider.value = 5
+    expect(page.locator("pre")).to_have_text("6")
+
+    expr.show_widgets = False
+    expect(page.locator(".noUi-handle")).to_have_count(0)
+    expect(page.locator("pre")).to_have_text("6")
+
+    expr.show_widgets = True
+    expect(page.locator(".noUi-handle")).to_have_count(1)
+    expect(page.locator(".bk-slider-title")).to_contain_text("5")
