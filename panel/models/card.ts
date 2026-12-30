@@ -23,7 +23,7 @@ const CHEVRON_DOWN = `
 export class CardView extends ColumnView {
   declare model: Card
 
-  button_el: HTMLButtonElement
+  button_el: HTMLButtonElement | null
   header_el: HTMLElement
   visible_child_views: Map<UIElementView, boolean> = new Map()
   protected _updating_child_visibility: Set<UIElementView> = new Set()
@@ -34,9 +34,27 @@ export class CardView extends ColumnView {
   override connect_signals(): void {
     super.connect_signals()
 
-    const {active_header_background, collapsed, header_background, header_color, hide_header} = this.model.properties
+    const {
+      active_header_background, button_css_classes, collapsed, collapsible,
+      header_background, header_color, header_css_classes, hide_header,
+    } = this.model.properties
     this.on_change(collapsed, () => this._collapse())
-    this.on_change([header_color, hide_header], () => this.render())
+    this.on_change([collapsible, hide_header], () => {
+      this.header_el.remove()
+      this._render_header()
+      this.invalidate_layout()
+    })
+    this.on_change(header_color, () => {
+      this.header_el.style.color = this.model.header_color ?? ""
+    })
+    this.on_change(header_css_classes, () => {
+      this.header_el.className = this.model.header_css_classes.join(" ")
+    })
+    this.on_change(button_css_classes, () => {
+      if (this.button_el != null) {
+        this.button_el.children[0].className = this.model.button_css_classes.join(" ")
+      }
+    })
 
     this.on_change([active_header_background, collapsed, header_background], () => {
       const header_background = this.header_background
@@ -86,6 +104,17 @@ export class CardView extends ColumnView {
 
     this.class_list.add(...this.css_classes())
 
+    this._render_header()
+    for (const child_view of this.child_views.slice(1)) {
+      this._register_child_view(child_view)
+      this._apply_child_visible(child_view)
+      this.shadow_el.appendChild(child_view.el)
+      child_view.render()
+      child_view.r_after_render()
+    }
+  }
+
+  protected _render_header(): void {
     const {button_css_classes, header_color, header_tag, header_css_classes} = this.model
 
     const header_background = this.header_background
@@ -113,6 +142,7 @@ export class CardView extends ColumnView {
       })
       header_el = this.button_el
     } else {
+      this.button_el = null
       header_el = DOM.create_element((header_tag as any), {class: header_css_classes})
       header_el.style.backgroundColor = header_background != null ? header_background : ""
       header_el.appendChild(header.el)
@@ -121,17 +151,9 @@ export class CardView extends ColumnView {
 
     if (!this.model.hide_header) {
       header_el.style.color = header_color != null ? header_color : ""
-      this.shadow_el.appendChild(header_el)
+      this.shadow_el.prepend(header_el)
       header.render()
       header.r_after_render()
-    }
-
-    for (const child_view of this.child_views.slice(1)) {
-      this._register_child_view(child_view)
-      this._apply_child_visible(child_view)
-      this.shadow_el.appendChild(child_view.el)
-      child_view.render()
-      child_view.r_after_render()
     }
   }
 
@@ -274,7 +296,9 @@ export class CardView extends ColumnView {
     } else {
       this.collapsed_style.clear()
     }
-    this.button_el.children[0].innerHTML = this.model.collapsed ? CHEVRON_RIGHT : CHEVRON_DOWN
+    if (this.button_el != null) {
+      this.button_el.children[0].innerHTML = this.model.collapsed ? CHEVRON_RIGHT : CHEVRON_DOWN
+    }
     this.invalidate_layout()
   }
 

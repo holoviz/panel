@@ -56,6 +56,16 @@ def test_card_get_root_title(document, comm):
     assert header.children[0].text == '&lt;h3&gt;Test&lt;/h3&gt;'
 
 
+def test_card_update_header_color(document, comm):
+    card = Card(title='Heading', header_color='blue')
+    title = card.get_root(document, comm=comm).children[0].children[0]
+
+    card.header_color = 'red'
+    assert title.styles['color'] == 'red'
+    card.header_color = ''
+    assert not title.styles.get('color')
+
+
 def test_card_get_root_header(document, comm):
     div1 = Div()
     div2 = Div()

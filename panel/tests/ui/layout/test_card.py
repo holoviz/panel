@@ -75,6 +75,48 @@ def test_card_not_collapsible(page, card_components):
     expect(card_elements).to_have_count(len(card) + 1)
 
 
+def test_card_update_collapsible(page):
+    card = Card('Body', title='Heading')
+    serve_component(page, card)
+    expect(page.locator('button.card-header')).to_be_visible()
+
+    card.collapsible = False
+    header = page.locator('div.card-header')
+    expect(header).to_be_visible()
+    expect(page.locator('.card-button')).to_have_count(0)
+    header.click()
+    expect(page.get_by_text('Body')).to_be_visible()
+
+    card.collapsible = True
+    page.locator('button.card-header').click()
+    expect(page.get_by_text('Body')).to_be_hidden()
+
+
+def test_card_update_header_classes(page):
+    card = Card(title='Heading')
+    serve_component(page, card)
+    expect(page.locator('.card-button')).to_be_visible()
+
+    card.button_css_classes = ['toggle']
+    expect(page.locator('button.card-header > .toggle')).to_be_visible()
+    expect(page.locator('.card-button')).to_have_count(0)
+    card.header_css_classes = ['heading']
+    expect(page.locator('button.heading > .toggle')).to_be_visible()
+    expect(page.locator('.card-header')).to_have_count(0)
+
+
+def test_card_update_header_color(page):
+    card = Card(title='Heading', header_color='blue')
+    serve_component(page, card)
+    title = page.get_by_text('Heading')
+    expect(title).to_have_css('color', 'rgb(0, 0, 255)')
+
+    card.header_color = 'red'
+    expect(title).to_have_css('color', 'rgb(255, 0, 0)')
+    card.header_color = ''
+    expect(title).not_to_have_css('color', 'rgb(255, 0, 0)')
+
+
 def test_card_hide_header(page, card_components):
     w1, w2 = card_components
     card = Card(w1, w2, hide_header=True)
