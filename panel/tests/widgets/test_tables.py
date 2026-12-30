@@ -94,6 +94,17 @@ def test_dataframe_widget(dataframe, document, comm):
     assert isinstance(float_col.editor, NumberEditor)
 
 
+@pytest.mark.parametrize('rollover', [None, 2])
+def test_dataframe_stream_appends_once(document, comm, rollover):
+    table = DataFrame(pd.DataFrame({'x': [1, 2]}))
+    model = table.get_root(document, comm)
+
+    table.stream(pd.DataFrame({'x': [3]}), rollover=rollover)
+
+    assert list(model.source.data['x']) == ([1, 2, 3] if rollover is None else [2, 3])
+    assert list(model.source.data['index']) == list(table.value.index)
+
+
 def test_dataframe_widget_no_show_index(dataframe, document, comm):
     table = DataFrame(dataframe, show_index=False)
 

@@ -754,7 +754,7 @@ class BaseTable(ReactiveData, Widget):
         return processed.index[row]
 
     @updating
-    def _update_cds(self, *events: param.parameterized.Event):
+    def _sync_cds(self, *events: param.parameterized.Event):
         self._processed, data = self._get_data()
         self._data = {k: _convert_datetime_array_ignore_list(v) for k, v in data.items()}
         named_events = {e.name: e for e in events}
