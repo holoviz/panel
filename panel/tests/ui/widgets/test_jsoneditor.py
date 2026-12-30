@@ -360,13 +360,23 @@ def test_json_editor_remove_popup(page):
 
 
 def test_json_editor_dark(page):
-    editor = JSONEditor(value={'a': 1}, width=500, height=300)
+    editor = JSONEditor(value=[{'a': 1}], width=500, height=300)
     with pn.config.set(theme='dark'):
         serve_component(page, editor)
     tree = page.locator('div.jsoneditor-tree')
     expect(tree).to_have_css('background-color', 'rgb(33, 37, 41)')
     page.locator('button.jsoneditor-sort').click()
-    expect(page.locator('.jsoneditor-modal')).to_have_css('background-color', 'rgb(33, 37, 41)')
+    dialog = page.locator('.jsoneditor-modal')
+    expect(dialog).to_have_css('background-color', 'rgb(33, 37, 41)')
+    dialog.locator('.pico-close').click()
+    page.locator('button.jsoneditor-transform').click()
+    field = dialog.locator('.jsoneditor-jmespath-sort-field')
+    selected = field.locator('.selectr-selected')
+    selected.click()
+    expect(field.locator('.selectr-options-container')).to_have_css('background-color', 'rgb(33, 37, 41)')
+    field.get_by_role('treeitem', name='a', exact=True).click()
+    expect(selected).to_have_css('background-color', 'rgb(33, 37, 41)')
+    expect(selected).to_have_css('color', 'rgb(255, 255, 255)')
 
 
 def test_json_editor_material(page, panel_ui):

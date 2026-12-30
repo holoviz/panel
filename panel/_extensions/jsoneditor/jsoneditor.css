@@ -269,6 +269,29 @@ div.jsoneditor-modal #query {
   color: var(--panel-on-background-color, #4d4d4d);
 }
 
+div.jsoneditor-modal .selectr-selected,
+div.jsoneditor-modal .selectr-options-container,
+div.jsoneditor-modal .selectr-notice {
+  background-color: var(--panel-background-color, #ffffff);
+  border-color: var(--panel-border-color, #d3d3d3);
+  color: var(--panel-on-background-color, #4d4d4d);
+}
+
+div.jsoneditor-modal .selectr-placeholder {
+  color: var(--secondary-text-color, #6c7a86);
+}
+
+div.jsoneditor-modal .selectr-option.selected {
+  background-color: var(--panel-surface-color, #ddd);
+  color: var(--panel-on-surface-color, #1a1d21);
+}
+
+div.jsoneditor-modal .selectr-option.active,
+div.jsoneditor-modal .selectr-selected .selectr-tag {
+  background-color: var(--panel-primary-color, #5897fb);
+  color: var(--panel-on-primary-color, #ffffff);
+}
+
 div.jsoneditor-modal input[disabled] {
   background: var(--panel-surface-color, #d3d3d3);
   color: var(--secondary-text-color, #808080);
