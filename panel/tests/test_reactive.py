@@ -1947,3 +1947,60 @@ def test_reactive_html_linkable_params_excludes_only_exact_loading():
     assert 'load' in linkable
     assert 'children' not in linkable
     assert 'loading' not in linkable
+
+
+def test_reactive_html_clear_list_of_dicts(document, comm):
+    from panel.template.editable import TemplateEditor
+
+    editor = TemplateEditor(layout=[{'id': 'x', 'width': 100, 'height': 100, 'visible': True}])
+    model = editor.get_root(document, comm)
+    assert model.data.layout == [{'id': 'x', 'width': 100, 'height': 100, 'visible': True}]
+
+    editor.layout = []
+    assert model.data.layout == []
+
+
+def test_reactive_html_update_parameterized_from_none_and_replace_child(document, comm):
+    from panel.pane import Markdown
+    from panel.theme.fast import FastStyle, FastWrapper
+
+    first = Markdown('first')
+    second = Markdown('second')
+    wrapper = FastWrapper(object=first)
+    model = wrapper.get_root(document, comm)
+    ref = model.ref['id']
+    assert model.data.style is None
+    assert model.children == {'fast-wrapper': [first._models[ref][0]]}
+
+    style = FastStyle(accent_base_color='#123456')
+    wrapper.style = style
+    assert model.data.style is not None
+    assert model.data.style.accent_base_color == '#123456'
+    style.accent_base_color = '#654321'
+    assert model.data.style.accent_base_color == '#654321'
+
+    wrapper.object = second
+    assert model.children == {'fast-wrapper': [second._models[ref][0]]}
+    assert ref not in first._models
+
+
+def test_reactive_html_replace_list_of_dicts_with_parameterized(document, comm):
+
+    class Item(param.Parameterized):
+        label = param.String(default='a')
+
+    class MixedList(ReactiveHTML):
+        items = param.List(default=[])
+        _template = '<div id="div"></div>'
+
+    comp = MixedList(items=[{'id': 'x'}])
+    model = comp.get_root(document, comm)
+    assert model.data.items == [{'id': 'x'}]
+
+    item = Item(label='b')
+    comp.items = [item]
+    assert len(model.data.items) == 1
+    assert model.data.items[0].label == 'b'
+
+    comp.items = []
+    assert model.data.items == []

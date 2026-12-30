@@ -2171,9 +2171,9 @@ class ReactiveHTMLMetaclass(ReactiveMetaBase):
                   (isinstance(cparam, param.ClassSelector) and
                    isinstance(cparam.class_, type) and
                    (not issubclass(cparam.class_, param.Parameterized) or
-                    issubclass(cparam.class_, Reactive)))):
+                    issubclass(cparam.class_, Viewable)))):
                 # Any parameter which can be consistently serialized
-                # (except) Panel Reactive objects can be reflected
+                # (except) Panel Viewable objects can be reflected
                 # on the data model
                 ignored.append(child)
         ignored.remove('name')
@@ -2816,7 +2816,7 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
                 new_children[prop] = prop
                 if self._child_config.get(prop) == 'literal':
                     data_msg[prop] = HTML_SANITIZER.clean(str(v)) if v is not None else None
-                elif prop in model.data.properties():
+                elif prop in model.data.properties() and not isinstance(v, Viewable):
                     data_msg[prop] = v
             elif prop in list(Reactive.param)+['events']:
                 model_msg[prop] = v
@@ -2827,23 +2827,21 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
                 )
             ):
                 continue
-            elif isinstance(v, list) and all(isinstance(vs, param.Parameterized) for vs in v):
+            elif isinstance(v, list) and v and all(isinstance(vs, param.Parameterized) for vs in v):
                 from .io.datamodel import create_linked_datamodel
                 old = getattr(model.data, prop)
-                if isinstance(old, list):
-                    mapping = {getattr(o, "name", o): o for o in old}
-                    vals = []
-                    for vs in v:
-                        if (vname:=f"{root.ref['id']}-{id(vs)}") in mapping:
-                            vals.append(mapping[vname])
-                        else:
-                            vals.append(create_linked_datamodel(vs, root))
-                    v = vals
-                data_msg[prop] = v
+                mapping = (
+                    {o.name: o for o in old if isinstance(o, DataModel) and o.name is not None}
+                    if isinstance(old, list) else {}
+                )
+                data_msg[prop] = [
+                    mapping.get(f"{root.ref['id']}-{id(vs)}") or create_linked_datamodel(vs, root)
+                    for vs in v
+                ]
             elif isinstance(v, param.Parameterized):
                 from .io.datamodel import create_linked_datamodel
                 old = getattr(model.data, prop)
-                if old.name == f"{root.ref['id']}-{id(v)}":
+                if isinstance(old, DataModel) and old.name == f"{root.ref['id']}-{id(v)}":
                     v = old
                 else:
                     v = create_linked_datamodel(v, root)
