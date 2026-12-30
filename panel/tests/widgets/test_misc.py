@@ -59,6 +59,32 @@ def test_file_download_clone_label():
     assert download.clone(filename='other.pdf').label == 'Save'
 
 
+def test_file_download_clone_file():
+    download = FileDownload('sample.pdf')
+    clone = download.clone(file=Path('reports/other.pdf'))
+    assert clone.filename == 'other.pdf'
+    assert clone.label == 'Download other.pdf'
+    assert download.clone().clone(file='new.pdf').filename == 'new.pdf'
+    assert download.filename == 'sample.pdf'
+
+    download.filename = 'custom.pdf'
+    assert download.clone(file='new.pdf').filename == 'custom.pdf'
+    download.file = 'next.pdf'
+    assert download.clone(file='new.pdf').filename == 'new.pdf'
+
+    explicit = FileDownload('sample.pdf', filename='sample.pdf')
+    assert explicit.clone(file='new.pdf').filename == 'sample.pdf'
+
+
+def test_file_download_clone_embedded_file(tmp_path):
+    first, second = tmp_path / 'first.txt', tmp_path / 'second.txt'
+    first.write_text('first')
+    second.write_text('second')
+    clone = FileDownload(first, embed=True).clone(file=second)
+    assert clone.filename == 'second.txt'
+    assert clone.label == 'Download second.txt'
+
+
 def test_file_download_filename(tmpdir):
     file_download = FileDownload()
 
