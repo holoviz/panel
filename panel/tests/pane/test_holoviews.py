@@ -1120,3 +1120,53 @@ def test_holoviews_rerender_plot_not_reused_by_other_session():
     assert plot_a is not plot_b
     assert plot_b.document is doc_b
     assert plot_a.document is doc_a
+
+
+@pytest.mark.usefixtures("hv_bokeh")
+@hv_available
+def test_holoviews_pane_preserves_bokeh_plot_settings_and_hooks(document, comm):
+    def style_hook(plot, element):
+        plot.state.visible = False
+        plot.state.tags = ['keep-tag']
+        plot.state.styles = {'border': '1px solid red'}
+        plot.state.css_classes = ['keep-cls']
+
+    hidden_curve = hv.Curve([1, 2, 3]).opts(hooks=[style_hook])
+    hidden_pane = HoloViews(hidden_curve, backend='bokeh')
+    hidden_row = hidden_pane.get_root(document, comm=comm)
+    hidden_model = hidden_row.children[0]
+    assert hidden_model.visible is False
+    assert hidden_model.tags == ['keep-tag']
+    assert hidden_model.styles == {'border': '1px solid red'}
+    assert hidden_model.css_classes == ['keep-cls']
+
+    # Explicit default override on HoloViews still overrides the hook.
+    override_pane = HoloViews(hidden_curve, backend='bokeh', visible=True)
+    override_row = override_pane.get_root(document, comm=comm)
+    assert override_row.children[0].visible is True
+    assert override_row.children[0].tags == ['keep-tag']
+
+    # Ordinary responsive plot options survive without being clobbered by defaults.
+    resp_curve = hv.Curve([1, 2, 3]).opts(
+        responsive=True, aspect=2, min_width=140, margin=22
+    )
+    resp_pane = HoloViews(resp_curve, backend='bokeh')
+    resp_row = resp_pane.get_root(document, comm=comm)
+    resp_model = resp_row.children[0]
+    assert resp_model.aspect_ratio == 2
+    assert resp_model.min_width == 140
+    assert resp_model.margin == 22
+
+    # Cloning after render preserves plot settings instead of turning inferred values into overrides.
+    cloned_hidden = hidden_pane.clone()
+    cloned_model = cloned_hidden.get_root(document, comm=comm).children[0]
+    assert cloned_model.visible is False
+    assert cloned_model.tags == ['keep-tag']
+    assert cloned_model.styles == {'border': '1px solid red'}
+    assert cloned_model.css_classes == ['keep-cls']
+
+    cloned_resp = resp_pane.clone()
+    cloned_resp_model = cloned_resp.get_root(document, comm=comm).children[0]
+    assert cloned_resp_model.aspect_ratio == 2
+    assert cloned_resp_model.min_width == 140
+    assert cloned_resp_model.margin == 22

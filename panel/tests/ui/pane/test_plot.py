@@ -134,3 +134,38 @@ def test_bokeh_pane_queued_reset_before_visibility_change(page):
     wait_until(lambda: div.width is None and div.min_width is None, page)
     assert pane.width is None
     assert pane.min_width is None
+
+
+def test_holoviews_hidden_plot_and_responsive_opts(page):
+    hv = pytest.importorskip("holoviews")
+    hv.extension("bokeh")
+
+    def hide_hook(plot, element):
+        plot.state.visible = False
+        plot.state.css_classes = ['hv-hidden-hook']
+
+    hidden = hv.Curve([1, 2, 3]).opts(hooks=[hide_hook])
+    responsive = hv.Curve([1, 2, 3]).opts(
+        responsive=True, aspect=2, min_width=140, margin=22
+    )
+    hidden_pane = pn.pane.HoloViews(hidden, backend='bokeh')
+    responsive_pane = pn.pane.HoloViews(responsive, backend='bokeh')
+
+    serve_component(page, Column(hidden_pane, responsive_pane, width=400))
+
+    hidden_el = page.locator('.hv-hidden-hook')
+    wait_until(lambda: hidden_el.count() == 1, page)
+    expect(hidden_el).to_be_hidden()
+
+    visible_canvas = page.locator('canvas:visible').first
+    expect(visible_canvas).to_be_visible()
+    wait_until(
+        lambda: (box := visible_canvas.bounding_box()) is not None
+        and box['width'] >= 140
+        and abs(box['width'] / box['height'] - 2) < 0.3,
+        page,
+    )
+    model = next(iter(responsive_pane._models.values()))[0]
+    assert model.aspect_ratio == 2
+    assert model.min_width == 140
+    assert model.margin == 22
