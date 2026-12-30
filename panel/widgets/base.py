@@ -194,7 +194,6 @@ class Widget(Reactive, WidgetBase):
         else:
             self._param_pane = None
         super().__init__(**params)
-        self._pending_value_input: _PendingValueInput = _PendingValueInput()
         self._internal_callbacks.append(
             self.param.watch(self._sync_name_and_label, ['name', 'label'])
         )
@@ -206,6 +205,7 @@ class Widget(Reactive, WidgetBase):
             isinstance(self._widget_type, type)
             and issubclass(self._widget_type, TextLikeInput)
         ):
+            self._pending_value_input: _PendingValueInput = _PendingValueInput()
             if 'value' in self.param:
                 self._internal_callbacks.append(
                     self.param.watch(self._clear_pending_value_input, 'value')
@@ -291,13 +291,15 @@ class Widget(Reactive, WidgetBase):
                 f'Widget {type(self).__name__} did not define a _widget_type'
             )
         properties = drop_default_properties(self._widget_type, self._get_properties(doc))
+        pending = getattr(self, '_pending_value_input', None)
         if (
             doc is not None
-            and doc in self._pending_value_input
+            and pending is not None
+            and doc in pending
             and isinstance(self._widget_type, type)
             and issubclass(self._widget_type, TextLikeInput)
         ):
-            properties['value_input'] = self._pending_value_input[doc]
+            properties['value_input'] = pending[doc]
             if 'restore_value_input' in self._widget_type.properties():
                 properties['restore_value_input'] = True
         model = self._widget_type(**properties)
@@ -309,26 +311,32 @@ class Widget(Reactive, WidgetBase):
         return model
 
     def _watch_pending_value_input(self, model: Model, doc: Document, root: Model) -> None:
+        from ..config import config
+        if config.embed:
+            return
+        pending = getattr(self, '_pending_value_input', None)
+        if pending is None:
+            return
         ref = root.ref['id']
 
         def _on_value_input(attr, old, new):
             if 'value_input' in self._changing.get(ref, ()):
                 return
-            self._pending_value_input[doc] = new
+            pending[doc] = new
 
         model.on_change('value_input', _on_value_input)
         if 'restore_value_input' in model.properties():
             def _on_restore_value_input(attr, old, new):
                 if not new or 'restore_value_input' in self._changing.get(ref, ()):
                     return
-                self._pending_value_input[doc] = model.value_input
+                pending[doc] = model.value_input
 
             model.on_change('restore_value_input', _on_restore_value_input)
         if 'value' in self._linked_properties:
             def _on_value(attr, old, new):
                 if 'value' in self._changing.get(ref, ()):
                     return
-                self._pending_value_input.pop(doc, None)
+                pending.pop(doc, None)
 
             model.on_change('value', _on_value)
 
