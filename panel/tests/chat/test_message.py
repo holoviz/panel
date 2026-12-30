@@ -707,7 +707,8 @@ class TestChatMessage:
         assert message.timestamp == explicit
         assert seen == [previous, explicit]
 
-    def test_reset_timestamp_null_reference_sequence(self):
+    @pytest.mark.parametrize("tz_first", [False, True], ids=["ts_first", "tz_first"])
+    def test_reset_timestamp_null_reference_sequence(self, tz_first):
         class Clock(param.Parameterized):
             dt = param.Date(default=None)
 
@@ -727,7 +728,12 @@ class TestChatMessage:
         message.param.watch(lambda event: seen.append(event.new), "timestamp")
         message.get_root()
 
-        message.param.update(timestamp=clock.param.dt, timestamp_tz="UTC")
+        updates = (
+            {"timestamp_tz": "UTC", "timestamp": clock.param.dt}
+            if tz_first else
+            {"timestamp": clock.param.dt, "timestamp_tz": "UTC"}
+        )
+        message.param.update(**updates)
         first = message.timestamp
         assert first is not None
         assert first.tzinfo == ZoneInfo("UTC")

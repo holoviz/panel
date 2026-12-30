@@ -189,26 +189,39 @@ class _Timestamp(param.Date):
 
     @instance_descriptor
     def __set__(self, obj, val):
-        if obj is not None:
-            if val is None:
-                val = obj._default_timestamp(obj.timestamp_tz)
-                obj._timestamp_reset_value = val
-            else:
-                obj._timestamp_reset_value = None
-        super().__set__(obj, val)
-        if obj is not None and _get_batch_events(obj) is None:
-            obj._timestamp_reset_value = None
-
-    def _set_ref(self, obj, name, value):
-        result = super()._set_ref(obj, name, value)
-        if result is None:
-            return None
-        old, val, ref_changed = result
+        if obj is None:
+            super().__set__(obj, val)
+            return
         if val is None:
             val = obj._default_timestamp(obj.timestamp_tz)
-            obj._param__private.values[name] = val
             obj._timestamp_reset_value = val
-        return old, val, ref_changed
+            super().__set__(obj, val)
+            if _get_batch_events(obj) is None:
+                obj._timestamp_reset_value = None
+            return
+        obj._timestamp_reset_value = None
+        if not obj._param__private.initialized:
+            super().__set__(obj, val)
+            return
+        already_batched = _get_batch_events(obj) is not None
+        with param.parameterized.batch_call_watchers(obj):
+            super().__set__(obj, val)
+            reset_val = getattr(obj, "_timestamp_reset_value", None)
+            if reset_val is not None:
+                events = _get_batch_events(obj)
+                if events is not None:
+                    for i, event in enumerate(events):
+                        if event.name == self.name and event.new is None:
+                            events[i] = event._replace(new=reset_val)
+        if not already_batched:
+            obj._timestamp_reset_value = None
+
+    def _post_setter(self, obj, val):
+        if obj is not None and val is None:
+            new_ts = obj._default_timestamp(obj.timestamp_tz)
+            obj._param__private.values[self.name] = new_ts
+            obj._timestamp_reset_value = new_ts
+        super()._post_setter(obj, val)
 
 
 class _TimestampTz(param.String):
