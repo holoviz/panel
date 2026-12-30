@@ -339,17 +339,23 @@ def test_text_inputs_initial_render_and_empty_draft_remount(page):
 def test_reactive_expr_preserves_edit_matching_stale_value_input(
     page, factory, initial_display, edit_value, expected_value
 ):
+    from panel import Column
     from panel.param import ReactiveExpr
+    from panel.widgets import Button
 
     widget = factory()
     expr = ReactiveExpr(widget.rx() + "!")
-    serve_component(page, expr)
+    sync = Button(label="Sync")
+    serve_component(page, Column(expr, sync))
 
     control = page.get_by_label("Field")
     expect(control).to_have_value(initial_display)
 
     control.fill(edit_value)
-    wait_until(lambda: next(iter(widget._models.values()))[0].restore_value_input, page)
+    # Click without moving focus so the edit stays uncommitted while confirming
+    # the preceding input message has reached Python.
+    page.get_by_role("button", name="Sync").evaluate("el => el.click()")
+    wait_until(lambda: sync.clicks == 1, page)
     assert widget.value == expected_value
 
     expr.show_widgets = False
