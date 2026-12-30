@@ -733,6 +733,22 @@ def test_text_input_value_input_synced_with_value(document, comm):
     text._process_events({'value': 'XYZ'})
     assert text.value_input == 'CBA'
 
+def test_datetime_input_format_update():
+    widget = DatetimeInput(value=datetime(2024, 2, 1, 12, 30))
+    model = widget.get_root()
+    widget.format = '%d/%m/%Y'
+    assert model.value == '01/02/2024'
+    assert widget.value == datetime(2024, 2, 1, 12, 30)
+
+
+def test_datetime_range_input_format_update():
+    widget = DatetimeRangeInput(value=(datetime(2024, 2, 1), datetime(2024, 2, 3)))
+    _, start, end = widget.get_root().children
+    widget.format = '%d/%m/%Y'
+    assert start.value == '01/02/2024'
+    assert end.value == '03/02/2024'
+
+
 def test_datetime_input(document, comm):
     dt_input = DatetimeInput(value=datetime(2018, 1, 1),
                              start=datetime(2017, 12, 31),
