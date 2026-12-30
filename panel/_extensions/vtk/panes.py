@@ -405,10 +405,10 @@ class BaseVTKRenderWindow(AbstractVTK):
         annotations = context.getAnnotations()
         return scene, arrays, annotations
 
-    def _new_context(self):
+    def _new_context(self, id_root=None):
         from . import synchronizable_serializer as rws
         return rws.SynchronizationContext(
-            id_root=make_globally_unique_id(),
+            id_root=id_root or make_globally_unique_id(),
             serialize_all_data_arrays=self.serialize_all_data_arrays,
             debug=self._debug_serializer
         )
@@ -466,15 +466,20 @@ class VTKRenderWindowSynchronized(BaseVTKRenderWindow, SyncHelpers):
         self._context = None
         super().__init__(object=object, **params)
 
-    def _get_model(
-        self, doc: Document, root: Model | None = None,
-        parent: Model | None = None, comm: Comm | None = None
-    ) -> Model:
-        # The scene is serialized when it is first displayed, so that
-        # changes made after the pane was created are rendered.
-        self._update()
+    def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         self._update_color_mappers()
-        return super()._get_model(doc, root, parent, comm)
+        if not self._models:
+            # synchronize() may have run before the first view existed.
+            self._context = self._new_context()
+            self._update()
+            return super()._get_properties(doc)
+
+        # New views need the same IDs but must not consume pending changes for other views.
+        context = self._new_context(id_root=self._context.idRoot)
+        scene, arrays, annotations = self._serialize_ren_win(self.object, context)
+        props = super()._get_properties(doc)
+        props['data'].update(_scene=scene, _arrays=arrays, _annotations=annotations)
+        return props
 
     def _cleanup(self, root: Model | None = None) -> None:
         super()._cleanup(root)

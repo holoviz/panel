@@ -22,6 +22,7 @@ try:
 except Exception:
     pv = None  # type: ignore
 
+from bokeh.document import Document
 from bokeh.models import ColorBar, LinearColorMapper
 
 from panel.io import location
@@ -361,6 +362,36 @@ def test_vtk_pane_from_renwin(document, comm):
     pane._cleanup(model)
     assert pane._context is None
     assert pane._models == {}
+
+@vtk_available
+def test_vtk_initial_scene_after_synchronize(document, comm):
+    pane = VTK(make_render_window())
+    pane.synchronize()
+
+    for _ in range(2):
+        model = pane.get_root(document, comm=comm)
+        scene = model.data._scene
+        assert any(method == 'addRenderer' for method, _ in scene['calls'])
+        renderer = scene['dependencies'][0]
+        assert sum(method == 'addViewProp' for method, _ in renderer['calls']) == 2
+
+
+@vtk_available
+def test_vtk_new_view_preserves_pending_actor_removal(document, comm):
+    pane = VTK(make_render_window())
+    first = pane.get_root(document, comm=comm)
+    scene = first.data._scene
+    removed, kept = [args for method, args in scene['dependencies'][0]['calls'] if method == 'addViewProp']
+
+    pane.remove_actors([pane.actors[0]])
+    second = pane.get_root(Document(), comm=comm)
+    assert first.data._scene is scene
+    calls = second.data._scene['dependencies'][0]['calls']
+    assert [args for method, args in calls if method == 'addViewProp'] == [kept]
+
+    pane.synchronize()
+    assert ['removeViewProp', removed] in first.data._scene['dependencies'][0]['calls']
+
 
 @vtk_available
 def test_vtk_synchronize_modified_points(document, comm):
