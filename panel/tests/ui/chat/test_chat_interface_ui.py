@@ -92,16 +92,10 @@ def test_chat_interface_edit_message(page):
 
     serve_component(page, chat_interface)
 
-    # find the edit icon and click .ti.ti-edit
-    # trict mode violation: locator(".ti-edit") resolved to 2 elements
     page.locator(".ti-edit").first.click()
-
-    # find the input field and type new message
-    chat_input = page.locator(".bk-input").first
-    page.wait_for_timeout(200)
+    chat_input = page.locator(".edit-area .bk-input")
+    expect(chat_input).to_have_value("Edit this")
     chat_input.fill("Edited")
-
-    # click enter
     chat_input.press("Enter")
 
     expect(page.locator(".message").first).to_have_text("Edited")
