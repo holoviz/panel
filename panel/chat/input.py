@@ -89,7 +89,7 @@ class ChatAreaInput(_PnTextAreaInput):
     def _get_properties(self, doc: Document | None = None) -> dict[str, t.Any]:
         props = super()._get_properties(doc)
         props["value"] = "" if self.value is None else self.value
-        props.setdefault("value_input", props["value"])
+        props["value_input"] = props["value"]
         return props
 
     def _get_model(
