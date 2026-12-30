@@ -82,6 +82,11 @@ class Tabs(NamedListPanel):
         super().__init__(*objects, **params)
         self._rendered = defaultdict(dict)
         self.param.active.bounds = (-1, len(self)-1)
+        # An empty Tabs has no active tab; remember to activate the first
+        # tab added later unless -1 was requested explicitly.
+        self._activate_first_tab = not len(self) and self.active != -1
+        if self._activate_first_tab:
+            self.active = -1
         self.param.watch(self._update_active, ['dynamic', 'active'])
 
     def clone(self, *objects: t.Any, **params: t.Any) -> Self:
@@ -94,7 +99,13 @@ class Tabs(NamedListPanel):
         # No active tabs will have a value of -1
         self.param.active.bounds = (-1, len(event.new)-1)
         super()._update_names(event)
-        if event.new and self.active >= len(event.new):
+        if not event.new and self.active != -1:
+            self._activate_first_tab = True
+            self.active = -1
+        elif event.new and self.active == -1 and getattr(self, '_activate_first_tab', False):
+            self._activate_first_tab = False
+            self.active = 0
+        elif self.active >= len(event.new):
             self.active = len(event.new) - 1
 
     def _cleanup(self, root: Model | None = None) -> None:
