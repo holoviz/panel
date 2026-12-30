@@ -45,13 +45,22 @@ def prepare_bundle(modules: Path, dist: Path) -> None:
         ('escapeKey.watch(', "onDialogKey(iface, 'Escape', "),
         ('focused = document.activeElement', 'focused = iface.modalElem().getRootNode().activeElement'),
         ('from === document.activeElement', 'from === from.getRootNode().activeElement'),
+        # Document listeners see the shadow host, not the Selectr control.
+        ('var target = e.target;', 'var target = e.composedPath()[0];'),
+        ('nativeKeyboard: false', 'nativeKeyboard: true'),
+        ('that.selected === document.activeElement', 'that.selected === that.selected.getRootNode().activeElement'),
+        ('that.selected !== document.activeElement', 'that.selected !== that.selected.getRootNode().activeElement'),
+        # An open dropdown would keep handling window keydowns after the dialog closes.
+        ('query.oninput = debouncedUpdatePreview;',
+         'query.oninput = debouncedUpdatePreview; modal.beforeClose(() => { '
+         'for (const field of [filterField, filterRelation, sortField, sortOrder, selectFields]) field.selectr.destroy(); });'),
         # The context menu defines its keyboard handler but never binds it.
         ('dom.focusButton = focusButton;', 'dom.focusButton = focusButton; menu.onkeydown = this._onKeyDown.bind(this);'),
         ("this.dom.color.className = 'jsoneditor-color';",
          "this.dom.color.className = 'jsoneditor-color'; this.dom.color.tabIndex = this.editable.value ? 0 : -1;"),
     ):
         if source.count(before) != 1:
-            raise RuntimeError(f'Recheck JSONEditor keyboard support: {before}')
+            raise RuntimeError(f'Recheck JSONEditor shadow DOM support: {before}')
         source = source.replace(before, after)
     (vendor / 'panel.js').write_text(source, encoding='utf-8')
 

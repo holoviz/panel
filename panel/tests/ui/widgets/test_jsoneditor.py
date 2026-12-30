@@ -195,6 +195,29 @@ def test_json_editor_dialog(page, action):
     expect(dialog).to_have_count(0)
 
 
+@pytest.mark.parametrize('key', [None, 'Space', 'Enter', 'ArrowDown'])
+def test_json_editor_transform_dropdowns(page, key):
+    rows = [{'name': 'b', 'age': 2}, {'name': 'a', 'age': 1}]
+    editor = JSONEditor(value=rows, width=600, height=500)
+    serve_component(page, pn.Tabs(('Editor', editor)))
+    page.locator('button.jsoneditor-transform').click()
+    field = page.locator('.jsoneditor-jmespath-sort-field')
+    selected = field.locator('.selectr-selected')
+    if key:
+        selected.press(key)
+    else:
+        selected.click()
+    age = field.get_by_role('treeitem', name='age')
+    expect(age).to_be_visible()
+    age.click()
+    order = page.locator('.jsoneditor-jmespath-sort-order')
+    order.locator('.selectr-selected').press('Enter')
+    expect(order.locator('.selectr-option.active')).to_have_text('Ascending')
+    page.keyboard.press('Enter')
+    page.locator('.jsoneditor-modal #ok').click()
+    wait_until(lambda: editor.value == rows[::-1], page)
+
+
 def test_json_editor_color_picker(page):
     editor = JSONEditor(value={'color': '#abcdef'}, height=480)
     serve_component(page, editor)
