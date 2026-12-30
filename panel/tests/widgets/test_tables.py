@@ -1686,11 +1686,11 @@ def table_patches(server_document, monkeypatch):
 
 
 @pytest.mark.parametrize('pagination,change', [
-    ('remote', 'frontend'), ('remote', 'page'), ('remote', 'page_size'),
+    ('remote', 'frontend'), ('remote', 'page'), ('remote', 'scheduled'), ('remote', 'page_size'),
     ('remote', 'add_filter'), ('remote', 'filters'), ('remote', 'sorters'),
     ('remote', 'value'), ('local', 'value'), (None, 'value'),
 ])
-def test_tabulator_sends_content_with_data(server_document, table_patches, pagination, change):
+def test_tabulator_sends_content_with_data(server_document, table_patches, pagination, change, monkeypatch):
     table = Tabulator(
         pd.DataFrame({'a': range(4)}), embed_content=True, pagination=pagination, page_size=2,
         row_content=lambda row: Button(label=f'Row {row.a}'),
@@ -1703,6 +1703,11 @@ def test_tabulator_sends_content_with_data(server_document, table_patches, pagin
         table._process_events({'page': 2})
     elif change == 'page':
         table.page = 2
+    elif change == 'scheduled':
+        # A second session's event loop may drain its queue after each submission.
+        monkeypatch.setattr('panel.io.document._schedule_locked', lambda doc, fn, *args: fn(*args))
+        with set_curdoc(Document()):
+            table.page = 2
     elif change == 'page_size':
         table.page_size = 3
     elif change == 'add_filter':

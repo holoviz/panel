@@ -9,7 +9,7 @@ import uuid
 import weakref
 
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from functools import partial
 from types import FunctionType, MethodType
 
@@ -33,7 +33,6 @@ from param.parameterized import (
 )
 from pyviz_comms import JupyterComm
 
-from ..io.document import unlocked
 from ..io.model import JSCode
 from ..io.resources import CDN_DIST, CSS_URLS
 from ..io.state import state
@@ -755,9 +754,13 @@ class BaseTable(ReactiveData, Widget):
         return processed.index[row]
 
     @updating
-    def _update_cds(self, *events: param.parameterized.Event):
+    def _refresh_data(self):
         self._processed, data = self._get_data()
         self._data = {k: _convert_datetime_array_ignore_list(v) for k, v in data.items()}
+
+    @updating
+    def _update_cds(self, *events: param.parameterized.Event):
+        self._refresh_data()
         named_events = {e.name: e for e in events}
         msg = {'data': self._data}
         for ref, (m, _) in self._models.copy().items():
@@ -2595,7 +2598,7 @@ class Tabulator(BaseTable):
             models[i] = model
         return models
 
-    def _update_children(self, *events):
+    def _update_children(self, *events, data=None):
         for event in events:
             if event.obj is not self:
                 continue
@@ -2610,14 +2613,24 @@ class Tabulator(BaseTable):
         self._child_panels, expanded = self._get_children()
         changed = self._child_panels != old
         removed = set(old.values()) - set(self._child_panels.values())
+        named_events = {e.name: e for e in events}
         for ref, (m, _) in self._models.copy().items():
             msg = {'expanded': expanded}
+            if data is not None:
+                msg['source.data'] = data
             if changed and (view := self._get_live_view(ref)):
                 _, root, doc, comm = view
                 for child_panel in removed:
                     child_panel._cleanup(root)
                 msg['children'] = self._get_model_children(doc, root, m, comm)
-            self._apply_update([], msg, m, ref)
+            self._apply_update(named_events, msg, m, ref)
+
+    def _update_model(self, events, msg, root, model, doc, comm):
+        # Schedule one update per view so new rows never expose the old controls.
+        if 'source.data' in msg:
+            data = msg.pop('source.data')
+            super()._update_model(events, {'data': data}, root, model.source, doc, comm)
+        super()._update_model(events, msg, root, model, doc, comm)
 
     def _apply_stream(self, ref, model, stream, rollover, data):
         if self._filters and rollover is not None:
@@ -2743,18 +2756,16 @@ class Tabulator(BaseTable):
         recompute = not all(
             e.obj is self and e.name in ('page', 'page_size', 'pagination') for e in events
         )
-        # Send rows and controls together, but release the document before
-        # notifying watchers of a clamped page or a reset expansion.
-        batch = unlocked() if self.row_content is not None else nullcontext()
-        with param.parameterized.batch_call_watchers(self), batch:
-            super()._update_cds(*events)
+        self._refresh_data()
+        # Page watchers must see the clamped page's data and controls.
+        with param.parameterized.batch_call_watchers(self):
             if self.pagination:
                 self._update_max_page()
             if self.pagination == 'remote':
                 self._data_page = self.param.page.crop_to_bounds(self.page)
                 if self.page != self._data_page:
                     self.page = self._data_page
-            self._update_children(*events)
+            self._update_children(*events, data=self._data)
         self._update_selected()
         self._update_style(recompute)
         self._update_selectable()
