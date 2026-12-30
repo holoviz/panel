@@ -373,15 +373,15 @@ def _get_pyodide_version():
     raise NotImplementedError(F"{PYODIDE_VERSION=} is not valid")
 
 def update_versions(app, docname, source):
+    from panel._extensions.echarts.echarts import ECHARTS_VERSION
     from panel.models.deckgl import DECKGL_VERSION
-    from panel.models.echarts import ECHARTS_VERSION
     from panel.models.katex import KATEX_VERSION
-    from panel.models.perspective import PERSPECTIVE_VERSION
     from panel.models.plotly import PLOTLY_VERSION
     from panel.models.tabulator import TABULATOR_VERSION
     from panel.models.vega import VEGA_LITE_VERSION, VEGA_VERSION
-    from panel.models.vizzu import VIZZU_VERSION
     from panel.models.vtk import VTK_VERSION
+    from panel.pane.perspective import PERSPECTIVE_VERSION
+    from panel.pane.vizzu import VIZZU_VERSION
 
     # Inspired by: https://stackoverflow.com/questions/8821511
     version_replace = {

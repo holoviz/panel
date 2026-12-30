@@ -11,6 +11,7 @@ import datetime as dt
 import typing as t
 
 from contextlib import nullcontext
+from numbers import Number
 
 import numpy as np
 import param
@@ -430,10 +431,13 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         self.param.watch(self._update_value, 'value')
         self.param.watch(self._update_value, 'value_throttled')
         self.param.watch(self._update_style, self._style_params)
+        self.param.watch(self._update_slider_params, self._slider_style_params)
 
     def _update_options(self, *events):
         values, labels = self.values, self.labels
-        if not self.options and self.value is None:
+        if not values:
+            if self.value is not None:
+                self.value = None
             value = 0
             label = (f'{self.label}: ' if self.label else '') + '<b>-</b>'
         elif self.value not in values:
@@ -444,7 +448,7 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
             value = values.index(self.value)
             label = labels[value]
         disabled = True if len(values) in (0, 1) else self.disabled
-        end = 1 if disabled else len(self.options)-1
+        end = max(1, len(values) - 1)
 
         self._slider = IntSlider(
             start=0, end=end, value=value, tooltips=False,
@@ -459,7 +463,6 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         self._jslink = self._slider.jslink(self._text, code={'value': js_code})
         self._slider.param.watch(self._sync_value, 'value')
         self._slider.param.watch(self._sync_value, 'value_throttled')
-        self.param.watch(self._update_slider_params, self._slider_style_params)
         self._text.value = label
         self._composite[1] = self._slider
 
@@ -476,7 +479,7 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         values = self.values
         if getattr(self, event.name) not in values:
             with param.edit_constant(self):
-                setattr(self, event.name, values[0])
+                setattr(self, event.name, values[0] if values else None)
             return
         index = self.values.index(getattr(self, event.name))
         if event.name == 'value':
@@ -560,6 +563,17 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
                              f"in the {type(self).__name__} widgets' values list.")
         return self, model, values, lambda x: x.value, 'value', 'cb_obj.value'
 
+    def _format_option(self, option):
+        if isinstance(option, str):
+            return option
+        try:
+            return self.formatter % option
+        except TypeError:
+            if isinstance(option, Number):
+                raise
+            # The default formatter only takes numbers, not e.g. dates
+            return str(option)
+
     @property
     def labels(self):
         """The list of labels to display"""
@@ -567,8 +581,8 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         if isinstance(self.options, dict):
             return [title + (f'<b>{o}</b>') for o in self.options]
         else:
-            return [title + ('<b>%s</b>' % (o if isinstance(o, str) else (self.formatter % o)))
-                    for o in self.options]
+            return [title + f'<b>{self._format_option(o)}</b>' for o in self.options]
+
     @property
     def values(self):
         """The list of option values"""
