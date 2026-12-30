@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import re
 import sys
-import threading
 import typing as t
 import weakref
 
@@ -25,7 +24,7 @@ from ..io import remove_root, state
 from ..io.notebook import push
 from ..io.resources import stylesheet_scope
 from ..io.state import set_curdoc
-from ..util import thread_local_flag
+from ..util import _UpdateLock, thread_local_flag
 from ..util.parameters import get_params_to_inherit
 from ..viewable import Layoutable
 from .base import Pane
@@ -44,6 +43,16 @@ if t.TYPE_CHECKING:
 FOLIUM_BEFORE = '<div style="width:100%;"><div style="position:relative;width:100%;height:0;padding-bottom:60%;">'
 FOLIUM_AFTER = '<div style="width:100%;height:100%"><div style="position:relative;width:100%;height:100%;padding-bottom:0%;">'
 _UNSET = object()
+
+
+class _PendingProps(weakref.WeakKeyDictionary['Model', dict[str, tuple[int, t.Any]]]):
+
+    def __reduce__(self):
+        # Pending scheduled writes belong to the live pane's sessions.
+        return type(self), ()
+
+    def __deepcopy__(self, memo):
+        return type(self)()
 
 
 class _BokehNotebookCallback:
@@ -133,8 +142,8 @@ class Bokeh(Pane):
         self._orig_props: dict[str, t.Any] = {}
         self._derived_overrides: set[str] = set()
         self._pending_resets: set[str] = set()
-        self._pending_lock = threading.Lock()
-        self._pending_props: weakref.WeakKeyDictionary[Model, dict[str, tuple[int, t.Any]]] = weakref.WeakKeyDictionary()
+        self._pending_lock = _UpdateLock()
+        self._pending_props: _PendingProps = _PendingProps()
         self._overrides = [
             p for p in self._explicit_layout_params
             if p in self._synced_layout_params
@@ -143,6 +152,15 @@ class Bokeh(Pane):
             if watcher.fn == self._update_pane:
                 self.param.unwatch(watcher)
                 self._internal_callbacks.remove(watcher)
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        state['_callback_wrappers'] = {}
+        state['_orig_object'] = None
+        state['_orig_props'] = {}
+        state['_derived_overrides'] = set()
+        state['_pending_resets'] = set()
+        return state
 
     def _link_params(self) -> None:
         params = [*self._rerender_params, *self._synced_params]

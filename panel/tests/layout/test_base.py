@@ -1214,12 +1214,32 @@ def test_layout_update_preprocesses_during_concurrent_update(monkeypatch):
 
 
 def test_mutated_layout_can_be_copied():
-    layout = Column()
+    layout = Column(Div(text='hi'))
+    bokeh_pane = layout[0]
+    bokeh_pane.visible = False
+    bokeh_pane._mark_pending(bokeh_pane.object, {'visible': False})
     layout.append('first')
     copied = copy.deepcopy(layout)
     copied.append('second')
-    assert len(layout) == 1
-    assert len(copied) == 2
+    assert len(layout) == 2
+    assert len(copied) == 3
+
+    copied_pane = copied[0]
+    assert isinstance(copied_pane, Bokeh)
+    assert copied_pane is not bokeh_pane
+    assert copied_pane.object is not bokeh_pane.object
+    assert copied_pane._pending_lock is not bokeh_pane._pending_lock
+    assert copied_pane._pending_props is not bokeh_pane._pending_props
+    assert not copied_pane._pending_props
+
+    root = copied.get_root(Document())
+    assert root.children[0] is copied_pane.object
+    assert root.children[0].text == 'hi'
+    assert root.children[0].visible is False
+
+    copied_pane.visible = True
+    assert root.children[0].visible is True
+    assert bokeh_pane.visible is False
 
 
 @pytest.mark.parametrize('layout', [Column, Tabs])
