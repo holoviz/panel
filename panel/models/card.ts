@@ -1,3 +1,4 @@
+import {apply_styles} from "@bokehjs/core/css"
 import type {StyleSheetLike} from "@bokehjs/core/dom"
 import * as DOM from "@bokehjs/core/dom"
 import {Container} from "@bokehjs/core/layout/grid"
@@ -54,9 +55,17 @@ export class CardView extends ColumnView {
     })
 
     this.on_change([active_header_background, collapsed, header_background], () => {
-      const header_background = this.header_background ?? ""
-      this.child_views[0].el.style.backgroundColor = this.model.collapsible ? header_background : ""
-      this.header_el.style.backgroundColor = header_background
+      const header_background = this.header_background
+      this.header_el.style.backgroundColor = header_background ?? ""
+      if (this.model.collapsible) {
+        const header = this.child_views[0]
+        if (header_background != null) {
+          header.el.style.backgroundColor = header_background
+        } else {
+          header.el.style.backgroundColor = ""
+          apply_styles(header.el.style, header.model.styles)
+        }
+      }
     })
 
     for (const child_view of this.child_views.slice(1)) {

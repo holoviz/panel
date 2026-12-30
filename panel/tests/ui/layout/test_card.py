@@ -273,28 +273,50 @@ def test_card_child_visible(page, card_components):
     expect(text_input).not_to_be_visible()
 
 
-def test_card_model_header_tag_and_null_background_update(page):
-    card = Card('Body', title='Heading', collapsible=False, header_background='orange')
+@pytest.mark.parametrize('collapsible', [False, True])
+def test_card_model_header_tag_and_null_background_update(page, collapsible):
+    card = Card('Body', title='Heading', collapsible=collapsible, header_background='orange')
     # Detach so direct Bokeh model property updates exercise CardView directly.
     detached = card.get_root().clone()
+    detached.children[0].styles = {'background-color': 'lime'}
     set_tag = Button(
         label='Set tag',
         on_click=lambda _: setattr(detached, 'header_tag', 'section'),
+    )
+    set_bg = Button(
+        label='Set blue',
+        on_click=lambda _: setattr(detached, 'header_background', 'blue'),
     )
     clear_bg = Button(
         label='Clear background',
         on_click=lambda _: setattr(detached, 'header_background', None),
     )
-    serve_component(page, Column(Bokeh(detached), set_tag, clear_bg))
+    serve_component(page, Column(Bokeh(detached), set_tag, set_bg, clear_bg))
 
-    header = page.locator('div.card-header')
+    header_selector = 'button.card-header' if collapsible else 'div.card-header'
+    header = page.locator(header_selector)
+    header_row = page.locator('.card-header-row')
     expect(header).to_be_visible()
     expect(header).to_have_css('background-color', 'rgb(255, 165, 0)')
+    expect(header_row).to_have_css('background-color', 'rgb(0, 255, 0)')
 
-    page.get_by_role('button', name='Set tag').click()
-    section_header = page.locator('section.card-header')
-    expect(section_header).to_be_visible()
-    expect(page.locator('div.card-header')).to_have_count(0)
+    if not collapsible:
+        page.get_by_role('button', name='Set tag').click()
+        header = page.locator('section.card-header')
+        expect(header).to_be_visible()
+        expect(page.locator('div.card-header')).to_have_count(0)
 
     page.get_by_role('button', name='Clear background').click()
-    expect(section_header).not_to_have_css('background-color', 'rgb(255, 165, 0)')
+    expect(header).not_to_have_css('background-color', 'rgb(255, 165, 0)')
+    expect(header_row).to_have_css('background-color', 'rgb(0, 255, 0)')
+
+    page.get_by_role('button', name='Set blue').click()
+    expect(header).to_have_css('background-color', 'rgb(0, 0, 255)')
+    if collapsible:
+        expect(header_row).to_have_css('background-color', 'rgb(0, 0, 255)')
+    else:
+        expect(header_row).to_have_css('background-color', 'rgb(0, 255, 0)')
+
+    page.get_by_role('button', name='Clear background').click()
+    expect(header).not_to_have_css('background-color', 'rgb(0, 0, 255)')
+    expect(header_row).to_have_css('background-color', 'rgb(0, 255, 0)')
