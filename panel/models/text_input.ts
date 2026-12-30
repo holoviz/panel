@@ -40,6 +40,19 @@ export class TextInputView extends BkTextInputView {
     if (this._restore_pending) {
       this.input_el.value = this.model.value_input
     }
+    this.input_el.addEventListener("blur", () => this._commit_restored_value())
+  }
+
+  override change_input(): void {
+    this._restore_pending = false
+    super.change_input()
+  }
+
+  protected _commit_restored_value(): void {
+    if (this._restore_pending) {
+      this._restore_pending = false
+      this.change_input()
+    }
   }
 
   override _keyup(event: KeyboardEvent): void {
@@ -99,6 +112,19 @@ export class PasswordInputView extends BkPasswordInputView {
     if (this._restore_pending) {
       this.input_el.value = this.model.value_input
     }
+    this.input_el.addEventListener("blur", () => this._commit_restored_value())
+  }
+
+  override change_input(): void {
+    this._restore_pending = false
+    super.change_input()
+  }
+
+  protected _commit_restored_value(): void {
+    if (this._restore_pending) {
+      this._restore_pending = false
+      this.change_input()
+    }
   }
 }
 
@@ -149,6 +175,21 @@ export class AutocompleteInputView extends BkAutocompleteInputView {
     super.render()
     if (this._restore_pending) {
       this.input_el.value = this.model.value_input
+    }
+    this.input_el.addEventListener("blur", () => this._commit_restored_value())
+  }
+
+  override change_input(): void {
+    this._restore_pending = false
+    super.change_input()
+  }
+
+  protected _commit_restored_value(): void {
+    if (this._restore_pending) {
+      this._restore_pending = false
+      if (!this.model.restrict) {
+        this.model.value = this.input_el.value
+      }
     }
   }
 }

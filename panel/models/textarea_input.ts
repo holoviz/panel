@@ -42,6 +42,19 @@ export class TextAreaInputView extends BkTextAreaInputView {
     this.el.addEventListener("input", () => {
       this.update_rows()
     })
+    this.input_el.addEventListener("blur", () => this._commit_restored_value())
+  }
+
+  override change_input(): void {
+    this._restore_pending = false
+    super.change_input()
+  }
+
+  protected _commit_restored_value(): void {
+    if (this._restore_pending) {
+      this._restore_pending = false
+      this.change_input()
+    }
   }
 }
 

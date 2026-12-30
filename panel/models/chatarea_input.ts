@@ -27,6 +27,8 @@ export class ChatAreaInputView extends PnTextAreaInputView {
     this.on_change(value_input, () => this.update_rows())
   }
 
+  protected override _commit_restored_value(): void {}
+
   override render(): void {
     super.render()
 

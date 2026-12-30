@@ -197,19 +197,19 @@ def test_reactive_expr_show_widgets_dynamic(page):
     expect(page.locator(".bk-slider-title")).to_contain_text("5")
 
 
-@pytest.mark.parametrize("widget_cls, kwargs, initial_display, commit_value, expected_committed", [
-    pytest.param(TextInput, {"label": "Msg", "value": "old"}, "old", "draft2", "draft2", id="TextInput"),
-    pytest.param(TextAreaInput, {"label": "Msg", "value": "old"}, "old", "draft2", "draft2", id="TextAreaInput"),
-    pytest.param(ChatAreaInput, {"label": "Msg", "value": "old"}, "old", None, None, id="ChatAreaInput"),
-    pytest.param(PasswordInput, {"label": "Msg", "value": "old"}, "old", "draft2", "draft2", id="PasswordInput"),
+@pytest.mark.parametrize("widget_cls, kwargs, initial_display, draft_text, expected_committed", [
+    pytest.param(TextInput, {"label": "Msg", "value": "old"}, "old", "draft", "draft", id="TextInput"),
+    pytest.param(TextAreaInput, {"label": "Msg", "value": "old"}, "old", "draft", "draft", id="TextAreaInput"),
+    pytest.param(ChatAreaInput, {"label": "Msg", "value": "old"}, "old", "draft", None, id="ChatAreaInput"),
+    pytest.param(PasswordInput, {"label": "Msg", "value": "old"}, "old", "draft", "draft", id="PasswordInput"),
     pytest.param(
         AutocompleteInput, {"label": "Msg", "restrict": False, "value": "old"},
-        "old", "draft2", "draft2", id="AutocompleteInput",
+        "old", "draft", "draft", id="AutocompleteInput",
     ),
-    pytest.param(LiteralInput, {"label": "Msg", "value": "old"}, "'old'", "'draft2'", "draft2", id="LiteralInput"),
+    pytest.param(LiteralInput, {"label": "Msg", "value": "old"}, "'old'", "'draft'", "draft", id="LiteralInput"),
 ])
 def test_reactive_expr_show_widgets_preserves_uncommitted_input(
-    page, widget_cls, kwargs, initial_display, commit_value, expected_committed
+    page, widget_cls, kwargs, initial_display, draft_text, expected_committed
 ):
     from panel.param import ReactiveExpr
 
@@ -219,8 +219,8 @@ def test_reactive_expr_show_widgets_preserves_uncommitted_input(
 
     control = page.get_by_label("Msg")
     expect(control).to_have_value(initial_display)
-    control.fill("draft")
-    wait_until(lambda: next(iter(widget._models.values()))[0].value_input == "draft", page)
+    control.fill(draft_text)
+    wait_until(lambda: next(iter(widget._models.values()))[0].value_input == draft_text, page)
     assert widget.value == "old"
 
     expr.show_widgets = False
@@ -229,14 +229,19 @@ def test_reactive_expr_show_widgets_preserves_uncommitted_input(
 
     expr.show_widgets = True
     expect(control).to_have_count(1)
-    expect(control).to_have_value("draft")
+    expect(control).to_have_value(draft_text)
     assert widget.value == "old"
 
-    if commit_value is not None:
-        control.fill(commit_value)
-        control.blur()
+    control.focus()
+    control.blur()
+    if expected_committed is not None:
         wait_until(lambda: widget.value == expected_committed, page)
         expect(page.locator("p")).to_have_text(f"{expected_committed}!")
+    else:
+        expect(control).to_have_value(draft_text)
+        expect(page.locator("p")).to_have_text("old!")
+        assert widget.value == "old"
+        assert next(iter(widget._models.values()))[0].value == "old"
 
 
 def test_text_inputs_initial_render_and_empty_draft_remount(page):
