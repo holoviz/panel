@@ -1328,13 +1328,22 @@ class TestChatInterfaceTextInputRendering:
         assert chat_fallback.objects[1]._object_panel.object == str(svg_path)
 
     def test_reset_widgets_none(self):
+        class Target(param.Parameterized):
+            value = param.Parameter()
+
         chat_interface = ChatInterface(widgets=TextInput(), widget_placeholder="Type here")
+        target = Target()
+        seen = []
+        chat_interface.link(target, widgets="value")
+        chat_interface.param.watch(lambda event: seen.append(event.new), "widgets")
         chat_interface.get_root()
         chat_interface.widgets = None
         assert isinstance(chat_interface.widgets, list)
         assert len(chat_interface.widgets) == 1
         assert isinstance(chat_interface.widgets[0], ChatAreaInput)
         assert chat_interface.widgets[0].placeholder == "Type here"
+        assert target.value == chat_interface.widgets
+        assert seen == [chat_interface.widgets]
 
         chat_interface.widget_placeholder = "Ask anything"
         assert chat_interface.widgets[0].placeholder == "Ask anything"

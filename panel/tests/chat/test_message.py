@@ -7,6 +7,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import param
 import pytest
 
 from panel import Param, bind
@@ -648,7 +649,14 @@ class TestChatMessage:
         assert not message.chat_copy_icon.visible
 
     def test_reset_timestamp_none(self):
+        class Target(param.Parameterized):
+            value = param.Parameter()
+
         message = ChatMessage("Hello", timestamp=datetime.datetime(2023, 6, 24, 15), timestamp_tz="UTC")
+        target = Target()
+        seen = []
+        message.link(target, timestamp="value")
+        message.param.watch(lambda event: seen.append(event.new), "timestamp")
         message.get_root()
         message.timestamp = None
         assert message.timestamp is not None
@@ -657,3 +665,5 @@ class TestChatMessage:
             datetime.datetime.now(datetime.timezone.utc).timestamp(), abs=10
         )
         assert message._timestamp_html[0].object == message.timestamp.strftime(message.timestamp_format)
+        assert target.value == message.timestamp
+        assert seen == [message.timestamp]

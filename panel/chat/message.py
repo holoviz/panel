@@ -17,6 +17,8 @@ from zoneinfo import ZoneInfo
 
 import param
 
+from param.parameterized import instance_descriptor
+
 from ..io.resources import CDN_DIST, get_dist_path
 from ..io.state import state
 from ..layout import Column, Row
@@ -172,6 +174,15 @@ class _MessageParts:
     parts: list[t.Any]
 
 
+class _Timestamp(param.Date):
+
+    @instance_descriptor
+    def __set__(self, obj, val):
+        if obj is not None and val is None:
+            val = obj._default_timestamp(obj.timestamp_tz)
+        super().__set__(obj, val)
+
+
 class ChatMessage(Pane):
     """
     Renders another component as a chat message with an associated user
@@ -233,7 +244,7 @@ class ChatMessage(Pane):
         A mapping of reactions to their reaction icons; if not provided
         defaults to `{"favorite": "heart"}`.""", allow_refs=False)
 
-    timestamp = param.Date(doc="""
+    timestamp = _Timestamp(doc="""
         Timestamp of the message. Defaults to the creation time.""")
 
     timestamp_format = param.String(default="%H:%M", doc="The timestamp format.")
@@ -665,11 +676,6 @@ class ChatMessage(Pane):
                 self.default_avatars,
                 DEFAULT_AVATARS,
             )
-
-    @param.depends("timestamp", watch=True)
-    def _reset_timestamp(self):
-        if self.timestamp is None:
-            self.timestamp = self._default_timestamp(self.timestamp_tz)
 
     def _update_chat_copy_icon(self, event=None):
         object_panel = self._object_panel

@@ -15,7 +15,7 @@ from io import BytesIO
 
 import param
 
-from param.parameterized import _syncing
+from param.parameterized import _syncing, instance_descriptor
 
 from ..io.resources import CDN_DIST
 from ..layout import Column, Row, Tabs
@@ -67,6 +67,17 @@ class _ChatButtonData:
     buttons: list
     callback: Callable
     js_on_click: dict | str | None = None
+
+
+class _ChatWidgets(param.ClassSelector):
+
+    @instance_descriptor
+    def __set__(self, obj, val):
+        if obj is not None and val is None:
+            default_widget = obj._input_type(placeholder=obj.widget_placeholder)
+            obj._default_input_widget = default_widget
+            val = [default_widget]
+        super().__set__(obj, val)
 
 
 class ChatInterface(ChatFeed):
@@ -124,7 +135,7 @@ class ChatInterface(ChatFeed):
     user = param.String(default="User", doc="""
         Name of the ChatInterface user.""")
 
-    widgets = param.ClassSelector(class_=(WidgetBase, list), allow_refs=False, doc="""
+    widgets = _ChatWidgets(class_=(WidgetBase, list), allow_refs=False, doc="""
         Widgets to use for the input. If not provided, defaults to
         `[TextInput]`.""")
 
@@ -356,13 +367,7 @@ class ChatInterface(ChatFeed):
             watcher.remove()
         self._disabled_enter_watchers.clear()
         widgets = self.widgets
-        if widgets is None:
-            default_widget = self._input_type(placeholder=self.widget_placeholder)
-            self._default_input_widget = default_widget
-            with param.discard_events(self):
-                self.widgets = [default_widget]
-            widgets = [default_widget]
-        elif isinstance(widgets, WidgetBase):
+        if isinstance(widgets, WidgetBase):
             widgets = [widgets]
 
         self._widgets = {}
