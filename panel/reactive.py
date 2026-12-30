@@ -423,9 +423,9 @@ class Syncable(Renderable):
                 properties['min_width'] = 0
             if sm and ('height' in sm or 'both' in sm) and self.min_height is None:
                 properties['min_height'] = 0
-        if 'width' in properties and self.sizing_mode is None:
+        if 'width' in properties and self.sizing_mode is None and properties.get('min_width', self.min_width) is None:
             properties['min_width'] = properties['width']
-        if 'height' in properties and self.sizing_mode is None:
+        if 'height' in properties and self.sizing_mode is None and properties.get('min_height', self.min_height) is None:
             properties['min_height'] = properties['height']
         if 'stylesheets' in properties:
             from .config import config

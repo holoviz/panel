@@ -1971,3 +1971,19 @@ def test_design_change_updates_model_stylesheets(component_fn, document, comm):
     obj.design = Native
     assert 'native.css' in urls()
     assert 'material.css' not in urls()
+
+
+def test_explicit_min_size_not_overwritten_by_width_or_height(document, comm):
+    text = TextInput(min_width=10)
+    model = text.get_root(document, comm)
+    assert model.min_width == 10
+    assert model.width == 300
+
+    text.width = 250
+    assert model.width == 250
+    assert model.min_width == 10
+
+    box = TextInput(height=100, min_height=20)
+    box_model = box.get_root(document, comm)
+    assert box_model.height == 100
+    assert box_model.min_height == 20
