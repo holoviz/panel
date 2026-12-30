@@ -1528,6 +1528,18 @@ def test_colormap_change_options(document, comm):
     assert model.items == []
 
 
+def test_colormap_empty_value_event(document, comm):
+    color_map = ColorMap(options={'A': ['red']})
+    model = color_map.get_root(document, comm=comm)
+
+    color_map.options = {}
+    color_map._process_events({'value': ''})
+
+    assert color_map.value is None
+    assert color_map.value_name is None
+    assert model.value == ''
+
+
 def test_colormap_update_options_and_name(document, comm):
     color_map = ColorMap(options={'A': ['red']})
     model = color_map.get_root(document, comm=comm)

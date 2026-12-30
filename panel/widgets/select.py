@@ -804,6 +804,12 @@ class ColorMap(SingleSelectBase):
             if self._property_mapping.get(p, False) is not None
         }
 
+    def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
+        params = super()._process_property_change(props)
+        if not self.options and params.get('value') == '':
+            params['value'] = None
+        return params
+
 
 class _MultiSelectBase(SingleSelectBase):
 
