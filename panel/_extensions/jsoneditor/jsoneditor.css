@@ -1,6 +1,7 @@
-/* Theme-adaptive styling for JSONEditor using Panel CSS variables */
+.jsoneditor-container {
+  position: relative;
+}
 
-/* Border */
 div.jsoneditor,
 div.jsoneditor-menu {
   border-color: var(--panel-border-color, #3883fa);
@@ -8,12 +9,19 @@ div.jsoneditor-menu {
 
 /* Menu bar */
 div.jsoneditor-menu {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
   background-color: var(--panel-primary-color, #3883fa);
   color: var(--panel-on-primary-color, #ffffff);
 }
 
-/* Tree & text area backgrounds */
+div.jsoneditor-menu > button {
+  flex: none;
+}
+
 div.jsoneditor-tree,
+div.jsoneditor pre.jsoneditor-preview,
 div.jsoneditor textarea.jsoneditor-text {
   background-color: var(--panel-background-color, #ffffff);
   color: var(--panel-on-background-color, #1a1a1a);
@@ -71,11 +79,18 @@ div.jsoneditor-empty {
 }
 
 /* Search box */
-table.jsoneditor-search div.jsoneditor-frame {
+div.jsoneditor-search {
+  position: static;
+  margin-left: auto;
+}
+
+div.jsoneditor-search div.jsoneditor-frame {
+  white-space: nowrap;
   background: var(--panel-surface-color, #f3f3f3);
 }
 
-table.jsoneditor-search input {
+div.jsoneditor-search input {
+  background-color: transparent;
   color: var(--panel-on-surface-color, #1a1d21);
 }
 
@@ -105,7 +120,10 @@ div.jsoneditor-value.jsoneditor-highlight-active:hover {
   border-color: var(--panel-border-color, #e0e0e0);
 }
 
-/* Tree button focus */
+div.jsoneditor-tree button.jsoneditor-button {
+  filter: var(--panel-icon-filter, none);
+}
+
 div.jsoneditor-tree button:focus {
   background-color: var(--panel-surface-color, #f3f3f3);
 }
@@ -224,6 +242,7 @@ div.jsoneditor-tree div.jsoneditor-show-more a {
 
 /* Modal dialogs (sort, transform, etc.) */
 div.jsoneditor-modal {
+  background-color: var(--panel-background-color, #fff) !important;
   color: var(--panel-on-background-color, #4d4d4d);
 }
 

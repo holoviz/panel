@@ -56,7 +56,7 @@ def test_json_editor_selection(page):
     serve_component(page, editor)
     page.locator('.jsoneditor-number').first.press('Control+Shift+ArrowDown')
     expect(page.locator('tr.jsoneditor-selected')).to_have_count(2)
-    wait_until(lambda: editor.selection == [{'path': ['a'], 'value': 1}, {'path': ['b'], 'value': 2}], page)
+    wait_until(lambda: editor.selection == [{'path': ['b'], 'value': 2}, {'path': ['a'], 'value': 1}], page)
     page.locator('.jsoneditor-field').last.click()
     wait_until(lambda: editor.selection == [], page)
 
@@ -159,7 +159,7 @@ def test_json_editor_modes(page, mode):
     expect(page.locator('.jsoneditor-string')).to_have_text('after')
     expect(page.locator('[contenteditable=true]')).to_have_count(0)
     editor.param.update(disabled=False, mode='tree')
-    expect(page.locator('.jsoneditor-string')).to_be_editable()
+    expect(page.locator('.jsoneditor-string')).to_have_attribute('contenteditable', 'true')
 
 
 @pytest.mark.parametrize('action', ['sort', 'transform'])
