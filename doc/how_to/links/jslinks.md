@@ -49,7 +49,13 @@ markdown = pn.ui.Markdown("<b>Markdown display</b>", width=400)
 text_input = pn.ui.TextInput(value="Markdown display")
 
 code = '''
-    target.text = '<b>' + source.value + '</b>'
+    const escaped = source.value
+        .replace(/&/g, '&amp;amp;')
+        .replace(/</g, '&amp;lt;')
+        .replace(/>/g, '&amp;gt;')
+        .replace(/"/g, '&amp;quot;')
+        .replace(/'/g, '&amp;#x27;')
+    target.text = '&lt;b&gt;' + escaped + '&lt;/b&gt;'
 '''
 link = text_input.jslink(markdown, code={'value': code})
 
@@ -57,6 +63,8 @@ pn.ui.Row(text_input, markdown)
 ```
 
 Here ``source`` and ``target`` are made available in the JavaScript namespace, allowing us to arbitrarily modify the models in response to property change events. Note however that the underlying Bokeh model property names may differ slightly from the naming of the parameters on Panel objects, e.g. the 'object' parameter on the Markdown pane translates to the 'text' property on the Bokeh model used to render the ``Markdown``.
+
+Because Panel HTML-escapes markup sent to the underlying ``HTML`` model's ``text`` property, raw HTML tags like ``<b>...</b>`` are stripped by the frontend's ``html_decode()`` helper. Using HTML entities for the surrounding tags (``&lt;b&gt;`` / ``&lt;/b&gt;``) preserves the bold formatting, and escaping ``source.value`` for both the rendered HTML and ``target.text`` prevents arbitrary user input from being interpreted as markup.
 
 Of course, you can still update the value from Python, and it will automatically update the linked markdown:
 
