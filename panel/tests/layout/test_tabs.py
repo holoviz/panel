@@ -810,3 +810,28 @@ def test_tabs_set_labels_length_mismatch():
     with pytest.raises(ValueError):
         tabs.labels = ['X']
     assert tabs.labels == ('A', 'B')
+
+
+def test_tabs_init_and_clone_with_no_active_tab(document, comm):
+    tabs = Tabs(('A', 'a'), ('B', 'b'), active=-1)
+    assert tabs.active == -1
+    assert tabs.param.active.bounds == (-1, 1)
+    assert tabs.get_root(document, comm=comm).active == -1
+
+    clone = tabs.clone()
+    assert clone.active == -1
+    assert clone.param.active.bounds == (-1, 1)
+    assert clone.get_root(document, comm=comm).active == -1
+
+    shorter_clone = tabs.clone(('X', 'x'))
+    assert shorter_clone.active == -1
+    assert shorter_clone.param.active.bounds == (-1, 0)
+
+    empty = Tabs(active=-1)
+    assert empty.active == -1
+    assert empty.param.active.bounds == (-1, -1)
+    assert empty.get_root(document, comm=comm).active == -1
+
+    dynamic_tabs = Tabs(('A', 'a'), ('B', 'b'), active=-1, dynamic=True)
+    assert dynamic_tabs.active == -1
+    assert dynamic_tabs.get_root(document, comm=comm).active == -1

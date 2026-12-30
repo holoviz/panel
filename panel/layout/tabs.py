@@ -41,6 +41,9 @@ class Tabs(NamedListPanel):
     >>> pn.Tabs(('Scatter', plot1), some_pane_with_a_name)
     """
 
+    active = param.Integer(default=0, bounds=(-1, None), doc="""
+        Index of the currently displayed objects, or -1 if no tab is active.""")
+
     closable = param.Boolean(default=False, doc="""
         Whether it should be possible to close tabs.""")
 
