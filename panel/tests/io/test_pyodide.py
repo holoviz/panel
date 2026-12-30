@@ -106,6 +106,59 @@ async def test_link_docs_worker_runs_periodic_session_callback(pyodide_io):
     assert len(calls) == count
 
 
+async def test_link_docs_worker_periodic_session_callback_continues_after_error(pyodide_io):
+    asyncio.get_running_loop().set_exception_handler(lambda loop, context: None)
+    doc, _ = _converted_doc()
+    calls = []
+
+    def fail():
+        calls.append(1)
+        raise ValueError('periodic')
+
+    callback = doc.add_periodic_callback(fail, 10)
+    doc._session_context = None
+
+    pyodide_io._link_docs_worker(doc, lambda patch, buffers, msg_id: None, setter='js')
+    await asyncio.sleep(0.1)
+    doc.remove_periodic_callback(callback)
+
+    assert len(calls) > 1
+
+
+async def test_link_docs_worker_periodic_session_callback_removes_itself(pyodide_io):
+    doc, _ = _converted_doc()
+    calls = []
+
+    async def once():
+        doc.remove_periodic_callback(callback)
+        calls.append('removed')
+        await asyncio.sleep(0)
+        calls.append('finished')
+
+    callback = doc.add_periodic_callback(once, 10)
+    doc._session_context = None
+
+    pyodide_io._link_docs_worker(doc, lambda patch, buffers, msg_id: None, setter='js')
+    await asyncio.sleep(0.1)
+
+    assert calls == ['removed', 'finished']
+
+
+@pytest.mark.parametrize('kind', ['periodic', 'timeout'])
+async def test_link_docs_worker_skips_session_callback_removed_before_its_task_runs(pyodide_io, kind):
+    doc, _ = _converted_doc()
+    calls = []
+    callback = getattr(doc, f'add_{kind}_callback')(lambda: calls.append(1), 10_000)
+    doc._session_context = None
+
+    pyodide_io._link_docs_worker(doc, lambda patch, buffers, msg_id: None, setter='js')
+    task = pyodide_io._start_session_callback(callback)
+    getattr(doc, f'remove_{kind}_callback')(callback)
+    await task
+
+    assert not calls
+
+
 async def test_link_docs_runs_session_callbacks(pyodide_io):
     doc, md = _converted_doc()
     calls = []

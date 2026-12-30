@@ -3550,24 +3550,33 @@ def test_tabulator_sorters_from_client(page, df_mixed):
     assert widget.current_view.equals(expected_df_sorted)
 
 
-@pytest.mark.xfail(reason='See https://github.com/holoviz/panel/issues/3658')
-def test_tabulator_sorters_pagination_no_page_reset(page, df_mixed):
-    widget = Tabulator(df_mixed, pagination='remote', page_size=2)
+def test_tabulator_sorters_pagination_no_page_reset(page):
+    widget = Tabulator(
+        pd.DataFrame({'score': list(range(12, 0, -1))}),
+        pagination='remote', page_size=4, show_index=False,
+    )
 
     serve_component(page, widget)
 
-    page.locator('text="Next"').click()
+    active_page = page.locator('.tabulator-page.active')
+    cells = page.locator('.tabulator-row [tabulator-field="score"]')
+    page.locator('[aria-label="Show Page 2"]').click()
+    expect(cells).to_have_text(['8', '7', '6', '5'])
 
-    expect(page.locator('text="idx2"')).to_have_count(1)
-
-    widget.sorters = [{'field': 'float', 'dir': 'asc'}]
-
-    page.locator('.tabulator-col', has_text='index').locator('.tabulator-col-sorter').click()
-
-    # This fails, explicit timeout required
-    page.wait_for_timeout(500)
-    expect(page.locator('text="idx2"')).to_have_count(1, timeout=1000)
+    widget.sorters = [{'field': 'score', 'dir': 'asc'}]
+    expect(cells).to_have_text(['5', '6', '7', '8'])
+    expect(active_page).to_have_text('2')
     assert widget.page == 2
+
+    page.locator('.tabulator-col[tabulator-field="score"] .tabulator-col-sorter').click()
+    expect(cells).to_have_text(['8', '7', '6', '5'])
+    expect(active_page).to_have_text('2')
+    assert widget.page == 2
+
+    page.locator('[aria-label="Show Page 3"]').click()
+    expect(cells).to_have_text(['4', '3', '2', '1'])
+    expect(active_page).to_have_text('3')
+    assert widget.page == 3
 
 
 @pytest.mark.parametrize('pagination', ['remote', 'local'])
