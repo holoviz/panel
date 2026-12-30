@@ -44,6 +44,9 @@ class JSONEditor(_BundledJSComponent, Widget):
         Edit the tree, view it read-only, edit values in a form, edit plain
         JSON text or preview a large document.""")
 
+    name = param.String(default='', constant=False, doc="""
+        Alias for label.""")
+
     schema = param.Dict(default=None, doc="""
         JSON schema to validate the data against.""")
 

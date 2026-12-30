@@ -21,6 +21,14 @@ def test_jsoneditor_widget(document, panel_ui):
     assert model.data.value == [{'title': 'Second'}]
 
 
+def test_jsoneditor_name_alias():
+    editor = JSONEditor(label='Original')
+    editor.name = 'Renamed'
+    assert editor.label == 'Renamed'
+    editor.label = 'Updated'
+    assert editor.name == 'Updated'
+
+
 def test_jsoneditor_inline_schema(document):
     with set_resource_mode('inline'):
         editor = JSONEditor()
