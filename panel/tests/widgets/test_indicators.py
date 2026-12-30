@@ -9,7 +9,8 @@ from bokeh.core.serialization import Serializer
 
 from panel.config import config
 from panel.widgets.indicators import (
-    Dial, Gauge, LinearGauge, Number, String, Tqdm, Trend,
+    BooleanStatus, Dial, Gauge, LinearGauge, LoadingSpinner, Number, String,
+    Tqdm, Trend,
 )
 
 
@@ -25,6 +26,34 @@ def test_indicator_label_update(indicator_cls, value, document, comm):
     indicator.label = ''
     assert 'Updated' not in model.text
     assert str(value) in model.text
+
+
+def test_boolean_status_preserves_indicator_and_user_css_classes(document, comm):
+    status = BooleanStatus(value=True, color='danger')
+    model = status.get_root(document, comm)
+    assert model.css_classes == ['dot-filled', 'danger']
+
+    status.css_classes = ['probe']
+    assert model.css_classes == ['dot-filled', 'danger', 'probe']
+
+    status.value = False
+    assert model.css_classes == ['dot', 'probe']
+
+
+def test_loading_spinner_preserves_classes_and_stylesheets(document, comm):
+    spinner = LoadingSpinner(value=True, stylesheets=[':host { opacity: 0.5; }'])
+    model = spinner.get_root(document, comm)
+    assert model.css_classes == ['loader', 'spin', 'dark-light']
+
+    spinner.css_classes = ['probe']
+    assert model.css_classes == ['loader', 'spin', 'dark-light', 'probe']
+
+    spinner.size = 50
+    assert any('--loading-spinner-size: 50px' in str(s) for s in model.stylesheets)
+    assert any('loadingspinner.css' in getattr(s, 'url', '') for s in model.stylesheets)
+    assert ':host { opacity: 0.5; }' in model.stylesheets
+    assert model.min_width == 50
+    assert model.min_height == 50
 
 
 def test_number_none(document, comm):

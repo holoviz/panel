@@ -100,6 +100,7 @@ unix_only = pytest.mark.skipif(platform.system() == 'Windows', reason="Only supp
 from panel.pane.alert import Alert
 from panel.pane.markup import Markdown
 from panel.widgets.button import _ButtonBase
+from panel.widgets.indicators import BooleanStatus, LoadingSpinner
 
 
 def _pmui_patched_globals():
@@ -194,6 +195,10 @@ def check_layoutable_properties(layoutable, model):
         assert model.css_classes == ['markdown', 'custom_class']
     elif isinstance(layoutable, _ButtonBase):
         assert model.css_classes == ['solid', 'custom_class']
+    elif isinstance(layoutable, BooleanStatus):
+        assert model.css_classes == ['dot', 'custom_class']
+    elif isinstance(layoutable, LoadingSpinner):
+        assert model.css_classes == ['loader', 'light', 'custom_class']
     else:
         assert model.css_classes == ['custom_class']
 

@@ -187,9 +187,10 @@ class BooleanStatus(BooleanIndicator):
         msg = super()._process_param_change(params)
         value = msg.pop('value', None)
         color = msg.pop('color', None)
-        if value is None and not color:
+        if value is None and not color and 'css_classes' not in msg:
             return msg
-        msg['css_classes'] = ['dot-filled', self.color] if self.value else ['dot']
+        classes = ['dot-filled', self.color] if self.value else ['dot']
+        msg['css_classes'] = classes + list(msg.get('css_classes', self.css_classes))
         return msg
 
 
@@ -235,9 +236,14 @@ class LoadingSpinner(BooleanIndicator):
 
     _stylesheets: t.ClassVar[list[str]] = [f'{CDN_DIST}css/loadingspinner.css']
 
+    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'size', 'height')
+
     _widget_type: t.ClassVar[type[Model]] = HTML
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
+        if 'size' in params or 'height' in params:
+            params = dict(params)
+            params.setdefault('stylesheets', list(self.stylesheets))
         msg = super()._process_param_change(params)
         if 'text' in msg:
             text = msg.pop('text')
@@ -257,10 +263,11 @@ class LoadingSpinner(BooleanIndicator):
                 msg.get('stylesheets', [])
             )
             msg['min_width'] = msg['min_height'] = size
-        if value is None and not (color or bgcolor):
+        if value is None and not (color or bgcolor or 'css_classes' in msg):
             return msg
         color_cls = f'{self.color}-{self.bgcolor}'
-        msg['css_classes'] = ['loader', 'spin', color_cls] if self.value else ['loader', self.bgcolor]
+        classes = ['loader', 'spin', color_cls] if self.value else ['loader', self.bgcolor]
+        msg['css_classes'] = classes + list(msg.get('css_classes', self.css_classes))
         return msg
 
 

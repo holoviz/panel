@@ -313,3 +313,33 @@ def test_tqdm_text_contrast_material_page_toggled(page, panel_ui):
     page.get_by_label('Toggle theme').click()
     wait_until(lambda: text.evaluate('el => getComputedStyle(el).color') != light_color, page)
     assert _tqdm_text_contrast(page) >= 4.5
+
+
+def test_boolean_status_css_classes_update(page):
+    status = pn.indicators.BooleanStatus(value=True, color='danger')
+    serve_component(page, status)
+
+    host = page.locator('.dot-filled.danger')
+    expect(host).to_have_count(1)
+
+    status.css_classes = ['probe']
+    expect(page.locator('.dot-filled.danger.probe')).to_have_count(1)
+    expect(page.locator('.dot-filled.danger.probe div')).to_have_css('border-radius', '50%')
+
+
+def test_loading_spinner_css_classes_and_size_update(page):
+    spinner = pn.indicators.LoadingSpinner(value=True)
+    serve_component(page, spinner)
+
+    expect(page.locator('.loader.spin')).to_have_count(1)
+
+    spinner.css_classes = ['probe']
+    expect(page.locator('.loader.spin.probe')).to_have_count(1)
+
+    spinner.size = 50
+    inner = page.locator('.loader.spin.probe div')
+    expect(inner).to_have_css('display', 'table')
+    wait_until(
+        lambda: inner.evaluate('el => getComputedStyle(el, "::after").width') == '50px',
+        page,
+    )
