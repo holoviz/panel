@@ -100,10 +100,10 @@ tr.jsoneditor-selected {
   background-color: var(--panel-surface-color, #f3f3f3);
 }
 
-div.jsoneditor-field[contenteditable="true"]:focus,
-div.jsoneditor-field[contenteditable="true"]:hover,
-div.jsoneditor-value[contenteditable="true"]:focus,
-div.jsoneditor-value[contenteditable="true"]:hover,
+div.jsoneditor-field[contenteditable='true']:focus,
+div.jsoneditor-field[contenteditable='true']:hover,
+div.jsoneditor-value[contenteditable='true']:focus,
+div.jsoneditor-value[contenteditable='true']:hover,
 div.jsoneditor-field.jsoneditor-highlight,
 div.jsoneditor-value.jsoneditor-highlight {
   background-color: var(--panel-surface-color, #f3f3f3);
@@ -172,7 +172,10 @@ div.jsoneditor-contextmenu .jsoneditor-menu li button:focus {
 
 div.jsoneditor-contextmenu .jsoneditor-menu li button.jsoneditor-selected,
 div.jsoneditor-contextmenu .jsoneditor-menu li button.jsoneditor-selected:hover,
-div.jsoneditor-contextmenu .jsoneditor-menu li button.jsoneditor-selected:focus {
+div.jsoneditor-contextmenu
+  .jsoneditor-menu
+  li
+  button.jsoneditor-selected:focus {
   color: var(--panel-on-primary-color, #ffffff);
   background-color: var(--panel-primary-color, #3883fa);
 }
@@ -258,8 +261,8 @@ div.jsoneditor-modal .pico-close {
 div.jsoneditor-modal select,
 div.jsoneditor-modal textarea,
 div.jsoneditor-modal input,
-div.jsoneditor-modal input[type="text"],
-div.jsoneditor-modal input[type="text"]:focus,
+div.jsoneditor-modal input[type='text'],
+div.jsoneditor-modal input[type='text']:focus,
 div.jsoneditor-modal #query {
   background: var(--panel-background-color, #ffffff);
   border: 1px solid var(--panel-border-color, #d3d3d3);
@@ -281,8 +284,8 @@ div.jsoneditor-modal table th {
   color: var(--panel-on-background-color, #4d4d4d);
 }
 
-div.jsoneditor-modal input[type="button"],
-div.jsoneditor-modal input[type="submit"] {
+div.jsoneditor-modal input[type='button'],
+div.jsoneditor-modal input[type='submit'] {
   background: var(--panel-surface-color, #f5f5f5);
   color: var(--panel-on-surface-color, #1a1d21);
 }
