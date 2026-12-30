@@ -2051,3 +2051,24 @@ def test_reset_nullable_model_property_to_none_preserves_none(document, comm):
 
     slider.width = None
     assert model.width is None
+
+
+def test_reset_none_preserves_bokeh_accepts_conversion(document, comm):
+    from bokeh.core.properties import Null, String
+    from bokeh.models import TextInput as BkTextInput
+
+    from panel.widgets.base import Widget
+
+    class CustomBkTextInput(BkTextInput):
+        mode = String(default='auto').accepts(Null, lambda _: 'off')
+
+    class CustomWidget(Widget):
+        mode = param.String(default=None)
+        _widget_type = CustomBkTextInput
+
+    widget = CustomWidget(mode='on')
+    model = widget.get_root(document, comm)
+    assert model.mode == 'on'
+
+    widget.mode = None
+    assert model.mode == 'off'

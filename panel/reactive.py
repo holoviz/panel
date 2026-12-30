@@ -702,11 +702,16 @@ class Syncable(Renderable):
             except UnsetValueError:
                 unset = True
             desc = model.lookup(attr)
-            if value is None and not desc.property.is_valid(None):
+            prop = desc.property
+            if (
+                value is None
+                and not prop.is_valid(None)
+                and not any(alt.is_valid(None) for alt, _ in prop.alternatives)
+            ):
                 default = desc.instance_default(model)
-                if desc.property.is_valid(default):
+                if prop.is_valid(default):
                     msg[attr] = value = default
-            if unset or not desc.property.matches(model_val, value):
+            if unset or not prop.matches(model_val, value):
                 attrs.append(attr)
             elif attr == 'data' and isinstance(model, ColumnDataSource) and model.document is not None:
                 # Bokeh notifies on every data assignment to a source in a
