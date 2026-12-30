@@ -2087,6 +2087,29 @@ def test_jsoninit_instance_from_env_var():
     assert test.a == 2
     del os.environ['PARAM_JSON_INIT']
 
+
+def test_jsoninit_json_file_utf8(tmp_path):
+    json_file = tmp_path / 'init.json'
+    json_file.write_text('{"a": "café"}', encoding='utf-8')
+
+    class Test(param.Parameterized):
+        a = param.String()
+
+    test = Test()
+    JSONInit(json_file=str(json_file))(test)
+
+    assert test.a == 'café'
+
+
+def test_jsoninit_missing_json_file_does_not_raise(tmp_path):
+    class Test(param.Parameterized):
+        a = param.Integer(default=0)
+
+    test = Test()
+    JSONInit(json_file=str(tmp_path / 'missing.json'))(test)
+
+    assert test.a == 0
+
 def test_change_object_and_keep_parameters():
     """Test that https://github.com/holoviz/panel/issues/1581 is solved"""
     # Given

@@ -1497,12 +1497,13 @@ class JSONInit(param.Parameterized):
         if env_var is None and self.json_file is None: return
 
         if self.json_file or env_var.endswith('.json'):
+            fname = self.json_file if self.json_file else env_var
             try:
-                fname = self.json_file if self.json_file else env_var
-                with open(fullpath(fname)) as f:
+                with open(fullpath(fname), encoding='utf-8') as f:
                     spec = json.load(f)
             except Exception:
-                warnobj.warning(f'Could not load JSON file {spec!r}')
+                warnobj.warning(f'Could not load JSON file {fname!r}')
+                return
         else:
             spec = json.loads(env_var)
 
