@@ -129,8 +129,8 @@ export class FeedView extends ColumnView {
     this._children_update = update
     try {
       const created = await update
-      // A newer window may already have scrolled to its last child.
-      if (this._children_update !== update) {
+      // Only a finished replacement has a reliable scroll height.
+      if (this._children_update === null) {
         at_latest = this.at_latest
       }
       this._rebuild_children(created)

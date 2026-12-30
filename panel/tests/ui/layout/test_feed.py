@@ -153,14 +153,42 @@ def test_feed_scroll_to_latest_while_building_latest_children(page):
     wait_until(at_latest, page)
 
 
-def test_feed_scroll_to_latest_while_earlier_children_load(page):
-    """Replacing a slow child can finish before its siblings are rendered."""
-    class SlowChild(JSComponent):
+class SlowChild(JSComponent):
+    _esm = """
+    await new Promise(resolve => { window.finishLoading = resolve })
+    export function render({el}) { el.textContent = 'Loaded' }
+    """
+
+
+def test_feed_stays_at_top_while_replacement_loads(page):
+    """Removing entries during a replacement can temporarily leave less than a screenful."""
+    class SlowReplacement(JSComponent):
         _esm = """
-        await new Promise(resolve => { window.finishLoading = resolve })
-        export function render({el}) { el.textContent = 'Loaded' }
+        await new Promise(resolve => { window.finishReplacement = resolve })
+        export function render({el}) { el.textContent = 'Replacement' }
         """
 
+    feed = Feed(*range(30), height=250)
+    serve_component(page, feed)
+    feed_el = page.locator('.bk-panel-models-feed-Feed')
+    feed.extend([*range(30, 39), SlowChild()])
+    page.wait_for_function("typeof window.finishLoading === 'function'")
+    feed.objects = [*feed.objects[25:39], SlowReplacement(), *range(50, 70)]
+    page.wait_for_function("typeof window.finishReplacement === 'function'")
+
+    page.evaluate('window.finishLoading()')
+    expect(page.locator('pre')).to_have_count(14)
+    # A scroll to the end would run on the next frame.
+    page.evaluate('() => new Promise(requestAnimationFrame)')
+    assert feed_el.evaluate('(el) => el.scrollTop') == 0
+
+    page.evaluate('window.finishReplacement()')
+    expect(page.locator('pre')).to_have_count(34)
+    assert feed_el.evaluate('(el) => el.scrollTop') == 0
+
+
+def test_feed_scroll_to_latest_while_earlier_children_load(page):
+    """Replacing a slow child can finish before its siblings are rendered."""
     feed = Feed(*range(30), height=250)
     serve_component(page, feed)
     feed.extend([*range(30, 39), SlowChild()])
