@@ -5755,6 +5755,34 @@ def test_tabulator_patch_with_header_filter_refilters_rows(page):
     expect(cells).to_have_text(['A0', 'A1', 'A5', 'A7', 'A9'])
 
 
+def test_tabulator_stream_during_filtered_edit(page, hold_server_messages):
+    df = pd.DataFrame({'group': list('ABCDD'), 'letter': list('XXXXZ')})
+    widget = Tabulator(df, header_filters={'group': {'type': 'input', 'func': 'like'}})
+
+    def stream(event):
+        if event.new:
+            state.curdoc.add_next_tick_callback(lambda: widget.stream(pd.DataFrame({'group': ['D'], 'letter': ['Y']})))
+
+    widget.param.watch(stream, 'filters')
+    edits = []
+    widget.on_edit(lambda e: edits.append((e.row, e.old, e.value)))
+    serve_component(page, widget)
+    cells = page.locator('.tabulator-cell[tabulator-field="letter"]')
+    editor = cells.locator('input')
+    with hold_server_messages():
+        _filter_header(page, 'D')
+        wait_until(lambda: len(widget.value) == 6, page)
+        page.get_by_text('Z', exact=True).click()
+        editor.fill('ZZ')
+
+    wait_for_data_synced(page, widget)
+    expect(editor).to_have_value('ZZ')
+    editor.press('Enter')
+    expect(cells).to_have_text(['X', 'ZZ', 'Y'])
+    wait_until(lambda: edits == [(4, 'Z', 'ZZ')], page)
+    assert widget.value.letter.tolist() == ['X', 'X', 'X', 'X', 'ZZ', 'Y']
+
+
 def test_tabulator_stream_with_header_filter_filters_rows(page):
     df = pd.DataFrame({'s': ['A0', 'B1', 'A2']})
     widget = Tabulator(df, header_filters={'s': {'type': 'input', 'func': 'like'}}, show_index=False)

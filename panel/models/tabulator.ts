@@ -1,6 +1,7 @@
 import {display, undisplay} from "@bokehjs/core/dom"
 import {sum} from "@bokehjs/core/util/arrayable"
 import {delay, paint} from "@bokehjs/core/util/defer"
+import {is_equal} from "@bokehjs/core/util/eq"
 import {isArray, isBoolean, isFunction, isString, isNumber} from "@bokehjs/core/util/types"
 import {ModelEvent} from "@bokehjs/core/bokeh_events"
 import type {StyleSheetLike} from "@bokehjs/core/dom"
@@ -1572,6 +1573,13 @@ export class DataTabulatorView extends HTMLBoxView {
     }
     this._pending_data = false
     const data = this.getData()
+    if (this.model.pagination !== "remote" && this.tabulator.modules.edit.getCurrentCell()) {
+      // A local filter can resend identical rows. Replacing them destroys the active editor.
+      const rows = this.tabulator.rowManager.getRows()
+      if (rows.length === data.length && data.every((record, i) => is_equal(record, rows[i].data))) {
+        return Promise.resolve()
+      }
+    }
     if (this.model.pagination != null) {
       return this.tabulator.rowManager.setData(data, true, false)
     } else {
@@ -1626,7 +1634,8 @@ export class DataTabulatorView extends HTMLBoxView {
     }
     void update.then(async () => {
       try {
-        if (!this.model.follow || table !== this.tabulator) {
+        // Scrolling during an edit blurs the input and commits unfinished text.
+        if (!this.model.follow || table !== this.tabulator || table.modules.edit.getCurrentCell()) {
           return
         }
         if (this.model.pagination) {
