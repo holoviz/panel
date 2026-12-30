@@ -4,7 +4,7 @@ import pytest
 
 try:
     from playwright.sync_api import expect
-    pytestmark = [pytest.mark.ui, pytest.mark.internet]
+    pytestmark = pytest.mark.ui
 except ImportError:
     pytestmark = [pytest.mark.skip('playwright not available')]
 

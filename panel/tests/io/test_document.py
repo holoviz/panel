@@ -44,6 +44,7 @@ from panel.io.document import (
     extra_socket_handlers, hold, init_doc, schedule_write_events, unlocked,
     write_events,
 )
+from panel.io.logging import panel_logger
 from panel.io.model import apply_changes_without_dispatch
 from panel.io.state import (
     _state, _ViewRegistry, set_curdoc, state,
@@ -1064,7 +1065,7 @@ class _ClosingWSConnection:
 
 
 @pytest.mark.asyncio
-async def test_write_message_handles_connection_closed_mid_message(caplog):
+async def test_write_message_handles_connection_closed_mid_message(caplog, monkeypatch):
     from tornado.websocket import WebSocketHandler
 
     from panel.io.document import _dispatch_write_task, _write_message
@@ -1082,20 +1083,20 @@ async def test_write_message_handles_connection_closed_mid_message(caplog):
     loop = asyncio.get_running_loop()
     unhandled = []
     handler = loop.get_exception_handler()
+    monkeypatch.setattr(panel_logger, 'propagate', True)
     loop.set_exception_handler(lambda loop, context: unhandled.append(context))
     try:
         with caplog.at_level('WARNING', logger='panel.io.document'):
             _dispatch_write_task(doc, _write_message, doc, [conn], message)
             tasks = list(_write_tasks.get(doc, []))
-            await asyncio.wait(tasks, timeout=5)
+            await asyncio.wait(tasks)
             del tasks
-            await asyncio.sleep(0.01)
             gc.collect()
     finally:
         loop.set_exception_handler(handler)
 
     assert unhandled == []
-    assert [r.getMessage() for r in caplog.records] == [
+    assert [r.getMessage() for r in caplog.records if r.name == 'panel.io.document'] == [
         "Failed sending message as connection was closed"
     ]
 

@@ -17,15 +17,18 @@ import time
 import uuid
 
 from functools import partial
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
 from urllib.parse import unquote, urlencode, urlparse
 
+import bokeh
 import numpy as np
 import param
 import pytest
 import requests
 
+from bokeh.util.paths import bokehjs_path
 from packaging.version import Version
 from tornado.httpclient import AsyncHTTPClient, HTTPRequest
 from tornado.httpserver import HTTPServer
@@ -486,6 +489,11 @@ def local_dist_file(url):
     """
     path = DIST_DIR / unquote(urlparse(url).path).removeprefix(urlparse(CDN_DIST).path)
     return path if path.is_file() else None
+
+
+def serve_local_bokehjs(route):
+    name = Path(urlparse(route.request.url).path).name.replace(f'-{bokeh.__version__}', '')
+    return route.fulfill(path=bokehjs_path() / 'js' / name)
 
 
 def _local_dist_response(route):
