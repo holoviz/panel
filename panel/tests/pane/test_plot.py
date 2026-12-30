@@ -724,6 +724,44 @@ def test_bokeh_pane_batch_object_and_layout_update(document, comm, object_first)
     assert div2.min_width is None
 
 
+def test_bokeh_pane_detached_reset_restores_on_reattach(document, comm):
+    orig_css = ':host { opacity: 0.75; }'
+    div = Div(text='detached', stylesheets=[orig_css])
+    pane = Bokeh(div)
+    row = pn.Row(pane)
+    row.get_root(document, comm=comm)
+
+    pane.param.update(
+        stylesheets=[':host { color: red !important; }'],
+        width=200,
+    )
+    assert ':host { color: red !important; }' in div.stylesheets
+    assert div.width == 200
+    assert div.min_width == 200
+
+    row.clear()
+    pane.stylesheets = []
+    pane.width = None
+    # Unrelated updates while still detached must not reverse-sync stale values back.
+    pane.visible = False
+    assert pane.stylesheets == []
+    assert pane.width is None
+
+    row.append(pane)
+    assert div.stylesheets == [orig_css]
+    assert div.width is None
+    assert div.min_width is None
+    assert div.visible is False
+
+    # Retired snapshots pick up subsequent external model edits.
+    div.width = 360
+    pane.width = 210
+    assert div.width == 210
+    pane.width = None
+    assert div.width == 360
+    assert div.min_width is None
+
+
 @mpl_available
 def test_get_matplotlib_pane_type():
     assert PaneBase.get_pane_type(mpl_figure()) is Matplotlib

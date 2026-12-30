@@ -204,3 +204,32 @@ def test_bokeh_pane_batch_replace_and_hide_persists_after_reinsert(page, object_
     assert div2.visible is False
     assert pane.width == 200
     assert div2.width == 200
+
+
+def test_bokeh_pane_detached_stylesheet_and_width_reset(page):
+    div = Div(text='Detached Reset')
+    pane = Bokeh(div)
+    row = Row(pane)
+    serve_component(page, row)
+
+    text = page.locator('.bk-clearfix', has_text='Detached Reset')
+    expect(text).to_be_visible()
+    initial_color = text.evaluate("el => getComputedStyle(el).color")
+
+    pane.param.update(
+        stylesheets=[':host { color: rgb(255, 0, 0) !important; }'],
+        width=200,
+    )
+    expect(text).to_have_css('color', 'rgb(255, 0, 0)')
+    wait_until(lambda: div.width == 200 and div.min_width == 200, page)
+
+    row.clear()
+    wait_until(lambda: page.locator('.bk-clearfix', has_text='Detached Reset').count() == 0, page)
+
+    pane.stylesheets = []
+    pane.width = None
+
+    row.append(pane)
+    expect(text).to_be_visible()
+    expect(text).to_have_css('color', initial_color)
+    wait_until(lambda: div.width is None and div.min_width is None, page)

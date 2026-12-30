@@ -132,6 +132,7 @@ class Bokeh(Pane):
         self._orig_object: weakref.ref[Model] | None = None
         self._orig_props: dict[str, t.Any] = {}
         self._derived_overrides: set[str] = set()
+        self._pending_resets: set[str] = set()
         self._pending_lock = threading.Lock()
         self._pending_props: weakref.WeakKeyDictionary[Model, dict[str, tuple[int, t.Any]]] = weakref.WeakKeyDictionary()
         self._overrides = [
@@ -178,10 +179,12 @@ class Bokeh(Pane):
             self._orig_object = None
             self._orig_props = {}
             self._derived_overrides = set()
+            self._pending_resets = set()
         elif model is not self._orig_model():
             self._orig_object = weakref.ref(model)
             self._orig_props = {}
             self._derived_overrides = set()
+            self._pending_resets = set()
 
     def _mark_pending(self, model: Model, msg: Mapping[str, t.Any]) -> None:
         if not msg:
@@ -235,6 +238,10 @@ class Bokeh(Pane):
         if object_events:
             self._reset_orig_props(self.object)
         removed = self._track_overrides(*layout_events)
+        if not object_events:
+            self._pending_resets.difference_update(self._overrides)
+            if removed and self.object is not None and self.object is self._orig_model():
+                self._pending_resets.update(removed)
         if object_events or layout_events:
             self._sync_properties(skip={e.name for e in layout_events})
         if object_events:
@@ -453,11 +460,12 @@ class Bokeh(Pane):
     def _retire_snapshots(
         self, delta: tuple[set[str], set[str], set[str], set[str]]
     ) -> None:
-        derived_add, derived_discard, retire_orig, _ = delta
+        derived_add, derived_discard, retire_orig, restored_names = delta
         self._derived_overrides.update(derived_add)
         self._derived_overrides.difference_update(derived_discard)
         for k in retire_orig:
             self._orig_props.pop(k, None)
+        self._pending_resets.difference_update(restored_names)
 
     def _compute_update_properties(
         self, *events: param.parameterized.Event, doc: Document
@@ -469,6 +477,9 @@ class Bokeh(Pane):
                 applied[event.name] = event.new
             else:
                 restored[event.name] = event.new
+        for k in self._pending_resets:
+            if k not in applied and k not in restored:
+                restored[k] = getattr(self, k)
         return self._compute_sync_props(applied, restored, self.object, doc)
 
     def _update_properties(
@@ -491,13 +502,14 @@ class Bokeh(Pane):
             return
         self._reset_orig_props(self.object)
         skip_derived = self._derived_overrides if self.object is self._orig_model() else ()
+        skip_resets = self._pending_resets if self.object is self._orig_model() else ()
         skip_pending = self._pending_keys(self.object)
         self._syncing_props = True
         try:
             self.param.update({
                 p: v for p, v in self.object.properties_with_values().items()
                 if p not in self._overrides and p not in skip_derived
-                and p not in skip_pending and p not in skip
+                and p not in skip_resets and p not in skip_pending and p not in skip
                 and p in self._synced_layout_params and p != 'css_classes'
                 and self._is_compatible_prop(p, v)
             })
@@ -517,11 +529,14 @@ class Bokeh(Pane):
         else:
             model = self.object
             self._reset_orig_props(model)
-            if self._overrides:
+            if self._overrides or self._pending_resets:
+                applied = {o: getattr(self, o) for o in self._overrides}
+                restored = {
+                    k: getattr(self, k) for k in self._pending_resets
+                    if k not in applied
+                }
                 props, delta = self._compute_sync_props(
-                    {o: getattr(self, o) for o in self._overrides},
-                    {},
-                    model, doc
+                    applied, restored, model, doc, fallback_unrecorded=False
                 )
                 if props:
                     self._resolve_stylesheets(props, doc)
