@@ -10,6 +10,12 @@ Panel loads deck.gl 9.4 and MapLibre GL 5 when you display a `DeckGL` pane. You 
 
 In raw JavaScript callbacks, replace `target.data` with `target.data.spec` to access the top-level specification. The new `JSComponent` reserves `data` for its data model. `target.layers`, `target.initialViewState`, `target.data_sources` and `target.tooltip` still work. Panel no longer sets `window.deck` or `window.maplibregl`. To add custom layers, pass `layer_modules` or call `DeckGL.register_layer_module`.
 
+### ECharts and Gauge
+
+Panel loads ECharts on demand for `pn.pane.ECharts` and `pn.indicators.Gauge`. You can remove `'echarts'` from `pn.extension()`. The default theme follows the app's dark mode and uses the ECharts 5 look in light mode. Set `theme='v6'` for the ECharts 6 palette and layout.
+
+In raw JavaScript callbacks, replace `target.data` with `target.data.object` to read or replace a chart's options. The new JSComponent reserves `data` for its data model. `target.renderer`, `target.theme` and `target.options` still work. Update a gauge's `value` in Python rather than editing its generated series. Panel no longer sets `window.echarts`. In `js_on_event` callbacks, use `cb_obj` for the chart instance and `cb_data` for the event.
+
 ### FileDropper
 
 Panel loads FilePond on demand. You can remove `'filedropper'` from `pn.extension()`. The widget no longer sets `window.FilePond`.

@@ -1774,7 +1774,7 @@ def test_data_update_skips_closing_view(component, operation, closing, monkeypat
             return present
 
     if closing == 'removed':
-        monkeypatch.setattr(state, '_views', ClosingViews(state._views))
+        monkeypatch.setattr(type(state), '_views', ClosingViews(state._views))
     else:
         monkeypatch.delattr(doc, '_roots')
 
@@ -1892,7 +1892,7 @@ def test_update_skips_view_destroyed_after_lookup(document, monkeypatch):
             return self.get(key) is not None
 
     views = DestroyedOnLookup({model.id: state._views[model.id]})
-    monkeypatch.setattr(state, '_views', views)
+    monkeypatch.setattr(type(state), '_views', views)
     widget.value = 'new'
 
     assert not views

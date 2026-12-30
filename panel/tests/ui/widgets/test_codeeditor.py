@@ -1017,6 +1017,7 @@ _RECORD_ACE_VIEWS = """
 """
 
 
+@pytest.mark.usefixtures('esm_modules')
 @pytest.mark.parametrize('holder_type', [JSHolder, ReactHolder, Column])
 def test_code_editor_undo_after_move_with_view_built_for_removed_parent(page, holder_type):
     editor = CodeEditor(value='one two', on_keyup=True)

@@ -41,7 +41,6 @@ def test_server_index_redirect_via_proxy(page, prefix, reverse_proxy):
 
     expect(page.locator("h3")).to_have_text('App')
 
-@pytest.mark.internet
 @pytest.mark.parametrize('prefix', ['', '/prefix/'])
 def test_server_index_page_links(page, prefix):
     serve_component(page, {'app1': '### App1', 'app2': '### App2'}, prefix=prefix, suffix=prefix, wait=False)
@@ -52,7 +51,6 @@ def test_server_index_page_links(page, prefix):
 
     expect(page.locator("h3")).to_have_text('App1')
 
-@pytest.mark.internet
 @pytest.mark.parametrize('prefix', ['', '/prefix/'])
 def test_server_index_page_links_via_proxy(page, prefix, reverse_proxy):
     port, proxy = reverse_proxy
@@ -65,7 +63,6 @@ def test_server_index_page_links_via_proxy(page, prefix, reverse_proxy):
     expect(page.locator("h3")).to_have_text('App1')
 
 
-@pytest.mark.internet
 def test_server_reuse_sessions(page, reuse_sessions):
     def app(counts=[0]):
         content = f'### Count {counts[0]}'
