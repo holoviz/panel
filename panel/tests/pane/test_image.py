@@ -348,6 +348,7 @@ def test_svg_stretch_height(embed, document, comm):
     svg = SVG(SVG_FILE, sizing_mode='stretch_height', fixed_aspect=False, width=500, embed=embed)
     model = svg.get_root(document, comm)
     assert 'width: 500px' in model.text
+    assert '; height: 100%;' in model.text
 
 
 @pytest.mark.parametrize(('pane_cls', 'obj'), [
@@ -366,7 +367,6 @@ def test_image_fixed_aspect_update(pane_cls, obj, document, comm):
 
     pane.fixed_aspect = True
     assert 'object-fit: contain;' in model.text
-    assert 'height: 100%' in model.text
 
 @embed_parametrize
 def test_svg_stretch_both(embed, document, comm):
