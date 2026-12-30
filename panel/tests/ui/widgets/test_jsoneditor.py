@@ -248,8 +248,12 @@ def test_json_editor_releases_closed_picker(page):
     picker.evaluate('el => { window.closedPicker = new WeakRef(el) }')
     picker.locator('input').press('Escape')
     expect(picker).to_have_count(0)
-    page.request_gc()
-    assert page.evaluate('window.closedPicker.deref() === undefined')
+
+    def assert_collected():
+        page.request_gc()
+        assert page.evaluate('window.closedPicker.deref() === undefined')
+
+    wait_until(assert_collected, page)
 
 
 def test_json_editor_dark_picker(page):
