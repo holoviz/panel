@@ -1,3 +1,5 @@
+import {AutocompleteInput as BkAutocompleteInput, AutocompleteInputView as BkAutocompleteInputView} from "@bokehjs/models/widgets/autocomplete_input"
+import {PasswordInput as BkPasswordInput, PasswordInputView as BkPasswordInputView} from "@bokehjs/models/widgets/password_input"
 import {TextInput as BkTextInput, TextInputView as BkTextInputView} from "@bokehjs/models/widgets/text_input"
 import type * as p from "@bokehjs/core/properties"
 import {ModelEvent} from "@bokehjs/core/bokeh_events"
@@ -19,10 +21,25 @@ export class EnterEvent extends ModelEvent {
 
 export class TextInputView extends BkTextInputView {
   declare model: TextInput
+  protected _restore_pending: boolean = false
+
+  override initialize(): void {
+    super.initialize()
+    this._restore_pending = this.model.restore_value_input
+  }
+
+  override connect_signals(): void {
+    super.connect_signals()
+    this.on_change(this.model.properties.value, () => {
+      this._restore_pending = false
+    })
+  }
 
   override render(): void {
     super.render()
-    this.input_el.value = this.model.value_input
+    if (this._restore_pending) {
+      this.input_el.value = this.model.value_input
+    }
   }
 
   override _keyup(event: KeyboardEvent): void {
@@ -36,7 +53,9 @@ export class TextInputView extends BkTextInputView {
 
 export namespace TextInput {
   export type Attrs = p.AttrsOf<Props>
-  export type Props = BkTextInput.Props
+  export type Props = BkTextInput.Props & {
+    restore_value_input: p.Property<boolean>
+  }
 }
 
 export interface TextInput extends TextInput.Attrs { }
@@ -53,6 +72,110 @@ export class TextInput extends BkTextInput {
   static {
     this.prototype.default_view = TextInputView
 
-    this.define<TextInput.Props>(({}) => ({ }))
+    this.define<TextInput.Props>(({Bool}) => ({
+      restore_value_input: [Bool, false],
+    }))
+  }
+}
+
+export class PasswordInputView extends BkPasswordInputView {
+  declare model: PasswordInput
+  protected _restore_pending: boolean = false
+
+  override initialize(): void {
+    super.initialize()
+    this._restore_pending = this.model.restore_value_input
+  }
+
+  override connect_signals(): void {
+    super.connect_signals()
+    this.on_change(this.model.properties.value, () => {
+      this._restore_pending = false
+    })
+  }
+
+  override render(): void {
+    super.render()
+    if (this._restore_pending) {
+      this.input_el.value = this.model.value_input
+    }
+  }
+}
+
+export namespace PasswordInput {
+  export type Attrs = p.AttrsOf<Props>
+  export type Props = BkPasswordInput.Props & {
+    restore_value_input: p.Property<boolean>
+  }
+}
+
+export interface PasswordInput extends PasswordInput.Attrs { }
+
+export class PasswordInput extends BkPasswordInput {
+  declare properties: PasswordInput.Props
+
+  constructor(attrs?: Partial<PasswordInput.Attrs>) {
+    super(attrs)
+  }
+
+  static override __module__ = "panel.models.widgets"
+
+  static {
+    this.prototype.default_view = PasswordInputView
+
+    this.define<PasswordInput.Props>(({Bool}) => ({
+      restore_value_input: [Bool, false],
+    }))
+  }
+}
+
+export class AutocompleteInputView extends BkAutocompleteInputView {
+  declare model: AutocompleteInput
+  protected _restore_pending: boolean = false
+
+  override initialize(): void {
+    super.initialize()
+    this._restore_pending = this.model.restore_value_input
+  }
+
+  override connect_signals(): void {
+    super.connect_signals()
+    this.on_change(this.model.properties.value, () => {
+      this._restore_pending = false
+    })
+  }
+
+  override render(): void {
+    super.render()
+    if (this._restore_pending) {
+      this.input_el.value = this.model.value_input
+    }
+  }
+}
+
+export namespace AutocompleteInput {
+  export type Attrs = p.AttrsOf<Props>
+  export type Props = BkAutocompleteInput.Props & {
+    restore_value_input: p.Property<boolean>
+  }
+}
+
+export interface AutocompleteInput extends AutocompleteInput.Attrs { }
+
+export class AutocompleteInput extends BkAutocompleteInput {
+  declare properties: AutocompleteInput.Props
+
+  constructor(attrs?: Partial<AutocompleteInput.Attrs>) {
+    super(attrs)
+  }
+
+  static override __module__ = "panel.models.widgets"
+
+  static {
+    this.prototype.default_view = AutocompleteInputView
+
+    this.define<AutocompleteInput.Props>(({Bool}) => ({
+      restore_value_input: [Bool, false],
+    }))
   }
 }

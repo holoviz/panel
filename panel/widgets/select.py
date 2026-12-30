@@ -17,7 +17,6 @@ import param
 
 from bokeh.models import PaletteSelect
 from bokeh.models.widgets import (
-    AutocompleteInput as _BkAutocompleteInput,
     CheckboxGroup as _BkCheckboxGroup, MultiChoice as _BkMultiChoice,
     RadioGroup as _BkRadioBoxGroup,
 )
@@ -28,6 +27,7 @@ from ..io.resources import CDN_DIST
 from ..io.state import state
 from ..layout.base import Column, ListLike, NamedListLike
 from ..models import (
+    AutocompleteInput as _BkAutocompleteInput,
     CheckboxButtonGroup as _BkCheckboxButtonGroup,
     CustomMultiSelect as _BkMultiSelect, CustomSelect,
     RadioButtonGroup as _BkRadioButtonGroup, SingleSelect as _BkSingleSelect,

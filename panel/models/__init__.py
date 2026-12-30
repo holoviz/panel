@@ -19,7 +19,8 @@ from .state import State  # noqa
 from .time_picker import TimePicker  # noqa
 from .trend import TrendIndicator  # noqa
 from .widgets import (  # noqa
-    Audio, Button, CheckboxButtonGroup, CustomMultiSelect, CustomSelect,
-    FileDownload, Player, Progress, RadioButtonGroup, SingleSelect,
-    TextAreaInput, TextInput, TooltipIcon, Video, VideoStream,
+    Audio, AutocompleteInput, Button, CheckboxButtonGroup, CustomMultiSelect,
+    CustomSelect, FileDownload, PasswordInput, Player, Progress,
+    RadioButtonGroup, SingleSelect, TextAreaInput, TextInput, TooltipIcon,
+    Video, VideoStream,
 )

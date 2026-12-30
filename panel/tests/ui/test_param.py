@@ -2,6 +2,8 @@ import asyncio
 import threading
 import time
 
+from datetime import datetime
+
 import pytest
 
 pytest.importorskip("playwright")
@@ -9,10 +11,14 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect
 
 from panel import Column, Row, bind
+from panel.chat import ChatAreaInput
 from panel.pane import panel
 from panel.param import ParamFunction
 from panel.tests.util import serve_component, wait_until
-from panel.widgets import Button
+from panel.widgets import (
+    AutocompleteInput, Button, LiteralInput, PasswordInput, TextAreaInput,
+    TextInput,
+)
 from panel.widgets.indicators import Progress
 
 pytestmark = pytest.mark.ui
@@ -190,31 +196,111 @@ def test_reactive_expr_show_widgets_dynamic(page):
     expect(page.locator(".bk-slider-title")).to_contain_text("5")
 
 
-def test_reactive_expr_show_widgets_preserves_uncommitted_input(page):
+@pytest.mark.parametrize("widget_cls, kwargs, initial_display, commit_value, expected_committed", [
+    pytest.param(TextInput, {"label": "Msg", "value": "old"}, "old", "draft2", "draft2", id="TextInput"),
+    pytest.param(TextAreaInput, {"label": "Msg", "value": "old"}, "old", "draft2", "draft2", id="TextAreaInput"),
+    pytest.param(ChatAreaInput, {"label": "Msg", "value": "old"}, "old", None, None, id="ChatAreaInput"),
+    pytest.param(PasswordInput, {"label": "Msg", "value": "old"}, "old", "draft2", "draft2", id="PasswordInput"),
+    pytest.param(
+        AutocompleteInput, {"label": "Msg", "restrict": False, "value": "old"},
+        "old", "draft2", "draft2", id="AutocompleteInput",
+    ),
+    pytest.param(LiteralInput, {"label": "Msg", "value": "old"}, "'old'", "'draft2'", "draft2", id="LiteralInput"),
+])
+def test_reactive_expr_show_widgets_preserves_uncommitted_input(
+    page, widget_cls, kwargs, initial_display, commit_value, expected_committed
+):
     from panel.param import ReactiveExpr
-    from panel.widgets import TextInput
 
-    text = TextInput(label="Msg", value="")
-    expr = ReactiveExpr(text.rx() + "!")
+    widget = widget_cls(**kwargs)
+    expr = ReactiveExpr(widget.rx() + "!")
     serve_component(page, expr)
 
-    textbox = page.get_by_role("textbox", name="Msg")
-    expect(textbox).to_have_value("")
-    textbox.fill("draft")
-    wait_until(lambda: text.value_input == "draft", page)
-    assert text.value == ""
+    control = page.get_by_label("Msg")
+    expect(control).to_have_value(initial_display)
+    control.fill("draft")
+    wait_until(lambda: next(iter(widget._models.values()))[0].value_input == "draft", page)
+    assert widget.value == "old"
 
     expr.show_widgets = False
-    expect(textbox).to_have_count(0)
-    expect(page.locator("p")).to_have_text("!")
+    expect(control).to_have_count(0)
+    expect(page.locator("p")).to_have_text("old!")
 
     expr.show_widgets = True
-    expect(textbox).to_have_count(1)
-    expect(textbox).to_have_value("draft")
-    assert text.value == ""
-    assert text.value_input == "draft"
+    expect(control).to_have_count(1)
+    expect(control).to_have_value("draft")
+    assert widget.value == "old"
 
-    textbox.fill("draft2")
-    textbox.blur()
-    wait_until(lambda: text.value == "draft2", page)
-    expect(page.locator("p")).to_have_text("draft2!")
+    if commit_value is not None:
+        control.fill(commit_value)
+        control.blur()
+        wait_until(lambda: widget.value == expected_committed, page)
+        expect(page.locator("p")).to_have_text(f"{expected_committed}!")
+
+
+def test_text_inputs_initial_render_and_empty_draft_remount(page):
+    import param
+
+    from panel import Column, Param
+    from panel.param import ReactiveExpr
+    from panel.widgets import (
+        DatetimeInput, DatetimeRangeInput, TextAreaInput, TextInput,
+    )
+
+    dt = datetime(2025, 1, 2, 3, 4, 5)
+    dt_end = datetime(2025, 1, 3, 4, 5, 6)
+
+    class DateForm(param.Parameterized):
+        when = param.Date(default=dt)
+
+    class DefaultTextInput(TextInput):
+        value = param.String(default="starting")
+
+    class DefaultTextAreaInput(TextAreaInput):
+        value = param.String(default="starting")
+
+    standalone_dt = DatetimeInput(label="Standalone DT", value=dt)
+    param_dt = Param(DateForm(), show_name=False)
+    range_dt = DatetimeRangeInput(label="Range DT", value=(dt, dt_end), css_classes=["range-dt"])
+    cloned_text = TextInput(label="Cloned Text", value="old").clone(value="new")
+    cloned_area = TextAreaInput(label="Cloned Area", value="old").clone(value="new")
+    default_text = DefaultTextInput(label="Default Text")
+    default_area = DefaultTextAreaInput(label="Default Area")
+
+    dt_expr_widget = DatetimeInput(label="Draft DT", value=dt)
+    dt_expr = ReactiveExpr(dt_expr_widget.rx().strftime("%Y-%m-%d"))
+
+    layout = Column(
+        standalone_dt,
+        param_dt,
+        range_dt,
+        cloned_text,
+        cloned_area,
+        default_text,
+        default_area,
+        dt_expr,
+    )
+    serve_component(page, layout)
+
+    expect(page.get_by_label("Standalone DT")).to_have_value("2025-01-02 03:04:05")
+    expect(page.get_by_label("When")).to_have_value("2025-01-02 03:04:05")
+    expect(page.locator(".range-dt input").nth(0)).to_have_value("2025-01-02 03:04:05")
+    expect(page.locator(".range-dt input").nth(1)).to_have_value("2025-01-03 04:05:06")
+    expect(page.get_by_label("Cloned Text")).to_have_value("new")
+    expect(page.get_by_label("Cloned Area")).to_have_value("new")
+    expect(page.get_by_label("Default Text")).to_have_value("starting")
+    expect(page.get_by_label("Default Area")).to_have_value("starting")
+
+    draft_dt = page.get_by_label("Draft DT")
+    expect(draft_dt).to_have_value("2025-01-02 03:04:05")
+    draft_dt.fill("")
+    wait_until(lambda: next(iter(dt_expr_widget._models.values()))[0].value_input == "", page)
+    assert dt_expr_widget.value == dt
+
+    dt_expr.show_widgets = False
+    expect(draft_dt).to_have_count(0)
+
+    dt_expr.show_widgets = True
+    expect(draft_dt).to_have_count(1)
+    expect(draft_dt).to_have_value("")
+    assert dt_expr_widget.value == dt

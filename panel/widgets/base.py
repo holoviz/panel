@@ -8,11 +8,14 @@ from __future__ import annotations
 import typing as t
 import warnings
 
+from weakref import WeakKeyDictionary
+
 import numpy as np
 import param  # type: ignore
 
 from bokeh.models import Tooltip
 from bokeh.models.dom import HTML
+from bokeh.models.widgets.inputs import TextLikeInput
 from param.parameterized import register_reference_transform
 
 from .._param import Margin
@@ -184,6 +187,7 @@ class Widget(Reactive, WidgetBase):
         else:
             self._param_pane = None
         super().__init__(**params)
+        self._pending_value_input: WeakKeyDictionary[Document, str] = WeakKeyDictionary()
         self._internal_callbacks.append(
             self.param.watch(self._sync_name_and_label, ['name', 'label'])
         )
@@ -191,6 +195,17 @@ class Widget(Reactive, WidgetBase):
             self._internal_callbacks.append(
                 self.param.watch(self._sync_value_throttled, 'value')
             )
+        if (
+            'value' in self.param
+            and isinstance(self._widget_type, type)
+            and issubclass(self._widget_type, TextLikeInput)
+        ):
+            self._internal_callbacks.append(
+                self.param.watch(self._clear_pending_value_input, 'value')
+            )
+
+    def _clear_pending_value_input(self, event) -> None:
+        self._pending_value_input.clear()
 
     def _sync_value_throttled(self, event):
         # Assigning `value` from Python is not a drag, so there is nothing to
@@ -260,11 +275,39 @@ class Widget(Reactive, WidgetBase):
                 f'Widget {type(self).__name__} did not define a _widget_type'
             )
         properties = drop_default_properties(self._widget_type, self._get_properties(doc))
+        if (
+            doc is not None
+            and doc in self._pending_value_input
+            and isinstance(self._widget_type, type)
+            and issubclass(self._widget_type, TextLikeInput)
+        ):
+            properties['value_input'] = self._pending_value_input[doc]
+            if 'restore_value_input' in self._widget_type.properties():
+                properties['restore_value_input'] = True
         model = self._widget_type(**properties)
         root = root or model
         self._models[root.ref['id']] = (model, parent)
         self._link_props(model, self._linked_properties, doc, root, comm)
+        if isinstance(model, TextLikeInput) and doc is not None:
+            self._watch_pending_value_input(model, doc, root)
         return model
+
+    def _watch_pending_value_input(self, model: Model, doc: Document, root: Model) -> None:
+        ref = root.ref['id']
+
+        def _on_value_input(attr, old, new):
+            if 'value_input' in self._changing.get(ref, ()):
+                return
+            self._pending_value_input[doc] = new
+
+        model.on_change('value_input', _on_value_input)
+        if 'value' in self._linked_properties:
+            def _on_value(attr, old, new):
+                if 'value' in self._changing.get(ref, ()):
+                    return
+                self._pending_value_input.pop(doc, None)
+
+            model.on_change('value', _on_value)
 
     def _get_embed_state(
         self, root: Model, values: list[t.Any] | None = None, max_opts: int = 3
