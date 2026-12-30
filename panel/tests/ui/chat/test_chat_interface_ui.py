@@ -14,7 +14,7 @@ from panel.widgets import (
     Button, Checkbox, FileInput, TextAreaInput,
 )
 
-pytestmark = [pytest.mark.ui, pytest.mark.internet]
+pytestmark = pytest.mark.ui
 
 
 def test_chat_interface_help(page):
