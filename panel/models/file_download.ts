@@ -61,11 +61,15 @@ export class FileDownloadView extends InputWidgetView {
   override connect_signals(): void {
     super.connect_signals()
 
-    const {button_type, filename, _transfers, label} = this.model.properties
+    const {button_type, filename, icon, _transfers, label} = this.model.properties
     this.on_change(button_type, () => this._update_button_style())
     this.on_change(filename, () => this._update_download())
     this.on_change(_transfers, () => this._handle_click())
     this.on_change(label, () => this._update_label())
+    this.on_transitive_change(icon, async () => {
+      await this._rebuild_icon()
+      this.rerender()
+    })
   }
 
   override remove(): void {
@@ -95,6 +99,14 @@ export class FileDownloadView extends InputWidgetView {
 
   override async lazy_initialize(): Promise<void> {
     await super.lazy_initialize()
+    await this._rebuild_icon()
+  }
+
+  protected async _rebuild_icon(): Promise<void> {
+    if (this.icon_view != null) {
+      this.icon_view.remove()
+      this.icon_view = undefined
+    }
     const {icon} = this.model
     if (icon != null) {
       this.icon_view = await build_view(icon, {parent: this})

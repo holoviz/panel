@@ -232,14 +232,19 @@ class IconMixin(Widget):
     __abstract = True
 
     def _process_param_change(self, params):
+        icon_changed = 'icon' in params
+        size_changed = 'icon_size' in params
         icon_size = params.pop('icon_size', self.icon_size)
-        if params.get('icon') is not None:
-            icon = params['icon']
-            if icon.lstrip().startswith('<svg'):
-                icon_model = SVGIcon(svg=icon, size=icon_size)
-            else:
-                icon_model = TablerIcon(icon_name=icon, size=icon_size)
-            params['_icon'] = icon_model
+        if icon_changed or size_changed:
+            icon = params.get('icon', self.icon)
+            if icon:
+                if icon.lstrip().startswith('<svg'):
+                    icon_model = SVGIcon(svg=icon, size=icon_size)
+                else:
+                    icon_model = TablerIcon(icon_name=icon, size=icon_size)
+                params['_icon'] = icon_model
+            elif icon_changed:
+                params['_icon'] = None
         return super()._process_param_change(params)
 
 
