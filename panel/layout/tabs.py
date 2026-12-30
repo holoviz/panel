@@ -91,6 +91,8 @@ class Tabs(NamedListPanel):
         # No active tabs will have a value of -1
         self.param.active.bounds = (-1, len(event.new)-1)
         super()._update_names(event)
+        if event.new and self.active >= len(event.new):
+            self.active = len(event.new) - 1
 
     def _cleanup(self, root: Model | None = None) -> None:
         super()._cleanup(root)
