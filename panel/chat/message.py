@@ -19,6 +19,8 @@ import param
 
 from param.parameterized import instance_descriptor
 
+_batch_queue = getattr(param.parameterized, "_batch_queue", None)
+
 from ..io.resources import CDN_DIST, get_dist_path
 from ..io.state import state
 from ..layout import Column, Row
@@ -174,13 +176,62 @@ class _MessageParts:
     parts: list[t.Any]
 
 
+def _get_batch_events(obj):
+    if _batch_queue is not None:
+        queue = _batch_queue(obj)
+        return None if queue is None else queue.events
+    if getattr(obj.param, "_BATCH_WATCH", False):
+        return obj.param._events
+    return None
+
+
 class _Timestamp(param.Date):
 
     @instance_descriptor
     def __set__(self, obj, val):
-        if obj is not None and val is None:
-            val = obj._default_timestamp(obj.timestamp_tz)
+        if obj is not None:
+            if val is None:
+                val = obj._default_timestamp(obj.timestamp_tz)
+                obj._timestamp_reset_value = val
+            else:
+                obj._timestamp_reset_value = None
         super().__set__(obj, val)
+        if obj is not None and _get_batch_events(obj) is None:
+            obj._timestamp_reset_value = None
+
+    def _set_ref(self, obj, name, value):
+        result = super()._set_ref(obj, name, value)
+        if result is None:
+            return None
+        old, val, ref_changed = result
+        if val is None:
+            val = obj._default_timestamp(obj.timestamp_tz)
+            obj._param__private.values[name] = val
+            obj._timestamp_reset_value = val
+        return old, val, ref_changed
+
+
+class _TimestampTz(param.String):
+
+    @instance_descriptor
+    def __set__(self, obj, val):
+        super().__set__(obj, val)
+        if obj is None:
+            return
+        reset_val = getattr(obj, "_timestamp_reset_value", None)
+        if reset_val is None:
+            return
+        events = _get_batch_events(obj)
+        if events is None:
+            return
+        if not any(e.name == "timestamp" and e.new is reset_val for e in events):
+            return
+        new_ts = obj._default_timestamp(obj.timestamp_tz)
+        obj._param__private.values["timestamp"] = new_ts
+        obj._timestamp_reset_value = new_ts
+        for i, event in enumerate(events):
+            if event.name == "timestamp" and event.new is reset_val:
+                events[i] = event._replace(new=new_ts)
 
 
 class ChatMessage(Pane):
@@ -249,7 +300,7 @@ class ChatMessage(Pane):
 
     timestamp_format = param.String(default="%H:%M", doc="The timestamp format.")
 
-    timestamp_tz = param.String(default=None, doc="""
+    timestamp_tz = _TimestampTz(default=None, doc="""
         The timezone to used for the creation timestamp; only applicable
         if timestamp is not set. If None, tries to use pn.state.browser_info.timezone,
         else, the default tz of datetime.datetime.now(); see `zoneinfo.available_timezones()`
@@ -304,14 +355,20 @@ class ChatMessage(Pane):
 
     def __init__(self, object=None, **params):
         self._exit_stack = ExitStack()
+        self._timestamp_reset_value: datetime.datetime | None = None
         if params.get("timestamp") is None:
             params["timestamp"] = self._default_timestamp(params.get("timestamp_tz"))
+        elif "timestamp_tz" in params:
+            ts = params.pop("timestamp")
+            params["timestamp"] = ts
 
         reaction_icons = params.get("reaction_icons", {"favorite": "heart"})
         if isinstance(reaction_icons, dict):
             params["reaction_icons"] = ChatReactionIcons(options=reaction_icons, default_layout=Row, sizing_mode=None)
         self._internal = True
         super().__init__(object=object, **params)
+        self._timestamp_reset_value = None
+        self.param.watch(self._clear_timestamp_reset, "timestamp")
         if isinstance(object, _MessageParts):
             # The final message must own the streams opened by the file renderers.
             self.object = Column(*(
@@ -329,6 +386,9 @@ class ChatMessage(Pane):
         if not self.avatar:
             self._update_avatar()
         self._build_layout()
+
+    def _clear_timestamp_reset(self, event):
+        self._timestamp_reset_value = None
 
     def _build_layout(self):
         self._left_col = left_col = Column(

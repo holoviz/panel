@@ -667,3 +667,116 @@ class TestChatMessage:
         assert message._timestamp_html[0].object == message.timestamp.strftime(message.timestamp_format)
         assert target.value == message.timestamp
         assert seen == [message.timestamp]
+
+    @pytest.mark.parametrize("updates", [
+        {"timestamp": None, "timestamp_tz": "UTC"},
+        {"timestamp_tz": "UTC", "timestamp": None},
+    ], ids=["timestamp_first", "tz_first"])
+    def test_reset_timestamp_none_with_tz_update_order(self, updates):
+        class Target(param.Parameterized):
+            value = param.Parameter()
+
+        message = ChatMessage(
+            "Hello",
+            timestamp=datetime.datetime(2023, 6, 24, 15, tzinfo=ZoneInfo("Pacific/Auckland")),
+            timestamp_tz="Pacific/Auckland",
+            timestamp_format="%Y-%m-%d %H:%M %Z",
+        )
+        target = Target()
+        seen = []
+        message.link(target, timestamp="value")
+        message.param.watch(lambda event: seen.append(event.new), "timestamp")
+        message.get_root()
+
+        message.param.update(**updates)
+        assert message.timestamp_tz == "UTC"
+        assert message.timestamp.tzinfo == ZoneInfo("UTC")
+        assert message._timestamp_html[0].object.endswith("UTC")
+        assert target.value == message.timestamp
+        assert seen == [message.timestamp]
+
+        # A subsequent tz-only update must not overwrite the existing timestamp
+        previous = message.timestamp
+        message.param.update(timestamp_tz="Pacific/Auckland")
+        assert message.timestamp == previous
+        assert seen == [previous]
+
+        # An explicit timestamp in the same batch must not be overwritten by tz
+        explicit = datetime.datetime(2024, 1, 2, 3, 4, tzinfo=ZoneInfo("Pacific/Auckland"))
+        message.param.update(timestamp=explicit, timestamp_tz="UTC")
+        assert message.timestamp == explicit
+        assert seen == [previous, explicit]
+
+    def test_reset_timestamp_null_reference_sequence(self):
+        class Clock(param.Parameterized):
+            dt = param.Date(default=None)
+
+        class Target(param.Parameterized):
+            value = param.Parameter()
+
+        clock = Clock()
+        message = ChatMessage(
+            "Hello",
+            timestamp=datetime.datetime(2023, 6, 24, 15, tzinfo=ZoneInfo("Pacific/Auckland")),
+            timestamp_tz="Pacific/Auckland",
+            timestamp_format="%Y-%m-%d %H:%M %Z",
+        )
+        target = Target()
+        seen = []
+        message.link(target, timestamp="value")
+        message.param.watch(lambda event: seen.append(event.new), "timestamp")
+        message.get_root()
+
+        message.param.update(timestamp=clock.param.dt, timestamp_tz="UTC")
+        first = message.timestamp
+        assert first is not None
+        assert first.tzinfo == ZoneInfo("UTC")
+        assert message._timestamp_html[0].object == first.strftime(message.timestamp_format)
+        assert target.value == first
+        assert seen == [first]
+
+        explicit = datetime.datetime(2024, 5, 6, 7, 8, tzinfo=ZoneInfo("UTC"))
+        clock.dt = explicit
+        assert message.timestamp == explicit
+        assert message._timestamp_html[0].object == explicit.strftime(message.timestamp_format)
+        assert target.value == explicit
+        assert seen == [first, explicit]
+
+        clock.dt = None
+        second = message.timestamp
+        assert second is not None
+        assert second != explicit
+        assert second.tzinfo == ZoneInfo("UTC")
+        assert message._timestamp_html[0].object == second.strftime(message.timestamp_format)
+        assert target.value == second
+        assert seen == [first, explicit, second]
+
+        # Direct assignment of an initially null reference outside param.update
+        clock2 = Clock()
+        direct = ChatMessage(
+            "Hello",
+            timestamp=datetime.datetime(2023, 6, 24, 15, tzinfo=ZoneInfo("UTC")),
+            timestamp_tz="UTC",
+            timestamp_format="%Y-%m-%d %H:%M %Z",
+        )
+        direct_target = Target()
+        direct_seen = []
+        direct.link(direct_target, timestamp="value")
+        direct.param.watch(lambda event: direct_seen.append(event.new), "timestamp")
+        direct.get_root()
+
+        direct.timestamp = clock2.param.dt
+        d_first = direct.timestamp
+        assert d_first is not None
+        assert d_first.tzinfo == ZoneInfo("UTC")
+        assert direct._timestamp_html[0].object == d_first.strftime(direct.timestamp_format)
+        assert direct_target.value == d_first
+        assert direct_seen == [d_first]
+
+        clock2.dt = explicit
+        assert direct.timestamp == explicit
+        clock2.dt = None
+        assert direct.timestamp is not None
+        assert direct.timestamp != explicit
+        assert direct_target.value == direct.timestamp
+        assert direct_seen == [d_first, explicit, direct.timestamp]
