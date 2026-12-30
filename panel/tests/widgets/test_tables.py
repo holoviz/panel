@@ -5392,6 +5392,54 @@ def test_tabulator_cell_styles_accepts_nested_styles(document, comm):
     }
 
 
+@pytest.mark.parametrize(('param', 'value', 'key'), [
+    ('header_align', 'center', 'headerHozAlign'),
+    ('header_tooltips', 'First column', 'headerTooltip'),
+    ('title_formatters', 'html', 'titleFormatter'),
+])
+def test_tabulator_update_header(document, comm, param, value, key):
+    table = Tabulator(pd.DataFrame({'x': ['a']}), show_index=False)
+    model = table.get_root(document, comm)
+
+    setattr(table, param, {'x': value})
+    assert model.configuration['columns'][0][key] == value
+    setattr(table, param, {})
+    assert key not in model.configuration['columns'][0]
+
+
+def test_tabulator_update_text_align(document, comm):
+    table = Tabulator(pd.DataFrame({'x': [1]}), show_index=False)
+    model = table.get_root(document, comm)
+
+    table.text_align = 'center'
+    column = model.configuration['columns'][0]
+    assert column['hozAlign'] == column['headerHozAlign'] == 'center'
+    assert model.columns[0].formatter['text_align'] == {'value': 'center'}
+
+
+def test_tabulator_update_indexes(document, comm):
+    table = Tabulator(pd.DataFrame({'x': [1]}))
+    model = table.get_root(document, comm)
+
+    table.show_index = False
+    assert model.indexes == []
+    table.show_index = True
+    assert model.indexes == ['index']
+    table.value = table.value.rename_axis('id')
+    assert model.indexes == ['id']
+
+
+def test_tabulator_update_expand_column(document, comm):
+    table = Tabulator(pd.DataFrame({'x': [1]}))
+    model = table.get_root(document, comm)
+    columns = model.configuration['columns']
+
+    table.row_content = str
+    assert model.configuration['columns'] == [{'formatter': 'expand'}, *columns]
+    table.row_content = None
+    assert model.configuration['columns'] == columns
+
+
 def test_tabulator_header_align_follows_column_alignment(document, comm):
     df = pd.DataFrame({
         'int': [1, 2], 'str': ['a', 'b'], 'bool': [True, False],

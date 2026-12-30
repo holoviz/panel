@@ -2320,6 +2320,23 @@ def test_tabulator_row_content(page, df_mixed, embed_content):
         wait_until(lambda: widget.expanded == expected_expanded, page)
 
 
+def test_tabulator_update_expand_column(page, df_mixed):
+    widget = Tabulator(df_mixed)
+    serve_component(page, widget)
+    expect(page.locator('.tabulator-row')).to_have_count(len(df_mixed))
+
+    widget.row_content = lambda row: f"Detail: {row['str']}"
+    cells = page.locator('.tabulator-cell.pnx-expand')
+    expect(cells).to_have_count(len(df_mixed))
+    cells.first.click()
+    detail = page.get_by_text(f"Detail: {df_mixed.iloc[0]['str']}")
+    expect(detail).to_be_visible()
+
+    widget.row_content = None
+    expect(cells).to_have_count(0)
+    expect(detail).to_have_count(0)
+
+
 def test_tabulator_row_content_expand_cell_class_and_aria(page, df_mixed):
     widget = Tabulator(
         df_mixed,

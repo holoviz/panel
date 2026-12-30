@@ -2048,12 +2048,13 @@ class Tabulator(BaseTable):
     ]
 
     _config_params: t.ClassVar[list[str]] = [
-        'frozen_columns', 'groups', 'selectable', 'hierarchical', 'sortable'
+        'frozen_columns', 'groups', 'header_align', 'header_tooltips', 'hierarchical',
+        'row_content', 'selectable', 'sortable', 'title_formatters'
     ]
 
     _content_params: t.ClassVar[list[str]] = _data_params + ['expanded', 'row_content', 'embed_content']
 
-    _manual_params: t.ClassVar[list[str]] = BaseTable._manual_params + _config_params
+    _manual_params: t.ClassVar[list[str]] = BaseTable._manual_params + _config_params + ['text_align']
 
     _priority_changes: t.ClassVar[list[str]] = ['data', 'filters']
     _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'theme')
@@ -2319,7 +2320,9 @@ class Tabulator(BaseTable):
                 # If no tabulator editor/formatter was changed we can skip
                 # update to config
                 return
-        if event.name == 'selectable':
+        if event.name in ('value', 'show_index'):
+            model.indexes = self.indexes
+        elif event.name == 'selectable':
             model.select_mode = self._get_select_mode()
         model.configuration = self._get_configuration(model.columns)
         if event.name == 'value':
