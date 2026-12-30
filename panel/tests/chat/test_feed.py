@@ -64,6 +64,15 @@ class TestChatFeed:
         assert clone.when_busy == when_busy
         assert feed.clone(adaptive=adaptive, when_busy="queue").when_busy == "queue"
 
+    def test_clone_message_params(self):
+        params = {"show_timestamp": False}
+        feed = ChatFeed(message_params=params, show_user=False)
+        clone = feed.clone(show_avatar=False)
+
+        assert feed.message_params == {"show_timestamp": False, "show_user": False}
+        assert clone.message_params == {**feed.message_params, "show_avatar": False}
+        assert params == {"show_timestamp": False}
+
     def test_init_with_help_text(self):
         chat_feed = ChatFeed(help_text="Instructions")
         message = chat_feed.objects[0]

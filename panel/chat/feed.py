@@ -355,7 +355,7 @@ class ChatFeed(ListPanel):
             params["sizing_mode"] = "stretch_width"
 
         # forward message params to ChatMessage for convenience
-        message_params = params.get("message_params", {})
+        message_params = dict(params.get("message_params", {}))
         for param_key in params.copy():
             if param_key not in self.param and param_key in self._message_type.param:
                 message_params[param_key] = params.pop(param_key)
