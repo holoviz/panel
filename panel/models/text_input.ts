@@ -20,6 +20,11 @@ export class EnterEvent extends ModelEvent {
 export class TextInputView extends BkTextInputView {
   declare model: TextInput
 
+  override render(): void {
+    super.render()
+    this.input_el.value = this.model.value_input
+  }
+
   override _keyup(event: KeyboardEvent): void {
     super._keyup(event)
     if (event.key == "Enter") {

@@ -1200,6 +1200,7 @@ class LiteralInput(Widget):
             else:
                 value = '' if value is None else str(value)
             props['value'] = value
+            props['value_input'] = value
         props['title'] = self.label
         return props
 

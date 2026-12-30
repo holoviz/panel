@@ -26,6 +26,7 @@ export class TextAreaInputView extends BkTextAreaInputView {
 
   override render(): void {
     super.render()
+    this.input_el.value = this.model.value_input
     this.update_rows()
     this.el.addEventListener("input", () => {
       this.update_rows()

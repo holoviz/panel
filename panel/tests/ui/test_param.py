@@ -11,7 +11,7 @@ from playwright.sync_api import expect
 from panel import Column, Row, bind
 from panel.pane import panel
 from panel.param import ParamFunction
-from panel.tests.util import serve_component
+from panel.tests.util import serve_component, wait_until
 from panel.widgets import Button
 from panel.widgets.indicators import Progress
 
@@ -188,3 +188,33 @@ def test_reactive_expr_show_widgets_dynamic(page):
     expr.show_widgets = True
     expect(page.locator(".noUi-handle")).to_have_count(1)
     expect(page.locator(".bk-slider-title")).to_contain_text("5")
+
+
+def test_reactive_expr_show_widgets_preserves_uncommitted_input(page):
+    from panel.param import ReactiveExpr
+    from panel.widgets import TextInput
+
+    text = TextInput(label="Msg", value="")
+    expr = ReactiveExpr(text.rx() + "!")
+    serve_component(page, expr)
+
+    textbox = page.get_by_role("textbox", name="Msg")
+    expect(textbox).to_have_value("")
+    textbox.fill("draft")
+    wait_until(lambda: text.value_input == "draft", page)
+    assert text.value == ""
+
+    expr.show_widgets = False
+    expect(textbox).to_have_count(0)
+    expect(page.locator("p")).to_have_text("!")
+
+    expr.show_widgets = True
+    expect(textbox).to_have_count(1)
+    expect(textbox).to_have_value("draft")
+    assert text.value == ""
+    assert text.value_input == "draft"
+
+    textbox.fill("draft2")
+    textbox.blur()
+    wait_until(lambda: text.value == "draft2", page)
+    expect(page.locator("p")).to_have_text("draft2!")
