@@ -874,6 +874,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                 and type(data) is cls._data_model and linked is _LINKED_PROPERTIES.get(cls)
                 and not self._events and not data._callbacks and not model._event_callbacks
                 and cls._link_props is Syncable._link_props and cls._register_events is Syncable._register_events
+                and '_link_props' not in self.__dict__ and '_register_events' not in self.__dict__
             ):
                 subscriptions.add(self, model, data, () if config.embed else linked)
             else:

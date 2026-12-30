@@ -4,6 +4,9 @@ import os
 import sys
 import weakref
 
+from pathlib import Path
+from unittest.mock import Mock
+
 import numpy as np
 import pandas as pd
 import param
@@ -829,6 +832,42 @@ def test_esm_bulk_links_preserve_independent_callbacks(document, monkeypatch):
     layout._cleanup(root)
     document.callbacks.trigger_event(DataEvent(second, 'after cleanup'))
     assert messages == ['second']
+
+
+@pytest.mark.parametrize('method', ['_link_props', '_register_events'])
+def test_esm_registration_honors_instance_override(document, method):
+    child = ESMWithDefaults()
+    override = Mock(wraps=getattr(child, method))
+    setattr(child, method, override)
+    ReactWithChildren(items=[child]).get_root(document)
+    override.assert_called_once()
+
+
+def test_esm_bulk_registration_uses_each_child_comm(document, comm):
+    from pyviz_comms import Comm
+
+    from panel.models.esm import DataEvent
+
+    other = Comm()
+
+    class SeparateComm(ESMWithDefaults):
+        def _get_model(self, doc, root, parent, comm):
+            return super()._get_model(doc, root, parent, other)
+
+    children = [ESMWithDefaults(), SeparateComm()]
+    root = ReactWithChildren(items=children).get_root(document, comm)
+    messages = []
+    for child, model, expected in zip(children, root.data.items, [comm, other], strict=True):
+        change, = model.data._callbacks['value']
+        assert change.func == child._comm_change
+        assert change.args == (document, root.id, expected, None)
+        model.data.value = 9
+        assert child.value == 9
+        event, = model._event_callbacks['data_event']
+        assert event.func == child._comm_event
+        child.on_msg(lambda event: messages.append(event.data))
+        model._trigger_event(DataEvent(model, 'received'))
+    assert messages == ['received', 'received']
 
 
 def test_esm_bulk_registration_preserves_child_cleanup(document):
