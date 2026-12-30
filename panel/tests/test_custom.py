@@ -757,6 +757,18 @@ def test_reactive_esm_get_model_drops_default_properties(document, comm, monkeyp
     assert model.visible is True
 
 
+def test_esm_constructor_omits_defaults_without_mutating_input():
+    from panel.custom import _construct_esm_model
+
+    model_type = ESMWithDefaults._bokeh_model
+    props = dict(align='auto', esm='', class_name='', width=123, data=ESMWithDefaults._data_model())
+    original = props.copy()
+    expected = model_type(**props)
+    model = _construct_esm_model(model_type, props)
+    assert model.properties_with_values(include_defaults=False) == expected.properties_with_values(include_defaults=False)
+    assert props == original
+
+
 def test_esm_reuses_layout_validation_only_at_construction(document, monkeypatch):
     first = ESMWithDefaults(width=123, margin=(7, 9)).get_root(document)
     prop = first.lookup('margin').property

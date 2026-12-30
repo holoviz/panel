@@ -118,7 +118,9 @@ def _initial_properties(model_type: type[Model]):
     return descriptors, scalars
 
 
-def _construct_esm_model(model_type: type[Model], properties: dict[str, t.Any]) -> Model:
+def _construct_esm_model(model_type: type[Model], props: dict[str, t.Any], **explicit: t.Any) -> Model:
+    properties = drop_default_properties(model_type, props)
+    properties.update(explicit)
     if model_type not in (_BkReactiveESM, _BkReactComponent, _BkAnyWidgetComponent) or not validation_on():
         return model_type(**properties)
 
@@ -844,14 +846,12 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         props = self._get_properties(doc)
         if 'esm' in props:
             props['esm'] = self._bundle_esm(doc, props.get('bundle'), props['esm'])
-        properties = drop_default_properties(self._bokeh_model, props)
-        # The Bokeh model is shared across all ESM components, so the resource
-        # spec has to be derived from the Panel class that declares them. It
-        # is passed even when None, the model would derive it from itself.
-        properties['external_resources'] = resource_spec(type(self))
         events = ('dom_event', 'data_event')
-        properties['subscribed_events'] = {*properties.get('subscribed_events', ()), *events}
-        model = _construct_esm_model(self._bokeh_model, properties)
+        # Even None prevents the shared Bokeh model from deriving its own resource spec.
+        model = _construct_esm_model(
+            self._bokeh_model, props, external_resources=resource_spec(type(self)),
+            subscribed_events={*props.get('subscribed_events', ()), *events},
+        )
         root = root or model
         subscriptions = root.__dict__.get('_esm_subscriptions')
         outer = subscriptions is None
