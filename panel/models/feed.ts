@@ -36,7 +36,7 @@ export class FeedView extends ColumnView {
   _sync: boolean
   _reference: number | null = null
   _reference_view: UIElementView | null = null
-  protected _children_update: Promise<void> | null = null
+  protected _children_update: Promise<UIElementView[]> | null = null
   protected _latest_scroll_pending: boolean = false
   protected _latest_last: string | null = null
 
@@ -117,14 +117,23 @@ export class FeedView extends ColumnView {
     return nodes
   }
 
+  protected get at_latest(): boolean {
+    // Filling an empty Feed must not jump to the end.
+    return this.child_views.length > 0 && this.distance_from_latest <= 1
+  }
+
   override async update_children(): Promise<void> {
-    // An empty Feed has no latest child to follow, so filling it must not
-    // jump to the end.
-    const at_latest = this.child_views.length > 0 && this.distance_from_latest <= 1
-    const update = this._rebuild_children()
+    let at_latest = this.at_latest
+    this._sync = false
+    const update = this.build_child_views()
     this._children_update = update
     try {
-      await update
+      const created = await update
+      // A newer window may already have scrolled to its last child.
+      if (this._children_update !== update) {
+        at_latest = this.at_latest
+      }
+      this._rebuild_children(created)
     } finally {
       if (this._children_update === update) {
         this._children_update = null
@@ -152,9 +161,7 @@ export class FeedView extends ColumnView {
     }
   }
 
-  protected async _rebuild_children(): Promise<void> {
-    this._sync = false
-    const created = await this.build_child_views()
+  protected _rebuild_children(created: UIElementView[]): void {
     // Measured after the build, since the Feed may scroll while it awaits
     const last = this._last_visible
     const scroll_top = this.el.scrollTop
