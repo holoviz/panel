@@ -269,6 +269,25 @@ def test_synced_params_cached_until_parameter_added():
     assert 'b' in obj._linkable_params
 
 
+def test_param_mapping_preserves_order_and_dynamic_inputs():
+    class Identity(Reactive):
+        _rename = {'hidden': None, 'width': 'width'}
+
+    class Renamed(Identity):
+        _rename = {'alias': 'width'}
+
+    params = {'alias': 3, 'hidden': True, 'width': 7, 'extra': []}
+    obj = Identity()
+    props = obj._process_param_change(params)
+    assert list(props) == ['alias', 'width', 'extra', 'min_width']
+    assert props['min_width'] == 7
+    assert params['hidden'] is True
+    obj._manual_params = ['width']
+    assert obj._process_param_change(params) == {'alias': 3, 'extra': []}
+    assert Renamed()._process_param_change(params)['width'] == 7
+    assert Renamed()._process_param_change(dict(reversed(params.items())))['width'] == 3
+
+
 def test_drop_default_properties():
     properties = {
         'text': 'A', 'visible': True, 'disabled': False, 'width': 100,
@@ -1321,6 +1340,25 @@ def test_reactive_destroyed_stylesheet_dropped(document, comm):
     )
     # The Document must remain serializable
     document.to_json()
+
+def test_reactive_stylesheet_resolution_reuses_static_css(document, monkeypatch):
+    import panel.reactive as reactive
+
+    from panel.config import config
+
+    process = unittest.mock.Mock(wraps=reactive.process_raw_css)
+    monkeypatch.setattr(reactive, 'process_raw_css', process)
+    css = ':host { --test-plan: red; }'
+    with config.set(raw_css=[css]):
+        first = TextInput().get_root(document)
+        second = TextInput().get_root(document)
+        assert css in first.stylesheets and css in second.stylesheets
+        assert process.call_count == 1
+        config.raw_css.append(':host { --test-plan: blue; }')
+        third = TextInput().get_root(document)
+        assert config.raw_css[-1] in third.stylesheets
+        assert config.raw_css[-1] not in first.stylesheets
+
 
 def test_reactive_stylesheets_not_constructed_per_component(document, comm, monkeypatch):
     with set_curdoc(document):

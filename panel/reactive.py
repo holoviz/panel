@@ -140,6 +140,19 @@ def _repeat_slice_scalars(patch: Patches, data: Mapping[str, t.Any]) -> Patches:
     }
 
 
+@lru_cache(maxsize=256)
+def _property_exclusions(mapping: tuple[tuple[str, str | None], ...]) -> tuple[str, ...] | None:
+    # Renames can collide, in which case the input order decides which value wins.
+    if any(name and name != key for key, name in mapping):
+        return None
+    return tuple(key for key, name in mapping if name is None)
+
+
+@lru_cache(maxsize=128)
+def _base_stylesheets(dist_path: str, raw_css: tuple[str, ...]) -> tuple[str, ...]:
+    return (f'{dist_path}css/loading.css', *process_raw_css(list(raw_css)))
+
+
 def _ref_properties(model_type: type[Model]) -> tuple[str, ...]:
     props = _REF_PROPERTIES.get(model_type)
     if props is None:
@@ -398,12 +411,20 @@ class Syncable(Renderable):
         _rename class level attribute to map between parameter and
         property names.
         """
-        mapping = self._property_mapping
         manual = self._manual_params
-        properties = {
-            name or k: v for k, v in params.items()
-            if (name := mapping.get(k, k)) is not None and k not in manual
-        }
+        mapping = self._property_mapping
+        excluded = _property_exclusions(tuple(mapping.items()))
+        if excluded is not None:
+            properties = params.copy()
+            for k in excluded:
+                properties.pop(k, None)
+            for k in manual:
+                properties.pop(k, None)
+        else:
+            properties = {
+                name or k: v for k, v in params.items()
+                if (name := mapping.get(k, k)) is not None and k not in manual
+            }
         if 'sizing_mode' in properties:
             sm = properties['sizing_mode']
             if sm and ('width' in sm or 'both' in sm) and self.min_width is None:
@@ -418,8 +439,7 @@ class Syncable(Renderable):
             from .config import config
             design = getattr(self, '_design', None)
             spinner_css = design.loading_css() if design else loading_css()
-            stylesheets = [spinner_css, f'{get_dist_path()}css/loading.css']
-            stylesheets += process_raw_css(config.raw_css)
+            stylesheets = [spinner_css, *_base_stylesheets(get_dist_path(), tuple(config.raw_css))]
             stylesheets += config.css_files
             stylesheets += [
                 resolve_stylesheet(self, css_file, '_stylesheets')
@@ -1111,11 +1131,15 @@ class Reactive(Syncable, Viewable):
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         design = self._design
         params: dict[str, t.Any] = design.params(self, doc)[0] if design else {}
-        for k, v in self._init_params().items():
-            if k in ('stylesheets', 'tags') and k in params:
-                params[k] = v = params[k] + v
-            elif k not in params or self.param[k].default is not v:
-                params[k] = v
+        initial = self._init_params()
+        if not params:
+            params = dict(initial)
+        else:
+            for k, v in initial.items():
+                if k in ('stylesheets', 'tags') and k in params:
+                    params[k] = params[k] + v
+                elif k not in params or self.param[k].default is not v:
+                    params[k] = v
         with stylesheet_scope(doc):
             properties = self._process_param_change(params)
         self._resolve_stylesheets(properties, doc)
@@ -1146,7 +1170,8 @@ class Reactive(Syncable, Viewable):
                     # unserializable so we have to drop it.
                     continue
                 cached = css_cache.get(url)
-                if cached is not None and stylesheet_url(cached) is not None and cached.document in (None, doc):
+                if (cached is not None and cached.document in (None, doc) and
+                    (cached is stylesheet or stylesheet_url(cached) is not None)):
                     stylesheet = cached
                 else:
                     if stylesheet.document is not None and stylesheet.document is not doc:
