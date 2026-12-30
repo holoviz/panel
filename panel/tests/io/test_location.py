@@ -553,6 +553,22 @@ def test_location_request_host(host, hostname, port):
     assert location.href == location.url(absolute=True) == f'http://{authority}/app'
 
 
+@pytest.mark.parametrize(('protocol', 'upgrade', 'uri', 'expected'), [
+    ('http', False, '/app/ws?view=ws', 'http://localhost/app/ws?view=ws'),
+    ('http', True, '/ws', 'http://localhost/'),
+    ('https', True, '/prefix/app/a%2Fb/ws?next=/ws', 'https://localhost/prefix/app/a%2Fb?next=/ws'),
+    ('ws', False, '/app/ws', 'http://localhost/app'),
+    ('wss', False, '/app/ws/ws', 'https://localhost/app/ws'),
+])
+def test_location_uses_page_url_when_websocket_creates_session(protocol, upgrade, uri, expected):
+    request = _request_proxy(uri)
+    request._request.protocol = protocol
+    if upgrade:
+        request.headers['Upgrade'] = 'websocket'
+    location = Location.from_request(request)
+    assert location.href == expected
+
+
 def test_server_location_populate_from_request():
     locs = []
 
