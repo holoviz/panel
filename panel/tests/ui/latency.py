@@ -59,7 +59,9 @@ def _delay(request):
             send(data) {
               if (direction === 'browser' || this.readyState !== WebSocket.OPEN) return super.send(data)
               const copy = typeof data === 'string' ? data : structuredClone(data)
-              setTimeout(() => super.send(copy), 300)
+              setTimeout(() => {
+                if (this.readyState === WebSocket.OPEN) super.send(copy)
+              }, 300)
             }
           }
         })()""".replace('DIRECTION', delay))

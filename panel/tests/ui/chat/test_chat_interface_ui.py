@@ -144,11 +144,13 @@ def test_chat_interface_enter_after_button_rebuild(page):
 
 
 def test_chat_interface_queue(page):
+    started = []
     released = []
 
     async def callback(contents, user, instance):
-        turn = len(released)
-        while len(released) == turn:
+        started.append(contents)
+        turn = len(started)
+        while len(released) < turn:
             await asyncio.sleep(0.05)
         return f"Re: {contents}"
 

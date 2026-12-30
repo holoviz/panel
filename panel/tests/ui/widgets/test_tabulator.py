@@ -5179,7 +5179,7 @@ def test_tabulator_row_content_markup_wrap(page):
 
     md = page.locator('.row-content .bk-panel-models-markup-HTML')
 
-    wait_until(lambda: md.bounding_box()['height'] >= 130, page)
+    wait_until(lambda: (box := md.bounding_box()) is not None and box['height'] >= 130, page)
 
 
 @pytest.fixture(scope='session')
