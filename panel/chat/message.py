@@ -282,15 +282,19 @@ class ChatMessage(Pane):
     # Declares whether Pane supports updates to the Bokeh model
     _updates: t.ClassVar[bool] = True
 
+    @staticmethod
+    def _default_timestamp(tz: str | None = None) -> datetime.datetime:
+        tzinfo = None
+        if tz is not None:
+            tzinfo = ZoneInfo(tz)
+        elif state.browser_info and state.browser_info.timezone:
+            tzinfo = ZoneInfo(state.browser_info.timezone)
+        return datetime.datetime.now(tz=tzinfo)
+
     def __init__(self, object=None, **params):
         self._exit_stack = ExitStack()
         if params.get("timestamp") is None:
-            tz = params.get("timestamp_tz")
-            if tz is not None:
-                tz = ZoneInfo(tz)
-            elif state.browser_info and state.browser_info.timezone:
-                tz = ZoneInfo(state.browser_info.timezone)
-            params["timestamp"] = datetime.datetime.now(tz=tz)
+            params["timestamp"] = self._default_timestamp(params.get("timestamp_tz"))
 
         reaction_icons = params.get("reaction_icons", {"favorite": "heart"})
         if isinstance(reaction_icons, dict):
@@ -348,6 +352,8 @@ class ChatMessage(Pane):
             sizing_mode=None
         )
         self.param.watch(self._update_object_pane, "object")
+        self.param.watch(self._update_chat_copy_icon, "show_copy_icon")
+        self.param.watch(self._update_edit_widgets, "show_edit_icon")
         self.param.watch(self._update_reaction_icons, "reaction_icons")
         self.edit_icon.param.watch(self._toggle_edit, "value")
         self._edit_area.param.watch(self._submit_edit, "enter_pressed")
@@ -389,7 +395,10 @@ class ChatMessage(Pane):
         )
 
         self._timestamp_html = HTML(
-            self.param.timestamp.rx().strftime(self.param.timestamp_format),
+            self.param.timestamp.rx().rx.pipe(
+                lambda ts, fmt: "" if ts is None else ts.strftime(fmt),
+                self.param.timestamp_format,
+            ),
             css_classes=["timestamp"],
             visible=self.param.show_timestamp,
         )
@@ -657,7 +666,12 @@ class ChatMessage(Pane):
                 DEFAULT_AVATARS,
             )
 
-    def _update_chat_copy_icon(self):
+    @param.depends("timestamp", watch=True)
+    def _reset_timestamp(self):
+        if self.timestamp is None:
+            self.timestamp = self._default_timestamp(self.timestamp_tz)
+
+    def _update_chat_copy_icon(self, event=None):
         object_panel = self._object_panel
         if isinstance(object_panel, HTMLBasePane):
             object_panel = object_panel.object
@@ -670,8 +684,11 @@ class ChatMessage(Pane):
             self.chat_copy_icon.value = ""
             self.chat_copy_icon.visible = False
 
-    def _update_edit_widgets(self):
-        self.edit_icon.visible = self._editable_text() is not None and self.show_edit_icon
+    def _update_edit_widgets(self, event=None):
+        editable = self._editable_text() is not None and self.show_edit_icon
+        self.edit_icon.visible = editable
+        if not editable and self.edit_icon.value:
+            self.edit_icon.value = False
 
     def _toggle_edit(self, event):
         if event.new:

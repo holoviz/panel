@@ -356,8 +356,14 @@ class ChatInterface(ChatFeed):
             watcher.remove()
         self._disabled_enter_watchers.clear()
         widgets = self.widgets
-        if isinstance(self.widgets, WidgetBase):
-            widgets = [self.widgets]
+        if widgets is None:
+            default_widget = self._input_type(placeholder=self.widget_placeholder)
+            self._default_input_widget = default_widget
+            with param.discard_events(self):
+                self.widgets = [default_widget]
+            widgets = [default_widget]
+        elif isinstance(widgets, WidgetBase):
+            widgets = [widgets]
 
         self._widgets = {}
         for widget in widgets:

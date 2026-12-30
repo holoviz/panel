@@ -1326,3 +1326,26 @@ class TestChatInterfaceTextInputRendering:
         chat_fallback.active_widget.value = str(svg_path)
         assert isinstance(chat_fallback.objects[1]._object_panel, Markdown)
         assert chat_fallback.objects[1]._object_panel.object == str(svg_path)
+
+    def test_reset_widgets_none(self):
+        chat_interface = ChatInterface(widgets=TextInput(), widget_placeholder="Type here")
+        chat_interface.get_root()
+        chat_interface.widgets = None
+        assert isinstance(chat_interface.widgets, list)
+        assert len(chat_interface.widgets) == 1
+        assert isinstance(chat_interface.widgets[0], ChatAreaInput)
+        assert chat_interface.widgets[0].placeholder == "Type here"
+
+        chat_interface.widget_placeholder = "Ask anything"
+        assert chat_interface.widgets[0].placeholder == "Ask anything"
+
+    def test_update_view_latest(self):
+        chat_interface = ChatInterface()
+        model = chat_interface.get_root()
+        feed_model = chat_interface._chat_log._models[model.ref["id"]][0]
+        assert chat_interface._chat_log.view_latest is True
+        assert feed_model.view_latest is True
+
+        chat_interface.view_latest = False
+        assert chat_interface._chat_log.view_latest is False
+        assert feed_model.view_latest is False
