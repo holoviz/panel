@@ -131,7 +131,7 @@ export class FeedView extends ColumnView {
     this._children_update = update
     try {
       const created = await update
-      // Only a finished replacement has a reliable scroll height.
+      /* eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a newer update can finish during await */
       if (this._children_update === null) {
         // A short replacement fits even if nobody asked to follow it.
         const scrolled = this.el.scrollTop > 0 || this._latest_scroll_epoch !== scroll_epoch

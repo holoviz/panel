@@ -153,13 +153,6 @@ def test_feed_scroll_to_latest_while_building_latest_children(page):
     wait_until(at_latest, page)
 
 
-class SlowChild(JSComponent):
-    _esm = """
-    await new Promise(resolve => { window.finishLoading = resolve })
-    export function render({el}) { el.textContent = 'Loaded' }
-    """
-
-
 def test_feed_stays_at_top_while_replacement_loads(page):
     """Removing entries during a replacement can temporarily leave less than a screenful."""
     class SlowReplacement(JSComponent):
@@ -342,3 +335,10 @@ def test_feed_reset_visible_range(page):
     # assert view reset
     page.wait_for_timeout(500)
     expect(pre.last).to_have_text("19")
+
+
+class SlowChild(JSComponent):
+    _esm = """
+    await new Promise(resolve => { window.finishLoading = resolve })
+    export function render({el}) { el.textContent = 'Loaded' }
+    """
