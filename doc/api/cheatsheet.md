@@ -53,6 +53,7 @@ Panel loads bundled components when you display them. In a served app using serv
 | `filedropper` | FileDropper | CSS |
 | `floatpanel` | FloatPanel | CSS |
 | `gridstack` | GridStack | CSS |
+| `jsoneditor` | JSONEditor | CSS |
 | `perspective` | Perspective | WebAssembly |
 | `swipe` | Swipe | |
 | `terminal` | Terminal, Textual, Debugger | CSS |
@@ -63,7 +64,7 @@ Panel loads bundled components when you display them. In a served app using serv
 
 Other names have different effects:
 
-- `plotly`, `vega`, `tabulator`, `jsoneditor`, `codeeditor`, `texteditor` and `modal` load the models and resources for Plotly, Vega, Tabulator, JSONEditor, CodeEditor, TextEditor and the classic Modal up front. By default these libraries can also load on demand. The older `ace` name imports the same model as `codeeditor`, but use `codeeditor` to include Ace up front in a served app.
+- `plotly`, `vega`, `tabulator`, `codeeditor`, `texteditor` and `modal` load the models and resources for Plotly, Vega, Tabulator, CodeEditor, TextEditor and the classic Modal up front. By default these libraries can also load on demand. The older `ace` name imports the same model as `codeeditor`, but use `codeeditor` to include Ace up front in a served app.
 - `bokeh-tables` includes Bokeh's table models, for example if a callback will add a classic DataFrame widget. Tabulator doesn't use them.
 - `katex` and `mathjax` load math renderers. The LaTeX pane uses KaTeX unless only MathJax is loaded or you set `renderer` explicitly.
 - `ipywidgets` registers the models needed to serve ipywidgets and adds Font Awesome. In a notebook Panel normally uses the notebook's own ipywidget renderer.

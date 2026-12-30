@@ -656,6 +656,18 @@ def test_tabs_pop(document, comm):
     assert p1._models == {}
 
 
+@pytest.mark.parametrize('dynamic', [False, True])
+def test_tabs_pop_active_last_tab(document, comm, dynamic):
+    first, second = Div(), Div()
+    tabs = Tabs(first, second, active=1, dynamic=dynamic)
+    model = tabs.get_root(document, comm=comm)
+
+    tabs.pop()
+
+    assert tabs.active == model.active == 0
+    assert model.tabs[0].child is first
+
+
 def test_tabs_remove(document, comm):
     div1 = Div()
     div2 = Div()
