@@ -2,6 +2,7 @@ import pytest
 
 pytest.importorskip("playwright")
 
+from playwright.sync_api import expect
 
 from panel.layout import Row
 from panel.tests.util import serve_component, wait_until
@@ -266,7 +267,7 @@ def test_button_icon_disabled(page):
 
     # now enable the button
     icon.disabled = False
-    wait_until(lambda: not icon.disabled, page)
+    expect(page.locator(".bk-TablerIcon")).to_have_css("cursor", "pointer")
     assert not icon.disabled
     assert page.locator(".clipboard")
 
