@@ -399,30 +399,44 @@ def test_bokeh_pane_override_set_replace_reset_and_unrelated_change(document, co
     assert div.stylesheets == [':host { font-weight: bold; }']
 
 
-def test_bokeh_pane_reset_width_and_preserve_reverse_sync(document, comm):
+@pytest.mark.parametrize('n_roots', [1, 2])
+def test_bokeh_pane_reset_width_and_preserve_reverse_sync(document, comm, n_roots):
     div = Div(text='hi')
     pane = Bokeh(div, width=220)
-    pn.Row(pane).get_root(document, comm=comm)
+    for _ in range(n_roots):
+        pn.Row(pane).get_root(document, comm=comm)
     assert div.width == 220
     assert div.min_width == 220
 
     pane.width = None
-    assert 'width' not in pane._overrides
     assert div.width is None
     assert div.min_width is None
 
-    pre = Div(text='pre', width=320)
+    orig_css = ':host { opacity: 0.75; }'
+    pre = Div(text='pre', width=320, stylesheets=[orig_css])
     pre_pane = Bokeh(pre)
-    pn.Row(pre_pane).get_root(document, comm=comm)
+    for _ in range(n_roots):
+        pn.Row(pre_pane).get_root(document, comm=comm)
     pre_pane.visible = False
     assert pre_pane.width == 320
     assert pre.width == 320
 
-    pre_pane.width = 220
+    pre_pane.param.update(width=220, stylesheets=[':host { color: red; }'])
     assert pre.width == 220
     assert pre.min_width == 220
-    pre_pane.width = None
+    assert ':host { color: red; }' in pre.stylesheets
+
+    pre_pane.param.update(width=None, stylesheets=[])
     assert pre.width == 320
+    assert pre.min_width is None
+    assert pre.stylesheets == [orig_css]
+
+    # Snapshots are retired after all roots apply the reset, so a subsequent cycle picks up external edits.
+    pre.width = 480
+    pre_pane.width = 210
+    assert pre.width == 210
+    pre_pane.width = None
+    assert pre.width == 480
     assert pre.min_width is None
 
 

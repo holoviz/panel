@@ -23,6 +23,8 @@ from bokeh.util.callback_manager import _nargs
 
 from ..io import remove_root, state
 from ..io.notebook import push
+from ..io.resources import stylesheet_scope
+from ..io.state import set_curdoc
 from ..util import thread_local_flag
 from ..util.parameters import get_params_to_inherit
 from ..viewable import Layoutable
@@ -243,8 +245,31 @@ class Bokeh(Pane):
             if e.name in self._overrides or e.name in removed
             or (e.name == 'design' and 'stylesheets' in self._overrides)
         )
-        if active:
-            super()._param_change(*active)
+        if not active:
+            return
+        models = self._models.copy()
+        if not models:
+            return
+        self._stamp_sync(active)
+        named_events = {event.name: event for event in active}
+        computed: dict[tuple[Document | None, Model], dict[str, t.Any]] = {}
+        applied_delta = None
+        for ref, (model, _) in models.items():
+            view = state._views.get(ref)
+            doc = model.document if view is None else view[2]
+            cache_key = (doc, model)
+            if cache_key in computed:
+                properties = computed[cache_key]
+            else:
+                with set_curdoc(doc), stylesheet_scope(doc):
+                    properties, delta = self._compute_update_properties(*active, doc=doc)
+                computed[cache_key] = properties
+                applied_delta = delta
+            if not properties:
+                continue
+            self._apply_update(named_events, dict(properties), model, ref)
+        if applied_delta is not None:
+            self._retire_snapshots(applied_delta)
 
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
@@ -329,9 +354,12 @@ class Bokeh(Pane):
     def _recompute_derived_minima(
         self, props: dict[str, t.Any], model: Model,
         touched: set[str], restored_names: set[str]
-    ) -> None:
+    ) -> tuple[set[str], set[str], set[str]]:
+        derived_add: set[str] = set()
+        derived_discard: set[str] = set()
+        retire_orig: set[str] = set()
         if touched.isdisjoint(self._min_affecting_params):
-            return
+            return derived_add, derived_discard, retire_orig
         if 'sizing_mode' in self._overrides:
             eff_sm = props.get('sizing_mode', self.sizing_mode)
         elif 'sizing_mode' in props:
@@ -343,7 +371,7 @@ class Bokeh(Pane):
 
         for dim, min_dim in (('width', 'min_width'), ('height', 'min_height')):
             if min_dim in self._overrides:
-                self._derived_overrides.discard(min_dim)
+                derived_discard.add(min_dim)
                 continue
             orig_min = (
                 self._copy_prop(self._orig_props[min_dim])
@@ -369,70 +397,85 @@ class Bokeh(Pane):
                     derived_val = dim_val
             if derived:
                 self._record_orig_prop(model, min_dim)
-                self._derived_overrides.add(min_dim)
+                derived_add.add(min_dim)
                 props[min_dim] = derived_val
             elif min_dim in self._derived_overrides or min_dim in restored_names:
                 props[min_dim] = orig_min
-                self._derived_overrides.discard(min_dim)
-                self._orig_props.pop(min_dim, None)
+                derived_discard.add(min_dim)
+                retire_orig.add(min_dim)
             else:
                 props.pop(min_dim, None)
+        return derived_add, derived_discard, retire_orig
 
-    def _compute_override_props(
-        self, applied: dict[str, t.Any], model: Model | None, doc: Document | None,
-        *, recompute_minima: bool = True
-    ) -> dict[str, t.Any]:
+    def _compute_sync_props(
+        self, applied: dict[str, t.Any], restored: dict[str, t.Any],
+        model: Model | None, doc: Document | None,
+        *, fallback_unrecorded: bool = True
+    ) -> tuple[dict[str, t.Any], tuple[set[str], set[str], set[str], set[str]]]:
         if model is not None:
             self._reset_orig_props(model)
             for k in applied:
                 self._record_orig_prop(model, k)
 
-        changes = dict(applied)
-        if 'design' in changes or not changes.keys().isdisjoint(self._stylesheet_params):
-            changes.setdefault('stylesheets', list(self.stylesheets))
-            if design := self._design:
-                params, _ = design.params(self, doc)
-                if 'stylesheets' in params:
-                    changes['stylesheets'] = params['stylesheets'] + changes['stylesheets']
+        if applied:
+            changes = dict(applied)
+            if 'design' in changes or not changes.keys().isdisjoint(self._stylesheet_params):
+                changes.setdefault('stylesheets', list(self.stylesheets))
+                if design := self._design:
+                    params, _ = design.params(self, doc)
+                    if 'stylesheets' in params:
+                        changes['stylesheets'] = params['stylesheets'] + changes['stylesheets']
+            props = self._process_param_change(changes)
+        else:
+            props = {}
 
-        props = self._process_param_change(changes)
-        if model is not None and recompute_minima:
-            self._recompute_derived_minima(props, model, set(applied), set())
-        return props
+        restored_names: set[str] = set()
+        retire_orig: set[str] = set()
+        for k, fallback in restored.items():
+            restored_names.add(k)
+            if k in ('min_width', 'min_height') and model is not None:
+                continue
+            if k in self._orig_props:
+                props[k] = self._copy_prop(self._orig_props[k])
+                retire_orig.add(k)
+            elif fallback_unrecorded:
+                props[k] = fallback
 
-    def _update_properties(
+        derived_add: set[str] = set()
+        derived_discard: set[str] = set()
+        if model is not None:
+            derived_add, derived_discard, derived_retire = self._recompute_derived_minima(
+                props, model, set(applied) | restored_names, restored_names
+            )
+            retire_orig |= derived_retire
+        return props, (derived_add, derived_discard, retire_orig, restored_names)
+
+    def _retire_snapshots(
+        self, delta: tuple[set[str], set[str], set[str], set[str]]
+    ) -> None:
+        derived_add, derived_discard, retire_orig, _ = delta
+        self._derived_overrides.update(derived_add)
+        self._derived_overrides.difference_update(derived_discard)
+        for k in retire_orig:
+            self._orig_props.pop(k, None)
+
+    def _compute_update_properties(
         self, *events: param.parameterized.Event, doc: Document
-    ) -> dict[str, t.Any]:
+    ) -> tuple[dict[str, t.Any], tuple[set[str], set[str], set[str], set[str]]]:
         applied: dict[str, t.Any] = {}
-        restored: list[param.parameterized.Event] = []
+        restored: dict[str, t.Any] = {}
         for event in events:
             if event.name in self._overrides or event.name == 'design':
                 applied[event.name] = event.new
             else:
-                restored.append(event)
+                restored[event.name] = event.new
+        return self._compute_sync_props(applied, restored, self.object, doc)
 
-        model = self.object
-        props = (
-            self._compute_override_props(applied, model, doc, recompute_minima=False)
-            if applied else {}
-        )
-        restored_names: set[str] = set()
-        if restored:
-            if model is not None:
-                self._reset_orig_props(model)
-            for event in restored:
-                k = event.name
-                restored_names.add(k)
-                if k in ('min_width', 'min_height') and model is not None:
-                    continue
-                if k in self._orig_props:
-                    props[k] = self._copy_prop(self._orig_props.pop(k))
-                else:
-                    props[k] = event.new
-        if model is not None:
-            self._recompute_derived_minima(
-                props, model, set(applied) | restored_names, restored_names
-            )
+    def _update_properties(
+        self, *events: param.parameterized.Event, doc: Document
+    ) -> dict[str, t.Any]:
+        props, delta = self._compute_update_properties(*events, doc=doc)
+        self._retire_snapshots(delta)
         return props
 
     def _is_compatible_prop(self, name: str, value: t.Any) -> bool:
@@ -475,13 +518,15 @@ class Bokeh(Pane):
             model = self.object
             self._reset_orig_props(model)
             if self._overrides:
-                props = self._compute_override_props(
+                props, delta = self._compute_sync_props(
                     {o: getattr(self, o) for o in self._overrides},
+                    {},
                     model, doc
                 )
                 if props:
                     self._resolve_stylesheets(props, doc)
                     model.update(**props)
+                self._retire_snapshots(delta)
 
         ref = root.ref['id']
         self._release_callback_wrappers(ref)
