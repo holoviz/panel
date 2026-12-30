@@ -21,7 +21,7 @@ from ..viewable import Child, Children, Viewable
 from .document import (
     _IN_THREADED_HOLD, _document_hold, _is_destroyed, unlocked,
 )
-from .model import comparable_array
+from .model import _themed_values, comparable_array
 from .notebook import push
 from .state import set_curdoc, state
 
@@ -185,7 +185,7 @@ def construct_data_model(parameterized, name=None, ignore=[], types={}, extras={
     -------
     DataModel
     """
-    properties = {}
+    properties = {'themed_values': _themed_values}
     for pname in parameterized.param:
         if pname in ignore:
             continue

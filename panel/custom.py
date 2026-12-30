@@ -763,16 +763,19 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         # spec has to be derived from the Panel class that declares them. It
         # is passed even when None, the model would derive it from itself.
         properties['external_resources'] = resource_spec(type(self))
+        events = ('dom_event', 'data_event')
+        properties['subscribed_events'] = {*properties.get('subscribed_events', ()), *events}
         model = self._bokeh_model(**properties) # type: ignore[abstract]
         root = root or model
         children, _ = self._get_children(model.data, doc, root, model, comm)
-        model.data.update(**children)
-        model.children = list(children)  # type: ignore
+        if children:
+            model.data.update(**children)
+            model.children = list(children)  # type: ignore
         ref = root.ref['id']
         self._models[ref] = (model, parent)
         self._patch_datamodel_ref(model.data, ref)
         self._link_props(props['data'], self._linked_properties, doc, root, comm)
-        self._register_events('dom_event', 'data_event', model=model, doc=doc, comm=comm)
+        self._register_events(*events, model=model, doc=doc, comm=comm)
         self._setup_autoreload()
         return model
 

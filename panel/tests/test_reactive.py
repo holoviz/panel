@@ -219,6 +219,31 @@ def test_register_events_shared_callback_without_signature_check(document, monke
     assert events == [event]
 
 
+def test_link_properties_resolves_model_once_per_path(document, monkeypatch):
+    obj = Reactive()
+    child = Div()
+    parent = Div()
+    props = unittest.mock.Mock(wraps=Div.properties)
+    with monkeypatch.context() as m:
+        m.setattr(Div, 'properties', props)
+        m.setattr(Div, 'nested', child, raising=False)
+        obj._link_props(parent, ['text', 'visible', 'nested.text', 'nested.visible'], document, parent)
+
+    assert props.call_count == 2
+    for model, subpath in [(parent, None), (child, 'nested')]:
+        assert model._callbacks['text'] == model._callbacks['visible']
+        assert model._callbacks['text'][0].args[-1] == subpath
+
+
+def test_link_properties_without_callback_registry(document):
+    model = unittest.mock.Mock(spec=['on_change'])
+    Reactive()._link_props(model, ['text', 'visible'], document, Div())
+
+    text, visible = model.on_change.call_args_list
+    assert text.args[0] == 'text'
+    assert visible.args == ('visible', text.args[1])
+
+
 def test_link_properties_unknown_property(document):
     obj = Reactive()
     div = Div()

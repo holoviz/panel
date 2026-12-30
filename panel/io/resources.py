@@ -472,6 +472,13 @@ def imported_stylesheet(url: str) -> ImportedStyleSheet:
             return cached
     return ImportedStyleSheet(url=url)
 
+def loading_stylesheet(css: str) -> str | InlineStyleSheet:
+    scope = _STYLESHEET_SCOPE.get()
+    if scope is None:
+        return css
+    doc, _ = scope
+    return shared_inline_stylesheet(css, state._loading_stylesheets.setdefault(doc, {}), doc)
+
 def shared_inline_stylesheet(
     css: str, cache: dict[str, InlineStyleSheet], doc: Document
 ) -> InlineStyleSheet:

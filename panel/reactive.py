@@ -35,7 +35,7 @@ import param
 from bokeh.core.property.descriptors import UnsetValueError
 from bokeh.model import DataModel
 from bokeh.model.util import visit_value_and_its_immediate_references
-from bokeh.models import ColumnDataSource, ImportedStyleSheet, InlineStyleSheet
+from bokeh.models import ColumnDataSource, ImportedStyleSheet
 from packaging.version import Version
 from param.parameterized import (
     ParameterizedMetaclass, Watcher, _syncing, iscoroutinefunction,
@@ -47,9 +47,9 @@ from .io.loading import loading_css
 from .io.notebook import push, replace_inline_css
 from .io.resource_spec import lazy_load_available, resource_spec
 from .io.resources import (
-    CDN_DIST, get_dist_path, imported_stylesheet, patch_stylesheet,
-    process_raw_css, resolve_stylesheet, shared_inline_stylesheet,
-    stylesheet_scope, stylesheet_url,
+    CDN_DIST, get_dist_path, imported_stylesheet, loading_stylesheet,
+    patch_stylesheet, process_raw_css, resolve_stylesheet, stylesheet_scope,
+    stylesheet_url,
 )
 from .io.state import set_curdoc, state
 from .models.reactive_html import (
@@ -214,22 +214,6 @@ def drop_default_properties(model_type: type[Model], properties: dict[str, t.Any
     return filtered
 
 
-def _on_change(model: Model, attr: str, callback: Callable[..., None]) -> None:
-    """
-    Registers a property change callback on a model. Bokeh's on_change
-    inspects the signature of the callback on every registration,
-    which dominates model creation when many properties are linked, so
-    the callback is appended directly when the property is known to exist.
-    """
-    callbacks = getattr(model, '_callbacks', None)
-    if callbacks is None or attr not in model.properties():
-        model.on_change(attr, callback)
-        return
-    attr_callbacks = callbacks.setdefault(attr, [])
-    if callback not in attr_callbacks:
-        attr_callbacks.append(callback)
-
-
 def _on_event(model: Model, events: Sequence[str], callback: Callable[[Event], None]) -> None:
     """
     Registers an event callback on a model. Like on_change, bokeh's
@@ -245,7 +229,9 @@ def _on_event(model: Model, events: Sequence[str], callback: Callable[[Event], N
         return
     for event in events:
         event_callbacks.setdefault(event, []).append(callback)
-    model.subscribed_events.update(events)
+    subscribed = model.subscribed_events
+    if not subscribed.issuperset(events):
+        subscribed.update(events)
 
 
 class _PendingEvents(WeakKeyDictionary['Document', dict[str, t.Any]]):
@@ -412,10 +398,11 @@ class Syncable(Renderable):
         _rename class level attribute to map between parameter and
         property names.
         """
+        mapping = self._property_mapping
+        manual = self._manual_params
         properties = {
-            self._property_mapping.get(k) or k: v for k, v in params.items()
-            if self._property_mapping.get(k, False) is not None and
-            k not in self._manual_params
+            name or k: v for k, v in params.items()
+            if (name := mapping.get(k, k)) is not None and k not in manual
         }
         if 'sizing_mode' in properties:
             sm = properties['sizing_mode']
@@ -443,8 +430,11 @@ class Syncable(Renderable):
             for stylesheet in stylesheets:
                 if not stylesheet:
                     continue
-                if isinstance(stylesheet, str) and (stylesheet.split('?')[0].endswith('.css') or stylesheet.startswith('http')):
-                    stylesheet = imported_stylesheet(stylesheet)
+                if isinstance(stylesheet, str):
+                    if stylesheet.split('?')[0].endswith('.css') or stylesheet.startswith('http'):
+                        stylesheet = imported_stylesheet(stylesheet)
+                    elif stylesheet == spinner_css:
+                        stylesheet = loading_stylesheet(spinner_css)
                 wrapped.append(stylesheet)
             properties['stylesheets'] = wrapped
         return properties
@@ -500,27 +490,31 @@ class Syncable(Renderable):
                 if pending := self._events.get(doc):
                     self._python_changed.setdefault(ref, set()).update(pending)
 
-        # One callback per subpath is shared by all its properties
-        callbacks: dict[str | None, Callable[..., None]] = {}
+        targets = {}
         for p in properties:
             if isinstance(p, tuple):
                 _, p = p
-            m = model
-            if '.' in p:
-                *parts, p = p.split('.')
-                for sp in parts:
-                    m = getattr(m, sp)
-                subpath = '.'.join(parts)
-            else:
-                subpath = None
-            callback = callbacks.get(subpath)
-            if callback is None:
+            path, _, attr = p.rpartition('.')
+            if path not in targets:
+                m = model
+                if path:
+                    for part in path.split('.'):
+                        m = getattr(m, part)
                 if comm:
-                    callback = partial(self._comm_change, doc, ref, comm, subpath)
+                    callback = partial(self._comm_change, doc, ref, comm, path or None)
                 else:
-                    callback = partial(self._server_change, doc, ref, subpath)
-                callbacks[subpath] = callback
-            _on_change(m, p, callback)
+                    callback = partial(self._server_change, doc, ref, path or None)
+                callbacks = getattr(m, '_callbacks', None)
+                names = m.properties() if callbacks is not None else ()
+                targets[path] = (m, names, callbacks, callback)
+            m, names, callbacks, callback = targets[path]
+            if callbacks is None or attr not in names:
+                m.on_change(attr, callback)
+                continue
+            # Panel knows the callback signature; avoid inspecting it for every property.
+            attr_callbacks = callbacks.setdefault(attr, [])
+            if callback not in attr_callbacks:
+                attr_callbacks.append(callback)
 
     def _manual_update(
         self, events: tuple[param.parameterized.Event, ...], model: Model, doc: Document,
@@ -1130,13 +1124,8 @@ class Reactive(Syncable, Viewable):
     def _resolve_stylesheets(self, properties: dict[str, t.Any], doc: Document | None) -> None:
         if 'stylesheets' not in properties:
             return
-        loading_cache: dict[str, InlineStyleSheet] | None = None
-        spinner_css: str | None = None
         if doc:
             state._stylesheets[doc] = css_cache = state._stylesheets.get(doc, {})
-            loading_cache = state._loading_stylesheets.setdefault(doc, {})
-            design = getattr(self, '_design', None)
-            spinner_css = design.loading_css() if design else loading_css()
         else:
             css_cache = {}
         if doc and 'dist_url' in doc._template_variables:
@@ -1148,13 +1137,7 @@ class Reactive(Syncable, Viewable):
         inline_cache = state._inline_stylesheets.get(doc) if doc else None
         stylesheets = []
         for stylesheet in properties['stylesheets']:
-            if isinstance(stylesheet, str):
-                # Bokeh serializes a raw CSS string inline on every model,
-                # so the loading indicator CSS is wrapped in one shared
-                # InlineStyleSheet per Document instead.
-                if doc is not None and loading_cache is not None and stylesheet == spinner_css:
-                    stylesheet = shared_inline_stylesheet(stylesheet, loading_cache, doc)
-            elif isinstance(stylesheet, ImportedStyleSheet):
+            if isinstance(stylesheet, ImportedStyleSheet):
                 url = stylesheet_url(stylesheet)
                 if url is None:
                     # The stylesheet was destroyed along with the Document

@@ -8,6 +8,7 @@ from bokeh.events import ModelEvent
 from bokeh.model import DataModel, Model
 
 from ..config import config
+from ..io.model import _themed_values
 from ..io.resources import bundled_files
 from ..util import classproperty
 from .layout import HTMLBox
@@ -76,6 +77,8 @@ class ReactiveESM(HTMLBox):
             if not name.startswith('_') and name in self._data_aliases:
                 return getattr(self.data, name)
             return super().__getattr__(name)
+
+    themed_values = _themed_values
 
     def js_on_change(self, event, *callbacks):
         aliases = (a if isinstance(a, str) else a[0] for a in self._data_aliases)

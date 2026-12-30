@@ -7,6 +7,7 @@ import weakref
 import numpy as np
 import pandas as pd
 import param
+import pytest
 
 from bokeh.core.json_encoder import serialize_json
 from bokeh.document import Document
@@ -739,6 +740,9 @@ def test_reactive_esm_get_model_drops_default_properties(document, comm, monkeyp
         assert prop not in kwargs
     # Even a None spec must be passed so the model does not resolve its own
     assert 'external_resources' in kwargs
+    assert kwargs['subscribed_events'] == {'dom_event', 'data_event'}
+    assert model._event_callbacks['dom_event'] == model._event_callbacks['data_event']
+    assert len(model._event_callbacks['dom_event']) == 1
     assert model.data.value == 2
     assert model.class_name == 'ESMWithDefaults'
     assert model.esm == esm._render_esm(not config.autoreload)
@@ -750,6 +754,44 @@ def test_reactive_esm_get_model_drops_default_properties(document, comm, monkeyp
     assert model.visible is True
 
 
+def test_esm_leaf_keeps_default_children(document, monkeypatch):
+    leaf = ESMWithDefaults()
+    model_type = leaf._bokeh_model
+    assign = model_type.__setattr__
+
+    def check(self, name, value):
+        assert name != 'children'
+        assign(self, name, value)
+
+    with monkeypatch.context() as m:
+        m.setattr(model_type, '__setattr__', check)
+        model = leaf.get_root(document)
+    assert model.children == []
+    assert ReactWithChildren(items=[]).get_root(document).children == ['items']
+
+
+@pytest.mark.parametrize(('attr', 'default', 'themed'), [('visible', True, False), ('value', 1, 2)])
+def test_esm_default_reads_avoid_missing_theme_lookups(document, monkeypatch, attr, default, themed):
+    root = ESMWithDefaults().get_root(document)
+    model = root.data if attr == 'value' else root
+    missing = []
+    lookup = type(model).__getattr__
+
+    def record(self, name):
+        missing.append(name)
+        return lookup(self, name)
+
+    monkeypatch.setattr(type(model), '__getattr__', record)
+    assert getattr(model, attr) == default
+    assert model.themed_values() is None
+    assert '__themed_values__' not in missing
+
+    model.apply_theme({attr: themed})
+    assert getattr(model, attr) == themed
+    model.unapply_theme()
+    assert getattr(model, attr) == default
+
+
 def test_reactive_esm_get_model_matches_unfiltered_model(document, comm):
     from panel.io.resource_spec import resource_spec
 
@@ -759,7 +801,6 @@ def test_reactive_esm_get_model_matches_unfiltered_model(document, comm):
     props = esm._get_properties(document)
     props['external_resources'] = resource_spec(ESMWithDefaults)
     full = type(model)(**props)
-    # Events are subscribed to after the model is constructed
     values = {k: v for k, v in model._property_values.items() if k != 'subscribed_events'}
     assert set(values) == set(full._property_values)
     for name, value in values.items():
