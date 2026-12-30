@@ -203,15 +203,24 @@ class Widget(Reactive, WidgetBase):
                 self.param.watch(self._sync_value_throttled, 'value')
             )
         if (
-            'value' in self.param
-            and isinstance(self._widget_type, type)
+            isinstance(self._widget_type, type)
             and issubclass(self._widget_type, TextLikeInput)
         ):
-            self._internal_callbacks.append(
-                self.param.watch(self._clear_pending_value_input, 'value')
-            )
+            if 'value' in self.param:
+                self._internal_callbacks.append(
+                    self.param.watch(self._clear_pending_value_input, 'value')
+                )
+            if 'value_input' in self.param:
+                self._internal_callbacks.append(
+                    self.param.watch(self._sync_pending_value_input, 'value_input')
+                )
 
     def _clear_pending_value_input(self, event) -> None:
+        self._pending_value_input.clear()
+
+    def _sync_pending_value_input(self, event) -> None:
+        if 'value_input' in self._param__private.syncing:
+            return
         self._pending_value_input.clear()
 
     def _sync_value_throttled(self, event):

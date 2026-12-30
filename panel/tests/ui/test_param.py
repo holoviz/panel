@@ -304,3 +304,30 @@ def test_text_inputs_initial_render_and_empty_draft_remount(page):
     expect(draft_dt).to_have_count(1)
     expect(draft_dt).to_have_value("")
     assert dt_expr_widget.value == dt
+
+
+@pytest.mark.parametrize("widget_cls", [
+    pytest.param(TextInput, id="TextInput"),
+    pytest.param(PasswordInput, id="PasswordInput"),
+    pytest.param(ChatAreaInput, id="ChatAreaInput"),
+])
+def test_detached_value_input_clear_not_restored_on_remount(page, widget_cls):
+    from panel import Column
+
+    widget = widget_cls(label="Field")
+    col = Column(widget)
+    serve_component(page, col)
+
+    control = page.get_by_label("Field")
+    expect(control).to_have_value("")
+    control.fill("draft")
+    wait_until(lambda: widget.value_input == "draft", page)
+
+    col.clear()
+    expect(control).to_have_count(0)
+
+    widget.value_input = ""
+    col.append(widget)
+    expect(control).to_have_count(1)
+    expect(control).to_have_value("")
+    assert widget.value_input == ""
