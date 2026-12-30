@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from functools import partial
 from html import escape
 from io import BytesIO
+from weakref import WeakSet
 
 import param
 
@@ -69,6 +70,12 @@ class _ChatButtonData:
     js_on_click: dict | str | None = None
 
 
+class _DefaultWidgets(WeakSet):
+
+    def __reduce__(self):
+        return type(self), ()
+
+
 class _ChatWidgets(param.ClassSelector):
 
     @instance_descriptor
@@ -76,6 +83,10 @@ class _ChatWidgets(param.ClassSelector):
         if obj is not None and val is None:
             default_widget = obj._input_type(placeholder=obj.widget_placeholder)
             obj._default_input_widget = default_widget
+            defaults = getattr(obj, "_default_input_widgets", None)
+            if defaults is None:
+                defaults = obj._default_input_widgets = _DefaultWidgets()
+            defaults.add(default_widget)
             val = [default_widget]
         super().__set__(obj, val)
 
@@ -207,6 +218,9 @@ class ChatInterface(ChatFeed):
 
         super().__init__(*objects, **params)
         self._default_input_widget = default_widget
+        self._default_input_widgets: _DefaultWidgets = _DefaultWidgets()
+        if default_widget is not None:
+            self._default_input_widgets.add(default_widget)
 
         self._input_container = Row(
             css_classes=["chat-interface-input-container"],
@@ -288,24 +302,24 @@ class ChatInterface(ChatFeed):
         if self.show_button_name is None:
             self.show_button_name = self.width is None or self.width >= 400
 
-    @param.depends("widget_placeholder", watch=True)
+    @param.depends("widget_placeholder", "widgets", watch=True)
     def _update_widget_placeholder(self):
         """
-        Update the placeholder on the default input widget.
+        Update the placeholder on generated default input widgets.
 
         Custom widgets are left unchanged.
         """
-        widget = getattr(self, "_default_input_widget", None)
-        if widget is None or "placeholder" not in widget.param:
+        defaults = getattr(self, "_default_input_widgets", None)
+        if not defaults:
             return
         widgets = self.widgets
         if isinstance(widgets, WidgetBase):
             widgets = [widgets]
         elif not isinstance(widgets, list):
             return
-        if not any(widget is item for item in widgets):
-            return
-        widget.placeholder = self.widget_placeholder
+        for item in widgets:
+            if item in defaults and "placeholder" in item.param:
+                item.placeholder = self.widget_placeholder
 
     def _init_button_data(self):
         default_button_properties = {

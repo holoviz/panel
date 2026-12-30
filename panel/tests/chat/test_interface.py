@@ -1348,6 +1348,32 @@ class TestChatInterfaceTextInputRendering:
         chat_interface.widget_placeholder = "Ask anything"
         assert chat_interface.widgets[0].placeholder == "Ask anything"
 
+    def test_temporary_widgets_reset_restores_placeholder_sync(self):
+        chat_interface = ChatInterface()
+        original = chat_interface.widgets[0]
+        model = chat_interface.get_root()
+        original_model = original._models[model.ref["id"]][0]
+        assert original.placeholder == "Send a message"
+        assert original_model.placeholder == "Send a message"
+
+        with chat_interface.param.update(widgets=None):
+            assert chat_interface.widgets[0] is not original
+
+        assert chat_interface.widgets == [original]
+        chat_interface.widget_placeholder = "now"
+        assert original.placeholder == "now"
+        assert original._models[model.ref["id"]][0].placeholder == "now"
+
+        with chat_interface.param.update(widgets=None):
+            chat_interface.widget_placeholder = "later"
+        assert chat_interface.widgets == [original]
+        assert original.placeholder == "later"
+
+        custom = TextInput(placeholder="Custom")
+        chat_interface.widgets = [custom]
+        chat_interface.widget_placeholder = "ignored"
+        assert custom.placeholder == "Custom"
+
     def test_update_view_latest(self):
         chat_interface = ChatInterface()
         model = chat_interface.get_root()
