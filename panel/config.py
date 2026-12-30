@@ -917,7 +917,6 @@ class panel_extension(_pyviz_extension):
         'floatpanel': 'panel.layout.float',
         'gridstack': 'panel.layout.gridstack',
         'ipywidgets': 'panel.io.ipywidget',
-        'jsoneditor': 'panel.models.jsoneditor',
         'katex': 'panel.models.katex',
         'mathjax': 'panel.models.mathjax',
         'modal': 'panel.models.modal',

@@ -22,6 +22,12 @@ Panel loads FilePond on demand. You can remove `'filedropper'` from `pn.extensio
 
 Python now checks file count and size limits as chunks arrive. Set these limits in Python. A JavaScript callback can still change the browser's limits, but it cannot raise the server's limits.
 
+### JSONEditor
+
+`pn.extension('jsoneditor')` now preloads the editor in served apps. The widget uses JSONEditor 10.4.3 without Ace and loads Ajv only for schema validation. If a Content Security Policy blocks `unsafe-eval`, Ajv cannot compile schemas. The editor logs a warning and remains editable.
+
+In raw JavaScript callbacks, replace `target.data` with `target.data.value`. The new `JSComponent` reserves `data` for its data model. Other properties such as `target.mode` and `target.menu` still work. Panel no longer sets `window.JSONEditor`. In Python, `selection` is now a list of two dictionaries with `path` and `value` keys, or `[]` when nothing is selected.
+
 ### Perspective
 
 Panel loads Perspective on demand. You can remove `'perspective'` from `pn.extension()`. Standalone HTML with inline resources now includes the viewer, themes and WebAssembly files once per document. Use `resources='cdn'` for a smaller file that needs an internet connection.
