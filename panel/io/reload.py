@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import fnmatch
 import importlib.util
 import logging
@@ -13,23 +14,46 @@ from contextlib import contextmanager
 from bokeh.application.handlers import CodeHandler
 
 try:
-    from watchfiles import awatch
+    from watchfiles import Change as _WatchfilesChange, awatch
+    from watchfiles._rust_notify import WatchfilesRustInternalError as _WatchfilesError
 except Exception:
-    async def awatch(  # type: ignore
-        *paths: pathlib.Path | str,
-        stop_event: asyncio.Event | None = None
-    ):
-        stop_event = stop_event or asyncio.Event()
-        modify_times: dict[str | os.PathLike, int | float] = {}
-        while not stop_event.is_set():
-            changes = set()
-            for path in paths:
-                change = _check_file(path, modify_times)
-                if change:
-                    changes.add((change, path))
-            if changes:
-                yield changes
-            await asyncio.sleep(0.5)
+    _WatchfilesChange = None  # type: ignore
+    _WatchfilesError = None  # type: ignore
+    awatch = None  # type: ignore
+
+_WATCHER_LIMIT_ERRNOS = frozenset((errno.EMFILE, errno.ENFILE, errno.ENOSPC))
+
+
+def _is_watcher_limit_error(exc: BaseException) -> bool:
+    if _WatchfilesError is not None and isinstance(exc, _WatchfilesError):
+        return True
+    return isinstance(exc, OSError) and exc.errno in _WATCHER_LIMIT_ERRNOS
+
+
+async def _poll_awatch(
+    *paths: pathlib.Path | str,
+    stop_event: asyncio.Event | None = None,
+    poll_interval: float = 0.2,
+):
+    stop_event = stop_event or asyncio.Event()
+    modify_times: dict[str | os.PathLike, int | float] = {}
+    while not stop_event.is_set():
+        changes = set()
+        for path in paths:
+            change = _check_file(path, modify_times)
+            if change:
+                code = _WatchfilesChange(change) if _WatchfilesChange is not None else change
+                changes.add((code, str(path)))
+        if changes:
+            yield changes
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=poll_interval)
+        except TimeoutError:
+            pass
+
+
+if awatch is None:
+    awatch = _poll_awatch  # type: ignore
 
 from ..util import fullpath
 from .state import state
@@ -117,15 +141,27 @@ def watched_modules():
     return module_paths, files
 
 async def async_file_watcher(stop_event=None):
+    stop_event = stop_event or asyncio.Event()
+    watcher = awatch
     while True:
         module_paths, files = watched_modules()
         try:
-            async for changes in awatch(*files, stop_event=stop_event):
+            async for changes in watcher(*files, stop_event=stop_event):
                 _reload(module_paths, changes)
                 await asyncio.sleep(1)
                 break
         except asyncio.CancelledError:
             break
+        except Exception as exc:
+            if watcher is _poll_awatch or not _is_watcher_limit_error(exc):
+                raise
+            # Linux inotify instance/watch limits raise WatchfilesRustInternalError
+            # (EMFILE/ENOSPC); fall back to subsecond stat polling instead of dying.
+            _reload_logger.warning(
+                'Native file watcher failed (%s); falling back to polling.', exc
+            )
+            watcher = _poll_awatch
+            continue
         if stop_event.is_set():
             break
 

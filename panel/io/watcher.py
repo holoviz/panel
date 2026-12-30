@@ -90,9 +90,24 @@ class PathWatcher:
 
     async def _watch(self) -> None:
         import watchfiles
+
+        from .reload import _is_watcher_limit_error, _poll_awatch
+
         stop_event = self._stop_event
         try:
-            async for changes in watchfiles.awatch(self.path, stop_event=stop_event):
+            try:
+                async for changes in watchfiles.awatch(self.path, stop_event=stop_event):
+                    if await self._is_complete_write(changes, watchfiles):
+                        self._notify()
+                return
+            except Exception as exc:
+                if not _is_watcher_limit_error(exc):
+                    raise
+                state.log(
+                    f'Native file watcher failed ({exc}); falling back to polling for {self.path}.',
+                    level='warning',
+                )
+            async for changes in _poll_awatch(self.path, stop_event=stop_event):
                 if await self._is_complete_write(changes, watchfiles):
                     self._notify()
         finally:
