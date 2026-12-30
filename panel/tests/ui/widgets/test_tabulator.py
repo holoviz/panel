@@ -2421,10 +2421,17 @@ def test_tabulator_content_embed_remote_pagination(page):
     )
 
     serve_component(page, widget)
+    page.evaluate("""() => {
+      const view = Object.values(Bokeh.index)[0]
+      view.model.source.properties.data.change.connect(() => {
+        queueMicrotask(() => { window.rowLabel = view.get_child(0).label })
+      })
+    }""")
 
     page.locator('.tabulator-page', has_text='Next').click()
     cells = page.locator('.tabulator-cell[tabulator-field="a"]')
     expect(cells).to_have_text(['2', '3'])
+    assert page.evaluate('window.rowLabel') == 'Row 2'
     page.locator('.tabulator-cell.pnx-expand').first.click()
     page.locator('.row-content button').click()
 
