@@ -170,3 +170,24 @@ def test_widget_disabled_toggle(page):
 
     expect(dummy_btn).to_be_enabled()
     expect(textarea).to_be_enabled()
+
+
+def test_button_icon_clear_and_updates(page):
+    button = Button(label='Action', icon='star')
+    serve_component(page, button)
+
+    btn = page.locator('.bk-btn')
+    expect(btn.locator('.ti-star')).to_have_count(1)
+
+    button.icon_size = '24px'
+    expect(btn.locator('.ti-star')).to_have_css('font-size', '24px')
+
+    button.icon = None
+    expect(btn.locator('.ti-star')).to_have_count(0)
+    expect(btn.locator('.bk-icon')).to_have_count(0)
+
+    button.icon = 'heart'
+    expect(btn.locator('.ti-heart')).to_have_count(1)
+
+    button.icon = ''
+    expect(btn.locator('.ti-heart')).to_have_count(0)
