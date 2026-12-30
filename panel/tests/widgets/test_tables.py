@@ -1667,7 +1667,8 @@ def test_tabulator_remote_clamped_page_watcher(document, comm, change):
     assert list(model.source.data['a']) == list(range(table.page_size))
 
 
-def test_tabulator_remote_page_sends_content_with_data(server_document, monkeypatch):
+@pytest.fixture
+def table_patches(server_document, monkeypatch):
     doc = server_document
     doc.session_context.server_context.application_context.io_loop = None
     session = doc.session_context.session
@@ -1678,19 +1679,71 @@ def test_tabulator_remote_page_sends_content_with_data(server_document, monkeypa
     patches = []
 
     def record(doc, connections, events):
-        patches.append({event.attr for event in events})
+        patches.append(list(events))
 
     monkeypatch.setattr('panel.io.document.write_events', record)
+    return patches
+
+
+@pytest.mark.parametrize('pagination,change', [
+    ('remote', 'frontend'), ('remote', 'page'), ('remote', 'page_size'),
+    ('remote', 'add_filter'), ('remote', 'filters'), ('remote', 'sorters'),
+    ('remote', 'value'), ('local', 'value'), (None, 'value'),
+])
+def test_tabulator_sends_content_with_data(server_document, table_patches, pagination, change):
     table = Tabulator(
-        pd.DataFrame({'a': range(4)}), embed_content=True, pagination='remote', page_size=2,
+        pd.DataFrame({'a': range(4)}), embed_content=True, pagination=pagination, page_size=2,
         row_content=lambda row: Button(label=f'Row {row.a}'),
     )
-    model = table.get_root(doc)
-    doc.add_root(model)
-    doc.to_json()
-    table._process_events({'page': 2})
+    model = table.get_root(server_document)
+    server_document.add_root(model)
+    server_document.to_json()
 
-    assert any({'data', 'children'} <= patch for patch in patches)
+    if change == 'frontend':
+        table._process_events({'page': 2})
+    elif change == 'page':
+        table.page = 2
+    elif change == 'page_size':
+        table.page_size = 3
+    elif change == 'add_filter':
+        table.add_filter([2, 3], 'a')
+    elif change == 'filters':
+        table.filters = [{'field': 'a', 'type': '>', 'value': 1}]
+    elif change == 'sorters':
+        table.sorters = [{'field': 'a', 'dir': 'desc'}]
+    else:
+        table.value = table.value.iloc[2:]
+
+    updates = [{'data', 'children'} & {e.attr for e in patch} for patch in table_patches]
+    assert [attrs for attrs in updates if attrs] == [{'data', 'children'}]
+    labels = [child.label for child in model.children.values()]
+    assert labels == [f'Row {a}' for a in model.source.data['a']]
+
+
+@pytest.mark.parametrize('clamp', [False, True])
+def test_tabulator_page_watcher_sends_progress(server_document, table_patches, clamp):
+    table = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=True, pagination='remote',
+        page=2 if clamp else 1, page_size=2, row_content=lambda row: str(row.a),
+    )
+    status = TextInput()
+    model = status.get_root(server_document)
+    server_document.add_root(model)
+    server_document.add_root(table.get_root(server_document))
+    server_document.to_json()
+
+    def sent_values():
+        return [e.new for patch in table_patches for e in patch if e.model is model and e.attr == 'value']
+
+    def update_status(event):
+        status.value = 'Loading'
+        assert sent_values() == ['Loading']
+        status.value = 'Done'
+
+    table.param.watch(update_status, 'page')
+    table._process_events({'page_size': 4} if clamp else {'page': 2})
+
+    assert sent_values() == ['Loading', 'Done']
 
 
 def test_tabulator_remote_page_size_and_page(document, comm):

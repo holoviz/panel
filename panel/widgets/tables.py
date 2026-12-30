@@ -2052,8 +2052,6 @@ class Tabulator(BaseTable):
         'frozen_columns', 'groups', 'selectable', 'hierarchical', 'sortable'
     ]
 
-    _content_params: t.ClassVar[list[str]] = _data_params + ['expanded', 'row_content', 'embed_content']
-
     _manual_params: t.ClassVar[list[str]] = BaseTable._manual_params + _config_params
 
     _priority_changes: t.ClassVar[list[str]] = ['data', 'filters']
@@ -2098,7 +2096,7 @@ class Tabulator(BaseTable):
         self._pending_edits = {}
         super().__init__(value=value, **params)
         self._configuration = configuration
-        self.param.watch(self._update_children, self._content_params)
+        self.param.watch(self._update_children, ['expanded', 'row_content', 'embed_content'])
         self.param.watch(self._clear_selection_remote_pagination, 'value')
         self.param.watch(self._update_hidden_columns, 'show_index')
         if click_handler:
@@ -2180,21 +2178,17 @@ class Tabulator(BaseTable):
         if events.get('page_size') == 0:  # page_size can't be 0
             events.pop('page_size')
         size = events.get('page_size')
-        remote = self.pagination == 'remote'
-        # A new page must not be expandable with the previous page's controls.
-        batch = remote and self.row_content is not None and any(k in events for k in self._data_params)
-        with unlocked() if batch else nullcontext():
-            if (remote and 'page' in events and size is not None
-                    and 0 < size < (self.page_size or self.initial_page_size)):
-                # Param validates both values before the page_size watcher runs.
-                bounds = self.param.page.bounds
-                self.param.page.bounds = (1, self._max_page(self._length, size))
-                try:
-                    return super()._process_events(events)
-                finally:
-                    if self.page_size != size:
-                        self.param.page.bounds = bounds
-            return super()._process_events(events)
+        if (self.pagination == 'remote' and 'page' in events and size is not None
+                and 0 < size < (self.page_size or self.initial_page_size)):
+            # Param validates both values before the page_size watcher runs.
+            bounds = self.param.page.bounds
+            self.param.page.bounds = (1, self._max_page(self._length, size))
+            try:
+                return super()._process_events(events)
+            finally:
+                if self.page_size != size:
+                    self.param.page.bounds = bounds
+        return super()._process_events(events)
 
     def _process_event(self, event) -> None:
         if event.event_name == 'selection-change':
@@ -2602,14 +2596,10 @@ class Tabulator(BaseTable):
         return models
 
     def _update_children(self, *events):
-        page_event = events and all(e.name in ('page', 'page_size', 'sorters') for e in events)
-        if page_event and self.pagination != 'remote':
-            return
         for event in events:
-            if event.name == 'value' and event.type == 'triggered' and self._updating:
-                # _stream updates the children once it has processed the new rows
-                return
-            elif event.name == 'value' and self._indexes_changed(event.old, event.new):
+            if event.obj is not self:
+                continue
+            if event.name == 'value' and self._indexes_changed(event.old, event.new):
                 self._indexed_children.clear()
                 self.expanded = []
             elif event.name == 'row_content':
@@ -2753,22 +2743,21 @@ class Tabulator(BaseTable):
         recompute = not all(
             e.obj is self and e.name in ('page', 'page_size', 'pagination') for e in events
         )
-        super()._update_cds(*events)
-        if self.pagination:
-            self._update_max_page()
-        if self.pagination == 'remote':
-            page = self._data_page = self.param.page.crop_to_bounds(self.page)
-            if self.page != page:
-                if any(e.obj is self and e.name == 'value' and self._indexes_changed(e.old, e.new) for e in events):
-                    self.expanded = []
-                    self._indexed_children.clear()
-                self.page = page
+        # Send rows and controls together, but release the document before
+        # notifying watchers of a clamped page or a reset expansion.
+        batch = unlocked() if self.row_content is not None else nullcontext()
+        with param.parameterized.batch_call_watchers(self), batch:
+            super()._update_cds(*events)
+            if self.pagination:
+                self._update_max_page()
+            if self.pagination == 'remote':
+                self._data_page = self.param.page.crop_to_bounds(self.page)
+                if self.page != self._data_page:
+                    self.page = self._data_page
+            self._update_children(*events)
         self._update_selected()
         self._update_style(recompute)
         self._update_selectable()
-        if not any(e.obj is self and e.name in self._content_params for e in events):
-            # Filters added with add_filter do not trigger _update_children
-            self._update_children()
 
     def _update_selectable(self):
         selectable = self._get_selectable()
