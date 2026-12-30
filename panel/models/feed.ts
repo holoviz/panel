@@ -125,6 +125,7 @@ export class FeedView extends ColumnView {
 
   override async update_children(): Promise<void> {
     let at_latest = this.at_latest
+    let keep_position = true
     const scroll_epoch = this._latest_scroll_epoch
     this._sync = false
     const update = this.build_child_views()
@@ -136,8 +137,10 @@ export class FeedView extends ColumnView {
         // A short replacement fits even if nobody asked to follow it.
         const scrolled = this.el.scrollTop > 0 || this._latest_scroll_epoch !== scroll_epoch
         at_latest = (at_latest || scrolled) && this.at_latest
+        // Entries that arrive late above the replacement were not scrolled past.
+        keep_position = scrolled
       }
-      this._rebuild_children(created)
+      this._rebuild_children(created, keep_position)
     } finally {
       if (this._children_update === update) {
         this._children_update = null
@@ -166,7 +169,7 @@ export class FeedView extends ColumnView {
     }
   }
 
-  protected _rebuild_children(created: UIElementView[]): void {
+  protected _rebuild_children(created: UIElementView[], keep_position: boolean): void {
     // Measured after the build, since the Feed may scroll while it awaits
     const last = this._last_visible
     const scroll_top = this.el.scrollTop
@@ -223,7 +226,7 @@ export class FeedView extends ColumnView {
     // The reference child may have been removed, its offset is then meaningless.
     const reference = this._reference_view
     const reference_top = this._reference || 0
-    if (is_prepended && reference != null && this.child_views.includes(reference)) {
+    if (keep_position && is_prepended && reference != null && this.child_views.includes(reference)) {
       requestAnimationFrame(() => {
         const offset = reference.el.offsetTop - reference_top
         // A scroll to where it already is would cancel one in progress.
