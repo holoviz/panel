@@ -177,6 +177,8 @@ def test_server_dynamic_layout_with_bokeh_model_mutation(page):
     assert not errors
 
 
+# Loading this many pages at once starves the tests on the other workers.
+@pytest.mark.xdist_group('many_pages')
 @pytest.mark.parametrize('threaded', [False, True])
 def test_server_session_owned_loops(context, threaded, request):
     builds = {}
@@ -199,7 +201,7 @@ def test_server_session_owned_loops(context, threaded, request):
         request.getfixturevalue('threads')
     assert (state._thread_pool is not None) is threaded
     port = serve_and_wait(app, num_loops=4)
-    pages = [context.new_page() for _ in range(16)]
+    pages = [context.new_page() for _ in range(8)]
     try:
         for page in pages:
             # Start every navigation before waiting for any page to render.
@@ -208,7 +210,7 @@ def test_server_session_owned_loops(context, threaded, request):
             page.get_by_role('button', name='Click').click()
         for page in pages:
             expect(page.get_by_role('button', name='Same loop')).to_be_visible(timeout=15000)
-        assert len(builds) == 16
+        assert len(builds) == 8
         assert len(set(builds.values())) == 4
     finally:
         for page in pages:
