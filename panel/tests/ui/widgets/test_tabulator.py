@@ -5189,7 +5189,7 @@ def test_tabulator_row_content_markup_wrap(page):
 
     md = page.locator('.row-content .bk-panel-models-markup-HTML')
 
-    assert md.bounding_box()['height'] >= 130
+    wait_until(lambda: md.bounding_box()['height'] >= 130, page)
 
 
 @pytest.fixture(scope='session')
@@ -5824,6 +5824,7 @@ def test_tabulator_fit_data_fill_refits_on_cell_edit(page):
 
     serve_component(page, widget)
 
+    wait_for_table(page)
     initial = _header_width(page, 'A')
     cell = page.locator('.tabulator-cell[tabulator-field="A"]').first
     cell.dblclick()
@@ -5841,6 +5842,7 @@ def test_tabulator_fit_data_fill_refits_on_value_replacement(page):
 
     serve_component(page, widget)
 
+    wait_for_table(page)
     initial = _header_width(page, 'A')
     widget.value = pd.DataFrame({'A': ['a much much longer value in column A', 'y'], 'B': ['1', '2']})
 
