@@ -9,7 +9,7 @@ import uuid
 import weakref
 
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from types import FunctionType, MethodType
 
@@ -33,6 +33,7 @@ from param.parameterized import (
 )
 from pyviz_comms import JupyterComm
 
+from ..io.document import unlocked
 from ..io.model import JSCode
 from ..io.resources import CDN_DIST, CSS_URLS
 from ..io.state import state
@@ -2179,17 +2180,21 @@ class Tabulator(BaseTable):
         if events.get('page_size') == 0:  # page_size can't be 0
             events.pop('page_size')
         size = events.get('page_size')
-        if (self.pagination == 'remote' and 'page' in events and size is not None
-                and 0 < size < (self.page_size or self.initial_page_size)):
-            # Param validates both values before the page_size watcher runs.
-            bounds = self.param.page.bounds
-            self.param.page.bounds = (1, self._max_page(self._length, size))
-            try:
-                return super()._process_events(events)
-            finally:
-                if self.page_size != size:
-                    self.param.page.bounds = bounds
-        return super()._process_events(events)
+        remote = self.pagination == 'remote'
+        # A new page must not be expandable with the previous page's controls.
+        batch = remote and self.row_content is not None and any(k in events for k in self._data_params)
+        with unlocked() if batch else nullcontext():
+            if (remote and 'page' in events and size is not None
+                    and 0 < size < (self.page_size or self.initial_page_size)):
+                # Param validates both values before the page_size watcher runs.
+                bounds = self.param.page.bounds
+                self.param.page.bounds = (1, self._max_page(self._length, size))
+                try:
+                    return super()._process_events(events)
+                finally:
+                    if self.page_size != size:
+                        self.param.page.bounds = bounds
+            return super()._process_events(events)
 
     def _process_event(self, event) -> None:
         if event.event_name == 'selection-change':

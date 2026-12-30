@@ -1667,6 +1667,32 @@ def test_tabulator_remote_clamped_page_watcher(document, comm, change):
     assert list(model.source.data['a']) == list(range(table.page_size))
 
 
+def test_tabulator_remote_page_sends_content_with_data(server_document, monkeypatch):
+    doc = server_document
+    doc.session_context.server_context.application_context.io_loop = None
+    session = doc.session_context.session
+    session._subscribed_connections = set()
+    session._pending_writes = session._lock = None
+    monkeypatch.setitem(state._connected, doc, True)
+    monkeypatch.setitem(state._loaded, doc, True)
+    patches = []
+
+    def record(doc, connections, events):
+        patches.append({event.attr for event in events})
+
+    monkeypatch.setattr('panel.io.document.write_events', record)
+    table = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=True, pagination='remote', page_size=2,
+        row_content=lambda row: Button(label=f'Row {row.a}'),
+    )
+    model = table.get_root(doc)
+    doc.add_root(model)
+    doc.to_json()
+    table._process_events({'page': 2})
+
+    assert any({'data', 'children'} <= patch for patch in patches)
+
+
 def test_tabulator_remote_page_size_and_page(document, comm):
     table = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page=5, page_size=10)
     model = table.get_root(document, comm)
