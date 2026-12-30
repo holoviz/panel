@@ -304,18 +304,122 @@ def test_bokeh_pane_override_from_other_thread_while_syncing_properties(document
     assert pane.object.width == 321
 
 
-@pytest.mark.parametrize(('kwargs', 'attr', 'expected'), [
-    ({'visible': False}, 'visible', False),
-    ({'width': 200}, 'width', 200),
-    ({'css_classes': ['probe']}, 'css_classes', ['probe']),
+@pytest.mark.parametrize(('model_kwargs', 'kwargs', 'attr', 'expected'), [
+    ({}, {'visible': False}, 'visible', False),
+    ({}, {'width': 200}, 'width', 200),
+    ({}, {'css_classes': ['probe']}, 'css_classes', ['probe']),
+    ({'visible': False}, {}, 'visible', False),
+    ({'visible': False}, {'visible': True}, 'visible', True),
+    ({'css_classes': ['red']}, {}, 'css_classes', ['red']),
+    ({'css_classes': ['red']}, {'css_classes': []}, 'css_classes', []),
 ])
-def test_bokeh_pane_applies_initial_layout_overrides(document, comm, kwargs, attr, expected):
-    div = Div(text='hi')
+def test_bokeh_pane_applies_initial_layout_overrides(document, comm, model_kwargs, kwargs, attr, expected):
+    div = Div(text='hi', **model_kwargs)
     pane = Bokeh(div, **kwargs)
     row = pn.Row(pane).get_root(document, comm=comm)
 
     assert getattr(row.children[0], attr) == expected
     assert getattr(div, attr) == expected
+
+
+@pytest.mark.parametrize(('kwargs', 'size_attr', 'min_attr', 'mode'), [
+    ({'width': 200, 'sizing_mode': 'stretch_width'}, 'width', 'min_width', 'stretch_width'),
+    ({'height': 150, 'sizing_mode': 'stretch_height'}, 'height', 'min_height', 'stretch_height'),
+])
+def test_bokeh_pane_applies_normalized_initial_size_overrides(document, comm, kwargs, size_attr, min_attr, mode):
+    div = Div(text='hi')
+    with config.set(layout_compatibility='warn'):
+        pane = Bokeh(div, **kwargs)
+    row = pn.Row(pane).get_root(document, comm=comm)
+
+    model = row.children[0]
+    assert model.sizing_mode == mode
+    assert getattr(model, size_attr) is None
+    assert getattr(model, min_attr) == kwargs[size_attr]
+
+
+def test_bokeh_pane_preserves_model_name_in_tabs(document, comm):
+    div = Div(text='hi', name='original')
+    tabs = pn.Tabs(('Details', div))
+
+    assert div.name == 'original'
+    root = tabs.get_root(document, comm=comm)
+    assert div.name == 'original'
+    assert root.select_one({'name': 'original'}) is div
+
+
+@pytest.mark.parametrize(('model_kwargs', 'pane_kwargs', 'min_attr', 'expected_min'), [
+    ({'min_width': 10}, {'width': 200}, 'min_width', 10),
+    ({'min_width': 10}, {'sizing_mode': 'stretch_width'}, 'min_width', 10),
+    ({'min_height': 10}, {'height': 200}, 'min_height', 10),
+    ({'min_height': 10}, {'sizing_mode': 'stretch_height'}, 'min_height', 10),
+])
+def test_bokeh_pane_respects_existing_model_minima(document, comm, model_kwargs, pane_kwargs, min_attr, expected_min):
+    div = Div(text='hi', **model_kwargs)
+    pane = Bokeh(div, **pane_kwargs)
+    row = pn.Row(pane).get_root(document, comm=comm)
+
+    model = row.children[0]
+    assert getattr(model, min_attr) == expected_min
+    for k, v in pane_kwargs.items():
+        assert getattr(model, k) == v
+
+
+def test_bokeh_pane_override_set_replace_reset_and_unrelated_change(document, comm):
+    div = Div(text='hi', stylesheets=[':host { font-weight: bold; }'])
+    pane = Bokeh(div)
+    pn.Row(pane).get_root(document, comm=comm)
+
+    rule1 = ':host { color: red !important; }'
+    rule2 = ':host { color: blue !important; }'
+    pane.stylesheets = [rule1]
+    assert rule1 in div.stylesheets
+    assert pane._overrides.count('stylesheets') == 1
+    urls = lambda: [s.url.split('/')[-1] for s in div.stylesheets if hasattr(s, 'url')]
+    assert 'default.css' in urls()
+    assert 'native.css' in urls()
+
+    pane.visible = False
+    assert div.visible is False
+    assert rule1 in div.stylesheets
+    assert 'default.css' in urls()
+    assert 'native.css' in urls()
+
+    pane.stylesheets = [rule2]
+    assert rule2 in div.stylesheets
+    assert rule1 not in div.stylesheets
+    assert pane._overrides.count('stylesheets') == 1
+
+    pane.stylesheets = []
+    assert 'stylesheets' not in pane._overrides
+    assert div.stylesheets == [':host { font-weight: bold; }']
+
+
+def test_bokeh_pane_reset_width_and_preserve_reverse_sync(document, comm):
+    div = Div(text='hi')
+    pane = Bokeh(div, width=220)
+    pn.Row(pane).get_root(document, comm=comm)
+    assert div.width == 220
+    assert div.min_width == 220
+
+    pane.width = None
+    assert 'width' not in pane._overrides
+    assert div.width is None
+    assert div.min_width is None
+
+    pre = Div(text='pre', width=320)
+    pre_pane = Bokeh(pre)
+    pn.Row(pre_pane).get_root(document, comm=comm)
+    pre_pane.visible = False
+    assert pre_pane.width == 320
+    assert pre.width == 320
+
+    pre_pane.width = 220
+    assert pre.width == 220
+    assert pre.min_width == 220
+    pre_pane.width = None
+    assert pre.width == 320
+    assert pre.min_width is None
 
 
 @mpl_available

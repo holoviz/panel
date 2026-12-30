@@ -108,9 +108,9 @@ class Bokeh(Pane):
         'autodispatch': None, 'theme': None
     }
 
-    # The design styles the Panel wrapper and has no Bokeh model property.
+    # Exclude wrapper metadata and Panel-only styling from Bokeh model sync.
     _synced_layout_params: t.ClassVar[tuple[str, ...]] = tuple(
-        p for p in Layoutable.param if p != 'design'
+        p for p in Layoutable.param if p not in ('design', 'name')
     )
 
     # Whether layout properties are being synced from the Bokeh model
@@ -120,15 +120,47 @@ class Bokeh(Pane):
     def __init__(self, object=None, **params):
         super().__init__(object, **params)
         self._callback_wrappers: dict[str, list[_BokehNotebookCallback]] = {}
+        self._orig_object: Model | None = None
+        self._orig_props: dict[str, t.Any] = {}
+        self._derived_overrides: set[str] = set()
         self._overrides = [
-            p for p, v in params.items()
-            if p in self._synced_layout_params and v != self.param[p].default
+            p for p in self._explicit_layout_params
+            if p in self._synced_layout_params
         ]
-        self._apply_overrides()
+
+    @staticmethod
+    def _copy_prop(value: t.Any) -> t.Any:
+        if isinstance(value, list):
+            return list(value)
+        if isinstance(value, dict):
+            return dict(value)
+        return value
+
+    def _reset_orig_props(self, model: Model) -> None:
+        if model is not self._orig_object:
+            self._orig_object = model
+            self._orig_props = {}
+            self._derived_overrides = set()
+
+    def _record_orig_prop(self, model: Model, prop: str) -> None:
+        if prop not in self._orig_props and hasattr(model, prop):
+            self._orig_props[prop] = self._copy_prop(getattr(model, prop))
 
     def _param_change(self, *events: param.parameterized.Event) -> None:
-        self._track_overrides(*(e for e in events if e.name in self._synced_layout_params))
-        super()._param_change(*(e for e in events if e.name in self._overrides+['css_classes', 'visible']))
+        if self._object_changing or self._syncing_props:
+            return
+        layout_events = [e for e in events if e.name in self._synced_layout_params]
+        removed = self._track_overrides(*layout_events)
+        if layout_events:
+            self._sync_properties(skip={e.name for e in layout_events})
+        active = tuple(
+            e for e in events
+            if e.name in self._overrides or e.name in removed
+            or e.name in ('css_classes', 'visible')
+            or (e.name == 'design' and 'stylesheets' in self._overrides)
+        )
+        if active:
+            super()._param_change(*active)
 
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
@@ -158,36 +190,130 @@ class Bokeh(Pane):
     def _cleanup_model_callbacks(self, model: Model, ref: str) -> None:
         self._release_callback_wrappers(ref)
 
-    def _track_overrides(self, *events):
+    def _track_overrides(self, *events) -> set[str]:
         if self._syncing_props:
-            return
+            return set()
         overrides = list(self._overrides)
+        removed: set[str] = set()
         for e in events:
             if e.name in overrides and self.param[e.name].default == e.new:
+                if (
+                    e.name in ('visible', 'css_classes')
+                    and e.name in self._orig_props
+                    and self._orig_props[e.name] != e.new
+                ):
+                    continue
                 overrides.remove(e.name)
-            else:
+                removed.add(e.name)
+            elif e.name not in overrides:
                 overrides.append(e.name)
         self._overrides = overrides
-        self._apply_overrides()
+        return removed
 
-    def _apply_overrides(self) -> None:
-        if self.object is None or not self._overrides:
-            return
-        props = {o: getattr(self, o) for o in self._overrides}
-        self.object.update(**self._process_param_change(props))
+    def _compute_override_props(
+        self, applied: dict[str, t.Any], model: Model | None, doc: Document | None
+    ) -> dict[str, t.Any]:
+        orig_min_width = orig_min_height = orig_sizing_mode = None
+        if model is not None:
+            self._reset_orig_props(model)
+            for k in applied:
+                self._record_orig_prop(model, k)
+            orig_min_width = self._orig_props.get('min_width', getattr(model, 'min_width', None))
+            orig_min_height = self._orig_props.get('min_height', getattr(model, 'min_height', None))
+            orig_sizing_mode = self._orig_props.get('sizing_mode', getattr(model, 'sizing_mode', None))
+
+        changes = dict(applied)
+        if 'design' in changes or not changes.keys().isdisjoint(self._stylesheet_params):
+            changes.setdefault('stylesheets', list(self.stylesheets))
+            if design := self._design:
+                params, _ = design.params(self, doc)
+                if 'stylesheets' in params:
+                    changes['stylesheets'] = params['stylesheets'] + changes['stylesheets']
+
+        props = self._process_param_change(changes)
+        if model is not None:
+            eff_sm = (
+                applied['sizing_mode'] if 'sizing_mode' in applied
+                else self.sizing_mode if 'sizing_mode' in self._overrides
+                else orig_sizing_mode
+            )
+            for dim, min_dim, orig_min in (
+                ('width', 'min_width', orig_min_width),
+                ('height', 'min_height', orig_min_height),
+            ):
+                if min_dim in applied:
+                    self._derived_overrides.discard(min_dim)
+                    continue
+                if min_dim not in props:
+                    continue
+                eff_min = getattr(self, min_dim) if min_dim in self._overrides else orig_min
+                sm_derives = (
+                    'sizing_mode' in applied and eff_sm is not None
+                    and (dim in eff_sm or 'both' in eff_sm)
+                )
+                dim_derives = dim in applied and eff_sm is None
+                if eff_min is not None or not (sm_derives or dim_derives):
+                    props.pop(min_dim)
+                else:
+                    self._record_orig_prop(model, min_dim)
+                    self._derived_overrides.add(min_dim)
+        return props
+
+    def _update_properties(
+        self, *events: param.parameterized.Event, doc: Document
+    ) -> dict[str, t.Any]:
+        applied: dict[str, t.Any] = {}
+        restored: list[param.parameterized.Event] = []
+        for event in events:
+            if (
+                event.name in self._overrides
+                or event.name in ('css_classes', 'visible', 'design')
+            ):
+                applied[event.name] = event.new
+            else:
+                restored.append(event)
+
+        model = self.object
+        props = self._compute_override_props(applied, model, doc) if applied else {}
+        if restored:
+            if model is not None:
+                self._reset_orig_props(model)
+            for event in restored:
+                k = event.name
+                props[k] = self._copy_prop(self._orig_props[k]) if k in self._orig_props else event.new
+                for dim, min_dim in (('width', 'min_width'), ('height', 'min_height')):
+                    if (
+                        k in (dim, 'sizing_mode')
+                        and min_dim in self._derived_overrides
+                        and min_dim not in self._overrides
+                        and min_dim not in props
+                    ):
+                        eff_sm = (
+                            self.sizing_mode if 'sizing_mode' in self._overrides
+                            else self._orig_props.get('sizing_mode', getattr(model, 'sizing_mode', None))
+                        )
+                        if 'sizing_mode' in self._overrides and eff_sm and (dim in eff_sm or 'both' in eff_sm):
+                            props[min_dim] = 0
+                        elif dim in self._overrides and eff_sm is None:
+                            props[min_dim] = getattr(self, dim)
+                        else:
+                            props[min_dim] = self._copy_prop(self._orig_props.get(min_dim))
+                            self._derived_overrides.discard(min_dim)
+        return props
 
     @param.depends('object', watch=True)
-    def _sync_properties(self):
+    def _sync_properties(self, skip=()):
         if self.object is None:
             return
+        skip_derived = self._derived_overrides if self.object is self._orig_object else ()
         self._syncing_props = True
         try:
             self.param.update({
                 p: v for p, v in self.object.properties_with_values().items()
-                if p not in self._overrides and p in self._synced_layout_params and
-                p not in ('css_classes', 'name')
+                if p not in self._overrides and p not in skip_derived
+                and p not in skip and p in self._synced_layout_params
+                and p != 'css_classes'
             })
-            self._apply_overrides()
         finally:
             self._syncing_props = False
 
@@ -202,6 +328,15 @@ class Bokeh(Pane):
             model = BkSpacer()
         else:
             model = self.object
+            self._reset_orig_props(model)
+            if self._overrides:
+                props = self._compute_override_props(
+                    {o: getattr(self, o) for o in self._overrides},
+                    model, doc
+                )
+                if props:
+                    self._resolve_stylesheets(props, doc)
+                    model.update(**props)
 
         ref = root.ref['id']
         self._release_callback_wrappers(ref)

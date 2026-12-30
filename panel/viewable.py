@@ -363,20 +363,24 @@ class Layoutable(param.Parameterized):
             params.get('height_policy') is None and
             'sizing_mode' not in params):
             params['sizing_mode'] = 'fixed'
-        elif (not (self.param.sizing_mode.constant or self.param.sizing_mode.readonly) and
-              type(self).sizing_mode is None and 'sizing_mode' not in params):
-            default_sizing_mode = config.sizing_mode
-            if default_sizing_mode == 'stretch_both':
-                if params.get('height') is not None:
-                    params['sizing_mode'] = 'stretch_width'
-                elif params.get('width') is not None:
-                    params['sizing_mode'] = 'stretch_height'
-                else:
+            explicit_layout = tuple(p for p in params if p in Layoutable.param)
+        else:
+            explicit_layout = tuple(p for p in params if p in Layoutable.param)
+            if (not (self.param.sizing_mode.constant or self.param.sizing_mode.readonly) and
+                type(self).sizing_mode is None and 'sizing_mode' not in params):
+                default_sizing_mode = config.sizing_mode
+                if default_sizing_mode == 'stretch_both':
+                    if params.get('height') is not None:
+                        params['sizing_mode'] = 'stretch_width'
+                    elif params.get('width') is not None:
+                        params['sizing_mode'] = 'stretch_height'
+                    else:
+                        params['sizing_mode'] = default_sizing_mode
+                elif default_sizing_mode == 'stretch_width' and 'width' not in params:
                     params['sizing_mode'] = default_sizing_mode
-            elif default_sizing_mode == 'stretch_width' and 'width' not in params:
-                params['sizing_mode'] = default_sizing_mode
-            elif default_sizing_mode == 'stretch_height' and 'height' not in params:
-                params['sizing_mode'] = default_sizing_mode
+                elif default_sizing_mode == 'stretch_height' and 'height' not in params:
+                    params['sizing_mode'] = default_sizing_mode
+        self._explicit_layout_params = explicit_layout
         super().__init__(**params)
         self._sizing_initializing = False
         # Track dynamic (post-init) updates to the sizing parameters so
