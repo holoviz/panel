@@ -376,3 +376,45 @@ def test_detached_value_input_clear_not_restored_on_remount(page, widget_cls):
     expect(control).to_have_count(1)
     expect(control).to_have_value("")
     assert widget.value_input == ""
+
+
+@pytest.mark.parametrize("widget_cls", [
+    pytest.param(TextInput, id="TextInput"),
+    pytest.param(PasswordInput, id="PasswordInput"),
+    pytest.param(TextAreaInput, id="TextAreaInput"),
+])
+def test_mounted_value_input_replacement_cancels_restored_blur_commit(page, widget_cls):
+    from panel import Column
+    from panel.widgets import Button
+
+    widget = widget_cls(label="Field", value="old")
+    sync = Button(label="Sync")
+    col = Column(widget)
+    serve_component(page, Column(col, sync))
+
+    control = page.get_by_label("Field")
+    expect(control).to_have_value("old")
+    control.fill("draft")
+    wait_until(lambda: widget.value_input == "draft", page)
+    assert widget.value == "old"
+
+    col.clear()
+    expect(control).to_have_count(0)
+    col.append(widget)
+    expect(control).to_have_count(1)
+    expect(control).to_have_value("draft")
+
+    widget.value_input = "author"
+    expect(control).to_have_value("author")
+
+    control.focus()
+    control.blur()
+    page.get_by_role("button", name="Sync").click()
+    wait_until(lambda: sync.clicks == 1, page)
+    expect(control).to_have_value("author")
+    assert widget.value == "old"
+
+    control.fill("edited")
+    control.blur()
+    wait_until(lambda: widget.value == "edited", page)
+    expect(control).to_have_value("edited")

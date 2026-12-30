@@ -4,6 +4,7 @@ import type * as p from "@bokehjs/core/properties"
 export class TextAreaInputView extends BkTextAreaInputView {
   declare model: TextAreaInput
   protected _restore_pending: boolean = false
+  protected _updating_value_input: boolean = false
 
   override initialize(): void {
     super.initialize()
@@ -13,12 +14,18 @@ export class TextAreaInputView extends BkTextAreaInputView {
   override connect_signals(): void {
     super.connect_signals()
 
-    const {value, max_rows} = this.model.properties
+    const {value, value_input, max_rows} = this.model.properties
 
     this.on_change([max_rows, value], () => this.update_rows())
     this.on_change(value, () => {
       this._restore_pending = false
       this.model.restore_value_input = false
+    })
+    this.on_change(value_input, () => {
+      if (!this._updating_value_input) {
+        this._restore_pending = false
+        this.model.restore_value_input = false
+      }
     })
   }
 
@@ -53,7 +60,12 @@ export class TextAreaInputView extends BkTextAreaInputView {
 
   override change_input_value(): void {
     const unchanged = this.model.value_input === this.input_el.value
-    super.change_input_value()
+    this._updating_value_input = true
+    try {
+      super.change_input_value()
+    } finally {
+      this._updating_value_input = false
+    }
     if (unchanged && !this.model.restore_value_input) {
       this.model.restore_value_input = true
     }

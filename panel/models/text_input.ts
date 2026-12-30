@@ -22,6 +22,7 @@ export class EnterEvent extends ModelEvent {
 export class TextInputView extends BkTextInputView {
   declare model: TextInput
   protected _restore_pending: boolean = false
+  protected _updating_value_input: boolean = false
 
   override initialize(): void {
     super.initialize()
@@ -33,6 +34,12 @@ export class TextInputView extends BkTextInputView {
     this.on_change(this.model.properties.value, () => {
       this._restore_pending = false
       this.model.restore_value_input = false
+    })
+    this.on_change(this.model.properties.value_input, () => {
+      if (!this._updating_value_input) {
+        this._restore_pending = false
+        this.model.restore_value_input = false
+      }
     })
   }
 
@@ -51,7 +58,12 @@ export class TextInputView extends BkTextInputView {
 
   override change_input_value(): void {
     const unchanged = this.model.value_input === this.input_el.value
-    super.change_input_value()
+    this._updating_value_input = true
+    try {
+      super.change_input_value()
+    } finally {
+      this._updating_value_input = false
+    }
     if (unchanged && !this.model.restore_value_input) {
       this.model.restore_value_input = true
     }
@@ -103,6 +115,7 @@ export class TextInput extends BkTextInput {
 export class PasswordInputView extends BkPasswordInputView {
   declare model: PasswordInput
   protected _restore_pending: boolean = false
+  protected _updating_value_input: boolean = false
 
   override initialize(): void {
     super.initialize()
@@ -114,6 +127,12 @@ export class PasswordInputView extends BkPasswordInputView {
     this.on_change(this.model.properties.value, () => {
       this._restore_pending = false
       this.model.restore_value_input = false
+    })
+    this.on_change(this.model.properties.value_input, () => {
+      if (!this._updating_value_input) {
+        this._restore_pending = false
+        this.model.restore_value_input = false
+      }
     })
   }
 
@@ -132,7 +151,12 @@ export class PasswordInputView extends BkPasswordInputView {
 
   override change_input_value(): void {
     const unchanged = this.model.value_input === this.input_el.value
-    super.change_input_value()
+    this._updating_value_input = true
+    try {
+      super.change_input_value()
+    } finally {
+      this._updating_value_input = false
+    }
     if (unchanged && !this.model.restore_value_input) {
       this.model.restore_value_input = true
     }
@@ -176,6 +200,7 @@ export class PasswordInput extends BkPasswordInput {
 export class AutocompleteInputView extends BkAutocompleteInputView {
   declare model: AutocompleteInput
   protected _restore_pending: boolean = false
+  protected _updating_value_input: boolean = false
 
   override initialize(): void {
     super.initialize()
@@ -187,6 +212,12 @@ export class AutocompleteInputView extends BkAutocompleteInputView {
     this.on_change(this.model.properties.value, () => {
       this._restore_pending = false
       this.model.restore_value_input = false
+    })
+    this.on_change(this.model.properties.value_input, () => {
+      if (!this._updating_value_input) {
+        this._restore_pending = false
+        this.model.restore_value_input = false
+      }
     })
   }
 
@@ -205,7 +236,12 @@ export class AutocompleteInputView extends BkAutocompleteInputView {
 
   override change_input_value(): void {
     const unchanged = this.model.value_input === this.input_el.value
-    super.change_input_value()
+    this._updating_value_input = true
+    try {
+      super.change_input_value()
+    } finally {
+      this._updating_value_input = false
+    }
     if (unchanged && !this.model.restore_value_input) {
       this.model.restore_value_input = true
     }
