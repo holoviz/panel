@@ -53,7 +53,7 @@ dependencies = [
     'panel-material-ui >=0.16.6,<0.19',
     'markdown',
     'markdown-it-py',
-    'linkify-it-py',
+    'linkify-it-py <3',
     'mdit-py-plugins',
     'narwhals >=2',
     'requests',
@@ -199,7 +199,7 @@ unfixable = [
 "panel/tests/ui/jupyter_server_test_config.py" = ["F821"]
 "panel/compiler.py" = ["T201"]
 "panel/io/convert.py" = ["T201"]
-"panel/pane/vtk/synchronizable_*.py" = ["T201"]
+"panel/_extensions/vtk/synchronizable_*.py" = ["T201"]
 "scripts/*.py" = ["T201"]
 "hatch_build.py" = ["T201"]
 

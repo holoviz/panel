@@ -105,7 +105,6 @@ def test_design_stylesheets_resolve_against_each_route_depth(page, design, filen
     assert failed == []
 
 
-@pytest.mark.internet
 def test_serve_page_with_reactive_html_css_on_nested_route(page):
     def app():
         extension(notifications=True, template='material')
@@ -114,6 +113,16 @@ def test_serve_page_with_reactive_html_css_on_nested_route(page):
     msgs, _ = serve_component(page, {"/foo/bar": app})
 
     assert [msg for msg in msgs if msg.type == "error"] == []
+
+
+def test_font_awesome_glyph_offline(page):
+    page.context.set_offline(True)
+    page.set_content(
+        '<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.5.0/css/font-awesome.css">'
+        '<i class="fa fa-check"></i>'
+    )
+    expect(page.locator('.fa-check')).to_be_visible()
+    assert page.evaluate("async () => [...await document.fonts.ready].some(font => font.status === 'loaded')")
 
 
 def test_saved_inline_tabulator_renders_without_network(page, tmp_path):

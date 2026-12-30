@@ -10,11 +10,23 @@ Panel loads deck.gl 9.4 and MapLibre GL 5 when you display a `DeckGL` pane. You 
 
 In raw JavaScript callbacks, replace `target.data` with `target.data.spec` to access the top-level specification. The new `JSComponent` reserves `data` for its data model. `target.layers`, `target.initialViewState`, `target.data_sources` and `target.tooltip` still work. Panel no longer sets `window.deck` or `window.maplibregl`. To add custom layers, pass `layer_modules` or call `DeckGL.register_layer_module`.
 
+### ECharts and Gauge
+
+Panel loads ECharts on demand for `pn.pane.ECharts` and `pn.indicators.Gauge`. You can remove `'echarts'` from `pn.extension()`. The default theme follows the app's dark mode and uses the ECharts 5 look in light mode. Set `theme='v6'` for the ECharts 6 palette and layout.
+
+In raw JavaScript callbacks, replace `target.data` with `target.data.object` to read or replace a chart's options. The new JSComponent reserves `data` for its data model. `target.renderer`, `target.theme` and `target.options` still work. Update a gauge's `value` in Python rather than editing its generated series. Panel no longer sets `window.echarts`. In `js_on_event` callbacks, use `cb_obj` for the chart instance and `cb_data` for the event.
+
 ### FileDropper
 
 Panel loads FilePond on demand. You can remove `'filedropper'` from `pn.extension()`. The widget no longer sets `window.FilePond`.
 
 Python now checks file count and size limits as chunks arrive. Set these limits in Python. A JavaScript callback can still change the browser's limits, but it cannot raise the server's limits.
+
+### JSONEditor
+
+`pn.extension('jsoneditor')` now preloads the editor in served apps. The widget uses JSONEditor 10.4.3 without Ace and loads Ajv only for schema validation. If a Content Security Policy blocks `unsafe-eval`, Ajv cannot compile schemas. The editor logs a warning and remains editable.
+
+In raw JavaScript callbacks, replace `target.data` with `target.data.value`. The new `JSComponent` reserves `data` for its data model. Other properties such as `target.mode` and `target.menu` still work. Panel no longer sets `window.JSONEditor`. In Python, `selection` is now a list of two dictionaries with `path` and `value` keys, or `[]` when nothing is selected.
 
 ### Perspective
 
@@ -33,6 +45,12 @@ Only Python can start a command with `Terminal.subprocess.run()`. On Unix, Panel
 Panel now loads Vizzu on demand. You can remove `'vizzu'` from `pn.extension()`. Existing calls, including `jslink` and JavaScript callbacks such as `target.tooltip = source.value`, still work.
 
 If you access the underlying Bokeh model directly, use `model.data._source` and `model.data._columns` instead of `model.source` and `model.columns`. The pane uses a `JSComponent` instead of `VizzuChart` and no longer sets `window.Vizzu`.
+
+### VTK
+
+Panel loads vtk.js on demand for `VTK` and `VTKVolume`. You can remove `'vtk'` from `pn.extension()`. Existing JavaScript callbacks can still use `target.camera`, `target.orientation_widget` and `target.renderer_el`.
+
+The panes use `JSComponent` instead of `panel.models.vtk` and no longer set `window.vtk`. If you read the underlying model directly, use `model.data._scene` for a render window, `model.data._volume_data` for a volume and `model.data._data` for a local `.vtkjs` file.
 
 ## Version 1.11
 
