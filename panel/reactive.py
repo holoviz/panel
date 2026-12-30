@@ -140,14 +140,6 @@ def _repeat_slice_scalars(patch: Patches, data: Mapping[str, t.Any]) -> Patches:
     }
 
 
-@lru_cache(maxsize=256)
-def _property_exclusions(mapping: tuple[tuple[str, str | None], ...]) -> tuple[str, ...] | None:
-    # Renames can collide, in which case the input order decides which value wins.
-    if any(name and name != key for key, name in mapping):
-        return None
-    return tuple(key for key, name in mapping if name is None)
-
-
 @lru_cache(maxsize=128)
 def _base_stylesheets(dist_path: str, raw_css: tuple[str, ...]) -> tuple[str, ...]:
     return (f'{dist_path}css/loading.css', *process_raw_css(list(raw_css)))
@@ -359,12 +351,19 @@ class Syncable(Renderable):
 
     @classproperty
     @lru_cache(maxsize=None)  # noqa: B019 (cls is not an instance)
-    def _property_mapping(cls):
+    def _property_plan(cls):
         rename = {}
         for scls in cls.__mro__[::-1]:
             if issubclass(scls, Syncable):
                 rename.update(scls._rename)
-        return rename
+        # Renames can collide, in which case the input order decides which value wins.
+        if any(name and name != key for key, name in rename.items()):
+            return rename, None
+        return rename, tuple(key for key, name in rename.items() if name is None)
+
+    @classproperty
+    def _property_mapping(cls):
+        return cls._property_plan[0]
 
     def _class_cached(self, key: str, compute: Callable[[], T]) -> T:
         """
@@ -413,8 +412,8 @@ class Syncable(Renderable):
         """
         manual = self._manual_params
         mapping = self._property_mapping
-        excluded = _property_exclusions(tuple(mapping.items()))
-        if excluded is not None:
+        class_mapping, excluded = type(self)._property_plan
+        if mapping is class_mapping and excluded is not None:
             properties = params.copy()
             for k in excluded:
                 properties.pop(k, None)

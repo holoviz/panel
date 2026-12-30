@@ -269,6 +269,31 @@ def test_synced_params_cached_until_parameter_added():
     assert 'b' in obj._linkable_params
 
 
+def test_param_mapping_reuses_class_plan_across_instances():
+    hashes = []
+
+    class Name(str):
+        def __hash__(self):
+            hashes.append(self)
+            return super().__hash__()
+
+    class Identity(Reactive):
+        _rename = {Name('unused'): 'unused', 'hidden': None}
+
+    first, second = Identity(), Identity()
+    params = {'value': 2, 'hidden': True}
+    assert first._process_param_change(params) == {'value': 2}
+    hashes.clear()
+    assert second._process_param_change(params) == {'value': 2}
+    assert not hashes
+
+    second._property_mapping = {'value': None, 'hidden': 'visible'}
+    assert second._process_param_change(params) == {'visible': True}
+    second._property_mapping['value'] = 'count'
+    assert second._process_param_change(params) == {'count': 2, 'visible': True}
+    assert first._process_param_change(params) == {'value': 2}
+
+
 def test_param_mapping_preserves_order_and_dynamic_inputs():
     class Identity(Reactive):
         _rename = {'hidden': None, 'width': 'width'}
