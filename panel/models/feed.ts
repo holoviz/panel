@@ -38,6 +38,7 @@ export class FeedView extends ColumnView {
   _reference_view: UIElementView | null = null
   protected _children_update: Promise<UIElementView[]> | null = null
   protected _latest_scroll_pending: boolean = false
+  protected _latest_scroll_epoch: number = 0
   protected _latest_last: string | null = null
 
   override initialize(): void {
@@ -124,6 +125,7 @@ export class FeedView extends ColumnView {
 
   override async update_children(): Promise<void> {
     let at_latest = this.at_latest
+    const scroll_epoch = this._latest_scroll_epoch
     this._sync = false
     const update = this.build_child_views()
     this._children_update = update
@@ -131,7 +133,9 @@ export class FeedView extends ColumnView {
       const created = await update
       // Only a finished replacement has a reliable scroll height.
       if (this._children_update === null) {
-        at_latest = this.at_latest
+        // A short replacement fits even if nobody asked to follow it.
+        const scrolled = this.el.scrollTop > 0 || this._latest_scroll_epoch !== scroll_epoch
+        at_latest = (at_latest || scrolled) && this.at_latest
       }
       this._rebuild_children(created)
     } finally {
@@ -152,6 +156,7 @@ export class FeedView extends ColumnView {
   }
 
   _scroll_to_latest_children(): void {
+    this._latest_scroll_epoch++
     // A Feed that cannot scroll yet reports nothing, so leave the retry to
     // scroll_position rather than holding the visibility.
     if (!this._latest_pending || !this._land_latest_scroll()) {
