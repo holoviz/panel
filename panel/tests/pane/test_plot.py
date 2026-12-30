@@ -304,6 +304,20 @@ def test_bokeh_pane_override_from_other_thread_while_syncing_properties(document
     assert pane.object.width == 321
 
 
+@pytest.mark.parametrize(('kwargs', 'attr', 'expected'), [
+    ({'visible': False}, 'visible', False),
+    ({'width': 200}, 'width', 200),
+    ({'css_classes': ['probe']}, 'css_classes', ['probe']),
+])
+def test_bokeh_pane_applies_initial_layout_overrides(document, comm, kwargs, attr, expected):
+    div = Div(text='hi')
+    pane = Bokeh(div, **kwargs)
+    row = pn.Row(pane).get_root(document, comm=comm)
+
+    assert getattr(row.children[0], attr) == expected
+    assert getattr(div, attr) == expected
+
+
 @mpl_available
 def test_get_matplotlib_pane_type():
     assert PaneBase.get_pane_type(mpl_figure()) is Matplotlib

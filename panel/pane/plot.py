@@ -124,6 +124,7 @@ class Bokeh(Pane):
             p for p, v in params.items()
             if p in self._synced_layout_params and v != self.param[p].default
         ]
+        self._apply_overrides()
 
     def _param_change(self, *events: param.parameterized.Event) -> None:
         self._track_overrides(*(e for e in events if e.name in self._synced_layout_params))
@@ -167,7 +168,13 @@ class Bokeh(Pane):
             else:
                 overrides.append(e.name)
         self._overrides = overrides
-        self._sync_properties()
+        self._apply_overrides()
+
+    def _apply_overrides(self) -> None:
+        if self.object is None or not self._overrides:
+            return
+        props = {o: getattr(self, o) for o in self._overrides}
+        self.object.update(**self._process_param_change(props))
 
     @param.depends('object', watch=True)
     def _sync_properties(self):
@@ -180,11 +187,7 @@ class Bokeh(Pane):
                 if p not in self._overrides and p in self._synced_layout_params and
                 p not in ('css_classes', 'name')
             })
-            props = {
-                o: getattr(self, o) for o in self._overrides
-            }
-            if props:
-                self.object.update(**props)
+            self._apply_overrides()
         finally:
             self._syncing_props = False
 
