@@ -694,7 +694,8 @@ class Syncable(Renderable):
         ref = root.ref['id']
         self._changing[ref] = attrs = []
         self._filter_model_echoes(msg, ref, doc)
-        for attr, value in msg.items():
+        unset_attrs = []
+        for attr, value in list(msg.items()):
             # Bokeh raises UnsetValueError if the value is Undefined.
             try:
                 model_val = getattr(model, attr)
@@ -710,7 +711,9 @@ class Syncable(Renderable):
             ):
                 default = desc.instance_default(model)
                 if prop.is_valid(default):
-                    msg[attr] = value = default
+                    del msg[attr]
+                    unset_attrs.append(attr)
+                    value = default
             if unset or not prop.matches(model_val, value):
                 attrs.append(attr)
             elif attr == 'data' and isinstance(model, ColumnDataSource) and model.document is not None:
@@ -721,7 +724,10 @@ class Syncable(Renderable):
         if attrs:
             self._python_changed.setdefault(ref, set()).update(attrs)
         try:
-            model.update(**msg)
+            for attr in unset_attrs:
+                delattr(model, attr)
+            if msg:
+                model.update(**msg)
         finally:
             changing = [
                 attr for attr in self._changing.get(ref, [])

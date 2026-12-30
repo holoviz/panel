@@ -2052,6 +2052,31 @@ def test_reset_non_nullable_model_property_to_none_restores_default(cls, kwargs,
     assert getattr(bk_model, prop) == getattr(fresh_model, prop)
 
 
+def test_reset_non_nullable_model_property_to_none_follows_theme_updates(document, comm):
+    from bokeh.themes import Theme
+
+    from panel.widgets import IntSlider
+
+    formatted = IntSlider(format='0.00')
+    unformatted = IntSlider()
+    formatted_model = formatted.get_root(document, comm)
+    unformatted_model = unformatted.get_root(document, comm)
+    document.add_root(formatted_model)
+    document.add_root(unformatted_model)
+
+    document.theme = Theme(json={'attrs': {'Slider': {'format': '0.0000'}}})
+    assert formatted_model.format == '0.00'
+    assert unformatted_model.format == '0.0000'
+
+    formatted.format = None
+    assert formatted_model.format == '0.0000'
+    assert 'format' not in formatted_model._property_values
+
+    document.theme = Theme(json={'attrs': {'Slider': {'format': '0.000000'}}})
+    assert unformatted_model.format == '0.000000'
+    assert formatted_model.format == '0.000000'
+
+
 def test_reset_nullable_model_property_to_none_preserves_none(document, comm):
     from panel.widgets import IntSlider
 
