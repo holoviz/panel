@@ -4,7 +4,6 @@ import io
 import re
 import subprocess
 import sys
-import textwrap
 import zipfile
 
 import numpy as np
@@ -259,6 +258,8 @@ plotter.camera_position = "iso"
 ticks = {"ticks": [-1, 0, 1]}
 axes = dict(origin=[-1, -1, -1], xticker=ticks, yticker=ticks, zticker=ticks)
 pane = VTK(plotter.ren_win, width=240, height=240, orientation_widget=True, axes=axes)
+if pre_sync:
+    pane.synchronize()
 camera = pn.pane.Str(pn.bind(lambda c: repr(c and c["position"]), pane.param.camera), name="camera")
 
 def recolor(event):
@@ -284,14 +285,16 @@ pn.Column(pane, camera, button, outline, pn.pane.Str(state)).servable()
 
 @pytest.mark.skipif(sys.platform == "win32", reason="panel serve subprocess handling")
 @pytest.mark.usefixtures("pv")
-def test_synchronized_pyvista_renders_and_syncs_camera(page, tmp_path):
+@pytest.mark.parametrize("pre_sync", [False, True], ids=["default", "synchronize-before-display"])
+def test_synchronized_pyvista_renders_and_syncs_camera(page, tmp_path, pre_sync):
     """
     Served from a subprocess because VTK render windows must be
     rendered on the main thread on macOS.
     """
     app = tmp_path / "app.py"
-    app.write_text(textwrap.dedent(SYNCHRONIZED_APP))
-    with run_panel_serve(["--port", "0", app]) as p:
+    app.write_text(f"pre_sync = {pre_sync}\n{SYNCHRONIZED_APP}")
+    # Without an explicit address the test server can listen on all interfaces.
+    with run_panel_serve(["--address", "localhost", "--port", "0", app]) as p:
         port = wait_for_port(p.stdout)
         page.goto(f"http://localhost:{port}/app", timeout=30000)
 
