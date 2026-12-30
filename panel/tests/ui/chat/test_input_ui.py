@@ -114,6 +114,7 @@ def test_chat_area_enter_sends(page):
 
 def test_chat_area_input_enter_sends_initial_displayed_value(page):
     import param
+
     from playwright.sync_api import expect
 
     from panel import Column
