@@ -422,6 +422,110 @@ def test_bokeh_pane_reset_width_and_preserve_reverse_sync(document, comm):
     assert pre.min_width is None
 
 
+def test_bound_function_preserves_bokeh_model_layout_and_updates(document, comm):
+    slider = pn.widgets.IntSlider(start=1, end=3, value=1)
+
+    def make_div(v):
+        if v == 2:
+            return 'plain text'
+        return Div(
+            text=f'val-{v}',
+            visible=False,
+            width=320,
+            height=120,
+            min_width=100,
+            min_height=50,
+            css_classes=['keep-cls'],
+            tags=['keep-tag'],
+            styles={'color': 'red'},
+            stylesheets=[':host { font-weight: bold; }'],
+        )
+
+    rp = pn.panel(pn.bind(make_div, slider))
+    root = rp.get_root(document, comm=comm)
+    div1 = rp._pane.object
+    assert rp._pane._overrides == []
+    assert div1.visible is False
+    assert div1.width == 320
+    assert div1.height == 120
+    assert div1.min_width == 100
+    assert div1.min_height == 50
+    assert div1.css_classes == ['keep-cls']
+    assert div1.tags == ['keep-tag']
+    assert div1.styles == {'color': 'red'}
+    assert div1.stylesheets == [':host { font-weight: bold; }']
+
+    # Switch to a non-Bokeh pane and back to force a fresh Bokeh pane.
+    slider.value = 2
+    slider.value = 3
+    div3 = rp._pane.object
+    assert rp._pane._overrides == []
+    assert div3.text == 'val-3'
+    assert div3.visible is False
+    assert div3.width == 320
+    assert div3.height == 120
+    assert div3.min_width == 100
+    assert div3.min_height == 50
+    assert div3.css_classes == ['keep-cls']
+    assert div3.tags == ['keep-tag']
+    assert div3.styles == {'color': 'red'}
+    assert div3.stylesheets == [':host { font-weight: bold; }']
+    rp._cleanup(root)
+
+    # Intentional default-valued arguments on the bound pane still override.
+    slider2 = pn.widgets.IntSlider(start=1, end=2, value=1)
+    rp_explicit = pn.panel(
+        pn.bind(lambda v: Div(text=str(v), visible=False, css_classes=['keep']), slider2),
+        visible=True,
+        css_classes=[],
+    )
+    root2 = rp_explicit.get_root(document, comm=comm)
+    assert rp_explicit._pane.object.visible is True
+    assert rp_explicit._pane.object.css_classes == []
+    slider2.value = 2
+    assert rp_explicit._pane.object.text == '2'
+    assert rp_explicit._pane.object.visible is True
+    assert rp_explicit._pane.object.css_classes == []
+    rp_explicit._cleanup(root2)
+
+
+def test_bokeh_pane_clone_preserves_model_defaults_and_overrides(document, comm):
+    div = Div(
+        text='hi',
+        width=320,
+        tags=['t1'],
+        css_classes=['c1'],
+        styles={'color': 'red'},
+        stylesheets=[':host { font-weight: bold; }'],
+    )
+    pane = Bokeh(div)
+    pn.Row(pane).get_root(document, comm=comm)
+    # Trigger reverse sync so pane.width reflects div.width without becoming an override.
+    pane.visible = False
+    pane.visible = True
+
+    cloned = pane.clone()
+    assert cloned._overrides == []
+    pn.Row(cloned).get_root(document, comm=comm)
+    assert div.width == 320
+    assert div.tags == ['t1']
+    assert div.css_classes == ['c1']
+    assert div.styles == {'color': 'red'}
+    assert div.stylesheets == [':host { font-weight: bold; }']
+
+    # Explicit overrides (including defaults) and explicit clone kwargs carry over.
+    div2 = Div(text='other', visible=False, css_classes=['keep'], styles={'color': 'green'})
+    pane2 = Bokeh(div2, visible=True, css_classes=[], styles={'color': 'blue'})
+    cloned2 = pane2.clone(width=250)
+    assert set(cloned2._overrides) == {'visible', 'css_classes', 'styles', 'width'}
+    assert cloned2.styles is not pane2.styles
+    pn.Row(cloned2).get_root(document, comm=comm)
+    assert div2.visible is True
+    assert div2.css_classes == []
+    assert div2.styles == {'color': 'blue'}
+    assert div2.width == 250
+
+
 @mpl_available
 def test_get_matplotlib_pane_type():
     assert PaneBase.get_pane_type(mpl_figure()) is Matplotlib

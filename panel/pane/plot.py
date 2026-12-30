@@ -22,6 +22,7 @@ from bokeh.util.callback_manager import _nargs
 from ..io import remove_root, state
 from ..io.notebook import push
 from ..util import thread_local_flag
+from ..util.parameters import get_params_to_inherit
 from ..viewable import Layoutable
 from .base import Pane
 from .image import (
@@ -127,6 +128,19 @@ class Bokeh(Pane):
             p for p in self._explicit_layout_params
             if p in self._synced_layout_params
         ]
+
+    def clone(self, object: t.Any | None = None, **params):
+        inherited = {
+            k: v for k, v in get_params_to_inherit(self).items()
+            if k not in self._synced_layout_params
+        }
+        for k in self._overrides:
+            inherited[k] = self._copy_prop(getattr(self, k))
+        params = dict(inherited, **params)
+        old_object = params.pop('object', None)
+        if object is None:
+            object = old_object
+        return type(self)(object, **params)
 
     @staticmethod
     def _copy_prop(value: t.Any) -> t.Any:
