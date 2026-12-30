@@ -187,6 +187,32 @@ def test_feed_stays_at_top_while_replacement_loads(page):
     assert feed_el.evaluate('(el) => el.scrollTop') == 0
 
 
+@pytest.mark.parametrize('scroll', [False, True])
+def test_feed_replace_child_during_initial_fill(page, scroll):
+    """An empty Feed should follow its first entries only on request."""
+    feed = Feed(height=250)
+    serve_component(page, feed)
+    feed_el = page.locator('.bk-panel-models-feed-Feed')
+    entries = feed_el.locator('pre')
+    feed.objects = [*range(20), SlowChild()]
+    page.wait_for_function("typeof window.finishLoading === 'function'")
+    feed[-1] = 20
+    expect(entries).to_have_text(['20'])
+    if scroll:
+        feed.scroll_to_latest()
+        # One entry fits without scrolling, so wait for the next message instead.
+        feed[-1].object = 21
+        expect(entries.last).to_have_text('21')
+
+    page.evaluate('window.finishLoading()')
+    expect(entries).to_have_count(21)
+    page.evaluate('() => new Promise(requestAnimationFrame)')
+    if scroll:
+        assert feed_el.evaluate('(el) => el.scrollHeight - el.scrollTop - el.clientHeight') <= 1
+    else:
+        assert feed_el.evaluate('(el) => el.scrollTop') == 0
+
+
 def test_feed_scroll_to_latest_while_earlier_children_load(page):
     """Replacing a slow child can finish before its siblings are rendered."""
     feed = Feed(*range(30), height=250)
