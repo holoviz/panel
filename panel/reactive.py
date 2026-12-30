@@ -848,15 +848,15 @@ class Syncable(Renderable):
                 state._remove_busy_event(busy_event_id)
 
     def _process_bokeh_event(self, doc: Document, event: Event) -> None:
-        self._log('received bokeh event %s', event)
-        busy_event_id = f'bokeh-events-{uuid.uuid4().hex}'
-        state._add_busy_event(busy_event_id)
-        try:
-            with set_curdoc(doc):
+        with set_curdoc(doc):
+            self._log('received bokeh event %s', event)
+            busy_event_id = f'bokeh-events-{uuid.uuid4().hex}'
+            state._add_busy_event(busy_event_id)
+            try:
                 self._process_event(event)
-        finally:
-            self._log('finished processing bokeh event %s', event)
-            state._remove_busy_event(busy_event_id)
+            finally:
+                self._log('finished processing bokeh event %s', event)
+                state._remove_busy_event(busy_event_id)
 
     def _event_queues(self, event: Event | None) -> dict[Document, deque] | None:
         return None
