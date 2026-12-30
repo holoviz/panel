@@ -3,21 +3,6 @@ import Picker from "vanilla-picker/dist/vanilla-picker.csp.mjs"
 
 const cleanup = new WeakMap()
 
-function colorPicker(parent, color, onChange) {
-  const top = parent.getBoundingClientRect().top
-  const picker = new Picker({
-    parent, color, popup: top > 300 && window.innerHeight - top < 300 ? "top" : "bottom",
-    onDone: color => onChange(color.rgba[3] === 1 ? color.hex.slice(0, 7) : color.hex),
-    onClose() {
-      picker.destroy()
-      parent.destroy()
-    },
-  })
-  picker.show()
-  parent.querySelector("input").focus()
-  return picker
-}
-
 function update(editor, value) {
   const root = editor.container.getRootNode()
   const active = root.activeElement
@@ -47,7 +32,21 @@ export function render({model, el, view}) {
   const mode = () => model.disabled ? "view" : model.mode
   const editor = new JSONEditor(el, {
     mode: mode(), modalAnchor: el, popupAnchor: el, templates: model.templates,
-    onColorPicker(...args) { picker = colorPicker(...args) },
+    onColorPicker(parent, color, onChange) {
+      picker?.closeHandler()
+      const top = parent.getBoundingClientRect().top
+      picker = new Picker({
+        parent, color, popup: top > 300 && window.innerHeight - top < 300 ? "top" : "bottom",
+        onDone: color => onChange(color.rgba[3] === 1 ? color.hex.slice(0, 7) : color.hex),
+        onClose() {
+          picker.destroy()
+          picker = null
+          parent.destroy()
+        },
+      })
+      picker.show()
+      parent.querySelector("input").focus()
+    },
     onSelectionChange(start, end) {
       if (!removed) model.selection = start ? [start, end] : []
     },
@@ -112,7 +111,6 @@ export function render({model, el, view}) {
   function dismiss() {
     el.querySelector(".jsoneditor-modal .pico-close")?.click()
     picker?.closeHandler()
-    picker = null
     for (const anchor of el.querySelectorAll(".jsoneditor-anchor")) anchor.destroy()
   }
   function changeMode() {

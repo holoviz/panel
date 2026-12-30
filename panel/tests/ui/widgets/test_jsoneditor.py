@@ -240,6 +240,30 @@ def test_json_editor_color_picker(page):
     wait_until(lambda: editor.value['color'] == '#112233', page)
 
 
+def test_json_editor_releases_closed_picker(page):
+    editor = JSONEditor(value={'color': '#abcdef'}, height=480)
+    serve_component(page, editor)
+    page.locator('.jsoneditor-color').click()
+    picker = page.locator('.picker_wrapper')
+    picker.evaluate('el => { window.closedPicker = new WeakRef(el) }')
+    picker.locator('input').press('Escape')
+    expect(picker).to_have_count(0)
+    page.request_gc()
+    assert page.evaluate('window.closedPicker.deref() === undefined')
+
+
+def test_json_editor_dark_picker(page):
+    editor = JSONEditor(value={'color': '#abcdef'}, height=480)
+    with pn.config.set(theme='dark'):
+        serve_component(page, editor)
+    page.locator('.jsoneditor-color').click()
+    picker = page.locator('.picker_wrapper')
+    expect(picker).to_have_css('background-color', 'rgb(43, 48, 53)')
+    for control in (picker.locator('input'), picker.locator('.picker_done button')):
+        expect(control).to_have_css('background-color', 'rgb(33, 37, 41)')
+        expect(control).to_have_css('color', 'rgb(255, 255, 255)')
+
+
 def test_json_editor_offline(page, tmp_path):
     path = tmp_path / 'editor.html'
     editor = JSONEditor(value={'a': 1}, schema={'required': ['b']}, height=300)

@@ -243,6 +243,25 @@ div.jsoneditor-tree div.jsoneditor-show-more a {
   color: var(--secondary-text-color, #808080);
 }
 
+.picker_wrapper.popup,
+.picker_wrapper.popup .picker_arrow::before,
+.picker_wrapper.popup .picker_arrow::after {
+  background: var(--panel-surface-color, #f2f2f2);
+  color: var(--panel-on-surface-color, #444);
+}
+
+.picker_wrapper input,
+.picker_wrapper button {
+  background: var(--panel-background-color, #ffffff);
+  color: var(--panel-on-background-color, #1a1a1a);
+}
+
+.picker_wrapper button:hover,
+.picker_wrapper button:active {
+  background: var(--panel-primary-color, #3883fa);
+  color: var(--panel-on-primary-color, #ffffff);
+}
+
 /* Modal dialogs (sort, transform, etc.) */
 div.jsoneditor-modal {
   background-color: var(--panel-background-color, #fff) !important;
