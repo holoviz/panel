@@ -220,6 +220,23 @@ def test_json_editor_offline(page, tmp_path):
     assert page.evaluate('window.JSONEditor === undefined && window.ace === undefined')
 
 
+def test_json_editor_schema_without_eval(page):
+    editor = JSONEditor(value={'a': 1}, height=300)
+    messages, _ = serve_component(page, editor)
+    value = page.locator('.jsoneditor-number')
+    expect(value).to_be_visible()
+    page.evaluate("""() => {
+      const policy = document.createElement('meta')
+      policy.httpEquiv = 'Content-Security-Policy'
+      policy.content = "script-src 'self' 'unsafe-inline' blob: data:"
+      document.head.appendChild(policy)
+    }""")
+    editor.schema = {'required': ['b']}
+    wait_until(lambda: any('schema validation unavailable' in msg.text for msg in messages), page)
+    value.fill('2')
+    wait_until(lambda: editor.value == {'a': 2}, page)
+
+
 def test_json_editor_callbacks(page):
     editor = JSONEditor(value={'a': 1}, height=300)
     events = []
@@ -254,11 +271,13 @@ def test_json_editor_keyboard(page, host):
     button.press('Enter')
     dialog = page.locator('.jsoneditor-modal')
     expect(dialog.locator('select')).to_be_focused()
+    page.evaluate("document.addEventListener('keydown', e => { if (e.key === 'Escape') window.escaped = true })")
     page.keyboard.press('Shift+Tab')
     expect(dialog.locator('.pico-close')).to_be_focused()
     page.keyboard.press('Escape')
     expect(dialog).to_have_count(0)
     expect(button).to_be_focused()
+    assert not page.evaluate('window.escaped')
     menu = page.locator('button.jsoneditor-contextmenu-button').first
     menu.press('Enter')
     expect(page.locator('.jsoneditor-contextmenu')).to_be_visible()

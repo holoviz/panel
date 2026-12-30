@@ -63,7 +63,7 @@ class JSONEditor(_BundledJSComponent, Widget):
     _bundle = DIST_DIR / 'jsoneditor.bundle.js'
     _bundle_files = {'jsoneditor-ajv.js': ('text/javascript', 'schema')}
     _esm = Path(__file__).with_name('jsoneditor.js')
-    _esm_css = ('jsoneditor/dist/jsoneditor.css', 'vanilla-picker/dist/vanilla-picker.csp.css', 'jsoneditor/dist/panel.css')
+    _esm_css = ('vanilla-picker/dist/vanilla-picker.csp.css', 'jsoneditor/dist/panel.css')
     _importmap = {'imports': {
         'jsoneditor': f'https://cdn.jsdelivr.net/npm/jsoneditor@{JSONEDITOR_VERSION}/dist/jsoneditor-minimalist.js',
         'vanilla-picker': 'https://cdn.jsdelivr.net/npm/vanilla-picker@2.12.3/dist/vanilla-picker.csp.mjs',

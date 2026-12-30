@@ -1,4 +1,4 @@
-import JSONEditor from "jsoneditor/dist/jsoneditor-minimalist.js"
+import JSONEditor from "jsoneditor/dist/panel.js"
 import Picker from "vanilla-picker/dist/vanilla-picker.csp.mjs"
 
 const cleanup = new WeakMap()
