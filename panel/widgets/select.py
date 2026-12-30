@@ -61,7 +61,9 @@ class SelectBase(Widget):
     def labels(self):
         labels = []
         for o in self.options:
-            if isinstance(o, param.Parameterized) and not PARAM_NAME_PATTERN.match(o.name):
+            if type(o) is str:
+                labels.append(o)
+            elif isinstance(o, param.Parameterized) and not PARAM_NAME_PATTERN.match(o.name):
                 labels.append(o.name)
             else:
                 labels.append(str(o))
@@ -100,40 +102,35 @@ class SingleSelectBase(SelectBase):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
-        labels, values = self.labels, self.values
-        unique = len(set(self.unicode_values)) == len(labels) and self._allows_values
-        if 'value' in props:
-            val = props['value']
-            if isIn(val, values):
-                unicode_values = self.unicode_values if unique else labels
-                props['value'] = unicode_values[indexOf(val, values)]
-            elif values:
-                self.value = self.param['value'].default if self._allows_none else self.values[0]
-                if not self._allows_none:
-                    del props['value']
-            else:
-                if self._restrict:
-                    self.value = self.param['value'].default
-                if self._allows_none:
-                    props['value'] = self.value
-
         option_prop = self._property_mapping.get('options', 'options')
-        is_list = isinstance(self.param['value'], param.List)
-        if option_prop in props and not is_list:
-            if isinstance(self.options, dict):
-                if unique and self._allows_values:
-                    options = [(v, l) for l,v in zip(labels, self.unicode_values)]
-                else:
-                    options = labels
-                props[option_prop] = options
+        options_changed = option_prop in props and not isinstance(self.param['value'], param.List)
+        if not options_changed and 'value' not in props:
+            return props
+
+        labels, values = self.labels, self.values
+        unicode_values = self.unicode_values if self._allows_values else labels
+        unique = self._allows_values and len(set(unicode_values)) == len(labels)
+        model_values = unicode_values if unique else labels
+        if options_changed:
+            if isinstance(self.options, dict) and unique:
+                props[option_prop] = list(zip(unicode_values, labels))
             else:
-                props[option_prop] = self.unicode_values
-            val = self.value
-            if values:
-                if not isIn(val, values) and self._restrict:
-                    self.value = self.param['value'].default if self._allows_none else values[0]
-            else:
+                props[option_prop] = model_values
+
+        value = props.get('value', self.value)
+        try:
+            index = indexOf(value, values)
+        except ValueError:
+            if not self._restrict:
+                props['value'] = '' if value is None else str(value)
+                return props
+            if not values or self._allows_none:
                 self.value = self.param['value'].default
+                props['value'] = self.value
+                return props
+            self.value = values[0]
+            index = 0
+        props['value'] = model_values[index]
         return props
 
     @property
@@ -292,9 +289,10 @@ class Select(SingleSelectBase):
             )
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
-        groups_provided = params.get('groups') is not None
+        if 'groups' in params:
+            params['options'] = self.options
         props = super()._process_param_change(params)
-        if groups_provided or 'options' in props and self.groups:
+        if 'options' in props and self.groups:
             groups: dict[str, list[str | tuple[str, str]]] = self.groups
             if (all(isinstance(values, dict) for values in groups.values()) is False
                and  all(isinstance(values, list) for values in groups.values()) is False):
@@ -302,32 +300,21 @@ class Select(SingleSelectBase):
                     'The values of the groups dictionary must be all of '
                     'the dictionary or the list type.'
                 )
-            labels, values = self.labels, self.values
-            unique = len(set(self.unicode_values)) == len(labels)
-            if groups:
-                if isinstance(next(iter(self.groups.values())), dict):
-                    if unique:
-                        options = {
-                            group: [(str(value), label) for label, value in subd.items()]
-                            for group, subd in groups.items()
-                        }
-                    else:
-                        options = {
-                            group: [str(v) for v in self.groups[group]]  # type: ignore
-                            for group in groups.keys()
-                        }
-                    props['options'] = options
+            if isinstance(next(iter(groups.values())), dict):
+                if len(set(self.unicode_values)) == len(self.labels):
+                    props['options'] = {
+                        group: [(str(value), label) for label, value in subd.items()]
+                        for group, subd in groups.items()
+                    }
                 else:
                     props['options'] = {
-                        group: [(str(value), str(value)) for value in values]
-                        for group, values in groups.items()
+                        group: [str(v) for v in subd] for group, subd in groups.items()
                     }
-            val = self.value
-            if values:
-                if not isIn(val, values):
-                    self.value = values[0]
             else:
-                self.value = None
+                props['options'] = {
+                    group: [(str(value), str(value)) for value in values]
+                    for group, values in groups.items()
+                }
         return props
 
     @property
@@ -809,17 +796,36 @@ class _MultiSelectBase(SingleSelectBase):
 
     __abstract = True
 
+    def _selected_items(self, selection, labels):
+        if not selection:
+            return []
+        values = self.values
+        try:
+            # Stop at the first match for each value, even with duplicate options.
+            remaining = set(selection)
+            matches = {}
+            for value, label in zip(values, labels):
+                if value in remaining:
+                    matches[value] = label
+                    remaining.remove(value)
+                    if not remaining:
+                        break
+            return [(v, matches[v]) for v in selection if v in matches]
+        except TypeError:
+            # Options can be unhashable.
+            return [(v, labels[indexOf(v, values)]) for v in selection if isIn(v, values)]
+
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super(SingleSelectBase, self)._process_param_change(params)
-        labels, values = self.labels, self.values
-        if 'value' in props:
-            props['value'] = [labels[indexOf(v, values)] for v in props['value']
-                            if isIn(v, values)]
-
+        if 'value' not in props and 'options' not in props:
+            return props
+        labels = self.labels
+        selected = self._selected_items(props.get('value', self.value), labels)
         if 'options' in props:
             props['options'] = labels
-            if any(not isIn(v, values) for v in self.value):
-                self.value = [v for v in self.value if isIn(v, values)]
+            if len(selected) != len(self.value):
+                self.value = [v for v, _ in selected]
+        props['value'] = [label for _, label in selected]
         return props
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
@@ -1035,16 +1041,6 @@ class AutocompleteInput(SingleSelectBase):
                 return Widget._process_property_change(self, props)
         return super()._process_property_change(props)
 
-    def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
-        if 'value' in params and not self.restrict and not isIn(params['value'], self.values):
-            with param.parameterized.discard_events(self):
-                props = super()._process_param_change(params)
-                self.value = params['value']
-                props['value'] = '' if self.value is None else str(self.value)
-        else:
-            props = super()._process_param_change(params)
-        return props
-
 
 class _RadioGroupBase(SingleSelectBase):
 
@@ -1063,6 +1059,9 @@ class _RadioGroupBase(SingleSelectBase):
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super(SingleSelectBase, self)._process_param_change(params)
         values = self.values
+        if 'labels' in props:
+            props['labels'] = self.labels
+            props.setdefault('active', self.value)
         if 'active' in props:
             value = props['active']
             if value in values:
@@ -1071,12 +1070,6 @@ class _RadioGroupBase(SingleSelectBase):
                 if self.value is not None:
                     self.value = None
                 props['active'] = None
-
-        if 'labels' in props:
-            props['labels'] = self.labels
-            value = self.value
-            if not isIn(value, values):
-                self.value = None
         return props
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:

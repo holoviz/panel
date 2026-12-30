@@ -224,6 +224,16 @@ def test_autocomplete_restricted_reset_on_new_options(document, comm):
     select.options = {'A': 'a', '2': 2}
     assert widget.value == ''
 
+def test_autocomplete_removed_label_keeps_free_text(document, comm):
+    select = AutocompleteInput(options={'Bee': 'b'}, value='b', restrict=False)
+    model = select.get_root(document, comm=comm)
+
+    select.options = {'A': 'a'}
+
+    assert select.value == 'b'
+    assert model.value == 'b'
+
+
 def test_autocomplete_unrestricted_no_reset_on_new_options(document, comm):
     opts = {'A': 'a', '1': 1}
     select = AutocompleteInput(options=opts, value=1, label='Autocomplete', restrict=False)
@@ -316,6 +326,68 @@ def test_select_change_groups(document, comm):
     select.groups = {}
     assert select.value is None
     assert widget.value is None
+
+
+@pytest.mark.parametrize('groups', [{}, None])
+def test_select_clear_groups(groups, document, comm):
+    select = Select(groups={'Group': ['A', 'B']}, value='B')
+    model = select.get_root(document, comm=comm)
+
+    select.groups = groups
+
+    assert select.value is None
+    assert model.options == []
+    assert model.value is None
+
+
+@pytest.mark.parametrize('widget', [RadioBoxGroup, RadioButtonGroup])
+def test_radio_reorder_options(widget, document, comm):
+    radio = widget(options=['a', 'b'], value='b')
+    model = radio.get_root(document, comm=comm)
+
+    radio.options = ['b', 'a']
+    assert radio.value == 'b'
+    assert model.labels[model.active] == 'b'
+
+    radio.options = ['a']
+    assert radio.value is None
+    assert model.active is None
+
+
+@pytest.mark.parametrize('widget', [MultiSelect, MultiChoice])
+def test_multi_select_relabel_options(widget, document, comm):
+    select = widget(options=['a', 'b', 'c'], value=['c', 'b'])
+    model = select.get_root(document, comm=comm)
+
+    select.options = {'B': 'b', 'C': 'c'}
+    assert select.value == ['c', 'b']
+    assert model.value == ['C', 'B']
+
+    select.options = {'Bee': 'b'}
+    assert select.value == ['b']
+    assert model.value == ['Bee']
+
+
+def test_multi_select_relabel_unhashable_options(document, comm):
+    select = MultiSelect(options={'A': [1], 'B': [2]}, value=[[2], [1]])
+    model = select.get_root(document, comm=comm)
+
+    select.options = {'First': [1], 'Other': [1], 'Second': [2]}
+
+    assert select.value == [[2], [1]]
+    assert model.value == ['Second', 'First']
+
+
+@pytest.mark.parametrize('restrict', [True, False])
+def test_autocomplete_relabel_options(restrict, document, comm):
+    select = AutocompleteInput(options=['a', 'b'], value='b', restrict=restrict)
+    model = select.get_root(document, comm=comm)
+
+    select.options = {'A': 'a', 'B': 'b'}
+
+    assert select.value == 'b'
+    assert model.completions == ['A', 'B']
+    assert model.value == 'B'
 
 
 def test_select_groups_error_with_options():
