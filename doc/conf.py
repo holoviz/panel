@@ -373,8 +373,8 @@ def _get_pyodide_version():
     raise NotImplementedError(F"{PYODIDE_VERSION=} is not valid")
 
 def update_versions(app, docname, source):
+    from panel._extensions.echarts.echarts import ECHARTS_VERSION
     from panel.models.deckgl import DECKGL_VERSION
-    from panel.models.echarts import ECHARTS_VERSION
     from panel.models.katex import KATEX_VERSION
     from panel.models.plotly import PLOTLY_VERSION
     from panel.models.tabulator import TABULATOR_VERSION
