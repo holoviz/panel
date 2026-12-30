@@ -145,39 +145,6 @@ def _construct_esm_model(model_type: type[Model], properties: dict[str, t.Any]) 
     return model
 
 
-class _ESMSubscriptions:
-
-    def __init__(self, doc: Document, root: Model, comm: Comm | None):
-        self.doc = doc
-        self.root = root
-        self.comm = comm
-        self.groups = defaultdict(list)
-
-    def add(self, component, model, data, properties):
-        # Unshadow the non-data descriptors until the batch is registered.
-        callbacks = data.__dict__.pop('_callbacks')
-        events = model.__dict__.pop('_event_callbacks')
-        model.__dict__['_pending_subscriptions'] = data.__dict__['_pending_subscriptions'] = self
-        self.groups[properties].append((component, model, data, callbacks, events))
-
-    def register(self):
-        doc, ref, comm = self.doc, self.root.id, self.comm
-        for properties, group in self.groups.items():
-            for component, model, data, callbacks, events in group:
-                del model.__dict__['_pending_subscriptions'], data.__dict__['_pending_subscriptions']
-                data.__dict__['_callbacks'] = callbacks
-                model.__dict__['_event_callbacks'] = events
-                if properties:
-                    if comm:
-                        change = partial(component._comm_change, doc, ref, comm, None)
-                    else:
-                        change = partial(component._server_change, doc, ref, None)
-                    callbacks.update({name: [change] for name in properties})
-                event = partial(component._comm_event if comm else component._server_event, doc)
-                events.update(dom_event=[event], data_event=[event])
-        self.groups.clear()
-
-
 def _read_esm_source(path: pathlib.Path) -> str:
     key = os.fspath(path)
     mtime = path.stat().st_mtime_ns
@@ -237,6 +204,39 @@ def _dedent(esm: str) -> str:
 @lru_cache(maxsize=None)
 def _bundle_hash(bundle_path: str) -> str:
     return hashlib.sha256(bundle_path.encode('utf-8')).hexdigest()
+
+
+class _ESMSubscriptions:
+
+    def __init__(self, doc: Document, root: Model, comm: Comm | None):
+        self.doc = doc
+        self.root = root
+        self.comm = comm
+        self.groups = defaultdict(list)
+
+    def add(self, component, model, data, properties):
+        # Unshadow the non-data descriptors until the batch is registered.
+        callbacks = data.__dict__.pop('_callbacks')
+        events = model.__dict__.pop('_event_callbacks')
+        model.__dict__['_pending_subscriptions'] = data.__dict__['_pending_subscriptions'] = self
+        self.groups[properties].append((component, model, data, callbacks, events))
+
+    def register(self):
+        doc, ref, comm = self.doc, self.root.id, self.comm
+        for properties, group in self.groups.items():
+            for component, model, data, callbacks, events in group:
+                del model.__dict__['_pending_subscriptions'], data.__dict__['_pending_subscriptions']
+                data.__dict__['_callbacks'] = callbacks
+                model.__dict__['_event_callbacks'] = events
+                if properties:
+                    if comm:
+                        change = partial(component._comm_change, doc, ref, comm, None)
+                    else:
+                        change = partial(component._server_change, doc, ref, None)
+                    callbacks.update({name: [change] for name in properties})
+                event = partial(component._comm_event if comm else component._server_event, doc)
+                events.update(dom_event=[event], data_event=[event])
+        self.groups.clear()
 
 
 class PyComponent(Viewable, Layoutable):

@@ -838,6 +838,36 @@ def test_esm_child_callbacks_available_during_build(document):
     assert messages == ['during build']
 
 
+def test_esm_bulk_registration_does_not_link_embedded_data(document):
+    from panel.models.esm import DataEvent
+
+    child = ESMWithDefaults()
+    messages = []
+    child.on_msg(lambda event: messages.append(event.data))
+    with config.set(embed=True):
+        root = ReactWithChildren(items=[child]).get_root(document)
+    model = root.data.items[0]
+    model.data.value = 9
+    model._trigger_event(DataEvent(model, 'embedded'))
+    assert child.value == 1
+    assert messages == ['embedded']
+
+
+def test_esm_failed_render_finishes_pending_child_links(document):
+    class Broken(ESMWithDefaults):
+        def _get_model(self, *args, **kwargs):
+            raise RuntimeError('cannot render')
+
+    child = ESMWithDefaults()
+    with pytest.raises(RuntimeError, match='cannot render'):
+        ReactWithChildren(items=[child, Broken()]).get_root(document)
+    (model, root), = child._models.values()
+    assert '_esm_subscriptions' not in vars(root)
+    assert '_pending_subscriptions' not in vars(model.data)
+    model.data.value = 9
+    assert child.value == 9
+
+
 def test_esm_leaf_keeps_default_children(document, monkeypatch):
     leaf = ESMWithDefaults()
     model_type = leaf._bokeh_model
