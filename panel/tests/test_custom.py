@@ -1014,7 +1014,8 @@ def test_reactive_esm_data_model_drops_default_properties(document, comm, monkey
     esm = ESMWithDataDefaults(count=2, direction='ltr', disabled=False, number=0.5)
     model = esm.get_root(document, comm)
 
-    assert set(kwargs) == {'count', 'esm_constants', 'name'}
+    assert set(kwargs) == {'count', 'name'}
+    assert model.data.esm_constants == {}
     assert model.data.count == 2
 
     # The frontend DataModel is generated from the serialized definition,
@@ -1022,9 +1023,17 @@ def test_reactive_esm_data_model_drops_default_properties(document, comm, monkey
     serializer = Serializer()
     modeldef = serializer.encode(ESMWithDataDefaults._data_model)
     defaults = {prop['name']: prop.get('default') for prop in modeldef['properties']}
+    assert defaults['esm_constants'] == serializer.encode({})
     for name in ('direction', 'disabled', 'label', 'items', 'number', 'options'):
         assert defaults[name] == serializer.encode(getattr(esm, name))
         assert getattr(model.data, name) == getattr(esm, name)
+
+
+def test_reactive_esm_data_model_keeps_nonempty_constants(document):
+    class WithConstants(ESMWithDefaults):
+        _constants = {'factor': 2}
+
+    assert WithConstants().get_root(document).data.esm_constants == {'factor': 2}
 
 
 def test_reactive_esm_data_model_respects_subclass_defaults(document, comm, monkeypatch):
