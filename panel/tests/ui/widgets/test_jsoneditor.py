@@ -312,6 +312,27 @@ def test_json_editor_legacy_edit_event(page):
     assert events[0].data == editor.value
 
 
+@pytest.mark.parametrize('as_map', [False, True])
+def test_json_editor_empty_edit_callbacks(page, as_map):
+    editor = JSONEditor(value={'a': 1}, height=300)
+    serve_component(page, editor)
+    number = page.locator('.jsoneditor-number')
+    expect(number).to_be_visible()
+    page.evaluate("""asMap => {
+      const model = Bokeh.documents[0].roots()[0]
+      model.js_event_callbacks = asMap ? new Map([["json_edit", []]]) : {json_edit: []}
+      const trigger = model.trigger_event.bind(model)
+      window.edits = []
+      model.trigger_event = event => {
+        if (event.event_name === 'json_edit' || event.node === 'json_edit') window.edits.push(event.event_name)
+        trigger(event)
+      }
+    }""", as_map)
+    number.fill('2')
+    wait_until(lambda: editor.value == {'a': 2}, page)
+    assert page.evaluate('window.edits') == ['dom_event']
+
+
 def test_json_editor_callbacks(page):
     editor = JSONEditor(value={'a': 1}, height=300)
     events = []
