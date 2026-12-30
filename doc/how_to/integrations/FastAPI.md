@@ -198,10 +198,17 @@ add_applications(
 ```
 
 The Admin dashboard exposes session details, logs, and profiling information.
-It is not protected by default, so restrict access on shared or public
-deployments. Set `pn.config.admin_password` to require an admin password, or
-configure `pn.config.admin_users` to limit access to selected authenticated
-users. See [Password protecting the admin panel](../profiling/admin.md#password-protecting-the-admin-panel)
+It is available to anyone by default, so do not expose it on a shared or public
+deployment without configuring access restrictions.
+
+To protect the Admin dashboard independently of application authentication, set
+`pn.config.admin_password` before registering the Panel application, or set the
+`PANEL_ADMIN_PASSWORD` environment variable. Alternatively, when Panel
+authentication is configured for the applications (for example, with
+`basic_auth` or OAuth passed to `add_applications`), set
+`pn.config.admin_users` to the usernames allowed to access the dashboard.
+When both options are configured, users must satisfy both checks. See
+[Password protecting the admin panel](../profiling/admin.md#password-protecting-the-admin-panel)
 for details, including how to change the endpoint.
 
 ## Supported endpoints
