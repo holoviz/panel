@@ -21,16 +21,16 @@ from bokeh.models.widgets import (
     Checkbox as _BkCheckbox, ColorPicker as _BkColorPicker,
     DatePicker as _BkDatePicker, DateRangePicker as _BkDateRangePicker,
     Div as _BkDiv, FileInput as _BkFileInput, NumericInput as _BkNumericInput,
-    Spinner as _BkSpinner, Switch as _BkSwitch,
+    PasswordInput as _BkPasswordInput, Spinner as _BkSpinner,
+    Switch as _BkSwitch,
 )
 from bokeh.models.widgets.inputs import ClearInput
 
 from ..config import config
 from ..layout import Column
 from ..models import (
-    DatetimePicker as _bkDatetimePicker, PasswordInput as _BkPasswordInput,
-    TextAreaInput as _bkTextAreaInput, TextInput as _BkTextInput,
-    TimePicker as _BkTimePicker,
+    DatetimePicker as _bkDatetimePicker, TextAreaInput as _bkTextAreaInput,
+    TextInput as _BkTextInput, TimePicker as _BkTimePicker,
 )
 from ..util import param_reprs, try_datetime64_to_datetime
 from .base import CompositeWidget, Widget
@@ -1200,7 +1200,6 @@ class LiteralInput(Widget):
             else:
                 value = '' if value is None else str(value)
             props['value'] = value
-            props['value_input'] = value
         props['title'] = self.label
         return props
 
@@ -1365,7 +1364,6 @@ class DatetimeInput(LiteralInput):
             else:
                 value = datetime.strftime(props['value'], self.format)
             props['value'] = value
-            props['value_input'] = value
         return props
 
 

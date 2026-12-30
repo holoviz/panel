@@ -8,14 +8,11 @@ from __future__ import annotations
 import typing as t
 import warnings
 
-from weakref import WeakKeyDictionary
-
 import numpy as np
 import param  # type: ignore
 
 from bokeh.models import Tooltip
 from bokeh.models.dom import HTML
-from bokeh.models.widgets.inputs import TextLikeInput
 from param.parameterized import register_reference_transform
 
 from .._param import Margin
@@ -143,13 +140,6 @@ class WidgetBase(param.Parameterized):
         return self.param.value.rx
 
 
-class _PendingValueInput(WeakKeyDictionary):
-
-    def __reduce__(self):
-        # Document-scoped drafts do not survive pickling.
-        return type(self), ()
-
-
 class Widget(Reactive, WidgetBase):
     """
     Widgets allow syncing changes in bokeh widget models with the
@@ -201,27 +191,6 @@ class Widget(Reactive, WidgetBase):
             self._internal_callbacks.append(
                 self.param.watch(self._sync_value_throttled, 'value')
             )
-        if (
-            isinstance(self._widget_type, type)
-            and issubclass(self._widget_type, TextLikeInput)
-        ):
-            self._pending_value_input: _PendingValueInput = _PendingValueInput()
-            if 'value' in self.param:
-                self._internal_callbacks.append(
-                    self.param.watch(self._clear_pending_value_input, 'value')
-                )
-            if 'value_input' in self.param:
-                self._internal_callbacks.append(
-                    self.param.watch(self._sync_pending_value_input, 'value_input')
-                )
-
-    def _clear_pending_value_input(self, event) -> None:
-        self._pending_value_input.clear()
-
-    def _sync_pending_value_input(self, event) -> None:
-        if 'value_input' in self._param__private.syncing:
-            return
-        self._pending_value_input.clear()
 
     def _sync_value_throttled(self, event):
         # Assigning `value` from Python is not a drag, so there is nothing to
@@ -291,54 +260,11 @@ class Widget(Reactive, WidgetBase):
                 f'Widget {type(self).__name__} did not define a _widget_type'
             )
         properties = drop_default_properties(self._widget_type, self._get_properties(doc))
-        pending = getattr(self, '_pending_value_input', None)
-        if (
-            doc is not None
-            and pending is not None
-            and doc in pending
-            and isinstance(self._widget_type, type)
-            and issubclass(self._widget_type, TextLikeInput)
-        ):
-            properties['value_input'] = pending[doc]
-            if 'restore_value_input' in self._widget_type.properties():
-                properties['restore_value_input'] = True
         model = self._widget_type(**properties)
         root = root or model
         self._models[root.ref['id']] = (model, parent)
         self._link_props(model, self._linked_properties, doc, root, comm)
-        if isinstance(model, TextLikeInput) and doc is not None:
-            self._watch_pending_value_input(model, doc, root)
         return model
-
-    def _watch_pending_value_input(self, model: Model, doc: Document, root: Model) -> None:
-        from ..config import config
-        if config.embed:
-            return
-        pending = getattr(self, '_pending_value_input', None)
-        if pending is None:
-            return
-        ref = root.ref['id']
-
-        def _on_value_input(attr, old, new):
-            if 'value_input' in self._changing.get(ref, ()):
-                return
-            pending[doc] = new
-
-        model.on_change('value_input', _on_value_input)
-        if 'restore_value_input' in model.properties():
-            def _on_restore_value_input(attr, old, new):
-                if not new or 'restore_value_input' in self._changing.get(ref, ()):
-                    return
-                pending[doc] = model.value_input
-
-            model.on_change('restore_value_input', _on_restore_value_input)
-        if 'value' in self._linked_properties:
-            def _on_value(attr, old, new):
-                if 'value' in self._changing.get(ref, ()):
-                    return
-                pending.pop(doc, None)
-
-            model.on_change('value', _on_value)
 
     def _get_embed_state(
         self, root: Model, values: list[t.Any] | None = None, max_opts: int = 3

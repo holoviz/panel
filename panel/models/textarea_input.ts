@@ -3,30 +3,13 @@ import type * as p from "@bokehjs/core/properties"
 
 export class TextAreaInputView extends BkTextAreaInputView {
   declare model: TextAreaInput
-  protected _restore_pending: boolean = false
-  protected _updating_value_input: boolean = false
-
-  override initialize(): void {
-    super.initialize()
-    this._restore_pending = this.model.restore_value_input
-  }
 
   override connect_signals(): void {
     super.connect_signals()
 
-    const {value, value_input, max_rows} = this.model.properties
+    const {value, max_rows} = this.model.properties
 
     this.on_change([max_rows, value], () => this.update_rows())
-    this.on_change(value, () => {
-      this._restore_pending = false
-      this.model.restore_value_input = false
-    })
-    this.on_change(value_input, () => {
-      if (!this._updating_value_input) {
-        this._restore_pending = false
-        this.model.restore_value_input = false
-      }
-    })
   }
 
   update_rows(): void {
@@ -43,39 +26,10 @@ export class TextAreaInputView extends BkTextAreaInputView {
 
   override render(): void {
     super.render()
-    if (this._restore_pending) {
-      this.input_el.value = this.model.value_input
-    }
     this.update_rows()
     this.el.addEventListener("input", () => {
       this.update_rows()
     })
-    this.input_el.addEventListener("blur", () => this._commit_restored_value())
-  }
-
-  override change_input(): void {
-    this._restore_pending = false
-    super.change_input()
-  }
-
-  override change_input_value(): void {
-    const unchanged = this.model.value_input === this.input_el.value
-    this._updating_value_input = true
-    try {
-      super.change_input_value()
-    } finally {
-      this._updating_value_input = false
-    }
-    if (unchanged && !this.model.restore_value_input) {
-      this.model.restore_value_input = true
-    }
-  }
-
-  protected _commit_restored_value(): void {
-    if (this._restore_pending) {
-      this._restore_pending = false
-      this.change_input()
-    }
   }
 }
 
@@ -84,7 +38,6 @@ export namespace TextAreaInput {
   export type Props = BkTextAreaInput.Props & {
     auto_grow: p.Property<boolean>
     max_rows: p.Property<number | null>
-    restore_value_input: p.Property<boolean>
   }
 }
 
@@ -105,7 +58,6 @@ export class TextAreaInput extends BkTextAreaInput {
     this.define<TextAreaInput.Props>(({Bool, Int, Nullable}) => ({
       auto_grow: [ Bool,       false ],
       max_rows:  [ Nullable(Int),  null ],
-      restore_value_input: [ Bool, false ],
     }))
   }
 }

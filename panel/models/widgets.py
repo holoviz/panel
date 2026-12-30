@@ -10,10 +10,9 @@ from bokeh.events import ModelEvent
 from bokeh.models.ui import Tooltip
 from bokeh.models.ui.icons import Icon
 from bokeh.models.widgets import (
-    AutocompleteInput as bkAutocompleteInput, Button as bkButton,
-    CheckboxButtonGroup as bkCheckboxButtonGroup, InputWidget, MultiSelect,
-    PasswordInput as bkPasswordInput, RadioButtonGroup as bkRadioButtonGroup,
-    Select, TextAreaInput as bkTextAreaInput, TextInput as bkTextInput, Widget,
+    Button as bkButton, CheckboxButtonGroup as bkCheckboxButtonGroup,
+    InputWidget, MultiSelect, RadioButtonGroup as bkRadioButtonGroup, Select,
+    TextAreaInput as bkTextAreaInput, TextInput as bkTextInput, Widget,
 )
 
 from .layout import HTMLBox
@@ -261,9 +260,6 @@ class TextAreaInput(bkTextAreaInput):
         is enabled."""
     )
 
-    restore_value_input = Bool(default=False, help="""
-        Whether to display value_input instead of value on mount.""")
-
 
 class Button(bkButton):
 
@@ -317,19 +313,4 @@ class EnterEvent(ModelEvent):
             f'{type(self).__name__}(value_input={self.value_input})'
         )
 
-class TextInput(bkTextInput):
-
-    restore_value_input = Bool(default=False, help="""
-        Whether to display value_input instead of value on mount.""")
-
-
-class PasswordInput(bkPasswordInput):
-
-    restore_value_input = Bool(default=False, help="""
-        Whether to display value_input instead of value on mount.""")
-
-
-class AutocompleteInput(bkAutocompleteInput):
-
-    restore_value_input = Bool(default=False, help="""
-        Whether to display value_input instead of value on mount.""")
+class TextInput(bkTextInput): ...

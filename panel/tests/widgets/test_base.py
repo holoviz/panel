@@ -317,24 +317,3 @@ def test_widget_name_and_label_stay_in_sync():
     widget.param.update(name='d', label='e')
     assert widget.name == 'd'
     assert widget.label == 'd'
-
-
-def test_text_widget_embed_skips_draft_callbacks_and_scopes_cache(caplog):
-    import logging
-
-    from bokeh.embed import file_html
-    from bokeh.resources import INLINE
-
-    from panel.config import config
-    from panel.widgets import PasswordInput
-
-    assert not hasattr(FloatSlider(), '_pending_value_input')
-    assert hasattr(PasswordInput(), '_pending_value_input')
-
-    with caplog.at_level(logging.WARNING, logger='bokeh.embed.util'):
-        with config.set(embed=True):
-            model = PasswordInput().get_root()
-            assert not model._callbacks
-            file_html(model, INLINE)
-
-    assert not caplog.records

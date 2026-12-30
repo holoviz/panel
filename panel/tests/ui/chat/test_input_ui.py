@@ -110,35 +110,3 @@ def test_chat_area_enter_sends(page):
     textbox.press("Control+Enter")
     wait_until(lambda: chat_area_input.value_input == "", page)
     assert chat_area_input.value == ""
-
-
-def test_chat_area_input_enter_sends_initial_displayed_value(page):
-    import param
-
-    from playwright.sync_api import expect
-
-    from panel import Column
-
-    class DefaultChatAreaInput(ChatAreaInput):
-        value = param.String(default="starting")
-
-    cloned = ChatAreaInput(label="Cloned Chat", value="old").clone(value="new")
-    subclassed = DefaultChatAreaInput(label="Default Chat")
-    sent = {"cloned": [], "subclassed": []}
-    cloned.param.watch(lambda e: sent["cloned"].append(cloned.value), "enter_pressed")
-    subclassed.param.watch(lambda e: sent["subclassed"].append(subclassed.value), "enter_pressed")
-
-    serve_component(page, Column(cloned, subclassed))
-
-    cloned_box = page.get_by_label("Cloned Chat")
-    subclassed_box = page.get_by_label("Default Chat")
-    expect(cloned_box).to_have_value("new")
-    expect(subclassed_box).to_have_value("starting")
-
-    cloned_box.press("Enter")
-    wait_until(lambda: sent["cloned"] == ["new"], page)
-    expect(cloned_box).to_have_value("")
-
-    subclassed_box.press("Enter")
-    wait_until(lambda: sent["subclassed"] == ["starting"], page)
-    expect(subclassed_box).to_have_value("")
