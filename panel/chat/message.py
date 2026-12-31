@@ -17,10 +17,6 @@ from zoneinfo import ZoneInfo
 
 import param
 
-from param.parameterized import instance_descriptor
-
-_batch_queue = getattr(param.parameterized, "_batch_queue", None)
-
 from ..io.resources import CDN_DIST, get_dist_path
 from ..io.state import state
 from ..layout import Column, Row
@@ -176,83 +172,6 @@ class _MessageParts:
     parts: list[t.Any]
 
 
-def _get_batch_events(obj):
-    if _batch_queue is not None:
-        queue = _batch_queue(obj)
-        return None if queue is None else queue.events
-    if getattr(obj.param, "_BATCH_WATCH", False):
-        return obj.param._events
-    return None
-
-
-class _Timestamp(param.Date):
-
-    def _set_normalized(self, obj, val, old=None):
-        # Ensure Param sees a change even when instants fall in the same microsecond.
-        obj._param__private.values[self.name] = None if old is None or old == val else old
-        with param.parameterized._syncing(obj, (self.name,)):
-            super().__set__(obj, val)
-
-    @instance_descriptor
-    def __set__(self, obj, val):
-        if obj is None:
-            super().__set__(obj, val)
-            return
-        if val is None:
-            val = obj._default_timestamp(obj.timestamp_tz)
-            obj._timestamp_reset_value = val
-            super().__set__(obj, val)
-            if _get_batch_events(obj) is None:
-                obj._timestamp_reset_value = None
-            return
-        obj._timestamp_reset_value = None
-        if not obj._param__private.initialized:
-            super().__set__(obj, val)
-            return
-        already_batched = _get_batch_events(obj) is not None
-        prev = obj._param__private.values.get(self.name, self.default)
-        obj._timestamp_needs_reset = False
-        with param.parameterized.batch_call_watchers(obj):
-            super().__set__(obj, val)
-            if obj._timestamp_needs_reset:
-                obj._timestamp_needs_reset = False
-                reset_val = obj._default_timestamp(obj.timestamp_tz)
-                obj._timestamp_reset_value = reset_val
-                self._set_normalized(obj, reset_val, old=prev)
-        if not already_batched:
-            obj._timestamp_reset_value = None
-
-    def _post_setter(self, obj, val):
-        if obj is not None and val is None:
-            if not obj._param__private.initialized:
-                obj._param__private.values[self.name] = obj._default_timestamp(obj.timestamp_tz)
-            else:
-                obj._timestamp_needs_reset = True
-        super()._post_setter(obj, val)
-
-
-class _TimestampTz(param.String):
-
-    @instance_descriptor
-    def __set__(self, obj, val):
-        super().__set__(obj, val)
-        if obj is None:
-            return
-        reset_val = getattr(obj, "_timestamp_reset_value", None)
-        if reset_val is None:
-            return
-        events = _get_batch_events(obj)
-        if events is None:
-            return
-        ts_events = [e for e in events if e.name == "timestamp"]
-        if not any(e.new is reset_val for e in ts_events):
-            return
-        prev = ts_events[0].old
-        new_ts = obj._default_timestamp(obj.timestamp_tz)
-        obj._timestamp_reset_value = new_ts
-        obj.param["timestamp"]._set_normalized(obj, new_ts, old=prev)
-
-
 class ChatMessage(Pane):
     """
     Renders another component as a chat message with an associated user
@@ -314,12 +233,12 @@ class ChatMessage(Pane):
         A mapping of reactions to their reaction icons; if not provided
         defaults to `{"favorite": "heart"}`.""", allow_refs=False)
 
-    timestamp = _Timestamp(doc="""
+    timestamp = param.Date(doc="""
         Timestamp of the message. Defaults to the creation time.""")
 
     timestamp_format = param.String(default="%H:%M", doc="The timestamp format.")
 
-    timestamp_tz = _TimestampTz(default=None, doc="""
+    timestamp_tz = param.String(default=None, doc="""
         The timezone to used for the creation timestamp; only applicable
         if timestamp is not set. If None, tries to use pn.state.browser_info.timezone,
         else, the default tz of datetime.datetime.now(); see `zoneinfo.available_timezones()`
@@ -363,31 +282,21 @@ class ChatMessage(Pane):
     # Declares whether Pane supports updates to the Bokeh model
     _updates: t.ClassVar[bool] = True
 
-    @staticmethod
-    def _default_timestamp(tz: str | None = None) -> datetime.datetime:
-        tzinfo = None
-        if tz is not None:
-            tzinfo = ZoneInfo(tz)
-        elif state.browser_info and state.browser_info.timezone:
-            tzinfo = ZoneInfo(state.browser_info.timezone)
-        return datetime.datetime.now(tz=tzinfo)
-
     def __init__(self, object=None, **params):
         self._exit_stack = ExitStack()
-        self._timestamp_reset_value: datetime.datetime | None = None
         if params.get("timestamp") is None:
-            params["timestamp"] = self._default_timestamp(params.get("timestamp_tz"))
-        elif "timestamp_tz" in params:
-            ts = params.pop("timestamp")
-            params["timestamp"] = ts
+            tz = params.get("timestamp_tz")
+            if tz is not None:
+                tz = ZoneInfo(tz)
+            elif state.browser_info and state.browser_info.timezone:
+                tz = ZoneInfo(state.browser_info.timezone)
+            params["timestamp"] = datetime.datetime.now(tz=tz)
 
         reaction_icons = params.get("reaction_icons", {"favorite": "heart"})
         if isinstance(reaction_icons, dict):
             params["reaction_icons"] = ChatReactionIcons(options=reaction_icons, default_layout=Row, sizing_mode=None)
         self._internal = True
         super().__init__(object=object, **params)
-        self._timestamp_reset_value = None
-        self.param.watch(self._clear_timestamp_reset, "timestamp")
         if isinstance(object, _MessageParts):
             # The final message must own the streams opened by the file renderers.
             self.object = Column(*(
@@ -405,9 +314,6 @@ class ChatMessage(Pane):
         if not self.avatar:
             self._update_avatar()
         self._build_layout()
-
-    def _clear_timestamp_reset(self, event):
-        self._timestamp_reset_value = None
 
     def _build_layout(self):
         self._left_col = left_col = Column(
@@ -485,10 +391,7 @@ class ChatMessage(Pane):
         )
 
         self._timestamp_html = HTML(
-            self.param.timestamp.rx().rx.pipe(
-                lambda ts, fmt: "" if ts is None else ts.strftime(fmt),
-                self.param.timestamp_format,
-            ),
+            self.param.timestamp.rx().strftime(self.param.timestamp_format),
             css_classes=["timestamp"],
             visible=self.param.show_timestamp,
         )

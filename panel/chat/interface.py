@@ -12,11 +12,10 @@ from dataclasses import dataclass
 from functools import partial
 from html import escape
 from io import BytesIO
-from weakref import WeakSet
 
 import param
 
-from param.parameterized import _syncing, instance_descriptor
+from param.parameterized import _syncing
 
 from ..io.resources import CDN_DIST
 from ..layout import Column, Row, Tabs
@@ -68,27 +67,6 @@ class _ChatButtonData:
     buttons: list
     callback: Callable
     js_on_click: dict | str | None = None
-
-
-class _DefaultWidgets(WeakSet):
-
-    def __reduce__(self):
-        return type(self), ()
-
-
-class _ChatWidgets(param.ClassSelector):
-
-    @instance_descriptor
-    def __set__(self, obj, val):
-        if obj is not None and val is None:
-            default_widget = obj._input_type(placeholder=obj.widget_placeholder)
-            obj._default_input_widget = default_widget
-            defaults = getattr(obj, "_default_input_widgets", None)
-            if defaults is None:
-                defaults = obj._default_input_widgets = _DefaultWidgets()
-            defaults.add(default_widget)
-            val = [default_widget]
-        super().__set__(obj, val)
 
 
 class ChatInterface(ChatFeed):
@@ -146,7 +124,7 @@ class ChatInterface(ChatFeed):
     user = param.String(default="User", doc="""
         Name of the ChatInterface user.""")
 
-    widgets = _ChatWidgets(class_=(WidgetBase, list), allow_refs=False, doc="""
+    widgets = param.ClassSelector(class_=(WidgetBase, list), allow_refs=False, doc="""
         Widgets to use for the input. If not provided, defaults to
         `[TextInput]`.""")
 
@@ -218,9 +196,6 @@ class ChatInterface(ChatFeed):
 
         super().__init__(*objects, **params)
         self._default_input_widget = default_widget
-        self._default_input_widgets: _DefaultWidgets = _DefaultWidgets()
-        if default_widget is not None:
-            self._default_input_widgets.add(default_widget)
 
         self._input_container = Row(
             css_classes=["chat-interface-input-container"],
@@ -302,24 +277,24 @@ class ChatInterface(ChatFeed):
         if self.show_button_name is None:
             self.show_button_name = self.width is None or self.width >= 400
 
-    @param.depends("widget_placeholder", "widgets", watch=True)
+    @param.depends("widget_placeholder", watch=True)
     def _update_widget_placeholder(self):
         """
-        Update the placeholder on generated default input widgets.
+        Update the placeholder on the default input widget.
 
         Custom widgets are left unchanged.
         """
-        defaults = getattr(self, "_default_input_widgets", None)
-        if not defaults:
+        widget = getattr(self, "_default_input_widget", None)
+        if widget is None or "placeholder" not in widget.param:
             return
         widgets = self.widgets
         if isinstance(widgets, WidgetBase):
             widgets = [widgets]
         elif not isinstance(widgets, list):
             return
-        for item in widgets:
-            if item in defaults and "placeholder" in item.param:
-                item.placeholder = self.widget_placeholder
+        if not any(widget is item for item in widgets):
+            return
+        widget.placeholder = self.widget_placeholder
 
     def _init_button_data(self):
         default_button_properties = {
@@ -381,8 +356,8 @@ class ChatInterface(ChatFeed):
             watcher.remove()
         self._disabled_enter_watchers.clear()
         widgets = self.widgets
-        if isinstance(widgets, WidgetBase):
-            widgets = [widgets]
+        if isinstance(self.widgets, WidgetBase):
+            widgets = [self.widgets]
 
         self._widgets = {}
         for widget in widgets:
