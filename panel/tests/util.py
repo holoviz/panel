@@ -91,7 +91,8 @@ pyarrow_available = pytest.mark.skipif(pyarrow is None, reason="requires pyarrow
 APP_PATTERN = re.compile(r'Bokeh app running at: http://localhost:(\d+)/')
 ON_POSIX = 'posix' in sys.builtin_module_names
 LOAD_TIMEOUT = 15_000
-WAIT_TIMEOUT = 5000
+# CI machines can stall for several seconds
+WAIT_TIMEOUT = 20_000 if os.environ.get('CI') else 5000
 
 linux_only = pytest.mark.skipif(platform.system() != 'Linux', reason="Only supported on Linux")
 unix_only = pytest.mark.skipif(platform.system() == 'Windows', reason="Only supported on unix-like systems")

@@ -1,3 +1,4 @@
+import os
 import sys
 
 import pytest
@@ -34,6 +35,5 @@ def test_webgl_wait_limits(page):
 
 
 def test_default_wait_limits(page):
-    assert expect._timeout is None
-    assert util.WAIT_TIMEOUT == 5000
+    assert expect._timeout == util.WAIT_TIMEOUT == (20_000 if os.environ.get('CI') else 5000)
     assert util.LOAD_TIMEOUT == 15_000
