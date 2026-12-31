@@ -57,7 +57,7 @@ Their methods are also different reflecting differences between Traitlets and Pa
 | `model.send(msg)` | `model.send_msg(msg)` |
 | `model.on("msg:custom", (msg, buffers) => {...})` | `model.on('msg:custom', (msg) => {...})` |
 
-In Python, register a callback for messages with `on_msg`. With `AnyWidgetComponent` it is called with the message, and with its binary buffers if it takes two arguments. With `JSComponent` and `ReactComponent` it is called with an event that has the message as `event.data`.
+In Python, register a callback for messages with `on_msg`. With `AnyWidgetComponent` it is called with the message, and with its binary buffers if it takes a second required argument or one named `buffers`. With `JSComponent` and `ReactComponent` it is called with an event that has the message as `event.data`.
 
 ### Convert React Code
 
