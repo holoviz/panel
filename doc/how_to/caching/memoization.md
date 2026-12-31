@@ -156,7 +156,7 @@ By default, any functions decorated or wrapped with `pn.cache` will use a global
 
 `pn.cache` looks up a result by hashing the arguments of the call, so the cost of a cache hit scales with the size of the arguments: hashing a million row DataFrame takes tens of milliseconds on every call, whether it hits or misses. Three consequences are worth knowing about.
 
-**Large inputs are hashed approximately.** DataFrames and Series with 100,000 or more rows, and arrays with 100,000 or more elements, are hashed from a fixed pseudo-random sample of 100,000 rows rather than from all of the data. A difference confined to the rows that were not sampled is therefore invisible, and the call returns the result cached for the earlier input. Set `approximate=False` to hash all of the data instead, at the cost of a full pass over it on every call:
+**Large inputs are hashed approximately.** DataFrames, Series and PyArrow tables with 100,000 or more rows, and arrays with 100,000 or more elements, are hashed from a fixed pseudo-random sample of 100,000 rows rather than from all of the data. A difference confined to the rows that were not sampled is therefore invisible, and the call returns the result cached for the earlier input. Set `approximate=False` to hash all of the data instead, at the cost of a full pass over it on every call:
 
 ```python
 @pn.cache(approximate=False)
