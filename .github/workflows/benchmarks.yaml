@@ -12,7 +12,7 @@ permissions:
 jobs:
   compare:
     if: >-
-      github.event_name == 'schedule' ||
+      (github.event_name == 'schedule' && github.repository == 'holoviz/panel') ||
       github.event.label.name == 'run-benchmarks' ||
       (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))
     runs-on: ubuntu-latest
@@ -20,24 +20,27 @@ jobs:
     concurrency:
       group: benchmarks-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
-    env:
-      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.HEAD_SHA }}
           fetch-depth: 0
           persist-credentials: false
       - name: Select baseline
         id: baseline
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          base=${BASE_SHA:-$(git rev-list --first-parent -1 --before='7 days ago' "$HEAD_SHA")}
-          if [[ "$base" == "$HEAD_SHA" ]]; then
-            echo 'No changes on main this week.' >> "$GITHUB_STEP_SUMMARY"
+          head=$(git rev-parse HEAD)
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            base=$(git rev-parse HEAD^1)
+          else
+            base=$(git rev-list --first-parent -1 --before='7 days ago' "$head")
+          fi
+          if [[ -z "$base" || "$base" == "$head" ]]; then
+            echo 'No distinct baseline on main a week ago.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo "base=$base" >> "$GITHUB_OUTPUT"
+            echo "head=$head" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -53,6 +56,7 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ steps.baseline.outputs.base }}
+          HEAD_SHA: ${{ steps.baseline.outputs.head }}
         run: |
           status=0
           asv continuous "$BASE_SHA" "$HEAD_SHA" --factor 1.15 --no-stats \
@@ -60,5 +64,6 @@ jobs:
             -b 'track_|NamedLayout|SyncedQuery|Cache\.time_hit' \
             -b 'time_(create|get_root|to_json|roundtrip).*(slider|pmui:IntSlider|markdown|bind|row|react)' || status=$?
           asv compare "$BASE_SHA" "$HEAD_SHA" --split --factor 1.15 --no-stats >> "$GITHUB_STEP_SUMMARY"
-          python scripts/check_benchmark_tracks.py "$BASE_SHA" "$HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          tracks=$(python scripts/check_benchmark_tracks.py "$BASE_SHA" "$HEAD_SHA") || status=$?
+          printf '\n%s\n' "$tracks" | tee -a "$GITHUB_STEP_SUMMARY"
           exit "$status"

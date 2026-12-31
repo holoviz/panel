@@ -242,7 +242,11 @@ python scripts/check_benchmark_tracks.py "$(git rev-parse main)" "$(git rev-pars
 
 ASV runs the current benchmarks against both wheels with the runtime dependencies pinned in `benchmarks/requirements.txt`. Check that both wheels pass `pip check` when updating the pins or Panel's dependency bounds. The suite sets `PANEL_INLINE=false` so development builds and releases both load bundles from the CDN by default. `--python=same` uses your installed dependencies instead of the pins.
 
-Add the `run-benchmarks` label to a pull request to compare its base and head. New commits rerun the comparison while the label is present. Every Monday the same job compares `main` with its first-parent history from a week earlier. CI runs all `track_*` cases and a subset of timings for components, interactions, layouts, query edits and cache hits. The job summary shows the split comparison and lists any count or size changes separately. A median time increase over 15% or any change to a tracked value, even a decrease, fails the job.
+The track check compares results from the same machine and ASV environment. If more than one pair matches, pass `--machine NAME` or `--env NAME` to `scripts/check_benchmark_tracks.py` to select one.
+
+Add the `run-benchmarks` label to a pull request to compare GitHub's test merge commit with its first parent, the tip of the base branch. This isolates the PR even when its branch is behind the base. New commits rerun the comparison while the label is present. Every Monday the same job compares `main` in `holoviz/panel` with its first-parent history from a week earlier.
+
+CI runs all `track_*` cases and a subset of timings for components, interactions, layouts, query edits and cache hits. The job summary shows the split comparison and lists any count or size changes separately. A median time increase over 15% or any change to a tracked value, even a decrease, fails the job.
 
 Cases that need an API missing from an older release (such as the chat queue in 1.11.2) show up as `n/a`. A change to a private API's signature or return value can cause an error instead. Pass `--show-stderr` to see the details.
 
