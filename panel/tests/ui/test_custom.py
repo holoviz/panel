@@ -2952,6 +2952,103 @@ def test_anywidget_child_change_cleans_up_previous_render(page):
     assert errors == []
 
 
+class AnyWidgetHandler(AnyWidgetComponent):
+
+    child = Child()
+
+    _esm = """
+    window.__log = []
+    export function render({ model, el }) {
+      let div = document.createElement('div')
+      div.className = 'target'
+      div.append(model.get_child('child'))
+      el.append(div)
+      const update = () => {
+        window.__log.push('handler')
+        div.replaceChildren(model.get_child('child'))
+      }
+      model.on('change:child', update)
+      return () => {
+        window.__log.push('cleanup')
+        model.off('change:child', update)
+        div.remove()
+        div = null
+      }
+    }"""
+
+
+def test_anywidget_child_handler_does_not_run_after_cleanup(page):
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    example = AnyWidgetHandler(child=INIT)
+
+    serve_component(page, example)
+    expect(page.locator('.target')).to_have_text(INIT)
+
+    example.child = ALT
+    expect(page.locator('.target')).to_have_text(ALT)
+    page.wait_for_timeout(300)
+    assert page.evaluate('window.__log') == ['cleanup']
+    assert errors == []
+
+
+class JSChildHandler(JSComponent):
+
+    child = Child()
+
+    _esm = """
+    export function render({ model }) {
+      const div = document.createElement('div')
+      div.className = 'target'
+      const update = () => div.replaceChildren(model.get_child('child'))
+      update()
+      model.on('child', update)
+      return div
+    }"""
+
+
+def test_js_child_handler_does_not_take_child_from_new_render(page):
+    example = JSChildHandler(child=INIT)
+
+    serve_component(page, example)
+    expect(page.locator('.target')).to_have_text(INIT)
+
+    for text in (ALT, INIT):
+        example.child = text
+        expect(page.locator('.target')).to_have_text(text)
+
+
+class AnyWidgetReturnsElement(AnyWidgetComponent):
+
+    child = Child()
+
+    _esm = """
+    export function render({ model, el }) {
+      const div = document.createElement('div')
+      div.className = 'target'
+      div.append(model.get_child('child'))
+      el.append(div)
+      return div
+    }"""
+
+
+def test_anywidget_render_returning_element_is_not_called(page):
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    example = AnyWidgetReturnsElement(child=INIT)
+    layout = Column(example)
+
+    serve_component(page, layout)
+    expect(page.locator('.target')).to_have_text(INIT)
+
+    example.child = ALT
+    expect(page.locator('.target')).to_have_text(ALT)
+    layout.clear()
+    expect(page.locator('.target')).to_have_count(0)
+    page.wait_for_timeout(300)
+    assert errors == []
+
+
 class AnyWidgetGated(AnyWidgetComponent):
 
     child = Child()
@@ -2976,6 +3073,23 @@ class AnyWidgetGated(AnyWidgetComponent):
 class AnyWidgetUnusedChild(AnyWidgetGated):
 
     _esm = AnyWidgetGated._esm.replace("model.get_child('child')", "'ready'")
+
+
+class AnyWidgetSyncFailure(AnyWidgetComponent):
+
+    child = Child()
+
+    _esm = """
+    window.__renders = 0
+    export function render({ model, el }) {
+      const div = document.createElement('div')
+      div.className = 'target'
+      div.append(model.get_child('child'))
+      el.append(div)
+      if (++window.__renders === 1) {
+        throw new Error('render failed')
+      }
+    }"""
 
 
 def change_child_during_render(page, example):
@@ -3011,6 +3125,17 @@ def test_anywidget_child_change_renders_again_after_failed_render(page):
 
     expect(page.locator('.target')).to_have_text(ALT)
     expect(page.locator('.target')).to_have_count(1)
+
+
+def test_anywidget_child_change_renders_again_after_failed_sync_render(page):
+    example = AnyWidgetSyncFailure(child=INIT)
+
+    with page.expect_event('pageerror'):
+        serve_component(page, example, wait=False)
+    for text in (ALT, INIT):
+        example.child = text
+        expect(page.locator('.target')).to_have_text(text)
+        expect(page.locator('.target')).to_have_count(1)
 
 
 @pytest.mark.parametrize('remove', [False, True])

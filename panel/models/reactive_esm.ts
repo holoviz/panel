@@ -1016,6 +1016,10 @@ export class ReactiveESM extends HTMLBox {
         // The view connected `update_children` to this signal before any
         // watcher, so the pass handling this change is already queued.
         await view._update_children_chain
+        if (!this._esm_watchers.get(prop)?.includes(watcher)) {
+          view._stale_children = true
+          return
+        }
         if (this.render_policy !== "manual") {
           children_cb()
           return
