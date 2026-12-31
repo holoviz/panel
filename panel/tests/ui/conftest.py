@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import pytest
 
+from panel.config import config
 from panel.io.resources import BUNDLE_DIR
 from panel.tests import util
 from panel.tests.ui.build_esm import NPM_CACHE, ROOT as ESM_ROOT
@@ -29,6 +30,12 @@ def expect_timeout():
     except ImportError:
         return
     expect.set_options(timeout=util.WAIT_TIMEOUT)
+
+
+@pytest.fixture(autouse=True, scope='session')
+def resource_timeout():
+    if util.CI:
+        config.resource_timeout = util.WAIT_TIMEOUT
 
 
 @pytest.fixture
