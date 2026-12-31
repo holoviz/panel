@@ -120,20 +120,15 @@ async function render_anywidget(view: AnyWidgetComponentView): Promise<void> {
     return
   }
   const props = {view, model: view.adapter, data: view.model.data, el: view.container}
-  void view.destroyer?.()
-  view.destroyer = null
   view._event_handlers = []
-  const rendering = view._rendering = Promise.resolve(view.render_fn!(props)).then((cleanup) => {
+  view._rendering = Promise.resolve(view.render_fn!(props)).then((cleanup) => {
     const destroyer = async () => cleanup?.(props)
     if (view.is_destroyed || render_id !== view._render_id) {
       void destroyer()
     } else {
+      view._rendering = null
       view.destroyer = destroyer
       view.after_rendered()
-    }
-  }).finally(() => {
-    if (view._rendering === rendering) {
-      view._rendering = null
     }
   })
 }
@@ -152,19 +147,23 @@ export class AnyWidgetComponentView extends ReactiveESMView {
     this.adapter = new AnyWidgetAdapter(this)
   }
 
+  override render_esm(): void {
+    this._render_id++
+    void this.destroyer?.()
+    this.destroyer = null
+    super.render_esm()
+  }
+
   override remove(): void {
     super.remove()
     void this.destroyer?.()
   }
 
   protected override async _update_children_pass(): Promise<void> {
-    if (this._rendering != null) {
-      // The render may still ask for the new children, but must not overlap the next one.
-      if (discard_if_removed(this, await this.build_child_views())) {
-        return
-      }
+    // The render may still ask for the new children, but must not overlap the next one.
+    if (this._rendering != null && !discard_if_removed(this, await this.build_child_views())) {
       await this._rendering?.catch(() => {})
-      this._stale_children = true
+      this._stale_children = this.accessed_children.length > 0
     }
     return super._update_children_pass()
   }

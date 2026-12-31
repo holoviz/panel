@@ -2909,7 +2909,7 @@ class AnyWidgetRerender(AnyWidgetComponent):
       div.append(model.get_child('child'))
       return () => {
         window.__log.push('cleanup')
-        el.replaceChildren()
+        el.removeChild(div)
       }
     }
     """
@@ -2932,6 +2932,8 @@ def test_anywidget_children_rapid_changes_render_once(page, component):
 
 
 def test_anywidget_child_change_cleans_up_previous_render(page):
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
     example = AnyWidgetRerender(child=INIT)
     layout = Column(example)
 
@@ -2947,6 +2949,68 @@ def test_anywidget_child_change_cleans_up_previous_render(page):
     layout.clear()
     expect(page.locator('.target')).to_have_count(0)
     wait_until(lambda: page.evaluate('window.__log') == ['cleanup', 'msg', 'cleanup'], page)
+    assert errors == []
+
+
+class AnyWidgetGated(AnyWidgetComponent):
+
+    child = Child()
+
+    _esm = """
+    window.__renders = 0
+    export async function render({ model, el }) {
+      const first = ++window.__renders === 1
+      if (first) {
+        await new Promise((resolve) => { window.openRender = resolve })
+      }
+      const div = document.createElement('div')
+      div.className = 'target'
+      div.append(model.get_child('child'))
+      el.append(div)
+      if (first && window.__fail) {
+        throw new Error('render failed')
+      }
+    }"""
+
+
+class AnyWidgetUnusedChild(AnyWidgetGated):
+
+    _esm = AnyWidgetGated._esm.replace("model.get_child('child')", "'ready'")
+
+
+def change_child_during_render(page, example):
+    serve_component(page, example, wait=False)
+    page.wait_for_function("typeof window.openRender === 'function'")
+    doc = next(iter(example._documents))
+    doc.add_next_tick_callback(lambda: setattr(example, 'child', ALT))
+    page.wait_for_function("""(text) => [...Bokeh.documents[0].all_models].some(
+      (m) => typeof m.text === 'string' && m.text.includes(text)
+    )""", arg=ALT)
+    page.evaluate('() => window.openRender()')
+
+
+def test_anywidget_unused_child_change_during_async_render_renders_once(page):
+    example = AnyWidgetUnusedChild(child=INIT)
+
+    change_child_during_render(page, example)
+
+    expect(page.locator('.target')).to_have_text('ready')
+    page.wait_for_timeout(300)
+    assert page.evaluate('window.__renders') == 1
+
+
+def test_anywidget_child_change_renders_again_after_failed_render(page):
+    page.add_init_script('window.__fail = true')
+    example = AnyWidgetGated(child=INIT)
+
+    serve_component(page, example, wait=False)
+    page.wait_for_function("typeof window.openRender === 'function'")
+    with page.expect_event('pageerror'):
+        page.evaluate('() => window.openRender()')
+    example.child = ALT
+
+    expect(page.locator('.target')).to_have_text(ALT)
+    expect(page.locator('.target')).to_have_count(1)
 
 
 @pytest.mark.parametrize('remove', [False, True])
