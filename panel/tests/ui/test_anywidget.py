@@ -1,0 +1,579 @@
+import asyncio
+
+import param
+import pytest
+
+pytest.importorskip("playwright")
+
+from bokeh.models import Button as BkButton, CustomJS
+from playwright.sync_api import expect
+
+from panel.custom import AnyWidgetComponent
+from panel.layout import Column, Row
+from panel.pane import Bokeh, Markdown
+from panel.tests.util import serve_component, wait_until
+
+pytestmark = [pytest.mark.ui, pytest.mark.usefixtures('esm_modules')]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def set_expect_timeout():
+    timeout = expect._timeout
+    expect.set_options(timeout=30_000)
+    try:
+        yield
+    finally:
+        expect.set_options(timeout=timeout)
+
+
+def mark_command(fn):
+    fn._anywidget_command = True
+    return fn
+
+
+def test_anywidget_binary_roundtrip_and_send_forms(page):
+    class BinaryWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          initialize({ model }) {
+            const initBuf = new Uint8Array([9, 8, 7]).buffer
+            model.send({ from: "initialize" }, undefined, [initBuf])
+          },
+          render({ model, el }) {
+            const out = document.createElement("pre")
+            out.id = "received"
+            const received = []
+            model.on("msg:custom", (content, buffers) => {
+              const ok = Array.isArray(buffers) && buffers.every((b) => b instanceof DataView)
+              received.push({
+                content,
+                ok,
+                bytes: buffers.map((dv) => Array.from(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength))),
+              })
+              out.textContent = JSON.stringify(received)
+            })
+
+            const btn = document.createElement("button")
+            btn.id = "send-btn"
+            btn.onclick = () => {
+              const backing = new Uint8Array([10, 11, 12, 13, 14, 15, 16, 17])
+              const slicedTyped = new Uint8Array(backing.buffer, 3, 4)
+              const slicedView = new DataView(backing.buffer, 1, 3)
+              const rawBuf = new Uint8Array([99, 100]).buffer
+              model.send({ from: "render-plain" })
+              model.send({ from: "render-3arg" }, undefined, [rawBuf, slicedTyped, slicedView])
+              model.send({ from: "render-2arg" }, { buffers: [slicedTyped] })
+            }
+            el.append(btn, out)
+          },
+        }
+        """
+
+    comp = BinaryWidget()
+    one_arg, two_arg = [], []
+    comp.on_msg(lambda msg: one_arg.append(msg))
+    comp.on_msg(lambda msg, bufs: two_arg.append((msg, bufs)))
+
+    serve_component(page, comp)
+
+    wait_until(lambda: len(two_arg) >= 1, page)
+    assert two_arg[0] == ({"from": "initialize"}, [b"\x09\x08\x07"])
+    assert one_arg[0] == {"from": "initialize"}
+
+    page.locator("#send-btn").click()
+
+    wait_until(lambda: len(two_arg) == 4, page)
+    assert one_arg[1:] == [
+        {"from": "render-plain"},
+        {"from": "render-3arg"},
+        {"from": "render-2arg"},
+    ]
+    assert two_arg[1] == ({"from": "render-plain"}, [])
+    assert two_arg[2] == (
+        {"from": "render-3arg"},
+        [bytes([99, 100]), bytes([13, 14, 15, 16]), bytes([11, 12, 13])],
+    )
+    assert two_arg[3] == ({"from": "render-2arg"}, [bytes([13, 14, 15, 16])])
+
+    comp.send({"reply": "plain"})
+    comp.send({"reply": "bin"}, buffers=[b"\x01\x02", memoryview(b"\x00\x0a\x0b\x0c\x00")[1:4]])
+
+    expect(page.locator("#received")).to_have_text(
+        '[{"content":{"reply":"plain"},"ok":true,"bytes":[]},'
+        '{"content":{"reply":"bin"},"ok":true,"bytes":[[1,2],[10,11,12]]}]'
+    )
+
+
+def test_anywidget_initialize_msg_two_views_and_view_removal(page):
+    class SharedMsgWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          initialize({ model }) {
+            window.__init_msgs = []
+            model.on("msg:custom", (content, buffers) => {
+              window.__init_msgs.push([content, buffers.length])
+            })
+          },
+          render({ model, el }) {
+            window.__render_msgs = window.__render_msgs || []
+            const idx = window.__view_seq = (window.__view_seq || 0) + 1
+            const box = document.createElement("div")
+            box.className = "aw-view"
+            box.textContent = `view-${idx}`
+            model.on("msg:custom", (content) => {
+              window.__render_msgs.push([idx, content])
+            })
+            el.append(box)
+          },
+        }
+        """
+
+    comp = SharedMsgWidget()
+    layout = Row(Column(comp), Column(comp))
+
+    serve_component(page, layout)
+    expect(page.locator(".aw-view")).to_have_count(2)
+
+    comp.send({"seq": 1}, buffers=[b"ab"])
+
+    wait_until(lambda: page.evaluate("window.__render_msgs.length") == 2, page)
+    assert page.evaluate("window.__init_msgs") == [[{"seq": 1}, 1]]
+    assert sorted(page.evaluate("window.__render_msgs")) == [[1, {"seq": 1}], [2, {"seq": 1}]]
+
+    # Remove only one view on the browser side by replacing one Column while keeping the model alive.
+    layout[1] = Markdown("gone")
+    expect(page.locator(".aw-view")).to_have_count(1)
+
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    wait_until(
+        lambda: page.evaluate(f"Bokeh.documents[0].get_model_by_id('{model_id}')._msg_handlers.size") == 2,
+        page,
+    )
+
+    # Dispatch another ESMEvent directly to verify the removed view's handler is gone
+    # and the initialize handler still runs once.
+    page.evaluate(f"""() => {{
+      const m = Bokeh.documents[0].get_model_by_id('{model_id}')
+      m._dispatch_esm_event({{data: {{seq: 2}}, buffers: undefined}})
+    }}""")
+    assert page.evaluate("window.__init_msgs") == [[{"seq": 1}, 1], [{"seq": 2}, 0]]
+    assert len(page.evaluate("window.__render_msgs")) == 3
+
+
+def test_anywidget_initialize_without_view_and_destroy_cleanup(page):
+    class HeadlessWidget(AnyWidgetComponent):
+        value = param.Integer(default=0)
+
+        _esm = """
+        export default {
+          initialize({ model, signal }) {
+            window.__headless_msgs = []
+            window.__headless_changes = []
+            window.__headless_aborted = false
+            window.__headless_cleaned = false
+            signal.addEventListener("abort", () => { window.__headless_aborted = true })
+            model.on("msg:custom", (msg, bufs) => {
+              window.__headless_msgs.push([msg, bufs.length])
+            })
+            model.on("change:value", () => {
+              window.__headless_changes.push(model.get("value"))
+            })
+            return () => { window.__headless_cleaned = true }
+          },
+          render({ el }) {
+            window.__headless_rendered = true
+            el.textContent = "should not render"
+          },
+        }
+        """
+
+    comp = HeadlessWidget()
+
+    from panel.io.state import state
+
+    def served_app():
+        doc = state.curdoc
+        model = comp.get_root(doc)
+        # Attach the Bokeh model via CustomJS args so it initializes in the
+        # browser with no view at all.
+        host = BkButton(label="host")
+        host.js_on_click(CustomJS(args={"w": model}, code=""))
+        return Bokeh(host)
+
+    serve_component(page, served_app)
+    expect(page.locator("button")).to_have_text("host")
+
+    wait_until(lambda: page.evaluate("Array.isArray(window.__headless_msgs)"), page)
+    assert page.evaluate("window.__headless_rendered === undefined")
+
+    # Test change:<name> and msg:custom with zero views.
+    comp.value = 5
+    wait_until(lambda: page.evaluate("window.__headless_changes") == [5], page)
+
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    page.evaluate(f"""() => {{
+      const m = Bokeh.documents[0].get_model_by_id('{model_id}')
+      m._dispatch_esm_event({{data: {{hello: true}}, buffers: [new Uint8Array([42]).buffer]}})
+    }}""")
+    assert page.evaluate("window.__headless_msgs") == [[{"hello": True}, 1]]
+
+    # Destroying the model must abort signal, run cleanup, and disconnect watchers.
+    page.evaluate(f"Bokeh.documents[0].get_model_by_id('{model_id}').destroy()")
+    wait_until(lambda: page.evaluate("window.__headless_cleaned === true"), page)
+    assert page.evaluate("window.__headless_aborted === true")
+
+    comp.value = 9
+    page.evaluate(f"""() => {{
+      const m = Bokeh.documents[0].get_model_by_id('{model_id}')
+      if (m) m.data.setv({{value: 10}})
+    }}""")
+    assert page.evaluate("window.__headless_changes") == [5]
+
+
+def test_anywidget_early_messages_queued_while_esm_held_back(page):
+    class SlowEsmWidget(AnyWidgetComponent):
+        _importmap = {
+            "imports": {
+                "slow-dep": "https://panel-test.invalid/slow-anywidget-dep.js",
+            }
+        }
+        _esm = """
+        import { READY } from "slow-dep"
+        export default {
+          initialize({ model }) {
+            window.__early_init = []
+            model.on("msg:custom", (content, buffers) => {
+              window.__early_init.push({
+                ready: READY,
+                content,
+                bytes: buffers.map((dv) => Array.from(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength))),
+              })
+            })
+          },
+          render({ model, el }) {
+            window.__early_renders = window.__early_renders || []
+            const idx = window.__early_renders.length
+            const log = []
+            window.__early_renders.push(log)
+            model.on("msg:custom", (content, buffers) => {
+              log.push({
+                content,
+                bytes: buffers.map((dv) => Array.from(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength))),
+              })
+            })
+            const div = document.createElement("div")
+            div.className = "slow-ready"
+            div.textContent = `view-${idx}`
+            el.append(div)
+          },
+        }
+        """
+
+    comp = SlowEsmWidget()
+    layout = Column(comp)
+    held = []
+
+    def hold_dep(route):
+        held.append(route)
+
+    page.route("**/slow-anywidget-dep.js", hold_dep)
+    serve_component(page, layout, wait=False)
+
+    # Wait until the browser has created the model and started fetching the ESM dep.
+    wait_until(lambda: len(held) == 1, page)
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+
+    comp.send({"seq": 1}, buffers=[b"\x01\x02"])
+    comp.send({"seq": 2})
+
+    wait_until(
+        lambda: page.evaluate(f"Bokeh.documents[0].get_model_by_id('{model_id}')._pending_msgs?.length") == 2,
+        page,
+    )
+
+    held[0].fulfill(body="export const READY = true;", content_type="application/javascript")
+    expect(page.locator(".slow-ready")).to_have_text("view-0")
+
+    expected_init = [
+        {"ready": True, "content": {"seq": 1}, "bytes": [[1, 2]]},
+        {"ready": True, "content": {"seq": 2}, "bytes": []},
+    ]
+    expected_render = [
+        {"content": {"seq": 1}, "bytes": [[1, 2]]},
+        {"content": {"seq": 2}, "bytes": []},
+    ]
+    wait_until(lambda: page.evaluate("window.__early_renders[0].length") == 2, page)
+    assert page.evaluate("window.__early_init") == expected_init
+    assert page.evaluate("window.__early_renders[0]") == expected_render
+    # Queue must be dropped after the first render.
+    assert page.evaluate(f"Bokeh.documents[0].get_model_by_id('{model_id}')._pending_msgs === null")
+
+    # A second view added later must not receive the old queued messages.
+    layout.append(Column(comp))
+    expect(page.locator(".slow-ready")).to_have_count(2)
+    assert page.evaluate("window.__early_renders[1]") == []
+
+
+def test_anywidget_early_queue_is_bounded(page):
+    class BoundedWidget(AnyWidgetComponent):
+        _importmap = {
+            "imports": {
+                "bounded-dep": "https://panel-test.invalid/bounded-dep.js",
+            }
+        }
+        _esm = """
+        import { OK } from "bounded-dep"
+        export default {
+          render({ model, el }) {
+            window.__bounded = []
+            model.on("msg:custom", (content) => window.__bounded.push(content.i))
+            const d = document.createElement("div")
+            d.className = "bounded-ready"
+            d.textContent = String(OK)
+            el.append(d)
+          },
+        }
+        """
+
+    comp = BoundedWidget()
+    held = []
+    page.route("**/bounded-dep.js", lambda route: held.append(route))
+    serve_component(page, comp, wait=False)
+
+    wait_until(lambda: len(held) == 1, page)
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+
+    for i in range(70):
+        comp.send({"i": i})
+
+    wait_until(
+        lambda: page.evaluate(f"Bokeh.documents[0].get_model_by_id('{model_id}')._pending_msgs?.at(-1)?.content.i") == 69,
+        page,
+    )
+    assert page.evaluate(f"Bokeh.documents[0].get_model_by_id('{model_id}')._pending_msgs.length") == 64
+
+    held[0].fulfill(body="export const OK = true;", content_type="application/javascript")
+    expect(page.locator(".bounded-ready")).to_have_text("true")
+    wait_until(lambda: page.evaluate("window.__bounded.length") == 64, page)
+    assert page.evaluate("window.__bounded") == list(range(6, 70))
+
+
+def test_anywidget_change_coalescing_and_backbone_on_off(page):
+    class ChangeWidget(AnyWidgetComponent):
+        a = param.Integer(default=0)
+        b = param.Integer(default=0)
+
+        _esm = """
+        export default {
+          render({ model, el }) {
+            window.__state = { change: 0, multi: [], msg: 0 }
+            const onChange = () => { window.__state.change += 1 }
+            const onMulti = () => { window.__state.multi.push([model.get("a"), model.get("b")]) }
+            const onMsg = () => { window.__state.msg += 1 }
+            model.on("change", onChange)
+            model.on("change:a change:b", onMulti)
+            model.on("msg:custom", onMsg)
+
+            const mkBtn = (id, fn) => {
+              const b = document.createElement("button")
+              b.id = id
+              b.onclick = fn
+              el.append(b)
+            }
+            mkBtn("save-two", () => {
+              model.set("a", 1)
+              model.set("b", 2)
+              model.save_changes()
+            })
+            mkBtn("off-a", () => model.off("change:a"))
+            mkBtn("off-msg", () => model.off("msg:custom"))
+            mkBtn("off-all", () => model.off())
+          },
+        }
+        """
+
+    comp = ChangeWidget()
+    serve_component(page, comp)
+    expect(page.locator("#save-two")).to_have_count(1)
+
+    # Single save_changes updating two properties -> generic "change" fires once.
+    page.locator("#save-two").click()
+    wait_until(lambda: comp.a == 1 and comp.b == 2, page)
+    assert page.evaluate("window.__state.change") == 1
+    assert len(page.evaluate("window.__state.multi")) == 2
+
+    # Batched update from Python updating two properties -> generic "change" fires once.
+    comp.param.update(a=3, b=4)
+    wait_until(lambda: page.evaluate("window.__state.change") == 2, page)
+    assert len(page.evaluate("window.__state.multi")) == 4
+
+    # off("change:a") without callback removes only change:a; change:b still fires.
+    page.locator("#off-a").click()
+    comp.a = 5
+    wait_until(lambda: page.evaluate("window.__state.change") == 3, page)
+    assert len(page.evaluate("window.__state.multi")) == 4
+    comp.b = 6
+    wait_until(lambda: len(page.evaluate("window.__state.multi")) == 5, page)
+    assert page.evaluate("window.__state.change") == 4
+
+    # off("msg:custom") without callback removes msg:custom handlers.
+    comp.send({"ping": 1})
+    wait_until(lambda: page.evaluate("window.__state.msg") == 1, page)
+    page.locator("#off-msg").click()
+    comp.send({"ping": 2})
+    comp.b = 7
+    wait_until(lambda: page.evaluate("window.__state.change") == 5, page)
+    assert page.evaluate("window.__state.msg") == 1
+
+    # off() without args removes all remaining handlers.
+    page.locator("#off-all").click()
+    comp.param.update(a=8, b=9)
+    wait_until(
+        lambda: page.evaluate(
+            f"Bokeh.documents[0].get_model_by_id('{next(iter(comp._models.values()))[0].ref['id']}').data.a"
+        ) == 8,
+        page,
+    )
+    assert page.evaluate("window.__state.change") == 5
+    assert len(page.evaluate("window.__state.multi")) == 6
+
+
+def test_anywidget_render_cleanup_async_signal_and_handler_removal(page):
+    class CleanupWidget(AnyWidgetComponent):
+        value = param.Integer(default=0)
+        mode = param.String(default="sync")
+
+        _esm = """
+        export default {
+          render({ model, el, signal }) {
+            const mode = model.get("mode")
+            window.__cleanup = { aborted: false, done: false, changes: 0, msgs: 0 }
+            signal.addEventListener("abort", () => { window.__cleanup.aborted = true })
+            model.on("change:value", () => { window.__cleanup.changes += 1 })
+            model.on("change", () => { window.__cleanup.changes += 10 })
+            model.on("msg:custom", () => { window.__cleanup.msgs += 1 })
+            const h = document.createElement("h1")
+            h.textContent = mode
+            el.append(h)
+            if (mode === "sync") {
+              return () => { window.__cleanup.done = true }
+            }
+            if (mode === "async") {
+              return async () => {
+                await Promise.resolve()
+                window.__cleanup.done = true
+              }
+            }
+          },
+        }
+        """
+
+    page_errors = []
+    page.on("pageerror", lambda err: page_errors.append(err))
+    for mode in ("sync", "async", "none"):
+        comp = CleanupWidget(mode=mode)
+        layout = Column(comp)
+        serve_component(page, layout)
+        expect(page.locator("h1")).to_have_text(mode)
+
+        model_id = next(iter(comp._models.values()))[0].ref['id']
+        layout[0] = Markdown("replaced")
+        expect(page.locator(".markdown")).to_have_text("replaced")
+
+        wait_until(lambda: page.evaluate("window.__cleanup.aborted === true"), page)
+        if mode in ("sync", "async"):
+            wait_until(lambda: page.evaluate("window.__cleanup.done === true"), page)
+        else:
+            assert page.evaluate("window.__cleanup.done === false")
+        assert page.evaluate(f"""() => {{
+          const m = Bokeh.documents[0].get_model_by_id('{model_id}')
+          return !m || (m._msg_handlers.size === 0 && m._change_handlers.size === 0)
+        }}""")
+        assert page_errors == []
+
+
+def test_anywidget_invoke_success_error_and_abort(page):
+    class InvokeWidget(AnyWidgetComponent):
+        @mark_command
+        def echo(self, msg, buffers):
+            return {"got": msg, "n": len(buffers)}, [b[::-1] for b in buffers]
+
+        @mark_command
+        def explode(self, msg, buffers):
+            raise ValueError("command boom")
+
+        @mark_command
+        async def slow(self, msg, buffers):
+            await asyncio.sleep(5)
+            return "too late", []
+
+        _esm = """
+        export default {
+          async initialize({ experimental }) {
+            const [res, bufs] = await experimental.invoke("echo", { init: true }, {
+              buffers: [new Uint8Array([1, 2, 3])],
+            })
+            window.__init_invoke = {
+              res,
+              buf: Array.from(new Uint8Array(bufs[0].buffer, bufs[0].byteOffset, bufs[0].byteLength)),
+            }
+          },
+          render({ el, experimental }) {
+            const out = document.createElement("pre")
+            out.id = "out"
+            const btn = document.createElement("button")
+            btn.id = "run"
+            btn.onclick = async () => {
+              const results = {}
+              const backing = new Uint8Array([0, 10, 20, 30, 40])
+              const slice = new Uint8Array(backing.buffer, 1, 3)
+              const [res, bufs] = await experimental.invoke("echo", { render: 1 }, { buffers: [slice] })
+              results.ok = {
+                res,
+                buf: Array.from(new Uint8Array(bufs[0].buffer, bufs[0].byteOffset, bufs[0].byteLength)),
+              }
+              try {
+                await experimental.invoke("explode", {})
+              } catch (e) {
+                results.error = e.message
+              }
+              const preAborted = new AbortController()
+              preAborted.abort(new Error("already aborted"))
+              try {
+                await experimental.invoke("echo", {}, { signal: preAborted.signal })
+              } catch (e) {
+                results.preAborted = e.message
+              }
+              const liveCtrl = new AbortController()
+              const slowPromise = experimental.invoke("slow", {}, { signal: liveCtrl.signal })
+              liveCtrl.abort(new Error("cancelled"))
+              try {
+                await slowPromise
+              } catch (e) {
+                results.aborted = e.message
+              }
+              out.textContent = JSON.stringify(results)
+            }
+            el.append(btn, out)
+          },
+        }
+        """
+
+    comp = InvokeWidget()
+    serve_component(page, comp)
+
+    wait_until(lambda: page.evaluate("window.__init_invoke != null"), page)
+    assert page.evaluate("window.__init_invoke") == {
+        "res": {"got": {"init": True}, "n": 1},
+        "buf": [3, 2, 1],
+    }
+
+    page.locator("#run").click()
+    expect(page.locator("#out")).not_to_be_empty()
+    results = page.locator("#out").evaluate("(el) => JSON.parse(el.textContent)")
+    assert results == {
+        "ok": {"res": {"got": {"render": 1}, "n": 1}, "buf": [30, 20, 10]},
+        "error": "ValueError: command boom",
+        "preAborted": "already aborted",
+        "aborted": "cancelled",
+    }
