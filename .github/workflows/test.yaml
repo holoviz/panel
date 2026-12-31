@@ -166,7 +166,7 @@ jobs:
               "environment": ["test-ui"],
               "suite": ["ui"],
               "include": [
-                {"os": "windows-latest", "markers": "not pyodide and not jupyter"},
+                {"os": "windows-latest", "markers": "not pyodide and not jupyter", "workers": "-n 3"},
                 {"os": "windows-latest", "environment": "test-ui", "suite": "jupyter", "markers": "jupyter and not pyodide", "workers": "-n 0"},
                 {"os": "windows-latest", "environment": "test-ui", "suite": "pyodide", "markers": "pyodide"}
               ]
