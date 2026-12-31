@@ -112,13 +112,11 @@ class AnyWidgetAdapter extends AnyWidgetModelAdapter {
   }
 }
 
-async function render_anywidget(view: AnyWidgetComponentView): Promise<void> {
-  const render_id = ++view._render_id
-  // Handlers of the previous render run first, or they would take the children back.
-  await view._update_children_chain
-  if (view.is_destroyed || render_id !== view._render_id) {
+function render_anywidget(view: AnyWidgetComponentView): void {
+  if (view.is_destroyed) {
     return
   }
+  const render_id = ++view._render_id
   const props = {view, model: view.adapter, data: view.model.data, el: view.container}
   view._event_handlers = []
   view._rendering = new Promise<any>((resolve) => resolve(view.render_fn!(props))).then((cleanup) => {

@@ -2915,8 +2915,8 @@ class AnyWidgetRerender(AnyWidgetComponent):
     """
 
 
-@pytest.mark.parametrize('component', [AnyWidgetChildren, AnyWidgetAsyncChildren])
-def test_anywidget_children_rapid_changes_render_once(page, component):
+@pytest.mark.parametrize('component', [JSChildren, AnyWidgetChildren, AnyWidgetAsyncChildren])
+def test_children_rapid_changes_render_once(page, component):
     a, b, c = Markdown('A'), Markdown('B'), Markdown('C')
     example = component(objects=[a])
 
