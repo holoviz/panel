@@ -582,7 +582,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             doc = view[2]
             is_session = doc.session_context and doc.session_context.server_context
             esm = self._render_esm(not config.autoreload, server=is_session)
-            esm = self._bundle_esm(doc, model.bundle, esm)
+            esm = self._bundle_esm(doc, model.bundle, esm, model.data)
             if esm == model.esm:
                 continue
             self._apply_update({}, {'esm': esm}, model, ref)
@@ -618,9 +618,10 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             elif (p.precedence or 0) < 0:
                 continue
             else:
-                data.append(k)
+                field = mapping.get(k, k)
+                data.append(field)
                 if isinstance(p, param.Event):
-                    events.append(k)
+                    events.append(field)
         _ESM_SPECS[cls] = spec = _ESMSpec(
             ignored, tuple(popped), tuple(data), tuple(events), tuple(children)
         )
@@ -756,7 +757,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
     ) -> Model:
         props = self._get_properties(doc)
         if 'esm' in props:
-            props['esm'] = self._bundle_esm(doc, props.get('bundle'), props['esm'])
+            props['esm'] = self._bundle_esm(doc, props.get('bundle'), props['esm'], props['data'])
         properties = drop_default_properties(self._bokeh_model, props)
         # The Bokeh model is shared across all ESM components, so the resource
         # spec has to be derived from the Panel class that declares them. It
@@ -776,7 +777,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         return model
 
     @classmethod
-    def _bundle_esm(cls, doc: Document, bundle: str | None, esm: str) -> str | ESMBundle:
+    def _bundle_esm(cls, doc: Document, bundle: str | None, esm: str, data: Model | None = None) -> str | ESMBundle:
         # Extensions can return a module URL and select URL mode after
         # super()._get_model(). Only share the actual compiled file contents.
         if bundle in (None, 'url') or not esm or esm.startswith(('https://', 'http://')):
@@ -792,15 +793,22 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         files = {}
         if issubclass(cls, _BundledJSComponent):
             for name, mime in cls._bundle_files.items():
+                if isinstance(mime, tuple):
+                    continue
                 asset = pathlib.Path(path).parent / name
                 files[name] = _inline_bundle_file(asset, mime, asset.stat().st_mtime_ns)
-        key = (esm, tuple(files.items()))
+        key = (esm, pathlib.Path(path).parent, tuple(files.items()))
         bundles = _INLINE_BUNDLES.get(doc)
         if bundles is None:
             _INLINE_BUNDLES[doc] = bundles = WeakValueDictionary()
         shared = bundles.get(key)
-        if shared is None or shared.document not in (None, doc) or shared.source != esm or shared.files != files:
+        if (
+            shared is None or shared.document not in (None, doc) or shared.source != esm or
+            not files.items() <= shared.files.items()
+        ):
             bundles[key] = shared = ESMBundle(source=esm, files=files)
+        if issubclass(cls, _BundledJSComponent):
+            cls._include_optional_files(shared, lambda flag: getattr(data, flag, False))
         return shared
 
     def _process_event(self, event: Event) -> None:
@@ -860,6 +868,8 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         prev_changing = self._changing.get(ref, [])
         try:
             with _batch_update() as outermost, hold(doc):
+                if isinstance(self, _BundledJSComponent) and isinstance(model.esm, ESMBundle):
+                    self._include_optional_files(model.esm, data_msg.get)
                 changing = []
                 # The children live on the data model, so that is what is
                 # frozen, with the resolved child models, for the document to
@@ -1037,7 +1047,8 @@ class _BundledJSComponent(JSComponent):
     __abstract = True
 
     _bundle: t.ClassVar[pathlib.Path]
-    _bundle_files: t.ClassVar[dict[str, str]] = {}
+    _bundle_files: t.ClassVar[dict[str, str | tuple[str, str]]] = {}
+    _bundle_globals: t.ClassVar[tuple[str, ...]] = ()
     _esm_css: t.ClassVar[str | tuple[str, ...] | None] = None
 
     def __init_subclass__(cls, **kwargs):
@@ -1047,6 +1058,24 @@ class _BundledJSComponent(JSComponent):
             panel_extension._bundled[bundle.name.removesuffix('.bundle.js')] = cls
 
     @classmethod
+    def _requires_bundle(cls):
+        # Relative imports and isolated globals need esbuild even in dev mode.
+        return bool(cls._bundle_files or cls._esm_shared or cls._bundle_globals)
+
+    @classmethod
+    def _include_optional_files(cls, bundle, enabled):
+        # A document shares one bundle, even if only one view needs the plugin.
+        for name, spec in cls._bundle_files.items():
+            if not isinstance(spec, tuple):
+                continue
+            mime, flag = spec
+            if enabled(flag):
+                asset = pathlib.Path(cls._bundle_path or cls._bundle).parent / name
+                url = _inline_bundle_file(asset, mime, asset.stat().st_mtime_ns)
+                if bundle.files.get(name) != url:
+                    bundle.files[name] = url
+
+    @classmethod
     def _bundle_owner(cls):
         # A subclass with its own ESM needs a matching bundle.
         return next(base for base in cls.__mro__ if '_bundle' in vars(base) or '_esm' in vars(base))
@@ -1054,14 +1083,13 @@ class _BundledJSComponent(JSComponent):
     @classmethod
     def _resolve_bundle_path(cls):
         bundle = vars(cls._bundle_owner()).get('_bundle')
-        if bundle and bundle.is_file() and (cls._bundle_files or not config.autoreload):
+        if bundle and bundle.is_file() and (cls._requires_bundle() or not config.autoreload):
             return bundle
         return None
 
     @classmethod
     def _esm_path(cls, compiled=True):
-        # Browsers cannot resolve esbuild file imports, even in dev mode.
-        if cls._bundle_files and compiled is False:
+        if cls._requires_bundle() and compiled is False:
             compiled = True
         return super()._esm_path(compiled)
 
@@ -1092,7 +1120,7 @@ class _BundledJSComponent(JSComponent):
             return ''.join(f'import "{path}"\n' for path in css) + esm
         if compiled and not server and get_resource_mode() == 'cdn':
             bundle = cls._bundle_path
-            if not bundle and state._is_pyodide and cls._bundle_files:
+            if not bundle and state._is_pyodide and cls._requires_bundle():
                 # Lite wheels omit compiled assets, but file imports still need esbuild's output.
                 bundle = vars(cls._bundle_owner()).get('_bundle')
             resources = _settings.resources(default='server')

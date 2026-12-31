@@ -53,7 +53,7 @@ dependencies = [
     'panel-material-ui >=0.16.6,<0.19',
     'markdown',
     'markdown-it-py',
-    'linkify-it-py',
+    'linkify-it-py <3',
     'mdit-py-plugins',
     'narwhals >=2',
     'requests',
@@ -199,7 +199,7 @@ unfixable = [
 "panel/tests/ui/jupyter_server_test_config.py" = ["F821"]
 "panel/compiler.py" = ["T201"]
 "panel/io/convert.py" = ["T201"]
-"panel/pane/vtk/synchronizable_*.py" = ["T201"]
+"panel/_extensions/vtk/synchronizable_*.py" = ["T201"]
 "scripts/*.py" = ["T201"]
 "hatch_build.py" = ["T201"]
 
@@ -219,7 +219,10 @@ skip = "doc/generate_modules.py,examples/reference/templates/FastGridTemplate.ip
 write-changes = true
 
 [tool.pytest.ini_options]
-markers = ["webgl: requires a working WebGL renderer"]
+markers = [
+    "pyodide: runs Python in the browser with Pyodide",
+    "webgl: requires a working WebGL renderer",
+]
 # addopts = "-v --pyargs --doctest-ignore-import-errors --color=yes"
 addopts = "--pyargs --doctest-ignore-import-errors --color=yes"
 norecursedirs = "doc .git dist build _build .ipynb_checkpoints panel/examples"
@@ -262,6 +265,8 @@ filterwarnings = [
     "ignore:The inplace keyword in DataFrame.reset_index is deprecated::bokeh.models.sources", # pandas 3.1, Bokeh calls reset_index(inplace=True) in ColumnDataSource.from_df
     "ignore:The 'convert_dates' keyword in read_json is deprecated::vega_datasets.core", # pandas 3.1, vega_datasets passes convert_dates to read_json
     # 2026-12
+    "ignore:Implicitly cleaning up <HTTPError:ResourceWarning", # A failed download otherwise fails whichever test runs when it is garbage collected
+    "ignore:unclosed file <_io.+ name='(/dev/null|nul)':ResourceWarning", # jupyter_client opens it for a kernel's output and never closes it
     "ignore:Module globals is missing a __spec__.loader:DeprecationWarning", # Python 3.15 linecache, Bokeh CodeRunner app modules have no __spec__
 ]
 
@@ -320,6 +325,7 @@ module = [
     "s3fs.*",
     "scipy.*",
     "setuptools_scm.*",
+    "shapely.*",
     "snakeviz.*",
     "streamz.*",
     "textual",

@@ -1,20 +1,19 @@
 from pathlib import Path
 from urllib.parse import urlparse
 
-import bokeh
 import pandas as pd
 import pytest
 
 pytest.importorskip("playwright")
 
-from bokeh.util.paths import bokehjs_path
 from playwright.sync_api import expect
 
 from panel.config import config
 from panel.layout import Column, Row
 from panel.pane.perspective import PERSPECTIVE_VERSION, Perspective
 from panel.tests.util import (
-    CDN_DIST_PATTERN, serve_component, serve_local_dist, wait_until,
+    CDN_DIST_PATTERN, serve_component, serve_local_bokehjs, serve_local_dist,
+    wait_until,
 )
 from panel.widgets import Button, Checkbox
 
@@ -128,10 +127,6 @@ def test_perspective_save_cdn(page, tmp_path):
             requested.add(name)
         serve_local_dist(route)
 
-    def serve_bokeh(route):
-        name = Path(urlparse(route.request.url).path).name.replace(f"-{bokeh.__version__}", "")
-        route.fulfill(path=bokehjs_path() / "js" / name)
-
     def block(route):
         blocked.append(route.request.url)
         route.abort()
@@ -139,7 +134,7 @@ def test_perspective_save_cdn(page, tmp_path):
     page.add_init_script("window.__panel_live_notebook__ = false")
     page.route("https://**", block)
     page.route(CDN_DIST_PATTERN, serve_asset)
-    page.route("https://cdn.bokeh.org/**", serve_bokeh)
+    page.route("https://cdn.bokeh.org/**", serve_local_bokehjs)
     page.goto(out.as_uri())
     wait_for_viewer(page)
     assert _view_data(page) == {"A": [1]}

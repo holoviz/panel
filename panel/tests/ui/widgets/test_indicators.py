@@ -89,24 +89,25 @@ def test_tooltip_text_updates(page):
     expect(tooltip).to_have_text("Updated")
 
 
-def _wait_for_echarts(page, timeout=30000):
-    """Wait for the ECharts JS module to be loaded on the page.
-
-    Gauge renders via ECharts. serve_component only waits for the Panel
-    websocket and networkidle, not for the ECharts module fetch. On slow
-    CI runners the canvas can appear well after networkidle, so polling
-    for `window.echarts` is the reliable readiness signal.
-    """
-    page.wait_for_function("typeof window.echarts !== 'undefined'", timeout=timeout)
-
-
 def test_gauge_renders(page):
     gauge = Gauge(label="Speed", value=75, bounds=(0, 200))
 
     serve_component(page, gauge)
 
-    _wait_for_echarts(page)
     expect(page.locator("canvas")).to_have_count(1, timeout=10000)
+
+
+def test_gauge_jscode_formatter(page):
+    pytest.importorskip('pyecharts')
+    from pyecharts.commons.utils import JsCode
+
+    formatter = JsCode('value => echarts.format.addCommas(value * 100) + " rpm"')
+    gauge = Gauge(value=25, custom_opts={'animation': False, 'detail': {'formatter': formatter}})
+    reference = Gauge(value=25, format='2,500 rpm', custom_opts={'animation': False})
+    serve_component(page, pn.Row(gauge, reference))
+    canvases = page.locator('canvas')
+    expect(canvases).to_have_count(2)
+    assert canvases.evaluate_all('nodes => nodes[0].toDataURL() === nodes[1].toDataURL()')
 
 
 def test_gauge_does_not_crash_other_widgets(page):
@@ -120,20 +121,40 @@ def test_gauge_does_not_crash_other_widgets(page):
     # The slider must render even if Gauge is on the same page
     expect(page.locator(".noUi-target")).to_have_count(1, timeout=10000)
     # Gauge canvas should also eventually render
-    _wait_for_echarts(page)
     expect(page.locator("canvas")).to_have_count(1, timeout=10000)
+
+
+@pytest.mark.parametrize(('initial', 'reset'), [
+    ({'colors': [(0.5, '#00ff00'), (1, '#ff0000')]}, {'colors': None}),
+    ({'custom_opts': {'pointer': {'width': 30}}}, {'custom_opts': {}}),
+])
+def test_gauge_clear_options(page, initial, reset):
+    """Removing color bands or pointer overrides restores the default drawing."""
+    gauge = Gauge(**initial)
+    clear = pn.widgets.Button(label='Clear')
+    clear.on_click(lambda event: gauge.param.update(**reset))
+    serve_component(page, pn.Column(clear, pn.Row(gauge, Gauge(custom_opts={'animation': False}))))
+    canvases = page.locator('canvas')
+    expect(canvases).to_have_count(2)
+    same = 'nodes => nodes[0].toDataURL() === nodes[1].toDataURL()'
+    assert not canvases.evaluate_all(same)
+    page.get_by_role('button', name='Clear').click()
+    wait_until(lambda: canvases.evaluate_all(same), page)
 
 
 def test_gauge_value_update(page):
-    gauge = Gauge(label="G", value=25, bounds=(0, 100))
+    gauge = Gauge(label="G", value=25, bounds=(0, 100), custom_opts={'animation': False})
 
-    serve_component(page, gauge)
+    button = pn.widgets.Button(label='Update')
+    button.on_click(lambda event: gauge.param.update(value=75))
+    serve_component(page, pn.Column(gauge, button))
 
-    _wait_for_echarts(page)
     expect(page.locator("canvas")).to_have_count(1, timeout=10000)
-
-    # Update value and verify no crash
-    gauge.value = 75
+    canvas = page.locator('canvas')
+    initial = canvas.evaluate('el => el.toDataURL()')
+    page.get_by_role('button', name='Update').click()
+    wait_until(lambda: gauge.value == 75, page)
+    wait_until(lambda: canvas.evaluate('el => el.toDataURL()') != initial, page)
 
     # Canvas should still be present after update
     expect(page.locator("canvas")).to_have_count(1, timeout=5000)

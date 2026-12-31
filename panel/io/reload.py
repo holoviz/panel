@@ -1,5 +1,6 @@
 import asyncio
 import fnmatch
+import importlib.util
 import logging
 import os
 import pathlib
@@ -222,6 +223,12 @@ def _reload(module_paths, changes):
         if path not in module_paths:
             continue
         module = module_paths[path]
+        if path.endswith('.py'):
+            # Timestamp-based bytecode misses same-size edits within one second.
+            try:
+                os.remove(importlib.util.cache_from_source(path))
+            except OSError:
+                pass
         if module in _local_modules and not any(m_.startswith(f'{module}.') for m_ in _modules):
             local_ = True
         else:

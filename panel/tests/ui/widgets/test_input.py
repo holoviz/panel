@@ -766,9 +766,10 @@ def test_filedropper_keyboard_upload_and_remove(page):
     serve_component(page, widget)
     browse = page.get_by_role('button', name='Browse', exact=True)
     expect(browse).to_be_visible()
-    page.keyboard.press('Tab')
-    expect(browse).to_be_focused()
+    # Playwright enables file chooser interception asynchronously.
     with page.expect_file_chooser(timeout=5000) as chooser:
+        page.keyboard.press('Tab')
+        expect(browse).to_be_focused()
         page.keyboard.press('Enter')
     chooser.value.set_files({'name': 'a.txt', 'mimeType': 'text/plain', 'buffer': b'abcd'})
     expect(page.locator('.filepond--file-status-main')).to_have_text('Upload complete', timeout=20000)
