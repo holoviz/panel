@@ -5,256 +5,32 @@ import importlib.util
 import logging
 import os
 import pathlib
-import re
 import sys
-import threading
-import time
 import types
 import warnings
 
-from contextlib import aclosing, contextmanager, suppress
+from contextlib import aclosing, contextmanager
 
 from bokeh.application.handlers import CodeHandler
 
 try:
-    from watchfiles import Change as _WatchfilesChange, awatch
+    from watchfiles import awatch
 except Exception:
-    _WatchfilesChange = None  # type: ignore
-    awatch = None  # type: ignore
-
-try:
-    from watchfiles._rust_notify import (
-        WatchfilesRustInternalError as _WatchfilesError,
-    )
-except Exception:
-    _WatchfilesError = None  # type: ignore
-
-_WATCHER_LIMIT_ERRNOS = frozenset((errno.EMFILE, errno.ENFILE, errno.ENOSPC))
-_OS_ERROR_RE = re.compile(r'\(os error (\d+)\)')
-_WATCHER_LIMIT_MESSAGES = (
-    'os file watch limit reached',
-    'maxfileswatch',
-    'too many open files',
-    'no space left on device',
-    'file table overflow',
-    'inotify watch limit',
-    'max_user_watches',
-    'max_user_instances',
-)
-_OS_ERROR_WATCH_LIMIT_MESSAGES = (
-    'os file watch limit reached',
-    'maxfileswatch',
-    'inotify watch limit',
-    'max_user_watches',
-    'max_user_instances',
-)
-
-
-def _matches_watcher_limit_message(msg: str, phrases: tuple[str, ...]) -> bool:
-    match = _OS_ERROR_RE.search(msg)
-    if match and int(match.group(1)) in _WATCHER_LIMIT_ERRNOS:
-        return True
-    lower = msg.lower()
-    return any(phrase in lower for phrase in phrases)
-
-
-def _is_watcher_limit_error(exc: BaseException) -> bool:
-    if isinstance(exc, OSError):
-        if exc.errno is not None:
-            return exc.errno in _WATCHER_LIMIT_ERRNOS
-        return _matches_watcher_limit_message(str(exc), _OS_ERROR_WATCH_LIMIT_MESSAGES)
-    if _WatchfilesError is not None and isinstance(exc, _WatchfilesError):
-        return _matches_watcher_limit_message(str(exc), _WATCHER_LIMIT_MESSAGES)
-    return False
-
-
-async def _awatch_with_fallback(
-    watcher,
-    paths,
-    stop_event: asyncio.Event,
-    on_fallback=None,
-):
-    watch_started = time.time()
-    if watcher is _poll_awatch:
-        async for changes in _poll_awatch(
-            *paths, stop_event=stop_event, watch_started=watch_started
-        ):
-            yield changes
-        return
-
-    ait = None
-    fallback = False
-    try:
-        try:
-            ait = watcher(*paths, stop_event=stop_event).__aiter__()
-        except Exception as exc:
-            if not _is_watcher_limit_error(exc):
-                raise
-            if on_fallback is not None:
-                on_fallback(exc)
-            fallback = True
-        while not fallback:
-            try:
-                changes = await ait.__anext__()
-            except StopAsyncIteration:
-                break
-            except Exception as exc:
-                if not _is_watcher_limit_error(exc):
-                    raise
-                if on_fallback is not None:
-                    on_fallback(exc)
-                fallback = True
-                break
-            yield changes
-            watch_started = time.time()
-    finally:
-        if ait is not None and hasattr(ait, 'aclose'):
-            await ait.aclose()
-
-    if fallback:
-        async for changes in _poll_awatch(
-            *paths, stop_event=stop_event, watch_started=watch_started
-        ):
-            yield changes
-
-
-_POLL_IGNORED_DIRS = frozenset((
-    '__pycache__',
-    'anaconda',
-    'anaconda2',
-    'anaconda3',
-    'dist-packages',
-    'miniconda',
-    'miniconda2',
-    'miniconda3',
-    'node_modules',
-    'pyenv',
-    'site-packages',
-    'venv',
-    'virtualenv',
-))
-
-
-def _collect_watch_files(
-    paths: tuple[pathlib.Path | str, ...],
-    cancel_event: threading.Event | None = None,
-) -> list[str]:
-    files: list[str] = []
-    seen: set[str] = set()
-    for raw_path in paths:
-        if cancel_event is not None and cancel_event.is_set():
-            return files
-        path = os.fspath(raw_path)
-        if os.path.isdir(path):
-            for root, dirnames, filenames in os.walk(path):
-                if cancel_event is not None and cancel_event.is_set():
-                    return files
-                dirnames[:] = [
-                    d for d in dirnames
-                    if not d.startswith('.') and d not in _POLL_IGNORED_DIRS
-                ]
-                for filename in filenames:
-                    if cancel_event is not None and cancel_event.is_set():
-                        return files
-                    if filename.startswith('.') or filename.endswith(('.pyc', '.pyo')):
-                        continue
-                    filepath = os.path.abspath(os.path.realpath(os.path.join(root, filename)))
-                    if filepath not in seen:
-                        seen.add(filepath)
-                        files.append(filepath)
-        else:
-            key = os.path.abspath(os.path.realpath(path))
-            if key not in seen:
-                seen.add(key)
-                files.append(path)
-    return files
-
-
-def _scan_watch_paths(
-    paths: tuple[pathlib.Path | str, ...],
-    modify_times: dict[str | os.PathLike, int | float],
-    initialized: bool,
-    watch_started: float | None = None,
-    cancel_event: threading.Event | None = None,
-) -> set[tuple[object, str]]:
-    changes: set[tuple[object, str]] = set()
-    current_files = _collect_watch_files(paths, cancel_event=cancel_event)
-    if cancel_event is not None and cancel_event.is_set():
-        return changes
-    current_set = set(current_files)
-    for path in current_files:
-        if cancel_event is not None and cancel_event.is_set():
-            return changes
-        was_tracked = path in modify_times
-        change = _check_file(path, modify_times)
-        if change == 3:
-            modify_times.pop(path, None)
-        elif not change and not was_tracked and path in modify_times:
-            if initialized:
-                change = 1
-            elif watch_started is not None and modify_times[path] > watch_started:
-                change = 2
-        if change:
-            code = _WatchfilesChange(change) if _WatchfilesChange is not None else change
-            changes.add((code, str(path)))
-    for tracked in list(modify_times):
-        if cancel_event is not None and cancel_event.is_set():
-            return changes
-        if tracked not in current_set:
-            modify_times.pop(tracked, None)
-            code = _WatchfilesChange(3) if _WatchfilesChange is not None else 3
-            changes.add((code, str(tracked)))
-    return changes
-
-
-async def _poll_awatch(
-    *paths: pathlib.Path | str,
-    stop_event: asyncio.Event | None = None,
-    poll_interval: float = 0.2,
-    watch_started: float | None = None,
-):
-    stop_event = stop_event or asyncio.Event()
-    if watch_started is None:
-        watch_started = time.time()
-    cancel_event = threading.Event()
-    modify_times: dict[str | os.PathLike, int | float] = {}
-    initialized = False
-
-    async def _forward_stop():
-        await stop_event.wait()
-        cancel_event.set()
-
-    stop_forwarder = asyncio.create_task(_forward_stop())
-    try:
+    async def awatch(  # type: ignore
+        *paths: pathlib.Path | str,
+        stop_event: asyncio.Event | None = None
+    ):
+        stop_event = stop_event or asyncio.Event()
+        modify_times: dict[str | os.PathLike, int | float] = {}
         while not stop_event.is_set():
-            # Run directory walking and stat calls off the event loop so large
-            # watched trees do not stall active server sessions.
-            changes = await asyncio.to_thread(
-                _scan_watch_paths,
-                paths,
-                modify_times,
-                initialized,
-                watch_started,
-                cancel_event,
-            )
-            initialized = True
-            if stop_event.is_set():
-                break
+            changes = set()
+            for path in paths:
+                change = _check_file(path, modify_times)
+                if change:
+                    changes.add((change, path))
             if changes:
                 yield changes
-            try:
-                await asyncio.wait_for(stop_event.wait(), timeout=poll_interval)
-            except TimeoutError:
-                pass
-    finally:
-        cancel_event.set()
-        stop_forwarder.cancel()
-        with suppress(asyncio.CancelledError):
-            await stop_forwarder
-
-
-if awatch is None:
-    awatch = _poll_awatch  # type: ignore
+            await asyncio.sleep(0.5)
 
 from ..util import fullpath
 from .state import state
@@ -341,33 +117,45 @@ def watched_modules():
         files.append(path)
     return module_paths, files
 
+def _watcher_unavailable(exc):
+    if isinstance(exc, OSError) and exc.errno is not None:
+        return exc.errno in (errno.EMFILE, errno.ENFILE, errno.ENOSPC)
+    # watchfiles wraps native startup errors and can omit errno for inotify limits.
+    message = str(exc).lower()
+    return any(reason in message for reason in (
+        'error creating recommended watcher', 'os file watch limit reached',
+        'maxfileswatch', 'too many open files',
+    ))
+
 async def async_file_watcher(stop_event=None):
     stop_event = stop_event or asyncio.Event()
-    watcher = awatch
-
-    def _on_fallback(exc):
-        nonlocal watcher
-        # Linux inotify instance/watch limits raise WatchfilesRustInternalError
-        # or an errno-less OSError (EMFILE/ENOSPC); fall back to polling instead of dying.
-        _reload_logger.warning(
-            'Native file watcher failed (%s); falling back to polling.', exc
-        )
-        watcher = _poll_awatch
-
-    while True:
-        module_paths, files = watched_modules()
+    options = {}
+    module_paths, files = watched_modules()
+    while not stop_event.is_set():
         try:
-            async with aclosing(
-                _awatch_with_fallback(watcher, files, stop_event, _on_fallback)
-            ) as stream:
-                async for changes in stream:
-                    _reload(module_paths, changes)
-                    await asyncio.sleep(1)
-                    break
+            async with aclosing(awatch(*files, stop_event=stop_event, **options)) as watcher:
+                changes = await anext(watcher, None)
         except asyncio.CancelledError:
             break
-        if stop_event.is_set():
+        except (OSError, RuntimeError, TypeError) as exc:
+            if options:
+                return
+            if not _watcher_unavailable(exc):
+                raise
+            _reload_logger.warning(
+                'Native file watcher failed (%s). The app will keep running. '
+                'Trying watchfiles polling for autoreload; if unavailable, restart '
+                'the server after edits. Raise the open file limit (ulimit -n) or '
+                'on Linux increase fs.inotify.max_user_instances or fs.inotify.max_user_watches.',
+                exc,
+            )
+            options['force_polling'] = True
+            continue
+        if changes is None:
             break
+        _reload(module_paths, changes)
+        await asyncio.sleep(1)
+        module_paths, files = watched_modules()
 
 async def setup_autoreload_watcher(stop_event=None):
     """
