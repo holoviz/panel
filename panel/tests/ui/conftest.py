@@ -22,6 +22,15 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.xdist_group('webgl'))
 
 
+@pytest.fixture(autouse=True, scope='session')
+def expect_timeout():
+    try:
+        from playwright.sync_api import expect
+    except ImportError:
+        return
+    expect.set_options(timeout=util.WAIT_TIMEOUT)
+
+
 @pytest.fixture
 def page(page):
     # Preload tests remove context routes to restore the HTTP cache.
