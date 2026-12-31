@@ -1,0 +1,332 @@
+import param
+import pytest
+
+pytest.importorskip('playwright')
+if not hasattr(getattr(param, 'Model', None), 'from_traitlets'):
+    pytest.skip('requires param.Model.from_traitlets', allow_module_level=True)
+anywidget = pytest.importorskip('anywidget')
+traitlets = pytest.importorskip('traitlets')
+
+from playwright.sync_api import expect
+
+from panel.layout import Column, Row
+from panel.pane import AnyWidget
+from panel.tests.util import serve_component, wait_until
+
+pytestmark = pytest.mark.ui
+
+COUNTER = """
+function render({ model, el }) {
+  const btn = document.createElement("button")
+  const update = () => { btn.textContent = `count is ${model.get("value")}` }
+  btn.className = "counter"
+  btn.onclick = () => {
+    model.set("value", model.get("value") + 1)
+    model.save_changes()
+  }
+  model.on("change:value", update)
+  update()
+  el.append(btn)
+}
+export default { render }
+"""
+
+
+class Counter(anywidget.AnyWidget):
+
+    _esm = COUNTER
+    _css = ".counter { color: rgb(1, 2, 3); }"
+
+    value = traitlets.Int(0, max=3).tag(sync=True)
+
+
+# Shows every trait as JSON and sets those in window.edit when it is clicked.
+SHOW = """
+const show = (key, value) => value instanceof DataView
+  ? `DataView(${new Uint8Array(value.buffer, value.byteOffset, value.byteLength)})` : value
+export default {
+  render({ model, el }) {
+    const pre = document.createElement("pre")
+    const names = model.get("_names")
+    const update = () => {
+      pre.textContent = JSON.stringify(Object.fromEntries(names.map((n) => [n, model.get(n)])), show)
+    }
+    names.forEach((n) => model.on(`change:${n}`, update))
+    pre.onclick = () => {
+      Object.entries(window.edit()).forEach(([k, v]) => model.set(k, v))
+      model.save_changes()
+    }
+    window.model = model
+    update()
+    el.append(pre)
+  }
+}
+"""
+
+
+class Clashes(anywidget.AnyWidget):
+
+    _esm = SHOW
+
+    _names = traitlets.List([
+        'name', 'tags', 'width', 'height', 'styles', 'visible', 'disabled', 'id', 'data', 'children', '_private'
+    ]).tag(sync=True)
+
+    name = traitlets.Unicode('n').tag(sync=True)
+    tags = traitlets.List(['t']).tag(sync=True)
+    width = traitlets.Int(3).tag(sync=True)
+    height = traitlets.Unicode('tall').tag(sync=True)
+    styles = traitlets.Dict({'s': 1}).tag(sync=True)
+    visible = traitlets.Bool(False).tag(sync=True)
+    disabled = traitlets.Unicode('no').tag(sync=True)
+    id = traitlets.Int(4).tag(sync=True)
+    data = traitlets.List([5]).tag(sync=True)
+    children = traitlets.Dict().tag(sync=True)
+    _private = traitlets.Int(6).tag(sync=True)
+
+
+class Binary(anywidget.AnyWidget):
+
+    _esm = SHOW
+
+    _names = traitlets.List(['plain', 'nested', 'custom']).tag(sync=True)
+
+    plain = traitlets.Bytes(b'\x01').tag(sync=True)
+    nested = traitlets.Dict({'a': [b'\x02', {'b': b'\x03'}], 1: None}).tag(sync=True)
+    custom = traitlets.List([4]).tag(
+        sync=True, to_json=lambda v, _: {'raw': bytes(v)}, from_json=lambda v, _: list(v['raw'].tobytes())
+    )
+
+
+class Messages(anywidget.AnyWidget):
+
+    _esm = """
+    const text = (bs) => bs.map((b) => new TextDecoder().decode(b)).join()
+    export default {
+      initialize({ model }) { model.send("ready") },
+      render({ model, el, experimental }) {
+        const pre = document.createElement("pre")
+        model.on("msg:custom", (msg, buffers) => {
+          if (msg.kind !== "anywidget-command-response") {
+            pre.textContent += `${JSON.stringify(msg)} ${text(buffers)};`
+          }
+        })
+        pre.onclick = async () => {
+          model.send({ a: 1 }, undefined, [new TextEncoder().encode("up")])
+          const [response, buffers] = await experimental.invoke("double", 2, { buffers: [new TextEncoder().encode("x")] })
+          pre.textContent += `${response} ${text(buffers)};`
+        }
+        pre.textContent = ">"
+        el.append(pre)
+      }
+    }
+    """
+
+    @anywidget.experimental.command
+    def double(self, msg, buffers):
+        return msg * 2, [bytes(b) * 2 for b in buffers]
+
+
+def test_anywidget_syncs_both_ways(page):
+    widget = Counter()
+    pane = AnyWidget(widget)
+    pane.component.value = 1
+
+    serve_component(page, pane)
+
+    button = page.locator('.counter')
+    expect(button).to_have_text('count is 1')
+    expect(button).to_have_css('color', 'rgb(1, 2, 3)')
+    button.click()
+    expect(button).to_have_text('count is 2')
+    wait_until(lambda: widget.value == pane.component.value == 2, page)
+    widget.value = 0
+    expect(button).to_have_text('count is 0')
+    pane.component.value = 3
+    expect(button).to_have_text('count is 3')
+
+
+def test_anywidget_rejected_edit_is_reverted(page):
+    widget = Counter(value=3)
+
+    serve_component(page, AnyWidget(widget))
+
+    button = page.locator('.counter')
+    texts = button.evaluate_handle("""(el) => {
+      const texts = []
+      new MutationObserver(() => texts.push(el.textContent)).observe(el, {childList: true})
+      return texts
+    }""")
+    button.click()
+    wait_until(lambda: texts.json_value() == ['count is 4', 'count is 3'], page)
+    assert widget.value == 3
+
+
+def test_anywidget_traits_that_clash_with_bokeh_properties(page):
+    widget = Clashes()
+    pane = AnyWidget(widget, width=321)
+
+    serve_component(page, pane)
+
+    pre = page.locator('pre')
+    expect(pre).to_have_text(
+        '{"name":"n","tags":["t"],"width":3,"height":"tall","styles":{"s":1},"visible":false,'
+        '"disabled":"no","id":4,"data":[5],"children":{},"_private":6}'
+    )
+    assert pre.locator('xpath=..').bounding_box()['width'] == 321
+    page.evaluate("""() => { window.edit = () => ({
+      name: "b", tags: [], width: 4, height: "low", styles: {t: [2]}, visible: true, disabled: "yes",
+      id: 5, data: [6], children: {c: 1}, _private: 7, unknown: 1
+    }) }""")
+    pre.click()
+    expect(pre).to_have_text(
+        '{"name":"b","tags":[],"width":4,"height":"low","styles":{"t":[2]},"visible":true,'
+        '"disabled":"yes","id":5,"data":[6],"children":{"c":1},"_private":7}'
+    )
+    wait_until(lambda: widget._private == 7, page)
+    assert (widget.name, widget.tags, widget.width, widget.height) == ('b', [], 4, 'low')
+    assert (widget.styles, widget.visible, widget.disabled) == ({'t': [2]}, True, 'yes')
+    assert (widget.id, widget.data, widget.children) == (5, [6], {'c': 1})
+    assert (pane.width, pane.visible) == (321, True)
+    pane.width = 200
+    wait_until(lambda: pre.locator('xpath=..').bounding_box()['width'] == 200, page)
+    assert page.evaluate('[model.get("width"), model.get("min_width") === undefined]') == [4, True]
+
+
+def test_anywidget_binary_traits(page):
+    widget = Binary()
+
+    serve_component(page, AnyWidget(widget))
+
+    pre = page.locator('pre')
+    expect(pre).to_have_text(
+        '{"plain":"DataView(1)","nested":{"1":null,"a":["DataView(2)",{"b":"DataView(3)"}]},'
+        '"custom":{"raw":"DataView(4)"}}'
+    )
+    assert page.evaluate('model.get("nested") === model.get("nested")')
+    page.evaluate("""() => { window.edit = () => ({
+      plain: new Uint8Array([0, 7, 8, 0]).subarray(1, 3),
+      nested: {c: [new DataView(new Uint8Array([9, 10]).buffer, 1)], d: undefined},
+      custom: {raw: new Uint8Array([11, 12]).buffer}
+    }) }""")
+    pre.click()
+    wait_until(lambda: widget.custom == [11, 12], page)
+    assert widget.plain == b'\x07\x08'
+    assert widget.nested == {'c': [b'\x0a']}
+    expect(pre).to_have_text(
+        '{"plain":"DataView(7,8)","nested":{"c":["DataView(10)"]},"custom":{"raw":"DataView(11,12)"}}'
+    )
+
+
+def test_anywidget_get_returns_unsaved_value(page):
+    widget = Clashes()
+
+    serve_component(page, AnyWidget(widget))
+
+    expect(page.locator('pre')).to_be_visible()
+    assert page.evaluate('model.set("width", 8), model.get("width")') == 8
+    assert widget.width == 3
+
+
+def test_anywidget_messages_and_commands(page):
+    widget, msgs = Messages(), []
+    widget.on_msg(lambda _, msg, buffers: msgs.append((msg, [bytes(b) for b in buffers])))
+
+    serve_component(page, AnyWidget(widget))
+
+    pre = page.locator('pre')
+    expect(pre).to_have_text('>')
+    wait_until(lambda: msgs == [('ready', [])], page)
+    widget.send({'b': 2}, buffers=[b'down'])
+    expect(pre).to_have_text('>{"b":2} down;')
+    pre.click()
+    expect(pre).to_have_text('>{"b":2} down;4 xx;')
+    assert msgs[1] == ({'a': 1}, [b'up'])
+
+
+def test_anywidget_in_two_panes(page):
+    widget = Counter()
+
+    serve_component(page, Row(AnyWidget(widget), AnyWidget(widget)))
+
+    buttons = page.locator('.counter')
+    expect(buttons).to_have_text(['count is 0'] * 2)
+    buttons.nth(0).click()
+    expect(buttons).to_have_text(['count is 1'] * 2)
+    buttons.nth(1).click()
+    expect(buttons).to_have_text(['count is 2'] * 2)
+
+
+def test_anywidget_in_two_sessions(page, context):
+    widget, panes = Counter(), []
+
+    def app():
+        panes.append(AnyWidget(widget))
+        return panes[-1]
+
+    _, port = serve_component(page, app)
+    expect(page.locator('.counter')).to_have_text('count is 0')
+    other = context.new_page()
+    other.goto(f'http://localhost:{port}')
+    expect(other.locator('.counter')).to_have_text('count is 0')
+
+    page.locator('.counter').click()
+    expect(other.locator('.counter')).to_have_text('count is 1')
+    other.locator('.counter').click()
+    expect(page.locator('.counter')).to_have_text('count is 2')
+    widget.value = 0
+    for p in (page, other):
+        expect(p.locator('.counter')).to_have_text('count is 0')
+
+
+def test_anywidget_replace_object(page):
+    widget, other = Counter(), Counter(value=3)
+    pane = AnyWidget(widget)
+
+    serve_component(page, Column(pane))
+
+    button = page.locator('.counter')
+    expect(button).to_have_text('count is 0')
+    pane.object = Clashes()
+    expect(page.locator('pre')).to_contain_text('"name":"n"')
+    expect(button).to_have_count(0)
+    pane.object = None
+    expect(page.locator('pre')).to_have_count(0)
+    pane.object = other
+    expect(button).to_have_text('count is 3')
+    widget.value = 1
+    other.value = 1
+    expect(button).to_have_text('count is 1')
+    button.click()
+    wait_until(lambda: other.value == 2, page)
+    assert widget.value == 1
+
+
+def test_anywidget_hot_reload(page):
+    widget = Counter()
+
+    serve_component(page, AnyWidget(widget))
+
+    button = page.locator('.counter')
+    expect(button).to_have_text('count is 0')
+    widget._css = '.counter { color: rgb(4, 5, 6); }'
+    expect(button).to_have_css('color', 'rgb(4, 5, 6)')
+    widget._esm = COUNTER.replace('count is', 'now at')
+    expect(button).to_have_text('now at 0')
+    button.click()
+    expect(button).to_have_text('now at 1')
+    wait_until(lambda: widget.value == 1, page)
+
+
+def test_anywidget_esm_from_url(page):
+    page.route('https://example.com/counter.js', lambda route: route.fulfill(
+        body=COUNTER, content_type='text/javascript', headers={'Access-Control-Allow-Origin': '*'}
+    ))
+
+    class Remote(anywidget.AnyWidget):
+        _esm = 'https://example.com/counter.js'
+        value = traitlets.Int(1).tag(sync=True)
+
+    serve_component(page, AnyWidget(Remote()))
+
+    expect(page.locator('.counter')).to_have_text('count is 1')

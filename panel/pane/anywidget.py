@@ -217,7 +217,10 @@ class _WidgetComponent(AnyWidgetComponent):
                 self._apply_update({}, dict(props), model, ref)
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
-        return {**super()._get_properties(doc), **self._esm_props(), 'trait_prefix': _PREFIX}
+        props = super()._get_properties(doc)
+        # The container gets this as its CSS class, where the name of the
+        # widget could match one of its own CSS rules.
+        return {**props, **self._esm_props(), 'class_name': 'AnyWidget', 'trait_prefix': _PREFIX}
 
 
 class AnyWidget(Pane):
