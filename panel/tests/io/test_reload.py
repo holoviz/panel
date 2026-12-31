@@ -113,7 +113,10 @@ async def test_reload_on_update_of_module_recorded_after_watching(server_documen
         _modules.discard('reload_recorded_module')
 
 
-async def test_reload_falls_back_to_polling_on_watcher_limit(server_document, tmp_path, monkeypatch):
+@pytest.mark.parametrize('error_kind', ['emfile', 'max_files_watch'])
+async def test_reload_falls_back_to_polling_on_watcher_limit(
+    server_document, tmp_path, monkeypatch, error_kind
+):
     import errno
 
     from panel.io import reload as reload_mod
@@ -125,12 +128,20 @@ async def test_reload_falls_back_to_polling_on_watcher_limit(server_document, tm
     app = tmp_path / 'app.py'
     app.write_text('value = 1')
 
-    err_cls = reload_mod._WatchfilesError
-    exc = (
-        err_cls('Error creating recommended watcher: Too many open files (os error 24)')
-        if err_cls is not None
-        else OSError(errno.EMFILE, 'Too many open files')
-    )
+    if error_kind == 'emfile':
+        err_cls = reload_mod._WatchfilesError
+        exc = (
+            err_cls('Error creating recommended watcher: Too many open files (os error 24)')
+            if err_cls is not None
+            else OSError(errno.EMFILE, 'Too many open files')
+        )
+    else:
+        # watchfiles raises an errno-less OSError when inotify_add_watch hits ENOSPC.
+        exc = OSError(
+            f'OS file watch limit reached. about ["{app}"] '
+            f'(Error {{ kind: MaxFilesWatch, paths: ["{app}"] }})'
+        )
+        assert exc.errno is None
 
     async def failing_awatch(*paths, stop_event=None):
         raise exc
@@ -205,7 +216,10 @@ async def test_reload_propagates_callback_oserror_without_fallback(server_docume
         _watched_files.discard(str(app))
 
 
-async def test_reload_propagates_unrelated_watcher_error(server_document, tmp_path, monkeypatch):
+@pytest.mark.parametrize('error_kind', ['watchfiles_error', 'errno_less_oserror'])
+async def test_reload_propagates_unrelated_watcher_error(
+    server_document, tmp_path, monkeypatch, error_kind
+):
     import errno
 
     from panel.io import reload as reload_mod
@@ -213,12 +227,16 @@ async def test_reload_propagates_unrelated_watcher_error(server_document, tmp_pa
     app = tmp_path / 'app.py'
     app.write_text('value = 1')
 
-    err_cls = reload_mod._WatchfilesError
-    exc = (
-        err_cls('error in underlying watcher: permission denied')
-        if err_cls is not None
-        else OSError(errno.EACCES, 'Permission denied')
-    )
+    if error_kind == 'watchfiles_error':
+        err_cls = reload_mod._WatchfilesError
+        exc = (
+            err_cls('error in underlying watcher: permission denied')
+            if err_cls is not None
+            else OSError(errno.EACCES, 'Permission denied')
+        )
+    else:
+        exc = OSError('error watching path: permission denied')
+        assert exc.errno is None
 
     async def failing_awatch(*paths, stop_event=None):
         raise exc
@@ -226,7 +244,7 @@ async def test_reload_propagates_unrelated_watcher_error(server_document, tmp_pa
 
     polled = False
 
-    async def unexpected_poll(*paths, stop_event=None, poll_interval=0.2):
+    async def unexpected_poll(*paths, stop_event=None, poll_interval=0.2, **kwargs):
         nonlocal polled
         polled = True
         yield set()
@@ -301,86 +319,59 @@ async def test_reload_directory_falls_back_to_polling_on_watcher_limit(server_do
         _watched_files.discard(str(app_dir))
 
 
-async def test_reload_falls_back_to_polling_on_max_files_watch_oserror(server_document, tmp_path, monkeypatch):
+def test_scan_watch_paths_tracks_add_modify_delete_recreate(tmp_path):
     from panel.io import reload as reload_mod
 
-    location = Location()
-    state._locations[server_document] = location
-    state._loaded[server_document] = True
+    def _code(value):
+        return reload_mod._WatchfilesChange(value) if reload_mod._WatchfilesChange is not None else value
 
-    app = tmp_path / 'app.py'
-    app.write_text('value = 1')
+    app_dir = tmp_path / 'app'
+    app_dir.mkdir()
+    main_py = app_dir / 'main.py'
+    main_py.write_text('value = 1')
+    extra_py = app_dir / 'extra.py'
+    extra_real = os.path.abspath(os.path.realpath(extra_py))
 
-    # watchfiles raises an errno-less OSError when inotify_add_watch hits ENOSPC.
-    exc = OSError(
-        f'OS file watch limit reached. about ["{app}"] '
-        f'(Error {{ kind: MaxFilesWatch, paths: ["{app}"] }})'
-    )
-    assert exc.errno is None
+    modify_times = {}
+    assert reload_mod._scan_watch_paths((str(app_dir),), modify_times, initialized=False) == set()
 
-    async def failing_awatch(*paths, stop_event=None):
-        raise exc
-        yield  # pragma: no cover
+    extra_py.write_text('x = 1')
+    assert reload_mod._scan_watch_paths((str(app_dir),), modify_times, initialized=True) == {
+        (_code(1), extra_real)
+    }
 
-    loop = asyncio.get_running_loop()
-    polled = asyncio.Event()
-    orig_check = reload_mod._check_file
+    st = extra_py.stat()
+    extra_py.write_text('x = 2')
+    os.utime(extra_py, (st.st_atime, st.st_mtime + 0.25))
+    assert reload_mod._scan_watch_paths((str(app_dir),), modify_times, initialized=True) == {
+        (_code(2), extra_real)
+    }
 
-    def tracking_check(path, modify_times):
-        res = orig_check(path, modify_times)
-        loop.call_soon_threadsafe(polled.set)
-        return res
+    extra_py.unlink()
+    assert reload_mod._scan_watch_paths((str(app_dir),), modify_times, initialized=True) == {
+        (_code(3), extra_real)
+    }
+    assert extra_real not in modify_times
 
-    monkeypatch.setattr(reload_mod, 'awatch', failing_awatch)
-    monkeypatch.setattr(reload_mod, '_check_file', tracking_check)
+    extra_py.write_text('x = 3')
+    assert reload_mod._scan_watch_paths((str(app_dir),), modify_times, initialized=True) == {
+        (_code(1), extra_real)
+    }
 
-    stop_event = asyncio.Event()
-    watch(str(app))
-    task = asyncio.create_task(reload_mod.async_file_watcher(stop_event=stop_event))
-    try:
-        await asyncio.wait_for(polled.wait(), timeout=3.0)
-        st = app.stat()
-        app.write_text('value = 2')
-        os.utime(app, (st.st_atime, st.st_mtime + 0.25))
-        await async_wait_until(lambda: location.reload, timeout=3000)
-    finally:
-        stop_event.set()
-        await task
-        _watched_files.discard(str(app))
-
-
-async def test_reload_propagates_unrelated_errno_less_oserror(server_document, tmp_path, monkeypatch):
-    from panel.io import reload as reload_mod
-
-    app = tmp_path / 'app.py'
-    app.write_text('value = 1')
-
-    exc = OSError('error watching path: permission denied')
-    assert exc.errno is None
-
-    async def failing_awatch(*paths, stop_event=None):
-        raise exc
-        yield  # pragma: no cover
-
-    polled = False
-
-    async def unexpected_poll(*paths, stop_event=None, poll_interval=0.2):
-        nonlocal polled
-        polled = True
-        yield set()
-
-    monkeypatch.setattr(reload_mod, 'awatch', failing_awatch)
-    monkeypatch.setattr(reload_mod, '_poll_awatch', unexpected_poll)
-
-    stop_event = asyncio.Event()
-    watch(str(app))
-    try:
-        with pytest.raises(OSError, match='permission denied'):
-            await reload_mod.async_file_watcher(stop_event=stop_event)
-        assert not polled
-    finally:
-        stop_event.set()
-        _watched_files.discard(str(app))
+    # Direct file path delete/recreate (change == 3 from _check_file).
+    standalone = tmp_path / 'single.py'
+    standalone.write_text('y = 1')
+    file_times = {}
+    assert reload_mod._scan_watch_paths((str(standalone),), file_times, initialized=False) == set()
+    standalone.unlink()
+    assert reload_mod._scan_watch_paths((str(standalone),), file_times, initialized=True) == {
+        (_code(3), str(standalone))
+    }
+    assert str(standalone) not in file_times
+    standalone.write_text('y = 2')
+    assert reload_mod._scan_watch_paths((str(standalone),), file_times, initialized=True) == {
+        (_code(1), str(standalone))
+    }
 
 
 async def test_poll_awatch_does_not_block_event_loop(server_document, tmp_path, monkeypatch):
