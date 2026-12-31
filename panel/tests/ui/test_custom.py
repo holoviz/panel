@@ -3070,6 +3070,45 @@ def test_child_handler_runs_once_per_change(page, component, fail):
     assert len(errors) == (3 if fail else 0)
 
 
+class ReactCountedHandler(ReactComponent):
+
+    child = Child()
+
+    _esm = """
+    window.__log = []
+    export function render({ model }) {
+      React.useEffect(() => {
+        const update = () => window.__log.push('handler')
+        model.on('child', update)
+        return () => model.off('child', update)
+      }, [])
+      return <div className="target">{model.get_child('child')}</div>
+    }"""
+
+
+class ReactChildrenPolicyHandler(ReactCountedHandler):
+
+    _render_policy = 'children'
+
+
+@pytest.mark.parametrize('component', [ReactCountedHandler, ReactChildrenPolicyHandler])
+def test_react_child_handler_runs_once_per_change(page, component):
+    example = component(child=INIT)
+
+    serve_component(page, example)
+    expect(page.locator('.target')).to_have_text(INIT)
+
+    for i, text in enumerate((ALT, INIT, ALT), 1):
+        example.child = text
+        expect(page.locator('.target')).to_have_text(text)
+        wait_until(lambda i=i: page.evaluate('window.__log.length') == i, page)
+
+    page.wait_for_timeout(300)
+    assert page.evaluate('window.__log.length') == 3
+    model_id = next(iter(example._models.values()))[0].ref['id']
+    assert page.evaluate('(id) => Bokeh.index.find_one_by_id(id)._child_handlers.length', model_id) == 0
+
+
 class JSUnusedChild(JSChild):
 
     other = Child()

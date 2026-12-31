@@ -361,6 +361,7 @@ export class ReactComponentView extends ReactiveESMView {
       }
     }
     this._update_children()
+    this._child_handlers.splice(0).forEach((handler) => void handler())
     // Removals are normally drained by the replacement child once it mounts,
     // but a child that never mounts would leak the old views, so flush any
     // that are still pending after React has had a chance to commit.
