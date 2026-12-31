@@ -697,3 +697,161 @@ def test_anywidget_minified_class_fields(page):
 
     serve_component(page, MinifiedWidget())
     expect(page.locator("h1")).to_have_text("1,2")
+
+
+@pytest.mark.parametrize("hook", ["initialize", "render"])
+def test_anywidget_request_reply_is_not_replayed(page, hook):
+    class ReplyWidget(AnyWidgetComponent):
+        _esm = """
+        const ask = async (model) => {
+          const next = () => new Promise((resolve) => {
+            const handler = (msg) => { model.off("msg:custom", handler); resolve(msg) }
+            model.on("msg:custom", handler)
+          })
+          window.__replies = []
+          for (const key of ["a", "b", "c"]) {
+            model.send(key)
+            window.__replies.push(await next())
+          }
+        }
+        export default {
+          async initialize({ model }) {
+            if ("%s" === "initialize") { await ask(model) }
+          },
+          async render({ model, el }) {
+            if ("%s" === "render") { await ask(model) }
+            el.append(Object.assign(document.createElement("h1"), { textContent: window.__replies.join() }))
+          },
+        }
+        """ % (hook, hook)
+
+    comp = ReplyWidget()
+    comp.on_msg(lambda msg: comp.send(f"re:{msg}"))
+    serve_component(page, comp)
+
+    expect(page.locator("h1")).to_have_text("re:a,re:b,re:c")
+
+
+@pytest.mark.parametrize("failure", ["async", "sync"])
+def test_anywidget_failed_render_drops_early_messages(page, failure):
+    class FailingWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          initialize({ model }) {
+            window.__init = []
+            model.on("msg:custom", (msg) => window.__init.push(msg))
+            return new Promise((resolve) => { window.__finish_init = resolve })
+          },
+          render({ model, el }) {
+            window.__renders = (window.__renders ?? 0) + 1
+            if (window.__renders === 1) {
+              const error = new Error("render failed")
+              if ("%s" === "sync") { throw error }
+              return Promise.reject(error)
+            }
+            const h = document.createElement("h1")
+            model.on("msg:custom", (msg) => { h.textContent += msg })
+            el.append(h)
+          },
+        }
+        """ % failure
+
+    comp = FailingWidget()
+    layout = Column(comp, Markdown("sibling"))
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    serve_component(page, layout)
+    expect(page.locator(".markdown")).to_have_text("sibling")
+
+    comp.send("early")
+    wait_until(lambda: page.evaluate("window.__init") == ["early"], page)
+    page.evaluate("window.__finish_init()")
+    wait_until(lambda: any("render failed" in e for e in errors), page)
+
+    layout.append(Column(comp))
+    expect(page.locator("h1")).to_have_count(1)
+    comp.send("late")
+    expect(page.locator("h1")).to_have_text("late")
+
+
+def test_anywidget_throwing_handler_does_not_stop_others(page):
+    class ThrowingWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          render({ model, el }) {
+            const h = document.createElement("h1")
+            model.on("msg:custom", () => { throw new Error("handler failed") })
+            model.on("msg:custom", (msg) => { h.textContent += msg })
+            el.append(h)
+          },
+        }
+        """
+
+    comp = ThrowingWidget()
+    errors = []
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    serve_component(page, comp)
+    expect(page.locator("h1")).to_have_count(1)
+
+    comp.send("a")
+    comp.send("b")
+    expect(page.locator("h1")).to_have_text("ab")
+    assert sum("handler failed" in e for e in errors) == 2
+
+
+def test_anywidget_view_proxy_receives_messages(page):
+    class ViewWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          render({ view, el }) {
+            const h = document.createElement("h1")
+            view.model_proxy.on("msg:custom", (msg) => { h.textContent += `proxy:${msg} ` })
+            view.on_event((msg) => { h.textContent += `view:${msg}` })
+            el.append(h)
+          },
+        }
+        """
+
+    comp = ViewWidget()
+    serve_component(page, comp)
+    expect(page.locator("h1")).to_have_count(1)
+
+    comp.send("hi")
+    expect(page.locator("h1")).to_have_text("proxy:hi view:hi")
+
+
+def test_anywidget_model_methods_can_be_destructured(page):
+    class DestructuredWidget(AnyWidgetComponent):
+        value = param.Integer(default=1)
+
+        _esm = """
+        export default {
+          initialize({ model: { on, send } }) {
+            on("msg:custom", (msg) => send(`init:${msg}`))
+          },
+          render({ model, el }) {
+            const { get, set, save_changes, send, on, off } = model
+            const h = document.createElement("h1")
+            const unused = () => { h.textContent = "not removed" }
+            on("change:value", unused)
+            off("change:value", unused)
+            on("msg:custom", (msg) => {
+              set("value", get("value") + 1)
+              save_changes()
+              send(`render:${msg}`)
+            })
+            el.append(h)
+          },
+        }
+        """
+
+    comp = DestructuredWidget()
+    received = []
+    comp.on_msg(received.append)
+    serve_component(page, comp)
+    expect(page.locator("h1")).to_have_count(1)
+
+    comp.send("hi")
+    wait_until(lambda: received == ["init:hi", "render:hi"], page)
+    wait_until(lambda: comp.value == 2, page)
+    expect(page.locator("h1")).to_have_text("")

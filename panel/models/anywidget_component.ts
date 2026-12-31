@@ -6,7 +6,7 @@ import {DataEvent, type ESMEvent, ReactiveESM, ReactiveESMView} from "./reactive
 
 type BinaryBuffer = ArrayBuffer | ArrayBufferView
 type Handler = {owner: unknown, cb: (...args: any[]) => void}
-type PendingMsg = {content: any, buffers: DataView[], seen: Set<Handler>}
+type PendingMsg = {content: any, buffers: DataView[], seen: Set<unknown>}
 type InvokeOptions = {buffers?: BinaryBuffer[], signal?: AbortSignal}
 
 const COMMAND_RESPONSE = "anywidget-command-response"
@@ -70,6 +70,9 @@ class AnyWidgetModelAdapter {
     this.model = model
     this.model_changes = {}
     this.data_changes = {}
+    for (const name of ["get", "set", "save_changes", "send", "on", "off"] as const) {
+      (this as any)[name] = this[name].bind(this)
+    }
   }
 
   get(name: any) {
@@ -205,13 +208,15 @@ function render_anywidget(view: AnyWidgetComponentView): void {
   view._controller?.abort()
   const {signal} = view._controller = new AbortController()
   const render = () => {
-    const out = view.render_fn?.({
+    new Promise((resolve) => resolve(view.render_fn?.({
       view, model: adapter, data: model.data, el: container, signal, experimental: model.experimental,
-    })
-    Promise.resolve(out).then((cleanup) => {
+    }))).then((cleanup) => {
       cleanup_on_abort(signal, cleanup, {model: adapter, el: container})
       if (!signal.aborted) {
         view.after_rendered()
+      }
+    }).finally(() => {
+      if (!signal.aborted) {
         model.deliver()
         model._pending_msgs = null
       }
@@ -298,8 +303,10 @@ export class AnyWidgetComponent extends ReactiveESM {
     this.trigger_event(new DataEvent(data, buffers?.length ? Array.from(buffers, to_array_buffer) : undefined))
   }
 
-  protected override _dispatch_esm_event({data, buffers}: ESMEvent): void {
-    const msg = {content: data as any, buffers: (buffers ?? []).map((b) => new DataView(b)), seen: new Set<Handler>()}
+  protected override _dispatch_esm_event(event: ESMEvent): void {
+    super._dispatch_esm_event(event)
+    const {data, buffers} = event
+    const msg = {content: data as any, buffers: (buffers ?? []).map((b) => new DataView(b)), seen: new Set<unknown>()}
     if (this._pending_msgs === null || msg.content?.kind === COMMAND_RESPONSE) {
       this.deliver([msg])
       return
@@ -311,10 +318,14 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   deliver(msgs: PendingMsg[] = this._pending_msgs ?? []): void {
     for (const {content, buffers, seen} of [...msgs]) {
-      for (const handler of [...this.handlers["msg:custom"]]) {
-        if (!seen.has(handler)) {
-          seen.add(handler)
-          handler.cb(content, buffers)
+      // Tracked by owner, a handler it adds later must not get old messages.
+      const handlers = [...this.handlers["msg:custom"]].filter(({owner}) => !seen.has(owner))
+      handlers.forEach(({owner}) => seen.add(owner))
+      for (const {cb} of handlers) {
+        try {
+          cb(content, buffers)
+        } catch (e) {
+          console.error("Error in msg:custom handler:", e)
         }
       }
     }
