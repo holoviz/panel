@@ -723,13 +723,15 @@ def test_component_renders_when_host_does_not_serve_extension_routes(page):
     `server` mode has to carry the CDN map, or nothing loads on a host
     that does not serve Panel's bundled extension files.
     """
+    import mimetypes
+
     from panel.io.resources import CDN_DIST, DIST_DIR
 
     def serve_dist(route):
         path = DIST_DIR / route.request.url[len(CDN_DIST):].split('?')[0]
         if path.is_file():
-            content_type = 'text/css' if path.suffix == '.css' else 'text/javascript'
-            route.fulfill(status=200, content_type=content_type, body=path.read_bytes())
+            content_type = mimetypes.guess_type(path.name)[0] or 'text/javascript'
+            route.fulfill(status=200, content_type=content_type, path=path)
         else:
             route.fulfill(status=404)
 
@@ -740,12 +742,12 @@ def test_component_renders_when_host_does_not_serve_extension_routes(page):
 
     def app():
         extension()
-        return _plotly()
+        return _katex()
 
     msgs, _ = serve_component(page, app)
 
-    expect(page.locator('.js-plotly-plot')).to_be_visible(timeout=20000)
-    assert [url for url in requests if url.startswith(f'{CDN_DIST}bundled/plotlyplot/')]
+    expect(page.locator('.katex').first).to_be_visible()
+    assert [url for url in requests if url.startswith(f'{CDN_DIST}bundled/katex/')]
 
 
 def test_library_not_loaded_until_module_exports_assigned(page):
