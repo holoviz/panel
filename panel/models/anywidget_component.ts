@@ -200,6 +200,24 @@ class AnyWidgetModelAdapter {
     this.model.send_custom(content, buffers ?? callbacks?.buffers)
   }
 
+  _watch(name: string, cb: Handler["cb"]) {
+    const {trait_prefix} = this.model
+    if (!trait_prefix) {
+      this.model.watch(this.view, name, cb)
+      return
+    }
+    // Widgets written for Jupyter can rely on the arguments Backbone passes.
+    const field = trait_prefix + name
+    this.model.watch(this.view, field, () => {
+      const value = this.get(name)
+      cb(Object.assign(Object.create(this), {changed: {[name]: value}}), value)
+    })
+    const watcher = this.model._esm_watchers.get(field)?.at(-1)
+    if (watcher) {
+      watcher.orig = cb
+    }
+  }
+
   on(events: string, cb: Handler["cb"]) {
     // An async render or initialize may get here after it was torn down.
     if (this.signal.aborted) {
@@ -207,7 +225,7 @@ class AnyWidgetModelAdapter {
     }
     for (const event of events.trim().split(/\s+/)) {
       if (event.startsWith("change:")) {
-        this.model.watch(this.view, this.model.trait_prefix + event.slice("change:".length), cb)
+        this._watch(event.slice("change:".length), cb)
       } else if (event in this.model.handlers) {
         this.model.handlers[event].add({owner: this.view, cb})
         queueMicrotask(() => this.model.deliver())

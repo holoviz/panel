@@ -330,3 +330,34 @@ def test_anywidget_esm_from_url(page):
     serve_component(page, AnyWidget(Remote()))
 
     expect(page.locator('.counter')).to_have_text('count is 1')
+
+
+def test_anywidget_change_callback_arguments(page):
+    class Arguments(anywidget.AnyWidget):
+        _esm = """
+        export default {
+          render({ model, el }) {
+            const pre = document.createElement("pre")
+            const show = (m, value) => { pre.textContent = JSON.stringify([value, m.changed, m.get("other")]) }
+            model.on("change:name", show)
+            pre.onclick = () => model.off("change:name", show)
+            pre.textContent = ">"
+            el.append(pre)
+          }
+        }
+        """
+        name = traitlets.Unicode().tag(sync=True)
+        other = traitlets.Int(1).tag(sync=True)
+
+    widget = Arguments()
+    serve_component(page, AnyWidget(widget))
+
+    pre = page.locator('pre')
+    expect(pre).to_have_text('>')
+    widget.name = 'a'
+    expect(pre).to_have_text('["a",{"name":"a"},1]')
+    pre.click()
+    widget.name = 'b'
+    widget.name = 'c'
+    page.wait_for_timeout(300)
+    expect(pre).to_have_text('["a",{"name":"a"},1]')

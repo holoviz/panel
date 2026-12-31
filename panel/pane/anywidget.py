@@ -89,9 +89,12 @@ class _WidgetLink:
     """
 
     def __init__(self, widget: t.Any) -> None:
+        names = _trait_names(widget)
+        # Fails for child widgets, which Param can't copy into the mirror.
+        _to_wire(widget.get_state(names))
         self.components: weakref.WeakSet[_WidgetComponent] = weakref.WeakSet()
         self.mirror = param.Model.from_traitlets(  # type: ignore[attr-defined]
-            widget, include=[name for name in _trait_names(widget) if not name.startswith('_')]
+            widget, include=[name for name in names if not name.startswith('_')]
         )
         ref = weakref.ref(widget)
 

@@ -357,9 +357,21 @@ def test_esm_from_file(document, comm, tmp_path):
     assert '.file {}' in model.stylesheets
 
 
-def test_child_widgets_raise():
+@pytest.mark.parametrize('nest', [
+    lambda child: child, lambda child: [child], lambda child: {'a': (child,)}
+], ids=['child', 'list', 'dict'])
+def test_child_widgets_raise(nest):
     with pytest.raises(ValueError, match='pn.pane.IPyWidget'):
-        AnyWidget(Parent(child=Counter()))
+        AnyWidget(Parent(child=nest(Counter())))
+
+
+def test_child_widgets_in_list_trait_raise():
+    class Layers(anywidget.AnyWidget):
+        _esm = ESM
+        layers = traitlets.List(traitlets.Instance(Counter)).tag(sync=True, **ipywidgets.widget_serialization)
+
+    with pytest.raises(ValueError, match='pn.pane.IPyWidget'):
+        AnyWidget(Layers(layers=[Counter()]))
 
 
 def test_child_widgets_raise_on_replace(document, comm):
