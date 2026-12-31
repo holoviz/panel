@@ -723,15 +723,12 @@ def test_component_renders_when_host_does_not_serve_extension_routes(page):
     `server` mode has to carry the CDN map, or nothing loads on a host
     that does not serve Panel's bundled extension files.
     """
-    import mimetypes
-
     from panel.io.resources import CDN_DIST, DIST_DIR
 
     def serve_dist(route):
         path = DIST_DIR / route.request.url[len(CDN_DIST):].split('?')[0]
         if path.is_file():
-            content_type = mimetypes.guess_type(path.name)[0] or 'text/javascript'
-            route.fulfill(status=200, content_type=content_type, path=path)
+            route.fulfill(status=200, path=path)
         else:
             route.fulfill(status=404)
 
