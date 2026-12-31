@@ -38,6 +38,8 @@ def drag_second_item_first(page):
     items = wait_for_stacked_items(page)
     y = items.first.bounding_box()['y']
     handle = page.locator(".muuri-handle.drag").nth(1)
+    # Muuri slides the item into place when its size changes
+    handle.element_handle().wait_for_element_state('stable')
     handle.hover(force=True)
     box = handle.bounding_box()
     page.mouse.down()
