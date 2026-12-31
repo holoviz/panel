@@ -3,6 +3,7 @@ import time
 
 from importlib.util import find_spec
 
+import param
 import pytest
 
 DOWNLOAD_ERROR = re.compile(r"HTTP Error (403|429|5)|HTTPError: (403|429|5)")
@@ -74,6 +75,11 @@ if find_spec("scipy") is None:
         "reference/panes/Audio.ipynb",
         "reference/panes/HoloViews.ipynb",
     ]
+if find_spec("anywidget") is None or not hasattr(getattr(param, "Model", None), "from_traitlets"):
+    collect_ignore_glob += [
+        "reference/panes/AnyWidget.ipynb",
+    ]
+
 if find_spec("ipyvolume") is None:
     collect_ignore_glob += [
         "reference/panes/IPyWidget.ipynb",

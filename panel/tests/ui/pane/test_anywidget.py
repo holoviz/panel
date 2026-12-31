@@ -1,3 +1,6 @@
+import gc
+import weakref
+
 import param
 import pytest
 
@@ -258,13 +261,8 @@ def test_anywidget_in_two_panes(page):
 
 
 def test_anywidget_in_two_sessions(page, context):
-    widget, panes = Counter(), []
-
-    def app():
-        panes.append(AnyWidget(widget))
-        return panes[-1]
-
-    _, port = serve_component(page, app)
+    widget = Counter()
+    _, port = serve_component(page, lambda: AnyWidget(widget))
     expect(page.locator('.counter')).to_have_text('count is 0')
     other = context.new_page()
     other.goto(f'http://localhost:{port}')
@@ -277,6 +275,31 @@ def test_anywidget_in_two_sessions(page, context):
     widget.value = 0
     for p in (page, other):
         expect(p.locator('.counter')).to_have_text('count is 0')
+
+
+def test_anywidget_closed_session_is_collected(page, context):
+    widget, refs = Counter(), []
+
+    def app():
+        pane = AnyWidget(widget)
+        refs.extend([weakref.ref(pane), weakref.ref(pane._component)])
+        return pane
+
+    _, port = serve_component(
+        page, app, unused_session_lifetime_milliseconds=100, check_unused_sessions_milliseconds=100
+    )
+    expect(page.locator('.counter')).to_have_text('count is 0')
+    page.close()
+
+    def collected():
+        gc.collect()
+        return [ref() for ref in refs] == [None] * len(refs)
+
+    other = context.new_page()
+    wait_until(collected, other)
+    widget.value = 1
+    other.goto(f'http://localhost:{port}')
+    expect(other.locator('.counter')).to_have_text('count is 1')
 
 
 def test_anywidget_replace_object(page):
@@ -300,6 +323,26 @@ def test_anywidget_replace_object(page):
     button.click()
     wait_until(lambda: other.value == 2, page)
     assert widget.value == 1
+
+
+def test_anywidget_class_newer_than_the_page(page):
+    layout = Column(AnyWidget(Counter()))
+
+    serve_component(page, layout)
+
+    expect(page.locator('.counter')).to_have_text('count is 0')
+
+    class New(anywidget.AnyWidget):
+        _esm = SHOW
+        _names = traitlets.List(['value']).tag(sync=True)
+        value = traitlets.Int(1).tag(sync=True)
+
+    layout[0].object = New()
+    expect(page.locator('pre')).to_have_text(['{"value":1}'])
+    layout.append(AnyWidget(New(value=2)))
+    expect(page.locator('pre')).to_have_text(['{"value":1}', '{"value":2}'])
+    page.reload()
+    expect(page.locator('pre')).to_have_text(['{"value":1}', '{"value":2}'])
 
 
 def test_anywidget_hot_reload(page):

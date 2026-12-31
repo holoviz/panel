@@ -2,7 +2,7 @@
 
 This guide addresses how to convert [AnyWidget](https://anywidget.dev/) widgets to custom `JSComponent` or `ReactComponent` widgets.
 
-Please note that AnyWidget widgets are [`ipywidgets`](https://ipywidgets.readthedocs.io/en/stable/) and can be used directly in Panel via the [`IPyWidgets`](../../../reference/panes/IPyWidget) pane and the `Traitlets` `@observe` API without a conversion. We recommend trying this option first. If it does not work for your use case, please consider contributing to the existing `AnyWidget` before converting it to a Panel widget.
+Please note that AnyWidget widgets are [`ipywidgets`](https://ipywidgets.readthedocs.io/en/stable/) and can be used directly in Panel via the [`IPyWidgets`](../../../reference/panes/IPyWidget) pane and the `Traitlets` `@observe` API without a conversion. The [`AnyWidget`](../../../reference/panes/AnyWidget) pane renders them without `ipywidgets_bokeh` and makes their traits available as parameters, but requires Param 2.7 and doesn't support widgets that contain other widgets. We recommend trying these options first. If they do not work for your use case, please consider contributing to the existing `AnyWidget` before converting it to a Panel widget.
 
 If you already have the ESM of an `AnyWidget` and only want to replace its Python class, use [`AnyWidgetComponent`](../../../reference/custom_components/AnyWidgetComponent.md). It runs the ESM as is, including `initialize`, `model.send`, `msg:custom` events and `experimental.invoke`, so you can skip the JavaScript steps below. Widgets that use `model.widget_manager` or contain other widgets are not supported.
 

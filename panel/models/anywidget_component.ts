@@ -201,21 +201,13 @@ class AnyWidgetModelAdapter {
   }
 
   _watch(name: string, cb: Handler["cb"]) {
-    const {trait_prefix} = this.model
-    if (!trait_prefix) {
-      this.model.watch(this.view, name, cb)
-      return
-    }
+    const field = this.model.trait_prefix + name
     // Widgets written for Jupyter can rely on the arguments Backbone passes.
-    const field = trait_prefix + name
-    this.model.watch(this.view, field, () => {
+    this.model.watch(this.view, field, !this.model.trait_prefix ? cb : () => {
       const value = this.get(name)
       cb(Object.assign(Object.create(this), {changed: {[name]: value}}), value)
     })
-    const watcher = this.model._esm_watchers.get(field)?.at(-1)
-    if (watcher) {
-      watcher.orig = cb
-    }
+    Object.assign(this.model._esm_watchers.get(field)?.at(-1) ?? {}, {orig: cb})
   }
 
   on(events: string, cb: Handler["cb"]) {

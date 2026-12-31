@@ -12,6 +12,8 @@ anywidget = pytest.importorskip('anywidget')
 traitlets = pytest.importorskip('traitlets')
 ipywidgets = pytest.importorskip('ipywidgets')
 
+from bokeh.core.serialization import Serializer
+
 import panel as pn
 
 from panel.models.esm import DataEvent
@@ -298,6 +300,27 @@ def test_same_pane_in_two_roots(document, comm):
     models = [get_model(pane, document, comm) for _ in range(2)]
     pane.object.value = 2
     assert [traits(model) for model in models] == [{'value': 2}] * 2
+
+
+def test_same_pane_twice_in_a_root_is_replaced(document, comm):
+    pane = AnyWidget(Counter())
+    root = pn.Column(pn.Row(pane), pn.Row(pane)).get_root(document, comm)
+    pane.object = Clashes()
+    models = [row.children[0] for row in root.children]
+    assert [traits(model)['width'] for model in models] == [3, 3]
+
+
+def test_definition_is_sent_to_loaded_pages_only(document, comm):
+    model = get_model(AnyWidget(Counter()), document, comm)
+    name = type(model.data).__qualified_model__
+    encoded = Serializer().encode([model._defs, model._defs])
+    assert encoded[0][0]['name'] == name
+    assert encoded[1] == [None]
+
+    document.add_root(model)
+    doc_json = document.to_json(deferred=False)
+    assert [d['name'] for d in doc_json['defs']].count(name) == 1
+    assert doc_json['roots'][0]['attributes']['_defs'] == [None]
 
 
 def test_replace_object(document, comm, sent):
