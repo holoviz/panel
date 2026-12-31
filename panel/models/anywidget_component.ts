@@ -119,9 +119,16 @@ class AnyWidgetModelAdapter {
   }
 
   _apply_changes() {
-    this.model.setv(this.model_changes)
+    const {model_changes} = this
     this.model_changes = {}
-    for (const key in this.data_changes) {
+    this.model.setv(model_changes)
+    for (const key of Object.keys(this.data_changes)) {
+      // A change handler that saves applies the remaining changes itself.
+      if (!(key in this.data_changes)) {
+        continue
+      }
+      const {[key]: value, ...remaining} = this.data_changes
+      this.data_changes = remaining
       const propPath = key.split(".")
       let targetModel: any = this.model.data
       for (let i = 0; i < propPath.length - 1; i++) {
@@ -134,12 +141,11 @@ class AnyWidgetModelAdapter {
         }
       }
       if (targetModel && targetModel.attributes && propPath[propPath.length - 1] in targetModel.attributes) {
-        targetModel.setv({[propPath[propPath.length - 1]]: this.data_changes[key]})
+        targetModel.setv({[propPath[propPath.length - 1]]: value})
       } else {
         console.warn(`Skipping '${key}': Final property '${propPath[propPath.length - 1]}' not found.`)
       }
     }
-    this.data_changes = {}
   }
 
   send(content: unknown, callbacks?: any, buffers?: BinaryBuffer[]): void {

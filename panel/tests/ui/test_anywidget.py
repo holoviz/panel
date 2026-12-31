@@ -1059,3 +1059,67 @@ def test_anywidget_rejected_initialize_skips_render(page):
     wait_until(lambda: any("no setup" in e for e in errors), page)
     # Any render would follow in a microtask of the rejection.
     assert page.evaluate("new Promise((resolve) => setTimeout(() => resolve(window.__rendered === undefined)))")
+
+
+def test_anywidget_nested_save_changes(page):
+    class NestedSaveWidget(AnyWidgetComponent):
+        a = param.Integer(default=0)
+        b = param.Integer(default=0)
+        c = param.Integer(default=0)
+
+        _esm = """
+        export default {
+          render({ model, el }) {
+            const h = document.createElement("h1")
+            let changes = 0
+            model.on("change", () => { changes += 1 })
+            model.on("change:a", () => {
+              model.set("b", 20)
+              model.set("c", 3)
+              model.save_changes()
+            })
+            const btn = document.createElement("button")
+            btn.onclick = () => {
+              model.set("a", 1)
+              model.set("b", 2)
+              model.save_changes()
+              h.textContent = `saved, ${changes} change`
+            }
+            el.append(btn, h)
+          },
+        }
+        """
+
+    comp = NestedSaveWidget()
+    serve_component(page, comp)
+
+    page.locator("button").click()
+    expect(page.locator("h1")).to_have_text("saved, 1 change")
+    wait_until(lambda: (comp.a, comp.b, comp.c) == (1, 20, 3), page)
+
+
+def test_anywidget_set_in_change_handler_is_kept_for_next_save(page):
+    class PendingSetWidget(AnyWidgetComponent):
+        a = param.Integer(default=0)
+        b = param.Integer(default=0)
+
+        _esm = """
+        export default {
+          render({ model, el }) {
+            model.on("change:a", () => model.set("b", 5))
+            const btn = document.createElement("button")
+            btn.onclick = () => {
+              model.set("a", 1)
+              model.save_changes()
+              model.save_changes()
+            }
+            el.append(btn)
+          },
+        }
+        """
+
+    comp = PendingSetWidget()
+    serve_component(page, comp)
+
+    page.locator("button").click()
+    wait_until(lambda: (comp.a, comp.b) == (1, 5), page)
