@@ -31,6 +31,7 @@ _WATCHER_LIMIT_ERRNOS = frozenset((errno.EMFILE, errno.ENFILE, errno.ENOSPC))
 _OS_ERROR_RE = re.compile(r'\(os error (\d+)\)')
 _WATCHER_LIMIT_MESSAGES = (
     'os file watch limit reached',
+    'maxfileswatch',
     'too many open files',
     'no space left on device',
     'file table overflow',
@@ -38,18 +39,30 @@ _WATCHER_LIMIT_MESSAGES = (
     'max_user_watches',
     'max_user_instances',
 )
+_OS_ERROR_WATCH_LIMIT_MESSAGES = (
+    'os file watch limit reached',
+    'maxfileswatch',
+    'inotify watch limit',
+    'max_user_watches',
+    'max_user_instances',
+)
+
+
+def _matches_watcher_limit_message(msg: str, phrases: tuple[str, ...]) -> bool:
+    match = _OS_ERROR_RE.search(msg)
+    if match and int(match.group(1)) in _WATCHER_LIMIT_ERRNOS:
+        return True
+    lower = msg.lower()
+    return any(phrase in lower for phrase in phrases)
 
 
 def _is_watcher_limit_error(exc: BaseException) -> bool:
     if isinstance(exc, OSError):
-        return exc.errno in _WATCHER_LIMIT_ERRNOS
+        if exc.errno is not None:
+            return exc.errno in _WATCHER_LIMIT_ERRNOS
+        return _matches_watcher_limit_message(str(exc), _OS_ERROR_WATCH_LIMIT_MESSAGES)
     if _WatchfilesError is not None and isinstance(exc, _WatchfilesError):
-        msg = str(exc)
-        match = _OS_ERROR_RE.search(msg)
-        if match and int(match.group(1)) in _WATCHER_LIMIT_ERRNOS:
-            return True
-        lower = msg.lower()
-        return any(phrase in lower for phrase in _WATCHER_LIMIT_MESSAGES)
+        return _matches_watcher_limit_message(str(exc), _WATCHER_LIMIT_MESSAGES)
     return False
 
 
@@ -271,7 +284,7 @@ async def async_file_watcher(stop_event=None):
     def _on_fallback(exc):
         nonlocal watcher
         # Linux inotify instance/watch limits raise WatchfilesRustInternalError
-        # (EMFILE/ENOSPC); fall back to subsecond stat polling instead of dying.
+        # or an errno-less OSError (EMFILE/ENOSPC); fall back to polling instead of dying.
         _reload_logger.warning(
             'Native file watcher failed (%s); falling back to polling.', exc
         )

@@ -350,3 +350,48 @@ async def test_watcher_propagates_handler_oserror_without_fallback(tmp_path, mon
 
     assert excinfo.value.errno == errno.ENOSPC
     assert not polled
+
+
+@pytest.mark.skipif(not import_available('watchfiles'), reason='watchfiles is not installed')
+async def test_watcher_falls_back_to_polling_on_max_files_watch_oserror(tmp_path, monkeypatch):
+    import os
+
+    import watchfiles
+
+    from panel.io import reload as reload_mod
+
+    path = tmp_path / 'bundle.js'
+    path.write_text('export default {version: 0}')
+
+    exc = OSError(
+        f'OS file watch limit reached. about ["{path}"] '
+        f'(Error {{ kind: MaxFilesWatch, paths: ["{path}"] }})'
+    )
+    assert exc.errno is None
+
+    async def failing_awatch(*paths, stop_event=None):
+        raise exc
+        yield  # pragma: no cover
+
+    polled = asyncio.Event()
+    orig_check = reload_mod._check_file
+
+    def tracking_check(p, modify_times):
+        res = orig_check(p, modify_times)
+        polled.set()
+        return res
+
+    monkeypatch.setattr(watchfiles, 'awatch', failing_awatch)
+    monkeypatch.setattr(reload_mod, '_check_file', tracking_check)
+
+    watcher = get_path_watcher(path)
+    sub = Subscriber()
+    watcher.subscribe(sub, '_update')
+
+    await asyncio.wait_for(polled.wait(), timeout=3.0)
+    st = path.stat()
+    path.write_text('export default {version: 1}')
+    os.utime(path, (st.st_atime, st.st_mtime + 0.25))
+    await asyncio.wait_for(sub.notified.wait(), timeout=3.0)
+
+    assert sub.calls >= 1

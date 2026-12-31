@@ -297,3 +297,84 @@ async def test_reload_directory_falls_back_to_polling_on_watcher_limit(server_do
         stop_event.set()
         await task
         _watched_files.discard(str(app_dir))
+
+
+async def test_reload_falls_back_to_polling_on_max_files_watch_oserror(server_document, tmp_path, monkeypatch):
+    from panel.io import reload as reload_mod
+
+    location = Location()
+    state._locations[server_document] = location
+    state._loaded[server_document] = True
+
+    app = tmp_path / 'app.py'
+    app.write_text('value = 1')
+
+    # watchfiles raises an errno-less OSError when inotify_add_watch hits ENOSPC.
+    exc = OSError(
+        f'OS file watch limit reached. about ["{app}"] '
+        f'(Error {{ kind: MaxFilesWatch, paths: ["{app}"] }})'
+    )
+    assert exc.errno is None
+
+    async def failing_awatch(*paths, stop_event=None):
+        raise exc
+        yield  # pragma: no cover
+
+    polled = asyncio.Event()
+    orig_check = reload_mod._check_file
+
+    def tracking_check(path, modify_times):
+        res = orig_check(path, modify_times)
+        polled.set()
+        return res
+
+    monkeypatch.setattr(reload_mod, 'awatch', failing_awatch)
+    monkeypatch.setattr(reload_mod, '_check_file', tracking_check)
+
+    stop_event = asyncio.Event()
+    watch(str(app))
+    task = asyncio.create_task(reload_mod.async_file_watcher(stop_event=stop_event))
+    try:
+        await asyncio.wait_for(polled.wait(), timeout=3.0)
+        st = app.stat()
+        app.write_text('value = 2')
+        os.utime(app, (st.st_atime, st.st_mtime + 0.25))
+        await async_wait_until(lambda: location.reload, timeout=3000)
+    finally:
+        stop_event.set()
+        await task
+        _watched_files.discard(str(app))
+
+
+async def test_reload_propagates_unrelated_errno_less_oserror(server_document, tmp_path, monkeypatch):
+    from panel.io import reload as reload_mod
+
+    app = tmp_path / 'app.py'
+    app.write_text('value = 1')
+
+    exc = OSError('error watching path: permission denied')
+    assert exc.errno is None
+
+    async def failing_awatch(*paths, stop_event=None):
+        raise exc
+        yield  # pragma: no cover
+
+    polled = False
+
+    async def unexpected_poll(*paths, stop_event=None, poll_interval=0.2):
+        nonlocal polled
+        polled = True
+        yield set()
+
+    monkeypatch.setattr(reload_mod, 'awatch', failing_awatch)
+    monkeypatch.setattr(reload_mod, '_poll_awatch', unexpected_poll)
+
+    stop_event = asyncio.Event()
+    watch(str(app))
+    try:
+        with pytest.raises(OSError, match='permission denied'):
+            await reload_mod.async_file_watcher(stop_event=stop_event)
+        assert not polled
+    finally:
+        stop_event.set()
+        _watched_files.discard(str(app))
