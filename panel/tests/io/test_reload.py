@@ -150,6 +150,32 @@ async def test_reload_retries_same_paths_with_polling(monkeypatch, caplog, error
     assert 'fs.inotify.max_user_watches' in warnings[0]
 
 
+@pytest.mark.parametrize('grouped_native', [False, True])
+async def test_reload_handles_grouped_watcher_limits(monkeypatch, caplog, grouped_native):
+    """AnyIO wraps failures from watcher.watch in a task group."""
+    rust = pytest.importorskip('watchfiles._rust_notify')
+    modes = []
+
+    async def awatch(*paths, stop_event, force_polling=None):
+        modes.append(force_polling)
+        if not force_polling and not grouped_native:
+            raise OSError(errno.EMFILE, 'Too many open files')
+        error = rust.WatchfilesRustInternalError(
+            'error in underlying watcher: Too many open files (os error 24)'
+        )
+        raise ExceptionGroup('task group', [ExceptionGroup('watch', [error])])
+        yield
+
+    monkeypatch.setattr(panel_logger, 'propagate', True)
+    monkeypatch.setattr(reload, 'awatch', awatch)
+    await reload.async_file_watcher()
+
+    assert modes == [None, True]
+    warnings = [r.message for r in caplog.records if r.name == 'panel.io.reload']
+    assert len(warnings) == 1
+    assert 'Too many open files' in warnings[0]
+
+
 async def test_reload_polling_ignores_unchanged_future_asset(tmp_path, monkeypatch):
     watchfiles = pytest.importorskip('watchfiles')
     asset = tmp_path / 'example.json'
