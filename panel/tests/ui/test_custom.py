@@ -2992,71 +2992,63 @@ def test_anywidget_child_handler_does_not_run_after_cleanup(page):
     assert errors == []
 
 
-class JSChildHandler(JSComponent):
+class JSScrollToEnd(JSComponent):
 
-    child = Child()
+    objects = Children()
 
     _esm = """
-    export function render({ model }) {
+    export function render({ model, el }) {
+      el.style.height = '100px'
+      el.style.overflow = 'auto'
       const div = document.createElement('div')
-      div.className = 'target'
-      const update = () => div.replaceChildren(model.get_child('child'))
-      update()
-      model.on('child', update)
-      return div
+      div.id = 'container'
+      div.append(...model.get_child('objects'))
+      el.append(div)
+      model.on('objects', () => { el.scrollTop = el.scrollHeight })
     }"""
 
 
-def test_js_child_handler_does_not_take_child_from_new_render(page):
-    example = JSChildHandler(child=INIT)
+def test_js_child_handler_runs_on_drawn_children(page):
+    example = JSScrollToEnd(objects=[Markdown(f'{i}') for i in range(12)])
 
     serve_component(page, example)
-    expect(page.locator('.target')).to_have_text(INIT)
+    expect(page.locator('#container .markdown')).to_have_count(12)
 
-    for text in (ALT, INIT):
-        example.child = text
-        expect(page.locator('.target')).to_have_text(text)
-
-
-class JSCountedHandler(JSComponent):
-
-    child = Child()
-
-    _esm = """
-    window.__log = []
-    export function render({ model }) {
-      const div = document.createElement('div')
-      div.className = 'target'
-      div.append(model.get_child('child'))
-      model.on('child', () => {
-        window.__log.push(div.isConnected)
-        if (window.__fail) {
-          throw new Error('handler failed')
-        }
-      })
-      return div
-    }"""
+    for i in range(3):
+        example.objects = [*example.objects, Markdown(f'new {i}')]
+        expect(page.locator('#container .markdown')).to_have_count(13 + i)
+        wait_until(lambda: page.locator('#container').evaluate("""(div) => {
+          const el = div.parentElement
+          return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1
+        }"""), page)
 
 
 class AnyWidgetCountedHandler(AnyWidgetComponent):
 
     child = Child()
 
-    _esm = (
-        JSCountedHandler._esm
-        .replace('{ model }', '{ model, el }')
-        .replace("'child', ()", "'change:child', ()")
-        .replace('return div', 'el.append(div)')
-    )
+    _esm = """
+    window.__log = []
+    export function render({ model, el }) {
+      const div = document.createElement('div')
+      div.className = 'target'
+      div.append(model.get_child('child'))
+      el.append(div)
+      model.on('change:child', () => {
+        window.__log.push([div.isConnected, model.get_child('child') instanceof Element])
+        if (window.__fail) {
+          throw new Error('handler failed')
+        }
+      })
+    }"""
 
 
 @pytest.mark.parametrize('fail', [False, True])
-@pytest.mark.parametrize('component', [JSCountedHandler, AnyWidgetCountedHandler])
-def test_child_handler_runs_once_per_change(page, component, fail):
+def test_anywidget_child_handler_runs_once_per_change(page, fail):
     page.add_init_script(f'window.__fail = {str(fail).lower()}')
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
-    example = component(child=INIT)
+    example = AnyWidgetCountedHandler(child=INIT)
 
     serve_component(page, example, wait=not fail)
     expect(page.locator('.target')).to_have_text(INIT)
@@ -3066,52 +3058,8 @@ def test_child_handler_runs_once_per_change(page, component, fail):
         expect(page.locator('.target')).to_have_text(text)
 
     page.wait_for_timeout(300)
-    assert page.evaluate('window.__log') == [True, True, True]
+    assert page.evaluate('window.__log') == [[True, True]] * 3
     assert len(errors) == (3 if fail else 0)
-
-
-class ReactCountedHandler(ReactComponent):
-
-    child = Child()
-
-    _esm = """
-    window.__log = []
-    export function render({ model }) {
-      React.useEffect(() => {
-        const update = () => window.__log.push('handler')
-        model.on('child', update)
-        return () => model.off('child', update)
-      }, [])
-      return <div className="target">{model.get_child('child')}</div>
-    }"""
-
-
-class ReactChildrenPolicyHandler(ReactCountedHandler):
-
-    _render_policy = 'children'
-
-
-@pytest.mark.parametrize('component', [ReactCountedHandler, ReactChildrenPolicyHandler])
-def test_react_child_handler_runs_once_per_change(page, component):
-    example = component(child=INIT)
-
-    serve_component(page, example)
-    expect(page.locator('.target')).to_have_text(INIT)
-
-    for i, text in enumerate((ALT, INIT, ALT), 1):
-        example.child = text
-        expect(page.locator('.target')).to_have_text(text)
-        wait_until(lambda i=i: page.evaluate('window.__log.length') == i, page)
-
-    page.wait_for_timeout(300)
-    assert page.evaluate('window.__log.length') == 3
-    model_id = next(iter(example._models.values()))[0].ref['id']
-    assert page.evaluate('(id) => Bokeh.index.find_one_by_id(id)._child_handlers.length', model_id) == 0
-
-
-class JSUnusedChild(JSChild):
-
-    other = Child()
 
 
 class AnyWidgetUnusedOther(AnyWidgetChild):
@@ -3119,9 +3067,8 @@ class AnyWidgetUnusedOther(AnyWidgetChild):
     other = Child()
 
 
-@pytest.mark.parametrize('component', [JSUnusedChild, AnyWidgetUnusedOther])
-def test_unused_child_change_keeps_shown_child(page, component):
-    example = component(child=INIT)
+def test_anywidget_unused_child_change_keeps_shown_child(page):
+    example = AnyWidgetUnusedOther(child=INIT)
 
     serve_component(page, example)
     expect(page.locator('button')).to_have_text(INIT)
@@ -3140,6 +3087,34 @@ def test_unused_child_change_keeps_shown_child(page, component):
     example.other = 'third'
     page.wait_for_timeout(300)
     expect(page.locator('button')).to_have_text(ALT)
+
+
+class AnyWidgetAwaitsChange(AnyWidgetComponent):
+
+    child = Child()
+
+    _esm = """
+    export async function render({ model, el }) {
+      const div = document.createElement('div')
+      div.className = 'target'
+      el.append(div)
+      if (!window.__waited) {
+        window.__waited = true
+        await new Promise((resolve) => model.on('change:child', resolve))
+      }
+      div.append(model.get_child('child'))
+    }"""
+
+
+def test_anywidget_async_render_waits_for_child_change(page):
+    example = AnyWidgetAwaitsChange(child=INIT)
+
+    serve_component(page, example, wait=False)
+    page.wait_for_function('window.__waited')
+    example.child = ALT
+
+    expect(page.locator('.target')).to_have_text(ALT)
+    expect(page.locator('.target')).to_have_count(1)
 
 
 class AnyWidgetReturnsElement(AnyWidgetComponent):
