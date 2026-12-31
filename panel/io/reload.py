@@ -5,29 +5,96 @@ import importlib.util
 import logging
 import os
 import pathlib
+import re
 import sys
 import types
 import warnings
 
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 
 from bokeh.application.handlers import CodeHandler
 
 try:
     from watchfiles import Change as _WatchfilesChange, awatch
-    from watchfiles._rust_notify import WatchfilesRustInternalError as _WatchfilesError
 except Exception:
     _WatchfilesChange = None  # type: ignore
-    _WatchfilesError = None  # type: ignore
     awatch = None  # type: ignore
 
+try:
+    from watchfiles._rust_notify import (
+        WatchfilesRustInternalError as _WatchfilesError,
+    )
+except Exception:
+    _WatchfilesError = None  # type: ignore
+
 _WATCHER_LIMIT_ERRNOS = frozenset((errno.EMFILE, errno.ENFILE, errno.ENOSPC))
+_OS_ERROR_RE = re.compile(r'\(os error (\d+)\)')
+_WATCHER_LIMIT_MESSAGES = (
+    'os file watch limit reached',
+    'too many open files',
+    'no space left on device',
+    'file table overflow',
+    'inotify watch limit',
+    'max_user_watches',
+    'max_user_instances',
+)
 
 
 def _is_watcher_limit_error(exc: BaseException) -> bool:
+    if isinstance(exc, OSError):
+        return exc.errno in _WATCHER_LIMIT_ERRNOS
     if _WatchfilesError is not None and isinstance(exc, _WatchfilesError):
-        return True
-    return isinstance(exc, OSError) and exc.errno in _WATCHER_LIMIT_ERRNOS
+        msg = str(exc)
+        match = _OS_ERROR_RE.search(msg)
+        if match and int(match.group(1)) in _WATCHER_LIMIT_ERRNOS:
+            return True
+        lower = msg.lower()
+        return any(phrase in lower for phrase in _WATCHER_LIMIT_MESSAGES)
+    return False
+
+
+async def _awatch_with_fallback(
+    watcher,
+    paths,
+    stop_event: asyncio.Event,
+    on_fallback=None,
+):
+    if watcher is _poll_awatch:
+        async for changes in _poll_awatch(*paths, stop_event=stop_event):
+            yield changes
+        return
+
+    ait = None
+    fallback = False
+    try:
+        try:
+            ait = watcher(*paths, stop_event=stop_event).__aiter__()
+        except Exception as exc:
+            if not _is_watcher_limit_error(exc):
+                raise
+            if on_fallback is not None:
+                on_fallback(exc)
+            fallback = True
+        while not fallback:
+            try:
+                changes = await ait.__anext__()
+            except StopAsyncIteration:
+                break
+            except Exception as exc:
+                if not _is_watcher_limit_error(exc):
+                    raise
+                if on_fallback is not None:
+                    on_fallback(exc)
+                fallback = True
+                break
+            yield changes
+    finally:
+        if ait is not None and hasattr(ait, 'aclose'):
+            await ait.aclose()
+
+    if fallback:
+        async for changes in _poll_awatch(*paths, stop_event=stop_event):
+            yield changes
 
 
 async def _poll_awatch(
@@ -143,25 +210,28 @@ def watched_modules():
 async def async_file_watcher(stop_event=None):
     stop_event = stop_event or asyncio.Event()
     watcher = awatch
+
+    def _on_fallback(exc):
+        nonlocal watcher
+        # Linux inotify instance/watch limits raise WatchfilesRustInternalError
+        # (EMFILE/ENOSPC); fall back to subsecond stat polling instead of dying.
+        _reload_logger.warning(
+            'Native file watcher failed (%s); falling back to polling.', exc
+        )
+        watcher = _poll_awatch
+
     while True:
         module_paths, files = watched_modules()
         try:
-            async for changes in watcher(*files, stop_event=stop_event):
-                _reload(module_paths, changes)
-                await asyncio.sleep(1)
-                break
+            async with aclosing(
+                _awatch_with_fallback(watcher, files, stop_event, _on_fallback)
+            ) as stream:
+                async for changes in stream:
+                    _reload(module_paths, changes)
+                    await asyncio.sleep(1)
+                    break
         except asyncio.CancelledError:
             break
-        except Exception as exc:
-            if watcher is _poll_awatch or not _is_watcher_limit_error(exc):
-                raise
-            # Linux inotify instance/watch limits raise WatchfilesRustInternalError
-            # (EMFILE/ENOSPC); fall back to subsecond stat polling instead of dying.
-            _reload_logger.warning(
-                'Native file watcher failed (%s); falling back to polling.', exc
-            )
-            watcher = _poll_awatch
-            continue
         if stop_event.is_set():
             break
 

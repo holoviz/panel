@@ -277,3 +277,76 @@ async def test_watcher_falls_back_to_polling_on_watcher_limit(tmp_path, monkeypa
     await asyncio.wait_for(sub.notified.wait(), timeout=3.0)
 
     assert sub.calls >= 1
+
+
+@pytest.mark.skipif(not import_available('watchfiles'), reason='watchfiles is not installed')
+async def test_watcher_propagates_unrelated_watchfiles_error(tmp_path, monkeypatch):
+    import watchfiles
+
+    from watchfiles._rust_notify import WatchfilesRustInternalError
+
+    from panel.io import reload as reload_mod
+
+    async def failing_awatch(*paths, stop_event=None):
+        raise WatchfilesRustInternalError('error in underlying watcher: permission denied')
+        yield  # pragma: no cover
+
+    polled = False
+
+    async def unexpected_poll(*paths, stop_event=None, poll_interval=0.2):
+        nonlocal polled
+        polled = True
+        yield set()
+
+    monkeypatch.setattr(watchfiles, 'awatch', failing_awatch)
+    monkeypatch.setattr(reload_mod, '_poll_awatch', unexpected_poll)
+
+    path = tmp_path / 'bundle.js'
+    path.write_text('export default {version: 0}')
+
+    watcher = get_path_watcher(path)
+    sub = Subscriber()
+    watcher.subscribe(sub, '_update')
+
+    with pytest.raises(WatchfilesRustInternalError, match='permission denied'):
+        await asyncio.wait_for(watcher._task, timeout=3.0)
+    assert not polled
+
+
+@pytest.mark.skipif(not import_available('watchfiles'), reason='watchfiles is not installed')
+async def test_watcher_propagates_handler_oserror_without_fallback(tmp_path, monkeypatch):
+    import errno
+
+    import watchfiles
+
+    from panel.config import config
+    from panel.io import reload as reload_mod
+
+    path = tmp_path / 'bundle.js'
+    path.write_text('export default {version: 0}')
+
+    async def yielding_awatch(*paths, stop_event=None):
+        yield {(watchfiles.Change.modified, str(path))}
+
+    polled = False
+
+    async def unexpected_poll(*paths, stop_event=None, poll_interval=0.2):
+        nonlocal polled
+        polled = True
+        yield set()
+
+    def failing_handler(exc):
+        raise OSError(errno.ENOSPC, 'disk full')
+
+    monkeypatch.setattr(watchfiles, 'awatch', yielding_awatch)
+    monkeypatch.setattr(reload_mod, '_poll_awatch', unexpected_poll)
+
+    watcher = get_path_watcher(path)
+    sub = FailingSubscriber()
+    with config.set(exception_handler=failing_handler):
+        watcher.subscribe(sub, '_update')
+        with pytest.raises(OSError) as excinfo:
+            await asyncio.wait_for(watcher._task, timeout=3.0)
+
+    assert excinfo.value.errno == errno.ENOSPC
+    assert not polled

@@ -160,3 +160,85 @@ async def test_reload_falls_back_to_polling_on_watcher_limit(server_document, tm
         stop_event.set()
         await task
         _watched_files.discard(str(app))
+
+
+async def test_reload_propagates_callback_oserror_without_fallback(server_document, tmp_path, monkeypatch):
+    import errno
+
+    from panel.io import reload as reload_mod
+
+    location = Location()
+    state._locations[server_document] = location
+    state._loaded[server_document] = True
+
+    def failing_callback(event):
+        raise OSError(errno.ENOSPC, 'disk full')
+
+    location.param.watch(failing_callback, 'reload')
+
+    app = tmp_path / 'app.py'
+    app.write_text('value = 1')
+
+    async def yielding_awatch(*paths, stop_event=None):
+        yield {(2, str(app))}
+
+    polled = False
+
+    async def unexpected_poll(*paths, stop_event=None, poll_interval=0.2):
+        nonlocal polled
+        polled = True
+        yield set()
+
+    monkeypatch.setattr(reload_mod, 'awatch', yielding_awatch)
+    monkeypatch.setattr(reload_mod, '_poll_awatch', unexpected_poll)
+
+    stop_event = asyncio.Event()
+    watch(str(app))
+    try:
+        with pytest.raises(OSError) as excinfo:
+            await reload_mod.async_file_watcher(stop_event=stop_event)
+        assert excinfo.value.errno == errno.ENOSPC
+        assert not polled
+    finally:
+        stop_event.set()
+        _watched_files.discard(str(app))
+
+
+async def test_reload_propagates_unrelated_watcher_error(server_document, tmp_path, monkeypatch):
+    import errno
+
+    from panel.io import reload as reload_mod
+
+    app = tmp_path / 'app.py'
+    app.write_text('value = 1')
+
+    err_cls = reload_mod._WatchfilesError
+    exc = (
+        err_cls('error in underlying watcher: permission denied')
+        if err_cls is not None
+        else OSError(errno.EACCES, 'Permission denied')
+    )
+
+    async def failing_awatch(*paths, stop_event=None):
+        raise exc
+        yield  # pragma: no cover
+
+    polled = False
+
+    async def unexpected_poll(*paths, stop_event=None, poll_interval=0.2):
+        nonlocal polled
+        polled = True
+        yield set()
+
+    monkeypatch.setattr(reload_mod, 'awatch', failing_awatch)
+    monkeypatch.setattr(reload_mod, '_poll_awatch', unexpected_poll)
+
+    stop_event = asyncio.Event()
+    watch(str(app))
+    try:
+        with pytest.raises(type(exc)):
+            await reload_mod.async_file_watcher(stop_event=stop_event)
+        assert not polled
+    finally:
+        stop_event.set()
+        _watched_files.discard(str(app))

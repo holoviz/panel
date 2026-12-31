@@ -89,27 +89,27 @@ class PathWatcher:
         self._task = loop.create_task(self._watch())
 
     async def _watch(self) -> None:
+        from contextlib import aclosing
+
         import watchfiles
 
-        from .reload import _is_watcher_limit_error, _poll_awatch
+        from .reload import _awatch_with_fallback
 
         stop_event = self._stop_event
+
+        def _on_fallback(exc):
+            state.log(
+                f'Native file watcher failed ({exc}); falling back to polling for {self.path}.',
+                level='warning',
+            )
+
         try:
-            try:
-                async for changes in watchfiles.awatch(self.path, stop_event=stop_event):
+            async with aclosing(
+                _awatch_with_fallback(watchfiles.awatch, (self.path,), stop_event, _on_fallback)
+            ) as stream:
+                async for changes in stream:
                     if await self._is_complete_write(changes, watchfiles):
                         self._notify()
-                return
-            except Exception as exc:
-                if not _is_watcher_limit_error(exc):
-                    raise
-                state.log(
-                    f'Native file watcher failed ({exc}); falling back to polling for {self.path}.',
-                    level='warning',
-                )
-            async for changes in _poll_awatch(self.path, stop_event=stop_event):
-                if await self._is_complete_write(changes, watchfiles):
-                    self._notify()
         finally:
             if stop_event in state._watch_events:
                 state._watch_events.remove(stop_event)
