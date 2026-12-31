@@ -385,7 +385,9 @@ def test_anywidget_change_callback_arguments(page):
             model.on("change:name", show)
             pre.onclick = () => model.off("change:name", show)
             pre.textContent = ">"
-            el.append(pre)
+            const last = document.createElement("p")
+            model.on("change:name", (_, value) => { last.textContent = value })
+            el.append(pre, last)
           }
         }
         """
@@ -402,5 +404,30 @@ def test_anywidget_change_callback_arguments(page):
     pre.click()
     widget.name = 'b'
     widget.name = 'c'
-    page.wait_for_timeout(300)
+    # This handler was added later, so the removed one would have run before it.
+    expect(page.locator('p')).to_have_text('c')
     expect(pre).to_have_text('["a",{"name":"a"},1]')
+
+
+def test_anywidget_send_state_shows_changes_made_in_place(page):
+    class Items(anywidget.AnyWidget):
+        _esm = """
+        export default {
+          render({ model, el }) {
+            const pre = document.createElement("pre")
+            const update = () => { pre.textContent = JSON.stringify(model.get("items")) }
+            model.on("change:items", update)
+            update()
+            el.append(pre)
+          }
+        }
+        """
+        items = traitlets.List([1]).tag(sync=True)
+
+    widget = Items()
+    serve_component(page, AnyWidget(widget))
+
+    expect(page.locator('pre')).to_have_text('[1]')
+    widget.items.append(2)
+    widget.send_state('items')
+    expect(page.locator('pre')).to_have_text('[1,2]')
