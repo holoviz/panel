@@ -120,6 +120,8 @@ async def test_reload_on_update_of_module_recorded_after_watching(server_documen
 @pytest.mark.parametrize('error', [
     RuntimeError('Error creating recommended watcher: Too many open files (os error 24)'),
     RuntimeError('Error creating recommended watcher: unsupported platform'),
+    RuntimeError('Error creating poll watcher: unsupported platform'),
+    RuntimeError('Error creating fallback poll watcher: unsupported platform'),
     OSError('OS file watch limit reached. (Error { kind: MaxFilesWatch })'),
     OSError(errno.ENFILE, 'File table overflow'),
     OSError(errno.ENOSPC, 'No space left on device'),
@@ -187,13 +189,27 @@ async def test_reload_polling_ignores_unchanged_future_asset(tmp_path, monkeypat
     assert len(events) == 1
 
 
+async def test_reload_without_force_polling_support(monkeypatch):
+    def awatch(*paths, stop_event):
+        raise OSError(errno.EMFILE, 'Too many open files')
+
+    monkeypatch.setattr(reload, 'awatch', awatch)
+    await reload.async_file_watcher()
+
+
+@pytest.mark.parametrize('polling', [False, True])
 @pytest.mark.parametrize('error', [
     RuntimeError('error in underlying watcher: permission denied'),
     OSError('error watching path: permission denied'),
     PermissionError(errno.EACCES, 'Permission denied'),
+    FileNotFoundError(errno.ENOENT, 'Watched file deleted'),
+    TypeError('invalid watcher argument'),
+    ExceptionGroup('watch failed', [OSError(errno.EMFILE, 'Too many open files'), PermissionError()]),
 ])
-async def test_reload_propagates_unrelated_watcher_error(monkeypatch, error):
-    async def awatch(*paths, stop_event):
+async def test_reload_propagates_unrelated_watcher_error(monkeypatch, error, polling):
+    async def awatch(*paths, stop_event, force_polling=None):
+        if polling and not force_polling:
+            raise OSError(errno.EMFILE, 'Too many open files')
         raise error
         yield
 

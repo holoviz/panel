@@ -123,7 +123,8 @@ def _watcher_unavailable(exc):
     # watchfiles wraps native startup errors and can omit errno for inotify limits.
     message = str(exc).lower()
     return any(reason in message for reason in (
-        'error creating recommended watcher', 'os file watch limit reached',
+        'error creating recommended watcher', 'error creating poll watcher',
+        'error creating fallback poll watcher', 'os file watch limit reached',
         'maxfileswatch', 'too many open files',
     ))
 
@@ -137,11 +138,15 @@ async def async_file_watcher(stop_event=None):
                 changes = await anext(watcher, None)
         except asyncio.CancelledError:
             break
-        except (OSError, RuntimeError, TypeError) as exc:
-            if options:
+        except TypeError as exc:
+            if options and "unexpected keyword argument 'force_polling'" in str(exc):
                 return
+            raise
+        except (OSError, RuntimeError) as exc:
             if not _watcher_unavailable(exc):
                 raise
+            if options:
+                return
             _reload_logger.warning(
                 'Native file watcher failed (%s). The app will keep running. '
                 'Trying watchfiles polling for autoreload; if unavailable, restart '
