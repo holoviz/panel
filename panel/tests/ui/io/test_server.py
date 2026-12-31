@@ -207,7 +207,7 @@ def test_server_session_owned_loops(context, threaded, request):
         for page in pages:
             page.get_by_role('button', name='Click').click()
         for page in pages:
-            expect(page.get_by_role('button', name='Same loop')).to_be_visible(timeout=15000)
+            expect(page.get_by_role('button', name='Same loop')).to_be_visible()
         assert len(builds) == 4
         assert len(set(builds.values())) == 2
     finally:
