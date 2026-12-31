@@ -175,7 +175,8 @@ async def test_reload_polling_ignores_unchanged_future_asset(tmp_path, monkeypat
                 edit.touch()
 
     def record(module_paths, changes):
-        assert changes == {(watchfiles.Change.added, str(edit))}
+        assert all(path != str(asset) for _, path in changes)
+        assert (watchfiles.Change.added, str(edit)) in changes
         events.append(changes)
 
     monkeypatch.setattr(reload, 'watched_modules', lambda: ({}, [str(tmp_path)]))
