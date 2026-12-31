@@ -198,7 +198,7 @@ def test_file_download_icon_updates(page):
 def test_file_download_icon_set_and_clear_without_waiting(page):
     import panel as pn
 
-    download = FileDownload()
+    download = FileDownload(icon='heart')
     trigger = Button(label='Flash icon')
 
     def flash(_):
@@ -211,10 +211,8 @@ def test_file_download_icon_set_and_clear_without_waiting(page):
     serve_component(page, Column(download, trigger))
 
     link = page.locator('.bk-btn a')
-    expect(link).to_be_visible()
-    expect(link.locator('.bk-icon')).to_have_count(0)
+    expect(link.locator('.ti-heart')).to_be_visible()
 
     page.get_by_role('button', name='Flash icon').click()
     expect(link).to_have_text('Done')
-    expect(link.locator('.ti-star')).to_have_count(0)
-    expect(link.locator('.bk-icon')).to_have_count(0)
+    expect(link.locator('.ti-heart, .ti-star, .bk-icon')).to_have_count(0)
