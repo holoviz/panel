@@ -52,12 +52,16 @@ function source_id(source: string): number {
 
 export class DataEvent extends ModelEvent {
 
-  constructor(readonly data: unknown) {
+  constructor(readonly data: unknown, readonly buffers?: ArrayBuffer[]) {
     super()
   }
 
   protected override get event_values(): Attrs {
-    return {model: this.origin, data: this.data}
+    const values: Attrs = {model: this.origin, data: this.data}
+    if (this.buffers !== undefined) {
+      values.buffers = this.buffers
+    }
+    return values
   }
 
   static {
@@ -69,8 +73,8 @@ export class DataEvent extends ModelEvent {
 export class ESMEvent extends DataEvent {
 
   static override from_values(values: object) {
-    const {model, data} = values as {model: ReactiveESM, data: any}
-    const event = new ESMEvent(data)
+    const {model, data, buffers} = values as {model: ReactiveESM, data: any, buffers?: ArrayBuffer[]}
+    const event = new ESMEvent(data, buffers)
     event.origin = model
     return event
   }
@@ -954,11 +958,13 @@ export class ReactiveESM extends HTMLBox {
     this.connect(this.properties.importmap.change, () => this.recompile())
     // Registered once per model: `on_event` cannot be undone, so views
     // subscribe through `_event_views` instead.
-    this.on_event(ESMEvent, (event: ESMEvent) => {
-      for (const view of this._event_views) {
-        view._dispatch_event(event.data)
-      }
-    })
+    this.on_event(ESMEvent, (event: ESMEvent) => this._dispatch_esm_event(event))
+  }
+
+  protected _dispatch_esm_event(event: ESMEvent): void {
+    for (const view of this._event_views) {
+      view._dispatch_event(event.data)
+    }
   }
 
   /**
@@ -1055,7 +1061,7 @@ export class ReactiveESM extends HTMLBox {
     }
   }
 
-  unwatch(view: ReactiveESMView | null, prop: string, cb: any): boolean {
+  unwatch(view: ReactiveESMView | null, prop: string, cb?: any): boolean {
     const watchers = this._esm_watchers.get(prop)
     if (watchers == null) {
       return false
@@ -1063,7 +1069,7 @@ export class ReactiveESM extends HTMLBox {
     let disconnected = false
     const remaining = []
     for (const watcher of watchers) {
-      if (watcher.view === view && watcher.orig === cb) {
+      if (watcher.view === view && (cb == null || watcher.orig === cb)) {
         disconnected = watcher.signal.disconnect(watcher.cb) || disconnected
       } else {
         remaining.push(watcher)
@@ -1077,11 +1083,11 @@ export class ReactiveESM extends HTMLBox {
     return disconnected
   }
 
-  disconnect_watchers(view: ReactiveESMView): void {
+  disconnect_watchers(view: ReactiveESMView | null, cb?: any): void {
     for (const [prop, watchers] of this._esm_watchers) {
       const remaining = []
       for (const watcher of watchers) {
-        if (watcher.view === view) {
+        if (watcher.view === view && (cb == null || watcher.orig === cb)) {
           watcher.signal.disconnect(watcher.cb)
         } else {
           remaining.push(watcher)
@@ -1108,7 +1114,7 @@ export class ReactiveESM extends HTMLBox {
     }
   }
 
-  protected _run_initializer(initialize: (props: any) => any): void {
+  protected _run_initializer(initialize: (props: any) => any): void | Promise<void> {
     const props = {model: this.model_proxy}
     this._destroyer = initialize(props)
   }
@@ -1236,7 +1242,7 @@ export class ReactiveESM extends HTMLBox {
         esm_module = declared.then(() => this._import_source(compiled))
       }
     }
-    this.compiled_module = (esm_module).then((mod: any) => {
+    this.compiled_module = (esm_module).then(async (mod: any) => {
       if (resolve) {
         resolve(mod)
       }
@@ -1255,7 +1261,10 @@ export class ReactiveESM extends HTMLBox {
           initialize = initialized.initialize
         }
         if (initialize) {
-          this._run_initializer(initialize)
+          const init_res = this._run_initializer(initialize)
+          if (init_res instanceof Promise) {
+            await init_res
+          }
         }
         this.init_module()
         return mod

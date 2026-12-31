@@ -17,12 +17,16 @@ class DataEvent(ModelEvent):
 
     event_name = 'data_event'
 
-    def __init__(self, model, data=None):
+    def __init__(self, model, data=None, buffers=None):
         self.data = data
+        self.buffers = buffers
         super().__init__(model=model)
 
     def event_values(self) -> dict[str, t.Any]:
-        return dict(super().event_values(), data=self.data)
+        values = dict(super().event_values(), data=self.data)
+        if self.buffers is not None:
+            values['buffers'] = self.buffers
+        return values
 
 
 class ESMEvent(DataEvent):
