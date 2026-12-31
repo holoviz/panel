@@ -99,6 +99,8 @@ def test_chat_area_enter_sends(page):
 
     # Case enter_sends is False
     chat_area_input.enter_sends = False
+    model = next(iter(chat_area_input._models.values()))[0]
+    page.wait_for_function("id => Bokeh.documents[0].get_model_by_id(id).enter_sends === false", arg=model.id)
     textbox.fill("enter_sends: False")
     wait_until(lambda: chat_area_input.value_input == "enter_sends: False", page)
     textbox.press("Enter")
