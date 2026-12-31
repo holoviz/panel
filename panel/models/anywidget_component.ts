@@ -1,65 +1,63 @@
 import type * as p from "@bokehjs/core/properties"
+import {uuid4} from "@bokehjs/core/util/string"
 import type {Transform} from "sucrase"
 
 import type {ESMEvent} from "./reactive_esm"
 import {DataEvent, ReactiveESM, ReactiveESMView} from "./reactive_esm"
 
 type BinaryBuffer = ArrayBuffer | ArrayBufferView
-type Handler<T = (...args: any[]) => void> = {owner: unknown, cb: T}
-type PendingMsg = {content: unknown, buffers: DataView[], seen: Set<Handler>}
+type Handler = {owner: unknown, cb: (...args: any[]) => void}
+type PendingMsg = {content: any, buffers: DataView[], seen: Set<Handler>}
 type InvokeOptions = {buffers?: BinaryBuffer[], signal?: AbortSignal}
 
+const COMMAND_RESPONSE = "anywidget-command-response"
+const INVOKE_TIMEOUT = 3000
 const MAX_PENDING_MSGS = 64
 
 function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
-  if (buf instanceof ArrayBuffer) {
-    return buf
-  }
-  const {byteOffset, byteLength, buffer} = buf
-  return byteOffset === 0 && byteLength === buffer.byteLength && buffer instanceof ArrayBuffer
-    ? buffer
-    : new Uint8Array(new Uint8Array(buffer, byteOffset, byteLength)).buffer
+  return buf instanceof ArrayBuffer ? buf : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice().buffer
 }
 
-function to_data_view(buf: BinaryBuffer): DataView {
-  return buf instanceof DataView ? buf : buf instanceof ArrayBuffer ? new DataView(buf) : new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
-}
-
-function attach_cleanup(signal: AbortSignal, fn: unknown, ...args: unknown[]): void {
-  if (typeof fn !== "function") {
-    return
-  }
-  const run = () => { void Promise.resolve().then(() => fn(...args)).catch((e) => console.warn("[AnyWidgetComponent] error during cleanup:", e)) }
-  if (signal.aborted) { run() } else { signal.addEventListener("abort", run, {once: true}) }
-}
-
-function remove_handlers<T>(set: Set<Handler<T>>, owner: unknown, cb?: T): void {
-  for (const entry of set) {
-    if (entry.owner === owner && (cb == null || entry.cb === cb)) { set.delete(entry) }
-  }
-}
-
-function invoke(model: AnyWidgetComponent, name: string, msg?: unknown, options: InvokeOptions = {}): Promise<[unknown, DataView[]]> {
-  const id = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
-  const signal = options.signal ?? AbortSignal.timeout(3000)
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) { reject(signal.reason); return }
-    const on_abort = () => { model._msg_handlers.delete(entry); reject(signal.reason) }
-    const entry: Handler<(data: any, buffers: DataView[]) => void> = {
-      owner: null,
-      cb: (data, buffers) => {
-        if (data == null || typeof data !== "object" || data.id !== id || data.kind !== "anywidget-command-response") { return }
-        signal.removeEventListener("abort", on_abort)
-        model._msg_handlers.delete(entry)
-        if ("error" in data && data.error !== undefined) { reject(new Error(String(data.error))) } else { resolve([data.response, buffers]) }
-      },
+function cleanup_on_abort(signal: AbortSignal, cleanup: unknown, props?: unknown): void {
+  const run = async () => {
+    try {
+      await (cleanup as any)(props)
+    } catch (e) {
+      console.warn("Error cleaning up AnyWidgetComponent:", e)
     }
-    entry.owner = entry
-    signal.addEventListener("abort", on_abort, {once: true})
-    model._msg_handlers.add(entry)
-    const wire = options.buffers != null && options.buffers.length > 0 ? Array.from(options.buffers, to_array_buffer) : undefined
-    model.trigger_event(new DataEvent({id, kind: "anywidget-command", name, msg}, wire))
+  }
+  if (typeof cleanup === "function") {
+    signal.aborted ? void run() : signal.addEventListener("abort", run, {once: true})
+  }
+}
+
+function remove_handlers(handlers: Set<Handler>, owner: unknown, cb?: Handler["cb"] | null): void {
+  for (const handler of handlers) {
+    if (handler.owner === owner && (cb == null || handler.cb === cb)) {
+      handlers.delete(handler)
+    }
+  }
+}
+
+function invoke(model: AnyWidgetComponent, name: string, msg?: unknown, options: InvokeOptions = {}): Promise<[any, DataView[]]> {
+  const id = uuid4()
+  const signal = options.signal ?? AbortSignal.timeout(INVOKE_TIMEOUT)
+  const handlers = model.handlers["msg:custom"]
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted()
+    const settle = (finish: () => void) => {
+      remove_handlers(handlers, id)
+      signal.removeEventListener("abort", on_abort)
+      finish()
+    }
+    const on_abort = () => settle(() => reject(signal.reason))
+    handlers.add({owner: id, cb: (data: any, buffers: DataView[]) => {
+      if (data?.id === id && data.kind === COMMAND_RESPONSE) {
+        settle(() => "error" in data ? reject(new Error(data.error)) : resolve([data.response, buffers]))
+      }
+    }})
+    signal.addEventListener("abort", on_abort)
+    model.send_custom({id, kind: "anywidget-command", name, msg}, options.buffers)
   })
 }
 
@@ -113,23 +111,13 @@ class AnyWidgetModelAdapter {
   }
 
   save_changes() {
-    const prev = this.model._change_state
-    if (prev === "idle") { this.model._change_state = "batch" }
-    try {
-      this._apply_changes()
-    } finally {
-      if (prev === "idle") {
-        const dirty = this.model._change_state === "dirty"
-        this.model._change_state = "idle"
-        if (dirty) { this.model._notify_change(true) }
-      }
-    }
+    this._apply_changes()
+    this.model.emit_change()
   }
 
   _apply_changes() {
     this.model.setv(this.model_changes)
     this.model_changes = {}
-    const grouped = new Map<any, Record<string, any>>()
     for (const key in this.data_changes) {
       const propPath = key.split(".")
       let targetModel: any = this.model.data
@@ -142,54 +130,44 @@ class AnyWidgetModelAdapter {
           break
         }
       }
-      const finalKey = propPath[propPath.length - 1]
-      if (targetModel && targetModel.attributes && finalKey in targetModel.attributes) {
-        const updates = grouped.get(targetModel) ?? {}
-        updates[finalKey] = this.data_changes[key]
-        grouped.set(targetModel, updates)
+      if (targetModel && targetModel.attributes && propPath[propPath.length - 1] in targetModel.attributes) {
+        targetModel.setv({[propPath[propPath.length - 1]]: this.data_changes[key]})
       } else {
-        console.warn(`Skipping '${key}': Final property '${finalKey}' not found.`)
+        console.warn(`Skipping '${key}': Final property '${propPath[propPath.length - 1]}' not found.`)
       }
     }
     this.data_changes = {}
-    for (const [targetModel, updates] of grouped) { targetModel.setv(updates) }
   }
 
   send(content: unknown, callbacks?: any, buffers?: BinaryBuffer[]): void {
-    const raw = buffers ?? (callbacks != null && typeof callbacks === "object" && "buffers" in callbacks ? callbacks.buffers : undefined)
-    const wire = raw != null && raw.length > 0 ? Array.from(raw as BinaryBuffer[], to_array_buffer) : undefined
-    this.model.trigger_event(new DataEvent(content, wire))
+    this.model.send_custom(content, buffers ?? callbacks?.buffers)
   }
 
-  on(event: string, cb: (...args: any[]) => void) {
-    for (const name of event.trim().split(/\s+/)) {
-      if (name === "change") {
-        this.model._change_handlers.add({owner: this.view, cb})
-      } else if (name.startsWith("change:")) {
-        this.model.watch(this.view, name.slice("change:".length), cb)
-      } else if (name === "msg:custom") {
-        this.model._msg_handlers.add({owner: this.view, cb})
-      } else if (name !== "") {
-        console.error(`Event of type '${name}' not recognized.`)
+  on(events: string, cb: Handler["cb"]) {
+    for (const event of events.trim().split(/\s+/)) {
+      if (event.startsWith("change:")) {
+        this.model.watch(this.view, event.slice("change:".length), cb)
+      } else if (event in this.model.handlers) {
+        this.model.handlers[event].add({owner: this.view, cb})
+        queueMicrotask(() => this.model.deliver())
+      } else {
+        console.error(`Event of type '${event}' not recognized.`)
       }
     }
   }
 
-  off(event?: string | null, cb?: (...args: any[]) => void) {
-    if (event == null || event === "") {
-      this.model.disconnect_watchers(this.view, cb)
-      this.model._clear_handlers(this.view, cb)
+  off(events?: string | null, cb?: Handler["cb"] | null) {
+    if (!events) {
+      this.model.remove_owner(this.view, cb)
       return
     }
-    for (const name of event.trim().split(/\s+/)) {
-      if (name === "change") {
-        remove_handlers(this.model._change_handlers, this.view, cb)
-      } else if (name.startsWith("change:")) {
-        this.model.unwatch(this.view, name.slice("change:".length), cb)
-      } else if (name === "msg:custom") {
-        remove_handlers(this.model._msg_handlers, this.view, cb)
-      } else if (name !== "") {
-        console.error(`Event of type '${name}' not recognized.`)
+    for (const event of events.trim().split(/\s+/)) {
+      if (event.startsWith("change:")) {
+        this.model.unwatch(this.view, event.slice("change:".length), cb)
+      } else if (event in this.model.handlers) {
+        remove_handlers(this.model.handlers[event], this.view, cb)
+      } else {
+        console.error(`Event of type '${event}' not recognized.`)
       }
     }
   }
@@ -221,21 +199,32 @@ class AnyWidgetAdapter extends AnyWidgetModelAdapter {
 
 }
 
-function render_anywidget(view: AnyWidgetComponentView): Promise<void> | void {
-  if (view.is_destroyed) { return }
-  view._render_controller?.abort()
-  const controller = new AbortController()
-  view._render_controller = controller
-  const init_sig = view.model._init_controller?.signal
-  const signal = init_sig != null ? AbortSignal.any([init_sig, controller.signal]) : controller.signal
-  const props = {view, model: view.adapter, data: view.model.data, el: view.container, signal, experimental: view.model._experimental}
-  return Promise.resolve(view.render_fn!(props)).then((cleanup: unknown) => {
-    attach_cleanup(signal, cleanup, {model: view.adapter, el: view.container})
-    if (!signal.aborted && !view.is_destroyed) {
-      view.model._replay_pending_msgs(view, true)
-      view.after_rendered()
-    }
-  })
+function render_anywidget(view: AnyWidgetComponentView): void {
+  if (view.is_destroyed) {
+    return
+  }
+  const {adapter, container, model} = view
+  view._controller?.abort()
+  const {signal} = view._controller = new AbortController()
+  const render = () => {
+    const out = view.render_fn?.({
+      view, model: adapter, data: model.data, el: container, signal, experimental: model.experimental,
+    })
+    Promise.resolve(out).then((cleanup) => {
+      cleanup_on_abort(signal, cleanup, {model: adapter, el: container})
+      if (!signal.aborted) {
+        view.after_rendered()
+        model.deliver()
+        model._pending_msgs = null
+      }
+    })
+  }
+  if (model.initialized === null) {
+    render()
+  } else {
+    // Not returned, a slow initialize must not hold up the rest of the page.
+    model.initialized.then((ok) => ok && !signal.aborted && render())
+  }
 }
 
 const ANYWIDGET_RENDER_MODULE = Promise.resolve({default: {render: render_anywidget}})
@@ -243,7 +232,7 @@ const ANYWIDGET_RENDER_MODULE = Promise.resolve({default: {render: render_anywid
 export class AnyWidgetComponentView extends ReactiveESMView {
   declare model: AnyWidgetComponent
   adapter: AnyWidgetAdapter
-  _render_controller: AbortController | null = null
+  _controller: AbortController | null = null
 
   override initialize(): void {
     super.initialize()
@@ -251,21 +240,19 @@ export class AnyWidgetComponentView extends ReactiveESMView {
   }
 
   override render_esm(): void {
-    this._render_controller?.abort()
-    this._render_controller = null
-    this.model._clear_handlers(this)
+    this._controller?.abort()
+    this.model.remove_owner(this)
     super.render_esm()
   }
 
   override disconnect_signals(): void {
-    this.model._clear_handlers(this)
     super.disconnect_signals()
+    this.model.remove_owner(this)
   }
 
   override remove(): void {
-    this._render_controller?.abort()
-    this._render_controller = null
     super.remove()
+    this._controller?.abort()
   }
 
   override after_rendered(): void {
@@ -285,13 +272,15 @@ export interface AnyWidgetComponent extends AnyWidgetComponent.Attrs {}
 export class AnyWidgetComponent extends ReactiveESM {
   declare properties: AnyWidgetComponent.Props
   override sucrase_transforms: Transform[] = ["typescript", "jsx"]
-  _msg_handlers: Set<Handler<(content: unknown, buffers: DataView[]) => void>> = new Set()
-  _change_handlers: Set<Handler<() => void>> = new Set()
+  handlers: Record<string, Set<Handler>> = {change: new Set(), "msg:custom": new Set()}
+  experimental = {invoke: (name: string, msg?: unknown, options?: InvokeOptions) => invoke(this, name, msg, options)}
+  // Settles once an async `initialize` has, null if there is nothing to wait for.
+  initialized: Promise<boolean> | null = null
+  // Messages from before the first render, null once that is done.
   _pending_msgs: PendingMsg[] | null = []
-  _change_state: "idle" | "batch" | "dirty" | "queued" = "idle"
-  _destroyed: boolean = false
   _init_controller: AbortController | null = null
-  _experimental = {invoke: (name: string, msg?: unknown, options?: InvokeOptions) => invoke(this, name, msg, options)}
+  _change_queued: boolean = false
+  _destroyed: boolean = false
 
   constructor(attrs?: Partial<AnyWidgetComponent.Attrs>) {
     super(attrs)
@@ -299,74 +288,100 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   override connect_signals(): void {
     super.connect_signals()
-    this.connect(this.change, () => this._notify_change())
-    this.connect(this.data.change, () => this._notify_change())
+    this.connect(this.change, () => this._queue_change())
+    this.connect(this.data.change, () => this._queue_change())
   }
 
-  protected override _dispatch_esm_event(event: ESMEvent): void {
-    if (this._destroyed) { return }
-    const buffers = event.buffers != null ? event.buffers.map(to_data_view) : []
-    const seen = new Set<Handler>()
-    for (const entry of [...this._msg_handlers]) { seen.add(entry); entry.cb(event.data, buffers) }
-    if (this._pending_msgs !== null) {
-      if (this._pending_msgs.length >= MAX_PENDING_MSGS) { this._pending_msgs.shift() }
-      this._pending_msgs.push({content: event.data, buffers, seen})
+  send_custom(content: unknown, buffers?: BinaryBuffer[]): void {
+    // Jupyter sends JSON, which e.g. drops undefined where Bokeh raises.
+    const data = content === undefined ? null : JSON.parse(JSON.stringify(content))
+    this.trigger_event(new DataEvent(data, buffers?.length ? Array.from(buffers, to_array_buffer) : undefined))
+  }
+
+  protected override _dispatch_esm_event({data, buffers}: ESMEvent): void {
+    const msg = {content: data as any, buffers: (buffers ?? []).map((b) => new DataView(b)), seen: new Set<Handler>()}
+    if (this._pending_msgs === null || msg.content?.kind === COMMAND_RESPONSE) {
+      this.deliver([msg])
+      return
     }
+    this._pending_msgs.push(msg)
+    this._pending_msgs.splice(0, this._pending_msgs.length - MAX_PENDING_MSGS)
+    this.deliver()
   }
 
-  _replay_pending_msgs(owner: AnyWidgetComponentView | null, drop: boolean = false): void {
-    const pending = this._pending_msgs
-    if (pending === null) { return }
-    if (drop) { this._pending_msgs = null }
-    for (const msg of pending) {
-      for (const entry of [...this._msg_handlers]) {
-        if (entry.owner === owner && !msg.seen.has(entry)) { msg.seen.add(entry); entry.cb(msg.content, msg.buffers) }
+  deliver(msgs: PendingMsg[] = this._pending_msgs ?? []): void {
+    for (const {content, buffers, seen} of [...msgs]) {
+      for (const handler of [...this.handlers["msg:custom"]]) {
+        if (!seen.has(handler)) {
+          seen.add(handler)
+          handler.cb(content, buffers)
+        }
       }
     }
   }
 
-  _notify_change(flush: boolean = false): void {
-    if (this._destroyed || this._change_handlers.size === 0) { return }
-    if (flush) {
-      for (const entry of [...this._change_handlers]) { entry.cb() }
-    } else if (this._change_state === "batch" || this._change_state === "dirty") {
-      this._change_state = "dirty"
-    } else if (this._change_state === "idle") {
-      this._change_state = "queued"
-      queueMicrotask(() => { this._change_state = "idle"; this._notify_change(true) })
+  // Bokeh applies an update from Python one property at a time.
+  _queue_change(): void {
+    if (!this._change_queued) {
+      this._change_queued = true
+      queueMicrotask(() => this.emit_change())
     }
   }
 
-  _clear_handlers(owner: AnyWidgetComponentView | null, cb?: (...args: any[]) => void): void {
-    remove_handlers(this._msg_handlers, owner, cb)
-    remove_handlers(this._change_handlers, owner, cb)
+  emit_change(): void {
+    if (this._change_queued) {
+      this._change_queued = false
+      for (const {cb} of [...this.handlers.change]) {
+        cb()
+      }
+    }
+  }
+
+  remove_owner(owner: AnyWidgetComponentView | null, cb?: Handler["cb"] | null): void {
+    this.disconnect_watchers(owner, cb)
+    for (const handlers of Object.values(this.handlers)) {
+      remove_handlers(handlers, owner, cb)
+    }
   }
 
   protected override _render_module(): Promise<any> {
     return ANYWIDGET_RENDER_MODULE
   }
 
-  protected override _run_initializer(initialize: (props: any) => any): Promise<void> {
+  _abort_initialize(): void {
     this._init_controller?.abort()
-    this.disconnect_watchers(null)
-    this._clear_handlers(null)
-    const controller = new AbortController()
-    this._init_controller = controller
-    const adapter = new AnyWidgetModelAdapter(this)
-    return Promise.resolve(initialize({model: adapter, signal: controller.signal, experimental: this._experimental})).then((cleanup: unknown) => {
-      attach_cleanup(controller.signal, cleanup, {model: adapter})
-      if (!controller.signal.aborted && !this._destroyed) { this._replay_pending_msgs(null) }
-    })
+    this.initialized = null
+    this.remove_owner(null)
+  }
+
+  override async recompile(): Promise<void> {
+    this._abort_initialize()
+    return super.recompile()
+  }
+
+  protected override _run_initializer(initialize: (props: any) => any): void {
+    if (this._destroyed) {
+      return
+    }
+    this._abort_initialize()
+    const {signal} = this._init_controller = new AbortController()
+    const out = initialize({model: new AnyWidgetModelAdapter(this), signal, experimental: this.experimental})
+    if (out instanceof Promise) {
+      this.initialized = out.then((cleanup) => {
+        cleanup_on_abort(signal, cleanup)
+        return true
+      }, (e) => {
+        console.error(`Could not initialize module due to error: ${e}`)
+        return false
+      })
+    } else {
+      cleanup_on_abort(signal, out)
+    }
   }
 
   override destroy(): void {
     this._destroyed = true
-    this._init_controller?.abort()
-    this._init_controller = null
-    this.disconnect_watchers(null)
-    this._msg_handlers.clear()
-    this._change_handlers.clear()
-    this._pending_msgs = null
+    this._abort_initialize()
     super.destroy()
   }
 

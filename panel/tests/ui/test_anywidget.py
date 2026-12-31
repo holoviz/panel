@@ -1,5 +1,3 @@
-import asyncio
-
 import param
 import pytest
 
@@ -146,7 +144,7 @@ def test_anywidget_initialize_msg_two_views_and_view_removal(page):
 
     model_id = next(iter(comp._models.values()))[0].ref['id']
     wait_until(
-        lambda: page.evaluate(f"Bokeh.documents[0].get_model_by_id('{model_id}')._msg_handlers.size") == 2,
+        lambda: page.evaluate(f"Bokeh.documents[0].get_model_by_id('{model_id}').handlers['msg:custom'].size") == 2,
         page,
     )
 
@@ -487,7 +485,7 @@ def test_anywidget_render_cleanup_async_signal_and_handler_removal(page):
             assert page.evaluate("window.__cleanup.done === false")
         assert page.evaluate(f"""() => {{
           const m = Bokeh.documents[0].get_model_by_id('{model_id}')
-          return !m || (m._msg_handlers.size === 0 && m._change_handlers.size === 0)
+          return !m || (m.handlers['msg:custom'].size === 0 && m.handlers.change.size === 0)
         }}""")
         assert page_errors == []
 
@@ -501,11 +499,6 @@ def test_anywidget_invoke_success_error_and_abort(page):
         @mark_command
         def explode(self, msg, buffers):
             raise ValueError("command boom")
-
-        @mark_command
-        async def slow(self, msg, buffers):
-            await asyncio.sleep(5)
-            return "too late", []
 
         _esm = """
         export default {
@@ -545,7 +538,7 @@ def test_anywidget_invoke_success_error_and_abort(page):
                 results.preAborted = e.message
               }
               const liveCtrl = new AbortController()
-              const slowPromise = experimental.invoke("slow", {}, { signal: liveCtrl.signal })
+              const slowPromise = experimental.invoke("echo", {}, { signal: liveCtrl.signal })
               liveCtrl.abort(new Error("cancelled"))
               try {
                 await slowPromise
@@ -573,7 +566,121 @@ def test_anywidget_invoke_success_error_and_abort(page):
     results = page.locator("#out").evaluate("(el) => JSON.parse(el.textContent)")
     assert results == {
         "ok": {"res": {"got": {"render": 1}, "n": 1}, "buf": [30, 20, 10]},
-        "error": "ValueError: command boom",
+        "error": "Command 'explode' failed.",
         "preAborted": "already aborted",
         "aborted": "cancelled",
     }
+
+
+def test_anywidget_async_render_receives_messages_in_order(page):
+    class AsyncWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          async initialize({ model }) {
+            window.__order = { init: [], render: [] }
+            model.on("msg:custom", ({ seq }) => window.__order.init.push(seq))
+            await new Promise((resolve) => { window.__finish_init = resolve })
+          },
+          async render({ model, el }) {
+            model.on("msg:custom", ({ seq }) => window.__order.render.push(seq))
+            await new Promise((resolve) => { window.__finish_render = resolve })
+            el.append(Object.assign(document.createElement("h1"), { textContent: "done" }))
+          },
+        }
+        """
+
+    comp = AsyncWidget()
+    serve_component(page, Column(comp, Markdown("sibling")))
+
+    # A pending initialize holds back its own render only.
+    expect(page.locator(".markdown")).to_have_text("sibling")
+    comp.send({"seq": 1})
+    wait_until(lambda: page.evaluate("window.__order.init") == [1], page)
+    assert page.evaluate("window.__finish_render === undefined")
+
+    page.evaluate("window.__finish_init()")
+    wait_until(lambda: page.evaluate("window.__order.render") == [1], page)
+    comp.send({"seq": 2})
+    wait_until(lambda: page.evaluate("window.__order.render") == [1, 2], page)
+
+    page.evaluate("window.__finish_render()")
+    expect(page.locator("h1")).to_have_text("done")
+    comp.send({"seq": 3})
+    wait_until(lambda: page.evaluate("window.__order.render") == [1, 2, 3], page)
+    assert page.evaluate("window.__order.init") == [1, 2, 3]
+
+
+def test_anywidget_send_drops_undefined(page):
+    class UndefinedWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          render({ model }) {
+            model.send({ a: undefined, b: [undefined, { c: undefined, d: 1 }] })
+          },
+        }
+        """
+
+    comp = UndefinedWidget()
+    received = []
+    comp.on_msg(received.append)
+    serve_component(page, comp)
+
+    wait_until(lambda: received == [{"b": [None, {"d": 1}]}], page)
+
+
+def test_anywidget_esm_update_removes_initialize_handlers(page):
+    class ReloadWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          initialize({ model, signal }) {
+            window.__calls = 0
+            window.__aborted = false
+            signal.addEventListener("abort", () => { window.__aborted = true })
+            model.on("msg:custom", () => { window.__calls += 1 })
+            model.on("change", () => { window.__calls += 1 })
+          },
+          render({ el }) { el.append(Object.assign(document.createElement("h1"), { textContent: "old" })) },
+        }
+        """
+
+    comp = ReloadWidget()
+    serve_component(page, comp)
+    expect(page.locator("h1")).to_have_text("old")
+
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    page.evaluate("""(id) => {
+      Bokeh.documents[0].get_model_by_id(id).esm = `export default {
+        render({ model, el }) {
+          const h = document.createElement("h1")
+          h.textContent = "new"
+          model.on("msg:custom", (msg) => { h.textContent = msg })
+          el.append(h)
+        }
+      }`
+    }""", model_id)
+    expect(page.locator("h1")).to_have_text("new")
+    assert page.evaluate("window.__aborted")
+
+    calls = page.evaluate("window.__calls")
+    comp.send("update")
+    expect(page.locator("h1")).to_have_text("update")
+    assert page.evaluate("window.__calls") == calls
+
+
+def test_anywidget_invoke_times_out(page):
+    class SilentWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          render({ el, experimental }) {
+            const h = document.createElement("h1")
+            el.append(h)
+            experimental.invoke("silent").catch((e) => { h.textContent = e.name })
+          },
+        }
+        """
+
+        def _handle_command(self, msg, buffers):
+            pass
+
+    serve_component(page, SilentWidget())
+    expect(page.locator("h1")).to_have_text("TimeoutError")

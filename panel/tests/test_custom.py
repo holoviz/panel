@@ -7,6 +7,7 @@ import weakref
 import numpy as np
 import pandas as pd
 import param
+import pytest
 
 from bokeh.core.json_encoder import serialize_json
 from bokeh.document import Document
@@ -965,7 +966,6 @@ def test_anywidget_send_buffers_serialization(document, comm):
     ser.encode(ev.event_values())
     assert len(ser.buffers) == 4
 
-    import pytest
     with pytest.raises(TypeError, match='bytes-like'):
         widget.send({'bad': True}, buffers=['not-bytes'])
 
@@ -1002,7 +1002,7 @@ def test_anywidget_on_msg_arity_and_handle_msg(document, comm):
     assert widget.handled == [{'n': 1}, {'n': 2}]
     assert two_arg == [({'n': 1}, []), ({'n': 2}, [b'\x01\x02'])]
     assert two_default == [({'n': 1}, []), ({'n': 2}, [b'\x01\x02'])]
-    assert varargs == [({'n': 1}, []), ({'n': 2}, [b'\x01\x02'])]
+    assert varargs == [({'n': 1},), ({'n': 2},)]
 
 
 def test_js_component_on_msg_unchanged(document, comm):
@@ -1092,55 +1092,9 @@ def test_anywidget_command_dispatch_error_and_unknown(document, comm, caplog):
     finally:
         custom_logger.removeHandler(handler)
 
-    assert sent[1] == ({'id': '2', 'kind': 'anywidget-command-response', 'error': 'ValueError: bad input'}, None)
+    assert sent[1] == ({'id': '2', 'kind': 'anywidget-command-response', 'error': "Command 'fail' failed."}, None)
     assert sent[2][0]['id'] == '3'
     assert sent[2][0]['kind'] == 'anywidget-command-response'
     assert 'missing' in sent[2][0]['error']
-    assert any('Error in anywidget command' in msg for msg in records)
-    assert any('Unknown anywidget command' in msg for msg in records)
-
-
-def test_anywidget_async_command(document, comm):
-    import asyncio
-
-    from panel.custom import AnyWidgetComponent
-    from panel.models.esm import DataEvent
-
-    def mark_command(fn):
-        fn._anywidget_command = True
-        return fn
-
-    class AsyncCmdWidget(AnyWidgetComponent):
-        _esm = 'export default { render() {} }'
-
-        @mark_command
-        async def double(self, msg, buffers):
-            await asyncio.sleep(0)
-            return msg * 2, buffers
-
-        @mark_command
-        async def boom(self, msg, buffers):
-            await asyncio.sleep(0)
-            raise RuntimeError('async fail')
-
-    async def run():
-        widget = AsyncCmdWidget()
-        model = widget.get_root(document, comm)
-        sent = []
-        widget.send = lambda msg, buffers=None: sent.append((msg, buffers))
-
-        widget._process_event(DataEvent(
-            model=model,
-            data={'id': 'a1', 'kind': 'anywidget-command', 'name': 'double', 'msg': 21},
-            buffers=[b'xy'],
-        ))
-        widget._process_event(DataEvent(
-            model=model,
-            data={'id': 'a2', 'kind': 'anywidget-command', 'name': 'boom', 'msg': None},
-        ))
-        await asyncio.sleep(0.02)
-        return sent
-
-    sent = asyncio.run(run())
-    assert ({'id': 'a1', 'kind': 'anywidget-command-response', 'response': 42}, [b'xy']) in sent
-    assert ({'id': 'a2', 'kind': 'anywidget-command-response', 'error': 'RuntimeError: async fail'}, None) in sent
+    assert any("'fail' failed" in msg for msg in records)
+    assert any("'missing' failed" in msg for msg in records)

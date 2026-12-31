@@ -1266,24 +1266,12 @@ class ReactComponent(ReactiveESM):
         return props
 
 
-def _to_wire_bytes(buf: t.Any) -> bytes:
-    if isinstance(buf, bytes):
-        return buf
-    try:
-        return memoryview(buf).tobytes()
-    except TypeError:
-        raise TypeError(f"Message buffers must be bytes-like, got {type(buf).__name__}.") from None
-
-
 def _accepts_buffers(callback: Callable) -> bool:
     try:
         params = inspect.signature(callback).parameters.values()
     except (TypeError, ValueError):
         return False
-    return (
-        any(p.kind == p.VAR_POSITIONAL for p in params) or
-        sum(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in params) >= 2
-    )
+    return sum(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in params) >= 2
 
 
 class AnyWidgetComponent(ReactComponent):
@@ -1333,58 +1321,42 @@ class AnyWidgetComponent(ReactComponent):
     _react_version = "19"
 
     def send(self, msg: t.Any, buffers: t.Sequence[t.Any] | None = None) -> None:
-        """Send a custom message and optional binary buffers to the frontend."""
-        wire_buffers = [_to_wire_bytes(b) for b in buffers] if buffers else None
-        self._send_event(ESMEvent, data=msg, buffers=wire_buffers)
+        """
+        Sends a JSON serializable message and optionally a list of
+        bytes-like objects to `model.on("msg:custom", callback)`.
+        """
+        data = [memoryview(buffer).tobytes() for buffer in buffers or ()]
+        self._send_event(ESMEvent, data=msg, buffers=data or None)
 
-    def _handle_command(self, data: dict[str, t.Any], buffers: list[bytes]) -> None:
-        msg_id, name = data.get('id'), data.get('name')
-        cmd = next((
-            attr for base in type(self).__mro__
-            if isinstance(name, str) and (attr := base.__dict__.get(name)) is not None
-            and callable(attr) and getattr(attr, '_anywidget_command', False)
-        ), None)
-        if cmd is None:
-            err = f"Unknown anywidget command {name!r}"
-            log.error(err)
-            self.send({'id': msg_id, 'kind': 'anywidget-command-response', 'error': err})
-            return
-
-        def _respond(result=None, exc: Exception | None = None):
-            if exc is not None:
-                log.exception("Error in anywidget command %r", name)
-                self.send({'id': msg_id, 'kind': 'anywidget-command-response', 'error': f'{type(exc).__name__}: {exc}'})
-            else:
-                response, resp_buffers = result
-                self.send({'id': msg_id, 'kind': 'anywidget-command-response', 'response': response}, buffers=resp_buffers)
-
-        async def _await(awaitable):
-            try:
-                _respond(await awaitable)
-            except Exception as exc:
-                _respond(exc=exc)
+    def _handle_command(self, msg: dict[str, t.Any], buffers: list[bytes]) -> None:
+        name = msg.get('name')
+        reply = {'id': msg.get('id'), 'kind': 'anywidget-command-response'}
 
         try:
-            result = cmd(self, data.get('msg'), buffers)
-            if inspect.isawaitable(result):
-                state.execute(partial(_await, result), schedule=False)
-            else:
-                _respond(result)
-        except Exception as exc:
-            _respond(exc=exc)
+            command = next((
+                attr for cls in type(self).__mro__
+                if getattr(attr := vars(cls).get(name), '_anywidget_command', False)
+            ), None)
+            if command is None:
+                raise LookupError(f'{type(self).__name__} has no command {name!r}.')
+            response, out = command(self, msg.get('msg'), buffers)
+            self.send(dict(reply, response=response), out)
+        except Exception:
+            log.exception('AnyWidget command %r failed.', name)
+            self.send(dict(reply, error=f'Command {name!r} failed.'))
 
     def _process_event(self, event: Event) -> None:
         if not isinstance(event, DataEvent):
             super()._process_event(event)
             return
-        buffers = [b if isinstance(b, bytes) else bytes(b) for b in event.buffers] if event.buffers else []
-        if isinstance(event.data, dict) and event.data.get('kind') == 'anywidget-command':
-            self._handle_command(event.data, buffers)
+        msg, buffers = event.data, [bytes(buffer) for buffer in event.buffers or ()]
+        if isinstance(msg, dict) and msg.get('kind') == 'anywidget-command':
+            self._handle_command(msg, buffers)
             return
         for cb in self._msg__callbacks:
-            args = (event.data, buffers) if _accepts_buffers(cb) else (event.data,)
+            args = (msg, buffers) if _accepts_buffers(cb) else (msg,)
             state.execute(partial(cb, *args), schedule=False)
-        state.execute(partial(self._handle_msg, event.data), schedule=False)
+        state.execute(partial(self._handle_msg, msg), schedule=False)
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         props = super()._get_properties(doc)

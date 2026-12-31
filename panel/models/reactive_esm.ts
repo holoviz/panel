@@ -1114,7 +1114,7 @@ export class ReactiveESM extends HTMLBox {
     }
   }
 
-  protected _run_initializer(initialize: (props: any) => any): void | Promise<void> {
+  protected _run_initializer(initialize: (props: any) => any): void {
     const props = {model: this.model_proxy}
     this._destroyer = initialize(props)
   }
@@ -1242,7 +1242,7 @@ export class ReactiveESM extends HTMLBox {
         esm_module = declared.then(() => this._import_source(compiled))
       }
     }
-    this.compiled_module = (esm_module).then(async (mod: any) => {
+    this.compiled_module = (esm_module).then((mod: any) => {
       if (resolve) {
         resolve(mod)
       }
@@ -1261,10 +1261,7 @@ export class ReactiveESM extends HTMLBox {
           initialize = initialized.initialize
         }
         if (initialize) {
-          const init_res = this._run_initializer(initialize)
-          if (init_res instanceof Promise) {
-            await init_res
-          }
+          this._run_initializer(initialize)
         }
         this.init_module()
         return mod
