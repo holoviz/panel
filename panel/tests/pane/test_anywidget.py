@@ -426,6 +426,21 @@ def test_child_widgets_in_list_trait_raise():
         AnyWidget(Layers(layers=[Counter()]))
 
 
+def test_text_that_looks_like_a_child_widget(document, comm, sent):
+    class Text(anywidget.AnyWidget):
+        _esm = ESM
+        text = traitlets.Unicode('IPY_MODEL_a').tag(sync=True)
+        items = traitlets.List(['IPY_MODEL_b']).tag(sync=True)
+
+    widget = Text()
+    model = get_model(AnyWidget(widget), document, comm)
+    assert traits(model) == {'text': 'IPY_MODEL_a', 'items': ['IPY_MODEL_b']}
+    widget.text = 'IPY_MODEL_c'
+    assert traits(model)['text'] == 'IPY_MODEL_c'
+    widget.send('IPY_MODEL_d')
+    assert [msg for _, msg, _ in sent] == ['IPY_MODEL_d']
+
+
 def test_child_widgets_raise_on_replace(document, comm):
     widget = Counter()
     pane = AnyWidget(widget)
