@@ -1034,3 +1034,28 @@ def test_anywidget_overlapping_renders_register_handlers_once(page):
     comp.send("b")
     wait_until(lambda: "b" in page.evaluate("window.__msgs"), page)
     assert page.evaluate("window.__msgs") == ["a", "b"]
+
+
+def test_anywidget_rejected_initialize_skips_render(page):
+    class RejectingWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          async initialize() {
+            await Promise.resolve()
+            throw new Error("no setup")
+          },
+          render({ el }) {
+            window.__rendered = true
+            el.append(document.createElement("h1"))
+          },
+        }
+        """
+
+    errors = []
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    serve_component(page, Column(RejectingWidget(), Markdown("sibling")))
+
+    expect(page.locator(".markdown")).to_have_text("sibling")
+    wait_until(lambda: any("no setup" in e for e in errors), page)
+    # Any render would follow in a microtask of the rejection.
+    assert page.evaluate("new Promise((resolve) => setTimeout(() => resolve(window.__rendered === undefined)))")
