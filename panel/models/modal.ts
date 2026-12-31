@@ -88,7 +88,16 @@ export class ModalView extends BkColumnView {
     const dialog = div({
       id: "pnx_dialog",
       class: "dialog-container bk-root",
-      style: {display: "none"},
+      tabindex: "-1",
+      style: {display: "none", outline: "none"},
+    } as any)
+    // a11y-dialog looks for the focus on the document, where it can't see that
+    // it is inside this shadow root.
+    dialog.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.stopPropagation()
+        this.modal.hide()
+      }
     })
 
     const dialog_overlay = div({class: "dialog-overlay"})
@@ -136,10 +145,13 @@ export class ModalView extends BkColumnView {
     this.modal.on("show", () => {
       this.model.open = true
       dialog.style.display = ""
-      if (!first_open) {
-        requestAnimationFrame(() => { this.invalidate_layout(); dialog.focus() })
-        first_open = true
-      }
+      requestAnimationFrame(() => {
+        if (!first_open) {
+          this.invalidate_layout()
+          first_open = true
+        }
+        dialog.focus()
+      })
     })
     this.modal.on("hide", () => {
       this.model.open = false

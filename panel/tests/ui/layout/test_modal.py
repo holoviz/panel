@@ -226,3 +226,17 @@ def test_modal_multiple_updates(page):
     wait_until(lambda: not modal.open, page)
     modal.open = True
     expect(content).to_be_visible()
+
+
+def test_modal_escape_closes(page):
+    modal = Modal(Spacer(width=200, height=200))
+    serve_component(page, modal)
+    content = page.locator("#pnx_dialog_content")
+
+    for _ in range(2):
+        modal.open = True
+        expect(content).to_be_visible()
+        expect(page.locator("#pnx_dialog")).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(content).to_be_hidden()
+        wait_until(lambda: not modal.open, page)
