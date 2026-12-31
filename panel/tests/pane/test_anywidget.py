@@ -273,6 +273,20 @@ def test_send_state_publishes_changes_made_in_place(document, comm):
     assert [traits(model)['nested'] for model in models] == [{'a': [1, 2]}] * 2
 
 
+@pytest.mark.parametrize('key', ['data', None])
+def test_send_state_publishes_binary_changes_made_in_place(document, comm, key):
+    class Array(anywidget.AnyWidget):
+        _esm = ESM
+        data = traitlets.Any().tag(sync=True, to_json=lambda value, _: memoryview(bytes(value)))
+
+    widget = Array(data=bytearray(b'ab'))
+    model = get_model(AnyWidget(widget), document, comm)
+    widget.data[0] = ord('x')
+    assert traits(model) == {'data': b'ab'}
+    widget.send_state(key)
+    assert traits(model) == {'data': b'xb'}
+
+
 def test_message_from_browser_reaches_widget():
     widget, msgs = Messages(), []
     pane = AnyWidget(widget)

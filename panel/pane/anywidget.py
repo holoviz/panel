@@ -101,7 +101,7 @@ class _WidgetLink:
                 if msg.get('method') == 'custom':
                     component.send(_to_wire(msg['content']), buffers)
                 elif msg.get('method') == 'update':
-                    component._update_from_widget(*msg['state'])
+                    component._update_from_widget(*{*msg['state'], *(path[0] for path in msg['buffer_paths'])})
 
         # Below Widget.send, which subclasses override or call through super().
         widget._send = send

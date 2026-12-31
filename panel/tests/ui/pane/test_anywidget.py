@@ -431,3 +431,30 @@ def test_anywidget_send_state_shows_changes_made_in_place(page):
     widget.items.append(2)
     widget.send_state('items')
     expect(page.locator('pre')).to_have_text('[1,2]')
+
+
+def test_anywidget_send_state_shows_binary_changes_made_in_place(page):
+    class Array(anywidget.AnyWidget):
+        _esm = """
+        export default {
+          render({ model, el }) {
+            const pre = document.createElement("pre")
+            const update = () => {
+              const { buffer, byteOffset, byteLength } = model.get("data")
+              pre.textContent = new Uint8Array(buffer, byteOffset, byteLength).join()
+            }
+            model.on("change:data", update)
+            update()
+            el.append(pre)
+          }
+        }
+        """
+        data = traitlets.Any().tag(sync=True, to_json=lambda value, _: memoryview(bytes(value)))
+
+    widget = Array(data=bytearray([1, 2]))
+    serve_component(page, AnyWidget(widget))
+
+    expect(page.locator('pre')).to_have_text('1,2')
+    widget.data[0] = 7
+    widget.send_state('data')
+    expect(page.locator('pre')).to_have_text('7,2')
