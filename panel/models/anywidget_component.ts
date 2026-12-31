@@ -1,6 +1,7 @@
 import type * as p from "@bokehjs/core/properties"
 import type {Transform} from "sucrase"
 
+import {discard_if_removed} from "./layout"
 import {ReactiveESM, ReactiveESMView} from "./reactive_esm"
 
 class AnyWidgetModelAdapter {
@@ -106,32 +107,35 @@ class AnyWidgetAdapter extends AnyWidgetModelAdapter {
   }
 
   get_child(name: any): HTMLElement | HTMLElement[] | undefined {
-    const child_model = this.model.data[name]
-    if (Array.isArray(child_model)) {
-      const subchildren = []
-      for (const subchild of child_model) {
-        const subview = this.view.get_child_view(subchild)
-        if (subview) {
-          subchildren.push(subview.el)
-        }
-      }
-      return subchildren
-    } else {
-      return this.view.get_child_view(child_model)?.el
-    }
+    const children = this.view.model_proxy.get_child(name)
+    return Array.isArray(children) ? children.filter((el) => el != null) : children
   }
-
 }
 
-function render_anywidget(view: AnyWidgetComponentView): void {
-  if (view.is_destroyed) {
+async function render_anywidget(view: AnyWidgetComponentView): Promise<void> {
+  const render_id = ++view._render_id
+  // Handlers of the previous render run first, or they would take the children back.
+  await view._update_children_chain
+  if (view.is_destroyed || render_id !== view._render_id) {
     return
   }
-  const out = Promise.resolve(view.render_fn!({
-    view, model: view.adapter, data: view.model.data, el: view.container,
-  }) || null)
-  view.destroyer = out
-  out.then(() => view.after_rendered())
+  const props = {view, model: view.adapter, data: view.model.data, el: view.container}
+  void view.destroyer?.()
+  view.destroyer = null
+  view._event_handlers = []
+  const rendering = view._rendering = Promise.resolve(view.render_fn!(props)).then((cleanup) => {
+    const destroyer = async () => cleanup?.(props)
+    if (view.is_destroyed || render_id !== view._render_id) {
+      void destroyer()
+    } else {
+      view.destroyer = destroyer
+      view.after_rendered()
+    }
+  }).finally(() => {
+    if (view._rendering === rendering) {
+      view._rendering = null
+    }
+  })
 }
 
 const ANYWIDGET_RENDER_MODULE = Promise.resolve({default: {render: render_anywidget}})
@@ -139,7 +143,9 @@ const ANYWIDGET_RENDER_MODULE = Promise.resolve({default: {render: render_anywid
 export class AnyWidgetComponentView extends ReactiveESMView {
   declare model: AnyWidgetComponent
   adapter: AnyWidgetAdapter
-  destroyer: Promise<((props: any) => void) | null>
+  destroyer: (() => Promise<void>) | null = null
+  _render_id: number = 0
+  _rendering: Promise<void> | null = null
 
   override initialize(): void {
     super.initialize()
@@ -148,14 +154,19 @@ export class AnyWidgetComponentView extends ReactiveESMView {
 
   override remove(): void {
     super.remove()
-    if (this.destroyer) {
-      this.destroyer.then((d: any) => d({model: this.adapter, el: this.container}))
-    }
+    void this.destroyer?.()
   }
 
-  override after_rendered(): void {
-    this.render_children()
-    this._rendered = true
+  protected override async _update_children_pass(): Promise<void> {
+    if (this._rendering != null) {
+      // The render may still ask for the new children, but must not overlap the next one.
+      if (discard_if_removed(this, await this.build_child_views())) {
+        return
+      }
+      await this._rendering?.catch(() => {})
+      this._stale_children = true
+    }
+    return super._update_children_pass()
   }
 }
 

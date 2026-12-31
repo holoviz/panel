@@ -1308,7 +1308,52 @@ class ReactChild(ReactComponent):
     }"""
 
 
-@pytest.mark.parametrize('component', [JSChild, ReactChild])
+class AnyWidgetChild(AnyWidgetComponent):
+
+    child = Child()
+
+    render_count = param.Integer(default=0)
+
+    _esm = """
+    export function render({ model, el }) {
+      const button = document.createElement('button')
+      button.append(model.get_child('child'))
+      el.append(button)
+      model.set('render_count', model.get('render_count') + 1)
+      model.save_changes()
+    }"""
+
+
+class AnyWidgetPatchedChild(AnyWidgetChild):
+
+    _esm = """
+    export function render({ model, el }) {
+      const button = document.createElement('button')
+      const update = () => button.replaceChildren(model.get_child('child'))
+      update()
+      model.on('change:child', update)
+      el.append(button)
+      model.set('render_count', model.get('render_count') + 1)
+      model.save_changes()
+    }"""
+
+
+class AnyWidgetAsyncChild(AnyWidgetChild):
+
+    _esm = """
+    export async function render({ model, el }) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      const button = document.createElement('button')
+      button.append(model.get_child('child'))
+      el.append(button)
+      model.set('render_count', model.get('render_count') + 1)
+      model.save_changes()
+    }"""
+
+
+@pytest.mark.parametrize('component', [
+    JSChild, ReactChild, AnyWidgetChild, AnyWidgetPatchedChild, AnyWidgetAsyncChild
+])
 def test_child(page, component):
     example = component(child='A Markdown pane!')
 
@@ -1322,7 +1367,7 @@ def test_child(page, component):
 
     expect(button).to_have_text('A different Markdown pane!')
 
-    wait_until(lambda: example.render_count == (2 if component is JSChild else 1), page)
+    wait_until(lambda: example.render_count == (1 if component is ReactChild else 2), page)
 
 
 def test_render_policy_manual(page):
@@ -1407,7 +1452,40 @@ class ReactChildren(ListLike, ReactComponent):  # type: ignore[misc]
       return <div id="container">{model.get_child("objects")}</div>
     }"""
 
-@pytest.mark.parametrize('component', [JSChildren, JSChildrenNoReturn, ReactChildren])
+class AnyWidgetChildren(ListLike, AnyWidgetComponent):  # type: ignore[misc]
+
+    objects = Children()
+
+    render_count = param.Integer(default=0)
+
+    _esm = """
+    export function render({ model, el }) {
+      const div = document.createElement('div')
+      div.id = "container"
+      div.append(...model.get_child('objects'))
+      el.append(div)
+      model.set('render_count', model.get('render_count') + 1)
+      model.save_changes()
+    }"""
+
+class AnyWidgetAsyncChildren(AnyWidgetChildren):
+
+    _esm = """
+    export async function render({ model, el }) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      const div = document.createElement('div')
+      div.id = "container"
+      div.append(...model.get_child('objects'))
+      el.append(div)
+      model.set('render_count', model.get('render_count') + 1)
+      model.save_changes()
+    }"""
+
+CHILDREN_COMPONENTS = [
+    JSChildren, JSChildrenNoReturn, ReactChildren, AnyWidgetChildren, AnyWidgetAsyncChildren
+]
+
+@pytest.mark.parametrize('component', CHILDREN_COMPONENTS)
 def test_children(page, component):
     example = component(objects=['A Markdown pane!'])
 
@@ -1428,9 +1506,9 @@ def test_children(page, component):
 
     page.wait_for_timeout(400)
 
-    assert example.render_count == (3 if issubclass(component, (JSChildren, ReactChildren)) else 2)
+    assert example.render_count == 3
 
-@pytest.mark.parametrize('component', [JSChildren, JSChildrenNoReturn, ReactChildren])
+@pytest.mark.parametrize('component', CHILDREN_COMPONENTS)
 def test_children_add_and_remove_without_error(page, component):
     example = component(objects=['A Markdown pane!'])
 
@@ -1451,7 +1529,7 @@ def test_children_add_and_remove_without_error(page, component):
 
     assert [msg for msg in msgs if msg.type == 'error' and 'favicon' not in msg.location['url']] == []
 
-@pytest.mark.parametrize('component', [JSChildren, JSChildrenNoReturn, ReactChildren])
+@pytest.mark.parametrize('component', CHILDREN_COMPONENTS)
 def test_children_append_without_rerender(page, component):
     child = JSChild(child=Markdown(
         'A Markdown pane!', css_classes=['first']
@@ -1590,7 +1668,7 @@ def test_react_children_swap_after_busy_mount_mounts_before_paint(page):
 
     assert min(heights) >= 300, sorted(set(heights))
 
-@pytest.mark.parametrize('component', [JSChildren, ReactChildren])
+@pytest.mark.parametrize('component', [JSChildren, ReactChildren, AnyWidgetChildren])
 def test_children_initial_render_layout_passes_independent_of_count(page, component):
     page.add_init_script(COUNT_ROOT_LAYOUTS)
     example = component(objects=[f'<div class="item">{i}</div>' for i in range(50)])
@@ -1604,7 +1682,7 @@ def test_children_initial_render_layout_passes_independent_of_count(page, compon
     # Each mounted child used to lay out the whole root, one pass per child.
     assert page.evaluate('window.__root_layouts') < 10
 
-@pytest.mark.parametrize('component', [JSChildren, ReactChildren])
+@pytest.mark.parametrize('component', [JSChildren, ReactChildren, AnyWidgetChildren])
 def test_children_bokeh_plot_laid_out_after_mount(page, component):
     plot = figure(width=300, height=200)
     plot.line([0, 1], [0, 1])
@@ -1644,7 +1722,7 @@ const timer = setInterval(() => {
 }, 1)
 """
 
-@pytest.mark.parametrize('component', [JSChildren, ReactChildren])
+@pytest.mark.parametrize('component', [JSChildren, ReactChildren, AnyWidgetChildren])
 def test_children_bokeh_plot_added_with_layout_before_mount(page, component):
     page.add_init_script(LAYOUT_BEFORE_MOUNT)
     errors = []
@@ -1664,7 +1742,7 @@ def test_children_bokeh_plot_added_with_layout_before_mount(page, component):
     assert errors == []
 
 
-@pytest.mark.parametrize('component', [JSChildren, ReactChildren])
+@pytest.mark.parametrize('component', [JSChildren, ReactChildren, AnyWidgetChildren])
 def test_children_bokeh_plot_with_size_bar(page, component):
     errors, msgs = [], []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -2618,8 +2696,9 @@ def test_react_children_shrink_from_end(page):
     expect(page.locator('.inner')).to_have_text('child-0')
 
 
-def test_react_children_swap(page):
-    example = ReactChildrenList(objects=[Markdown('A'), Markdown('B')])
+@pytest.mark.parametrize('component', [ReactChildrenList, *CHILDREN_COMPONENTS])
+def test_children_swap(page, component):
+    example = component(objects=[Markdown('A'), Markdown('B')])
 
     serve_component(page, example)
 
@@ -2811,6 +2890,93 @@ class JSCustomMsg(JSComponent):
       return div
     }
     """
+
+
+class AnyWidgetRerender(AnyWidgetComponent):
+
+    child = Child()
+
+    _esm = """
+    window.__log = []
+    export async function render({ model, el }) {
+      const div = document.createElement('div')
+      div.className = 'target'
+      el.append(div)
+      model.on('msg:custom', (msg) => window.__log.push(msg))
+      if (window.__gated) {
+        await new Promise((resolve) => { window.openRender = resolve })
+      }
+      div.append(model.get_child('child'))
+      return () => {
+        window.__log.push('cleanup')
+        el.replaceChildren()
+      }
+    }
+    """
+
+
+@pytest.mark.parametrize('component', [AnyWidgetChildren, AnyWidgetAsyncChildren])
+def test_anywidget_children_rapid_changes_render_once(page, component):
+    a, b, c = Markdown('A'), Markdown('B'), Markdown('C')
+    example = component(objects=[a])
+
+    serve_component(page, example)
+    expect(page.locator('.markdown')).to_have_text(['A'])
+
+    for objects in ([a, b], [b], [c, a, b], [b, c], [c, b, a], [a, c]) * 3:
+        example.objects = objects
+
+    expect(page.locator('#container .markdown')).to_have_text(['A', 'C'])
+    page.wait_for_timeout(300)
+    expect(page.locator('#container')).to_have_count(1)
+
+
+def test_anywidget_child_change_cleans_up_previous_render(page):
+    example = AnyWidgetRerender(child=INIT)
+    layout = Column(example)
+
+    serve_component(page, layout)
+    expect(page.locator('.target')).to_have_text(INIT)
+
+    example.child = ALT
+    expect(page.locator('.target')).to_have_text(ALT)
+
+    example._send_msg('msg')
+    wait_until(lambda: page.evaluate('window.__log') == ['cleanup', 'msg'], page)
+
+    layout.clear()
+    expect(page.locator('.target')).to_have_count(0)
+    wait_until(lambda: page.evaluate('window.__log') == ['cleanup', 'msg', 'cleanup'], page)
+
+
+@pytest.mark.parametrize('remove', [False, True])
+def test_anywidget_child_change_during_async_render(page, remove):
+    page.add_init_script('window.__gated = true')
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    example = AnyWidgetRerender(child=INIT)
+    layout = Column(example)
+
+    serve_component(page, layout, wait=False)
+    page.wait_for_function("typeof window.openRender === 'function'")
+
+    doc = next(iter(layout._documents))
+    doc.add_next_tick_callback(lambda: setattr(example, 'child', ALT))
+    page.wait_for_function("""(text) => [...Bokeh.documents[0].all_models].some(
+      (m) => typeof m.text === 'string' && m.text.includes(text)
+    )""", arg=ALT)
+    if remove:
+        doc.add_next_tick_callback(layout.clear)
+        expect(page.locator('.target')).to_have_count(0)
+    page.evaluate('() => { window.__gated = false; window.openRender() }')
+
+    if remove:
+        wait_until(lambda: page.evaluate('window.__log') == ['cleanup'], page)
+    else:
+        expect(page.locator('.target')).to_have_text(ALT)
+        expect(page.locator('.target')).to_have_count(1)
+        assert page.evaluate('window.__log') == ['cleanup']
+    assert errors == []
 
 
 def test_custom_msg_reaches_live_views_only(page):
