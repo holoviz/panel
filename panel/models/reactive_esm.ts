@@ -140,7 +140,10 @@ function proxy_method(target: ReactiveESMView, name: string): (...args: any[]) =
           p = p.slice("change:".length)
         }
         if (p in model.attributes || p.split(".")[0] in model.data.attributes) {
-          model.unwatch(target, p, callback)
+          // Without a callback this would remove the handlers of useState as well.
+          if (callback != null) {
+            model.unwatch(target, p, callback)
+          }
           continue
         } else if (p === "msg:custom") {
           target.remove_on_event(callback)

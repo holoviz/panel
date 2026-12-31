@@ -501,6 +501,56 @@ def test_react_use_state_model_change_before_subscription(page):
     wait_until(lambda: example.text == 'changed', page)
 
 
+def test_react_off_without_callback_keeps_use_state(page):
+    class ReactOff(ReactComponent):
+        value = param.Integer(default=0)
+
+        _esm = """
+        export function render({ model }) {
+          const [value] = model.useState("value")
+          React.useEffect(() => {
+            model.off("value")
+            window.__off_called = true
+          }, [])
+          return <h1>{value}</h1>
+        }
+        """
+
+    example = ReactOff()
+
+    serve_component(page, example)
+
+    expect(page.locator('h1')).to_have_text('0')
+    page.wait_for_function('window.__off_called')
+
+    example.value = 1
+    expect(page.locator('h1')).to_have_text('1')
+
+
+def test_js_component_off_without_callback_keeps_handlers(page):
+    class JSOff(JSComponent):
+        value = param.Integer(default=0)
+
+        _esm = """
+        export function render({ model }) {
+          const h1 = document.createElement("h1")
+          h1.textContent = model.value
+          model.on("value", () => { h1.textContent = model.value })
+          model.off("value")
+          return h1
+        }
+        """
+
+    example = JSOff()
+
+    serve_component(page, example)
+
+    expect(page.locator('h1')).to_have_text('0')
+
+    example.value = 1
+    expect(page.locator('h1')).to_have_text('1')
+
+
 def test_react_use_state_set_value(page):
     class ReactSetValue(ReactComponent):
         count = param.Integer(default=0)
