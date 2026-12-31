@@ -97,6 +97,49 @@ async def _awatch_with_fallback(
             yield changes
 
 
+_POLL_IGNORED_DIRS = frozenset((
+    '__pycache__',
+    'anaconda',
+    'anaconda2',
+    'anaconda3',
+    'dist-packages',
+    'miniconda',
+    'miniconda2',
+    'miniconda3',
+    'node_modules',
+    'pyenv',
+    'site-packages',
+    'venv',
+    'virtualenv',
+))
+
+
+def _collect_watch_files(paths: tuple[pathlib.Path | str, ...]) -> list[str]:
+    files: list[str] = []
+    seen: set[str] = set()
+    for raw_path in paths:
+        path = os.fspath(raw_path)
+        if os.path.isdir(path):
+            for root, dirnames, filenames in os.walk(path):
+                dirnames[:] = [
+                    d for d in dirnames
+                    if not d.startswith('.') and d not in _POLL_IGNORED_DIRS
+                ]
+                for filename in filenames:
+                    if filename.startswith('.') or filename.endswith(('.pyc', '.pyo')):
+                        continue
+                    filepath = os.path.abspath(os.path.realpath(os.path.join(root, filename)))
+                    if filepath not in seen:
+                        seen.add(filepath)
+                        files.append(filepath)
+        else:
+            key = os.path.abspath(os.path.realpath(path))
+            if key not in seen:
+                seen.add(key)
+                files.append(path)
+    return files
+
+
 async def _poll_awatch(
     *paths: pathlib.Path | str,
     stop_event: asyncio.Event | None = None,
@@ -104,13 +147,27 @@ async def _poll_awatch(
 ):
     stop_event = stop_event or asyncio.Event()
     modify_times: dict[str | os.PathLike, int | float] = {}
+    initialized = False
     while not stop_event.is_set():
         changes = set()
-        for path in paths:
+        current_files = _collect_watch_files(paths)
+        current_set = set(current_files)
+        for path in current_files:
+            was_tracked = path in modify_times
             change = _check_file(path, modify_times)
+            if change == 3:
+                modify_times.pop(path, None)
+            elif not change and initialized and not was_tracked and path in modify_times:
+                change = 1
             if change:
                 code = _WatchfilesChange(change) if _WatchfilesChange is not None else change
                 changes.add((code, str(path)))
+        for tracked in list(modify_times):
+            if tracked not in current_set:
+                modify_times.pop(tracked, None)
+                code = _WatchfilesChange(3) if _WatchfilesChange is not None else 3
+                changes.add((code, str(tracked)))
+        initialized = True
         if changes:
             yield changes
         try:

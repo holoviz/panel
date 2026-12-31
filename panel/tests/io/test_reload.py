@@ -242,3 +242,58 @@ async def test_reload_propagates_unrelated_watcher_error(server_document, tmp_pa
     finally:
         stop_event.set()
         _watched_files.discard(str(app))
+
+
+async def test_reload_directory_falls_back_to_polling_on_watcher_limit(server_document, tmp_path, monkeypatch):
+    import errno
+
+    from panel.io import reload as reload_mod
+
+    location = Location()
+    state._locations[server_document] = location
+    state._loaded[server_document] = True
+
+    app_dir = tmp_path / 'example'
+    app_dir.mkdir()
+    main_py = app_dir / 'main.py'
+    main_py.write_text('value = 1')
+
+    err_cls = reload_mod._WatchfilesError
+    exc = (
+        err_cls('Error creating recommended watcher: Too many open files (os error 24)')
+        if err_cls is not None
+        else OSError(errno.EMFILE, 'Too many open files')
+    )
+
+    async def failing_awatch(*paths, stop_event=None):
+        raise exc
+        yield  # pragma: no cover
+
+    polled = asyncio.Event()
+    orig_check = reload_mod._check_file
+
+    def tracking_check(path, modify_times):
+        res = orig_check(path, modify_times)
+        if os.path.samefile(path, main_py):
+            polled.set()
+        return res
+
+    monkeypatch.setattr(reload_mod, 'awatch', failing_awatch)
+    monkeypatch.setattr(reload_mod, '_check_file', tracking_check)
+
+    stop_event = asyncio.Event()
+    watch(str(app_dir))
+    task = asyncio.create_task(reload_mod.async_file_watcher(stop_event=stop_event))
+    try:
+        await asyncio.wait_for(polled.wait(), timeout=3.0)
+        dir_mtime = app_dir.stat().st_mtime
+        st = main_py.stat()
+        with open(main_py, 'w', encoding='utf-8') as f:
+            f.write('value = 2')
+        os.utime(main_py, (st.st_atime, st.st_mtime + 0.25))
+        assert app_dir.stat().st_mtime == dir_mtime
+        await async_wait_until(lambda: location.reload, timeout=3000)
+    finally:
+        stop_event.set()
+        await task
+        _watched_files.discard(str(app_dir))
