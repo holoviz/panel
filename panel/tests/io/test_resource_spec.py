@@ -14,12 +14,10 @@ from panel.io.resources import (
     CDN_DIST, JS_VERSION, Resources, set_resource_mode,
 )
 from panel.io.state import set_curdoc, state
-from panel.models.echarts import ECharts
 from panel.models.esm import ReactiveESM
-from panel.models.perspective import Perspective
 from panel.models.plotly import PlotlyPlot
 from panel.models.tabulator import TABULATOR_VERSION, DataTabulator
-from panel.models.vizzu import VizzuChart
+from panel.pane import Perspective
 from panel.reactive import ReactiveHTML
 
 MODES = ['cdn', 'server', 'inline']
@@ -134,21 +132,29 @@ def test_resource_spec_grouped_by_global():
     ]
 
 
+class WithPlugin:
+    __javascript__ = ['https://example.com/chart.js', 'https://example.com/plugin.js']
+    __js_skip__ = {'Chart': __javascript__[:1]}
+
+
 def test_resource_spec_unclaimed_urls_grouped_separately():
-    """
-    echarts-gl has no global of its own but has to load after echarts, so
-    it ends up in an anonymous group ordered behind it.
-    """
-    spec = resource_spec(ECharts, 'cdn')
+    """The plugin has no global and must load after the chart library."""
+    spec = resource_spec(WithPlugin, 'cdn')
     names = [lib['name'] for lib in spec['libs']]
-    assert names == ['echarts', 'echarts:extra']
+    assert names == ['Chart', 'withplugin:extra']
     assert 'probe' not in spec['libs'][1]
 
 
 def test_resource_spec_custom_element_probe():
-    spec = resource_spec(Perspective, 'cdn')
+    class Custom(JSComponent):
+        _extension_name = 'test-lazy-resources'
+        _esm = "export function render() {}"
+        __javascript_modules__ = ['https://example.com/viewer.js']
+        __js_skip__ = {"customElements.get('my-viewer')": __javascript_modules__}
+
+    spec = resource_spec(Custom, 'cdn')
     assert [lib['probe'] for lib in spec['libs']] == [
-        {'custom_element': 'perspective-viewer'}
+        {'custom_element': 'my-viewer'}
     ]
 
 
@@ -205,8 +211,12 @@ def test_resource_spec_inline_falls_back_to_cdn():
 
 
 def test_resource_spec_module_urls_unbundled():
-    spec = resource_spec(VizzuChart, 'server')
-    assert _spec_urls(spec) == ['https://cdn.jsdelivr.net/npm/vizzu@0.17.1/dist/vizzu.min.js']
+    class Custom(JSComponent):
+        _extension_name = 'test-lazy-resources'
+        __javascript_modules__ = ['https://example.com/chart.js']
+
+    spec = resource_spec(Custom, 'server')
+    assert _spec_urls(spec) == ['https://example.com/chart.js']
 
 
 def test_resource_spec_esm_component():
@@ -300,7 +310,7 @@ def test_declared_specs_covers_declared_extension(document):
         declared = declared_specs('cdn')
     names = {lib['name'] for lib in declared['libs']}
     assert {'Tabulator', 'luxon'} <= names
-    assert 'echarts' not in names
+    assert 'Plotly' not in names
 
 
 def test_declared_specs_matches_resource_spec(document):
@@ -324,10 +334,10 @@ def test_declared_specs_omits_empty_keys(monkeypatch):
     An empty ``css`` or ``libs`` key would make the declare payload bigger
     for no reason, and the registry treats a missing key the same way.
     """
-    _patch_resource_classes(monkeypatch, [ECharts])
+    _patch_resource_classes(monkeypatch, [WithPlugin])
     declared = declared_specs('cdn')
     assert set(declared) == {'libs'}
-    assert [lib['name'] for lib in declared['libs']] == ['echarts', 'echarts:extra']
+    assert [lib['name'] for lib in declared['libs']] == ['Chart', 'withplugin:extra']
 
 
 @pytest.mark.parametrize('mode', MODES)

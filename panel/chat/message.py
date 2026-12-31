@@ -797,8 +797,10 @@ class ChatMessage(Pane):
         str
             The serialized string.
         """
+        # An upload holds raw bytes, so serialize the pane rendered from them
+        obj = self._object_panel if isinstance(self.object, _FileInputMessage) else self.object
         return serialize_recursively(
-            self.object,
+            obj,
             prefix_with_viewable_label=prefix_with_viewable_label,
             prefix_with_container_label=prefix_with_container_label,
         )

@@ -17,15 +17,18 @@ import time
 import uuid
 
 from functools import partial
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
 from urllib.parse import unquote, urlencode, urlparse
 
+import bokeh
 import numpy as np
 import param
 import pytest
 import requests
 
+from bokeh.util.paths import bokehjs_path
 from packaging.version import Version
 from tornado.httpclient import AsyncHTTPClient, HTTPRequest
 from tornado.httpserver import HTTPServer
@@ -87,6 +90,9 @@ pyarrow_available = pytest.mark.skipif(pyarrow is None, reason="requires pyarrow
 
 APP_PATTERN = re.compile(r'Bokeh app running at: http://localhost:(\d+)/')
 ON_POSIX = 'posix' in sys.builtin_module_names
+LOAD_TIMEOUT = 15_000
+# CI machines can stall for several seconds
+WAIT_TIMEOUT = 20_000 if os.environ.get('CI') else 5000
 
 linux_only = pytest.mark.skipif(platform.system() != 'Linux', reason="Only supported on Linux")
 unix_only = pytest.mark.skipif(platform.system() == 'Windows', reason="Only supported on unix-like systems")
@@ -231,7 +237,7 @@ def open_jupyter_preview(page, url):
     page.locator('#confirm-run').click()
 
 
-def wait_until(fn, page=None, timeout=5000, interval=100):
+def wait_until(fn, page=None, timeout=None, interval=100):
     """
     Exercise a test function in a loop until it evaluates to True
     or times out.
@@ -254,7 +260,7 @@ def wait_until(fn, page=None, timeout=5000, interval=100):
     page : playwright.sync_api.Page, optional
         Playwright page
     timeout : int, optional
-        Total timeout in milliseconds, by default 10000
+        Total timeout in milliseconds, by default 5000
     interval : int, optional
         Waiting interval, by default 100
 
@@ -263,6 +269,8 @@ def wait_until(fn, page=None, timeout=5000, interval=100):
     # Hide this function traceback from the pytest output if the test fails
     __tracebackhide__ = True
 
+    if timeout is None:
+        timeout = WAIT_TIMEOUT
     start = time.time()
 
     def timed_out():
@@ -454,13 +462,13 @@ def serve_component(page, app, suffix='', wait=True, **kwargs):
 
     if page and wait:
         # Heavy bundles can take over 5s to load on a busy runner.
-        page.wait_for_function("document.readyState === 'complete'", timeout=15000)
+        page.wait_for_function("document.readyState === 'complete'", timeout=LOAD_TIMEOUT)
         # The views request their stylesheets only once they render.
         wait_until(lambda: any(
             "items were rendered successfully" in str(msg) or "Error rendering Bokeh items" in str(msg)
             for msg in msgs
         ), page, interval=10)
-        page.wait_for_function(_STYLESHEETS_SETTLED, timeout=15000)
+        page.wait_for_function(_STYLESHEETS_SETTLED, timeout=LOAD_TIMEOUT)
     return msgs, port
 
 
@@ -482,6 +490,11 @@ def local_dist_file(url):
     """
     path = DIST_DIR / unquote(urlparse(url).path).removeprefix(urlparse(CDN_DIST).path)
     return path if path.is_file() else None
+
+
+def serve_local_bokehjs(route):
+    name = Path(urlparse(route.request.url).path).name.replace(f'-{bokeh.__version__}', '')
+    return route.fulfill(path=bokehjs_path() / 'js' / name)
 
 
 def _local_dist_response(route):
@@ -752,7 +765,7 @@ def http_serve_directory(directory=".", port=0):
         httpd.server_close()
         raise
 
-    address = f"http://{httpd.server_name}:{httpd.server_port}"
+    address = f"http://{hostname}:{httpd.server_port}"
 
     httpd.server_activate()
 

@@ -23,7 +23,7 @@ from panel.pane import Bokeh, Markdown
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import Button
 
-pytestmark = [pytest.mark.ui, pytest.mark.usefixtures('cache_remote_requests')]
+pytestmark = [pytest.mark.ui, pytest.mark.usefixtures('esm_modules')]
 
 INIT = "A Markdown pane!"
 ALT = "A different Markdown pane!"
@@ -104,7 +104,6 @@ class AnyWidgetReactUpdate(AnyWidgetComponent):
     export default { render }
     """
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSUpdate, ReactUpdate, AnyWidgetUpdate, AnyWidgetReactUpdate])
 def test_update(page, component):
     example = component(text='Hello World!')
@@ -190,7 +189,6 @@ class AnyWidgetConflictingImportMap(AnyWidgetComponent):
     export default { render }
     """
 
-@pytest.mark.internet
 def test_anywidget_import_map_conflict_keeps_other_entries(page):
     # Every AnyWidgetComponent maps react, so a later component mapping
     # it to another version conflicts; its other entries must still be
@@ -717,7 +715,6 @@ class AnyWidgetEventUpdate(AnyWidgetComponent):
     """
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSEventUpdate, ReactEventUpdate, AnyWidgetEventUpdate])
 def test_event_update(page, component):
     example = component()
@@ -853,7 +850,6 @@ class ReactModuleCached(ReactComponent):
     }
     """
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [AnyWidgetModuleCached, JSModuleCached, ReactModuleCached])
 def test_module_cached(page, component):
     example = Row(component())
@@ -984,7 +980,6 @@ class AnyWidgetParent(AnyWidgetComponent):
     """
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSParent, ReactParent, AnyWidgetParent])
 def test_nested_update(page, component):
     example = component(child=Nested(text='Hello World!'))
@@ -1050,7 +1045,6 @@ class ReactInput(ReactComponent):
     }
     """
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSInput, ReactInput, AnyWidgetInput])
 def test_gather_input(page, component):
     example = component(text='Hello World!')
@@ -1156,7 +1150,6 @@ class ReactNestedInput(ReactComponent):
     }
     """
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSNestedInput, ReactNestedInput, AnyWidgetNestedInput])
 def test_gather_nested_input(page, component):
     example = component(child=Nested(text='Hello World!'))
@@ -1203,7 +1196,6 @@ class ReactSendEvent(ReactComponent):
     def _handle_click(self, event):
         self.clicks += 1
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSSendEvent, ReactSendEvent])
 def test_send_event(page, component):
     button = component()
@@ -1252,7 +1244,6 @@ class ReactSendMsg(ReactComponent):
         self.clicks += 1
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSSendMsg, ReactSendMsg])
 def test_send_msg(page, component):
     button = component()
@@ -1317,7 +1308,6 @@ class ReactChild(ReactComponent):
     }"""
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSChild, ReactChild])
 def test_child(page, component):
     example = component(child='A Markdown pane!')
@@ -1341,6 +1331,7 @@ def test_render_policy_manual(page):
     serve_component(page, example)
     button = page.locator("button")
     expect(button).to_have_text(INIT)
+    wait_until(lambda: example.render_count == 1, page)
 
     # Children change updates text but does not re-render
     example.child = ALT
@@ -1349,10 +1340,12 @@ def test_render_policy_manual(page):
 
     # Property change does not re-render either
     example.count += 1
+    model = next(iter(example._models.values()))[0]
+    page.wait_for_function("id => Bokeh.documents[0].get_model_by_id(id).data.count === 1", arg=model.id)
+    assert page.evaluate("id => Bokeh.documents[0].get_model_by_id(id).data.render_count", model.id) == 1
     assert example.render_count == 1
 
 
-@pytest.mark.internet
 def test_react_child_no_shadow_dom(page):
     example = ReactChild(
         child=ReactChild(
@@ -1414,7 +1407,6 @@ class ReactChildren(ListLike, ReactComponent):  # type: ignore[misc]
       return <div id="container">{model.get_child("objects")}</div>
     }"""
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSChildren, JSChildrenNoReturn, ReactChildren])
 def test_children(page, component):
     example = component(objects=['A Markdown pane!'])
@@ -1438,7 +1430,6 @@ def test_children(page, component):
 
     assert example.render_count == (3 if issubclass(component, (JSChildren, ReactChildren)) else 2)
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSChildren, JSChildrenNoReturn, ReactChildren])
 def test_children_add_and_remove_without_error(page, component):
     example = component(objects=['A Markdown pane!'])
@@ -1460,7 +1451,6 @@ def test_children_add_and_remove_without_error(page, component):
 
     assert [msg for msg in msgs if msg.type == 'error' and 'favicon' not in msg.location['url']] == []
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSChildren, JSChildrenNoReturn, ReactChildren])
 def test_children_append_without_rerender(page, component):
     child = JSChild(child=Markdown(
@@ -1527,8 +1517,22 @@ _SAMPLE_PAINTED_HEIGHTS = """
 }
 """
 
-@pytest.mark.internet
-def test_react_children_replaced_child_mounts_before_paint(page):
+# Deferring a mount to the next task takes longer than a frame.
+_DELAY_REACT_TASKS = """
+  const Channel = window.MessageChannel
+  window.MessageChannel = function() {
+    const channel = new Channel()
+    const post = channel.port2.postMessage.bind(channel.port2)
+    channel.port2.postMessage = (message) => { setTimeout(() => post(message), 25) }
+    return channel
+  }
+"""
+
+
+@pytest.mark.parametrize('delay_tasks', [False, True])
+def test_react_children_replaced_child_mounts_before_paint(page, delay_tasks):
+    if delay_tasks:
+        page.add_init_script(_DELAY_REACT_TASKS)
     example = ReactChildren(objects=[ReactTall(label='A')])
 
     serve_component(page, example)
@@ -1548,22 +1552,12 @@ def test_react_children_replaced_child_mounts_before_paint(page):
     # painted before the root has mounted into it.
     assert min(heights) == 300
 
-@pytest.mark.internet
 def test_react_children_swap_after_busy_mount_mounts_before_paint(page):
     example = ReactChildren(objects=[ReactTall(label='A', name='a')], name='parent')
     spare = Column(ReactTall(label='B', name='b'), styles={'display': 'none'})
     other = ReactChildren(objects=[], name='other')
 
-    # Deferring a mount to the next task takes longer than a frame.
-    page.add_init_script("""
-      const Channel = window.MessageChannel
-      window.MessageChannel = function() {
-        const channel = new Channel()
-        const post = channel.port2.postMessage.bind(channel.port2)
-        channel.port2.postMessage = (message) => { setTimeout(() => post(message), 25) }
-        return channel
-      }
-    """)
+    page.add_init_script(_DELAY_REACT_TASKS)
     serve_component(page, Column(example, other, spare))
     container = page.locator('#container').first
     expect(container).to_have_text('A')
@@ -1596,7 +1590,6 @@ def test_react_children_swap_after_busy_mount_mounts_before_paint(page):
 
     assert min(heights) >= 300, sorted(set(heights))
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSChildren, ReactChildren])
 def test_children_initial_render_layout_passes_independent_of_count(page, component):
     page.add_init_script(COUNT_ROOT_LAYOUTS)
@@ -1611,7 +1604,6 @@ def test_children_initial_render_layout_passes_independent_of_count(page, compon
     # Each mounted child used to lay out the whole root, one pass per child.
     assert page.evaluate('window.__root_layouts') < 10
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSChildren, ReactChildren])
 def test_children_bokeh_plot_laid_out_after_mount(page, component):
     plot = figure(width=300, height=200)
@@ -1652,7 +1644,6 @@ const timer = setInterval(() => {
 }, 1)
 """
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSChildren, ReactChildren])
 def test_children_bokeh_plot_added_with_layout_before_mount(page, component):
     page.add_init_script(LAYOUT_BEFORE_MOUNT)
@@ -1673,7 +1664,6 @@ def test_children_bokeh_plot_added_with_layout_before_mount(page, component):
     assert errors == []
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSChildren, ReactChildren])
 def test_children_bokeh_plot_with_size_bar(page, component):
     errors, msgs = [], []
@@ -1725,7 +1715,6 @@ export function render() {
   return <h1>bar</h1>
 }"""
 
-@pytest.mark.internet
 @pytest.mark.parametrize(['component', 'before', 'after'], [
     (JSComponent, JS_CODE_BEFORE, JS_CODE_AFTER),
     (ReactChildren, REACT_CODE_BEFORE, REACT_CODE_AFTER),
@@ -1799,7 +1788,6 @@ class ReactLifecycleAfterRender(ReactComponent):
       return <h1>{text}</h1>
     }"""
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSLifecycleAfterRender, ReactLifecycleAfterRender])
 def test_after_render_lifecycle_hooks(page, component):
     example = component()
@@ -1810,7 +1798,6 @@ def test_after_render_lifecycle_hooks(page, component):
 
     expect(page.locator('h1')).to_have_text("rendered")
 
-@pytest.mark.internet
 def test_react_child_no_shadow_dom_after_render_lifecycle_hook(page):
     example = ReactChild(
         child=ReactLifecycleAfterRender(use_shadow_dom=False),
@@ -1843,7 +1830,6 @@ class ReactLifecycleAfterLayout(ReactComponent):
       return <h1>{text}</h1>
     }"""
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSLifecycleAfterLayout, ReactLifecycleAfterLayout])
 def test_after_layout_lifecycle_hooks(page, component):
     example = component()
@@ -1854,7 +1840,6 @@ def test_after_layout_lifecycle_hooks(page, component):
 
     expect(page.locator('h1')).to_have_text("layouted")
 
-@pytest.mark.internet
 def test_react_child_no_shadow_dom_after_layout_lifecycle_hook(page):
     example = ReactChild(
         child=ReactLifecycleAfterLayout(use_shadow_dom=False),
@@ -1889,7 +1874,6 @@ class ReactLifecycleAfterResize(ReactComponent):
       return <h1>{count}</h1>
     }"""
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSLifecycleAfterResize, ReactLifecycleAfterResize])
 def test_after_resize_lifecycle_hooks(page, component):
     example = component(sizing_mode='stretch_width')
@@ -1927,7 +1911,6 @@ class ReactLifecycleRemove(ReactComponent):
     }"""
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSLifecycleRemove, ReactLifecycleRemove])
 def test_remove_lifecycle_hooks(page, component):
     example = Row(component(sizing_mode='stretch_width'))
@@ -1943,7 +1926,6 @@ def test_remove_lifecycle_hooks(page, component):
 
     wait_until(lambda: msg_info.value.args[0].json_value() == "Removed", page)
 
-@pytest.mark.internet
 def test_react_child_no_shadow_dom_remove_lifecycle_hook(page):
     example = ReactChild(
         child=ReactLifecycleRemove(use_shadow_dom=False),
@@ -1965,7 +1947,6 @@ def test_react_child_no_shadow_dom_remove_lifecycle_hook(page):
     expect(page.locator('h1')).to_have_text("New ¶")
 
 
-@pytest.mark.internet
 def test_react_child_no_shadow_dom_remove_disconnects_view(page):
     child = ReactUpdate(text='Hello', use_shadow_dom=False)
     example = ReactChild(child=child)
@@ -2020,7 +2001,6 @@ class ReactDefaultExport(ReactComponent):
     export default { render }
     """
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [AnyWidgetDefaultExport, JSDefaultExport, ReactDefaultExport])
 def test_esm_component_default_export(page, component):
     example = Row(component(sizing_mode='stretch_width'))
@@ -2071,7 +2051,6 @@ class ReactDefaultFunctionExport(ReactComponent):
     }
     """
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [AnyWidgetDefaultFunctionExport, JSDefaultExport, ReactDefaultExport])
 def test_esm_component_default_function_export(page, component):
     example = Row(component(sizing_mode='stretch_width'))
@@ -2083,9 +2062,20 @@ def test_esm_component_default_function_export(page, component):
     expect(page.locator('h1')).to_have_text("Hello")
 
 
+@pytest.fixture
+def bundle_dir(tmp_path, monkeypatch):
+    from bokeh.embed.bundle import extension_dirs
+
+    monkeypatch.setitem(extension_dirs, 'panel-test-ext', tmp_path)
+    yield tmp_path
+    for bundle in tmp_path.glob('*.bundle.js'):
+        bundle.unlink()
+
+
 @pytest.mark.parametrize('component', [AnyWidgetInitialize, JSInitialize, ReactInitialize])
-def test_esm_compile_simple(page, component):
-    outfile = pathlib.Path(__file__).parent / f'{component.__name__}.bundle.js'
+def test_esm_compile_simple(page, component, bundle_dir, monkeypatch):
+    monkeypatch.setattr(component, '__path__', bundle_dir, raising=False)
+    outfile = bundle_dir / f'{component.__name__}.bundle.js'
     ret = compile_components([component], outfile=outfile)
     if ret or not outfile.is_file():
         raise RuntimeError('Could not compile ESM component')
@@ -2103,11 +2093,8 @@ def test_esm_compile_simple(page, component):
     expect(page.locator('h1')).to_have_text('1')
 
 
-def test_shared_bundle_resolves_externals_on_first_load(page, tmp_path, monkeypatch):
-    from bokeh.embed.bundle import extension_dirs
-
-    bundle = tmp_path / 'shared.bundle.js'
-    monkeypatch.setitem(extension_dirs, 'panel-test-ext', tmp_path)
+def test_shared_bundle_resolves_externals_on_first_load(page, bundle_dir):
+    bundle = bundle_dir / 'shared.bundle.js'
 
     class First(JSComponent):
         _bundle = bundle
@@ -2218,9 +2205,10 @@ class React2(ReactBase):
     pass
 
 @pytest.mark.parametrize('components', [[JS1, JS2], [AnyWidget1, AnyWidget2], [React1, React2]])
-def test_esm_compile_shared(page, components):
+def test_esm_compile_shared(page, components, bundle_dir, monkeypatch):
     component1, component2 = components
-    outfile = pathlib.Path(__file__).parent / component1._bundle
+    monkeypatch.setattr(component1.__base__, '__path__', bundle_dir, raising=False)
+    outfile = bundle_dir / component1._bundle
     ret = compile_components([component1, component2], outfile=outfile)
     if ret or not outfile.is_file():
         raise RuntimeError('Could not compile ESM component')
@@ -2293,7 +2281,6 @@ class ReactRootReady(ReactComponent):
     """
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSReady, ReactReady])
 def test_view_ready(page, component):
     example = component()
@@ -2303,7 +2290,6 @@ def test_view_ready(page, component):
     expect(page.locator('#ready-status')).to_have_text('ready')
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSRootReady, ReactRootReady])
 def test_view_root_ready_with_child(page, component):
     example = component(child=Markdown('Hello'))
@@ -2359,7 +2345,6 @@ class JSReadyPartialChildren(JSComponent):
     """
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [JSReadyPartialChildren, ReactReadyPartialChildren])
 def test_view_ready_partial_children(page, component):
     example = component(items=[Markdown('Tab 0'), Markdown('Tab 1'), Markdown('Tab 2')])
@@ -2404,7 +2389,6 @@ class ReactChildInner(ReactComponent):
     """
 
 
-@pytest.mark.internet
 def test_react_root_ready_after_child_update(page):
     inner = ReactChildInner(text="first")
     example = ReactReadyChildUpdate(child=inner)
@@ -2453,7 +2437,6 @@ class ReactReadyChildrenAppend(ListLike, ReactComponent):
     """
 
 
-@pytest.mark.internet
 def test_react_root_ready_after_children_append(page):
     example = ReactReadyChildrenAppend(
         objects=[ReactChildInner(text="child-0")]
@@ -2505,7 +2488,6 @@ async (order) => {
 }
 """
 
-@pytest.mark.internet
 @pytest.mark.parametrize('order', ['remove_first', 'rerender_first'])
 def test_react_child_rerendered_and_removed_before_mount_settles_root_ready(page, order):
     example = JSChildren(objects=[ReactChildInner(text='child')])
@@ -2568,7 +2550,6 @@ COUNT_OVERLAPPING_BUILDS = """
 """
 
 
-@pytest.mark.internet
 def test_children_updates_do_not_overlap(page):
     example = ReactChildrenRace(
         views=[Row(ReactChildInner(text="view-0"))],
@@ -2620,7 +2601,6 @@ class ReactChildrenList(ListLike, ReactComponent):
     """
 
 
-@pytest.mark.internet
 def test_react_children_shrink_from_end(page):
     example = ReactChildrenList(objects=[
         ReactChildInner(text="child-0"), ReactChildInner(text="child-1")
@@ -2638,7 +2618,6 @@ def test_react_children_shrink_from_end(page):
     expect(page.locator('.inner')).to_have_text('child-0')
 
 
-@pytest.mark.internet
 def test_react_children_swap(page):
     example = ReactChildrenList(objects=[Markdown('A'), Markdown('B')])
 
@@ -2679,7 +2658,6 @@ class ReactChildrenWatcher(ListLike, ReactComponent):
     """
 
 
-@pytest.mark.internet
 def test_react_children_watcher_fires(page):
     example = ReactChildrenWatcher(objects=[ReactChildInner(text="child-0")])
 
@@ -2733,7 +2711,6 @@ class AnyWidgetDuplicateDisplay(AnyWidgetComponent):
     """
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('component', [ReactDuplicateDisplay, AnyWidgetDuplicateDisplay])
 def test_react_component_displayed_twice_renders_both_views(page, component):
     example = component()
@@ -2915,7 +2892,6 @@ class ReactRenderCounter(ReactComponent):
     """
 
 
-@pytest.mark.internet
 def test_mui_component_styled_after_plain_react_component(page):
     layout = Row(ReactRenderCounter())
 
@@ -2930,7 +2906,6 @@ def test_mui_component_styled_after_plain_react_component(page):
     expect(page.locator('.MuiButton-root')).to_have_css('background-color', MUI_BLUE)
 
 
-@pytest.mark.internet
 def test_mui_component_keeps_styles_when_moved(page):
     layout = Column(ReactRenderCounter(), MuiButton())
 
@@ -2945,7 +2920,6 @@ def test_mui_component_keeps_styles_when_moved(page):
     expect(button).to_have_css('background-color', MUI_BLUE)
 
 
-@pytest.mark.internet
 def test_append_does_not_rerender_unmoved_siblings(page):
     layout = Column(*(ReactRenderCounter() for _ in range(3)))
 
@@ -2976,7 +2950,6 @@ class ReactSlowMount(ReactComponent):
     """
 
 
-@pytest.mark.internet
 def test_many_react_roots_mount_in_few_frames(page):
     layout = Column(ReactSlowMount())
 
@@ -3009,7 +2982,6 @@ class ReactThrows(ReactComponent):
     """
 
 
-@pytest.mark.internet
 def test_react_root_failing_to_render_does_not_block_other_roots(page):
     layout = Column(ReactUpdate(text='before'))
 
@@ -3036,7 +3008,6 @@ class ReactBusyMount(ReactComponent):
     """
 
 
-@pytest.mark.internet
 def test_nested_react_roots_mount_without_long_tasks(page):
     layout = Column(ReactBusyMount())
 

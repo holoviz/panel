@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
 import bokeh.embed.wrappers
 
@@ -73,6 +74,10 @@ ResourceAttr = t.Literal["__css__", "__javascript__"]
 with open(Path(__file__).parent.parent / 'package.json') as f:
     package_json = json.load(f)
     JS_VERSION = package_json['version'].split('+')[0]
+
+_RESOURCE_LOCK = Lock()
+_RESOURCE_MODES: dict[object, MODES] = {}
+_RESOURCE_DEFAULTS: tuple[MODES, str | type[_Unset]]
 
 def get_env():
     ''' Get the correct Jinja2 Environment, also for frozen scripts.
@@ -189,20 +194,30 @@ mimetypes.add_type("application/javascript", ".js")
 
 @contextmanager
 def set_resource_mode(mode: MODES | None):
-    global RESOURCE_MODE
-    if mode is None:
-        mode = RESOURCE_MODE
-    old_resources = _settings.resources._user_value
-    old_mode = RESOURCE_MODE
-    _settings.resources = RESOURCE_MODE = mode
+    global RESOURCE_MODE, _RESOURCE_DEFAULTS
+    # Server threads can leave these scopes out of order. Don't hold the
+    # lock across rendering, which can run arbitrary application code.
+    token = object()
+    with _RESOURCE_LOCK:
+        if not _RESOURCE_MODES:
+            _RESOURCE_DEFAULTS = RESOURCE_MODE, _settings.resources._user_value
+        if mode is None:
+            mode = RESOURCE_MODE
+        _RESOURCE_MODES[token] = mode
+        _settings.resources = RESOURCE_MODE = mode
     try:
         yield
     finally:
-        RESOURCE_MODE = old_mode
-        if old_resources is _Unset:
-            _settings.resources.unset_value()
-        else:
-            _settings.resources.set_value(old_resources)  # type: ignore
+        with _RESOURCE_LOCK:
+            del _RESOURCE_MODES[token]
+            if not _RESOURCE_MODES:
+                RESOURCE_MODE, old_resources = _RESOURCE_DEFAULTS
+            else:
+                RESOURCE_MODE = old_resources = next(reversed(_RESOURCE_MODES.values()))
+            if isinstance(old_resources, str):
+                _settings.resources.set_value(old_resources)
+            else:
+                _settings.resources.unset_value()
 
 def get_resource_mode() -> MODES:
     """
@@ -1488,7 +1503,8 @@ class Resources(BkResources):
 
 class Bundle(BkBundle):
 
-    def __init__(self, notebook=False, **kwargs):
+    def __init__(self, notebook=False, **kwargs) -> None:
+        self.preloads: dict[str, str] = {}
         self.js_modules = kwargs.pop("js_modules", [])
         self.js_module_exports = kwargs.pop("js_module_exports", {})
         self.resource_declarations = kwargs.pop("resource_declarations", {})
@@ -1522,5 +1538,6 @@ class Bundle(BkBundle):
             js_files=self.js_files,
             js_modules=module_tags(self.js_modules, self.js_module_exports),
             resource_declarations=self.resource_declarations,
+            preloads=self.preloads,
             hashes=self.hashes
         )

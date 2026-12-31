@@ -16,8 +16,9 @@ from panel.models.widgets import EnterEvent
 from panel.widgets import (
     ArrayInput, Checkbox, ColorPicker, DatePicker, DateRangePicker,
     DatetimeInput, DatetimePicker, DatetimeRangeInput, DatetimeRangePicker,
-    DatetimeRangeSlider, FileInput, FloatInput, IntInput, LiteralInput,
-    PasswordInput, StaticText, TextAreaInput, TextInput, TimePicker,
+    DatetimeRangeSlider, FileDropper, FileInput, FloatInput, IntInput,
+    LiteralInput, NumberInput, PasswordInput, StaticText, TextAreaInput,
+    TextInput, TimePicker,
 )
 
 
@@ -109,6 +110,23 @@ def test_daterange_picker(document, comm):
     # Check end value
     with pytest.raises(ValueError):
         date_range_picker._process_events({'value': ('2018-09-10', '2018-09-11')})
+
+
+@pytest.mark.parametrize('bound,prop', [('start', 'min_date'), ('end', 'max_date')])
+def test_daterange_picker_unset_bound(document, comm, bound, prop):
+    date_range_picker = DateRangePicker(
+        value=(date(2018, 9, 2), date(2018, 9, 3)),
+        start=date(2018, 9, 1), end=date(2018, 9, 10)
+    )
+    widget = date_range_picker.get_root(document, comm=comm)
+
+    date_range_picker.param.update(**{bound: None})
+    assert getattr(widget, prop) is None
+    assert widget.value == ('2018-09-02', '2018-09-03')
+
+    limit = date(2018, 9, 1) if bound == 'start' else date(2018, 9, 10)
+    date_range_picker.param.update(**{bound: limit})
+    assert getattr(widget, prop) == limit.isoformat()
 
 
 def test_datetime_picker(document, comm):
@@ -319,6 +337,113 @@ def test_time_picker_str(document, comm):
     assert time_picker.format == 'H:i'
     assert time_picker.start == "00:00"
     assert time_picker.end == "12:00"
+
+
+def _chunk(widget, name, data, chunk=1, total=1, mime='text/plain'):
+    widget._handle_msg(dict(
+        id=name, name=name, type=mime, data=data, chunk=chunk, total_chunks=total,
+    ))
+
+
+def test_filedropper_name_updates_label(document, comm):
+    widget = FileDropper()
+    model = widget.get_root(document, comm=comm)
+    widget.name = 'Upload'
+    assert widget.label == model.data.title == 'Upload'
+
+
+def test_filedropper_width(document, comm):
+    widget = FileDropper(width=450)
+    model = widget.get_root(document, comm=comm)
+    assert 'width' not in model.data.properties()
+    assert model.width == 450
+    widget.width = 500
+    assert model.width == 500
+
+
+def test_filedropper_disabled(document, comm):
+    widget = FileDropper(disabled=True)
+    model = widget.get_root(document, comm=comm)
+    assert model.disabled and 'disabled' not in model.data.properties()
+    widget.disabled = False
+    assert not model.disabled
+
+
+def test_filedropper_disabled_remove():
+    widget = FileDropper(multiple=True)
+    _chunk(widget, 'complete', b'a')
+    _chunk(widget, 'partial', b'b', total=2)
+    widget.disabled = True
+    for name in ('complete', 'partial'):
+        widget._handle_msg(dict(id=name, name=name, remove=True))
+    assert not widget._uploads
+    assert widget.value == {'complete': 'a'}
+    assert widget.mime_type == {'complete': 'text/plain'}
+    widget.disabled = False
+    widget._handle_msg(dict(id='complete', name='complete', remove=True))
+    assert not widget.value and not widget.mime_type
+
+
+def test_filedropper_interleaved_chunks():
+    widget = FileDropper(multiple=True, chunk_size=2)
+    changes = []
+    widget.param.watch(lambda e: changes.append(dict(e.new)), 'value')
+    _chunk(widget, 'one', b'a\xc3', total=2)
+    _chunk(widget, 'two', b'\xff', total=2)
+    assert not widget.value and not widget.mime_type
+    _chunk(widget, 'one', b'\xa9', 2, 2)
+    _chunk(widget, 'two', b'b', 2, 2)
+    assert changes == [{'one': 'aé'}, {'one': 'aé', 'two': b'\xffb'}]
+    assert widget.mime_type == {'one': 'text/plain', 'two': 'text/plain'}
+    assert not widget._uploads
+
+
+@pytest.mark.parametrize('limits', [
+    {'max_files': 1}, {'max_file_size': '1 KB'}, {'max_total_file_size': '1kb'},
+])
+def test_filedropper_enforces_limits(document, limits):
+    widget = FileDropper(multiple=True, **limits)
+    model = widget.get_root(document)
+    for key in limits:
+        setattr(model.data, key, None)
+    _chunk(widget, 'one', b'a' * 500, total=2)
+    _chunk(widget, 'two', b'x' * 501, total=2)
+    _chunk(widget, 'two', b'y' * 500, 2, 2)
+    _chunk(widget, 'one', b'b' * 500, 2, 2)
+    assert widget.value == {'one': 'a' * 500 + 'b' * 500}
+    assert widget.mime_type == {'one': 'text/plain'}
+    assert not widget._uploads
+
+
+def test_filedropper_total_counts_utf8_bytes_and_releases_removed_files():
+    widget = FileDropper(multiple=True, max_total_file_size='1KB')
+    _chunk(widget, 'one', 'é'.encode() * 500)
+    _chunk(widget, 'two', b'a')
+    assert widget.value == {'one': 'é' * 500}
+    widget._handle_msg(dict(id='one', name='one', remove=True))
+    _chunk(widget, 'two', b'a')
+    assert widget.value == {'two': 'a'}
+    assert widget.mime_type == {'two': 'text/plain'}
+
+
+@pytest.mark.parametrize('interrupt', ['cancel', 'cleanup', 'out-of-order', 'oversized'])
+def test_filedropper_interrupted_upload(document, interrupt):
+    widget = FileDropper(chunk_size=2)
+    model = widget.get_root(document)
+    _chunk(widget, 'one', b'ab', total=3)
+    if interrupt == 'cancel':
+        widget._handle_msg(dict(id='one', name='one', remove=True))
+    elif interrupt == 'cleanup':
+        widget._cleanup(model)
+    elif interrupt == 'out-of-order':
+        _chunk(widget, 'one', b'e', 3, 3)
+    else:
+        _chunk(widget, 'one', b'cde', 2, 3)
+    _chunk(widget, 'one', b'cd', 2, 3)
+    _chunk(widget, 'one', b'e', 3, 3)
+    assert not widget.value and not widget.mime_type and not widget._uploads
+    _chunk(widget, 'one', b'', mime='application/octet-stream')
+    assert widget.value == {'one': b''}
 
 
 def test_file_input(document, comm):
@@ -710,6 +835,14 @@ def test_datetime_range_input_without_value(bounds):
     expected = (bounds.get('start'), bounds.get('end'))
     assert dt_input.value == expected
     assert (dt_input._start.value, dt_input._end.value) == expected
+
+
+@pytest.mark.parametrize(('end', 'expected'), [(10, IntInput), (10.5, FloatInput)])
+def test_number_input_end_type(end, expected):
+    widget = NumberInput(value=1, start=0, end=end, step=1)
+
+    assert isinstance(widget, expected)
+    assert widget.end == end
 
 
 def test_int_input(document, comm):

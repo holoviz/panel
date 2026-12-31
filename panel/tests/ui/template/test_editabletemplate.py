@@ -8,7 +8,45 @@ from panel.pane import Markdown
 from panel.template import EditableTemplate
 from panel.tests.util import serve_component, wait_until
 
-pytestmark = [pytest.mark.ui, pytest.mark.internet]
+pytestmark = pytest.mark.ui
+
+
+def wait_for_reordered_items(page):
+    # Muuri lays out the items after they are rendered
+    items = page.locator(".muuri-grid-item")
+
+    def reordered():
+        first, second = (items.nth(i).bounding_box() for i in range(2))
+        return first and second and second['y'] < first['y']
+
+    wait_until(reordered, page)
+    return items
+
+
+def wait_for_stacked_items(page):
+    items = page.locator(".muuri-grid-item")
+
+    def stacked():
+        first, second = (items.nth(i).bounding_box() for i in range(2))
+        return first and second and second['y'] >= first['y'] + first['height']
+
+    wait_until(stacked, page)
+    return items
+
+
+def drag_second_item_first(page):
+    items = wait_for_stacked_items(page)
+    y = items.first.bounding_box()['y']
+    handle = page.locator(".muuri-handle.drag").nth(1)
+    # Muuri slides the item into place when its size changes
+    handle.element_handle().wait_for_element_state('stable')
+    handle.hover(force=True)
+    box = handle.bounding_box()
+    page.mouse.down()
+    page.mouse.move(box['x'], box['y'] - 50, steps=5)
+    # Muuri sorts the items shortly after the pointer has moved
+    wait_until(lambda: items.first.bounding_box()['y'] > y, page)
+    page.mouse.up()
 
 
 def test_editable_template_no_console_errors(page):
@@ -34,10 +72,7 @@ def test_editable_template_order(page):
 
     serve_component(page, tmpl)
 
-    items = page.locator(".muuri-grid-item")
-    md1_bbox = items.nth(0).bounding_box()
-    md2_bbox = items.nth(1).bounding_box()
-    assert md2_bbox['y'] < md1_bbox['y']
+    wait_for_reordered_items(page)
 
 
 def test_editable_template_reset_order(page):
@@ -50,10 +85,7 @@ def test_editable_template_reset_order(page):
 
     serve_component(page, tmpl)
 
-    items = page.locator(".muuri-grid-item")
-    md1_bbox = items.nth(0).bounding_box()
-    md2_bbox = items.nth(1).bounding_box()
-    assert md2_bbox['y'] < md1_bbox['y']
+    items = wait_for_reordered_items(page)
 
     page.locator('#grid-reset').click(force=True)
 
@@ -72,8 +104,7 @@ def test_editable_template_size(page):
     serve_component(page, tmpl)
 
     items = page.locator(".muuri-grid-item")
-    md2_bbox = items.nth(1).bounding_box()
-    assert md2_bbox['height'] == 60
+    wait_until(lambda: (items.nth(1).bounding_box() or {}).get('height') == 60, page)
 
 
 def test_editable_template_reset_size(page):
@@ -86,10 +117,8 @@ def test_editable_template_reset_size(page):
 
     serve_component(page, tmpl)
 
-    items = page.locator(".muuri-grid-item")
-    md1_bbox = items.nth(0).bounding_box()
+    items = wait_for_reordered_items(page)
     md2_bbox = items.nth(1).bounding_box()
-    assert md2_bbox['y'] < md1_bbox['y']
 
     page.locator('#grid-reset').click()
 
@@ -182,11 +211,7 @@ def test_editable_template_drag_item(page):
 
     serve_component(page, tmpl)
 
-    md2_handle = page.locator(".muuri-handle.drag").nth(1)
-
-    page.wait_for_timeout(200)
-
-    md2_handle.drag_to(md2_handle, target_position={'x': 0, 'y': -50}, force=True)
+    drag_second_item_first(page)
 
     wait_until(lambda: list(tmpl.layout) == [id(md2), id(md1)], page)
 
@@ -199,11 +224,7 @@ def test_editable_template_undo_drag_item(page):
 
     serve_component(page, tmpl)
 
-    md2_handle = page.locator(".muuri-handle.drag").nth(1)
-
-    page.wait_for_timeout(200)
-
-    md2_handle.drag_to(md2_handle, target_position={'x': 0, 'y': -50}, force=True)
+    drag_second_item_first(page)
 
     wait_until(lambda: list(tmpl.layout) == [id(md2), id(md1)], page)
 
