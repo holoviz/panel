@@ -1321,17 +1321,13 @@ class AnyWidgetComponent(ReactComponent):
     _react_version = "19"
 
     def send(self, msg: t.Any, buffers: t.Sequence[t.Any] | None = None) -> None:
-        """
-        Sends a JSON serializable message and optionally a list of
-        bytes-like objects to `model.on("msg:custom", callback)`.
-        """
+        """Sends a JSON message, and optionally bytes-like buffers, to the frontend."""
         data = [memoryview(buffer).tobytes() for buffer in buffers or ()]
         self._send_event(ESMEvent, data=msg, buffers=data or None)
 
     def _handle_command(self, msg: dict[str, t.Any], buffers: list[bytes]) -> None:
         name = msg.get('name')
         reply = {'id': msg.get('id'), 'kind': 'anywidget-command-response'}
-
         try:
             command = next((
                 attr for cls in type(self).__mro__

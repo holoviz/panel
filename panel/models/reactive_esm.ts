@@ -899,6 +899,7 @@ export class ReactiveESM extends HTMLBox {
   model_proxy: any
   render_module: Promise<any> | null = null
   sucrase_transforms: Transform[] = ["typescript"]
+  sucrase_es_transforms: boolean = true
   _destroyer: any | null = null
   // Keyed by the watched path; `orig` is the callback the caller passed,
   // `cb` the wrapper actually connected to `signal`.
@@ -1174,6 +1175,7 @@ export class ReactiveESM extends HTMLBox {
       compiled = transform(
         this.esm_source, {
           transforms: this.sucrase_transforms,
+          disableESTransforms: !this.sucrase_es_transforms,
           filePath: "render.tsx",
         },
       ).code

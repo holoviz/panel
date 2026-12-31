@@ -684,3 +684,16 @@ def test_anywidget_invoke_times_out(page):
 
     serve_component(page, SilentWidget())
     expect(page.locator("h1")).to_have_text("TimeoutError")
+
+
+def test_anywidget_minified_class_fields(page):
+    class MinifiedWidget(AnyWidgetComponent):
+        _esm = """
+        class B{}class A extends B{x=1;constructor(e){super(e),this.y=e?.z??2}}
+        export default { render({ el }) {
+          const a = new A(), h = document.createElement("h1"); h.textContent = `${a.x},${a.y}`; el.append(h)
+        } }
+        """
+
+    serve_component(page, MinifiedWidget())
+    expect(page.locator("h1")).to_have_text("1,2")

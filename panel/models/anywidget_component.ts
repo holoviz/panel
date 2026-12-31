@@ -2,8 +2,7 @@ import type * as p from "@bokehjs/core/properties"
 import {uuid4} from "@bokehjs/core/util/string"
 import type {Transform} from "sucrase"
 
-import type {ESMEvent} from "./reactive_esm"
-import {DataEvent, ReactiveESM, ReactiveESMView} from "./reactive_esm"
+import {DataEvent, type ESMEvent, ReactiveESM, ReactiveESMView} from "./reactive_esm"
 
 type BinaryBuffer = ArrayBuffer | ArrayBufferView
 type Handler = {owner: unknown, cb: (...args: any[]) => void}
@@ -11,7 +10,6 @@ type PendingMsg = {content: any, buffers: DataView[], seen: Set<Handler>}
 type InvokeOptions = {buffers?: BinaryBuffer[], signal?: AbortSignal}
 
 const COMMAND_RESPONSE = "anywidget-command-response"
-const INVOKE_TIMEOUT = 3000
 const MAX_PENDING_MSGS = 64
 
 function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
@@ -41,7 +39,7 @@ function remove_handlers(handlers: Set<Handler>, owner: unknown, cb?: Handler["c
 
 function invoke(model: AnyWidgetComponent, name: string, msg?: unknown, options: InvokeOptions = {}): Promise<[any, DataView[]]> {
   const id = uuid4()
-  const signal = options.signal ?? AbortSignal.timeout(INVOKE_TIMEOUT)
+  const signal = options.signal ?? AbortSignal.timeout(3000)
   const handlers = model.handlers["msg:custom"]
   return new Promise((resolve, reject) => {
     signal.throwIfAborted()
@@ -272,6 +270,8 @@ export interface AnyWidgetComponent extends AnyWidgetComponent.Attrs {}
 export class AnyWidgetComponent extends ReactiveESM {
   declare properties: AnyWidgetComponent.Props
   override sucrase_transforms: Transform[] = ["typescript", "jsx"]
+  // Rewriting ?. and class fields breaks some minified bundles.
+  override sucrase_es_transforms: boolean = false
   handlers: Record<string, Set<Handler>> = {change: new Set(), "msg:custom": new Set()}
   experimental = {invoke: (name: string, msg?: unknown, options?: InvokeOptions) => invoke(this, name, msg, options)}
   // Settles once an async `initialize` has, null if there is nothing to wait for.
