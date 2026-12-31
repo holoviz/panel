@@ -106,6 +106,7 @@ def test_json_editor_templates(page):
     buttons = page.locator('button.jsoneditor-contextmenu-button')
     expect(buttons.first).to_be_visible()
     editor.templates = [{'text': 'New entry', 'field': 'b', 'value': 2}]
+    page.wait_for_function('Bokeh.documents[0].roots()[0].data.templates.length === 1')
     buttons.last.click()
     page.locator('button.jsoneditor-insert + button.jsoneditor-expand').click()
     page.get_by_role('button', name='New entry').click()
