@@ -6,16 +6,18 @@ import threading
 import typing as t
 import weakref
 
-from functools import partial
+from functools import cache
 
 import param
 
+from bokeh.core.properties import Any
 from bokeh.core.serialization import Serializable, Serializer
+from bokeh.model import DataModel
 
 from ..custom import AnyWidgetComponent
 from ..layout.spacer import Spacer
 from ..models.esm import DataEvent
-from ..reactive import Reactive
+from ..reactive import Reactive, ReactiveMetaBase
 from .base import Pane
 
 if t.TYPE_CHECKING:
@@ -29,18 +31,13 @@ _PREFIX = 'trait_'
 
 # Loading only sets css_classes, so it doesn't have to be passed on.
 _LAYOUT_PARAMS = [p for p in Reactive.param if p not in ('name', 'loading')]
-# Keyed weakly by the class of the widget, so that both can be collected.
-_COMPONENTS: weakref.WeakKeyDictionary[type, dict[tuple[str, ...], type[_WidgetComponent]]] = weakref.WeakKeyDictionary()
-
 _LOCK = threading.RLock()
 
 
 def _to_wire(value: t.Any, buffer: type = bytes) -> t.Any:
     """Turns a serialized trait or message into what Jupyter would send."""
     if isinstance(value, str) and value.startswith('IPY_MODEL_'):
-        raise ValueError(
-            'pn.pane.AnyWidget does not support widgets with child widgets, use pn.pane.IPyWidget.'
-        )
+        raise ValueError('pn.pane.AnyWidget does not support widgets with child widgets, use pn.pane.IPyWidget.')
     elif isinstance(value, (bytes, bytearray, memoryview)):
         return buffer(value)
     elif isinstance(value, dict):
@@ -65,6 +62,13 @@ def _trait_names(widget: t.Any) -> tuple[str, ...]:
         name for name, trait in widget.traits(sync=True).items()
         if name not in ('_esm', '_css', '_anywidget_id') and trait.this_class not in Base.__mro__
     ))
+
+
+@cache
+def _data_model(names: tuple[str, ...]) -> type[DataModel]:
+    """Shared by all widgets with these traits, as Bokeh never releases a data model."""
+    name = ReactiveMetaBase._unique_model_name('AnyWidgetTraits')
+    return type(name, (DataModel,), {_PREFIX + trait: Any() for trait in names})
 
 
 class _Definition(Serializable):
@@ -93,9 +97,11 @@ class _WidgetLink:
         def send(msg, buffers=None):
             widget = ref()
             type(widget)._send(widget, msg, buffers=buffers)
-            if msg.get('method') == 'custom':
-                for component in list(self.components):
+            for component in list(self.components):
+                if msg.get('method') == 'custom':
                     component.send(_to_wire(msg['content']), buffers)
+                elif msg.get('method') == 'update':
+                    component._update_from_widget(*msg['state'])
 
         # Below Widget.send, which subclasses override or call through super().
         widget._send = send
@@ -114,39 +120,21 @@ class _WidgetLink:
 
 
 class _WidgetComponent(AnyWidgetComponent):
-    """Renders a widget, with a subclass per widget class declaring its serialized traits."""
+    """Renders any widget. Panel caches component classes forever, so none are generated."""
 
     _bundle_path = None
     _model_props = ('bundle',)
-    _traits: t.ClassVar[tuple[str, ...]] = ()
-    # Panel's caches for these would keep every generated class alive.
-    _property_mapping = AnyWidgetComponent._property_mapping
-
-    __abstract = True
+    _linked_properties: tuple[str, ...] = ()  # type: ignore[assignment]
 
     def __init__(self, widget: t.Any, **params: t.Any) -> None:
         self._widget = widget
+        self._traits = _trait_names(widget)
+        self._linked_properties = tuple(_PREFIX + name for name in self._traits)
+        self._values: dict[str, t.Any] = {}
         super().__init__(**params)
-        self._update_css()
         # Subscribed first, so that no change made meanwhile is lost.
         _WidgetLink.of(widget).components.add(self)
-        self._update_from_widget(*self._traits)
-
-    @classmethod
-    def _from_widget(cls, widget: t.Any, **params: t.Any) -> _WidgetComponent:
-        # Each anywidget adds traits to itself, which gives it its own class.
-        widget_cls = next(c for c in type(widget).__mro__ if '_anywidget_id' not in vars(c))
-        names = _trait_names(widget)
-        with _LOCK:
-            classes = _COMPONENTS.setdefault(widget_cls, {})
-            if names not in classes:
-                classes[names] = type(widget_cls.__name__, (cls,), {
-                    '_traits': names, **{_PREFIX + name: param.Parameter() for name in names},
-                })
-        return classes[names](widget, **params)
-
-    def _class_cached(self, key: str, compute: t.Callable[[], t.Any]) -> t.Any:
-        return compute()
+        self._update_from_widget('_css', *self._traits)
 
     def _update_css(self) -> None:
         self._stylesheets = [str(getattr(self._widget, '_css', ''))]  # type: ignore[misc]
@@ -158,8 +146,19 @@ class _WidgetComponent(AnyWidgetComponent):
         if '_css' in names:
             self._update_css()
         state = self._widget.get_state([name for name in names if name in self._traits])
-        values = {_PREFIX + name: _to_wire(value) for name, value in state.items()}
-        self.param.update({k: v for k, v in values.items() if not _equal(getattr(self, k), v)})
+        self._update_values({_PREFIX + name: _to_wire(value) for name, value in state.items()})
+
+    def _update_values(self, values: dict[str, t.Any]) -> None:
+        changed = {k: v for k, v in values.items() if not _equal(self._values.get(k), v)}
+        self._values.update(changed)
+        if changed:
+            for ref, (model, _) in self._models.copy().items():
+                self._apply_update({}, dict(changed), model, ref)
+
+    def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
+        # Called while Panel knows which session made the edit, so that it isn't echoed there.
+        self._update_values(props)
+        return {}
 
     def _process_events(self, events: dict[str, t.Any]) -> None:
         super()._process_events(events)
@@ -199,8 +198,9 @@ class _WidgetComponent(AnyWidgetComponent):
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         props = super()._get_properties(doc)
-        # Becomes a CSS class, and the widget's CSS may have a rule for its name.
-        props['_defs'] = [_Definition(self._data_model)]
+        data_model = _data_model(self._traits)
+        props.update(_defs=[_Definition(data_model)], data=data_model(**self._values))
+        # The class name becomes a CSS class, and the widget's CSS may have a rule for its own.
         return {**props, **self._esm_props(), 'class_name': 'AnyWidget', 'trait_prefix': _PREFIX}
 
 
@@ -248,8 +248,8 @@ class AnyWidget(Pane):
             raise ImportError(f'pn.pane.AnyWidget requires param 2.7 or later, found {param.__version__}.')
         super()._check_object_type(obj)
         # Created here so that an unsupported widget leaves the pane as it was.
-        create = Spacer if obj is None else partial(_WidgetComponent._from_widget, obj)
-        component = create(**{p: getattr(self, p) for p in _LAYOUT_PARAMS})
+        layout = {p: getattr(self, p) for p in _LAYOUT_PARAMS}
+        component = Spacer(**layout) if obj is None else _WidgetComponent(obj, **layout)
         if isinstance(self._component, _WidgetComponent):
             _WidgetLink.of(self._component._widget).components.discard(self._component)
         self._component = component

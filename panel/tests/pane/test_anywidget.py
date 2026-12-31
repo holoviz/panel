@@ -18,7 +18,6 @@ import panel as pn
 
 from panel.models.esm import DataEvent
 from panel.pane import AnyWidget, IPyWidget
-from panel.pane.anywidget import _COMPONENTS
 
 ESM = "export default { render() {} }"
 
@@ -258,6 +257,22 @@ def test_numpy_trait_without_serializer(document, comm):
     assert len(traits(model)['data']) == 4
 
 
+def test_send_state_publishes_changes_made_in_place(document, comm):
+    class Items(anywidget.AnyWidget):
+        _esm = ESM
+        items = traitlets.List([1]).tag(sync=True)
+        nested = traitlets.Dict({'a': [1]}).tag(sync=True)
+
+    widget = Items()
+    models = [get_model(AnyWidget(widget), document, comm) for _ in range(2)]
+    widget.items.append(2)
+    widget.nested['a'].append(2)
+    widget.send_state('items')
+    assert [traits(model) for model in models] == [{'items': [1, 2], 'nested': {'a': [1]}}] * 2
+    widget.send_state()
+    assert [traits(model)['nested'] for model in models] == [{'a': [1, 2]}] * 2
+
+
 def test_message_from_browser_reaches_widget():
     widget, msgs = Messages(), []
     pane = AnyWidget(widget)
@@ -408,26 +423,48 @@ def test_child_widgets_raise_on_replace(document, comm):
     assert traits(model) == {'value': 3}
 
 
-def test_component_class_is_shared():
-    panes = [AnyWidget(Counter()), AnyWidget(Counter())]
-    assert type(panes[0]._component) is type(panes[1]._component)
-
-
-def test_unused_component_class_is_collected():
+def define_widget():
     class Temporary(anywidget.AnyWidget):
         _esm = ESM
         value = traitlets.Int(0).tag(sync=True)
 
-    widget = Temporary()
-    pane = AnyWidget(widget)
-    refs = [weakref.ref(Temporary), weakref.ref(type(pane._component))]
-    assert Temporary in _COMPONENTS
-    widget.close()
-    del widget, pane, Temporary
-    # The cache drops the component class once the widget class is gone.
+    return Temporary
+
+
+def test_no_classes_are_kept_per_widget_class(document, comm):
+    refs, data_models = [], set()
+    for _ in range(3):
+        cls = define_widget()
+        widget = cls()
+        pane = AnyWidget(widget)
+        root = pane.get_root(document, comm)
+        widget.value = 1
+        edit(pane, value=2)
+        data_models.add(type(root.children[0].data))
+        refs += [weakref.ref(cls), weakref.ref(widget), weakref.ref(pane._component)]
+        component_class = type(pane._component)
+        pane._cleanup(root)
+        pn.state._views.pop(root.ref['id'], None)
+        widget.close()
+        del cls, widget, pane, root
     gc.collect()
     gc.collect()
-    assert [ref() for ref in refs] == [None, None]
+    assert [ref() for ref in refs] == [None] * 9
+    # Panel and Bokeh never release these.
+    assert len(data_models) == 1
+    assert component_class.__subclasses__() == []
+
+
+def test_widgets_with_added_traits_share_a_data_model(document, comm):
+    data_models = set()
+    for _ in range(3):
+        widget = Counter()
+        widget.add_traits(extra=traitlets.Int(1).tag(sync=True))
+        model = get_model(AnyWidget(widget), document, comm)
+        widget.extra = 2
+        assert traits(model) == {'value': 0, 'extra': 2}
+        data_models.add(type(model.data))
+    assert len(data_models) == 1
 
 
 def test_removed_pane_is_collected(document, comm):
