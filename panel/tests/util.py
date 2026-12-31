@@ -17,6 +17,7 @@ import time
 import uuid
 
 from functools import partial
+from itertools import count
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
@@ -392,15 +393,21 @@ def get_ctrl_modifier():
         raise ValueError(f'No control modifier defined for platform {sys.platform}')
 
 
+# The system hands out ports above 32767 to any process, which can take one
+# before the server under test binds it.
+_ports = count(os.getpid() * 997)
+
+
 def get_open_ports(n=1):
-    sockets,ports = [], []
-    for _ in range(n):
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.bind(('127.0.0.1', 0))
-        ports.append(s.getsockname()[1])
-        sockets.append(s)
-    for s in sockets:
-        s.close()
+    ports = []
+    while len(ports) < n:
+        port = 20_000 + next(_ports) % 12_000
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(('127.0.0.1', port))
+            except OSError:
+                continue
+        ports.append(port)
     return tuple(ports)
 
 
