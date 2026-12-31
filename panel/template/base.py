@@ -250,8 +250,10 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
                         submodel = sub._models.get(mref)
                         for stylesheet in getattr(sub, '_stylesheets', []):
                             if isinstance(stylesheet, PurePath):
-                                stylesheet = str(stylesheet)
+                                stylesheet = os.fspath(stylesheet)
                             if not stylesheet.endswith('.css'):
+                                continue
+                            if not isurl(stylesheet) and resolve_custom_path(sub, stylesheet):
                                 continue
                             sts_name = f'extra_{os.path.basename(stylesheet)}'
                             stylesheets[sts_name] = stylesheet

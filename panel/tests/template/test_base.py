@@ -1,3 +1,5 @@
+import importlib.util
+import sys
 import unittest
 
 from bokeh.models import ImportedStyleSheet
@@ -7,7 +9,7 @@ from panel.io.notifications import NotificationArea
 from panel.io.state import set_curdoc, state
 from panel.layout import Column, Row
 from panel.pane import Markdown
-from panel.template import VanillaTemplate
+from panel.template import FastListTemplate, VanillaTemplate
 from panel.theme import Material
 from panel.theme.base import Design
 from panel.widgets import Button
@@ -112,3 +114,35 @@ def test_template_design_restyles_only_added_children(document, monkeypatch):
     styled.clear()
     feed.pop(0)
     assert styled == []
+
+
+def test_template_skips_local_component_stylesheets(document, tmp_path, monkeypatch):
+    (tmp_path / 'counter_button.css').write_text('.counter-button { color: red; }', encoding='utf-8')
+    (tmp_path / 'relative_style.css').write_text('.rel { color: blue; }', encoding='utf-8')
+    mod_name = '_panel_test_local_css_8020'
+    mod_file = tmp_path / f'{mod_name}.py'
+    mod_file.write_text(
+        "from pathlib import Path\n"
+        "from panel.custom import JSComponent\n"
+        "class CounterButton(JSComponent):\n"
+        "    _esm = 'export function render() {}'\n"
+        "    _stylesheets = [\n"
+        "        Path('counter_button.css'),\n"
+        "        'relative_style.css',\n"
+        "        'https://cdn.example.com/external.css',\n"
+        "    ]\n",
+        encoding='utf-8',
+    )
+    spec = importlib.util.spec_from_file_location(mod_name, mod_file)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, mod_name, module)
+    spec.loader.exec_module(module)
+
+    tmpl = FastListTemplate(main=[module.CounterButton(), Button(label='Click')])
+    tmpl.server_doc(document)
+
+    css_urls = list(document._template_variables['template_resources']['css'].values())
+    assert not any('counter_button.css' in url for url in css_urls), css_urls
+    assert not any('relative_style.css' in url for url in css_urls), css_urls
+    assert any(url.startswith('https://cdn.example.com/external.css') for url in css_urls), css_urls
+    assert any(url.endswith('button.css') or 'button.css?' in url for url in css_urls), css_urls
