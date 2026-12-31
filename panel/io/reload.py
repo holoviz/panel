@@ -7,10 +7,12 @@ import os
 import pathlib
 import re
 import sys
+import threading
+import time
 import types
 import warnings
 
-from contextlib import aclosing, contextmanager
+from contextlib import aclosing, contextmanager, suppress
 
 from bokeh.application.handlers import CodeHandler
 
@@ -72,8 +74,11 @@ async def _awatch_with_fallback(
     stop_event: asyncio.Event,
     on_fallback=None,
 ):
+    watch_started = time.time()
     if watcher is _poll_awatch:
-        async for changes in _poll_awatch(*paths, stop_event=stop_event):
+        async for changes in _poll_awatch(
+            *paths, stop_event=stop_event, watch_started=watch_started
+        ):
             yield changes
         return
 
@@ -101,12 +106,15 @@ async def _awatch_with_fallback(
                 fallback = True
                 break
             yield changes
+            watch_started = time.time()
     finally:
         if ait is not None and hasattr(ait, 'aclose'):
             await ait.aclose()
 
     if fallback:
-        async for changes in _poll_awatch(*paths, stop_event=stop_event):
+        async for changes in _poll_awatch(
+            *paths, stop_event=stop_event, watch_started=watch_started
+        ):
             yield changes
 
 
@@ -127,18 +135,27 @@ _POLL_IGNORED_DIRS = frozenset((
 ))
 
 
-def _collect_watch_files(paths: tuple[pathlib.Path | str, ...]) -> list[str]:
+def _collect_watch_files(
+    paths: tuple[pathlib.Path | str, ...],
+    cancel_event: threading.Event | None = None,
+) -> list[str]:
     files: list[str] = []
     seen: set[str] = set()
     for raw_path in paths:
+        if cancel_event is not None and cancel_event.is_set():
+            return files
         path = os.fspath(raw_path)
         if os.path.isdir(path):
             for root, dirnames, filenames in os.walk(path):
+                if cancel_event is not None and cancel_event.is_set():
+                    return files
                 dirnames[:] = [
                     d for d in dirnames
                     if not d.startswith('.') and d not in _POLL_IGNORED_DIRS
                 ]
                 for filename in filenames:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return files
                     if filename.startswith('.') or filename.endswith(('.pyc', '.pyo')):
                         continue
                     filepath = os.path.abspath(os.path.realpath(os.path.join(root, filename)))
@@ -157,21 +174,32 @@ def _scan_watch_paths(
     paths: tuple[pathlib.Path | str, ...],
     modify_times: dict[str | os.PathLike, int | float],
     initialized: bool,
+    watch_started: float | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> set[tuple[object, str]]:
     changes: set[tuple[object, str]] = set()
-    current_files = _collect_watch_files(paths)
+    current_files = _collect_watch_files(paths, cancel_event=cancel_event)
+    if cancel_event is not None and cancel_event.is_set():
+        return changes
     current_set = set(current_files)
     for path in current_files:
+        if cancel_event is not None and cancel_event.is_set():
+            return changes
         was_tracked = path in modify_times
         change = _check_file(path, modify_times)
         if change == 3:
             modify_times.pop(path, None)
-        elif not change and initialized and not was_tracked and path in modify_times:
-            change = 1
+        elif not change and not was_tracked and path in modify_times:
+            if initialized:
+                change = 1
+            elif watch_started is not None and modify_times[path] > watch_started:
+                change = 2
         if change:
             code = _WatchfilesChange(change) if _WatchfilesChange is not None else change
             changes.add((code, str(path)))
     for tracked in list(modify_times):
+        if cancel_event is not None and cancel_event.is_set():
+            return changes
         if tracked not in current_set:
             modify_times.pop(tracked, None)
             code = _WatchfilesChange(3) if _WatchfilesChange is not None else 3
@@ -183,25 +211,46 @@ async def _poll_awatch(
     *paths: pathlib.Path | str,
     stop_event: asyncio.Event | None = None,
     poll_interval: float = 0.2,
+    watch_started: float | None = None,
 ):
     stop_event = stop_event or asyncio.Event()
+    if watch_started is None:
+        watch_started = time.time()
+    cancel_event = threading.Event()
     modify_times: dict[str | os.PathLike, int | float] = {}
     initialized = False
-    while not stop_event.is_set():
-        # Run directory walking and stat calls off the event loop so large
-        # watched trees do not stall active server sessions.
-        changes = await asyncio.to_thread(
-            _scan_watch_paths, paths, modify_times, initialized
-        )
-        initialized = True
-        if stop_event.is_set():
-            break
-        if changes:
-            yield changes
-        try:
-            await asyncio.wait_for(stop_event.wait(), timeout=poll_interval)
-        except TimeoutError:
-            pass
+
+    async def _forward_stop():
+        await stop_event.wait()
+        cancel_event.set()
+
+    stop_forwarder = asyncio.create_task(_forward_stop())
+    try:
+        while not stop_event.is_set():
+            # Run directory walking and stat calls off the event loop so large
+            # watched trees do not stall active server sessions.
+            changes = await asyncio.to_thread(
+                _scan_watch_paths,
+                paths,
+                modify_times,
+                initialized,
+                watch_started,
+                cancel_event,
+            )
+            initialized = True
+            if stop_event.is_set():
+                break
+            if changes:
+                yield changes
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=poll_interval)
+            except TimeoutError:
+                pass
+    finally:
+        cancel_event.set()
+        stop_forwarder.cancel()
+        with suppress(asyncio.CancelledError):
+            await stop_forwarder
 
 
 if awatch is None:

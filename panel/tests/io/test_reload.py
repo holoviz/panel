@@ -408,12 +408,12 @@ async def test_poll_awatch_does_not_block_event_loop(server_document, tmp_path, 
     scan_threads: list[int] = []
     orig_scan = reload_mod._scan_watch_paths
 
-    def held_scan(paths, modify_times, initialized):
+    def held_scan(*args, **kwargs):
         scan_threads.append(threading.get_ident())
         if not scan_started.is_set():
             scan_started.set()
             assert release_scan.wait(timeout=5.0)
-        res = orig_scan(paths, modify_times, initialized)
+        res = orig_scan(*args, **kwargs)
         loop.call_soon_threadsafe(first_scan_done.set)
         return res
 
@@ -451,3 +451,98 @@ async def test_poll_awatch_does_not_block_event_loop(server_document, tmp_path, 
         stop_event.set()
         await task
         _watched_files.discard(str(app_dir))
+
+
+async def test_poll_awatch_detects_edit_during_initial_scan(server_document, tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from panel.io import reload as reload_mod
+
+    location = Location()
+    state._locations[server_document] = location
+    state._loaded[server_document] = True
+
+    app_dir = tmp_path / 'app'
+    app_dir.mkdir()
+    main_py = app_dir / 'main.py'
+    main_py.write_text('value = 1')
+
+    scan_started = threading.Event()
+    release_scan = threading.Event()
+    orig_scan = reload_mod._scan_watch_paths
+
+    def held_scan(*args, **kwargs):
+        if not scan_started.is_set():
+            scan_started.set()
+            assert release_scan.wait(timeout=5.0)
+        return orig_scan(*args, **kwargs)
+
+    monkeypatch.setattr(reload_mod, 'awatch', reload_mod._poll_awatch)
+    monkeypatch.setattr(reload_mod, '_scan_watch_paths', held_scan)
+
+    stop_event = asyncio.Event()
+    watch(str(app_dir))
+    task = asyncio.create_task(reload_mod.async_file_watcher(stop_event=stop_event))
+    try:
+        await async_wait_until(scan_started.is_set, timeout=3000)
+
+        # Edit main.py before releasing the initial scan; no second edit is made.
+        st = main_py.stat()
+        main_py.write_text('value = 2')
+        os.utime(main_py, (st.st_atime, max(st.st_mtime, time.time()) + 0.25))
+
+        release_scan.set()
+        await async_wait_until(lambda: location.reload, timeout=3000)
+    finally:
+        release_scan.set()
+        stop_event.set()
+        await task
+        _watched_files.discard(str(app_dir))
+
+
+async def test_poll_awatch_cancels_in_flight_scan_on_stop(tmp_path, monkeypatch):
+    import threading
+
+    from panel.io import reload as reload_mod
+
+    app_dir = tmp_path / 'app'
+    app_dir.mkdir()
+    for i in range(50):
+        (app_dir / f'mod_{i:02d}.py').write_text(f'value = {i}')
+
+    first_checked = threading.Event()
+    release_check = threading.Event()
+    checked = 0
+    orig_check = reload_mod._check_file
+
+    def pausing_check(path, modify_times):
+        nonlocal checked
+        checked += 1
+        if checked == 1:
+            first_checked.set()
+            assert release_check.wait(timeout=5.0)
+        return orig_check(path, modify_times)
+
+    monkeypatch.setattr(reload_mod, '_check_file', pausing_check)
+
+    stop_event = asyncio.Event()
+
+    async def consume():
+        async for _ in reload_mod._poll_awatch(str(app_dir), stop_event=stop_event):
+            pass
+
+    task = asyncio.create_task(consume())
+    try:
+        await async_wait_until(first_checked.is_set, timeout=3000)
+        stop_event.set()
+        # Allow the event loop to forward stop_event before releasing the first stat.
+        await asyncio.sleep(0)
+        release_check.set()
+        await asyncio.wait_for(task, timeout=3.0)
+        assert checked == 1
+    finally:
+        release_check.set()
+        stop_event.set()
+        if not task.done():
+            await task
