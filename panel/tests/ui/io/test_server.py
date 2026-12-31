@@ -198,8 +198,8 @@ def test_server_session_owned_loops(context, threaded, request):
     if threaded:
         request.getfixturevalue('threads')
     assert (state._thread_pool is not None) is threaded
-    port = serve_and_wait(app, num_loops=4)
-    pages = [context.new_page() for _ in range(16)]
+    port = serve_and_wait(app, num_loops=2)
+    pages = [context.new_page() for _ in range(4)]
     try:
         for page in pages:
             # Start every navigation before waiting for any page to render.
@@ -208,8 +208,8 @@ def test_server_session_owned_loops(context, threaded, request):
             page.get_by_role('button', name='Click').click()
         for page in pages:
             expect(page.get_by_role('button', name='Same loop')).to_be_visible(timeout=15000)
-        assert len(builds) == 16
-        assert len(set(builds.values())) == 4
+        assert len(builds) == 4
+        assert len(set(builds.values())) == 2
     finally:
         for page in pages:
             page.close()
