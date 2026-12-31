@@ -875,3 +875,162 @@ def test_anywidget_invoke_rejects_unserializable_response(page):
 
     serve_component(page, BadResponseWidget())
     expect(page.locator("h1")).to_have_text("Command 'bad' failed.")
+
+
+@pytest.mark.parametrize("teardown", ["remove", "rerender"])
+def test_anywidget_async_render_registers_no_handlers_after_teardown(page, teardown):
+    class LateWidget(AnyWidgetComponent):
+        value = param.Integer(default=0)
+
+        _esm = """
+        export default {
+          async render({ model, el }) {
+            window.__finish ??= []
+            window.__calls ??= []
+            window.__registered ??= []
+            const id = window.__finish.length
+            await new Promise((resolve) => { window.__finish.push(resolve) })
+            for (const event of ["msg:custom", "change", "change:value"]) {
+              model.on(event, () => window.__calls.push(`${id} ${event}`))
+            }
+            window.__registered.push(id)
+          },
+        }
+        """
+
+    comp = LateWidget()
+    layout = Row(Column(comp), Column(comp))
+    serve_component(page, layout, wait=False)
+    wait_until(lambda: page.evaluate("window.__finish?.length") == 2, page)
+
+    if teardown == "remove":
+        layout[1] = Markdown("replaced")
+        expect(page.locator(".markdown")).to_have_text("replaced")
+        live = 1
+    else:
+        model_id = next(iter(comp._models.values()))[0].ref['id']
+        page.evaluate("""(id) => {
+          const model = Bokeh.documents[0].get_model_by_id(id)
+          for (const view of model._event_views) { view.render_esm() }
+        }""", model_id)
+        wait_until(lambda: page.evaluate("window.__finish.length") == 4, page)
+        live = 2
+
+    total = page.evaluate("window.__finish.length")
+    page.evaluate("window.__finish.forEach((finish) => finish())")
+    wait_until(lambda: page.evaluate("window.__registered.length") == total, page)
+
+    comp.send("ping")
+    comp.value = 1
+    wait_until(lambda: page.evaluate("window.__calls.filter((c) => c.endsWith(' change')).length") >= live, page)
+    calls = page.evaluate("window.__calls")
+    for event in ("msg:custom", "change", "change:value"):
+        assert len([c for c in calls if c.split(" ")[1] == event]) == live, calls
+
+
+def test_anywidget_async_initialize_registers_no_handlers_after_esm_update(page):
+    class LateInitWidget(AnyWidgetComponent):
+        value = param.Integer(default=0)
+
+        _esm = """
+        export default {
+          async initialize({ model }) {
+            window.__calls = []
+            await new Promise((resolve) => { window.__finish = resolve })
+            for (const event of ["msg:custom", "change", "change:value"]) {
+              model.on(event, () => window.__calls.push(event))
+            }
+            window.__registered = true
+          },
+        }
+        """
+
+    comp = LateInitWidget()
+    serve_component(page, comp, wait=False)
+    wait_until(lambda: page.evaluate("window.__finish !== undefined"), page)
+
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    page.evaluate("""(id) => {
+      Bokeh.documents[0].get_model_by_id(id).esm = `export default {
+        render({ model, el }) {
+          const h = document.createElement("h1")
+          h.textContent = "new"
+          model.on("change", () => { h.textContent = "changed" })
+          el.append(h)
+        }
+      }`
+    }""", model_id)
+    expect(page.locator("h1")).to_have_text("new")
+    page.evaluate("window.__finish()")
+    wait_until(lambda: page.evaluate("window.__registered === true"), page)
+
+    comp.send("ping")
+    comp.value = 1
+    expect(page.locator("h1")).to_have_text("changed")
+    assert page.evaluate("window.__calls") == []
+
+
+def test_anywidget_late_cleanup_keeps_handlers_of_next_render(page):
+    class LateCleanupWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          async render({ model, el }) {
+            window.__finish ??= []
+            const h = document.createElement("h1")
+            model.on("msg:custom", (msg) => { h.textContent = msg })
+            el.append(h)
+            await new Promise((resolve) => { window.__finish.push(resolve) })
+            return () => {
+              model.off("msg:custom")
+              model.off()
+              window.__cleaned = true
+            }
+          },
+        }
+        """
+
+    comp = LateCleanupWidget()
+    serve_component(page, comp, wait=False)
+    wait_until(lambda: page.evaluate("window.__finish?.length") == 1, page)
+
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    page.evaluate("""(id) => {
+      const [view] = Bokeh.documents[0].get_model_by_id(id)._event_views
+      view.render_esm()
+    }""", model_id)
+    wait_until(lambda: page.evaluate("window.__finish.length") == 2, page)
+    page.evaluate("window.__finish[0]()")
+    wait_until(lambda: page.evaluate("window.__cleaned === true"), page)
+
+    comp.send("still here")
+    expect(page.locator("h1")).to_have_text("still here")
+
+
+def test_anywidget_overlapping_renders_register_handlers_once(page):
+    class OverlapWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          render({ model, el }) {
+            window.__renders = (window.__renders ?? 0) + 1
+            window.__msgs = []
+            model.on("msg:custom", (msg) => { window.__msgs.push(msg) })
+          },
+        }
+        """
+
+    comp = OverlapWidget()
+    serve_component(page, comp, wait=False)
+    wait_until(lambda: page.evaluate("window.__renders") == 1, page)
+
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    page.evaluate("""(id) => {
+      const [view] = Bokeh.documents[0].get_model_by_id(id)._event_views
+      view.render_esm()
+      view.render_esm()
+    }""", model_id)
+    wait_until(lambda: page.evaluate("window.__renders") == 3, page)
+
+    comp.send("a")
+    comp.send("b")
+    wait_until(lambda: "b" in page.evaluate("window.__msgs"), page)
+    assert page.evaluate("window.__msgs") == ["a", "b"]

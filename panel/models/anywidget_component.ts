@@ -64,10 +64,12 @@ class AnyWidgetModelAdapter {
   declare model_changes: any
   declare data_changes: any
   declare view: AnyWidgetComponentView | null
+  declare signal: AbortSignal
 
-  constructor(model: AnyWidgetComponent) {
+  constructor(model: AnyWidgetComponent, signal: AbortSignal) {
     this.view = null
     this.model = model
+    this.signal = signal
     this.model_changes = {}
     this.data_changes = {}
     for (const name of ["get", "set", "save_changes", "send", "on", "off"] as const) {
@@ -145,6 +147,10 @@ class AnyWidgetModelAdapter {
   }
 
   on(events: string, cb: Handler["cb"]) {
+    // An async render or initialize may get here after it was torn down.
+    if (this.signal.aborted) {
+      return
+    }
     for (const event of events.trim().split(/\s+/)) {
       if (event.startsWith("change:")) {
         this.model.watch(this.view, event.slice("change:".length), cb)
@@ -158,6 +164,10 @@ class AnyWidgetModelAdapter {
   }
 
   off(events?: string | null, cb?: Handler["cb"] | null) {
+    // By now the view's handlers may be those of its next render.
+    if (this.signal.aborted) {
+      return
+    }
     if (!events) {
       this.model.remove_owner(this.view, cb)
       return
@@ -177,8 +187,8 @@ class AnyWidgetModelAdapter {
 class AnyWidgetAdapter extends AnyWidgetModelAdapter {
   declare view: AnyWidgetComponentView
 
-  constructor(view: AnyWidgetComponentView) {
-    super(view.model)
+  constructor(view: AnyWidgetComponentView, signal: AbortSignal) {
+    super(view.model, signal)
     this.view = view
   }
 
@@ -204,9 +214,10 @@ function render_anywidget(view: AnyWidgetComponentView): void {
   if (view.is_destroyed) {
     return
   }
-  const {adapter, container, model} = view
-  view._controller?.abort()
+  const {container, model} = view
+  view._teardown_render()
   const {signal} = view._controller = new AbortController()
+  const adapter = new AnyWidgetAdapter(view, signal)
   const render = () => {
     new Promise((resolve) => resolve(view.render_fn?.({
       view, model: adapter, data: model.data, el: container, signal, experimental: model.experimental,
@@ -234,17 +245,15 @@ const ANYWIDGET_RENDER_MODULE = Promise.resolve({default: {render: render_anywid
 
 export class AnyWidgetComponentView extends ReactiveESMView {
   declare model: AnyWidgetComponent
-  adapter: AnyWidgetAdapter
   _controller: AbortController | null = null
 
-  override initialize(): void {
-    super.initialize()
-    this.adapter = new AnyWidgetAdapter(this)
+  _teardown_render(): void {
+    this._controller?.abort()
+    this.model.remove_owner(this)
   }
 
   override render_esm(): void {
-    this._controller?.abort()
-    this.model.remove_owner(this)
+    this._teardown_render()
     super.render_esm()
   }
 
@@ -376,7 +385,7 @@ export class AnyWidgetComponent extends ReactiveESM {
     }
     this._abort_initialize()
     const {signal} = this._init_controller = new AbortController()
-    const out = initialize({model: new AnyWidgetModelAdapter(this), signal, experimental: this.experimental})
+    const out = initialize({model: new AnyWidgetModelAdapter(this, signal), signal, experimental: this.experimental})
     if (out instanceof Promise) {
       this.initialized = out.then((cleanup) => {
         cleanup_on_abort(signal, cleanup)
