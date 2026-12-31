@@ -159,13 +159,15 @@ jobs:
           if [[ "${MATRIX_OPTION}" != 'pull_request' ]]; then
             OS='["ubuntu-latest", "macos-latest", "windows-latest"]'
           fi
+          # Concurrent kernel starts starve other browsers on Windows.
           # Running Pyodide alongside software WebGL can exhaust the Windows job's time limit
           UI_MATRIX=$(jq -nc --argjson os "$OS" '{
               "os": $os,
               "environment": ["test-ui"],
               "suite": ["ui"],
               "include": [
-                {"os": "windows-latest", "markers": "not pyodide"},
+                {"os": "windows-latest", "markers": "not pyodide and not jupyter"},
+                {"os": "windows-latest", "environment": "test-ui", "suite": "jupyter", "markers": "jupyter and not pyodide", "workers": "-n 0"},
                 {"os": "windows-latest", "environment": "test-ui", "suite": "pyodide", "markers": "pyodide"}
               ]
           }')
@@ -189,7 +191,7 @@ jobs:
       matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
     env:
       ENV: ${{ matrix.environment }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: holoviz-dev/holoviz_tasks/pixi-install@11eb638302f76ec64217e2eeddfb11df1f788b54 # v1.0.2
         with:
@@ -244,7 +246,7 @@ jobs:
           environments: ${{ matrix.environment }}
         id: install
       - name: Build pyodide wheels
-        if: matrix.markers != 'not pyodide'
+        if: runner.os != 'Windows' || matrix.suite == 'pyodide'
         run: pixi run -e test-ui "python ./scripts/build_pyodide_wheels.py"
       - name: Launch JupyterLab
         shell: pixi run -e test-ui bash -e {0}
@@ -253,7 +255,7 @@ jobs:
           (jupyter lab --config panel/tests/ui/jupyter_server_test_config.py --port 8887 > /tmp/jupyterlab_server.log 2>&1) &
           curl -fsS --retry 180 --retry-delay 1 --retry-connrefused http://127.0.0.1:8887/lab >/dev/null
       - name: Build JupyterLite
-        if: matrix.markers != 'not pyodide'
+        if: runner.os != 'Windows' || matrix.suite == 'pyodide'
         shell: pixi run -e test-ui bash -e {0}
         run: pixi run -e lite lite-build
       - name: Check if auth should run
@@ -274,9 +276,10 @@ jobs:
       - name: Test UI
         env:
           MARKERS: ${{ matrix.markers }}
+          WORKERS: ${{ matrix.workers }}
         run: |
           FAIL="--screenshot only-on-failure --full-page-screenshot --output ui_screenshots --tracing retain-on-failure"
-          pixi run -e "${ENV}" test-ui --jupyter -m "$MARKERS" $COV $FAIL
+          pixi run -e "${ENV}" test-ui --jupyter $WORKERS -m "$MARKERS" $COV $FAIL
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

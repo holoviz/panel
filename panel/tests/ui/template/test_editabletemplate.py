@@ -23,6 +23,30 @@ def wait_for_reordered_items(page):
     return items
 
 
+def wait_for_stacked_items(page):
+    items = page.locator(".muuri-grid-item")
+
+    def stacked():
+        first, second = (items.nth(i).bounding_box() for i in range(2))
+        return first and second and second['y'] >= first['y'] + first['height']
+
+    wait_until(stacked, page)
+    return items
+
+
+def drag_second_item_first(page):
+    items = wait_for_stacked_items(page)
+    y = items.first.bounding_box()['y']
+    handle = page.locator(".muuri-handle.drag").nth(1)
+    handle.hover(force=True)
+    box = handle.bounding_box()
+    page.mouse.down()
+    page.mouse.move(box['x'], box['y'] - 50, steps=5)
+    # Muuri sorts the items shortly after the pointer has moved
+    wait_until(lambda: items.first.bounding_box()['y'] > y, page)
+    page.mouse.up()
+
+
 def test_editable_template_no_console_errors(page):
     tmpl = EditableTemplate()
     md = Markdown('Initial')
@@ -185,11 +209,7 @@ def test_editable_template_drag_item(page):
 
     serve_component(page, tmpl)
 
-    md2_handle = page.locator(".muuri-handle.drag").nth(1)
-
-    page.wait_for_timeout(200)
-
-    md2_handle.drag_to(md2_handle, target_position={'x': 0, 'y': -50}, force=True)
+    drag_second_item_first(page)
 
     wait_until(lambda: list(tmpl.layout) == [id(md2), id(md1)], page)
 
@@ -202,11 +222,7 @@ def test_editable_template_undo_drag_item(page):
 
     serve_component(page, tmpl)
 
-    md2_handle = page.locator(".muuri-handle.drag").nth(1)
-
-    page.wait_for_timeout(200)
-
-    md2_handle.drag_to(md2_handle, target_position={'x': 0, 'y': -50}, force=True)
+    drag_second_item_first(page)
 
     wait_until(lambda: list(tmpl.layout) == [id(md2), id(md1)], page)
 
