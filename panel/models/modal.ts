@@ -1,9 +1,7 @@
 import type * as p from "@bokehjs/core/properties"
 import {Column as BkColumn, ColumnView as BkColumnView} from "@bokehjs/models/layouts/column"
 import {div, button} from "@bokehjs/core/dom"
-import {ModelEvent, server_event} from "@bokehjs/core/bokeh_events"
 import type {StyleSheetLike} from "@bokehjs/core/dom"
-import type {Attrs} from "@bokehjs/core/types"
 import {UIElementView} from "@bokehjs/models/ui/ui_element"
 import {isNumber} from "@bokehjs/core/util/types"
 
@@ -24,28 +22,10 @@ declare type A11yDialogView = {
 declare interface A11yDialogInterface { new (container: HTMLElement): A11yDialogView }
 declare const A11yDialog: A11yDialogInterface
 
-@server_event("modal-dialog-event")
-export class ModalDialogEvent extends ModelEvent {
-  constructor(readonly model: Modal, readonly open: boolean) {
-    super()
-    this.open = open
-    this.origin = model
-  }
-
-  protected override get event_values(): Attrs {
-    return {open: this.open, origin: this.origin}
-  }
-
-  static override from_values(values: object) {
-    const {open, model} = values as {open: boolean, model: Modal}
-    return new ModalDialogEvent(model, open)
-  }
-}
-
 export class ModalView extends BkColumnView {
   declare model: Modal
 
-  modal: A11yDialogView
+  modal: A11yDialogView | undefined
   close_button: HTMLButtonElement
   content: HTMLElement
 
@@ -59,10 +39,10 @@ export class ModalView extends BkColumnView {
 
   override connect_signals(): void {
     super.connect_signals()
-    const {show_close_button} = this.model.properties
+    const {open, show_close_button} = this.model.properties
     this.on_change([show_close_button], this.update_close_button)
-    this.model.on_event(ModalDialogEvent, (event) => {
-      event.open ? this.modal.show() : this.modal.hide()
+    this.on_change(open, () => {
+      this.model.open ? this.modal?.show() : this.modal?.hide()
     })
   }
 
