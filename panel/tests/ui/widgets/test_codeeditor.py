@@ -724,7 +724,8 @@ def test_code_editor_completion_after_minus(page, completions):
     editor = CodeEditor(language='sql', completions=completions)
     serve_component(page, editor)
     page.locator('.ace_content').click()
-    page.keyboard.type('a-rev')
+    # A slow completer can leave the SQL keyword REVOKE selected for 'rev'.
+    page.keyboard.type('a-reven')
     popup = page.locator('.ace_autocomplete')
     expect(popup).to_be_visible()
     expect(popup).to_contain_text('revenue')

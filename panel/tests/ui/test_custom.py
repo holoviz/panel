@@ -1331,6 +1331,7 @@ def test_render_policy_manual(page):
     serve_component(page, example)
     button = page.locator("button")
     expect(button).to_have_text(INIT)
+    wait_until(lambda: example.render_count == 1, page)
 
     # Children change updates text but does not re-render
     example.child = ALT
@@ -1339,6 +1340,9 @@ def test_render_policy_manual(page):
 
     # Property change does not re-render either
     example.count += 1
+    model = next(iter(example._models.values()))[0]
+    page.wait_for_function("id => Bokeh.documents[0].get_model_by_id(id).data.count === 1", arg=model.id)
+    assert page.evaluate("id => Bokeh.documents[0].get_model_by_id(id).data.render_count", model.id) == 1
     assert example.render_count == 1
 
 
