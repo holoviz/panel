@@ -441,6 +441,13 @@ class NestedSelect(CompositeWidget):
         super().__init__(**params)
         self._update_widgets()
 
+    def _get_level_key(self, i):
+        """
+        Get the key used in `value` for the level at index i.
+        """
+        level = self._levels[i]
+        return level.get("name", i) if isinstance(level, dict) else level
+
     def _gather_values_from_widgets(self, up_to_i=None):
         """
         Gather values from all the select widgets to update the class' value.
@@ -449,12 +456,7 @@ class NestedSelect(CompositeWidget):
         for i, select in enumerate(self._widgets):
             if up_to_i is not None and i >= up_to_i:
                 break
-            level = self._levels[i]
-            if isinstance(level, dict):
-                name = level.get("name", i)
-            else:
-                name = level
-            values[name] = select.value if select.options else None
+            values[self._get_level_key(i)] = select.value if select.options else None
 
         return values
 
@@ -579,11 +581,7 @@ class NestedSelect(CompositeWidget):
         elif name is None:
             # get by index
             value = list(values.values())[i] if i < len(values) else None
-        elif isinstance(self._levels[0], int):
-            # get by levels keys, which are enumerations
-            value = values.get(i)
         else:
-            # get by levels keys, which are strings
             value = values.get(name)
 
         if options_iterable and options and value not in options:
@@ -705,9 +703,12 @@ class NestedSelect(CompositeWidget):
                         curr_options = list(options.keys())
                     else:
                         curr_options = options
+                    key = self._get_level_key(i)
+                    if isinstance(key, int) and key not in set_values:
+                        # unnamed levels can also be set by their label
+                        key = curr_select.label
                     curr_value = self._lookup_value(
-                        i, curr_options, set_values,
-                        name=curr_select.label, error=True
+                        i, curr_options, set_values, name=key, error=True
                     )
 
                     with param.discard_events(self):

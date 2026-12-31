@@ -554,6 +554,36 @@ def test_nested_select_update_value(document, comm):
     assert select.levels == levels
 
 
+@pytest.mark.parametrize("levels, value", [
+    ([{"name": "Kind", "label": "Category"}, {"name": "Name", "label": "Item"}], {"Kind": "Tree", "Name": "pine"}),
+    ([{"label": "Category"}, {"label": "Item"}], {0: "Tree", 1: "pine"}),
+    ([2, 5], {2: "Tree", 5: "pine"}),
+], ids=["name_and_label", "label_only", "integer_keys"])
+def test_nested_select_update_value_level_keys(document, comm, levels, value):
+    select = NestedSelect(
+        options={"Fruit": ["apple", "banana"], "Tree": ["oak", "pine"]},
+        levels=levels,
+    )
+    assert list(select.value) == list(value)
+
+    select.value = value
+    assert select.value == value
+    assert select._widgets[0].value == "Tree"
+    assert select._widgets[1].options == ["oak", "pine"]
+    assert select._widgets[1].value == "pine"
+
+
+def test_nested_select_update_value_by_label(document, comm):
+    select = NestedSelect(
+        options={"Fruit": ["apple", "banana"], "Tree": ["oak", "pine"]},
+        levels=[{"label": "Category"}, {"label": "Item"}],
+    )
+    select.value = {"Category": "Tree", "Item": "pine"}
+    assert select._widgets[0].value == "Tree"
+    assert select._widgets[1].value == "pine"
+    assert select.value == {0: "Tree", 1: "pine"}
+
+
 def test_nested_select_update_value_invalid(document, comm):
     options = {
         "Andrew": {
