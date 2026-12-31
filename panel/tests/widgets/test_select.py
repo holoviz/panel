@@ -351,6 +351,31 @@ def test_select_change_options(widget, document, comm):
     assert select.value is select.param['value'].default
     assert widget.value == select.param['value'].default
 
+@pytest.mark.parametrize('widget', [RadioButtonGroup, RadioBoxGroup])
+@pytest.mark.parametrize('options', [['b', 'a'], ['b'], ['x', 'a', 'b']])
+def test_radio_group_active_follows_value_when_options_change(widget, options, document, comm):
+    group = widget(options=['a', 'b'], value='b')
+    model = group.get_root(document, comm=comm)
+    assert model.active == 1
+
+    group.options = options
+
+    assert group.value == 'b'
+    assert model.labels == options
+    assert model.active == options.index('b')
+
+
+@pytest.mark.parametrize('widget', [RadioButtonGroup, RadioBoxGroup])
+def test_radio_group_active_cleared_when_value_not_in_new_options(widget, document, comm):
+    group = widget(options=['a', 'b'], value='b')
+    model = group.get_root(document, comm=comm)
+
+    group.options = ['a', 'c']
+
+    assert group.value is None
+    assert model.active is None
+
+
 @pytest.mark.parametrize('widget', [Select, RadioButtonGroup, RadioBoxGroup])
 @pytest.mark.parametrize('option', [np.array([1, 2, 3]), pd.DataFrame({'a': [1]})])
 def test_select_non_scalar_options_default_value(widget, option):

@@ -1074,9 +1074,12 @@ class _RadioGroupBase(SingleSelectBase):
 
         if 'labels' in props:
             props['labels'] = self.labels
-            value = self.value
-            if not isIn(value, values):
+            if isIn(self.value, values):
+                # The selected option may have moved to another index
+                props['active'] = indexOf(self.value, values)
+            else:
                 self.value = None
+                props['active'] = None
         return props
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
