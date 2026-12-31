@@ -2,7 +2,7 @@ import importlib.util
 import sys
 import unittest
 
-from bokeh.models import ImportedStyleSheet
+from bokeh.models import ImportedStyleSheet, InlineStyleSheet
 
 from panel.config import config
 from panel.io.notifications import NotificationArea
@@ -128,7 +128,10 @@ def test_template_skips_local_component_stylesheets(document, tmp_path, monkeypa
         "    _esm = 'export function render() {}'\n"
         "    _stylesheets = [\n"
         "        Path('counter_button.css'),\n"
+        "        Path('/nonexistent/local_only.css'),\n"
         "        'relative_style.css',\n"
+        "        'static/custom.css',\n"
+        "        '//cdn.example.com/proto_rel.css',\n"
         "        'https://cdn.example.com/external.css',\n"
         "    ]\n",
         encoding='utf-8',
@@ -138,11 +141,24 @@ def test_template_skips_local_component_stylesheets(document, tmp_path, monkeypa
     monkeypatch.setitem(sys.modules, mod_name, module)
     spec.loader.exec_module(module)
 
-    tmpl = FastListTemplate(main=[module.CounterButton(), Button(label='Click')])
+    comp = module.CounterButton()
+    tmpl = FastListTemplate(main=[comp, Button(label='Click')])
     tmpl.server_doc(document)
 
     css_urls = list(document._template_variables['template_resources']['css'].values())
     assert not any('counter_button.css' in url for url in css_urls), css_urls
+    assert not any('local_only.css' in url for url in css_urls), css_urls
     assert not any('relative_style.css' in url for url in css_urls), css_urls
+    assert any(url.startswith('static/custom.css') for url in css_urls), css_urls
+    assert any(url.startswith('//cdn.example.com/proto_rel.css') for url in css_urls), css_urls
     assert any(url.startswith('https://cdn.example.com/external.css') for url in css_urls), css_urls
     assert any(url.endswith('button.css') or 'button.css?' in url for url in css_urls), css_urls
+
+    model = next(iter(comp._models.values()))[0]
+    inline_css = [
+        s if isinstance(s, str) else s.css
+        for s in model.stylesheets
+        if isinstance(s, (str, InlineStyleSheet))
+    ]
+    assert any('.counter-button' in css for css in inline_css), inline_css
+    assert any('.rel' in css for css in inline_css), inline_css

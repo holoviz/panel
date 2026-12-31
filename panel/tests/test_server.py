@@ -1,6 +1,7 @@
 import asyncio
 import datetime as dt
 import gzip
+import importlib.util
 import json
 import logging
 import os
@@ -25,6 +26,7 @@ import requests
 
 from bokeh.client import pull_session
 from bokeh.events import ButtonClick
+from bokeh.models import ImportedStyleSheet
 from bokeh.util.token import (
     generate_jwt_token, generate_session_id, get_session_id,
 )
@@ -617,8 +619,6 @@ def test_server_template_resources_not_duplicated():
 
 
 def test_server_template_local_component_stylesheet_no_404(tmp_path, monkeypatch):
-    import importlib.util
-
     (tmp_path / 'counter_button.js').write_text(
         "export function render({ el }) { el.innerHTML = '<button class=\"counter-button\">0</button>'; }\n",
         encoding='utf-8',
@@ -643,16 +643,28 @@ def test_server_template_local_component_stylesheet_no_404(tmp_path, monkeypatch
     spec.loader.exec_module(module)
 
     from panel.template import FastListTemplate
-    port = serve_and_wait({'app': lambda: FastListTemplate(title='Test', main=[module.CounterButton()])})
-    resp = requests.get(f"http://127.0.0.1:{port}/app", timeout=30)
+    components = []
+
+    def _app():
+        comp = module.CounterButton()
+        components.append(comp)
+        return FastListTemplate(title='Test', main=[comp])
+
+    port = serve_and_wait({'app': _app})
+    app_url = f"http://127.0.0.1:{port}/app"
+    resp = requests.get(app_url, timeout=30)
     assert resp.status_code == 200
     link_hrefs = re.findall(r'<link[^>]*href="([^"]+)"', resp.text)
     assert not any('counter_button.css' in href for href in link_hrefs), link_hrefs
 
-    comp_css = requests.get(
-        f"http://127.0.0.1:{port}/components/{mod_name}/CounterButton/_stylesheets/counter_button.css",
-        timeout=30,
-    )
+    assert len(components) == 1
+    model = next(iter(components[0]._models.values()))[0]
+    sheet_urls = [s.url for s in model.stylesheets if isinstance(s, ImportedStyleSheet)]
+    expected_suffix = f'components/{mod_name}/CounterButton/_stylesheets/counter_button.css'
+    matched = [url for url in sheet_urls if url.endswith(expected_suffix)]
+    assert matched, sheet_urls
+
+    comp_css = requests.get(urljoin(app_url, matched[0]), timeout=30)
     assert comp_css.status_code == 200
     assert '#d32f2f' in comp_css.text
 
