@@ -76,16 +76,9 @@ def test_tooltip_text_updates(page):
 
     tooltip_icon.value = "Updated"
 
-    def hover():
-        page.hover(".bk-icon")
-        visible = page.locator(".bk-tooltip-content").count() == 1
-        page.hover("body")
-        return visible
-    wait_until(hover, page)
-
-    page.hover(".bk-icon")
-    tooltip = page.locator(".bk-tooltip-content")
-    expect(tooltip).to_have_count(1)
+    expect(tooltip.filter(has_text="Test")).to_have_count(0)
+    page.hover("body")
+    icon.hover()
     expect(tooltip).to_have_text("Updated")
 
 
