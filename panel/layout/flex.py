@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import typing as t
 
+from collections.abc import Mapping
 from pathlib import Path
 
 import param
@@ -80,6 +81,14 @@ class FlexBox(ListLike, ReactiveHTML):
         'space-evenly', 'start', 'end', 'left', 'right'], doc="""
         Defines the alignment along the main axis.""")  # type: ignore[assignment, ty:invalid-assignment]
 
+    scroll: t.Literal[False, True, "both-auto", "y-auto", "x-auto", "both", "x", "y"] = param.Selector(
+        default=False,
+        objects=[False, True, "both-auto", "y-auto", "x-auto", "both", "x", "y"],
+        doc="""Whether to add scrollbars if the content overflows the size
+        of the container. Matches the scroll options of Column and Row.""")  # type: ignore[assignment, ty:invalid-assignment]
+
+    _rename: t.ClassVar[Mapping[str, str | None]] = {'scroll': None}
+
     _template = (Path(__file__).parent / 'flexbox.html').read_text('utf-8')
 
     def __init__(self, *objects, **params):
@@ -87,8 +96,9 @@ class FlexBox(ListLike, ReactiveHTML):
         if 'sizing_mode' not in params:
             direction = params.get('flex_direction', self.flex_direction)
             if direction.startswith('row'):
-                params['sizing_mode'] = 'stretch_width'
-            else:
+                if params.get('width') is None:
+                    params['sizing_mode'] = 'stretch_width'
+            elif params.get('height') is None:
                 params['sizing_mode'] = 'stretch_height'
         if objects:
             if 'objects' in params:
@@ -101,6 +111,50 @@ class FlexBox(ListLike, ReactiveHTML):
             if not resolve_ref(objects) or iscoroutinefunction(objects):
                 params['objects'] = [panel(pane) for pane in objects]
         super().__init__(**params)
+
+    def _scroll_overflow(self, scroll: t.Any = None, direction: str | None = None) -> dict[str, str]:
+        if scroll is None:
+            scroll = self.scroll
+        if direction is None:
+            direction = self.flex_direction
+        if not scroll:
+            return {}
+        if scroll is True:
+            return (
+                {'overflow-x': 'hidden', 'overflow-y': 'auto'}
+                if direction.startswith('row')
+                else {'overflow-x': 'auto', 'overflow-y': 'hidden'}
+            )
+        mapping = {
+            'both-auto': {'overflow-x': 'auto', 'overflow-y': 'auto'},
+            'x-auto': {'overflow-x': 'auto', 'overflow-y': 'hidden'},
+            'y-auto': {'overflow-x': 'hidden', 'overflow-y': 'auto'},
+            'both': {'overflow-x': 'scroll', 'overflow-y': 'scroll'},
+            'x': {'overflow-x': 'scroll', 'overflow-y': 'hidden'},
+            'y': {'overflow-x': 'hidden', 'overflow-y': 'scroll'},
+        }
+        return mapping.get(scroll, {})
+
+    def _merged_styles(self, styles: Mapping[str, t.Any] | None) -> dict[str, t.Any]:
+        overflow = self._scroll_overflow()
+        merged = dict(styles or {})
+        for key in ('overflow-x', 'overflow-y'):
+            if key in overflow:
+                merged.setdefault(key, overflow[key])
+            elif key not in (self.styles or {}):
+                merged.pop(key, None)
+        return merged
+
+    def _get_properties(self, doc=None) -> dict[str, t.Any]:
+        props = super()._get_properties(doc)
+        if self._scroll_overflow():
+            props['styles'] = self._merged_styles(props.get('styles'))
+        return props
+
+    @param.depends('scroll', 'flex_direction', 'styles', watch=True)
+    def _sync_scroll_styles(self):
+        for model, _ in self._models.copy().values():
+            model.styles = self._merged_styles(self.styles)
 
     def clone(self, *objects: t.Any, **params: t.Any) -> Self:
         return super().clone(*objects, **params)
