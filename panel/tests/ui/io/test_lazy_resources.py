@@ -732,8 +732,8 @@ def test_component_renders_when_host_does_not_serve_extension_routes(page):
         else:
             route.fulfill(status=404)
 
-    requests = []
-    page.on('request', lambda request: requests.append(request.url))
+    responses = []
+    page.on('response', lambda response: responses.append((response.url, response.status)))
     page.route('**/static/extensions/panel/bundled/**', lambda route: route.fulfill(status=404))
     page.route(f'{CDN_DIST}**', serve_dist)
 
@@ -744,7 +744,17 @@ def test_component_renders_when_host_does_not_serve_extension_routes(page):
     msgs, _ = serve_component(page, app)
 
     expect(page.locator('.katex').first).to_be_visible()
-    assert [url for url in requests if url.startswith(f'{CDN_DIST}bundled/katex/')]
+    cdn_ok = [
+        url for url, status in responses
+        if status == 200 and url.startswith(f'{CDN_DIST}bundled/katex/')
+    ]
+    assert any(url.split('?')[0].endswith('.js') for url in cdn_ok)
+    assert any(url.split('?')[0].endswith('.css') for url in cdn_ok)
+    assert page.evaluate(
+        '(prefix) => Array.from(document.styleSheets).some('
+        's => s.href && s.href.startsWith(prefix) && s.href.split("?")[0].endsWith(".css"))',
+        f'{CDN_DIST}bundled/katex/',
+    )
 
 
 def test_library_not_loaded_until_module_exports_assigned(page):
