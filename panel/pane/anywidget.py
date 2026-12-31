@@ -36,8 +36,10 @@ _LOCK = threading.RLock()
 
 def _to_wire(value: t.Any, buffer: type = bytes) -> t.Any:
     """Turns a serialized trait or message into what Jupyter would send."""
-    if isinstance(value, str) and sys.modules['ipywidgets'].widget_serialization['from_json'](value, None) is not value:
-        raise ValueError('pn.pane.AnyWidget does not support widgets with child widgets, use pn.pane.IPyWidget.')
+    if isinstance(value, str):
+        if value.startswith('IPY_MODEL_') and sys.modules['ipywidgets'].widget_serialization['from_json'](value, None) is not value:
+            raise ValueError('pn.pane.AnyWidget does not support widgets with child widgets, use pn.pane.IPyWidget.')
+        return value
     elif isinstance(value, (bytes, bytearray, memoryview)):
         return buffer(value)
     elif isinstance(value, dict):
