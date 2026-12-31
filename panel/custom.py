@@ -19,6 +19,7 @@ from weakref import WeakKeyDictionary, WeakValueDictionary
 
 import param
 
+from bokeh.core.serialization import Serializer
 from bokeh.settings import settings as _settings
 from param.parameterized import ParameterizedMetaclass
 
@@ -1271,7 +1272,9 @@ def _accepts_buffers(callback: Callable) -> bool:
         params = inspect.signature(callback).parameters.values()
     except (TypeError, ValueError):
         return False
-    return sum(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in params) >= 2
+    second = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)][1:2]
+    # Other defaults are usually values bound in a loop, e.g. `lambda msg, i=i: ...`.
+    return any(p.default is p.empty or p.name == 'buffers' for p in second)
 
 
 class AnyWidgetComponent(ReactComponent):
@@ -1325,17 +1328,22 @@ class AnyWidgetComponent(ReactComponent):
         data = [memoryview(buffer).tobytes() for buffer in buffers or ()]
         self._send_event(ESMEvent, data=msg, buffers=data or None)
 
+    def _get_command(self, name: t.Any) -> Callable | None:
+        return next((
+            attr for cls in type(self).__mro__
+            if getattr(attr := vars(cls).get(str(name)), '_anywidget_command', False)
+        ), None)
+
     def _handle_command(self, msg: dict[str, t.Any], buffers: list[bytes]) -> None:
         name = msg.get('name')
         reply = {'id': msg.get('id'), 'kind': 'anywidget-command-response'}
         try:
-            command = next((
-                attr for cls in type(self).__mro__
-                if getattr(attr := vars(cls).get(name), '_anywidget_command', False)
-            ), None)
+            command = self._get_command(name)
             if command is None:
                 raise LookupError(f'{type(self).__name__} has no command {name!r}.')
             response, out = command(self, msg.get('msg'), buffers)
+            # Bokeh serializes the event later, where an error leaves the browser waiting.
+            Serializer().encode(response)
             self.send(dict(reply, response=response), out)
         except Exception:
             log.exception('AnyWidget command %r failed.', name)
@@ -1347,8 +1355,10 @@ class AnyWidgetComponent(ReactComponent):
             return
         msg, buffers = event.data, [bytes(buffer) for buffer in event.buffers or ()]
         if isinstance(msg, dict) and msg.get('kind') == 'anywidget-command':
-            self._handle_command(msg, buffers)
-            return
+            has_handler = self._msg__callbacks or type(self)._handle_msg is not ReactiveESM._handle_msg
+            if self._get_command(msg.get('name')) or not has_handler:
+                self._handle_command(msg, buffers)
+                return
         for cb in self._msg__callbacks:
             args = (msg, buffers) if _accepts_buffers(cb) else (msg,)
             state.execute(partial(cb, *args), schedule=False)

@@ -716,14 +716,14 @@ def test_anywidget_request_reply_is_not_replayed(page, hook):
         }
         export default {
           async initialize({ model }) {
-            if ("%s" === "initialize") { await ask(model) }
+            if ("HOOK" === "initialize") { await ask(model) }
           },
           async render({ model, el }) {
-            if ("%s" === "render") { await ask(model) }
+            if ("HOOK" === "render") { await ask(model) }
             el.append(Object.assign(document.createElement("h1"), { textContent: window.__replies.join() }))
           },
         }
-        """ % (hook, hook)
+        """.replace("HOOK", hook)
 
     comp = ReplyWidget()
     comp.on_msg(lambda msg: comp.send(f"re:{msg}"))
@@ -746,7 +746,7 @@ def test_anywidget_failed_render_drops_early_messages(page, failure):
             window.__renders = (window.__renders ?? 0) + 1
             if (window.__renders === 1) {
               const error = new Error("render failed")
-              if ("%s" === "sync") { throw error }
+              if ("FAILURE" === "sync") { throw error }
               return Promise.reject(error)
             }
             const h = document.createElement("h1")
@@ -754,7 +754,7 @@ def test_anywidget_failed_render_drops_early_messages(page, failure):
             el.append(h)
           },
         }
-        """ % failure
+        """.replace("FAILURE", failure)
 
     comp = FailingWidget()
     layout = Column(comp, Markdown("sibling"))
@@ -855,3 +855,23 @@ def test_anywidget_model_methods_can_be_destructured(page):
     wait_until(lambda: received == ["init:hi", "render:hi"], page)
     wait_until(lambda: comp.value == 2, page)
     expect(page.locator("h1")).to_have_text("")
+
+
+def test_anywidget_invoke_rejects_unserializable_response(page):
+    class BadResponseWidget(AnyWidgetComponent):
+        @mark_command
+        def bad(self, msg, buffers):
+            return {"x": object()}, []
+
+        _esm = """
+        export default {
+          render({ el, experimental }) {
+            const h = document.createElement("h1")
+            el.append(h)
+            experimental.invoke("bad").catch((e) => { h.textContent = e.message })
+          },
+        }
+        """
+
+    serve_component(page, BadResponseWidget())
+    expect(page.locator("h1")).to_have_text("Command 'bad' failed.")

@@ -987,11 +987,13 @@ def test_anywidget_on_msg_arity_and_handle_msg(document, comm):
     widget = MsgWidget()
     model = widget.get_root(document, comm)
 
-    one_arg, appended, two_arg, two_default, varargs = [], [], [], [], []
+    one_arg, appended, two_arg, two_default, varargs, bound = [], [], [], [], [], []
     widget.on_msg(lambda msg: one_arg.append(msg))
     widget.on_msg(appended.append)
     widget.on_msg(lambda msg, bufs: two_arg.append((msg, bufs)))
-    widget.on_msg(lambda msg, bufs=None: two_default.append((msg, bufs)))
+    widget.on_msg(lambda msg, buffers=None: two_default.append((msg, buffers)))
+    for i in range(2):
+        widget.on_msg(lambda msg, i=i: bound.append(i))
     widget.on_msg(lambda *args: varargs.append(args))
 
     widget._process_event(DataEvent(model=model, data={'n': 1}))
@@ -1003,6 +1005,7 @@ def test_anywidget_on_msg_arity_and_handle_msg(document, comm):
     assert two_arg == [({'n': 1}, []), ({'n': 2}, [b'\x01\x02'])]
     assert two_default == [({'n': 1}, []), ({'n': 2}, [b'\x01\x02'])]
     assert varargs == [({'n': 1},), ({'n': 2},)]
+    assert bound == [0, 1, 0, 1]
 
 
 def test_js_component_on_msg_unchanged(document, comm):
@@ -1070,6 +1073,8 @@ def test_anywidget_command_dispatch_error_and_unknown(document, comm, caplog):
     ))
     assert sent == [({'id': '1', 'kind': 'anywidget-command-response', 'response': {'echo': {'v': 3}}}, [b'ab!'])]
     assert user_msgs == []
+    # An unknown command only gets an error reply if nothing else can answer it.
+    widget._msg__callbacks.clear()
 
     records = []
 
@@ -1098,3 +1103,52 @@ def test_anywidget_command_dispatch_error_and_unknown(document, comm, caplog):
     assert 'missing' in sent[2][0]['error']
     assert any("'fail' failed" in msg for msg in records)
     assert any("'missing' failed" in msg for msg in records)
+
+
+def test_anywidget_command_unserializable_response(document, comm):
+    from panel.custom import AnyWidgetComponent
+    from panel.models.esm import DataEvent
+
+    def bad(self, msg, buffers):
+        return {'x': object()}, []
+
+    bad._anywidget_command = True
+
+    class BadWidget(AnyWidgetComponent):
+        _esm = 'export default { render() {} }'
+        cmd = bad
+
+    widget = BadWidget()
+    model = widget.get_root(document, comm)
+    sent = []
+    widget.send = lambda msg, buffers=None: sent.append(msg)
+    widget._process_event(DataEvent(model=model, data={'id': '1', 'kind': 'anywidget-command', 'name': 'cmd'}))
+
+    assert sent == [{'id': '1', 'kind': 'anywidget-command-response', 'error': "Command 'cmd' failed."}]
+
+
+@pytest.mark.parametrize('handler', ['on_msg', '_handle_msg'])
+def test_anywidget_unknown_command_reaches_message_handlers(document, comm, handler):
+    from panel.custom import AnyWidgetComponent
+    from panel.models.esm import DataEvent
+
+    received = []
+
+    class PlainWidget(AnyWidgetComponent):
+        _esm = 'export default { render() {} }'
+
+    class HandlingWidget(PlainWidget):
+        def _handle_msg(self, data):
+            received.append(data)
+
+    widget = PlainWidget() if handler == 'on_msg' else HandlingWidget()
+    if handler == 'on_msg':
+        widget.on_msg(received.append)
+    model = widget.get_root(document, comm)
+    sent = []
+    widget.send = lambda msg, buffers=None: sent.append(msg)
+    msg = {'id': '1', 'kind': 'anywidget-command', 'name': 'own', 'msg': None}
+    widget._process_event(DataEvent(model=model, data=msg))
+
+    assert received == [msg]
+    assert sent == []
