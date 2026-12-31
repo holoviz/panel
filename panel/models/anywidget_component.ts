@@ -116,12 +116,11 @@ function render_anywidget(view: AnyWidgetComponentView): void {
   if (view.is_destroyed) {
     return
   }
-  const render_id = ++view._render_id
   const props = {view, model: view.adapter, data: view.model.data, el: view.container}
   view._event_handlers = []
-  view._rendering = new Promise<any>((resolve) => resolve(view.render_fn!(props))).then((cleanup) => {
+  const rendering: Promise<void> = view._rendering = new Promise<any>((resolve) => resolve(view.render_fn!(props))).then((cleanup) => {
     const destroyer = async () => typeof cleanup === "function" && cleanup(props)
-    if (view.is_destroyed || render_id !== view._render_id) {
+    if (view.is_destroyed || rendering !== view._rendering) {
       void destroyer()
     } else {
       view._rendering = null
@@ -137,7 +136,6 @@ export class AnyWidgetComponentView extends ReactiveESMView {
   declare model: AnyWidgetComponent
   adapter: AnyWidgetAdapter
   destroyer: (() => Promise<any>) | null = null
-  _render_id: number = 0
   _rendering: Promise<void> | null = null
 
   override initialize(): void {
@@ -146,7 +144,7 @@ export class AnyWidgetComponentView extends ReactiveESMView {
   }
 
   override render_esm(): void {
-    this._render_id++
+    this._rendering = null
     void this.destroyer?.()
     this.destroyer = null
     super.render_esm()

@@ -2988,7 +2988,7 @@ def test_anywidget_child_handler_does_not_run_after_cleanup(page):
     example.child = ALT
     expect(page.locator('.target')).to_have_text(ALT)
     page.wait_for_timeout(300)
-    assert page.evaluate('window.__log') == ['cleanup']
+    assert page.evaluate('window.__log') == ['handler', 'cleanup']
     assert errors == []
 
 
@@ -3016,6 +3016,91 @@ def test_js_child_handler_does_not_take_child_from_new_render(page):
     for text in (ALT, INIT):
         example.child = text
         expect(page.locator('.target')).to_have_text(text)
+
+
+class JSCountedHandler(JSComponent):
+
+    child = Child()
+
+    _esm = """
+    window.__log = []
+    export function render({ model }) {
+      const div = document.createElement('div')
+      div.className = 'target'
+      div.append(model.get_child('child'))
+      model.on('child', () => {
+        window.__log.push(div.isConnected)
+        if (window.__fail) {
+          throw new Error('handler failed')
+        }
+      })
+      return div
+    }"""
+
+
+class AnyWidgetCountedHandler(AnyWidgetComponent):
+
+    child = Child()
+
+    _esm = (
+        JSCountedHandler._esm
+        .replace('{ model }', '{ model, el }')
+        .replace("'child', ()", "'change:child', ()")
+        .replace('return div', 'el.append(div)')
+    )
+
+
+@pytest.mark.parametrize('fail', [False, True])
+@pytest.mark.parametrize('component', [JSCountedHandler, AnyWidgetCountedHandler])
+def test_child_handler_runs_once_per_change(page, component, fail):
+    page.add_init_script(f'window.__fail = {str(fail).lower()}')
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    example = component(child=INIT)
+
+    serve_component(page, example, wait=not fail)
+    expect(page.locator('.target')).to_have_text(INIT)
+
+    for text in (ALT, INIT, ALT):
+        example.child = text
+        expect(page.locator('.target')).to_have_text(text)
+
+    page.wait_for_timeout(300)
+    assert page.evaluate('window.__log') == [True, True, True]
+    assert len(errors) == (3 if fail else 0)
+
+
+class JSUnusedChild(JSChild):
+
+    other = Child()
+
+
+class AnyWidgetUnusedOther(AnyWidgetChild):
+
+    other = Child()
+
+
+@pytest.mark.parametrize('component', [JSUnusedChild, AnyWidgetUnusedOther])
+def test_unused_child_change_keeps_shown_child(page, component):
+    example = component(child=INIT)
+
+    serve_component(page, example)
+    expect(page.locator('button')).to_have_text(INIT)
+
+    for text in ('first', 'second'):
+        example.other = text
+        page.wait_for_function("""(text) => [...Bokeh.documents[0].all_models].some(
+          (m) => typeof m.text === 'string' && m.text.includes(text)
+        )""", arg=text)
+        page.wait_for_timeout(300)
+        expect(page.locator('button')).to_have_text(INIT)
+    assert example.render_count == 1
+
+    example.child = ALT
+    expect(page.locator('button')).to_have_text(ALT)
+    example.other = 'third'
+    page.wait_for_timeout(300)
+    expect(page.locator('button')).to_have_text(ALT)
 
 
 class AnyWidgetReturnsElement(AnyWidgetComponent):

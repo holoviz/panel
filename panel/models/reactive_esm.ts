@@ -248,6 +248,7 @@ export class ReactiveESMView extends HTMLBoxView {
   _child_callbacks: Map<string, ((new_views: UIElementView[]) => void)[]>
   _child_rendered: Map<UIElementView, boolean> = new Map()
   _event_handlers: ((data: unknown) => void)[] = []
+  _child_handlers: (() => Promise<any>)[] = []
   _lifecycle_handlers: Map<string, ((...args: any[]) => void)[]> =  new Map([
     ["update_layout", []],
     ["after_layout", []],
@@ -789,7 +790,7 @@ export class ReactiveESMView extends HTMLBoxView {
     }
 
     const all_views = this.child_views
-    if (this.model.render_policy !== "manual") {
+    if (this._stale_children && this.model.render_policy !== "manual") {
       for (const child_view of all_views) {
         child_view.el.remove()
       }
@@ -812,6 +813,7 @@ export class ReactiveESMView extends HTMLBoxView {
       }
     }
 
+    this._child_handlers.splice(0).forEach((handler) => void handler())
     if (this._stale_children && this.model.render_policy !== "manual") {
       this.render_esm()
       this._update_children()
@@ -1013,16 +1015,13 @@ export class ReactiveESM extends HTMLBox {
           return
         }
         view._stale_children = true
+        // Must run before the next render cleans up the elements the handler works on.
+        view._child_handlers.push(async () => this.render_policy !== "manual" && this._esm_watchers.get(prop)?.includes(watcher) && children_cb())
         // The view connected `update_children` to this signal before any
         // watcher, so the pass handling this change is already queued.
         await view._update_children_chain
-        // The render that added this handler is gone, but the change may still need a new one.
-        if (!this._esm_watchers.get(prop)?.includes(watcher)) {
-          view._stale_children = true
-          return
-        }
         if (this.render_policy !== "manual") {
-          children_cb()
+          view._stale_children = true
           return
         }
         let resolve_ready: () => void
