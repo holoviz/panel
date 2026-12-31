@@ -185,7 +185,8 @@ def test_server_session_owned_loops(context, threaded, request):
         doc = state.curdoc
         session = doc.session_context
         owner = session.server_context.application_context.io_loop
-        builds[session.id] = owner
+        # The server builds a session again if a slow browser connects after it expired
+        builds.setdefault(session.id, owner)
         button = Button(label='Click')
 
         async def clicked(event):
