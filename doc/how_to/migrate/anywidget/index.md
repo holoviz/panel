@@ -4,6 +4,8 @@ This guide addresses how to convert [AnyWidget](https://anywidget.dev/) widgets 
 
 Please note that AnyWidget widgets are [`ipywidgets`](https://ipywidgets.readthedocs.io/en/stable/) and can be used directly in Panel via the [`IPyWidgets`](../../../reference/panes/IPyWidget) pane and the `Traitlets` `@observe` API without a conversion. We recommend trying this option first. If it does not work for your use case, please consider contributing to the existing `AnyWidget` before converting it to a Panel widget.
 
+If you already have the ESM of an `AnyWidget` and only want to replace its Python class, use [`AnyWidgetComponent`](../../../reference/custom_components/AnyWidgetComponent.md). It runs the ESM as is, including `initialize`, `model.send`, `msg:custom` events and `experimental.invoke`, so you can skip the JavaScript steps below. Widgets that use `model.widget_manager` or contain other widgets are not supported.
+
 Some reasons you might still want to convert an `AnyWidget` to a custom Panel widget are:
 
 - **Familiar and Optimized API**: This enables you and your users to use the familiar `Param` parameter API for which Panel is optimized.
@@ -51,7 +53,11 @@ Their methods are also different reflecting differences between Traitlets and Pa
 | --------- | ----- |
 | `model.get('some_value')` | `model.some_value`|
 | `model.save('some_value', 1)`<br>`model.save_changes()` | `model.some_value = 1`|
-| `model.on("change:some_value", () => {...})` | `model.on('change: some_value', () => {...}))` |
+| `model.on("change:some_value", () => {...})` | `model.on('change:some_value', () => {...})` |
+| `model.send(msg)` | `model.send_msg(msg)` |
+| `model.on("msg:custom", (msg, buffers) => {...})` | `model.on('msg:custom', (msg) => {...})` |
+
+In Python, register a callback for messages with `on_msg`. With `AnyWidgetComponent` it is called with the message, and with its binary buffers if it takes two arguments. With `JSComponent` and `ReactComponent` it is called with an event that has the message as `event.data`.
 
 ### Convert React Code
 
