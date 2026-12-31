@@ -250,12 +250,13 @@ async def test_watcher_falls_back_to_polling_on_watcher_limit(tmp_path, monkeypa
 
     from panel.io import reload as reload_mod
 
+    loop = asyncio.get_running_loop()
     polled = asyncio.Event()
     orig_check = reload_mod._check_file
 
     def tracking_check(p, modify_times):
         res = orig_check(p, modify_times)
-        polled.set()
+        loop.call_soon_threadsafe(polled.set)
         return res
 
     monkeypatch.setattr(watchfiles, 'awatch', failing_awatch)
@@ -373,12 +374,13 @@ async def test_watcher_falls_back_to_polling_on_max_files_watch_oserror(tmp_path
         raise exc
         yield  # pragma: no cover
 
+    loop = asyncio.get_running_loop()
     polled = asyncio.Event()
     orig_check = reload_mod._check_file
 
     def tracking_check(p, modify_times):
         res = orig_check(p, modify_times)
-        polled.set()
+        loop.call_soon_threadsafe(polled.set)
         return res
 
     monkeypatch.setattr(watchfiles, 'awatch', failing_awatch)

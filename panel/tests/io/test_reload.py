@@ -136,12 +136,13 @@ async def test_reload_falls_back_to_polling_on_watcher_limit(server_document, tm
         raise exc
         yield  # pragma: no cover
 
+    loop = asyncio.get_running_loop()
     polled = asyncio.Event()
     orig_check = reload_mod._check_file
 
     def tracking_check(path, modify_times):
         res = orig_check(path, modify_times)
-        polled.set()
+        loop.call_soon_threadsafe(polled.set)
         return res
 
     monkeypatch.setattr(reload_mod, 'awatch', failing_awatch)
@@ -269,13 +270,14 @@ async def test_reload_directory_falls_back_to_polling_on_watcher_limit(server_do
         raise exc
         yield  # pragma: no cover
 
+    loop = asyncio.get_running_loop()
     polled = asyncio.Event()
     orig_check = reload_mod._check_file
 
     def tracking_check(path, modify_times):
         res = orig_check(path, modify_times)
         if os.path.samefile(path, main_py):
-            polled.set()
+            loop.call_soon_threadsafe(polled.set)
         return res
 
     monkeypatch.setattr(reload_mod, 'awatch', failing_awatch)
@@ -320,12 +322,13 @@ async def test_reload_falls_back_to_polling_on_max_files_watch_oserror(server_do
         raise exc
         yield  # pragma: no cover
 
+    loop = asyncio.get_running_loop()
     polled = asyncio.Event()
     orig_check = reload_mod._check_file
 
     def tracking_check(path, modify_times):
         res = orig_check(path, modify_times)
-        polled.set()
+        loop.call_soon_threadsafe(polled.set)
         return res
 
     monkeypatch.setattr(reload_mod, 'awatch', failing_awatch)
@@ -378,3 +381,73 @@ async def test_reload_propagates_unrelated_errno_less_oserror(server_document, t
     finally:
         stop_event.set()
         _watched_files.discard(str(app))
+
+
+async def test_poll_awatch_does_not_block_event_loop(server_document, tmp_path, monkeypatch):
+    import threading
+
+    from panel.io import reload as reload_mod
+
+    location = Location()
+    state._locations[server_document] = location
+    state._loaded[server_document] = True
+
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    reload_threads: list[int] = []
+    location.param.watch(lambda event: reload_threads.append(threading.get_ident()), 'reload')
+
+    app_dir = tmp_path / 'app'
+    app_dir.mkdir()
+    main_py = app_dir / 'main.py'
+    main_py.write_text('value = 1')
+
+    scan_started = threading.Event()
+    release_scan = threading.Event()
+    first_scan_done = asyncio.Event()
+    scan_threads: list[int] = []
+    orig_scan = reload_mod._scan_watch_paths
+
+    def held_scan(paths, modify_times, initialized):
+        scan_threads.append(threading.get_ident())
+        if not scan_started.is_set():
+            scan_started.set()
+            assert release_scan.wait(timeout=5.0)
+        res = orig_scan(paths, modify_times, initialized)
+        loop.call_soon_threadsafe(first_scan_done.set)
+        return res
+
+    monkeypatch.setattr(reload_mod, 'awatch', reload_mod._poll_awatch)
+    monkeypatch.setattr(reload_mod, '_scan_watch_paths', held_scan)
+
+    stop_event = asyncio.Event()
+    watch(str(app_dir))
+    task = asyncio.create_task(reload_mod.async_file_watcher(stop_event=stop_event))
+    try:
+        await async_wait_until(scan_started.is_set, timeout=3000)
+
+        other_ran = False
+
+        async def other_coro():
+            nonlocal other_ran
+            await asyncio.sleep(0)
+            other_ran = True
+
+        await asyncio.wait_for(other_coro(), timeout=1.0)
+        assert other_ran
+        assert scan_threads[0] != loop_thread
+        assert not first_scan_done.is_set()
+
+        release_scan.set()
+        await asyncio.wait_for(first_scan_done.wait(), timeout=3.0)
+
+        st = main_py.stat()
+        main_py.write_text('value = 2')
+        os.utime(main_py, (st.st_atime, st.st_mtime + 0.25))
+        await async_wait_until(lambda: location.reload, timeout=3000)
+        assert reload_threads == [loop_thread]
+    finally:
+        release_scan.set()
+        stop_event.set()
+        await task
+        _watched_files.discard(str(app_dir))

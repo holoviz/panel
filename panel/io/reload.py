@@ -153,6 +153,32 @@ def _collect_watch_files(paths: tuple[pathlib.Path | str, ...]) -> list[str]:
     return files
 
 
+def _scan_watch_paths(
+    paths: tuple[pathlib.Path | str, ...],
+    modify_times: dict[str | os.PathLike, int | float],
+    initialized: bool,
+) -> set[tuple[object, str]]:
+    changes: set[tuple[object, str]] = set()
+    current_files = _collect_watch_files(paths)
+    current_set = set(current_files)
+    for path in current_files:
+        was_tracked = path in modify_times
+        change = _check_file(path, modify_times)
+        if change == 3:
+            modify_times.pop(path, None)
+        elif not change and initialized and not was_tracked and path in modify_times:
+            change = 1
+        if change:
+            code = _WatchfilesChange(change) if _WatchfilesChange is not None else change
+            changes.add((code, str(path)))
+    for tracked in list(modify_times):
+        if tracked not in current_set:
+            modify_times.pop(tracked, None)
+            code = _WatchfilesChange(3) if _WatchfilesChange is not None else 3
+            changes.add((code, str(tracked)))
+    return changes
+
+
 async def _poll_awatch(
     *paths: pathlib.Path | str,
     stop_event: asyncio.Event | None = None,
@@ -162,25 +188,14 @@ async def _poll_awatch(
     modify_times: dict[str | os.PathLike, int | float] = {}
     initialized = False
     while not stop_event.is_set():
-        changes = set()
-        current_files = _collect_watch_files(paths)
-        current_set = set(current_files)
-        for path in current_files:
-            was_tracked = path in modify_times
-            change = _check_file(path, modify_times)
-            if change == 3:
-                modify_times.pop(path, None)
-            elif not change and initialized and not was_tracked and path in modify_times:
-                change = 1
-            if change:
-                code = _WatchfilesChange(change) if _WatchfilesChange is not None else change
-                changes.add((code, str(path)))
-        for tracked in list(modify_times):
-            if tracked not in current_set:
-                modify_times.pop(tracked, None)
-                code = _WatchfilesChange(3) if _WatchfilesChange is not None else 3
-                changes.add((code, str(tracked)))
+        # Run directory walking and stat calls off the event loop so large
+        # watched trees do not stall active server sessions.
+        changes = await asyncio.to_thread(
+            _scan_watch_paths, paths, modify_times, initialized
+        )
         initialized = True
+        if stop_event.is_set():
+            break
         if changes:
             yield changes
         try:
