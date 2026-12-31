@@ -1,5 +1,6 @@
 import type * as p from "@bokehjs/core/properties"
 import {uuid4} from "@bokehjs/core/util/string"
+import {isPlainObject} from "@bokehjs/core/util/types"
 import type {Transform} from "sucrase"
 
 import {DataEvent, type ESMEvent, ReactiveESM, ReactiveESMView} from "./reactive_esm"
@@ -14,6 +15,43 @@ const MAX_PENDING_MSGS = 64
 
 function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
   return buf instanceof ArrayBuffer ? buf : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice().buffer
+}
+
+const DECODED = new WeakMap<object, unknown>()
+
+// Jupyter hands out buffers as DataView. Cached, so `get` returns the same object until it changes.
+function decode_trait(value: any): any {
+  if (value === null || typeof value !== "object") {
+    return value
+  }
+  if (!DECODED.has(value)) {
+    let decoded = value
+    if (value instanceof ArrayBuffer) {
+      decoded = new DataView(value)
+    } else if (Array.isArray(value)) {
+      const items = value.map(decode_trait)
+      decoded = items.some((item, i) => item !== value[i]) ? items : value
+    } else if (isPlainObject(value)) {
+      const items = Object.entries(value).map(([k, v]) => [k, decode_trait(v)])
+      decoded = items.some(([k, v]) => v !== value[k]) ? Object.fromEntries(items) : value
+    }
+    DECODED.set(value, decoded)
+  }
+  return DECODED.get(value)
+}
+
+// Follows JSON.stringify, except for buffers.
+function encode_trait(value: any): any {
+  if (value === null || typeof value !== "object") {
+    return value ?? null
+  } else if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+    return to_array_buffer(value)
+  } else if (typeof value.toJSON === "function") {
+    return encode_trait(value.toJSON())
+  } else if (Array.isArray(value)) {
+    return value.map(encode_trait)
+  }
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).map(([k, v]) => [k, encode_trait(v)]))
 }
 
 function cleanup_on_abort(signal: AbortSignal, cleanup: unknown, props?: unknown): void {
@@ -78,6 +116,11 @@ class AnyWidgetModelAdapter {
   }
 
   get(name: any) {
+    const {trait_prefix} = this.model
+    if (trait_prefix) {
+      const field = trait_prefix + name
+      return decode_trait(field in this.data_changes ? this.data_changes[field] : this.model.data.attributes[field])
+    }
     let value
     const propPath = name.split(".")
     let targetModel: any = this.model.data
@@ -106,6 +149,11 @@ class AnyWidgetModelAdapter {
   }
 
   set(name: string, value: any) {
+    const {trait_prefix} = this.model
+    if (trait_prefix) {
+      name = trait_prefix + name
+      value = encode_trait(value)
+    }
     if (name.split(".")[0] in this.model.data.attributes) {
       this.data_changes = {...this.data_changes, [name]: value}
     } else if (name in this.model.attributes) {
@@ -159,7 +207,7 @@ class AnyWidgetModelAdapter {
     }
     for (const event of events.trim().split(/\s+/)) {
       if (event.startsWith("change:")) {
-        this.model.watch(this.view, event.slice("change:".length), cb)
+        this.model.watch(this.view, this.model.trait_prefix + event.slice("change:".length), cb)
       } else if (event in this.model.handlers) {
         this.model.handlers[event].add({owner: this.view, cb})
         queueMicrotask(() => this.model.deliver())
@@ -180,7 +228,7 @@ class AnyWidgetModelAdapter {
     }
     for (const event of events.trim().split(/\s+/)) {
       if (event.startsWith("change:")) {
-        this.model.unwatch(this.view, event.slice("change:".length), cb)
+        this.model.unwatch(this.view, this.model.trait_prefix + event.slice("change:".length), cb)
       } else if (event in this.model.handlers) {
         remove_handlers(this.model.handlers[event], this.view, cb)
       } else {
@@ -282,7 +330,9 @@ export class AnyWidgetComponentView extends ReactiveESMView {
 export namespace AnyWidgetComponent {
   export type Attrs = p.AttrsOf<Props>
 
-  export type Props = ReactiveESM.Props
+  export type Props = ReactiveESM.Props & {
+    trait_prefix: p.Property<string>
+  }
 }
 
 export interface AnyWidgetComponent extends AnyWidgetComponent.Attrs {}
@@ -415,5 +465,8 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   static {
     this.prototype.default_view = AnyWidgetComponentView
+    this.define<AnyWidgetComponent.Props>(({Str}) => ({
+      trait_prefix: [ Str, "" ],
+    }))
   }
 }

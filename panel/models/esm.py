@@ -108,3 +108,8 @@ class AnyWidgetComponent(ReactComponent):
     """
     Renders AnyWidget esm definitions by adding a compatibility layer.
     """
+
+    trait_prefix = bp.String(help="""
+        Prefix of the data properties holding the traits of a wrapped
+        widget, which keeps them apart from the properties of a Bokeh
+        model. The ESM only sees the names without it.""")
