@@ -342,7 +342,8 @@ class BaseTable(ReactiveData, Widget):
         The height of each table row.""")
 
     selection = param.List(default=[], item_type=int, doc="""
-        The currently selected rows of the table.""")
+        The currently selected rows, as integer positions in `value`
+        regardless of sorting, filtering and pagination.""")
 
     show_index = param.Boolean(default=True, doc="""
         Whether to show the index column.""")
@@ -2210,6 +2211,7 @@ class Tabulator(BaseTable):
             iloc = self.value.index.get_loc(idx)
             self._validate_iloc(idx, iloc)
             event.row = iloc
+            event.index = idx
         else:
             event.row = idx
         columns = column_names(self.value)
@@ -3322,7 +3324,8 @@ class Tabulator(BaseTable):
         Register a callback to be executed when a cell is edited.
         Whenever a cell is edited on_edit callbacks are called with
         a TableEditEvent as the first argument containing the column,
-        row and value of the edited cell.
+        row, index, value and old value of the edited cell, where row
+        is the integer position in `value` and index the index label.
 
         Parameters
         ----------
@@ -3334,8 +3337,9 @@ class Tabulator(BaseTable):
     def on_click(self, callback: Callable[[CellClickEvent], None], column: str | None = None):
         """
         Register a callback to be executed when any cell is clicked.
-        The callback is given a CellClickEvent declaring the column
-        and row of the cell that was clicked.
+        The callback is given a CellClickEvent declaring the column,
+        row, index and value of the cell that was clicked, where row is
+        the integer position in `value` and index the index label.
 
         Parameters
         ----------

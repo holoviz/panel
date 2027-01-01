@@ -36,12 +36,31 @@ _TABULATOR_THEMES_MAPPING = {
 }
 
 class TableEditEvent(ModelEvent):
+    """
+    Event passed to `Tabulator.on_edit` callbacks when a cell is edited.
+
+    Attributes
+    ----------
+    column : str
+        The name of the edited column.
+    row : int
+        The integer position of the row in `Tabulator.value`, regardless
+        of sorting, filtering and pagination, i.e. `value.iloc[row]`.
+    index : Any
+        The index label of the row, i.e. `value.loc[index]`. None if the
+        DataFrame has no index, e.g. for Polars.
+    value : Any
+        The new value of the cell.
+    old : Any
+        The value of the cell before the edit.
+    """
 
     event_name = 'table-edit'
 
-    def __init__(self, model, column, row, value=None, old=None):
+    def __init__(self, model, column, row, value=None, old=None, index=None):
         self.column = column
         self.row = row
+        self.index = index
         self.value = value
         self.old = old
         super().__init__(model=model)
@@ -49,7 +68,7 @@ class TableEditEvent(ModelEvent):
     def __repr__(self):
         return (
             f'{type(self).__name__}(column={self.column}, row={self.row}, '
-            f'value={self.value}, old={self.old})'
+            f'index={self.index}, value={self.value}, old={self.old})'
         )
 
 class SelectionEvent(ModelEvent):
@@ -82,19 +101,36 @@ class SelectionEvent(ModelEvent):
 
 
 class CellClickEvent(ModelEvent):
+    """
+    Event passed to `Tabulator.on_click` callbacks when a cell is clicked.
+
+    Attributes
+    ----------
+    column : str
+        The name of the clicked column.
+    row : int
+        The integer position of the row in `Tabulator.value`, regardless
+        of sorting, filtering and pagination, i.e. `value.iloc[row]`.
+    index : Any
+        The index label of the row, i.e. `value.loc[index]`. None if the
+        DataFrame has no index, e.g. for Polars.
+    value : Any
+        The value of the cell, None for button columns.
+    """
 
     event_name = 'cell-click'
 
-    def __init__(self, model, column, row, value=None):
+    def __init__(self, model, column, row, value=None, index=None):
         self.column = column
         self.row = row
+        self.index = index
         self.value = value
         super().__init__(model=model)
 
     def __repr__(self):
         return (
             f'{type(self).__name__}(column={self.column}, row={self.row}, '
-            f'value={self.value})'
+            f'index={self.index}, value={self.value})'
         )
 
 
