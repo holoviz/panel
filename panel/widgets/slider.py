@@ -779,7 +779,7 @@ class DateRangeSlider(_SliderBase):
         if 'value' not in params:
             value_to_None = False
             for attr in ['start', 'end']:
-                if params.get(attr, getattr(self, attr)):
+                if params.get(attr, getattr(self, attr)) is not None:
                     continue
                 self.param.warning(
                     f'Parameter {attr!r} must be set for the widget to be rendered.'
