@@ -14,6 +14,7 @@ traitlets = pytest.importorskip('traitlets')
 
 from playwright.sync_api import expect
 
+from panel.io.state import state
 from panel.layout import Column, Row
 from panel.pane import AnyWidget
 from panel.tests.util import serve_component, wait_until
@@ -992,6 +993,31 @@ def test_anywidget_esm_changed_while_the_document_is_busy(page, threaded, direct
     page.wait_for_function('m.get("value") === 42')
     expect(page.locator('.any-widget')).to_have_text(expected)
     assert model.esm == widget._esm
+
+
+def test_anywidget_scheduled_change_follows_those_of_a_thread(page):
+    widget = Exposed()
+
+    def set_value(value):
+        widget.value = value
+        widget.send(value)
+
+    def on_msg(*_):
+        thread = threading.Thread(target=set_value, args=(1,))
+        thread.start()
+        thread.join(5)
+        # Set directly, the browser would get it before the 1.
+        state.execute(lambda: set_value(2), schedule=True)
+
+    widget.on_msg(on_msg)
+    serve_exposed(page, widget)
+    page.evaluate("""() => {
+      window.seen = []
+      m.on("msg:custom", (msg) => seen.push([msg, m.get("value")]))
+      m.send("start")
+    }""")
+    page.wait_for_function('seen.length === 2')
+    assert page.evaluate('seen') == [[1, 1], [2, 2]]
 
 
 def test_anywidget_messages_that_look_like_saves(page):
