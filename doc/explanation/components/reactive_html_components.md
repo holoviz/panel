@@ -121,7 +121,7 @@ _template = '<div id="custom_id" onclick="${some_python_method}"></div>'
 and to trigger JavaScript scripts defined in the `_scripts` attribute:
 
 ```python
-_template = '<div id="custom_id" onclick="${script('some_javascript_script')}"></div>'
+_template = """<div id="custom_id" onclick="${script('some_javascript_script')}"></div>"""
 ```
 
 Note that you must declare an `id` on components that contain a template variable.
@@ -532,7 +532,7 @@ class MaterialTextField(ReactiveHTML):
 
     _dom_events = {'text-input': ['change']}
 
-    # By declaring an _extension_name the component should be loaded explicitly with pn.extension('material-components')
+    # Allow apps to preload the resources with pn.extension('material-components').
     _extension_name = 'material-components'
 
     _scripts = {
@@ -547,14 +547,14 @@ class MaterialTextField(ReactiveHTML):
         'https://unpkg.com/material-components-web@latest/dist/material-components-web.min.css'
     ]
 
-pn.extension('material-components') # for notebook
+pn.extension('material-components')
 
 text_field = MaterialTextField(value="Some value")
 
 pn.ui.Column(text_field, text_field.param.value).servable()
 ```
 
-In a notebook dependencies for this component will not be loaded unless the user explicitly loads them with a `pn.extension('material-components')`. In a server context you will also have to explicitly load this extension unless the component is rendered on initial page load, i.e. if the component is only added to the page in a callback you will also have to explicitly run `pn.extension('material-components')`.
+By default, Panel loads the JavaScript and CSS when the field first renders, even in a notebook or when a server callback adds the field. The example uses `pn.extension('material-components')` to load them up front. If you set `pn.config.lazy_resources = False`, keep the extension name so the resources are available when the field appears.
 
 ### Bootstrap
 

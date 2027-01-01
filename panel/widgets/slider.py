@@ -184,7 +184,7 @@ class FloatSlider(ContinuousSlider):
 
     :Example:
 
-    >>> FloatSlider(value=0.5, start=0.0, end=1.0, step=0.1, name="Float value")
+    >>> FloatSlider(value=0.5, start=0.0, end=1.0, step=0.1, label="Float value")
     """
 
     start = param.Number(default=0.0, doc="The lower bound.")
@@ -216,7 +216,7 @@ class IntSlider(ContinuousSlider):
 
     :Example:
 
-    >>> IntSlider(value=5, start=0, end=10, step=1, name="Integer Value")
+    >>> IntSlider(value=5, start=0, end=10, step=1, label="Integer Value")
     """
 
     start = param.Integer(default=0, doc="""
@@ -264,7 +264,7 @@ class DateSlider(_SliderBase):
     ...     value=dt.datetime(2025, 1, 1),
     ...     start=dt.datetime(2025, 1, 1),
     ...     end=dt.datetime(2025, 1, 7),
-    ...     name="A datetime value"
+    ...     label="A datetime value"
     ... )
     """
 
@@ -343,7 +343,7 @@ class DatetimeSlider(DateSlider):
     ...     value=dt.datetime(2025, 1, 1),
     ...     start=dt.datetime(2025, 1, 1),
     ...     end=dt.datetime(2025, 1, 7),
-    ...     name="A datetime value"
+    ...     label="A datetime value"
     ... )
     """
 
@@ -370,7 +370,7 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
     >>> DiscreteSlider(
     ...     value=0,
     ...     options=list([0, 1, 2, 4, 8, 16, 32, 64]),
-    ...     name="A discrete value",
+    ...     label="A discrete value",
     ... )
     """
 
@@ -465,6 +465,9 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         self._slider.param.watch(self._sync_value, 'value_throttled')
         self._text.value = label
         self._composite[1] = self._slider
+        if any(event.name == 'options' for event in events) and self.value_throttled not in values:
+            with param.edit_constant(self):
+                self.value_throttled = self.value
 
     def _update_value(self, event):
         """
@@ -636,7 +639,7 @@ class RangeSlider(_RangeSliderBase):
     :Example:
 
     >>> RangeSlider(
-    ...     value=(1.0, 1.5), start=0.0, end=2.0, step=0.25, name="A tuple of floats"
+    ...     value=(1.0, 1.5), start=0.0, end=2.0, step=0.25, label="A tuple of floats"
     ... )
     """
 
@@ -689,7 +692,7 @@ class IntRangeSlider(RangeSlider):
     :Example:
 
     >>> IntRangeSlider(
-    ...     value=(2, 4), start=0, end=10, step=2, name="A tuple of integers"
+    ...     value=(2, 4), start=0, end=10, step=2, label="A tuple of integers"
     ... )
     """
 
@@ -728,7 +731,7 @@ class DateRangeSlider(_SliderBase):
     ...     start=dt.datetime(2025, 1, 1),
     ...     end=dt.datetime(2025, 1, 31),
     ...     step=2,
-    ...     name="A tuple of datetimes"
+    ...     label="A tuple of datetimes"
     ... )
     """
 
@@ -776,7 +779,7 @@ class DateRangeSlider(_SliderBase):
         if 'value' not in params:
             value_to_None = False
             for attr in ['start', 'end']:
-                if params.get(attr, getattr(self, attr)):
+                if params.get(attr, getattr(self, attr)) is not None:
                     continue
                 self.param.warning(
                     f'Parameter {attr!r} must be set for the widget to be rendered.'
@@ -849,7 +852,7 @@ class DatetimeRangeSlider(DateRangeSlider):
     ...     start=dt.datetime(2025, 1, 1),
     ...     end=dt.datetime(2025, 1, 31),
     ...     step=10000,
-    ...     name="A tuple of datetimes"
+    ...     label="A tuple of datetimes"
     ... )
     """
 
@@ -1078,7 +1081,7 @@ class EditableFloatSlider(_EditableContinuousSlider, FloatSlider):
     :Example:
 
     >>> EditableFloatSlider(
-    ...     value=1.0, start=0.0, end=2.0, step=0.25, name="A float value"
+    ...     value=1.0, start=0.0, end=2.0, step=0.25, label="A float value"
     ... )
     """
 
@@ -1111,7 +1114,7 @@ class EditableIntSlider(_EditableContinuousSlider, IntSlider):
     :Example:
 
     >>> EditableIntSlider(
-    ...     value=2, start=0, end=5, step=1, name="An integer value"
+    ...     value=2, start=0, end=5, step=1, label="An integer value"
     ... )
     """
 
@@ -1136,7 +1139,7 @@ class EditableRangeSlider(CompositeWidget, _SliderBase):
     :Example:
 
     >>> EditableRangeSlider(
-    ...      value=(1.0, 1.5), start=0.0, end=2.0, step=0.25, name="A tuple of floats"
+    ...      value=(1.0, 1.5), start=0.0, end=2.0, step=0.25, label="A tuple of floats"
     ... )
     """
 
