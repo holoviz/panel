@@ -1,10 +1,12 @@
+import {server_event} from "@bokehjs/core/bokeh_events"
 import type * as p from "@bokehjs/core/properties"
+import type {Attrs} from "@bokehjs/core/types"
 import {uuid4} from "@bokehjs/core/util/string"
 import {isPlainObject} from "@bokehjs/core/util/types"
 import type {Transform} from "sucrase"
 
 import {discard_if_removed} from "./layout"
-import {DataEvent, type ESMEvent, ReactiveESM, ReactiveESMView} from "./reactive_esm"
+import {DataEvent, ESMEvent, ReactiveESM, ReactiveESMView} from "./reactive_esm"
 
 type BinaryBuffer = ArrayBuffer | ArrayBufferView
 type Handler = {owner: unknown, cb: (...args: any[]) => void}
@@ -14,13 +16,23 @@ type InvokeOptions = {buffers?: BinaryBuffer[], signal?: AbortSignal}
 const COMMAND_RESPONSE = "anywidget-command-response"
 const MAX_PENDING_MSGS = 64
 
+class SaveEvent extends DataEvent {
+  static {
+    this.prototype.event_name = "save_event"
+  }
+}
+
+@server_event("state_event")
+class StateEvent extends ESMEvent {}
+
 function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
   return buf instanceof ArrayBuffer ? buf : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice().buffer
 }
 
 const DECODED = new WeakMap<object, unknown>()
 
-// Jupyter hands out buffers as DataView. Cached, so `get` returns the same object until it changes.
+// Jupyter hands out buffers as DataView. Cached, so `get` returns the same object until it changes,
+// and copied, so editing it doesn't hide the edit from the comparison in `setv`.
 function decode_trait(value: any): any {
   if (value === null || typeof value !== "object") {
     return value
@@ -28,7 +40,7 @@ function decode_trait(value: any): any {
   if (!DECODED.has(value)) {
     let decoded = value
     if (value instanceof ArrayBuffer) {
-      decoded = new DataView(value)
+      decoded = new DataView(value.slice(0))
     } else if (Array.isArray(value)) {
       const items = value.map(decode_trait)
       decoded = items.some((item, i) => item !== value[i]) ? items : value
@@ -156,10 +168,10 @@ class AnyWidgetModelAdapter {
   set(name: string, value: any) {
     const {trait_prefix} = this.model
     if (trait_prefix) {
-      name = trait_prefix + name
-      value = encode_trait(value)
-    }
-    if (name.split(".")[0] in this.model.data.attributes) {
+      if (trait_prefix + name in this.model.data.attributes) {
+        this.data_changes = {...this.data_changes, [trait_prefix + name]: encode_trait(value)}
+      }
+    } else if (name.split(".")[0] in this.model.data.attributes) {
       this.data_changes = {...this.data_changes, [name]: value}
     } else if (name in this.model.attributes) {
       this.model_changes = {...this.model_changes, [name]: value}
@@ -167,8 +179,22 @@ class AnyWidgetModelAdapter {
   }
 
   save_changes() {
-    this._apply_changes()
+    if (this.model.trait_prefix) {
+      this._save_traits()
+    } else {
+      this._apply_changes()
+    }
     this.model.emit_change()
+  }
+
+  _save_traits() {
+    const {data_changes, model} = this
+    this.data_changes = {}
+    if (Object.keys(data_changes).length > 0) {
+      // First, as a change handler may save or send something itself.
+      model.trigger_event(new SaveEvent(data_changes))
+      model.data.setv(data_changes, {sync: false})
+    }
   }
 
   _apply_changes() {
@@ -416,6 +442,7 @@ export class AnyWidgetComponent extends ReactiveESM {
     super.connect_signals()
     this.connect(this.change, () => this._queue_change())
     this.connect(this.data.change, () => this._queue_change())
+    this.on_event(StateEvent, ({data}: StateEvent) => this.data.setv(data as Attrs, {sync: false}))
   }
 
   send_custom(content: unknown, buffers?: BinaryBuffer[]): void {

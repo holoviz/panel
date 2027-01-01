@@ -34,6 +34,18 @@ class ESMEvent(DataEvent):
     event_name = 'esm_event'
 
 
+class SaveEvent(DataEvent):
+    """The traits an anywidget saved together."""
+
+    event_name = 'save_event'
+
+
+class StateEvent(DataEvent):
+    """Traits of an anywidget that changed together in Python."""
+
+    event_name = 'state_event'
+
+
 class ESMBundle(Model):
 
     files = bp.Dict(bp.String, bp.String)

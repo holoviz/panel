@@ -1,6 +1,7 @@
 import gc
 import subprocess
 import sys
+import threading
 import weakref
 
 import param
@@ -16,7 +17,8 @@ from bokeh.core.serialization import Serializer
 
 import panel as pn
 
-from panel.models.esm import DataEvent
+from panel.models.comm_manager import CommManager
+from panel.models.esm import DataEvent, SaveEvent
 from panel.pane import AnyWidget, IPyWidget
 
 ESM = "export default { render() {} }"
@@ -92,8 +94,9 @@ def traits(model):
 
 
 def edit(pane, **values):
-    "Handles changes to traits as if they came from the browser."
-    pane._component._process_events({f'trait_{name}': value for name, value in values.items()})
+    "Handles traits saved together as if they came from the browser."
+    model = next(iter(pane._component._models.values()))[0]
+    pane._component._process_event(SaveEvent(model, {f'trait_{name}': value for name, value in values.items()}))
 
 
 @pytest.fixture
@@ -102,6 +105,16 @@ def sent(monkeypatch):
     monkeypatch.setattr(
         'panel.custom.AnyWidgetComponent._send_event',
         lambda self, event, **kwargs: events.append((self, kwargs['data'], kwargs['buffers']))
+    )
+    return events
+
+
+@pytest.fixture
+def states(monkeypatch):
+    events = []
+    monkeypatch.setattr(
+        'panel.custom.AnyWidgetComponent._send_event',
+        lambda self, event, model=None, **kwargs: events.append(kwargs['data'])
     )
     return events
 
@@ -230,17 +243,145 @@ def test_coerced_edit_is_sent_back(document, comm):
     assert traits(model) == {'value': 5}
 
 
-def test_edits_reach_the_widget_together():
+def test_edits_reach_the_widget_together(document, comm, states):
     class Pair(anywidget.AnyWidget):
         _esm = ESM
         a = traitlets.Int(0).tag(sync=True)
         b = traitlets.Int(0).tag(sync=True)
 
     widget, seen = Pair(), []
-    pane = AnyWidget(widget)
+    pane, other = AnyWidget(widget), AnyWidget(widget)
+    get_model(pane, document, comm)
+    document.add_root(other.get_root(document, comm))
     widget.observe(lambda _: seen.append((widget.a, widget.b)), ['a', 'b'])
     edit(pane, a=1, b=2)
     assert seen == [(1, 2), (1, 2)]
+    assert states == [{'trait_a': 1, 'trait_b': 2}]
+
+
+class Bounds(anywidget.AnyWidget):
+
+    _esm = ESM
+
+    low = traitlets.Int(0).tag(sync=True)
+    high = traitlets.Int(1).tag(sync=True)
+
+    @traitlets.validate('low')
+    def _clamp(self, proposal):
+        return min(proposal.value, self.high)
+
+
+def test_notebook_edit_reaches_the_widget_together(document, comm):
+    widget = Bounds()
+    pane = AnyWidget(widget)
+    root = pane.get_root(document, comm)
+    document.add_root(root)
+    model = root.children[0]
+    manager = CommManager(comm_id=comm.id, plot_id=root.ref['id'])
+    pane._on_msg(root.ref['id'], manager, {
+        'header': {'msgid': '1', 'msgtype': 'PATCH-DOC'}, 'metadata': {}, '_buffers': {},
+        'content': {'events': [{
+            'kind': 'MessageSent', 'msg_type': 'bokeh_event', 'msg_data': {
+                'type': 'event', 'name': 'save_event', 'values': {'type': 'map', 'entries': [
+                    ['model', model.ref],
+                    ['data', {'type': 'map', 'entries': [['trait_low', 2], ['trait_high', 3]]}],
+                ]}
+            }
+        }]}
+    })
+    assert (widget.low, widget.high) == (2, 3)
+    assert traits(model) == {'low': 2, 'high': 3}
+
+
+def test_hold_sync_sends_traits_together(document, comm, states):
+    widget = Bounds()
+    pane = AnyWidget(widget)
+    root = pane.get_root(document, comm)
+    document.add_root(root)
+    with widget.hold_sync():
+        widget.high = 11
+        widget.low = 10
+        widget._esm = 'export default {}'
+        assert states == []
+        assert traits(root.children[0]) == {'low': 0, 'high': 1}
+    assert states == [{'trait_low': 10, 'trait_high': 11}]
+    assert root.children[0].esm == 'export default {}'
+    pane.component.param.update(high=21, low=20)
+    assert states[1:] == [{'trait_low': 20, 'trait_high': 21}]
+
+
+def test_saved_traits_are_not_sent_back(document, comm, states):
+    widget = Bounds()
+    pane = AnyWidget(widget)
+    document.add_root(pane.get_root(document, comm))
+    edit(pane, high=5, low=3)
+    assert states == []
+    edit(pane, low=7)
+    assert states == [{'trait_low': 5}]
+
+
+def test_saves_cannot_set_other_traits(document, comm):
+    widget = Counter()
+    pane = AnyWidget(widget)
+    model = get_model(pane, document, comm)
+    edit(pane, _esm='bad', unknown=1, value=2)
+    assert (widget._esm, traits(model)) == (ESM, {'value': 2})
+
+
+@pytest.mark.parametrize('nested', [False, True])
+def test_change_while_rendering_is_sent(document, comm, nested):
+    widget = Counter()
+    pane = AnyWidget(widget)
+
+    class Sibling(pn.Spacer):
+        def _get_model(self, *args, **kwargs):
+            def change():
+                widget.value = 8
+                widget._esm = 'export default {}'
+            thread = threading.Thread(target=change)
+            thread.start()
+            thread.join()
+            return super()._get_model(*args, **kwargs)
+
+    layout = pn.Row(pn.Column(pane) if nested else pane, Sibling())
+    model = layout.get_root(document, comm).children[0]
+    model = model.children[0] if nested else model
+    assert traits(model) == {'value': 8}
+    assert model.esm == 'export default {}'
+
+
+def test_values_equal_only_in_python_are_sent(document, comm):
+    class Flags(anywidget.AnyWidget):
+        _esm = ESM
+        flags = traitlets.Dict({'v': [1]}).tag(sync=True)
+
+    widget = Flags()
+    pane = AnyWidget(widget)
+    model = get_model(pane, document, comm)
+    other = get_model(AnyWidget(widget), document, comm)
+    widget.flags['v'][0] = True
+    widget.send_state('flags')
+    assert traits(model)['flags']['v'][0] is True
+    for value in (False, 0, 0.0):
+        edit(pane, flags={'v': [value]})
+        for v in (widget.flags, traits(model)['flags'], traits(other)['flags']):
+            assert (v['v'][0], type(v['v'][0])) == (value, type(value))
+
+
+def test_array_dtype_and_changes_in_place_are_sent(document, comm):
+    np = pytest.importorskip('numpy')
+
+    class Array(anywidget.AnyWidget):
+        _esm = ESM
+        data = traitlets.Any().tag(sync=True)
+
+    widget = Array(data=np.arange(3, dtype='int32'))
+    model = get_model(AnyWidget(widget), document, comm)
+    widget.data = np.arange(3, dtype='float32')
+    assert traits(model)['data'].dtype == 'float32'
+    widget.data[0] = 5
+    widget.send_state('data')
+    assert traits(model)['data'][0] == 5
 
 
 def test_numpy_trait_without_serializer(document, comm):
@@ -285,6 +426,20 @@ def test_send_state_publishes_binary_changes_made_in_place(document, comm, key):
     assert traits(model) == {'data': b'ab'}
     widget.send_state(key)
     assert traits(model) == {'data': b'xb'}
+
+
+def test_edited_value_can_be_changed_in_place(document, comm):
+    class Items(anywidget.AnyWidget):
+        _esm = ESM
+        items = traitlets.List([1]).tag(sync=True)
+
+    widget = Items()
+    pane = AnyWidget(widget)
+    model = get_model(pane, document, comm)
+    edit(pane, items=[2])
+    widget.items.append(3)
+    widget.send_state('items')
+    assert traits(model) == {'items': [2, 3]}
 
 
 def test_message_from_browser_reaches_widget():
@@ -426,15 +581,61 @@ def test_child_widgets_in_list_trait_raise():
         AnyWidget(Layers(layers=[Counter()]))
 
 
+@pytest.mark.skipif(not hasattr(anywidget, 'WidgetTrait'), reason='requires anywidget 0.11')
+def test_widget_trait_raises(document, comm):
+    class Composed(anywidget.AnyWidget):
+        _esm = ESM
+        child = anywidget.WidgetTrait().tag(sync=True)
+        value = traitlets.Int(0).tag(sync=True)
+
+    with pytest.raises(ValueError, match='pn.pane.IPyWidget'):
+        AnyWidget(Composed(child=Counter()))
+
+    widget = Composed()
+    model = get_model(AnyWidget(widget), document, comm)
+    with pytest.raises(ValueError, match='pn.pane.IPyWidget'):
+        widget.child = Counter()
+    widget.child = None
+    widget.value = 2
+    assert traits(model) == {'child': None, 'value': 2}
+
+
+@pytest.mark.skipif(not hasattr(anywidget, 'WidgetTrait'), reason='requires anywidget 0.11')
+def test_child_that_is_not_an_ipywidget_raises():
+    class Plain:
+        _repr_mimebundle_ = anywidget.experimental.MimeBundleDescriptor(_esm=ESM, autodetect_observer=False)
+
+        def _get_anywidget_state(self, include):
+            return {}
+
+    class Composed(anywidget.AnyWidget):
+        _esm = ESM
+        child = anywidget.WidgetTrait().tag(sync=True)
+
+    with pytest.raises(ValueError, match='pn.pane.IPyWidget'):
+        AnyWidget(Composed(child=Plain()))
+
+
+def test_reference_to_a_widget_in_a_list_raises():
+    child = Counter()
+
+    class Refs(anywidget.AnyWidget):
+        _esm = ESM
+        refs = traitlets.List([f'anywidget:{child.model_id}']).tag(sync=True)
+
+    with pytest.raises(ValueError, match='pn.pane.IPyWidget'):
+        AnyWidget(Refs())
+
+
 def test_text_that_looks_like_a_child_widget(document, comm, sent):
     class Text(anywidget.AnyWidget):
         _esm = ESM
         text = traitlets.Unicode('IPY_MODEL_a').tag(sync=True)
-        items = traitlets.List(['IPY_MODEL_b']).tag(sync=True)
+        items = traitlets.List(['IPY_MODEL_b', 'anywidget:b']).tag(sync=True)
 
     widget = Text()
     model = get_model(AnyWidget(widget), document, comm)
-    assert traits(model) == {'text': 'IPY_MODEL_a', 'items': ['IPY_MODEL_b']}
+    assert traits(model) == {'text': 'IPY_MODEL_a', 'items': ['IPY_MODEL_b', 'anywidget:b']}
     widget.text = 'IPY_MODEL_c'
     assert traits(model)['text'] == 'IPY_MODEL_c'
     widget.send('IPY_MODEL_d')

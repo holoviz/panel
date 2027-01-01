@@ -1,4 +1,5 @@
 import gc
+import threading
 import weakref
 
 import param
@@ -15,6 +16,7 @@ from playwright.sync_api import expect
 from panel.layout import Column, Row
 from panel.pane import AnyWidget
 from panel.tests.util import serve_component, wait_until
+from panel.widgets import TextInput
 
 pytestmark = pytest.mark.ui
 
@@ -458,3 +460,182 @@ def test_anywidget_send_state_shows_binary_changes_made_in_place(page):
     widget.data[0] = 7
     widget.send_state('data')
     expect(page.locator('pre')).to_have_text('7,2')
+
+
+class Exposed(anywidget.AnyWidget):
+    """Has its model in window.m and nothing to see."""
+
+    _esm = """
+    export default {
+      render({ model, el }) {
+        window.m = model
+        el.textContent = "ready"
+      }
+    }
+    """
+
+    value = traitlets.Int(0).tag(sync=True)
+    other = traitlets.Int(0).tag(sync=True)
+
+
+def serve_exposed(page, widget, *siblings):
+    pane = AnyWidget(widget)
+    serve_component(page, Row(pane, *siblings))
+    expect(page.get_by_text('ready')).to_be_visible()
+    return pane
+
+
+SAVE_AND_SEND = """() => {
+  for (let i = 1; i <= 12; i++) {
+    m.set("value", i)
+    m.set("other", -i)
+    m.save_changes()
+    m.send(i)
+  }
+}"""
+
+
+def test_anywidget_saves_and_messages_arrive_in_order(page):
+    widget, log = Exposed(), []
+    widget.on_msg(lambda _, msg, buffers: log.append((msg, widget.value, widget.other)))
+    serve_exposed(page, widget)
+    page.evaluate(SAVE_AND_SEND)
+    wait_until(lambda: len(log) == 12, page)
+    assert log == [(i, i, -i) for i in range(1, 13)]
+
+
+def test_anywidget_saves_and_messages_stay_in_order_behind_other_edits(page):
+    widget, log = Exposed(), []
+    widget.on_msg(lambda _, msg, buffers: log.append((msg, widget.value, text.value_input)))
+    text = TextInput()
+    serve_exposed(page, widget, text)
+    # The edit of the text is still waiting when the first events arrive.
+    page.evaluate("""async () => {
+      const input = Bokeh.documents[0].roots().flatMap((r) => [...r.references()])
+        .find((model) => "value_input" in model.attributes)
+      input.value_input = "typed"
+      for (let i = 1; i <= 60; i++) {
+        m.set("value", i)
+        m.save_changes()
+        m.send(i)
+        await new Promise((resolve) => setTimeout(resolve, 3))
+      }
+    }""")
+    wait_until(lambda: len(log) == 60, page)
+    assert log == [(i, i, 'typed') for i in range(1, 61)]
+
+
+def test_anywidget_saves_and_messages_stay_in_order_with_threads(page, threads):
+    started, release = threading.Event(), threading.Event()
+
+    class Slow(Exposed):
+        @traitlets.validate('value')
+        def _clamp(self, proposal):
+            if proposal.value == 12:
+                started.set()
+                release.wait(10)
+            return min(proposal.value, 11)
+
+    widget, log = Slow(), []
+    widget.on_msg(lambda _, msg, buffers: log.append((msg, widget.value)))
+    serve_exposed(page, widget)
+    page.evaluate(SAVE_AND_SEND)
+    try:
+        assert started.wait(5)
+        # Time for a message that doesn't wait for the save before it.
+        page.wait_for_timeout(200)
+        assert log == [(i, i) for i in range(1, 12)]
+    finally:
+        release.set()
+    wait_until(lambda: len(log) == 12, page)
+    assert log[-1] == (12, 11)
+    page.wait_for_function('m.get("value") === 11')
+
+
+def test_anywidget_save_is_one_message(page):
+    sent = []
+    page.on('websocket', lambda ws: ws.on('framesent', lambda data: sent.append(str(data))))
+    widget = Exposed()
+    serve_exposed(page, widget)
+    page.evaluate('m.set("value", 1); m.set("other", 2); m.save_changes(); m.save_changes()')
+    wait_until(lambda: widget.other == 2, page)
+    assert len([data for data in sent if 'save_event' in data]) == 1
+    assert not [data for data in sent if 'trait_value' in data and 'ModelChanged' in data]
+
+
+def test_anywidget_held_traits_change_together(page):
+    widget = Exposed()
+    pane = serve_exposed(page, widget)
+    page.evaluate("""() => {
+      window.seen = []
+      for (const name of ["value", "other"]) {
+        m.on(`change:${name}`, () => seen.push([m.get("value"), m.get("other")]))
+      }
+    }""")
+    with widget.hold_sync():
+        widget.value = 10
+        widget.other = 11
+    page.wait_for_function('seen.length === 2')
+    pane.component.param.update(value=20, other=21)
+    page.wait_for_function('seen.length === 4')
+    assert page.evaluate('seen') == [[10, 11]] * 2 + [[20, 21]] * 2
+
+
+def test_anywidget_values_equal_only_in_python(page):
+    np = pytest.importorskip('numpy')
+
+    class Typed(Exposed):
+        flag = traitlets.Dict({'v': 1}).tag(sync=True)
+        data = traitlets.Any().tag(sync=True)
+
+    widget = Typed(data=np.arange(3, dtype='int32'))
+    serve_exposed(page, widget)
+    assert page.evaluate('[m.get("flag").v, m.get("data").dtype]') == [1, 'int32']
+    widget.flag['v'] = True
+    widget.send_state('flag')
+    page.wait_for_function('m.get("flag").v === true')
+    widget.data = np.arange(3, dtype='float32')
+    page.wait_for_function('m.get("data").dtype === "float32"')
+    page.evaluate('m.set("flag", {v: false}); m.save_changes(); m.set("flag", {v: 0}); m.save_changes()')
+    wait_until(lambda: type(widget.flag['v']) is int and widget.flag['v'] == 0, page)
+    assert page.evaluate('m.get("flag").v') == 0
+
+
+def test_anywidget_edited_buffer_is_saved(page):
+    class Buffer(Exposed):
+        data = traitlets.Bytes(b'xy').tag(sync=True)
+        nested = traitlets.Dict({'a': [b'xy']}).tag(sync=True)
+
+    widget = Buffer()
+    serve_exposed(page, widget)
+    assert page.evaluate("""() => {
+      let changes = 0
+      m.on("change:data", () => { changes += 1 })
+      const data = m.get("data")
+      const nested = m.get("nested")
+      data.setUint8(0, 65)
+      nested.a[0].setUint8(0, 66)
+      m.set("data", data)
+      m.set("nested", nested)
+      m.save_changes()
+      return [changes, m.get("data").getUint8(0), m.get("data") === m.get("data")]
+    }""") == [1, 65, True]
+    wait_until(lambda: (widget.data, widget.nested) == (b'Ay', {'a': [b'By']}), page)
+
+
+@pytest.mark.parametrize('first', ['save', 'send'])
+def test_anywidget_first_event_of_a_replaced_widget(page, first):
+    msgs = []
+    pane = AnyWidget(Counter())
+    serve_component(page, pane)
+    expect(page.locator('.counter')).to_be_visible()
+    widget = Exposed()
+    widget.on_msg(lambda _, msg, buffers: msgs.append(msg))
+    pane.object = widget
+    expect(page.get_by_text('ready')).to_be_visible()
+    if first == 'save':
+        page.evaluate('m.set("value", 2); m.save_changes()')
+        wait_until(lambda: widget.value == 2, page)
+    else:
+        page.evaluate('m.send("hi")')
+        wait_until(lambda: msgs == ['hi'], page)
