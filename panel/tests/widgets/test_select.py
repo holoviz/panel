@@ -1371,6 +1371,17 @@ def test_cross_select_constructor():
     assert cross_select._lists[False].value == []
 
 
+@pytest.mark.parametrize('options', [['B', 'C'], {'B': 'B', 'C': 'C'}])
+def test_cross_select_drops_value_removed_from_options(options):
+    cross_select = CrossSelector(options=['A', 'B', 'C'], value=['A', 'B'])
+
+    cross_select.options = options
+
+    assert cross_select.value == ['B']
+    assert cross_select._lists[True].options == ['B']
+    assert cross_select._lists[False].options == ['C']
+
+
 def test_cross_select_move_selected_to_unselected():
     cross_select = CrossSelector(options=['A', 'B', 'C', 1, 2, 3], value=['A', 1], size=5)
 

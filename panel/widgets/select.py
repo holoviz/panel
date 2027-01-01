@@ -1500,7 +1500,12 @@ class CrossSelector(CompositeWidget, MultiSelect):
         """
         self._selections[False] = []
         self._selections[True] = []
-        self._update_value()
+        values = self.values
+        value = [v for v in self.value if isIn(v, values)]
+        if self._restrict and len(value) != len(self.value):
+            self.value = value
+        else:
+            self._update_value()
 
     def _apply_filters(self):
         self._apply_query(False)
