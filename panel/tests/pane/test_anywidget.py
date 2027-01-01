@@ -338,7 +338,8 @@ def test_state_names_the_last_save_it_accounts_for(document, comm, monkeypatch):
     assert sorted(events) == [(0, {'trait_low': 1, 'save': 3}), (1, {'trait_low': 1, 'save': 0})]
 
 
-def test_saved_traits_are_set_in_the_order_they_arrive(document, comm):
+@pytest.mark.parametrize('values', [{'scale': 3, 'data': 4}, {'data': 4, 'scale': 3}])
+def test_saved_traits_are_set_in_the_order_they_arrive(document, comm, values):
     class Scaled(anywidget.AnyWidget):
         _esm = ESM
         scale = traitlets.Int(1).tag(sync=True)
@@ -346,15 +347,14 @@ def test_saved_traits_are_set_in_the_order_they_arrive(document, comm):
             sync=True, from_json=lambda v, w: v * w.scale, to_json=lambda v, w: v // w.scale
         )
 
-    for values in ({'scale': 3, 'data': 4}, {'data': 4, 'scale': 3}):
-        widget, expected, seen = Scaled(), Scaled(), []
-        pane = AnyWidget(widget)
-        get_model(pane, document, comm)
-        widget.observe(lambda e: seen.append(e.name), ['scale', 'data'])
-        expected.set_state(values)
-        edit(pane, **values)
-        assert widget.data == pane.component.data == expected.data
-        assert seen == list(values)
+    widget, expected, seen = Scaled(), Scaled(), []
+    pane = AnyWidget(widget)
+    get_model(pane, document, comm)
+    widget.observe(lambda e: seen.append(e.name), ['scale', 'data'])
+    expected.set_state(values)
+    edit(pane, **values)
+    assert widget.data == pane.component.data == expected.data
+    assert seen == list(values)
 
 
 def test_unhandled_events_do_not_keep_the_session(monkeypatch):
