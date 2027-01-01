@@ -392,6 +392,29 @@ def test_saved_traits_are_set_in_the_order_they_arrive(document, comm, values):
     assert seen == list(values)
 
 
+@pytest.mark.parametrize('hold', [False, True])
+def test_observer_can_correct_a_trait_changed_together(document, comm, hold):
+    class Bars(anywidget.AnyWidget):
+        _esm = ''
+        labels = traitlets.List().tag(sync=True)
+        bins = traitlets.Int(0).tag(sync=True)
+
+        @traitlets.observe('labels')
+        def _count(self, event):
+            self.bins = len(event.new)
+
+    widget = Bars()
+    pane = AnyWidget(widget)
+    model = pane.get_root(document, comm).children[0]
+    if hold:
+        with widget.hold_trait_notifications():
+            widget.labels = ['a', 'b', 'c']
+            widget.bins = 4
+    else:
+        widget.set_state({'labels': ['a', 'b', 'c'], 'bins': 4})
+    assert widget.bins == pane.component.bins == model.traits['bins'] == 3
+
+
 def test_unhandled_events_do_not_keep_the_session(monkeypatch):
     monkeypatch.setattr('panel.reactive.Syncable._server_event', lambda *args: None)
     doc, widget = Document(), Counter()

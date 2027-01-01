@@ -103,7 +103,7 @@ function invoke(model: AnyWidgetComponent, name: string, msg?: unknown, options:
     }})
     signal.addEventListener("abort", on_abort)
     try {
-      model.send_custom({id, kind: "anywidget-command", name, msg}, options.buffers)
+      model.send_custom({id, kind: "anywidget-command", name, msg: model.traits != null ? msg ?? null : msg}, options.buffers) // anywidget needs the key.
     } catch (e) {
       settle(() => reject(e))
     }
@@ -414,7 +414,7 @@ export class AnyWidgetComponent extends ReactiveESM {
   // Counts the saves. By trait, the last save and the last update that changed it.
   _last_save: number = 0
   _saved_in: Record<string, number> = {}
-  _changed_by: Record<string, unknown> = {}
+  _changed_by: Record<string, string[]> = {}
 
   constructor(attrs?: Partial<AnyWidgetComponent.Attrs>) {
     super(attrs)
@@ -441,14 +441,14 @@ export class AnyWidgetComponent extends ReactiveESM {
     // All of them before the first handler. Also those that are equal, as the widget may have edited its copy.
     Object.assign(this.traits!, state)
     Object.assign(this._values, decode_trait(state))
-    changed.forEach((name) => this._changed_by[name] = state)
+    changed.forEach((name) => this._changed_by[name] = changed) // The state would keep replaced buffers alive.
     this._handler_depth += 1
     try {
       for (const name of changed) {
         this._queue_change()
         for (const {cb, model} of [...this.handlers[`change:${name}`]]) {
           // A handler that saved the trait again has notified all of them.
-          if (this._changed_by[name] !== state) { break }
+          if (this._changed_by[name] !== changed) { break }
           // Widgets written for Jupyter can rely on the arguments Backbone passes.
           const value = model!.get(name)
           cb(Object.assign(Object.create(model!), {changed: {[name]: value}}), value)

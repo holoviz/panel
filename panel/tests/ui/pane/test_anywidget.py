@@ -659,6 +659,44 @@ def test_anywidget_command_is_answered_to_the_page_that_sent_it(page, context):
     assert other.evaluate('msgs') == [['called', 0], ['last', 0]]
 
 
+def test_anywidget_command_without_a_payload(page):
+    class Ping(Exposed):
+        _esm = "export default { render({ experimental }) { window.invoke = experimental.invoke } }"
+
+        @anywidget.experimental.command
+        def ping(self, msg, buffers):
+            return [msg], buffers
+
+    serve_component(page, AnyWidget(Ping()))
+    page.wait_for_function('window.invoke != null')
+    for args, received in [('', None), (', undefined', None), (', null', None), (', 0', 0), (', {a: 1}', {'a': 1})]:
+        assert page.evaluate(f'invoke("ping"{args}).then(([response]) => response)') == [received]
+
+
+@pytest.mark.parametrize('names', [('category', 'selected'), ('selected', 'category')])
+def test_anywidget_observer_corrects_a_trait_of_the_same_save(page, names):
+    class Selection(Exposed):
+        category = traitlets.Int(0).tag(sync=True)
+        selected = traitlets.Int(10).tag(sync=True)
+
+        @traitlets.observe('category')
+        def _clear(self, _):
+            self.selected = 0
+
+    widget = Selection()
+    widget.on_msg(lambda *_: widget.send(widget.selected))
+    pane = serve_exposed(page, widget)
+    page.evaluate("""(names) => {
+      m.on("msg:custom", (msg) => { window.result = [msg, m.get("selected")] })
+      names.forEach((name) => m.set(name, 20))
+      m.save_changes()
+      m.send("commit")
+    }""", names)
+    page.wait_for_function('window.result != null')
+    assert page.evaluate('result') == [0, 0]
+    assert (widget.category, widget.selected, pane.component.selected) == (20, 0, 0)
+
+
 @pytest.mark.parametrize('saves, expected', [
     ([{'value': 8}, {'value': 2}], (2, 0)),
     ([{'value': 'invalid'}, {'value': 2}], (2, 0)),
@@ -905,6 +943,33 @@ def test_anywidget_nested_save_notifies_each_trait_once(page, source, name):
     wait_until(lambda: 'done' in msgs, page)
     assert msgs == [20, 'done']
     assert (widget.other, widget.value) == (1, 20)
+
+
+@pytest.mark.parametrize('source', ['browser', 'python'])
+def test_anywidget_replaced_buffer_is_released(page, source):
+    class Payload(Exposed):
+        payload = traitlets.Bytes().tag(sync=True)
+
+    widget = Payload()
+    serve_exposed(page, widget)
+    if source == 'browser':
+        page.evaluate('m.set("value", 1); m.set("payload", new Uint8Array(1000)); m.save_changes()')
+        wait_until(lambda: len(widget.payload) == 1000, page)
+    else:
+        with widget.hold_sync():
+            widget.value = 1
+            widget.payload = bytes(1000)
+        page.wait_for_function('m.get("payload").byteLength === 1000')
+    page.evaluate('window.replaced = new WeakRef(m.model.traits.payload), null')
+    widget.payload = b'y'
+    page.wait_for_function('m.get("payload").byteLength === 1')
+    session = page.context.new_cdp_session(page)
+
+    def released():
+        session.send('HeapProfiler.collectGarbage')
+        return page.evaluate('replaced.deref() === undefined')
+
+    wait_until(released, page)
 
 
 def test_anywidget_change_event_is_only_for_traits(page):
