@@ -444,13 +444,18 @@ export class AnyWidgetComponent extends ReactiveESM {
     // All of them before the first handler. Also those that are equal, as the widget may have edited its copy.
     Object.assign(this.traits!, state)
     Object.assign(this._values, decode_trait(state))
-    for (const name of changed) {
-      this._queue_change()
-      for (const {cb, model} of [...this.handlers[`change:${name}`]]) {
-        // Widgets written for Jupyter can rely on the arguments Backbone passes.
-        const value = model!.get(name)
-        cb(Object.assign(Object.create(model!), {changed: {[name]: value}}), value)
+    this._handler_depth += 1
+    try {
+      for (const name of changed) {
+        this._queue_change()
+        for (const {cb, model} of [...this.handlers[`change:${name}`]]) {
+          // Widgets written for Jupyter can rely on the arguments Backbone passes.
+          const value = model!.get(name)
+          cb(Object.assign(Object.create(model!), {changed: {[name]: value}}), value)
+        }
       }
+    } finally {
+      this._handler_depth -= 1
     }
   }
 

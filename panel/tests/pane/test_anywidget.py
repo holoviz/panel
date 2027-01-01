@@ -313,6 +313,41 @@ def test_hold_sync_sends_traits_together(document, comm, states):
     assert states[1:] == [{'low': 20, 'high': 21}]
 
 
+def test_new_root_does_not_publish_held_traits(document, comm, states):
+    widget = Bounds()
+    pane = AnyWidget(widget)
+    root = pane.get_root(document, comm)
+    document.add_root(root)
+    with widget.hold_sync():
+        widget.high = 11
+        pane.get_root(document, comm)
+        assert states == []
+        assert traits(root.children[0]) == {'low': 0, 'high': 1}
+        widget.low = 10
+    assert states[0] == {'low': 10, 'high': 11}
+
+
+def test_message_from_a_validator_does_not_publish_the_proposal(document, comm, monkeypatch):
+    class Clamped(Counter):
+        @traitlets.validate('value')
+        def _clamp(self, proposal):
+            self.send('validating')
+            return min(proposal.value, 5)
+
+    pane, other = (AnyWidget(widget) for widget in [Clamped()] * 2)
+    get_model(pane, document, comm)
+    model = get_model(other, document, comm)
+    document.add_root(model)
+    seen = []
+    monkeypatch.setattr(
+        'panel.custom.AnyWidgetComponent._send_event',
+        lambda self, event, **kwargs: seen.append(model.traits['value'])
+    )
+    edit(pane, value=8)
+    assert 8 not in seen
+    assert model.traits['value'] == 5
+
+
 def test_saved_traits_are_not_sent_back(document, comm, states):
     widget = Bounds()
     pane = AnyWidget(widget)
@@ -692,6 +727,24 @@ def test_child_widgets_raise_on_replace(document, comm):
     assert pane.object is widget
     widget.value = 3
     assert traits(model) == {'value': 3}
+
+
+def test_failed_serializer_raises_on_replace(document, comm):
+    class Samples(Counter):
+        samples = traitlets.List([65]).tag(sync=True, to_json=lambda v, _: bytes(v))
+
+    widget, other = Counter(), Samples()
+    other.samples[0] = 'B'
+    pane = AnyWidget(widget)
+    root = pane.get_root(document, comm)
+    with pytest.raises(TypeError):
+        pane.object = other
+    assert pane.object is widget
+    pane.component.value = 3
+    assert traits(root.children[0]) == {'value': 3}
+    other.samples[0] = 66
+    pane.object = other
+    assert traits(root.children[0]) == {'samples': b'B', 'value': other.value}
 
 
 def define_widget():

@@ -91,6 +91,9 @@ class _WidgetLink:
             widget = ref()
             type(widget)._send(widget, msg, buffers=buffers)
             if msg.get('method') == 'custom':
+                # An observer can send before the other pages have the save it was called for.
+                if widget._property_lock and not widget._cross_validation_lock:
+                    self.update(widget)
                 content = _to_wire(msg['content'])
                 answer = isinstance(content, dict) and (content.get('kind'), content.get('id'))
                 model = self.command[1] if answer == self.command[0] else None
@@ -109,11 +112,12 @@ class _WidgetLink:
             # Without a kernel ipywidgets doesn't add it. Sent when the hold ends.
             widget._states_to_send.add(change.name) if widget._holding_sync else self.update(widget, change.name)
 
-    def update(self, widget: t.Any, *names: str) -> None:
+    def update(self, widget: t.Any, *changed: str) -> None:
         # The property lock has the traits a browser saved together.
+        names = {*changed, *(widget._property_lock.keys() - widget._states_to_send)}
         with self.lock:
             for component in list(self.components):
-                component._update_from_widget({*names, *widget._property_lock})
+                component._update_from_widget(names)
 
     @classmethod
     def of(cls, widget: t.Any) -> _WidgetLink:
@@ -148,14 +152,14 @@ class _WidgetComponent(AnyWidgetComponent):
             raise ValueError(_CHILD_ERROR)
         return {name: _to_wire(value) for name, value in values.items()}
 
-    def _update_from_widget(self, names: t.Container[str]) -> None:
+    def _update_from_widget(self, names: t.Container[str], root: str | None = None) -> None:
         # Has Panel call _resync on roots that are being rendered.
         next(_SYNC_CLOCK)
         if '_css' in names:
             self.param.trigger('stylesheets')
         values = self._get_state(names)
         for ref, (model, _) in self._models.copy().items():
-            if self._get_live_view(ref) is None or ref in state._fake_roots:
+            if root not in (None, ref) or self._get_live_view(ref) is None or ref in state._fake_roots:
                 continue
             if '_esm' in names and model.esm != (esm := self._esm_props())['esm']:
                 self._apply_update({}, esm, model, ref)
@@ -173,7 +177,7 @@ class _WidgetComponent(AnyWidgetComponent):
 
     def _resync(self, ref: str, since: int) -> None:
         super()._resync(ref, since)
-        self._update_from_widget((*self._traits, '_esm'))
+        self._update_from_widget((*self._traits, '_esm'), ref)
 
     def _process_event(self, event: Event) -> None:
         if not isinstance(event, DataEvent):
@@ -282,6 +286,15 @@ class AnyWidget(Pane):
         if isinstance(self._component, _WidgetComponent):
             _WidgetLink.of(self._component._widget).components.discard(self._component)
         self._component = component
+
+    def _revert_invalid_object(self, event: param.parameterized.Event) -> None:
+        try:
+            super()._revert_invalid_object(event)
+        except Exception:
+            # The base only does this for a ValueError, but a serializer can raise anything.
+            with param.parameterized.discard_events(self):
+                self.object = event.old
+            raise
 
     def _get_model(self, doc, root=None, parent=None, comm=None):
         if root is None:

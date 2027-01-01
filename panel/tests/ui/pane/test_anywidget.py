@@ -779,6 +779,111 @@ def test_anywidget_held_traits_change_together(page):
     assert page.evaluate('seen') == [[10, 11]] * 2 + [[20, 21]] * 2
 
 
+def test_anywidget_held_traits_are_not_sent_when_a_page_opens(page, context):
+    widget = Exposed()
+    _, port = serve_component(page, AnyWidget(widget))
+    page.wait_for_function('window.m != null')
+    page.evaluate("""() => {
+      window.seen = []
+      m.on("change:value change:other", () => seen.push([m.get("value"), m.get("other")]))
+      m.on("msg:custom", (msg) => seen.push(msg))
+    }""")
+    with widget.hold_sync():
+        widget.value = 10
+        other = context.new_page()
+        other.goto(f'http://localhost:{port}')
+        other.wait_for_function('window.m != null')
+        widget.send('held')
+        page.wait_for_function('seen.includes("held")')
+        widget.other = 11
+    page.wait_for_function('seen.length >= 3')
+    assert page.evaluate('seen') == ['held', [10, 11], [10, 11]]
+    other.wait_for_function('m.get("value") === 10 && m.get("other") === 11')
+
+
+class Reporter(Exposed):
+    """Sends a message from an observer, which runs before the pane's own."""
+
+    _esm = """
+    export default {
+      render({ model }) {
+        const seen = []
+        model.on("msg:custom", (msg) => seen.push([msg, model.get("value"), model.get("other")]));
+        (window.views ??= []).push({ model, seen })
+      }
+    }
+    """
+
+    @traitlets.observe('value')
+    def report(self, _):
+        self.send('changed')
+
+
+@pytest.mark.parametrize('sessions', [False, True])
+def test_anywidget_message_of_an_observer_follows_the_save(page, context, sessions):
+    widget = Reporter()
+    widget.on_msg(lambda *_: widget.send('done'))
+    pages = [page]
+    if sessions:
+        _, port = serve_component(page, lambda: AnyWidget(widget))
+        pages.append(context.new_page())
+        pages[1].goto(f'http://localhost:{port}')
+    else:
+        serve_component(page, Row(AnyWidget(widget), AnyWidget(widget)))
+    views = 1 if sessions else 2
+    for p in pages:
+        p.wait_for_function(f'window.views?.length === {views}')
+    page.evaluate("""() => {
+      const { model } = views[0]
+      model.set("value", 2)
+      model.set("other", 3)
+      model.save_changes()
+      model.send("commit")
+    }""")
+    for p in pages:
+        p.wait_for_function('views.every(({ seen }) => seen.length === 2)')
+        assert p.evaluate('views.map(({ seen }) => seen)') == [[['changed', 2, 3], ['done', 2, 3]]] * views
+
+
+@pytest.mark.parametrize('name', ['value', 'other'])
+def test_anywidget_nested_save_notifies_once(page, name):
+    class Derived(anywidget.AnyWidget):
+        _esm = """
+        export default {
+          initialize({ model }) {
+            model.on("change:NAME", () => {
+              model.set("derived", model.get("NAME") * 10)
+              model.save_changes()
+              model.save_changes()
+            })
+          },
+          render({ model }) {
+            window.m = model
+            window.seen = []
+            model.on("change", () => seen.push(["value", "other", "derived"].map((name) => model.get(name))))
+          }
+        }
+        """.replace('NAME', name)
+
+        value = traitlets.Int(0).tag(sync=True)
+        other = traitlets.Int(0).tag(sync=True)
+        derived = traitlets.Int(0).tag(sync=True)
+
+    widget = Derived()
+    serve_component(page, AnyWidget(widget))
+    page.wait_for_function('window.m != null')
+    page.evaluate('m.set("value", 1); m.set("other", 2); m.save_changes()')
+    first = [1, 2, 10 if name == 'value' else 20]
+    assert page.evaluate('seen') == [first]
+    wait_until(lambda: [widget.value, widget.other, widget.derived] == first, page)
+    with widget.hold_sync():
+        widget.value = 4
+        widget.other = 5
+    second = [4, 5, 40 if name == 'value' else 50]
+    wait_until(lambda: widget.derived == second[2], page)
+    assert page.evaluate('seen') == [first, second]
+
+
 def test_anywidget_values_equal_only_in_python(page):
     np = pytest.importorskip('numpy')
 
