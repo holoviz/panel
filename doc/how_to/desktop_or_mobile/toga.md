@@ -31,7 +31,7 @@ pip install briefcase
 ```
 
 :::{note}
-For Windows, this will install everything. For other OSes, refer to the [BeeWare Tutorial | Install Dependencies](https://tutorial.beeware.org/en/latest/tutorial/tutorial-0/#install-dependencies) guide.
+For Windows, this will install everything. For other OSes, refer to the [BeeWare Tutorial | Install Dependencies](https://tutorial.beeware.org/tutorial/tutorial-0/#install-dependencies) guide.
 :::
 
 ## Creating a Cross-Platform Application
@@ -304,7 +304,7 @@ Building for Android requires Android SDK. Briefcase will help you install it if
 ## Related Resources
 
 - [BeeWare Project](https://beeware.org/)
-  - [BeeWare Tutorial](https://tutorial.beeware.org/en/latest/tutorial/tutorial-0/)
+  - [BeeWare Tutorial](https://tutorial.beeware.org/tutorial/tutorial-0/)
 - [Toga Documentation](https://toga.readthedocs.io/)
   - [Toga Positron](https://github.com/beeware/toga/tree/main/positron): Boilerplate templates for Electron-like apps using Python. A Panel template could be added in the future.
   - [Panel-Toga Desktop App](https://github.com/Quansight/panel_desktop_app) A more advanced Panel + Toga app example.

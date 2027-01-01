@@ -1660,7 +1660,7 @@ class SyncableData(Reactive):
 
         Stream a Series to a DataFrame
         >>> value = pd.DataFrame({"x": [1, 2], "y": ["a", "b"]})
-        >>> obj = DataComponent(value)
+        >>> obj = pn.widgets.Tabulator(value)
         >>> stream_value = pd.Series({"x": 4, "y": "d"})
         >>> obj.stream(stream_value)
         >>> obj.value.to_dict("list")
@@ -1668,7 +1668,7 @@ class SyncableData(Reactive):
 
         Stream a Dataframe to a Dataframe
         >>> value = pd.DataFrame({"x": [1, 2], "y": ["a", "b"]})
-        >>> obj = DataComponent(value)
+        >>> obj = pn.widgets.Tabulator(value)
         >>> stream_value = pd.DataFrame({"x": [3, 4], "y": ["c", "d"]})
         >>> obj.stream(stream_value)
         >>> obj.value.to_dict("list")
@@ -1676,7 +1676,7 @@ class SyncableData(Reactive):
 
         Stream a Dictionary row to a DataFrame
         >>> value = pd.DataFrame({"x": [1, 2], "y": ["a", "b"]})
-        >>> tabulator = DataComponent(value)
+        >>> obj = pn.widgets.Tabulator(value)
         >>> stream_value = {"x": 4, "y": "d"}
         >>> obj.stream(stream_value)
         >>> obj.value.to_dict("list")
@@ -1684,7 +1684,7 @@ class SyncableData(Reactive):
 
         Stream a Dictionary of Columns to a Dataframe
         >>> value = pd.DataFrame({"x": [1, 2], "y": ["a", "b"]})
-        >>> obj = DataComponent(value)
+        >>> obj = pn.widgets.Tabulator(value)
         >>> stream_value = {"x": [3, 4], "y": ["c", "d"]}
         >>> obj.stream(stream_value)
         >>> obj.value.to_dict("list")
@@ -1782,7 +1782,7 @@ class SyncableData(Reactive):
 
         Patch a DataFrame with a Dictionary row.
         >>> value = pd.DataFrame({"x": [1, 2], "y": ["a", "b"]})
-        >>> obj = DataComponent(value)
+        >>> obj = pn.widgets.Tabulator(value)
         >>> patch_value = {"x": [(0, 3)]}
         >>> obj.patch(patch_value)
         >>> obj.value.to_dict("list")
@@ -1790,15 +1790,15 @@ class SyncableData(Reactive):
 
         Patch a Dataframe with a Dictionary of Columns.
         >>> value = pd.DataFrame({"x": [1, 2], "y": ["a", "b"]})
-        >>> obj = DataComponent(value)
-        >>> patch_value = {"x": [(slice(2), (3,4))], "y": [(1,'d')]}
+        >>> obj = pn.widgets.Tabulator(value)
+        >>> patch_value = {"x": [(slice(0, 2), (3,4))], "y": [(1,'d')]}
         >>> obj.patch(patch_value)
         >>> obj.value.to_dict("list")
         {'x': [3, 4], 'y': ['a', 'd']}
 
         Patch a DataFrame with a Series. Please note the index is used in the update.
         >>> value = pd.DataFrame({"x": [1, 2], "y": ["a", "b"]})
-        >>> obj = DataComponent(value)
+        >>> obj = pn.widgets.Tabulator(value)
         >>> patch_value = pd.Series({"index": 1, "x": 4, "y": "d"})
         >>> obj.patch(patch_value)
         >>> obj.value.to_dict("list")
@@ -1806,7 +1806,7 @@ class SyncableData(Reactive):
 
         Patch a Dataframe with a Dataframe. Please note the index is used in the update.
         >>> value = pd.DataFrame({"x": [1, 2], "y": ["a", "b"]})
-        >>> obj = DataComponent(value)
+        >>> obj = pn.widgets.Tabulator(value)
         >>> patch_value = pd.DataFrame({"x": [3, 4], "y": ["c", "d"]})
         >>> obj.patch(patch_value)
         >>> obj.value.to_dict("list")

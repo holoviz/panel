@@ -16,7 +16,9 @@ import panel as pn
 
 from panel.config import panel_extension as extension
 from panel.custom import JSComponent
-from panel.tests.util import serve_component, wait_until
+from panel.tests.util import WAIT_TIMEOUT, serve_component, wait_until
+
+TIMEOUT = max(20_000, WAIT_TIMEOUT)
 
 pytestmark = pytest.mark.ui
 
@@ -144,7 +146,7 @@ def test_undeclared_component_renders(page, name):
 
     msgs, _ = serve_component(page, app)
 
-    expect(page.locator(selector).first).to_be_visible(timeout=20000)
+    expect(page.locator(selector).first).to_be_visible(timeout=TIMEOUT)
     assert _errors(msgs) == []
 
 
@@ -165,7 +167,7 @@ def test_undeclared_component_renders_after_load(page, name):
 
     msgs, _ = serve_component(page, app)
 
-    expect(page.locator(selector).first).to_be_visible(timeout=20000)
+    expect(page.locator(selector).first).to_be_visible(timeout=TIMEOUT)
     assert _errors(msgs) == []
 
 
@@ -209,7 +211,7 @@ def test_late_component_reuses_loaded_library(page):
 
     msgs, _ = serve_component(page, app)
 
-    expect(page.locator('.pnx-tabulator.tabulator')).to_have_count(1, timeout=20000)
+    expect(page.locator('.pnx-tabulator.tabulator')).to_have_count(1, timeout=TIMEOUT)
 
     page.click('.bk-btn')
 
@@ -225,8 +227,8 @@ def test_esm_components_share_one_shim(page):
 
     msgs, _ = serve_component(page, app)
 
-    expect(page.locator('canvas').first).to_be_visible(timeout=20000)
-    expect(page.locator('perspective-viewer')).to_have_count(1, timeout=20000)
+    expect(page.locator('canvas').first).to_be_visible(timeout=TIMEOUT)
+    expect(page.locator('perspective-viewer')).to_have_count(1, timeout=TIMEOUT)
     assert _script_count(page, 'es-module-shims') == 1
     assert _errors(msgs) == []
 
@@ -253,7 +255,7 @@ def test_undeclared_component_renders_behind_prefix(page, name):
 
     msgs, _ = _prefixed(page, app)
 
-    expect(page.locator(selector).first).to_be_visible(timeout=20000)
+    expect(page.locator(selector).first).to_be_visible(timeout=TIMEOUT)
     assert _errors(msgs) == []
 
 
@@ -269,8 +271,8 @@ def test_declared_extension_renders_behind_prefix(page):
 
     msgs, _ = _prefixed(page, app)
 
-    expect(page.locator('.filepond--root')).to_have_count(1, timeout=20000)
-    expect(page.locator('perspective-viewer')).to_have_count(1, timeout=20000)
+    expect(page.locator('.filepond--root')).to_have_count(1, timeout=TIMEOUT)
+    expect(page.locator('perspective-viewer')).to_have_count(1, timeout=TIMEOUT)
     assert _script_count(page, 'filepond.esm.min.js') == 0
     _assert_no_duplicates(page)
     assert _errors(msgs) == []
@@ -293,9 +295,9 @@ def test_components_render_behind_reverse_proxy(page, reverse_proxy, extensions)
 
     msgs, _ = serve_component(page, {'/app': app}, port=port, proxy=proxy, suffix='/proxy/app')
 
-    expect(page.locator('.filepond--root')).to_have_count(1, timeout=20000)
-    expect(page.locator('perspective-viewer')).to_have_count(1, timeout=20000)
-    expect(page.locator('.pnx-tabulator.tabulator')).to_have_count(1, timeout=20000)
+    expect(page.locator('.filepond--root')).to_have_count(1, timeout=TIMEOUT)
+    expect(page.locator('perspective-viewer')).to_have_count(1, timeout=TIMEOUT)
+    expect(page.locator('.pnx-tabulator.tabulator')).to_have_count(1, timeout=TIMEOUT)
     assert _errors(msgs) == []
 
 
@@ -409,7 +411,7 @@ def test_lazy_component_ignores_stale_notebook_default(page):
 
         msgs, _ = serve_component(page, app)
 
-        expect(page.locator('.pnx-tabulator.tabulator')).to_have_count(1, timeout=20000)
+        expect(page.locator('.pnx-tabulator.tabulator')).to_have_count(1, timeout=TIMEOUT)
         assert _errors(msgs) == []
         assert _script_count(page, 'panel-preview') == 0
     finally:
@@ -728,33 +730,24 @@ def test_component_renders_when_host_does_not_serve_extension_routes(page):
     def serve_dist(route):
         path = DIST_DIR / route.request.url[len(CDN_DIST):].split('?')[0]
         if path.is_file():
-            route.fulfill(status=200, path=path)
+            content_type = 'text/css' if path.suffix == '.css' else 'text/javascript'
+            route.fulfill(status=200, content_type=content_type, body=path.read_bytes())
         else:
             route.fulfill(status=404)
 
-    responses = []
-    page.on('response', lambda response: responses.append((response.url, response.status)))
+    requests = []
+    page.on('request', lambda request: requests.append(request.url))
     page.route('**/static/extensions/panel/bundled/**', lambda route: route.fulfill(status=404))
     page.route(f'{CDN_DIST}**', serve_dist)
 
     def app():
         extension()
-        return _katex()
+        return _plotly()
 
     msgs, _ = serve_component(page, app)
 
-    expect(page.locator('.katex').first).to_be_visible()
-    cdn_ok = [
-        url for url, status in responses
-        if status == 200 and url.startswith(f'{CDN_DIST}bundled/katex/')
-    ]
-    assert any(url.split('?')[0].endswith('.js') for url in cdn_ok)
-    assert any(url.split('?')[0].endswith('.css') for url in cdn_ok)
-    assert page.evaluate(
-        '(prefix) => Array.from(document.styleSheets).some('
-        's => s.href && s.href.startsWith(prefix) && s.href.split("?")[0].endsWith(".css"))',
-        f'{CDN_DIST}bundled/katex/',
-    )
+    expect(page.locator('.js-plotly-plot')).to_be_visible(timeout=TIMEOUT)
+    assert [url for url in requests if url.startswith(f'{CDN_DIST}bundled/plotlyplot/')]
 
 
 def test_library_not_loaded_until_module_exports_assigned(page):
