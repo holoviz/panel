@@ -1085,22 +1085,36 @@ class Reactive(Syncable, Viewable):
         for name, pobj in readonly:
             _init_parameter(self, name, pobj)
 
+        async_refs = False
         if refs is not None:
             self._refs = refs
-            if iscoroutinefunction(refs):
-                param.parameterized.async_executor(self._async_refs)
-            else:
+            async_refs = iscoroutinefunction(refs) or inspect.isasyncgenfunction(refs)
+            ref_callback = self._schedule_async_refs if async_refs else self._sync_refs
+            if not async_refs:
                 params.update(resolve_value(self._refs))
             if hasattr(param.parameterized, 'watch_ref'):
-                watch_ref_weakly(self._refs, self._sync_refs)
+                watch_ref_weakly(self._refs, ref_callback)
             else:
                 for _, group in full_groupby(resolve_ref(self._refs), lambda p: id(p.owner)):
-                    watch_weakly(group[0].owner, self._sync_refs, [p.name for p in group])
+                    watch_weakly(group[0].owner, ref_callback, [p.name for p in group])
         super().__init__(**params)
+        if async_refs:
+            # After super().__init__, so the first resolution cannot update an
+            # instance that is not initialized yet, nor be overwritten by it.
+            param.parameterized.async_executor(self._async_refs)
 
     def _sync_refs(self, *_):
         resolved = resolve_value(self._refs)
         self.param.update(resolved)
+
+    def _schedule_async_refs(self, *_):
+        """Watch callback for async refs: schedule the resolution on the loop.
+
+        The watcher is wrapped by ``_weak_callback``, so it is never seen as a
+        coroutine function and param would call ``_async_refs`` without
+        awaiting it.
+        """
+        param.parameterized.async_executor(self._async_refs)
 
     async def _async_refs(self, *_):
         resolved = resolve_value(self._refs)
