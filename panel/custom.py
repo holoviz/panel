@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib
 import inspect
+import json
 import os
 import pathlib
 import sys
@@ -16,24 +18,27 @@ from weakref import WeakKeyDictionary, WeakValueDictionary
 
 import param
 
+from bokeh.settings import settings as _settings
 from param.parameterized import ParameterizedMetaclass
 
-from .config import config
+from .config import config, panel_extension
 from .io.datamodel import construct_data_model
 from .io.document import freeze_doc, hold
 from .io.model import apply_changes_without_dispatch
 from .io.resource_spec import resource_spec
-from .io.resources import component_resource_path, notebook_extension_url
+from .io.resources import (
+    CDN_DIST, DIST_DIR, component_resource_path, get_resource_mode,
+    notebook_extension_url,
+)
 from .io.state import state
 from .io.watcher import get_path_watcher
-from .layout.base import Panel
+from .layout.base import _batch_update
 from .models import (
     AnyWidgetComponent as _BkAnyWidgetComponent,
     ReactComponent as _BkReactComponent, ReactiveESM as _BkReactiveESM,
 )
 from .models.esm import DataEvent, ESMBundle, ESMEvent
 from .models.reactive_html import DOMEvent
-from .pane.base import PaneBase  # noqa
 from .reactive import (  # noqa
     Reactive, ReactiveCustomBase, ReactiveHTML, ReactiveMetaBase,
     drop_default_properties,
@@ -43,7 +48,6 @@ from .util.checks import import_available
 from .viewable import (  # noqa
     Child, Children, Layoutable, Viewable, Viewer, is_viewable_param,
 )
-from .widgets.base import WidgetBase  # noqa
 
 if t.TYPE_CHECKING:
     from collections.abc import (
@@ -58,6 +62,7 @@ if t.TYPE_CHECKING:
 
     ExportSpec = dict[str, list[str | tuple[str, ...]]]
 
+_IMPORTMAP_HEADER = '// panel-importmap: '
 _IGNORED_ESM_PROPERTIES = ('js_event_callbacks', 'esm_constants', 'js_property_callbacks', 'subscribed_events', 'syncable')
 
 # Properties that are applied to the ReactiveESM model itself rather than
@@ -70,14 +75,13 @@ _ESM_SPECS: WeakKeyDictionary[type, _ESMSpec] = WeakKeyDictionary()
 _BUNDLE_PATHS: WeakKeyDictionary[type, dict[bool, os.PathLike | None]] = WeakKeyDictionary()
 _ESM_PATHS: WeakKeyDictionary[type, dict[tuple[bool, bool], os.PathLike | None]] = WeakKeyDictionary()
 _RESOURCE_PATHS: WeakKeyDictionary[type, dict[tuple, str]] = WeakKeyDictionary()
-_IMPORTMAPS: WeakKeyDictionary[type, dict[bool, dict]] = WeakKeyDictionary()
 _LINKED_PROPERTIES: WeakKeyDictionary[type, tuple[str, ...]] = WeakKeyDictionary()
 
 # Dedented ESM sources by path, together with the mtime they were read at.
 _ESM_SOURCES: dict[str, tuple[int, str]] = {}
 
 # Weak values keep an attached bundle from keeping its Document alive.
-_INLINE_BUNDLES: WeakKeyDictionary[Document, WeakValueDictionary[str, ESMBundle]] = WeakKeyDictionary()
+_INLINE_BUNDLES: WeakKeyDictionary[Document, WeakValueDictionary[tuple, ESMBundle]] = WeakKeyDictionary()
 
 
 class _ESMSpec(t.NamedTuple):
@@ -101,6 +105,46 @@ def _read_esm_source(path: pathlib.Path) -> str:
     source = textwrap.dedent(path.read_text(encoding='utf-8'))
     _ESM_SOURCES[key] = (mtime, source)
     return source
+
+
+@lru_cache(maxsize=16)
+def _inline_bundle_file(path: pathlib.Path, mime: str, mtime_ns: int) -> str:
+    return f'data:{mime};base64,{base64.b64encode(path.read_bytes()).decode("ascii")}'
+
+
+def _is_external(key: str, externals: list[str] | set[str]) -> bool:
+    # esbuild also leaves package subpaths bare for --external:package.
+    return key in externals or any(key.startswith(name.removesuffix('/') + '/') for name in externals)
+
+
+def _external_importmap(components: list[type[ReactiveESM]]) -> dict:
+    externals = {name for cls in components for name in cls._esm_externals}
+    if not externals:
+        return {}
+
+    def required(key: str) -> bool:
+        return _is_external(key, externals) or (key.endswith('/') and any(name.startswith(key) for name in externals))
+
+    result: dict = {}
+    for cls in components:
+        mapping = cls._process_importmap()
+        for key, url in mapping.get('imports', {}).items():
+            if required(key):
+                result.setdefault('imports', {})[key] = url
+        for scope, imports in mapping.get('scopes', {}).items():
+            for key, url in imports.items():
+                if required(key):
+                    result.setdefault('scopes', {}).setdefault(scope, {})[key] = url
+    return result
+
+
+@lru_cache(maxsize=256)
+def _shared_importmap(path: os.PathLike, mtime: int) -> dict:
+    # The first component to load a shared bundle may declare no externals itself.
+    with open(path, 'rb') as bundle:
+        if bundle.read(len(_IMPORTMAP_HEADER)) == _IMPORTMAP_HEADER.encode():
+            return json.loads(bundle.readline())
+    return {}
 
 
 @lru_cache(maxsize=256)
@@ -139,7 +183,7 @@ class PyComponent(Viewable, Layoutable):
 
             def __panel__(self):
                 return pn.widgets.Button(
-                    name=self._button_name, on_click=self._on_click
+                    label=self._button_name, on_click=self._on_click
                 )
 
             def _on_click(self, event):
@@ -236,8 +280,7 @@ class ReactiveESMMetaclass(ReactiveMetaBase):
         ParameterizedMetaclass.__init__(mcs, name, bases, dict(dict_))
 
         # Create model with unique name
-        ReactiveMetaBase._name_counter[name] += 1
-        model_name = f'{name}{ReactiveMetaBase._name_counter[name]}'
+        model_name = ReactiveMetaBase._unique_model_name(name)
         ignored = [
             p for p in Reactive.param
             if not issubclass(type(mcs.param[p].owner), ReactiveESMMetaclass)
@@ -246,7 +289,7 @@ class ReactiveESMMetaclass(ReactiveMetaBase):
             state.curdoc and state.curdoc.session_context and state._connected.get(state.curdoc, None)
         )
         mcs._data_model = construct_data_model(
-            mcs, name=model_name, ignore=ignored, extras={'esm_constants': param.Dict}
+            mcs, name=model_name, ignore=[*ignored, *mcs._model_props], extras={'esm_constants': param.Dict}
         )
 
 
@@ -293,6 +336,11 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
     '''
 
     _bokeh_model = _BkReactiveESM
+
+    # Parameters that must use an existing Bokeh property rather than shadow it in data.
+    _model_props: t.ClassVar[tuple[str, ...]] = ()
+
+    _esm_child_params: t.ClassVar[tuple[dict[str, param.Parameter], tuple[str, ...]] | None] = None
 
     _bundle: t.ClassVar[str | os.PathLike | None] = None
 
@@ -474,6 +522,11 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         return path
 
     @classmethod
+    def _server_css_url(cls, bundle_path):
+        url = cls._component_resource_path(bundle_path, compiled=True)
+        return url.replace('_bundle_path', '_bundle_css').replace('.js', '.css')
+
+    @classmethod
     def _notebook_bundle_url(cls, esm_path) -> str | None:
         """
         The url of the bundle on the Jupyter server extension, if the
@@ -485,7 +538,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
     @classmethod
     def _render_esm(cls, compiled: bool | t.Literal['compiling'] = True, server: bool = False):
-        esm_path = cls._esm_path(compiled=compiled is True)
+        esm_path = cls._esm_path(compiled=compiled)
         if esm_path:
             if esm_path == cls._bundle_path and cls.__module__ in sys.modules and server:
                 # Generate relative path to handle apps served on subpaths
@@ -523,12 +576,13 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
 
     def _update_esm(self):
         for ref, (model, _) in self._models.copy().items():
-            if ref not in state._views:
+            view = self._get_live_view(ref)
+            if view is None:
                 continue
-            doc = state._views[ref][2]
+            doc = view[2]
             is_session = doc.session_context and doc.session_context.server_context
             esm = self._render_esm(not config.autoreload, server=is_session)
-            esm = self._bundle_esm(doc, model.bundle, esm)
+            esm = self._bundle_esm(doc, model.bundle, esm, model.data)
             if esm == model.esm:
                 continue
             self._apply_update({}, {'esm': esm}, model, ref)
@@ -556,7 +610,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                 popped.append(k)
                 if viewable and mapping.get(k, "") is not None:
                     children.append(k)
-            elif k in ignored:
+            elif k in ignored or k in cls._model_props:
                 # The model is named after the class, the name parameter
                 # is neither an ESM nor a data model property.
                 if k == 'name':
@@ -564,9 +618,10 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             elif (p.precedence or 0) < 0:
                 continue
             else:
-                data.append(k)
+                field = mapping.get(k, k)
+                data.append(field)
                 if isinstance(p, param.Event):
-                    events.append(k)
+                    events.append(field)
         _ESM_SPECS[cls] = spec = _ESMSpec(
             ignored, tuple(popped), tuple(data), tuple(events), tuple(children)
         )
@@ -581,7 +636,11 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             params = cls.param.objects(instance=False)
             _LINKED_PROPERTIES[cls] = linked = tuple(
                 p for p in cls._data_model.properties()
-                if p not in _IGNORED_ESM_PROPERTIES and not isinstance(params[mapping.get(p, p)], (Child, Children))
+                if p not in _IGNORED_ESM_PROPERTIES
+                # The data model also has properties of bokeh.model.Model,
+                # which only need linking when the component declares them.
+                and (name := mapping.get(p, p)) in params
+                and not isinstance(params[name], (Child, Children))
             )
         return linked
 
@@ -594,7 +653,6 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         data_props = {k: props.pop(k) for k in spec.data if k in props}
         events = [k for k in spec.events if k in data_props]
         bundle_path = self._bundle_path
-        importmap = self._process_importmap()
         is_session = notebook_bundle = False
         css_bundle = None
         if bundle_path:
@@ -602,8 +660,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             if bundle_path == self._esm_path(not config.autoreload) and cls.__module__ in sys.modules and is_session:
                 bundle_hash = 'url'
                 if self._bundle_css:
-                    esm_bundle = self._component_resource_path(bundle_path, compiled=True)
-                    css_bundle = esm_bundle.replace('_bundle_path', '_bundle_css').replace('.js', '.css')
+                    css_bundle = self._server_css_url(bundle_path)
             elif (
                 not is_session and bundle_path == self._esm_path(True)
                 and (esm_url := self._notebook_bundle_url(bundle_path))
@@ -633,9 +690,10 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         else:
             defs = [cls._data_model]
             cls._data_model__initialized = True
-        if bundle_hash == 'url':
-            # A bundle ships its own dependencies
-            importmap = {}
+        if bundle_hash == 'url' and bundle_path:
+            importmap = _shared_importmap(bundle_path, os.stat(bundle_path).st_mtime_ns) or _external_importmap([cls])
+        else:
+            importmap = self._process_importmap()
         props.update({
             '_defs': defs,
             'bundle': bundle_hash,
@@ -699,7 +757,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
     ) -> Model:
         props = self._get_properties(doc)
         if 'esm' in props:
-            props['esm'] = self._bundle_esm(doc, props.get('bundle'), props['esm'])
+            props['esm'] = self._bundle_esm(doc, props.get('bundle'), props['esm'], props['data'])
         properties = drop_default_properties(self._bokeh_model, props)
         # The Bokeh model is shared across all ESM components, so the resource
         # spec has to be derived from the Panel class that declares them. It
@@ -719,7 +777,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         return model
 
     @classmethod
-    def _bundle_esm(cls, doc: Document, bundle: str | None, esm: str) -> str | ESMBundle:
+    def _bundle_esm(cls, doc: Document, bundle: str | None, esm: str, data: Model | None = None) -> str | ESMBundle:
         # Extensions can return a module URL and select URL mode after
         # super()._get_model(). Only share the actual compiled file contents.
         if bundle in (None, 'url') or not esm or esm.startswith(('https://', 'http://')):
@@ -732,12 +790,25 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                 return esm
         except (OSError, UnicodeError):
             return esm
+        files = {}
+        if issubclass(cls, _BundledJSComponent):
+            for name, mime in cls._bundle_files.items():
+                if isinstance(mime, tuple):
+                    continue
+                asset = pathlib.Path(path).parent / name
+                files[name] = _inline_bundle_file(asset, mime, asset.stat().st_mtime_ns)
+        key = (esm, pathlib.Path(path).parent, tuple(files.items()))
         bundles = _INLINE_BUNDLES.get(doc)
         if bundles is None:
             _INLINE_BUNDLES[doc] = bundles = WeakValueDictionary()
-        shared = bundles.get(esm)
-        if shared is None or shared.document not in (None, doc) or shared.source != esm:
-            bundles[esm] = shared = ESMBundle(source=esm)
+        shared = bundles.get(key)
+        if (
+            shared is None or shared.document not in (None, doc) or shared.source != esm or
+            not files.items() <= shared.files.items()
+        ):
+            bundles[key] = shared = ESMBundle(source=esm, files=files)
+        if issubclass(cls, _BundledJSComponent):
+            cls._include_optional_files(shared, lambda flag: getattr(data, flag, False))
         return shared
 
     def _process_event(self, event: Event) -> None:
@@ -757,23 +828,16 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
         root: Model, model: Model, doc: Document, comm: Comm | None
     ) -> None:
-        model_msg, data_msg, data_resets  = {}, {}, {}
-        curdoc_events = self._in_process__events.get(doc, {})
+        ref = root.ref['id']
+        self._filter_model_echoes(msg, ref, doc)
+        model_msg, data_msg, data_resets = {}, {}, {}
         spec = type(self)._esm_spec()
-        for prop, value in list(msg.items()):
-            if prop in _ESM_MODEL_PROPERTIES:
+        for prop, value in msg.items():
+            if prop in _ESM_MODEL_PROPERTIES or prop in self._model_props:
                 model_msg[prop] = value
                 continue
             elif prop in model.children:
                 continue
-
-            if prop in curdoc_events:
-                try:
-                    is_boomerang = bool(value == curdoc_events[prop])
-                except Exception:
-                    is_boomerang = value is curdoc_events[prop]
-                if is_boomerang:
-                    continue
 
             data_msg[prop] = value
             if prop in spec.events and value:
@@ -801,12 +865,11 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             data_msg.update(children)
             model_msg['children'] = list(children)
 
-        ref = root.ref['id']
         prev_changing = self._changing.get(ref, [])
         try:
-            update = Panel._batch_update
-            Panel._batch_update = True
-            with hold(doc):
+            with _batch_update() as outermost, hold(doc):
+                if isinstance(self, _BundledJSComponent) and isinstance(model.esm, ESMBundle):
+                    self._include_optional_files(model.esm, data_msg.get)
                 changing = []
                 # The children live on the data model, so that is what is
                 # frozen, with the resolved child models, for the document to
@@ -820,11 +883,10 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
                         changing += self._set_on_model(model_msg, root, model)
                     if data_msg:
                         changing += self._set_on_model(data_msg, root, model.data)
-                    if not update and update_children and ref in state._views:
-                        state._views[ref][0]._preprocess(root, self, old_children)
+                    if outermost and update_children and (view := self._get_live_view(ref)):
+                        view[0]._preprocess(root, self, old_children)
                 self._changing[ref] = changing
         finally:
-            Panel._batch_update = update
             if prev_changing:
                 self._changing[ref] = prev_changing
             elif ref in self._changing:
@@ -890,6 +952,24 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         """
         self._event__callbacks[event].append(callback)
 
+    def _iter_children(self) -> Iterator[Viewable]:
+        cls = type(self)
+        params = cls.param.objects(instance=False)
+        cached = cls._esm_child_params
+        # Param replaces the class parameter mapping when a parameter is added.
+        if cached is None or cached[0] is not params:
+            # Unlike the ESM model, selection includes children hidden by _rename.
+            names = tuple(k for k, p in params.items() if isinstance(p, (Child, Children)))
+            cls._esm_child_params = (params, names)
+        else:
+            names = cached[1]
+        for name in names:
+            value = getattr(self, name)
+            if isinstance(params[name], Children):
+                yield from value or ()
+            elif value is not None:
+                yield value
+
     def select(
         self, selector: type | Callable[[Viewable], bool] | None = None
     ) -> list[Viewable]:
@@ -908,21 +988,8 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         viewables: list(Viewable)
         """
         selected = super().select(selector)
-        if (selector is None or
-            (isinstance(selector, type) and isinstance(self, selector)) or
-            (callable(selector) and not isinstance(selector, type) and selector(self))):
-            selected = [self]
-        else:
-            selected = []
-        for p, pobj in self.param.objects(instance='existing').items():
-            if isinstance(pobj, Children):
-                p_children = getattr(self, p, []) or []
-                for child in p_children:
-                    selected += child.select(selector)
-            elif isinstance(pobj, Child):
-                p_child = getattr(self, p, None)
-                if p_child is not None:
-                    selected += p_child.select(selector)
+        for child in self._iter_children():
+            selected += child.select(selector)
         return selected
 
 
@@ -972,6 +1039,113 @@ class JSComponent(ReactiveESM):
     '''
 
     __abstract = True
+
+
+class _BundledJSComponent(JSComponent):
+    """JS component shipped in Panel's dist directory."""
+
+    __abstract = True
+
+    _bundle: t.ClassVar[pathlib.Path]
+    _bundle_files: t.ClassVar[dict[str, str | tuple[str, str]]] = {}
+    _bundle_globals: t.ClassVar[tuple[str, ...]] = ()
+    _esm_css: t.ClassVar[str | tuple[str, ...] | None] = None
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        bundle = vars(cls).get('_bundle')
+        if isinstance(bundle, pathlib.Path) and bundle.parent == DIST_DIR:
+            panel_extension._bundled[bundle.name.removesuffix('.bundle.js')] = cls
+
+    @classmethod
+    def _requires_bundle(cls):
+        # Relative imports and isolated globals need esbuild even in dev mode.
+        return bool(cls._bundle_files or cls._esm_shared or cls._bundle_globals)
+
+    @classmethod
+    def _include_optional_files(cls, bundle, enabled):
+        # A document shares one bundle, even if only one view needs the plugin.
+        for name, spec in cls._bundle_files.items():
+            if not isinstance(spec, tuple):
+                continue
+            mime, flag = spec
+            if enabled(flag):
+                asset = pathlib.Path(cls._bundle_path or cls._bundle).parent / name
+                url = _inline_bundle_file(asset, mime, asset.stat().st_mtime_ns)
+                if bundle.files.get(name) != url:
+                    bundle.files[name] = url
+
+    @classmethod
+    def _bundle_owner(cls):
+        # A subclass with its own ESM needs a matching bundle.
+        return next(base for base in cls.__mro__ if '_bundle' in vars(base) or '_esm' in vars(base))
+
+    @classmethod
+    def _resolve_bundle_path(cls):
+        bundle = vars(cls._bundle_owner()).get('_bundle')
+        if bundle and bundle.is_file() and (cls._requires_bundle() or not config.autoreload):
+            return bundle
+        return None
+
+    @classmethod
+    def _esm_path(cls, compiled=True):
+        if cls._requires_bundle() and compiled is False:
+            compiled = True
+        return super()._esm_path(compiled)
+
+    @classmethod
+    def _preload_urls(cls) -> Iterator[tuple[str, str]]:
+        if cls.__module__ not in sys.modules or not (bundle := cls._bundle_path):
+            return
+        esm = cls._render_esm(not config.autoreload, server=True)
+        yield esm, 'fetch'
+        if cls._bundle_css:
+            yield cls._server_css_url(bundle), 'style'
+        for name in cls._bundle_files:
+            if name.endswith('.wasm'):
+                yield f"{esm.rsplit('/', 1)[0]}/{name}", 'fetch'
+
+    @classmethod
+    def _notebook_bundle_url(cls, esm_path):
+        # An explicit export from Jupyter must work outside the notebook server.
+        if _settings.resources(default='server') in ('cdn', 'inline'):
+            return None
+        return super()._notebook_bundle_url(esm_path)
+
+    @classmethod
+    def _render_esm(cls, compiled=True, server=False):
+        if compiled == 'compiling':
+            esm = super()._render_esm(compiled)
+            css = (cls._esm_css,) if isinstance(cls._esm_css, str) else cls._esm_css or ()
+            return ''.join(f'import "{path}"\n' for path in css) + esm
+        if compiled and not server and get_resource_mode() == 'cdn':
+            bundle = cls._bundle_path
+            if not bundle and state._is_pyodide and cls._requires_bundle():
+                # Lite wheels omit compiled assets, but file imports still need esbuild's output.
+                bundle = vars(cls._bundle_owner()).get('_bundle')
+            resources = _settings.resources(default='server')
+            if (
+                bundle and pathlib.Path(bundle).is_relative_to(DIST_DIR) and
+                resources != 'inline' and (not config.inline or resources == 'cdn')
+            ):
+                return f'{CDN_DIST}{pathlib.Path(bundle).relative_to(DIST_DIR).as_posix()}'
+        return super()._render_esm(compiled, server)
+
+    def _get_properties(self, doc):
+        props = super()._get_properties(doc)
+        cdn = props['esm'].startswith(CDN_DIST)
+        if not (cdn or self._bundle_path):
+            return props
+        props['class_name'] = self._bundle_owner().__name__
+        if props['bundle'] != 'url':
+            props['importmap'] = _external_importmap([type(self)])
+            if cdn:
+                props['bundle'] = 'url'
+                if self._esm_css or (self._bundle_path and self._bundle_css):
+                    props['css_bundle'] = props['esm'].removesuffix('.js') + '.css'
+            elif styles := self._bundle_css:
+                props['css_bundle'] = _read_esm_source(styles[0])
+        return props
 
 
 class ReactComponent(ReactiveESM):
@@ -1150,3 +1324,8 @@ class AnyWidgetComponent(ReactComponent):
         props = super()._get_properties(doc)
         del props['use_shadow_dom']
         return props
+
+
+# Panes and widgets can themselves subclass JSComponent.
+from .pane.base import PaneBase as PaneBase
+from .widgets.base import WidgetBase as WidgetBase

@@ -251,3 +251,19 @@ def test_template_notifications_keep_zero_fixed_size(sizing_mode, document, comm
         assert model.sizing_mode == 'fixed'
         assert model.width == 0
         assert model.height == 0
+
+
+def test_template_render_while_other_session_adds_to_main(document, comm, monkeypatch):
+    tmpl = BootstrapTemplate()
+    pane = Markdown('A')
+    get_root = pane.get_root
+
+    def append_during_render(*args, **kwargs):
+        tmpl.main.append(Markdown('Added'))
+        return get_root(*args, **kwargs)
+
+    monkeypatch.setattr(pane, 'get_root', append_during_render)
+    tmpl.main.append(pane)
+    tmpl._init_doc(document, comm, notebook=True)
+
+    assert len(tmpl.main) == 2

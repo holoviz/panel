@@ -1,11 +1,15 @@
 import asyncio
+import copy
 import datetime as dt
 import gc
 import random
 import string
+import threading
+import time
 import warnings
 import weakref
 
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -13,6 +17,7 @@ import pandas as pd
 import param
 import pytest
 
+from bokeh.document import Document
 from bokeh.models import LinearColorMapper
 from bokeh.models.widgets.tables import (
     AvgAggregator, BooleanFormatter, CellEditor, DataCube, DateFormatter,
@@ -23,12 +28,17 @@ from bokeh.transform import transform
 from packaging.version import Version
 
 from panel.depends import bind
-from panel.io.state import set_curdoc
-from panel.models.tabulator import CellClickEvent, TableEditEvent
+from panel.io.state import set_curdoc, state
+from panel.models.tabulator import (
+    CellClickEvent, SelectionEvent, TableEditEvent,
+)
+from panel.pane import Str
 from panel.tests.util import (
     async_wait_until, mpl_available, serve_and_request, wait_until,
 )
-from panel.widgets import Button, Select, TextInput
+from panel.widgets import (
+    Button, IntSlider, MultiChoice, Select, TextInput,
+)
 from panel.widgets.tables import DataFrame, Tabulator, _values_equal
 
 pd_old = pytest.mark.skipif(Version(pd.__version__) < Version('1.3'),
@@ -375,6 +385,28 @@ def test_tabulator_selection_resets():
     for i in reversed(range(len(df))):
         table.value = df.iloc[:i]
         assert table.selection == list(range(i))
+
+
+def test_tabulator_selectable_limit_keeps_selection(document, comm):
+    df = makeMixedDataFrame()
+    table = Tabulator(
+        df, pagination="remote", page_size=4, selectable=3,
+    )
+    model = table.get_root(document, comm)
+
+    def select(indices, selected=True, flush=False):
+        table._process_event(SelectionEvent(model, indices, selected, flush))
+
+    select([0], flush=True)
+    assert table.selection == [0]
+    select([1])
+    assert table.selection == [0, 1]
+    select([2])
+    assert table.selection == [0, 1, 2]
+    select([3])
+    assert table.selection == [1, 2, 3]
+    select([1], selected=False)
+    assert table.selection == [2, 3]
 
 
 def test_tabulator_selected_dataframe():
@@ -950,6 +982,154 @@ def test_tabulator_content_embed_and_expand(document, comm):
     assert len(calls) == len(df)
 
 
+@pytest.mark.parametrize('embed_content', [True, False])
+@pytest.mark.parametrize('pagination,update,expanded', [
+    ('remote', lambda t: t.param.update(page=2), [4]),
+    ('remote', lambda t: t.param.update(page_size=5), [1, 4]),
+    ('remote', lambda t: t.param.update(sorters=[{'field': 'A', 'dir': 'desc'}]), [4]),
+    ('remote', lambda t: t.param.update(filters=[{'field': 'A', 'type': '>', 'value': 2}]), [4]),
+    ('remote', lambda t: t.param.update(pagination=None), [1, 4]),
+    ('remote', lambda t: t.param.update(value=pd.DataFrame({'A': range(10, 14)})), []),
+    ('remote', lambda t: t.add_filter((4, 6), 'A'), [4]),
+    ('remote', lambda t: t.stream({'A': [7, 8]}, follow=False), [1]),
+    (None, lambda t: t.param.update(value=pd.DataFrame({'A': range(10, 14)})), []),
+    (None, lambda t: t.add_filter((4, 6), 'A'), [4]),
+    (None, lambda t: t.stream({'A': [7, 8]}), [1, 4]),
+], ids=[
+    'page', 'page_size', 'sorters', 'filters', 'pagination', 'value', 'add_filter',
+    'stream', 'value-unpaginated', 'add_filter-unpaginated', 'stream-unpaginated',
+])
+def test_tabulator_row_content_matches_rows(document, comm, embed_content, pagination, update, expanded):
+    table = Tabulator(
+        pd.DataFrame({'A': range(7)}), row_content=lambda row: row.A, expanded=[1, 4],
+        embed_content=embed_content, pagination=pagination, page_size=3
+    )
+    model = table.get_root(document, comm)
+
+    update(table)
+
+    rows = model.source.data['A']
+    assert [rows[i] for i in model.expanded] == expanded
+    assert {i: child.text for i, child in model.children.items()} == {
+        i: f'&lt;pre&gt;{rows[i]}&lt;/pre&gt;'
+        for i in (range(len(rows)) if embed_content else model.expanded)
+    }
+
+
+def test_tabulator_content_embed_enabled_after_render(document, comm):
+    table = Tabulator(pd.DataFrame({'A': range(3)}), row_content=lambda row: row.A)
+    model = table.get_root(document, comm)
+    assert model.children == {}
+
+    table.embed_content = True
+
+    assert list(model.children) == [0, 1, 2]
+
+
+@pytest.mark.parametrize('expanded', [[], [1]])
+def test_tabulator_content_embed_renders_new_rows_once(document, comm, expanded):
+    rendered = []
+    def row_content(row):
+        rendered.append(row.A)
+        return row.A
+
+    table = Tabulator(
+        pd.DataFrame({'A': range(5)}), embed_content=True, row_content=row_content,
+        expanded=expanded, pagination='remote', page_size=2
+    )
+    table.add_filter((1, 9), 'A')
+    assert rendered == []
+
+    table.get_root(document, comm)
+    assert rendered == [1, 2]
+
+    table.page_size = 3
+    assert rendered == [1, 2, 3]
+
+    rendered.clear()
+    table.value = pd.DataFrame({'A': range(2, 8)})
+    assert rendered == [2, 3, 4]
+
+
+def test_tabulator_row_content_not_rendered_for_hidden_rows(document, comm):
+    rendered = []
+    def row_content(row):
+        rendered.append(row.A)
+        return row.A
+
+    table = Tabulator(
+        pd.DataFrame({'A': range(5)}), row_content=row_content,
+        expanded=[0, 4], pagination='remote', page_size=3
+    )
+    table.get_root(document, comm)
+    assert rendered == [0]
+
+    table.page = 2
+    assert rendered == [0, 4]
+
+
+@pytest.mark.parametrize('embed_content', [True, False])
+@pytest.mark.parametrize('params', [
+    {'page': 2},
+    {'value': pd.DataFrame({'A': range(6)})},
+    {'row_content': lambda row: row.A},
+], ids=['page', 'value', 'row_content'])
+def test_tabulator_row_content_cleans_up_replaced_content(document, comm, embed_content, params):
+    contents = []
+    def row_content(row):
+        contents.append(Str(row.A))
+        return contents[-1]
+
+    table = Tabulator(
+        pd.DataFrame({'A': range(5)}), embed_content=embed_content, row_content=row_content,
+        expanded=[0, 1, 2], pagination='remote', page_size=3
+    )
+    table.get_root(document, comm)
+    old = contents[:]
+    assert [len(content._models) for content in old] == [1, 1, 1]
+
+    table.param.update(**params)
+
+    assert [len(content._models) for content in old] == [0, 0, 0]
+
+
+@pytest.mark.parametrize('embed_content', [True, False])
+@pytest.mark.parametrize('stream', [pd.Series({'A': 5}), pd.DataFrame({'A': [5]})], ids=['series', 'frame'])
+def test_tabulator_row_content_stream_rollover(document, comm, embed_content, stream):
+    table = Tabulator(
+        pd.DataFrame({'A': range(5)}), embed_content=embed_content,
+        row_content=lambda row: row.A, expanded=[1, 4]
+    )
+    model = table.get_root(document, comm)
+    expanded = []
+    model.on_change('expanded', lambda attr, old, new: expanded.append(new))
+
+    table.stream(stream, rollover=3)
+
+    assert list(model.source.data['A']) == [3, 4, 5]
+    assert expanded == [[1]]
+    assert model.children[1].text == '&lt;pre&gt;4&lt;/pre&gt;'
+
+
+@pytest.mark.parametrize('closing', ['removed', 'destroyed'])
+def test_tabulator_row_content_skips_closing_view(closing, monkeypatch):
+    table = Tabulator(
+        pd.DataFrame({'A': range(2)}), embed_content=True, row_content=lambda row: row.A
+    )
+    doc = Document()
+    first = table.get_root(doc)
+    second = table.get_root(Document())
+    if closing == 'removed':
+        monkeypatch.delitem(state._views, first.ref['id'])
+    else:
+        monkeypatch.delattr(doc, '_roots')
+
+    table.stream({'A': [2]})
+
+    assert list(first.children) == [0, 1]
+    assert list(second.children) == [0, 1, 2]
+
+
 def test_tabulator_selected_and_filtered_dataframe(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(df, selection=list(range(len(df))))
@@ -1363,6 +1543,247 @@ def test_tabulator_page_size_options_must_be_positive():
     with pytest.raises(ValueError, match='at least 1'):
         table.page_size_options = [-5]
     assert table.page_size_options == [10]
+
+
+def test_tabulator_remote_page_size_clamps_page(table_backend, document, comm):
+    table = Tabulator(
+        table_backend({'a': list(range(41))}), pagination='remote', page=5, page_size=10,
+        selection=[40], expanded=[40], row_content=lambda row: str(row['a']),
+    )
+    model = table.get_root(document, comm)
+    pages = []
+    table.param.watch(lambda e: pages.append(e.new), 'page')
+
+    table._process_events({'page_size': 25})
+
+    assert table.page == model.page == model.max_page == 2
+    assert pages == [2]
+    assert table.param.page.bounds == (1, 2)
+    assert list(model.source.data['a']) == list(range(25, 41))
+    assert model.source.selected.indices == [15]
+    assert model.expanded == [15]
+
+    table.filters = [{'field': 'a', 'type': '<', 'value': 0}]
+    assert table.page == model.page == model.max_page == 1
+    assert table.param.page.bounds == (1, 1)
+    assert len(model.source.data['a']) == 0
+
+
+@pytest.mark.parametrize('widget', ['slider', 'multichoice'])
+def test_tabulator_remote_filter_clamp_preserves_expanded(document, comm, widget):
+    df = pd.DataFrame({'a': range(5), 'group': ['A', 'A', 'A', 'B', 'B']})
+    table = Tabulator(
+        df, pagination='remote', page=3, page_size=2,
+        expanded=[2], row_content=lambda row: str(row['a']),
+    )
+    model = table.get_root(document, comm)
+    if widget == 'slider':
+        slider = IntSlider(start=0, end=5, value=5)
+        table.add_filter(bind(lambda df, limit: df[df.a < limit], limit=slider))
+        slider.value = 3
+    else:
+        choice = MultiChoice(options=['A', 'B'], value=['A', 'B'])
+        table.add_filter(choice, 'group')
+        choice.value = ['A']
+
+    assert table.page == model.page == model.max_page == 2
+    assert list(model.source.data['a']) == [2]
+    assert table.expanded == [2]
+    assert model.expanded == [0]
+    assert list(model.children) == [0]
+
+
+@pytest.mark.parametrize('pagination', ['remote', 'local', None])
+def test_tabulator_filter_parameter_named_page(document, comm, pagination):
+    class Filter(param.Parameterized):
+        page = param.Integer(default=1)
+
+    state = Filter()
+    table = Tabulator(pd.DataFrame({'a': [1, 1, 2]}), pagination=pagination, page_size=1)
+    table.add_filter(state.param.page, 'a')
+    model = table.get_root(document, comm)
+    if pagination == 'remote':
+        table.page = 2
+    assert model.source.data['a'][0] == 1
+
+    state.page = 2
+
+    assert list(model.source.data['a']) == [2]
+    assert table.page == model.page == 1
+    if pagination:
+        assert model.max_page == 1
+
+
+@pytest.mark.parametrize('expanded', [12, 40])
+def test_tabulator_remote_shrink_clears_expanded_before_page_change(document, comm, expanded):
+    rendered = []
+
+    def row_content(row):
+        rendered.append(row['a'])
+        return str(row['a'])
+
+    table = Tabulator(
+        pd.DataFrame({'a': range(41)}), pagination='remote', page=5, page_size=10,
+        expanded=[expanded], row_content=row_content,
+    )
+    model = table.get_root(document, comm)
+    rendered.clear()
+    table.value = pd.DataFrame({'a': range(15)})
+
+    assert table.page == model.page == 2
+    assert table.expanded == model.expanded == []
+    assert model.children == {}
+    assert rendered == []
+
+
+@pytest.mark.parametrize('change', ['page_size', 'filters', 'value'])
+def test_tabulator_remote_clamped_page_watcher(document, comm, change):
+    table = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page=5, page_size=10)
+    model = table.get_root(document, comm)
+    pages = []
+
+    def reset_page(event):
+        pages.append(event.new)
+        assert table.param.page.bounds == (1, 2)
+        assert model.max_page == 2
+        assert model.page == event.new
+        assert model.row_count == (41 if change == 'page_size' else 15)
+        start = (event.new - 1) * table.page_size
+        rows = list(range(start, min(start + table.page_size, model.row_count)))
+        assert list(table._data['a']) == list(model.source.data['a']) == rows
+        if event.new == 2:
+            table.page = 1
+
+    table.param.watch(reset_page, 'page')
+    if change == 'page_size':
+        table.page_size = 25
+    elif change == 'filters':
+        table.filters = [{'field': 'a', 'type': '<', 'value': 15}]
+    else:
+        table.value = table.value.iloc[:15]
+
+    assert pages == [2, 1]
+    assert table.page == model.page == 1
+    assert list(model.source.data['a']) == list(range(table.page_size))
+
+
+@pytest.fixture
+def table_patches(server_document, monkeypatch):
+    doc = server_document
+    doc.session_context.server_context.application_context.io_loop = None
+    session = doc.session_context.session
+    session._subscribed_connections = set()
+    session._pending_writes = session._lock = None
+    monkeypatch.setitem(state._connected, doc, True)
+    monkeypatch.setitem(state._loaded, doc, True)
+    patches = []
+
+    def record(doc, connections, events):
+        patches.append(list(events))
+
+    monkeypatch.setattr('panel.io.document.write_events', record)
+    return patches
+
+
+@pytest.mark.parametrize('pagination,change', [
+    ('remote', 'frontend'), ('remote', 'page'), ('remote', 'scheduled'), ('remote', 'page_size'),
+    ('remote', 'add_filter'), ('remote', 'filters'), ('remote', 'sorters'),
+    ('remote', 'value'), ('local', 'value'), (None, 'value'),
+])
+def test_tabulator_sends_content_with_data(server_document, table_patches, pagination, change, monkeypatch):
+    table = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=True, pagination=pagination, page_size=2,
+        row_content=lambda row: Button(label=f'Row {row.a}'),
+    )
+    model = table.get_root(server_document)
+    server_document.add_root(model)
+    server_document.to_json()
+
+    if change == 'frontend':
+        table._process_events({'page': 2})
+    elif change == 'page':
+        table.page = 2
+    elif change == 'scheduled':
+        # A second session's event loop may drain its queue after each submission.
+        monkeypatch.setattr('panel.io.document._schedule_locked', lambda doc, fn, *args: fn(*args))
+        with set_curdoc(Document()):
+            table.page = 2
+    elif change == 'page_size':
+        table.page_size = 3
+    elif change == 'add_filter':
+        table.add_filter([2, 3], 'a')
+    elif change == 'filters':
+        table.filters = [{'field': 'a', 'type': '>', 'value': 1}]
+    elif change == 'sorters':
+        table.sorters = [{'field': 'a', 'dir': 'desc'}]
+    else:
+        table.value = table.value.iloc[2:]
+
+    updates = [{'data', 'children'} & {e.attr for e in patch} for patch in table_patches]
+    assert [attrs for attrs in updates if attrs] == [{'data', 'children'}]
+    labels = [child.label for child in model.children.values()]
+    assert labels == [f'Row {a}' for a in model.source.data['a']]
+
+
+@pytest.mark.parametrize('clamp', [False, True])
+def test_tabulator_page_watcher_sends_progress(server_document, table_patches, clamp):
+    table = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=True, pagination='remote',
+        page=2 if clamp else 1, page_size=2, row_content=lambda row: str(row.a),
+    )
+    status = TextInput()
+    model = status.get_root(server_document)
+    server_document.add_root(model)
+    server_document.add_root(table.get_root(server_document))
+    server_document.to_json()
+
+    def sent_values():
+        return [e.new for patch in table_patches for e in patch if e.model is model and e.attr == 'value']
+
+    def update_status(event):
+        status.value = 'Loading'
+        assert sent_values() == ['Loading']
+        status.value = 'Done'
+
+    table.param.watch(update_status, 'page')
+    table._process_events({'page_size': 4} if clamp else {'page': 2})
+
+    assert sent_values() == ['Loading', 'Done']
+
+
+def test_tabulator_remote_page_size_and_page(document, comm):
+    table = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page=5, page_size=10)
+    model = table.get_root(document, comm)
+    table._process_events({'page_size': 25, 'page': 1})
+    assert table.page == model.page == 1
+    assert list(model.source.data['a']) == list(range(25))
+
+    table._process_events({'page_size': 10, 'page': 5})
+    assert table.page == model.page == model.max_page == 5
+    assert list(model.source.data['a']) == [40]
+
+
+def test_tabulator_remote_page_size_reset(document, comm):
+    table = Tabulator(
+        pd.DataFrame({'a': range(41)}), pagination='remote', page=2,
+        page_size=10, initial_page_size=17,
+    )
+    model = table.get_root(document, comm)
+    table.page_size = None
+
+    assert model.page_size is None
+    assert model.initial_page_size == 17
+    assert model.max_page == 3
+    assert list(model.source.data['a']) == list(range(17, 34))
+
+
+def test_tabulator_invalid_remote_page_preserves_bounds(document, comm):
+    table = Tabulator(pd.DataFrame({'a': range(41)}), pagination='remote', page_size=25)
+    table.get_root(document, comm)
+    with pytest.raises(ValueError, match='page'):
+        table._process_events({'page': 6, 'page_size': 10})
+    assert table.page_size == 25
+    assert table.param.page.bounds == (1, 2)
 
 
 def test_tabulator_page_size_from_frontend(document, comm):
@@ -2830,6 +3251,70 @@ def test_table_remove_filter_releases_table(filter_type):
     widget.value = 'foo1'
 
 
+def test_filter_widget_releases_discarded_table():
+    widget = TextInput(value='foo3')
+    watchers = list(widget.param.watchers['value']['value'])
+    table = Tabulator(makeMixedDataFrame())
+    table.add_filter(bind(lambda df, value: df[df.C == value], value=widget))
+    table.add_filter(widget, 'C')
+    assert len(widget.param.watchers['value']['value']) == len(watchers) + 1
+    table_ref = weakref.ref(table)
+    del table
+    gc.collect()
+
+    assert table_ref() is None
+    assert widget.param.watchers['value']['value'] == watchers
+
+
+@pytest.mark.parametrize('table_type', [DataFrame, Tabulator])
+def test_table_filter_repeated_binding(table_type):
+    slider = IntSlider(value=1)
+    table = table_type(makeMixedDataFrame())
+    calls = []
+
+    def select(df, a, b):
+        calls.append((a, b))
+        return df[(df.A >= a) & (df.B == b)]
+
+    table.add_filter(bind(select, a=slider, b=slider.param.value))
+    model = table.get_root(Document())
+    calls.clear()
+    slider.value = 0
+
+    assert calls == [(0, 0)]
+    assert list(model.source.data['A']) == [0, 2, 4]
+
+
+def test_table_filter_distinct_dependencies():
+    class Limits(param.Parameterized):
+        low = param.Integer(0)
+        high = param.Integer(4)
+
+    limits = Limits()
+    other = Limits()
+    table = Tabulator(makeMixedDataFrame())
+    calls = []
+
+    def select(df, low, high, floor):
+        calls.append((low, high, floor))
+        return df[df.A.between(max(low, floor), high)]
+
+    filt = bind(select, low=limits.param.low, high=limits.param.high, floor=other.param.low)
+    table.add_filter(filt)
+    table.add_filter(limits.param.low, 'A')
+    calls.clear()
+    limits.low = 1
+    assert calls == [(1, 4, 0)]
+
+    table.remove_filter(limits.param.low)
+    calls.clear()
+    limits.high = 3
+    other.low = 2
+    limits.low = 3
+
+    assert calls == [(1, 3, 0), (1, 3, 2), (3, 3, 2)]
+
+
 def test_table_remove_filter_preserves_shared_dependency(document, comm):
     table = Tabulator(makeMixedDataFrame())
     model = table.get_root(document, comm)
@@ -2852,9 +3337,12 @@ def test_table_remove_filter_repeated_registration():
 
     def make_table():
         table = Tabulator(makeMixedDataFrame())
+        watchers = list(widget.param.watchers['value']['value'])
         table.add_filter(widget, 'C')
         table.add_filter(widget, 'C')
+        assert len(widget.param.watchers['value']['value']) == len(watchers) + 1
         table.remove_filter(widget)
+        assert widget.param.watchers['value']['value'] == watchers
         assert len(table.current_view) == 5
         return weakref.ref(table)
 
@@ -2891,6 +3379,442 @@ def test_table_remove_filter_preserves_constant_identity():
     assert list(table.current_view.C) == second
     table.remove_filter(second)
     assert len(table.current_view) == 5
+
+
+@pytest.mark.parametrize('order', ['source_first', 'table_first'])
+def test_table_deepcopy_rebinds_filter_watchers(order):
+    """Deep-copied table filters subscribe to the copied widget and stay removable."""
+    df = makeMixedDataFrame()
+    source = TextInput(value='foo1')
+    baseline_watchers = len(source.param.watchers['value']['value'])
+    table = Tabulator(df)
+    table.add_filter(source, 'C')
+
+    if order == 'source_first':
+        copied_source, copied_table = copy.deepcopy((source, table))
+    else:
+        copied_table, copied_source = copy.deepcopy((table, source))
+
+    assert len(copied_source.param.watchers['value']['value']) == baseline_watchers + 1
+    orig_model = table.get_root(Document())
+    copied_model = copied_table.get_root(Document())
+
+    copied_source.value = 'foo2'
+    assert list(copied_table.current_view.C) == ['foo2']
+    assert list(copied_model.source.data['C']) == ['foo2']
+    assert list(table.current_view.C) == ['foo1']
+    assert list(orig_model.source.data['C']) == ['foo1']
+
+    source.value = 'foo3'
+    assert list(table.current_view.C) == ['foo3']
+    assert list(orig_model.source.data['C']) == ['foo3']
+    assert list(copied_table.current_view.C) == ['foo2']
+    assert list(copied_model.source.data['C']) == ['foo2']
+
+    copied_table.remove_filter(copied_source)
+    assert len(copied_table.current_view) == 5
+    assert len(copied_model.source.data['C']) == 5
+    assert len(copied_source.param.watchers['value']['value']) == baseline_watchers
+
+    source.value = 'foo4'
+    assert list(table.current_view.C) == ['foo4']
+
+
+def test_table_deepcopy_releases_discarded_copy():
+    """Discarding a deep-copied table collects it and unregisters its watcher."""
+    source = TextInput(value='foo1')
+    baseline_watchers = len(source.param.watchers['value']['value'])
+    table = Tabulator(makeMixedDataFrame())
+    table.add_filter(bind(lambda df, value: df[df.C == value], value=source))
+    table.add_filter(source, 'C')
+
+    copied_source, copied_table = copy.deepcopy((source, table))
+    assert len(copied_source.param.watchers['value']['value']) == baseline_watchers + 1
+    copied_ref = weakref.ref(copied_table)
+    del copied_table
+    gc.collect()
+
+    assert copied_ref() is None
+    assert len(copied_source.param.watchers['value']['value']) == baseline_watchers
+
+    source.value = 'foo2'
+    assert list(table.current_view.C) == ['foo2']
+
+
+def test_table_deepcopy_class_parameter_filter():
+    """Deep-copied class parameter filter keeps independent removal."""
+    class Filter(param.Parameterized):
+        value = param.String(default='foo1')
+
+    df = makeMixedDataFrame()
+    table = Tabulator(df)
+    table.add_filter(Filter.param.value, 'C')
+    table.add_filter(Filter.param.value, 'C')
+    copied_table = copy.deepcopy(table)
+    assert len(Filter.param.value.watchers['value']) == 2
+
+    Filter.value = 'foo2'
+    assert list(table.current_view.C) == ['foo2']
+    assert list(copied_table.current_view.C) == ['foo2']
+
+    copied_table.remove_filter(Filter.param.value)
+    Filter.value = 'foo3'
+    assert list(table.current_view.C) == ['foo3']
+    assert len(copied_table.current_view) == 5
+
+
+@pytest.mark.parametrize('order', ['widget_first', 'table_first'])
+def test_table_deepcopy_rebinds_bound_filter(order):
+    """Deep-copied pn.bind filter rebinds its inputs and watcher to the copied widget."""
+    df = makeMixedDataFrame()
+    widget = TextInput(value='foo1')
+    baseline_watchers = len(widget.param.watchers['value']['value'])
+    filt = bind(lambda data, value: data[data.C == value], value=widget)
+    bound_table = Tabulator(df)
+    bound_table.add_filter(filt)
+    bound_table.add_filter(widget, 'C')
+
+    if order == 'widget_first':
+        copied_widget, copied_bound = copy.deepcopy((widget, bound_table))
+    else:
+        copied_bound, copied_widget = copy.deepcopy((bound_table, widget))
+
+    assert len(copied_widget.param.watchers['value']['value']) == baseline_watchers + 1
+    copied_bound.remove_filter(copied_widget)
+
+    copied_widget.value = 'foo5'
+    assert list(bound_table.current_view.C) == ['foo1']
+    assert list(copied_bound.current_view.C) == ['foo5']
+
+    widget.value = 'foo2'
+    assert list(bound_table.current_view.C) == ['foo2']
+    assert list(copied_bound.current_view.C) == ['foo5']
+
+    copied_bound.remove_filter(filt)
+    assert len(copied_bound.current_view) == 5
+    assert len(copied_widget.param.watchers['value']['value']) == baseline_watchers
+
+    copied_widget.value = 'foo4'
+    widget.value = 'foo3'
+    assert list(bound_table.current_view.C) == ['foo3']
+    assert len(copied_bound.current_view) == 5
+
+
+@pytest.mark.parametrize('as_param', [False, True])
+def test_table_deepcopy_parameterized_owner_self_filter(as_param):
+    """Deep-copying a Parameterized owner filtering self.table by self.param.n rebinds cleanly."""
+    if as_param:
+        class Owner(param.Parameterized):
+            n = param.Integer(default=1)
+            table = param.Parameter()
+
+            def __init__(self, **params):
+                super().__init__(**params)
+                self.table = Tabulator(pd.DataFrame({'n': [1, 2, 3]}))
+                self.table.add_filter(self.param.n, 'n')
+    else:
+        class Owner(param.Parameterized):
+            n = param.Integer(default=1)
+
+            def __init__(self, **params):
+                super().__init__(**params)
+                self.table = Tabulator(pd.DataFrame({'n': [1, 2, 3]}))
+                self.table.add_filter(self.param.n, 'n')
+
+    owner = Owner()
+    copied = copy.deepcopy(owner)
+    assert len(copied.param.watchers['n']['value']) == 1
+
+    copied.n = 2
+    assert list(copied.table.current_view['n']) == [2]
+    assert list(owner.table.current_view['n']) == [1]
+
+    owner.n = 3
+    assert list(owner.table.current_view['n']) == [3]
+    assert list(copied.table.current_view['n']) == [2]
+
+    copied.table.remove_filter(copied.param.n)
+    assert list(copied.table.current_view['n']) == [1, 2, 3]
+    assert len(copied.param.watchers['n']['value']) == 0
+
+    copied.n = 1
+    assert list(copied.table.current_view['n']) == [1, 2, 3]
+    assert list(owner.table.current_view['n']) == [3]
+
+
+def test_table_shallow_copy_value_reference():
+    """Shallow-copied tables register independent subscriptions for value references."""
+    class Source(param.Parameterized):
+        frame = param.DataFrame()
+
+    source = Source(frame=pd.DataFrame({'a': [1, 2]}))
+    ta = Tabulator(source.param.frame)
+    tb = copy.copy(ta)
+    model_a = ta.get_root(Document())
+    model_b = tb.get_root(Document())
+
+    source.frame = pd.DataFrame({'a': [3, 4]})
+    assert list(ta.value['a']) == [3, 4]
+    assert list(tb.value['a']) == [3, 4]
+    assert list(tb.current_view['a']) == [3, 4]
+    assert list(model_a.source.data['a']) == [3, 4]
+    assert list(model_b.source.data['a']) == [3, 4]
+
+    tb.value = pd.DataFrame({'a': [5, 6]})
+    source.frame = pd.DataFrame({'a': [7, 8]})
+    assert list(ta.value['a']) == [7, 8]
+    assert list(ta.current_view['a']) == [7, 8]
+    assert list(model_a.source.data['a']) == [7, 8]
+    assert list(tb.value['a']) == [5, 6]
+    assert list(tb.current_view['a']) == [5, 6]
+    assert list(model_b.source.data['a']) == [5, 6]
+
+
+def test_tabulator_shallow_copy_ignores_pending_edits():
+    original = Tabulator(pd.DataFrame({'a': [1]}))
+    events = []
+    original.on_edit(events.append)
+    edit = TableEditEvent(None, 'a', 0, value=2, old=1)
+    original._process_event(edit)
+    copied = copy.copy(original)
+
+    copied._process_events({'data': {'a': [3]}})
+    assert events == []
+    original._process_events({'data': {'a': [2]}})
+    assert events == [edit]
+
+
+def test_tabulator_shallow_copy_callbacks():
+    calls = []
+
+    def register(table, name):
+        table.on_click(lambda event: calls.append((name, 'click')))
+        table.on_click(lambda event: calls.append((name, 'column')), column='a')
+        table.on_edit(lambda event: calls.append((name, 'edit')))
+
+    original = Tabulator(pd.DataFrame({'a': [1], 'b': [2]}))
+    register(original, 'shared')
+    copied = copy.copy(original)
+    register(original, 'original')
+    register(copied, 'copy')
+    copied.on_click(lambda event: calls.append(('copy', 'b')), column='b')
+
+    assert copied.value is original.value
+    for table, name in [(original, 'original'), (copied, 'copy')]:
+        calls.clear()
+        table._process_event(CellClickEvent(None, 'a', 0))
+        table._process_event(TableEditEvent(None, 'a', 0, value=1, old=0))
+        assert calls == [
+            ('shared', 'click'), (name, 'click'), ('shared', 'column'), (name, 'column'),
+            ('shared', 'edit'), (name, 'edit'),
+        ]
+        calls.clear()
+        table._process_event(CellClickEvent(None, 'b', 0))
+        expected = [('shared', 'click'), (name, 'click')]
+        if table is copied:
+            expected.append(('copy', 'b'))
+        assert calls == expected
+
+
+def test_table_shallow_copy_remote_pagination_page_bounds():
+    """Shallow-copied tables own independent instance parameters such as page.bounds."""
+    df = pd.DataFrame({'a': [1, 2, 3, 4]})
+    slider = IntSlider(start=1, end=4, value=1)
+    ta = Tabulator(df, pagination='remote', page_size=1)
+    ta.add_filter(slider, 'a')
+    tb = copy.copy(ta)
+
+    model_a = ta.get_root(Document())
+    model_b = tb.get_root(Document())
+
+    assert ta.param.page is not tb.param.page
+    assert tb.param.page.owner is tb
+
+    tb.remove_filter(slider)
+    slider.value = 2
+
+    assert ta.param.page.bounds == (1, 1)
+    assert tb.param.page.bounds == (1, 4)
+    assert model_a.max_page == 1
+    assert model_b.max_page == 4
+
+    tb.page = 2
+    assert tb.page == 2
+    assert list(model_b.source.data['a']) == [2]
+    assert list(ta.current_view['a']) == [2]
+    assert list(model_a.source.data['a']) == [2]
+
+
+@pytest.mark.parametrize('remove_from', ['copy', 'original'])
+def test_table_shallow_copy_independent_filter_removal(remove_from):
+    """Shallow-copied tables share filter inputs but own separate watchers."""
+    df = makeMixedDataFrame()
+    widget = TextInput(value='foo1')
+    ta = Tabulator(df)
+    baseline = len(widget.param.watchers['value']['value'])
+    filt = bind(lambda df, value: df[df.C == value], value=widget)
+    ta.add_filter(filt)
+    ta.add_filter(widget, 'C')
+    tb = copy.copy(ta)
+    assert len(widget.param.watchers['value']['value']) == baseline + 2
+
+    model_a = ta.get_root(Document())
+    model_b = tb.get_root(Document())
+
+    widget.value = 'foo2'
+    assert list(ta.current_view.C) == ['foo2']
+    assert list(tb.current_view.C) == ['foo2']
+    assert list(model_a.source.data['C']) == ['foo2']
+    assert list(model_b.source.data['C']) == ['foo2']
+
+    target, survivor = (tb, ta) if remove_from == 'copy' else (ta, tb)
+    target_model, survivor_model = (model_b, model_a) if remove_from == 'copy' else (model_a, model_b)
+
+    target.remove_filter(filt)
+    assert len(widget.param.watchers['value']['value']) == baseline + 2
+    target.remove_filter(widget)
+    assert len(widget.param.watchers['value']['value']) == baseline + 1
+    widget.value = 'foo3'
+    assert len(target.current_view) == 5
+    assert len(target_model.source.data['C']) == 5
+    assert list(survivor.current_view.C) == ['foo3']
+    assert list(survivor_model.source.data['C']) == ['foo3']
+
+
+def test_table_shallow_copy_bound_value_does_not_reevaluate():
+    """Shallow-copying a table with a bound value subscribes without reevaluating."""
+    calls = 0
+
+    def load(v):
+        nonlocal calls
+        calls += 1
+        return pd.DataFrame({'calls': [calls], 'v': [v]})
+
+    slider = IntSlider(start=1, end=5, value=1)
+    ta = Tabulator(bind(load, slider))
+    assert calls == 1
+
+    tb = copy.copy(ta)
+    assert calls == 1
+
+    model_a = ta.get_root(Document())
+    model_b = tb.get_root(Document())
+    assert list(tb.value['calls']) == [1]
+    assert list(tb.current_view['calls']) == [1]
+    assert list(model_b.source.data['calls']) == [1]
+    assert list(model_a.source.data['calls']) == [1]
+
+    slider.value = 2
+    assert list(ta.value['v']) == [2]
+    assert list(ta.current_view['v']) == [2]
+    assert list(model_a.source.data['v']) == [2]
+    assert list(tb.value['v']) == [2]
+    assert list(tb.current_view['v']) == [2]
+    assert list(model_b.source.data['v']) == [2]
+    assert list(tb.value['calls']) == list(tb.current_view['calls'])
+    assert list(tb.value['calls']) == list(model_b.source.data['calls'])
+
+
+def test_table_shallow_copy_show_index():
+    table = Tabulator(pd.DataFrame({'a': [1]}), show_index=False)
+    copied = copy.copy(table)
+    original = table.get_root(Document())
+    model = copied.get_root(Document())
+    assert model.hidden_columns == original.hidden_columns == ['index']
+
+    copied.show_index = True
+    assert model.hidden_columns == []
+    assert original.hidden_columns == ['index']
+
+
+def test_table_shallow_copy_shared_ref_source():
+    """Both targets update once per table, even when they share an input."""
+    calls = []
+
+    def load(v):
+        calls.append(v)
+        return pd.DataFrame({'a': [v]})
+
+    slider = IntSlider(value=1)
+    table = Tabulator(bind(load, slider), titles={'a': bind(str, slider)})
+    copied = copy.copy(table)
+    slider.value = 2
+    assert calls == [1, 2, 2]
+    for t in (table, copied):
+        assert t.value.a.tolist() == [2]
+        assert t.titles == {'a': '2'}
+
+    copied.titles = {'a': 'static'}
+    slider.value = 3
+    assert calls == [1, 2, 2, 3, 3]
+    assert copied.titles == {'a': 'static'}
+    assert table.titles == {'a': '3'}
+
+
+def test_table_shallow_copy_reactive_refs():
+    slider = IntSlider(value=1)
+    table = Tabulator(refs=bind(lambda v: {'value': pd.DataFrame({'a': [v]})}, slider))
+    copied = copy.copy(table)
+    original = table.get_root(Document())
+    model = copied.get_root(Document())
+
+    slider.value = 2
+    for t, m in [(table, original), (copied, model)]:
+        assert t.value.a.tolist() == [2]
+        assert list(m.source.data['a']) == [2]
+
+
+def test_table_shallow_copy_rebinds_selection_callable():
+    """Shallow-copied Tabulator validates selection against its own filtered rows."""
+    df = pd.DataFrame({'a': [10, 20, 30]})
+    slider = IntSlider(start=10, end=30, value=10)
+    ta = Tabulator(df, selectable_rows=lambda d: list(d.index))
+    ta.add_filter(slider, 'a')
+
+    tb = copy.copy(ta)
+    assert tb.param.selection.callable.__self__ is tb
+
+    tb.remove_filter(slider)
+    model_b = tb.get_root(Document())
+    assert model_b.selectable_rows == [0, 1, 2]
+
+    tb.selection = [2]
+    assert tb.selection == [2]
+    with pytest.raises(ValueError):
+        ta.selection = [2]
+
+
+@pytest.mark.parametrize('detach', [False, True])
+def test_table_shallow_copy_releases_discarded_copy(detach):
+    """Discarding shallow-copied tables cleans up filter and bound-value watchers."""
+    class Source(param.Parameterized):
+        frame = param.DataFrame()
+
+    source = Source(frame=makeMixedDataFrame())
+    widget = TextInput(value='foo1')
+    ta = Tabulator(source.param.frame, titles={'C': widget.param.value})
+    baseline_widget_watchers = len(widget.param.watchers['value']['value'])
+    ta.add_filter(widget, 'C')
+    baseline_source_watchers = len(source.param.watchers['frame']['value'])
+
+    refs = []
+    for _ in range(5):
+        tb = copy.copy(ta)
+        if detach:
+            tb.titles = {'C': 'static'}
+        refs.append(weakref.ref(tb))
+    del tb
+    gc.collect()
+
+    assert all(ref() is None for ref in refs)
+    assert len(widget.param.watchers['value']['value']) == baseline_widget_watchers + 1
+    assert len(source.param.watchers['frame']['value']) == baseline_source_watchers
+
+    widget.value = 'foo2'
+    assert list(ta.current_view.C) == ['foo2']
+    source.frame = makeMixedDataFrame().assign(C=['foo2', 'bar', 'baz', 'qux', 'quux'])
+    assert list(ta.current_view.C) == ['foo2']
+    assert len(ta.current_view) == 1
 
 
 @pytest.mark.parametrize('col', ['A', 'B', 'C', 'D'])
@@ -3166,6 +4090,30 @@ def test_tabulator_stream_dataframe_with_filter(document, comm):
     }
     for col, values in model.source.data.items():
         np.testing.assert_array_equal(values, expected[col])
+
+@pytest.mark.parametrize("pagination", [None, "local", "remote"])
+@pytest.mark.parametrize("incoming_status", ["closed", "open"])
+def test_tabulator_stream_rollover_with_filter(document, comm, pagination, incoming_status):
+    df = pd.DataFrame({
+        "order": list("ABCDE"),
+        "status": ["open", "closed", "open", "open", "closed"],
+    })
+    table = Tabulator(df, pagination=pagination, page_size=5)
+    model = table.get_root(document, comm)
+    table.add_filter("open", "status")
+    assert list(model.source.data["order"]) == ["A", "C", "D"]
+
+    table.stream(pd.DataFrame({
+        "order": ["F", "G"],
+        "status": [incoming_status, "closed"],
+    }), rollover=5, follow=False)
+
+    expected = ["C", "D"] + (["F"] if incoming_status == "open" else [])
+    assert list(table.value["order"]) == list("CDEFG")
+    assert list(table.current_view["order"]) == expected
+    assert list(model.source.data["order"]) == expected
+    assert table.selection == []
+
 
 def test_tabulator_stream_dataframe_selectable_rows(document, comm):
     df = makeMixedDataFrame()
@@ -3519,6 +4467,91 @@ def test_edit_with_datetime_aware_column():
     wait_until(lambda: len(events) == 1)
     assert events[0].value == 'new'
     assert events[0].old == 'b'
+
+
+@pytest.fixture
+def us_eastern_server(monkeypatch):
+    if not hasattr(time, 'tzset'):  # Windows
+        yield
+        return
+    monkeypatch.setenv('TZ', 'US/Eastern')
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def _edit_dates(df, row, value, **params):
+    """
+    Sends the 'date' column back the way the client does after a cell edit.
+    """
+    table = Tabulator(df, **params)
+    model = table.get_root()
+    values = np.array(model.source.data['date'])
+    values[row] = np.nan if value is None else pd.Timestamp(value, tz='UTC').timestamp() * 1000
+    table._process_events({'data': {'date': values}})
+    return list(table.value['date'])
+
+
+@pytest.mark.usefixtures('us_eastern_server')
+def test_edit_date_column_on_server_behind_utc():
+    df = pd.DataFrame({'date': [dt.date(2024, 1, 1), dt.date(2024, 1, 2)]})
+
+    assert _edit_dates(df, 1, '2024-05-05') == [dt.date(2024, 1, 1), dt.date(2024, 5, 5)]
+
+
+def test_edit_date_column_before_epoch():
+    df = pd.DataFrame({'date': [dt.date(1950, 3, 1), dt.date(2024, 1, 2)]})
+
+    assert _edit_dates(df, 1, '1949-05-05') == [dt.date(1950, 3, 1), dt.date(1949, 5, 5)]
+
+
+@pytest.mark.parametrize('missing', [None, np.nan, pd.NaT, pd.NA])
+def test_edit_date_column_with_missing_value(missing):
+    dates = pd.Series([dt.date(2024, 1, 1), missing, dt.date(2024, 1, 3)], dtype=object)
+
+    edited = _edit_dates(pd.DataFrame({'date': dates}), 2, '2024-05-05')
+    assert edited[::2] == [dt.date(2024, 1, 1), dt.date(2024, 5, 5)]
+    assert pd.isna(edited[1])
+
+
+def test_clear_cell_in_date_column():
+    df = pd.DataFrame({'date': [dt.date(2024, 1, 1), dt.date(2024, 1, 2)]})
+
+    assert _edit_dates(df, 1, None) == [dt.date(2024, 1, 1), None]
+
+
+def test_edit_object_datetime_column_keeps_time():
+    times = [dt.datetime(2024, 1, 1, 10, 30), dt.datetime(2024, 1, 2)]
+    df = pd.DataFrame({'date': pd.Series(times, dtype=object)})
+
+    assert _edit_dates(df, 1, '2024-05-05 12:00') == [times[0], dt.datetime(2024, 5, 5, 12)]
+
+
+@pytest.mark.parametrize('index', [None, ['x', 'y', 'z'], [5, 6, 7]])
+@pytest.mark.parametrize('params', [{}, {'pagination': 'remote', 'page_size': 3}])
+def test_edit_tz_aware_column_keeps_other_rows(index, params):
+    # 07:30 UTC on 10 March 2024 falls into the DST gap if read as local time
+    times = pd.to_datetime(
+        ['2024-01-01 15:00', '2024-03-10 07:30', '2024-03-10 02:30'], utc=True
+    ).tz_convert('US/Eastern')
+    df = pd.DataFrame({'date': times}, index=index)
+
+    # Tabulator displays tz-aware columns in UTC
+    expected = [times[0], times[1], pd.Timestamp('2024-05-05 12:00', tz='UTC')]
+    assert _edit_dates(df, 2, '2024-05-05 12:00', **params) == expected
+
+
+def test_tz_aware_column_sent_back_unchanged_does_not_trigger():
+    times = pd.date_range('2024-01-01 10:00', periods=2, tz='US/Eastern')
+    table = Tabulator(pd.DataFrame({'date': times}, index=['x', 'y']))
+    model = table.get_root()
+    events = []
+    table.param.watch(events.append, 'value')
+
+    table._process_events({'data': {'date': np.array(model.source.data['date'])}})
+
+    assert events == []
 
 def test_tabulator_cell_click_event():
     df = makeMixedDataFrame()
@@ -4048,20 +5081,40 @@ def test_tabulator_aggregators(document, comm, df_agg, aggs):
     tabulator.get_root(document, comm)
 
 
-def test_tabulator_hierarchical_mixed_index_formatter(document, comm, df_agg):
-    model = Tabulator(df_agg, hierarchical=True).get_root(document, comm)
+@pytest.mark.parametrize('leaves', [
+    [2020, 2021], [True, False], pd.date_range('2020', periods=2), [dt.date(2020, 1, 1), dt.date(2021, 1, 1)],
+])
+def test_tabulator_hierarchical_mixed_index_formatter(document, comm, leaves):
+    index = pd.MultiIndex.from_product([['Germany', 'UK'], leaves], names=['Country', 'Year'])
+    df = pd.DataFrame({'value': range(4)}, index=index)
+    model = Tabulator(df, hierarchical=True).get_root(document, comm)
 
     index_col = model.columns[0]
     assert index_col.title == 'Index: Country | Year'
     assert index_col.formatter['type'] == 'StringFormatter'
+    config = model.configuration['columns'][0]
+    assert 'sorter' not in config
+    assert 'formatter' not in config
+
+    table = Tabulator(df, hierarchical=True, formatters={'Year': 'plaintext'})
+    assert table.get_root(document, comm).configuration['columns'][0]['formatter'] == 'plaintext'
 
 
-def test_tabulator_hierarchical_same_kind_index_formatter(document, comm, df_agg):
-    df = df_agg.reset_index()
-    df['Country'] = df['Country'].map({'Germany': 1, 'UK': 2})
-    model = Tabulator(df.set_index(['Country', 'Year']), hierarchical=True).get_root(document, comm)
+@pytest.mark.parametrize('levels, formatter, sorter', [
+    ([1, 2], 'NumberFormatter', 'number'),
+    ([True, False], 'StringFormatter', 'boolean'),
+    (pd.date_range('2020', periods=2), 'DateFormatter', 'timestamp'),
+])
+def test_tabulator_hierarchical_same_kind_index_formatter(document, comm, levels, formatter, sorter):
+    index = pd.MultiIndex.from_product([levels, levels], names=['group', 'sub'])
+    df = pd.DataFrame({'value': range(4)}, index=index)
+    model = Tabulator(df, hierarchical=True).get_root(document, comm)
 
-    assert model.columns[0].formatter['type'] == 'NumberFormatter'
+    assert model.columns[0].formatter['type'] == formatter
+    config = model.configuration['columns'][0]
+    assert config['sorter'] == sorter
+    if sorter == 'boolean':
+        assert config['formatter'] == 'tickCross'
 
 
 def _assert_cds_data_equal(actual, expected):
@@ -4182,6 +5235,32 @@ def test_tabulator_sort_strings_case_insensitive_with_ties():
     assert list(table.current_view['n']) == [3, 1, 2, 5, 0, 4]
     table.sorters = [{'field': 's', 'dir': 'desc'}]
     assert list(table.current_view['n']) == [0, 4, 1, 2, 5, 3]
+
+
+@pytest.mark.parametrize('low,mid,high', [
+    (dt.date(2024, 1, 1), dt.date(2024, 2, 1), dt.date(2024, 3, 1)),
+    (dt.time(1), dt.time(2), dt.time(3)),
+    (Decimal('2'), Decimal('10'), Decimal('30')),
+    (2, 10, 30),
+], ids=['date', 'time', 'decimal', 'int'])
+def test_tabulator_sort_object_column_with_missing(low, mid, high):
+    df = pd.DataFrame({'a': pd.Series([high, low, None, mid], dtype=object), 'n': range(4)})
+    table = Tabulator(df, sorters=[{'field': 'a', 'dir': 'asc'}])
+    assert list(table.current_view['n']) == [1, 3, 0, 2]
+    table.sorters = [{'field': 'a', 'dir': 'desc'}]
+    assert list(table.current_view['n']) == [0, 3, 1, 2]
+
+
+def test_tabulator_sort_mixed_object_column():
+    df = pd.DataFrame({'a': pd.Series([10, 'b', 2, 'A', None], dtype=object), 'n': range(5)})
+    table = Tabulator(df, sorters=[{'field': 'a', 'dir': 'asc'}])
+    assert list(table.current_view['n']) == [4, 3, 1, 0, 2]
+
+
+def test_tabulator_sort_categorical_with_missing():
+    cats = pd.Categorical(['mid', 'High', None, 'low'], categories=['low', 'mid', 'High'], ordered=True)
+    table = Tabulator(pd.DataFrame({'a': cats, 'n': range(4)}), sorters=[{'field': 'a', 'dir': 'asc'}])
+    assert list(table.current_view['n']) == [3, 0, 1, 2]
 
 
 def test_tabulator_sort_multiple_columns():
@@ -4459,6 +5538,93 @@ def test_tabulator_theme_change_keeps_native_design_stylesheets(document, comm):
     assert not any(url.endswith('tabulator_simple.min.css') for url in urls)
 
 
+@pytest.fixture(params=['pandas', 'polars', 'pyarrow'])
+def table_module(request):
+    return pytest.importorskip(request.param)
+
+
+@pytest.fixture
+def table_backend(table_module):
+    return table_module.table if table_module.__name__ == 'pyarrow' else table_module.DataFrame
+
+
+@pytest.mark.parametrize('field, op, value, expected', [
+    ('i', '=', 'nan', []),
+    ('i', '!=', np.nan, [0, 1, 2]),
+    ('i', '<', 'nan', []),
+    ('i', 'in', [1, 'nan'], [0]),
+    ('i', '=', '1.0', [0]),
+    ('i', '=', '1e1', [2]),
+    ('i', '=', 1.5, []),
+    ('i', '<', '1.5', [0]),
+    ('i', '>=', 1.5, [1, 2]),
+    ('i', 'in', [1.5, 2.5], []),
+    ('i', 'in', ['1.0', 2.5, '1e1'], [0, 2]),
+    ('i', 'in', [], [0, 1, 2]),
+    ('b', '=', 'false', [1]),
+    ('b', 'in', ['false', '0'], [1]),
+    ('f', 'in', ['1.5', '2'], [0, 1]),
+    ('id', '=', str(2**53 + 1), [1]),
+    ('id', 'in', [str(2**53 + 1), 1.5], [1]),
+    ('u', '>', -1, [0, 1, 2]),
+    ('u', '=', str(2**64 - 1), [2]),
+    ('u', '<', str(2**64), [0, 1, 2]),
+    ('u', 'in', [-1, '1', str(2**64)], [1]),
+    ('u', 'in', [0, str(2**64 - 1)], [0, 2]),
+    ('small', 'in', [0, str(2**63)], [0]),
+    ('f', '>', '1.5', [1]),
+])
+def test_tabulator_numeric_header_filters(table_backend, field, op, value, expected):
+    df = table_backend({
+        'row': [0, 1, 2], 'i': [1, 2, 10], 'b': [True, False, True], 'f': [1.5, 2., None],
+        'id': [2**53, 2**53 + 1, 2**53 + 2], 'u': np.array([0, 1, 2**64 - 1], dtype='uint64'),
+        'small': np.array([0, 1, 255], dtype='uint8'),
+    })
+    table = Tabulator(df, pagination='remote', filters=[{'field': field, 'type': op, 'value': value}])
+    assert list(table._data['row']) == expected
+
+
+@pytest.mark.parametrize('field, op, value, expected', [
+    ('i', 'in', [1, None], [0]),
+    ('u', 'in', [1, None], [1]),
+    ('b', 'in', [True, None], [0]),
+    ('f', 'in', [1.5, None], [0]),
+    ('i', 'in', [None], []),
+    ('i', '!=', 1.5, [0, 1]),
+    ('i', '=', 1.5, []),
+    ('u', '>', -1, [0, 1]),
+    ('u', '<', -1, []),
+    ('b', '=', 'false', [1]),
+])
+def test_tabulator_nullable_numeric_header_filters(table_module, field, op, value, expected):
+    data = {
+        'row': [0, 1, 2], 'i': [1, 2, None], 'u': [0, 1, None],
+        'b': [True, False, None], 'f': [1.5, 2., None],
+    }
+    if table_module is pd:
+        df = pd.DataFrame(data).astype({'i': 'Int64', 'u': 'UInt64', 'b': 'boolean'})
+    elif table_module.__name__ == 'polars':
+        df = table_module.DataFrame(data, schema_overrides={'u': table_module.UInt64})
+    else:
+        data['u'] = table_module.array(data['u'], type=table_module.uint64())
+        df = table_module.table(data)
+    table = Tabulator(df, pagination='remote', filters=[{'field': field, 'type': op, 'value': value}])
+    assert list(table._data['row']) == expected
+
+
+def test_tabulator_invalid_integer_header_filter(table_backend):
+    filters = [{'field': 'i', 'type': '=', 'value': 'abc'}]
+    with pytest.raises(ValueError, match='abc'):
+        Tabulator(table_backend({'i': [1]}), pagination='remote', filters=filters)
+
+
+@pytest.mark.parametrize('op, message', [('bogus', 'not recognized'), ('regex', 'not supported')])
+def test_tabulator_invalid_numeric_header_filter(table_backend, op, message):
+    filters = [{'field': 'i', 'type': op, 'value': str(2**100)}]
+    with pytest.raises(ValueError, match=message):
+        Tabulator(table_backend({'i': [1]}), pagination='remote', filters=filters)
+
+
 def test_tabulator_header_filter_fractional_value_on_int_column():
     df = pd.DataFrame({'i': [1, 2, 3]})
     table = Tabulator(df, pagination='remote')
@@ -4471,3 +5637,225 @@ def test_tabulator_header_filter_false_string_on_bool_column():
     table = Tabulator(df, pagination='remote')
     table.filters = [{'field': 'b', 'type': '=', 'value': 'false'}]
     assert list(table._processed['b']) == [False]
+
+
+def _block_first_value_event(table):
+    entered, release = threading.Event(), threading.Event()
+
+    def block(event):
+        if not entered.is_set():
+            entered.set()
+            release.wait(5)
+
+    table.param.watch(block, 'value')
+    return entered, release
+
+
+def test_tabulator_concurrent_edits_from_other_thread_not_dropped(dataframe):
+    table = Tabulator(dataframe)
+    entered, release = _block_first_value_event(table)
+    edit_a = threading.Thread(target=table._process_events, args=({'data': {'int': [5, 7, 9]}},))
+    edit_a.start()
+    try:
+        assert entered.wait(5)
+        table._process_events({'data': {'str': ['C', 'B', 'A']}})
+    finally:
+        release.set()
+        edit_a.join(5)
+
+    assert list(table.value['int']) == [5, 7, 9]
+    assert list(table.value['str']) == ['C', 'B', 'A']
+
+
+def test_tabulator_filter_from_other_thread_synced_during_edit(dataframe, document, comm):
+    table = Tabulator(dataframe)
+    model = table.get_root(document, comm)
+    entered, release = _block_first_value_event(table)
+    edit = threading.Thread(target=table._process_events, args=({'data': {'int': [5, 7, 9]}},))
+    edit.start()
+    try:
+        assert entered.wait(5)
+        table.add_filter(lambda df: df[df['int'] > 6])
+    finally:
+        release.set()
+        edit.join(5)
+
+    assert list(model.source.data['int']) == [7, 9]
+
+
+def test_tabulator_multiindex_editable(document, comm):
+    df = pd.DataFrame(
+        {'A': [1, 2, 3, 4], 'B': [10, 20, 30, 40]},
+        index=pd.MultiIndex.from_tuples(
+            [('A', 'a'), ('A', 'b'), ('B', 'a'), ('B', 'b')],
+            names=['Level1', 'Level2'],
+        ),
+    )
+
+    table = Tabulator(df)
+    model = table.get_root(document, comm=comm)
+    assert model.editable is True
+
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    data = {k: list(v) for k, v in table._get_data()[1].items()}
+    data['A'][1] = 99
+    table._process_event(TableEditEvent(model, column='A', row=1, value=99, old=2))
+    table._process_data(data)
+
+    assert table.value.iloc[1]['A'] == 99
+    assert edits == [('A', 1, 2, 99)]
+
+    hier_table = Tabulator(df, hierarchical=True)
+    hier_model = hier_table.get_root(document, comm=comm)
+    assert hier_model.editable is False
+    hier_hidden = Tabulator(df, hierarchical=True, show_index=False)
+    hier_hidden_model = hier_hidden.get_root(document, comm=comm)
+    assert hier_hidden_model.editable is False
+
+
+@pytest.mark.parametrize('show_index', [True, False])
+@pytest.mark.parametrize('order', ['event_first', 'patch_first'])
+def test_tabulator_multiindex_remote_pagination_filtered_edit(document, comm, show_index, order):
+    df = pd.DataFrame(
+        {'A': ['A', 'A', 'B', 'B'], 'B': [10, 20, 30, 40]},
+        index=pd.MultiIndex.from_tuples(
+            [('A', 'a'), ('A', 'b'), ('B', 'a'), ('B', 'b')],
+            names=['Level1', 'Level2'],
+        ),
+    )
+
+    table = Tabulator(
+        df, pagination='remote', page_size=2, header_filters=True, show_index=show_index
+    )
+    model = table.get_root(document, comm)
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'A', 'type': '=', 'value': 'B'}]
+    data = {k: list(v) for k, v in model.source.data.items()}
+    data['A'][0] = 'Q'
+    event = TableEditEvent(model, column='A', row=0, value='Q', old='B')
+    if order == 'event_first':
+        table._process_event(event)
+        assert edits == []
+        table._process_events({'data': data})
+    else:
+        table._process_events({'data': data})
+        assert edits == []
+        table._process_event(event)
+
+    assert table.value.iloc[2]['A'] == 'Q'
+    assert edits == [('A', 2, 'B', 'Q')]
+    assert table._pending_edits == {}
+    table._process_events({'data': data})
+    assert edits == [('A', 2, 'B', 'Q')]
+
+
+def test_tabulator_multiindex_datetime_remote_pagination_filtered_edit():
+    dates = pd.date_range('2024-01-01', periods=4, freq='D')
+    df = pd.DataFrame(
+        {'A': ['A', 'A', 'B', 'B']},
+        index=pd.MultiIndex.from_arrays([dates, ['a', 'b', 'a', 'b']], names=['Date', 'Level2']),
+    )
+
+    table = Tabulator(
+        df, pagination='remote', page_size=2, header_filters=True, show_index=True
+    )
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'A', 'type': '=', 'value': 'B'}]
+    data = {k: list(v) for k, v in table._get_data()[1].items()}
+    # Simulate browser sending datetime index values as epoch milliseconds
+    data['Date'] = [int(pd.Timestamp(v).value // 10**6) for v in data['Date']]
+    table._process_event(TableEditEvent(None, column='A', row=0, value='Q', old='B'))
+    data['A'][0] = 'Q'
+    table._process_data(data)
+
+    assert table.value.iloc[2]['A'] == 'Q'
+    assert edits == [('A', 2, 'B', 'Q')]
+
+
+@pytest.mark.parametrize('pagination', [None, 'remote'])
+def test_tabulator_multiindex_index_level_filter_edit_callback(pagination):
+    df = pd.DataFrame(
+        {'A': [1, 2, 3, 4], 'B': [10, 20, 30, 40]},
+        index=pd.MultiIndex.from_tuples(
+            [('A', 'a'), ('A', 'b'), ('B', 'a'), ('B', 'b')],
+            names=['Level1', 'Level2'],
+        ),
+    )
+
+    table = Tabulator(df, pagination=pagination, header_filters=True)
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'Level2', 'type': '=', 'value': 'b'}]
+    data = {k: list(v) for k, v in table._get_data()[1].items()}
+    row = 0 if pagination == 'remote' else 1
+    table._process_event(TableEditEvent(None, column='A', row=row, value=99, old=2))
+    data['A'][row] = 99
+    table._process_data(data)
+
+    assert table.value.iloc[1]['A'] == 99
+    assert edits == [('A', 1, 2, 99)]
+
+
+@pytest.mark.parametrize('order', ['event_first', 'patch_first'])
+def test_tabulator_multiindex_keywords_match_all_remove_second_keyword(document, comm, order):
+    df = pd.DataFrame(
+        {'A': ['red blue', 'green yellow', 'red blue']},
+        index=pd.MultiIndex.from_tuples([('a', 0), ('a', 1), ('b', 0)], names=['L1', 'L2']),
+    )
+
+    table = Tabulator(
+        df,
+        pagination='remote',
+        page_size=2,
+        header_filters={'A': {'type': 'input', 'func': 'keywords', 'matchAll': True}},
+    )
+    model = table.get_root(document, comm)
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'A', 'type': 'keywords', 'value': 'red blue'}]
+    data = {k: list(v) for k, v in model.source.data.items()}
+    data['A'][0] = 'red'
+    event = TableEditEvent(model, column='A', row=0, value='red', old='red blue')
+    if order == 'event_first':
+        table._process_event(event)
+        table._process_events({'data': data})
+    else:
+        table._process_events({'data': data})
+        table._process_event(event)
+
+    assert table.value.iloc[0]['A'] == 'red'
+    assert edits == [('A', 0, 'red blue', 'red')]
+    assert ('a', 0) in table.current_view.index
+
+
+def test_tabulator_hierarchical_editable_updates_on_value_change(document, comm):
+    multi_df = pd.DataFrame(
+        {'A': [1, 2]},
+        index=pd.MultiIndex.from_tuples([('A', 'a'), ('A', 'b')], names=['L1', 'L2']),
+    )
+    flat_df = pd.DataFrame({'A': [1, 2]})
+
+    table = Tabulator(None, hierarchical=True, show_index=False)
+    model = table.get_root(document, comm)
+    assert model.editable is True
+
+    table.value = multi_df
+    assert model.editable is False
+
+    table.value = flat_df
+    assert model.editable is True
+
+    table.disabled = True
+    assert model.editable is False
+    table.value = multi_df
+    assert model.editable is False
+    table.value = flat_df
+    assert model.editable is False
+
+    table.disabled = False
+    assert model.editable is True
+    table.value = multi_df
+    assert model.editable is False

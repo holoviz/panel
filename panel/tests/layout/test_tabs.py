@@ -656,6 +656,18 @@ def test_tabs_pop(document, comm):
     assert p1._models == {}
 
 
+@pytest.mark.parametrize('dynamic', [False, True])
+def test_tabs_pop_active_last_tab(document, comm, dynamic):
+    first, second = Div(), Div()
+    tabs = Tabs(first, second, active=1, dynamic=dynamic)
+    model = tabs.get_root(document, comm=comm)
+
+    tabs.pop()
+
+    assert tabs.active == model.active == 0
+    assert model.tabs[0].child is first
+
+
 def test_tabs_remove(document, comm):
     div1 = Div()
     div2 = Div()
@@ -729,6 +741,21 @@ def test_tabs_set_objects_rename_reordered(document, comm):
     assert [t.child for t in model.tabs] == [child2, child1]
 
 
+def test_tabs_replace_objects_with_repeated_child():
+    child = pn.Spacer()
+    others = [pn.Spacer() for _ in range(50)]
+    tabs = Tabs(('', child), ('Other', child), *others, active=1)
+
+    tabs.objects = [child, child, *others[:-1]]
+    assert tabs.labels[:2] == ('', '')
+    assert tabs.active == 1
+    assert tabs.param.active.bounds == (-1, 50)
+
+    tabs.objects = []
+    assert tabs.labels == ()
+    assert tabs.param.active.bounds == (-1, -1)
+
+
 def test_tabs_clone_clamps_active():
     tabs = Tabs(('a', 1), ('b', 2), ('c', 3), active=2)
     clone = tabs.clone('x')
@@ -743,6 +770,38 @@ def test_tabs_clone_explicit_active():
     tabs = Tabs(('a', 1), ('b', 2), ('c', 3), active=2)
     assert tabs.clone('x', 'y', active=1).active == 1
     assert tabs.clone(objects=['x', 'y']).active == 1
+
+
+def test_tabs_active_minus_one(document, comm):
+    tabs = Tabs(('a', 1), ('b', 2), active=-1)
+    assert tabs.active == -1
+    assert tabs.param.active.bounds == (-1, 1)
+    assert tabs.get_root(document, comm=comm).active == -1
+
+    empty = Tabs(active=-1)
+    assert empty.active == -1
+    assert empty.param.active.bounds == (-1, -1)
+    assert empty.get_root(document, comm=comm).active == -1
+
+    with pytest.raises(ValueError, match="must be at least -1"):
+        Tabs(('a', 1), active=-2)
+
+
+def test_tabs_clone_preserves_active_minus_one(document, comm):
+    tabs = Tabs(('a', 1), ('b', 2), active=-1)
+    clone = tabs.clone()
+    assert clone.active == -1
+    assert clone.param.active.bounds == (-1, 1)
+    assert clone.get_root(document, comm=comm).active == -1
+
+    clone_empty = tabs.clone(objects=[])
+    assert clone_empty.active == -1
+    assert clone_empty.param.active.bounds == (-1, -1)
+    assert clone_empty.get_root(document, comm=comm).active == -1
+
+    clone_other = tabs.clone('x')
+    assert clone_other.active == -1
+    assert clone_other.param.active.bounds == (-1, 0)
 
 
 def test_tabs_labels_follow_mutations():
@@ -767,6 +826,27 @@ def test_tabs_set_labels(document, comm):
     assert tabs.objects == objects
     assert tabs.active == 1
     assert [panel.title for panel in model.tabs] == ['X', 'Y']
+
+
+@pytest.mark.parametrize('dynamic', [False, True])
+def test_tabs_relabel_bound_objects(document, dynamic):
+    toggle = pn.widgets.Checkbox()
+    calls = []
+
+    def items(checked):
+        calls.append(checked)
+        return [('A', 'a'), ('B', 'b')] if not checked else [('C', 'c')]
+
+    tabs = Tabs(objects=pn.bind(items, toggle), dynamic=dynamic)
+    model = tabs.get_root(document)
+    panels = list(model.tabs)
+    tabs.labels = ['X', 'X']
+    assert model.tabs == panels
+    assert [tab.title for tab in model.tabs] == ['X', 'X']
+    assert calls == [False]
+    toggle.value = True
+    assert tabs.labels == ('C',)
+    assert [tab.title for tab in model.tabs] == ['C']
 
 
 def test_tabs_set_labels_length_mismatch():

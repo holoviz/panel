@@ -2,14 +2,26 @@
 Defines custom AcePlot bokeh model to render Ace editor.
 """
 from bokeh.core.properties import (
-    Any, Bool, Dict, Enum, Int, List, Nullable, Override, String,
+    Any, Bool, Dict, Either, Enum, Int, List, Nullable, Override, String,
+    Tuple,
 )
 
 from ..config import config
 from ..io.resources import bundled_files
 from ..util import classproperty
 from .enums import ace_themes
+from .esm import DataEvent
 from .layout import HTMLBox
+
+
+class AceCommand(DataEvent):
+
+    event_name = 'ace_command'
+
+
+class AceEvent(DataEvent):
+
+    event_name = 'ace_event'
 
 
 class AcePlot(HTMLBox):
@@ -54,7 +66,13 @@ class AcePlot(HTMLBox):
 
     code_input = String(default='')
 
+    completions = Nullable(Either(Enum('python'), List(Dict(String, String))))
+
+    cursor = Tuple(Int, Int, default=(0, 0))
+
     filename = Nullable(String())
+
+    format_key = Nullable(String())
 
     indent = Int(default=4)
 
@@ -69,6 +87,8 @@ class AcePlot(HTMLBox):
     print_margin = Bool(default=False)
 
     readonly = Bool(default=False)
+
+    run_key = Nullable(String())
 
     soft_tabs = Bool(default=False)
 

@@ -18,7 +18,7 @@ from ..io.document import freeze_doc, hold
 from ..io.resources import CDN_DIST
 from ..viewable import ChildDict
 from .base import (
-    ListPanel, Panel, _col, _row,
+    ListPanel, Panel, _batch_update, _col, _row,
 )
 
 if t.TYPE_CHECKING:
@@ -198,8 +198,6 @@ class GridBox(ListPanel):
         self, events: dict[str, param.parameterized.Event], msg: dict[str, t.Any],
         root: Model, model: Model, doc: Document, comm: Comm | None
     ) -> None:
-        from ..io import state
-
         msg = dict(msg)
         preprocess = any(self._rename.get(k, k) in self._preprocess_params for k in msg)
         update_children = self._rename['objects'] in msg
@@ -215,20 +213,13 @@ class GridBox(ListPanel):
         else:
             old_models = None
 
-        with hold(doc):
+        with hold(doc), _batch_update() as outermost:
             msg = {k: v for k, v in msg.items() if k not in ('nrows', 'ncols')}
-            update = Panel._batch_update
-            Panel._batch_update = True
-            try:
-                with freeze_doc(doc, model, msg, force=update_children):
-                    super(Panel, self)._update_model(events, msg, root, model, doc, comm)
-                    if update:
-                        return
-                    ref = root.ref['id']
-                    if ref in state._views and preprocess:
-                        state._views[ref][0]._preprocess(root, self, old_models)
-            finally:
-                Panel._batch_update = update
+            with freeze_doc(doc, model, msg, force=update_children):
+                super(Panel, self)._update_model(events, msg, root, model, doc, comm)
+                ref = root.ref['id']
+                if outermost and preprocess and (view := self._get_live_view(ref)):
+                    view[0]._preprocess(root, self, old_models)
 
 
 class GridSpec(Panel):
@@ -309,13 +300,17 @@ class GridSpec(Panel):
     @param.depends('objects', watch=True)
     def _update_grid_size(self):
         self._updating = True
-        if not self._cols_fixed:
-            max_xidx = [x1 for (_, _, _, x1) in self.objects if x1 is not None]
-            self.ncols = max(max_xidx) if max_xidx else (1 if len(self.objects) else 0)
-        if not self._rows_fixed:
-            max_yidx = [y1 for (_, _, y1, _) in self.objects if y1 is not None]
-            self.nrows = max(max_yidx) if max_yidx else (1 if len(self.objects) else 0)
-        self._updating = False
+        try:
+            if not self._cols_fixed:
+                self.ncols = max((
+                    x1 if x1 is not None else (x0 or 0) + 1 for _, x0, _, x1 in self.objects
+                ), default=0)
+            if not self._rows_fixed:
+                self.nrows = max((
+                    y1 if y1 is not None else (y0 or 0) + 1 for y0, _, y1, _ in self.objects
+                ), default=0)
+        finally:
+            self._updating = False
 
     def _init_params(self):
         params = super()._init_params()
@@ -466,7 +461,9 @@ class GridSpec(Panel):
 
         subgrid = self._object_grid[yidx, xidx]
         if isinstance(subgrid, np.ndarray):
-            deleted = dict([list(o)[0] for o in subgrid.flatten()])
+            deleted = dict([list(o)[0] for o in subgrid.flatten() if o is not None])
+        elif subgrid is None:
+            return
         else:
             deleted = [list(subgrid)[0][0]]
         self.objects = {
@@ -482,7 +479,7 @@ class GridSpec(Panel):
 
         subgrid = self._object_grid[yidx, xidx]
         if isinstance(subgrid, np.ndarray):
-            objects = dict([list(o)[0] for o in subgrid.flatten()])
+            objects = dict([list(o)[0] for o in subgrid.flatten() if o is not None])
             gspec = self.clone(objects=objects)
             xoff, yoff = gspec._xoffset, gspec._yoffset
             adjusted = []
@@ -505,6 +502,8 @@ class GridSpec(Panel):
             if gspec.max_height:
                 gspec.max_height = int(gspec.max_height * height_scale)
             return gspec
+        elif subgrid is None:
+            return None
         else:
             return list(subgrid)[0][1]
 
@@ -539,9 +538,7 @@ class GridSpec(Panel):
                 'Assigned object to negative row or column index '
                 f'({t}, {l}); GridSpec indices must be non-negative.'
             )
-        if (x0 is not None and x1 is not None and x1 <= x0) or (
-            y0 is not None and y1 is not None and y1 <= y0
-        ):
+        if (x1 is not None and x1 <= l) or (y1 is not None and y1 <= t):
             raise IndexError(
                 'Assigned object to an empty or reversed slice '
                 f'({y0}:{y1}, {x0}:{x1}); slice start must be smaller '
@@ -597,7 +594,7 @@ class GridSpec(Panel):
             if isinstance(subgrid, set):
                 objects = [list(subgrid)[0][0]] if subgrid else []
             else:
-                objects = [list(o)[0][0] for o in subgrid.flatten()]
+                objects = [list(o)[0][0] for o in subgrid.flatten() if o is not None]
             for dkey in set(objects):
                 try:
                     del new_objects[dkey]

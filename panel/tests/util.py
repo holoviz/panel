@@ -17,15 +17,19 @@ import time
 import uuid
 
 from functools import partial
+from itertools import count
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
 from urllib.parse import unquote, urlencode, urlparse
 
+import bokeh
 import numpy as np
 import param
 import pytest
 import requests
 
+from bokeh.util.paths import bokehjs_path
 from packaging.version import Version
 from tornado.httpclient import AsyncHTTPClient, HTTPRequest
 from tornado.httpserver import HTTPServer
@@ -87,6 +91,11 @@ pyarrow_available = pytest.mark.skipif(pyarrow is None, reason="requires pyarrow
 
 APP_PATTERN = re.compile(r'Bokeh app running at: http://localhost:(\d+)/')
 ON_POSIX = 'posix' in sys.builtin_module_names
+# The tests that render WebGL in software can stall the others on CI for 20 seconds
+CI = bool(os.environ.get('CI'))
+LOAD_TIMEOUT = 60_000 if CI else 15_000
+WAIT_TIMEOUT = 60_000 if CI else 5000
+ACTION_TIMEOUT = 60_000 if CI else 20_000
 
 linux_only = pytest.mark.skipif(platform.system() != 'Linux', reason="Only supported on Linux")
 unix_only = pytest.mark.skipif(platform.system() == 'Windows', reason="Only supported on unix-like systems")
@@ -231,7 +240,7 @@ def open_jupyter_preview(page, url):
     page.locator('#confirm-run').click()
 
 
-def wait_until(fn, page=None, timeout=5000, interval=100):
+def wait_until(fn, page=None, timeout=None, interval=100):
     """
     Exercise a test function in a loop until it evaluates to True
     or times out.
@@ -254,7 +263,7 @@ def wait_until(fn, page=None, timeout=5000, interval=100):
     page : playwright.sync_api.Page, optional
         Playwright page
     timeout : int, optional
-        Total timeout in milliseconds, by default 10000
+        Total timeout in milliseconds, by default 5000
     interval : int, optional
         Waiting interval, by default 100
 
@@ -263,6 +272,8 @@ def wait_until(fn, page=None, timeout=5000, interval=100):
     # Hide this function traceback from the pytest output if the test fails
     __tracebackhide__ = True
 
+    if timeout is None:
+        timeout = WAIT_TIMEOUT
     start = time.time()
 
     def timed_out():
@@ -384,16 +395,39 @@ def get_ctrl_modifier():
         raise ValueError(f'No control modifier defined for platform {sys.platform}')
 
 
+# The system hands out ports above 32767 to any process, which can take one
+# before the server under test binds it.
+_ports = count(os.getpid() * 997)
+
+
 def get_open_ports(n=1):
-    sockets,ports = [], []
-    for _ in range(n):
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.bind(('127.0.0.1', 0))
-        ports.append(s.getsockname()[1])
-        sockets.append(s)
-    for s in sockets:
-        s.close()
+    ports = []
+    while len(ports) < n:
+        port = 20_000 + next(_ports) % 12_000
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(('127.0.0.1', port))
+            except OSError:
+                continue
+        ports.append(port)
     return tuple(ports)
+
+
+UVICORN_SHUTDOWN_TIMEOUT = 5
+
+
+def bound_uvicorn_shutdown(server):
+    """
+    uvicorn waits indefinitely for open connections and running requests
+    when it shuts down, so a connection a browser never closes blocks the
+    test teardown until pytest-timeout kills the worker. Bound the wait;
+    uvicorn reads the option when it starts shutting down.
+
+    uvicorn < 0.24 waits for open connections before this timeout applies
+    on Python 3.12+, so it is not bounded there.
+    """
+    if getattr(server.config, 'timeout_graceful_shutdown', 0) is None:
+        server.config.timeout_graceful_shutdown = UVICORN_SHUTDOWN_TIMEOUT
 
 
 def serve_and_wait(app, page=None, prefix=None, port=None, proxy=None, **kwargs):
@@ -410,6 +444,8 @@ def serve_and_wait(app, page=None, prefix=None, port=None, proxy=None, **kwargs)
     # The server registers within milliseconds, a coarse poll would dominate
     wait_until(lambda: server_id in state._servers, page, interval=10)
     server = state._servers[server_id][0]
+    if hasattr(server, 'should_exit'):
+        bound_uvicorn_shutdown(server)
     if proxy:
         # The proxy answers the paths it does not route itself
         wait_for_server(server.port, prefix=prefix)
@@ -435,13 +471,13 @@ def serve_component(page, app, suffix='', wait=True, **kwargs):
 
     if page and wait:
         # Heavy bundles can take over 5s to load on a busy runner.
-        page.wait_for_function("document.readyState === 'complete'", timeout=15000)
+        page.wait_for_function("document.readyState === 'complete'", timeout=LOAD_TIMEOUT)
         # The views request their stylesheets only once they render.
         wait_until(lambda: any(
             "items were rendered successfully" in str(msg) or "Error rendering Bokeh items" in str(msg)
             for msg in msgs
         ), page, interval=10)
-        page.wait_for_function(_STYLESHEETS_SETTLED, timeout=15000)
+        page.wait_for_function(_STYLESHEETS_SETTLED, timeout=LOAD_TIMEOUT)
     return msgs, port
 
 
@@ -463,6 +499,11 @@ def local_dist_file(url):
     """
     path = DIST_DIR / unquote(urlparse(url).path).removeprefix(urlparse(CDN_DIST).path)
     return path if path.is_file() else None
+
+
+def serve_local_bokehjs(route):
+    name = Path(urlparse(route.request.url).path).name.replace(f'-{bokeh.__version__}', '')
+    return route.fulfill(path=bokehjs_path() / 'js' / name)
 
 
 def _local_dist_response(route):
@@ -733,7 +774,7 @@ def http_serve_directory(directory=".", port=0):
         httpd.server_close()
         raise
 
-    address = f"http://{httpd.server_name}:{httpd.server_port}"
+    address = f"http://{hostname}:{httpd.server_port}"
 
     httpd.server_activate()
 
@@ -769,6 +810,10 @@ class _PrefixProxyMixin:
         self.proxy = proxy
 
     def _upstream(self, scheme, path):
+        for public, internal in self.proxy.get('path_map', {}).items():
+            if path == public or path.startswith(f'{public}/'):
+                path = internal + path[len(public):]
+                break
         query = f'?{self.request.query}' if self.request.query else ''
         return f"{scheme}://localhost:{self.proxy['upstream']}/{path}{query}"
 
@@ -782,6 +827,8 @@ class _PrefixProxyMixin:
         headers['X-Forwarded-Proto'] = self.request.protocol
         if self.proxy.get('forward_prefix', True):
             headers['X-Forwarded-Prefix'] = self.proxy['prefix']
+        if self.proxy.get('path_map'):
+            headers['X-Forwarded-Uri'] = self.request.uri
         headers.update(self.proxy.get('headers', {}))
         return headers
 

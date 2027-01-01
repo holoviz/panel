@@ -5,22 +5,21 @@ import pytest
 
 pytest.importorskip("IPython")
 
-from bokeh.models import ImportedStyleSheet, InlineStyleSheet
+from bokeh.document import Document
+from bokeh.models import Div, ImportedStyleSheet, InlineStyleSheet
 
 from panel.config import config, panel_extension
 from panel.io import resources as resources_module
 from panel.io.loading import loading_css
 from panel.io.notebook import (
     LOAD_MIME, _autoload_js, _bundled_require_path, _cdn_url_key, ipywidget,
-    load_notebook, replace_inline_css, require_components,
+    load_notebook, render_mimebundle, replace_inline_css, require_components,
 )
 from panel.io.resource_spec import _SPEC_CACHE, resource_spec
 from panel.io.resources import (
     CDN_DIST, CDN_ROOT, JS_VERSION, Bundle, Resources, set_resource_mode,
 )
 from panel.layout import Column
-from panel.models.echarts import ECharts
-from panel.models.perspective import Perspective
 from panel.models.tabulator import TABULATOR_VERSION, DataTabulator
 from panel.pane import DataFrame, Str
 from panel.widgets import TextEditor
@@ -165,24 +164,24 @@ def test_require_components_only_includes_active_panel_extensions(monkeypatch):
     """Classic notebook RequireJS setup must not load inactive extensions."""
     from bokeh.core.has_props import _default_resolver
 
-    monkeypatch.setattr(panel_extension, '_loaded_extensions', ['echarts'])
+    monkeypatch.setattr(panel_extension, '_loaded_extensions', ['tabulator'])
     # model_class_reverse_map is derived from Bokeh's resolver rather than being
     # a plain dict, so registering has to go through the resolver. The autouse
     # module_cleanup fixture unregisters Panel's models before every test and
     # they are only registered when their class is defined, which has already
     # happened, so re-registering here is what puts them back.
     monkeypatch.setitem(
-        _default_resolver._known_models, 'panel.models.echarts.ECharts', ECharts
+        _default_resolver._known_models, 'panel.models.tabulator.DataTabulator', DataTabulator
     )
     monkeypatch.setitem(
-        _default_resolver._known_models, 'panel.models.perspective.Perspective', Perspective
+        _default_resolver._known_models, 'panel.models.tabulator.DataTabulator', DataTabulator
     )
 
     configs, requirements, *_ = require_components()
 
-    assert 'echarts' in requirements
-    assert not any(name.startswith('perspective') for name in requirements)
-    assert any('echarts' in config['paths'] for config in configs)
+    assert 'tabulator' in requirements
+    assert not any(name.startswith(('echarts', 'perspective')) for name in requirements)
+    assert any('tabulator' in config['paths'] for config in configs)
 
 
 def _tabulator_require(monkeypatch, mode, notebook):
@@ -569,10 +568,13 @@ def test_notebook_esm_bundle_uses_jupyter_extension_endpoint(
 
     class BundledComponent(JSComponent):
         _bundle = bundle
+        _esm_externals = ['external']
+        _importmap = {'imports': {'external': '/external.js'}}
 
     with config.set(inline=False):
         model = BundledComponent().get_root(document, comm)
 
+    assert model.importmap == BundledComponent._importmap
     url = '/panel-preview/static/extensions/panel-test-ext/test.bundle'
     assert model.bundle == 'url'
     assert model.esm == f'{url}.js'
@@ -630,3 +632,14 @@ def test_notebook_component_css_uses_jupyter_extension_endpoint(nb_loaded, noteb
 
     assert urls
     assert all(url.startswith('/panel-preview/static/extensions/panel/') for url in urls)
+
+
+def test_render_mimebundle_without_comm():
+    # HoloViews renders HTML components without a comm
+    model, doc = Div(text='<b>Hello</b>'), Document()
+
+    data, _ = render_mimebundle(model, doc, None)
+
+    assert 'text/html' in data
+    # Without a comm there is nothing to push held patches to
+    assert not hasattr(doc, '_panel_notebook_patches')

@@ -207,12 +207,39 @@ def test_accordion_clone_drops_out_of_range_active():
     assert accordion.clone(('A', 1), active=[0]).active == [0]
 
 
+def test_accordion_replace_objects_with_repeated_child():
+    child = pn.Spacer()
+    others = [pn.Spacer() for _ in range(50)]
+    accordion = Accordion(('', child), ('Other', child), *others, active=[1])
+
+    accordion.objects = [child, pn.Spacer(name='New'), child, *others]
+
+    assert accordion.labels[:3] == ('', 'New', '')
+    assert accordion.active == [1]
+
+
 def test_accordion_labels():
     accordion = Accordion(('A', Div()), ('B', Div()))
     assert accordion.labels == ('A', 'B')
 
     accordion[0] = ('C', Div())
     assert accordion.labels == ('C', 'B')
+
+
+def test_accordion_relabel_bound_objects(document):
+    toggle = pn.widgets.Checkbox()
+    items = pn.bind(lambda checked: [('B', 'b'), ('C', 'c')] if checked else [('A', 'a')], toggle)
+    accordion = Accordion(objects=items)
+    model = accordion.get_root(document)
+    card = model.children[0]
+    accordion.labels = ['X']
+    assert model.children[0] is card
+    assert 'X' in card.children[0].children[0].text
+    toggle.value = True
+    assert accordion.labels == ('B', 'C')
+    assert len(model.children) == 2
+    for title, card in zip(accordion.labels, model.children, strict=True):
+        assert title in card.children[0].children[0].text
 
 
 def test_accordion_set_labels(document, comm):
@@ -224,3 +251,18 @@ def test_accordion_set_labels(document, comm):
     assert accordion.labels == ('X', 'Y')
     titles = [card.children[0].children[0].text for card in model.children]
     assert ['X' in titles[0], 'Y' in titles[1]] == [True, True]
+
+
+def test_accordion_set_card_collapsed_toggle_after_replacing_object(document, comm, accordion):
+    accordion.toggle = True
+    accordion.get_root(document, comm=comm)
+
+    accordion[0] = ('Tab1', Div())
+
+    cards = {card.title: card for card in accordion._panels.values()}
+
+    cards['Tab2'].collapsed = False
+    assert accordion.active == [1]
+
+    cards['Tab1'].collapsed = False
+    assert accordion.active == [0]

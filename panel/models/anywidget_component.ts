@@ -1,6 +1,7 @@
 import type * as p from "@bokehjs/core/properties"
 import type {Transform} from "sucrase"
 
+import {discard_if_removed} from "./layout"
 import {ReactiveESM, ReactiveESMView} from "./reactive_esm"
 
 class AnyWidgetModelAdapter {
@@ -106,32 +107,25 @@ class AnyWidgetAdapter extends AnyWidgetModelAdapter {
   }
 
   get_child(name: any): HTMLElement | HTMLElement[] | undefined {
-    const child_model = this.model.data[name]
-    if (Array.isArray(child_model)) {
-      const subchildren = []
-      for (const subchild of child_model) {
-        const subview = this.view.get_child_view(subchild)
-        if (subview) {
-          subchildren.push(subview.el)
-        }
-      }
-      return subchildren
-    } else {
-      return this.view.get_child_view(child_model)?.el
-    }
+    const children = this.view.model_proxy.get_child(name)
+    return Array.isArray(children) ? children.filter((el) => el != null) : children
   }
-
 }
 
 function render_anywidget(view: AnyWidgetComponentView): void {
   if (view.is_destroyed) {
     return
   }
-  const out = Promise.resolve(view.render_fn!({
-    view, model: view.adapter, data: view.model.data, el: view.container,
-  }) || null)
-  view.destroyer = out
-  out.then(() => view.after_rendered())
+  const props = {view, model: view.adapter, data: view.model.data, el: view.container}
+  const rendering = view._rendering = new Promise<any>((resolve) => resolve(view.render_fn!(props))).then((cleanup) => {
+    const destroy = async () => typeof cleanup === "function" && cleanup(props)
+    if (view.is_destroyed || rendering !== view._rendering) {
+      return void destroy()
+    }
+    view._rendering = null
+    view.destroyer = () => { view.destroyer = null; void destroy() }
+    view.after_rendered()
+  })
 }
 
 const ANYWIDGET_RENDER_MODULE = Promise.resolve({default: {render: render_anywidget}})
@@ -139,17 +133,45 @@ const ANYWIDGET_RENDER_MODULE = Promise.resolve({default: {render: render_anywid
 export class AnyWidgetComponentView extends ReactiveESMView {
   declare model: AnyWidgetComponent
   adapter: AnyWidgetAdapter
-  destroyer: Promise<((props: any) => void) | null>
+  destroyer: (() => void) | null = null
+  _rendering: Promise<void> | null = null
+  _changed_children: string[] = []
 
   override initialize(): void {
     super.initialize()
     this.adapter = new AnyWidgetAdapter(this)
+    for (const child of this.model.children) {
+      this.connect(this.model.data.properties[child].change, () => this._changed_children.push(child))
+    }
+  }
+
+  override render_esm(): void {
+    this._rendering = null
+    this._event_handlers = []
+    this.destroyer?.()
+    super.render_esm()
   }
 
   override remove(): void {
     super.remove()
-    if (this.destroyer) {
-      this.destroyer.then((d: any) => d({model: this.adapter, el: this.container}))
+    this.destroyer?.()
+  }
+
+  protected override async _update_children_pass(): Promise<void> {
+    const {length} = this._changed_children
+    // A change that arrives during the build has a pass of its own.
+    if (discard_if_removed(this, await this.build_child_views()) || this._changed_children.length > length) {
+      return
+    }
+    const changed = this._changed_children.splice(0)
+    const watchers = changed.flatMap((child) => this.model._esm_watchers.get(child) ?? [])
+    watchers.filter(({view}) => view === this).forEach(({orig}) => void (async () => orig())())
+    // Renders share the container, so they must not overlap.
+    await this._rendering?.catch(() => {})
+    if (changed.some((child) => this.accessed_children.includes(child))) {
+      this.destroyer?.()
+      this._stale_children = true
+      await super._update_children_pass()
     }
   }
 
@@ -173,6 +195,15 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   constructor(attrs?: Partial<AnyWidgetComponent.Attrs>) {
     super(attrs)
+  }
+
+  override watch(view: ReactiveESMView | null, prop: string, cb: any, force: boolean = false): void {
+    super.watch(view, prop, cb, force)
+    if (view != null && this.children.includes(prop)) {
+      // The view calls child handlers itself, before the next render cleans up their elements.
+      const watcher = this._esm_watchers.get(prop)!.at(-1)!
+      watcher.signal.disconnect(watcher.cb)
+    }
   }
 
   protected override _render_module(): Promise<any> {

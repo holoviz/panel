@@ -140,7 +140,6 @@ def _auth0_login(page, user, password):
     expect(password_input).not_to_have_value('')
     page.get_by_role("button", name="Continue", exact=True).click(force=True)
 
-@pytest.mark.internet
 @linux_only
 @pytest.mark.parametrize('prefix', ['', 'prefix'])
 def test_basic_auth(py_file, page, prefix):
@@ -163,7 +162,6 @@ def test_basic_auth(py_file, page, prefix):
 
         expect(page.locator('.markdown')).to_have_text('test_user', timeout=10000)
 
-@pytest.mark.internet
 @linux_only
 @pytest.mark.parametrize('prefix', ['', 'prefix'])
 def test_basic_auth_via_proxy(py_file, page, prefix, reverse_proxy):
@@ -233,7 +231,30 @@ def test_generic_oauth_via_prefix_stripping_proxy(py_file, page, server, root_pa
     assert not [(code, uri) for code, uri in proxy['requests'] if code >= 400]
 
 
-@linux_only
+@pytest.mark.parametrize('server', ['tornado', 'fastapi'])
+def test_generic_oauth_via_path_remapping_proxy(py_file, page, server):
+    write_file(USER_APP, py_file.file)
+    app_name = os.path.basename(py_file.name)[:-3]
+
+    with proxied_oauth_provider(path_map={'sales,2026': app_name}) as proxy:
+        base = f"http://localhost:{proxy['port']}/proxy"
+        cmd = [
+            *_generic_oauth_args(proxy), '--server', server, '--use-xheaders',
+            '--use-forwarded-uri', '--cookie-path', '/proxy', py_file.name,
+        ]
+        with run_panel_serve(cmd) as process:
+            proxy['upstream'] = wait_for_port(process.stdout)
+            page.goto(f'{base}/sales,2026?x=1')
+
+            expect(page.locator('.markdown')).to_have_text(proxy['user'], timeout=10000)
+            expect(page).to_have_url(f'{base}/sales,2026?x=1')
+            assert [c['path'] for c in page.context.cookies() if c['name'] == 'user'] == ['/proxy']
+            assert proxy['websockets'] == ['/proxy/sales,2026/ws']
+            assert proxy['redirect_uris'] == [base]
+
+    assert not [(code, uri) for code, uri in proxy['requests'] if code >= 400]
+
+
 @linux_only
 def test_generic_oauth_with_root_path_accessed_directly(py_file, page):
     # Mirrors test_auth0_oauth_via_proxy, which opens the app on the port
@@ -444,7 +465,6 @@ def test_auth0_oauth_via_proxy(py_file, page):
 
             expect(page.locator('.markdown')).to_have_text(auth0_user, timeout=10000)
 
-@pytest.mark.internet
 @linux_only
 @pytest.mark.parametrize('logout_template', [None, (pathlib.Path(__file__).parent / 'logout.html').absolute()])
 def test_basic_auth_logout(py_file, page, logout_template):
@@ -479,7 +499,6 @@ def test_basic_auth_logout(py_file, page, logout_template):
         assert 'id_token' not in cookies
 
 
-@pytest.mark.internet
 @linux_only
 @pytest.mark.parametrize('logout_template', [None, (pathlib.Path(__file__).parent / 'logout.html').absolute()])
 def test_basic_auth_logout_via_proxy(py_file, page, logout_template, reverse_proxy):
@@ -519,7 +538,6 @@ def test_basic_auth_logout_via_proxy(py_file, page, logout_template, reverse_pro
         assert 'id_token' not in cookies
 
 
-@pytest.mark.internet
 @linux_only
 def test_authorize_callback_redirect(page):
 
@@ -557,7 +575,6 @@ def test_authorize_callback_redirect(page):
         expect(page.locator(".markdown").locator("div")).to_have_text('Page B\n')
 
 
-@pytest.mark.internet
 @linux_only
 def test_global_authorize_callback(page):
     users, sessions = [], []

@@ -219,3 +219,47 @@ def test_kill_all_servers_stops_uvicorn_server():
     finally:
         for asgi in list(state._server_config):
             state._server_config.pop(asgi, None)
+
+
+@pytest.mark.parametrize('server_implementation', ['fastapi'], indirect=True)
+def test_serve_and_wait_bounds_uvicorn_shutdown(server_implementation):
+    """
+    uvicorn waits indefinitely for running requests to finish before it
+    shuts down, so a request that never completes would hang the teardown
+    of a test serving a threaded app.
+    """
+    pytest.importorskip('uvicorn', minversion='0.24')
+    import asyncio
+    import socket
+    import threading
+
+    from panel.tests.util import UVICORN_SHUTDOWN_TIMEOUT, serve_and_wait
+
+    started, release = threading.Event(), threading.Event()
+
+    async def hang():
+        started.set()
+        while not release.is_set():
+            await asyncio.sleep(0.05)
+
+    server_id = 'bounded-shutdown'
+    serve_and_wait({'/app': markdown_app}, server_id=server_id)
+    uv_server = state._servers[server_id][0]
+    thread = state._threads[server_id]
+    uv_server.config.app.add_api_route('/hang', hang)
+    client = socket.create_connection(('127.0.0.1', uv_server.port))
+    stopper = threading.Thread(target=thread.stop, daemon=True)
+    try:
+        client.sendall(b'GET /hang HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+        assert started.wait(10)
+        stopper.start()
+        stopper.join(UVICORN_SHUTDOWN_TIMEOUT * 3)
+        assert not thread.is_alive()
+    finally:
+        release.set()
+        client.close()
+        if stopper.is_alive():
+            stopper.join(10)
+        thread.join(10)
+        for asgi in list(state._server_config):
+            state._server_config.pop(asgi, None)

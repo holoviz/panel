@@ -7,6 +7,8 @@ import threading
 import typing as t
 import weakref
 
+from contextvars import Context
+
 from tornado.ioloop import IOLoop
 
 from .state import state
@@ -63,7 +65,9 @@ class StoppableThread(threading.Thread):
     def start(self) -> None:
         _register_exit_hook()
         _started_threads.add(self)
-        super().start()
+        # Threads inherit the caller's context on free-threaded builds
+        # (sys.flags.thread_inherit_context), a server must not.
+        Context().run(super().start)
 
     def run(self) -> None:
         if hasattr(self, '_target'):
@@ -88,6 +92,8 @@ class StoppableThread(threading.Thread):
             if self._owns_loop and self.asyncio_loop and not self.asyncio_loop.is_closed():
                 try:
                     self._cancel_pending_tasks()
+                    # loop.close() discards connection_lost callbacks queued during shutdown.
+                    self.asyncio_loop.run_until_complete(asyncio.sleep(0))
                 except Exception:
                     logger.debug('Could not drain pending tasks', exc_info=True)
                 try:

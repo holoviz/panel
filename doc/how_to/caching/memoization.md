@@ -13,6 +13,8 @@ If you've ever used the Python `@lru_cache` decorator, you will be familiar with
 The `pn.cache` decorator can easily be combined with the different Panel APIs, including `pn.bind` and `pn.depends`, providing a powerful way to speed up your applications.
 
 ```python
+import panel as pn
+
 @pn.cache(max_items=10, policy='LRU')
 def load_data(path):
     return ... # Load some data
@@ -142,7 +144,11 @@ pn.config.cache_path = './cache3'
 
 ## Clearing the Cache
 
-Once a function has been decorated with `pn.cache`, you can easily clear the cache by calling `.clear()` on that function, e.g., in the example above, you could call `load_data.clear()`. If you want to clear all caches, you may also call `pn.state.clear_caches()`.
+Call `load_data.clear()` to clear the results cached by `load_data`. By default, all sessions share those results.
+
+With `per_session=True`, `load_data.clear()` clears only the current document's results. If you call it without a current document, for example from a background thread, it clears only results cached without a document.
+
+To clear the results of **all** functions decorated with `pn.cache` across all sessions in the current process, call `pn.state.clear_caches()`.
 
 ## Per-session Caching
 
@@ -152,7 +158,7 @@ By default, any functions decorated or wrapped with `pn.cache` will use a global
 
 `pn.cache` looks up a result by hashing the arguments of the call, so the cost of a cache hit scales with the size of the arguments: hashing a million row DataFrame takes tens of milliseconds on every call, whether it hits or misses. Three consequences are worth knowing about.
 
-**Large inputs are hashed approximately.** DataFrames and Series with 100,000 or more rows, and arrays with 100,000 or more elements, are hashed from a fixed pseudo-random sample of 100,000 rows rather than from all of the data. A difference confined to the rows that were not sampled is therefore invisible, and the call returns the result cached for the earlier input. Set `approximate=False` to hash all of the data instead, at the cost of a full pass over it on every call:
+**Large inputs are hashed approximately.** DataFrames, Series and PyArrow tables with 100,000 or more rows, and arrays with 100,000 or more elements, are hashed from a fixed pseudo-random sample of 100,000 rows rather than from all of the data. A difference confined to the rows that were not sampled is therefore invisible, and the call returns the result cached for the earlier input. Set `approximate=False` to hash all of the data instead, at the cost of a full pass over it on every call:
 
 ```python
 @pn.cache(approximate=False)
@@ -177,11 +183,11 @@ def process(df):
 def load_data(path):
     return pd.read_csv(path)
 
-df = load_data('data.csv')
+df = load_data(DATASETS['Penguins'])
 df['new'] = 1        # this column is now in the cached result
 ```
 
-Treat cached results as read-only, and copy them if you need to modify them, e.g. `load_data('data.csv').copy()`.
+Treat cached results as read-only, and copy them if you need to modify them, e.g. `load_data(DATASETS['Penguins']).copy()`.
 
 ## Related Resources
 

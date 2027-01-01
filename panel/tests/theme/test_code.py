@@ -4,8 +4,8 @@ import re
 import pytest
 
 from panel.theme.code import (
-    CODE_TOKENS, PANEL_DARK, PANEL_LIGHT, code_theme_css, code_theme_palettes,
-    pygments_palette, resolve_palette, token_variable,
+    CODE_TOKENS, PANEL_DARK, PANEL_LIGHT, _code_theme_css, code_theme_css,
+    code_theme_palettes, pygments_palette, resolve_palette, token_variable,
 )
 
 CSS = pathlib.Path(__file__).parents[2] / 'theme' / 'css'
@@ -91,6 +91,17 @@ def test_pygments_palette_follows_pygments_styles():
         color = style.style_for_token(string_to_tokentype(token))['color']
         if color and token != 'Error':
             assert palette[token_variable(token)] == f'#{color}', token
+
+
+def test_pygments_palette_returns_a_copy():
+    pytest.importorskip('pygments')
+    palette = pygments_palette('monokai')
+    keyword = palette['keyword']
+    palette['keyword'] = '#123456'
+
+    _code_theme_css.cache_clear()
+    assert _declarations(code_theme_css('monokai'))['keyword'] == keyword
+    assert pygments_palette('monokai')['keyword'] == keyword
 
 
 def test_code_theme_css_default_is_empty():

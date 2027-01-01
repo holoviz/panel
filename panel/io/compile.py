@@ -17,7 +17,10 @@ from contextlib import contextmanager
 
 from bokeh.application.handlers.code_runner import CodeRunner
 
-from ..custom import ReactComponent, ReactiveESM
+from ..custom import (
+    _IMPORTMAP_HEADER, ReactComponent, ReactiveESM, _BundledJSComponent,
+    _external_importmap, _is_external,
+)
 
 if t.TYPE_CHECKING:
     from ..custom import ExportSpec
@@ -100,8 +103,20 @@ def esbuild(components, file_loaders, minify, verbose, out):
         extra_args.append('--log-level=debug')
     if any(issubclass(c, ReactComponent) for c in components):
         extra_args.append('--loader:.js=jsx')
-    if file_loaders:
-        extra_args+= [f'--loader:.{loader}=file' for loader in file_loaders]
+    loaders = set(file_loaders or [])
+    bundled = [c for c in components if issubclass(c, _BundledJSComponent)]
+    isolated = {name for c in bundled for name in c._bundle_globals}
+    if isolated:
+        extra_args.append('--banner:js=const __panel_globals = {};')
+        extra_args.extend(f'--define:globalThis.{name}=__panel_globals.{name}' for name in sorted(isolated))
+    assets = [name for c in bundled for name in c._bundle_files]
+    if assets:
+        # Inline exports look up the same files by name after the build.
+        extra_args.append('--asset-names=[name]')
+        # A file loader for a source extension would also replace the entry point.
+        suffixes = {pathlib.Path(name).suffix[1:] for name in assets}
+        loaders.update(suffixes - {'', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'css', 'json'})
+    extra_args += [f'--loader:.{loader}=file' for loader in sorted(loaders)]
     if minify:
         extra_args.append('--minify')
     if out:
@@ -110,11 +125,18 @@ def esbuild(components, file_loaders, minify, verbose, out):
     if verbose:
         print(f"Running command: {' '.join(build_cmd)}\n")  # noqa
     result = subprocess.run(build_cmd+['--color=true'], check=True, capture_output=True, text=True)
-    if result.stderr:
-        if 'Done in' in result.stderr:
-            print(result.stderr)  # noqa
-            return result.stderr
+    if result.stderr and 'Done in' not in result.stderr:
         raise BuildError(f"esbuild errored with:\n{result.stderr}")  # noqa
+    if len(components) > 1 and (importmap := _external_importmap(components)):
+        # Keep import map URLs out of the Windows command shell.
+        header = f'{_IMPORTMAP_HEADER}{json.dumps(importmap)}\n'
+        if not out:
+            return header + result.stdout
+        bundle = pathlib.Path(out)
+        bundle.write_bytes(header.encode() + bundle.read_bytes())
+    if result.stderr:
+        print(result.stderr)  # noqa
+        return result.stderr
     return result.stdout
 
 
@@ -313,7 +335,7 @@ def packages_from_importmap(
     """
     dependencies, replacements = {}, {}
     for key, url in imports.items():
-        if externals and key in externals:
+        if externals and _is_external(key, externals):
             continue
         match = _ESM_URL_RE.search(url)
         if not match:
@@ -353,6 +375,9 @@ def extract_dependencies(component: type[ReactiveESM]) -> tuple[str, dict[str, t
     )
     esm, packages = packages_from_code(esm)
     dependencies.update(packages)
+    if issubclass(component, _BundledJSComponent):
+        # Panel ships licenses for the exact versions in its import maps.
+        dependencies = {name: version.removeprefix('^') for name, version in dependencies.items()}
     return esm, dependencies
 
 
@@ -499,7 +524,7 @@ def compile_components(
 
     Returns
     -------
-    Returns the compiled bundle or None if outfile is provided.
+    The compiled bundle, 0 if outfile is provided or None if the build failed.
     """
     if skip_npm and not (build_dir and (pathlib.Path(build_dir) / 'node_modules').is_dir()):
         raise RuntimeError(
@@ -529,10 +554,16 @@ def compile_components(
                 print(f"An error occurred while running npm install:\n{RED}{e.stderr}{RESET}")  # noqa
                 return None
 
+        if out:
+            for prepare in dict.fromkeys(getattr(c, '_prepare_bundle', None) for c in components):
+                if prepare:
+                    prepare(out_dir / 'node_modules', pathlib.Path(out).parent)
+
         try:
             ret = esbuild(components, file_loaders, minify, verbose, out)
         except BuildError as e:
             print(str(e))  # noqa
+            return None
         except subprocess.CalledProcessError as e:
             print(f"An error occurred while running esbuild: {e.stderr}")  # noqa
             return None

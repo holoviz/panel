@@ -1,4 +1,7 @@
+import {UserEvent, event, server_event} from "@bokehjs/core/bokeh_events"
 import type * as p from "@bokehjs/core/properties"
+import {Signal} from "@bokehjs/core/signaling"
+import {assert} from "@bokehjs/core/util/assert"
 import {div} from "@bokehjs/core/dom"
 import type {StyleSheetLike} from "@bokehjs/core/dom"
 import {HTMLBox, HTMLBoxView} from "./layout"
@@ -10,6 +13,24 @@ declare const ace: typeof AceCode
 import {ID} from "./util"
 
 import ace_css from "styles/models/ace.css"
+
+const identifier = /[a-zA-Z_0-9$\u00A2-\u2000\u2070-\uFFFF]/
+const word = new RegExp(`^${identifier.source}+$`)
+
+type Position = [number, number]
+type Completion = {value: string, meta?: string}
+type Command =
+  | {command: "focus"}
+  | {command: "replace", text: string, start: Position | null, end: Position | null}
+  | {command: "complete", request: string, items: Completion[]}
+
+@server_event("ace_command")
+class AceCommand extends UserEvent {
+  declare readonly values: {data: Command}
+}
+
+@event("ace_event")
+class AceEvent extends UserEvent {}
 
 type Marker = {
   start_row: number
@@ -28,36 +49,61 @@ declare type ModeList = {
 export class AcePlotView extends HTMLBoxView {
   declare model: AcePlot
 
-  protected _editor: Ace.Editor
-  protected _langTools: unknown
+  protected _ace_editor: Ace.Editor | null = null
+  protected _langTools: {keyWordCompleter: Ace.Completer}
+  protected _default_completers: Ace.Completer[]
+  protected _pending?: {request: string, prefix: string, callback: Ace.CompleterCallback}
+  protected _editing = false
   protected _modelist: ModeList
   protected _container: HTMLDivElement
   protected _marker_ids: number[] = []
   protected _gutter_marks: [number, string][] = []
 
+  protected get _editor(): Ace.Editor {
+    assert(this._ace_editor != null, "the editor is only available once the view rendered")
+    return this._ace_editor
+  }
+
   override connect_signals(): void {
     super.connect_signals()
 
     const {code, theme, language, filename, print_margin, annotations, markers, soft_tabs, indent, readonly, keyboard_accessible, soft_wrap} = this.model.properties
-    this.on_change(code, () => this._update_code_from_model())
-    this.on_change(theme, () => this._update_theme())
-    this.on_change(language, () => this._update_language())
-    this.on_change(filename, () => this._update_filename())
-    this.on_change(print_margin, () => this._update_print_margin())
-    this.on_change(annotations, () => this._add_annotations())
-    this.on_change(markers, () => this._update_markers())
-    this.on_change(indent, () => this._editor.setOptions({tabSize: this.model.indent}))
-    this.on_change(soft_tabs, () => this._editor.setOptions({useSoftTabs: this.model.soft_tabs}))
-    this.on_change(keyboard_accessible, () => this._editor.setOptions({enableKeyboardAccessibility: this.model.keyboard_accessible}))
-    this.on_change(soft_wrap, () => this._editor.setOptions({wrap: this.model.soft_wrap}))
-    this.on_change(readonly, () => this._update_readonly())
+    const {cursor, completions, run_key, format_key} = this.model.properties
+    // A view that was built but never rendered has no editor to update.
+    const rendered = <T extends unknown[]>(fn: (...args: T) => void) => (...args: T) => {
+      if (this._ace_editor != null) {
+        fn(...args)
+      }
+    }
+    this.connect(this.model.command, rendered((data: Command) => this._command(data)))
+    this.on_change(cursor, rendered(() => this._update_cursor()))
+    this.on_change(completions, rendered(() => this._update_completions()))
+    this.on_change([run_key, format_key, this.model.properties.on_keyup], rendered(() => this._update_shortcuts()))
+    this.on_change(code, rendered(() => this._update_code_from_model()))
+    this.on_change(theme, rendered(() => this._update_theme()))
+    this.on_change(language, rendered(() => this._update_language()))
+    this.on_change(filename, rendered(() => this._update_filename()))
+    this.on_change(print_margin, rendered(() => this._update_print_margin()))
+    this.on_change(annotations, rendered(() => this._add_annotations()))
+    this.on_change(markers, rendered(() => this._update_markers()))
+    this.on_change(indent, rendered(() => this._editor.setOptions({tabSize: this.model.indent})))
+    this.on_change(soft_tabs, rendered(() => this._editor.setOptions({useSoftTabs: this.model.soft_tabs})))
+    this.on_change(keyboard_accessible, rendered(() => this._editor.setOptions({enableKeyboardAccessibility: this.model.keyboard_accessible})))
+    this.on_change(soft_wrap, rendered(() => this._editor.setOptions({wrap: this.model.soft_wrap})))
+    this.on_change(readonly, rendered(() => this._update_readonly()))
   }
 
   override stylesheets(): StyleSheetLike[] {
     return [...super.stylesheets(), ace_css]
   }
 
+  override remove(): void {
+    this._ace_editor?.destroy()
+    super.remove()
+  }
+
   override render(): void {
+    this._ace_editor?.destroy()
     super.render()
 
     this._container = div({
@@ -78,7 +124,7 @@ export class AcePlotView extends HTMLBoxView {
       }
     })
     this._container.textContent = this.model.code
-    this._editor = ace.edit(this._container)
+    this._ace_editor = ace.edit(this._container)
     this._editor.renderer.attachToShadowRoot()
     this._langTools = (ace as any).require("ace/ext/language_tools")
     this._modelist = (ace as any).require("ace/ext/modelist")
@@ -91,6 +137,8 @@ export class AcePlotView extends HTMLBoxView {
       enableSnippets: true,
       fontFamily: "monospace", //hack for cursor position
     })
+    this._default_completers = this._editor.completers
+    this._update_completions()
     this._update_theme()
     this._update_filename()
     this._update_language()
@@ -99,50 +147,215 @@ export class AcePlotView extends HTMLBoxView {
     this._gutter_marks = []
     this._update_markers()
     this._editor.setShowPrintMargin(this.model.print_margin)
-    const {on_keyup} = this.model
+    this._update_cursor()
+    this._editor.selection.on("changeCursor", () => this._sync_cursor())
     this._editor.on("change", () => {
-      // code_input must reach the server before code: the server copies
-      // value into value_input, so a trailing code_input could overwrite
-      // a newer value_input set from Python.
-      this._update_code_input_from_editor()
-      if (on_keyup) {
-        this._update_code_from_editor()
+      if (!this._editing) {
+        this._sync_code(this.model.on_keyup)
       }
     })
-    if (!on_keyup) {
-      this._editor.on("blur", () => this._update_code_from_editor())
-      this._editor.commands.addCommand({
+    this._editor.on("blur", () => {
+      if (!this.model.on_keyup) {
+        this._sync_code(true)
+      }
+    })
+    this._update_shortcuts()
+  }
+
+  _update_shortcuts(): void {
+    const {commands} = this._editor
+    commands.removeCommand("updateCodeFromEditor")
+    if (!this.model.on_keyup) {
+      commands.addCommand({
         name: "updateCodeFromEditor",
         bindKey: {win: "Ctrl-Enter", mac: "Command-Enter"},
-        exec: () => {
-          this._update_code_from_editor()
-        },
+        exec: () => this._sync_code(true),
       })
+    }
+    for (const action of ["run", "format"] as const) {
+      const name = `panel-${action}`
+      const bindKey = this.model[`${action}_key`]
+      commands.removeCommand(name)
+      if (bindKey != null && bindKey !== "") {
+        commands.addCommand({
+          name, bindKey,
+          exec: () => {
+            this._editor.completer?.detach()
+            this._sync_code(true)
+            this.model.trigger_event(new AceEvent({data: {action}}))
+          },
+        })
+      }
+    }
+  }
+
+  protected readonly _sync_completion: Ace.execEventHandler = ({command, editor}) => {
+    const completer = editor.completer
+    // An open popup keeps filtering from its original start, even across operators.
+    if (command.name === "insertstring" && !identifier.test(editor.session.getPrecedingCharacter())) {
+      completer?.detach()
+    } else if (completer?.activated === true && command.readOnly === true && !this._in_word(completer.base)) {
+      // Moving or selecting past the word must not restart completion on another one.
+      completer.detach()
+    } else if (completer?.activated === true && completer.changeTimer.isPending()) {
+      // Ace refilters the popup on a timer, which queued key events run
+      // before, so Enter could insert the match over a stale prefix.
+      completer.changeTimer.cancel()
+      if (completer.completions == null) {
+        // Before the first results arrive the timer would gather again on a
+        // new anchor and never show the popup. The pending request shows it
+        // and asks again if the prefix has moved on.
+        return
+      }
+      const {completions} = completer
+      const pending = this._pending != null
+      completer.updateCompletions(true)
+      // When the keywords run out Python may still match, but a sole exact
+      // match also closes the popup and must stay closed so Enter starts a
+      // new line and an accepted match is not reopened.
+      if (pending && completions.filtered.length === 0) {
+        this._restart_completion()
+      }
+    }
+  }
+
+  // Ace only handles Escape once the popup is open, so a completion still
+  // waiting for Python would open after it.
+  protected readonly _escape_completion = {
+    handleKeyboard: (_data: unknown, hashId: number, keyString: string) => {
+      const {completer} = this._editor
+      if (hashId === 0 && keyString === "esc" && completer?.activated === true) {
+        completer.detach()
+      }
+    },
+  }
+
+  _update_completions(): void {
+    const {completions} = this.model
+    this._editor.commands.off("afterExec", this._sync_completion)
+    this._editor.keyBinding.removeKeyboardHandler(this._escape_completion)
+    this._editor.completer?.detach()
+    this._pending = undefined
+    this._editor.setOptions({enableLiveAutocompletion: completions != null})
+    if (completions == null) {
+      this._editor.completers = this._default_completers
+      return
+    }
+    this._editor.commands.on("afterExec", this._sync_completion)
+    this._editor.keyBinding.addKeyboardHandler(this._escape_completion)
+    const words: Ace.Completer = {
+      identifierRegexps: [identifier],
+      getCompletions: (_editor, _session, _position, prefix, callback) => {
+        if (Array.isArray(completions)) {
+          callback(null, completions.map((item) => ({...item, score: 1000})))
+        } else {
+          this._request_completions(prefix, callback)
+        }
+      },
+      cancel: () => { this._pending = undefined },
+    }
+    this._editor.completers = [words, this._langTools.keyWordCompleter]
+  }
+
+  _request_completions(prefix: string, callback: Ace.CompleterCallback): void {
+    const request = ID()
+    this._pending = {request, prefix, callback}
+    this.model.trigger_event(new AceEvent({data: {action: "complete", prefix, request}}))
+  }
+
+  _in_word(base: Ace.Point): boolean {
+    const editor = this._editor
+    const current = editor.session.getTextRange({start: base, end: editor.getCursorPosition()})
+    return current === "" || word.test(current)
+  }
+
+  _restart_completion(): void {
+    const editor = this._editor
+    const completer = editor.completer!
+    if (identifier.test(editor.session.getPrecedingCharacter()) && "showPopup" in completer) {
+      completer.showPopup(editor)
+    } else {
+      completer.detach()
+    }
+  }
+
+  _command(data: Command): void {
+    const editor = this._editor
+    if (data.command === "focus") {
+      editor.focus()
+      editor.renderer.scrollCursorIntoView()
+    } else if (data.command === "complete") {
+      if (this._pending?.request !== data.request) {
+        return
+      }
+      const {prefix, callback} = this._pending
+      this._pending = undefined
+      const {base} = editor.completer!
+      const current = editor.session.getTextRange({start: base, end: editor.getCursorPosition()})
+      if (current === prefix) {
+        callback(null, data.items.map((item) => ({...item, score: 1000})))
+      } else if (word.test(current)) {
+        this._request_completions(current, callback)
+      } else {
+        // Indenting or pasting moved the cursor past the anchored word.
+        this._restart_completion()
+      }
+    } else {
+      this._replace(data.text, data.start, data.end)
+    }
+  }
+
+  _replace(text: string, start: Position | null, end: Position | null): void {
+    const {session} = this._editor
+    const last = session.getLength() - 1
+    const [row, column] = start ?? [0, 0]
+    const [end_row, end_column] = end ?? [last, session.getLine(last).length]
+    const range = new ace.Range(row, column, end_row, end_column)
+    this._edit(() => {
+      session.markUndoGroup()
+      session.replace(range, text)
+      session.markUndoGroup()
+    }, start == null)
+    this._sync_code(true)
+  }
+
+  _edit(edit: () => void, preserve_cursor: boolean): void {
+    const cursor = this._editor.getCursorPosition()
+    // Ace emits separate changes for removal and insertion.
+    this._editing = true
+    try {
+      edit()
+      this._editor.clearSelection()
+      if (preserve_cursor) {
+        this._editor.moveCursorToPosition(cursor)
+      }
+    } finally {
+      this._editing = false
+    }
+    this._sync_cursor()
+  }
+
+  _sync_cursor(): void {
+    if (!this._editing) {
+      const {row, column} = this._editor.getCursorPosition()
+      this.model.cursor = [row, column]
+    }
+  }
+
+  _update_cursor(): void {
+    const [row, column] = this.model.cursor
+    const pos = this._editor.getCursorPosition()
+    if (row !== pos.row || column !== pos.column) {
+      this._editor.gotoLine(row + 1, column, false)
+      this._sync_cursor()
     }
   }
 
   _update_code_from_model(): void {
-    if (this._editor && this._editor.getValue() != this.model.code) {
-      // Save the current cursor position
-      const cursorPosition = this._editor.getCursorPosition()
+    if (this._editor.getValue() != this.model.code) {
       const scrollTop = this._editor.session.getScrollTop()
       const scrollLeft = this._editor.session.getScrollLeft()
-
-      // Update the value without selecting all text
-      // The second parameter (-1) keeps cursor where it is
-      this._editor.setValue(this.model.code, -1)
-
-      // Restore cursor position only if it's valid in the new content
-      const newRowCount = this._editor.session.getLength()
-      if (cursorPosition.row < newRowCount) {
-        const newRowLength = this._editor.session.getLine(cursorPosition.row).length
-        const newColumn = Math.min(cursorPosition.column, newRowLength)
-        this._editor.moveCursorToPosition({row: cursorPosition.row, column: newColumn})
-      } else {
-        // If the cursor was beyond the new document length, move to end
-        this._editor.moveCursorToPosition({row: newRowCount - 1, column: this._editor.session.getLine(newRowCount - 1).length})
-      }
-      this._editor.clearSelection()
+      this._edit(() => this._editor.setValue(this.model.code, -1), true)
       this._editor.session.setScrollTop(scrollTop)
       this._editor.session.setScrollLeft(scrollLeft)
     }
@@ -199,22 +412,16 @@ export class AcePlotView extends HTMLBoxView {
     this._editor.setShowPrintMargin(this.model.print_margin)
   }
 
-  _update_code_from_editor(): void {
-    if (this._editor.getValue() !=  this.model.code) {
-      this.model.code = this._editor.getValue()
-    }
-  }
-
-  _update_code_input_from_editor(): void {
-    if (this._editor.getValue() !=  this.model.code_input) {
-      this.model.code_input = this._editor.getValue()
+  _sync_code(commit: boolean): void {
+    const code = this._editor.getValue()
+    // Python copies value into value_input, so send code_input first.
+    this.model.code_input = code
+    if (commit) {
+      this.model.code = code
     }
   }
 
   _update_theme(): void {
-    if (!this._editor) {
-      return
-    }
     if (this.model.theme === "panel") {
       // ace.css, installed in the shadow root, styles the theme, so there
       // is no CSS for Ace to inject.
@@ -268,8 +475,8 @@ export class AcePlotView extends HTMLBoxView {
 
   override after_layout(): void {
     super.after_layout()
-    if (this._editor !== undefined) {
-      this._editor.resize()
+    if (this._ace_editor != null) {
+      this._ace_editor.resize()
       this._update_dark()
     }
   }
@@ -280,6 +487,10 @@ export namespace AcePlot {
   export type Props = HTMLBox.Props & {
     code: p.Property<string>
     code_input: p.Property<string>
+    completions: p.Property<Completion[] | "python" | null>
+    cursor: p.Property<Position>
+    format_key: p.Property<string | null>
+    run_key: p.Property<string | null>
     on_keyup: p.Property<boolean>
     language: p.Property<string>
     markers: p.Property<any[]>
@@ -300,8 +511,11 @@ export interface AcePlot extends AcePlot.Attrs {}
 export class AcePlot extends HTMLBox {
   declare properties: AcePlot.Props
 
-  constructor(attrs?: Partial<AcePlot.Attrs>) {
-    super(attrs)
+  readonly command = new Signal<Command, this>(this, "command")
+
+  override initialize(): void {
+    super.initialize()
+    this.on_event(AceCommand, (event) => this.command.emit(event.values.data))
   }
 
   static override __module__ = "panel.models.ace"
@@ -309,10 +523,14 @@ export class AcePlot extends HTMLBox {
   static {
     this.prototype.default_view = AcePlotView
 
-    this.define<AcePlot.Props>(({Any, Bool, Int, List, Str, Nullable}) => ({
+    this.define<AcePlot.Props>(({Any, Bool, Enum, Int, List, Str, Nullable, Or, Tuple}) => ({
       annotations:  [ List(Any),      []  ],
       code:         [ Str,            ""  ],
       code_input:   [ Str,            ""  ],
+      completions:  [ Nullable(Or(Enum("python"), List(Any))), null ],
+      cursor:       [ Tuple(Int, Int), [0, 0] ],
+      format_key:   [ Nullable(Str), null ],
+      run_key:      [ Nullable(Str), null ],
       filename:     [ Nullable(Str), null ],
       indent:       [ Int,              4 ],
       keyboard_accessible: [ Bool,         false ],

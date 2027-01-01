@@ -81,9 +81,9 @@ nomkl = "*"
 pip = "*"
 # Required
 nh3 = "*"
-bokeh = ">=3.10.0,<3.11.0a0"
+bokeh = ">=3.10.0,<3.12.0a0"
 panel-material-ui = ">=0.16.6,<0.19"
-linkify-it-py = "*"
+linkify-it-py = "<3"
 markdown = "*"
 markdown-it-py = "*"
 mdit-py-plugins = "*"
@@ -103,6 +103,8 @@ install = { cmd = 'python -m pip install --no-deps --disable-pip-version-check -
 # recompiles on every JSX change for the `panel serve --dev` loop.
 build-ui = { cmd = 'panel compile panel.ui --file-loaders woff woff2', description = "Rebuild the panel.ui bundle" }
 watch-ui = { cmd = 'panel compile panel.ui --file-loaders woff woff2 --unminified --watch', description = "Rebuild the panel.ui bundle on every change" }
+# Rebuilds the components in ESM_COMPONENTS, e.g. `build-components vizzu --watch`
+build-components = { cmd = 'python scripts/build_components.py', description = "Rebuild the bundles of GridStack, Vizzu and other ESM components" }
 
 [feature.py312.dependencies]
 python = "3.12.*"
@@ -270,7 +272,7 @@ test-unit = { cmd = 'pytest panel/tests -n logical --dist loadgroup', descriptio
 test-subprocess = { cmd = 'pytest panel/tests --subprocess', description = "Run the tests that need a subprocess" }
 
 [feature.test-example.tasks]
-test-docs = { cmd = 'pytest panel/tests --docs -n logical --dist loadgroup', description = "Run the documentation tests" }
+test-docs = { cmd = 'pytest panel/tests --docs -n logical --dist loadgroup --reruns 4 --reruns-delay 30 --only-rerun "HTTP Error (403|429|5)|HTTPError: (403|429|5)|status (403|429|5)"', description = "Run the documentation tests" }
 test-example = { cmd = 'pytest -n logical --dist loadscope --nbval-lax examples', description = "Run the example notebooks" }
 
 [feature.test-example.dependencies]
@@ -291,11 +293,12 @@ PLAYWRIGHT_BROWSERS_PATH = ".pixi/playwright-browsers"
 
 [feature.test-ui.tasks]
 _install-ui = 'playwright install chromium'
+_build-test-esm = { cmd = 'python -m panel.tests.ui.build_esm', inputs = ['panel/tests/ui/build_esm.py'], outputs = ['node_modules/.cache/panel-tests/*/*/*.js', 'node_modules/.cache/panel-tests/npm-cache/_cacache/**/*'] }
 
 [feature.test-ui.tasks.test-ui]
 description = "Run the UI tests with Playwright"
 cmd = 'pytest panel/tests/ui --ui --browser chromium -n logical --dist loadgroup'
-depends-on = ["_install-ui"]
+depends-on = ["_install-ui", "_build-test-esm"]
 
 # =============================================
 # ================== TYPES ====================

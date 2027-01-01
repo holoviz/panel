@@ -18,9 +18,8 @@ How to use indicators
 from __future__ import annotations
 
 import asyncio
+import io
 import math
-import os
-import sys
 import time
 import typing as t
 
@@ -359,7 +358,7 @@ class Number(ValueIndicator):
 
     :Example:
 
-    >>> Number(label='Rate', value=72, format='{value}%', colors=[(80, 'green'), (100, 'red')]
+    >>> Number(label='Rate', value=72, format='{value}%', colors=[(80, 'green'), (100, 'red')])
     """
 
     default_color = param.String(default='currentcolor', doc="""
@@ -398,7 +397,7 @@ class Number(ValueIndicator):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
-        if not any(p in self._source_transforms or p == 'name' for p in props):
+        if not any(p in self._source_transforms or p == 'label' for p in params):
             return props
         font_size = props.pop('font_size', self.font_size)
         title_font_size = props.pop('title_size', self.title_size)
@@ -408,7 +407,7 @@ class Number(ValueIndicator):
         nan_format = props.pop('nan_format', self.nan_format)
         color = props.pop('default_color', self.default_color)
         colors = props.pop('colors', self.colors)
-        for val, clr in (colors or [])[::-1]:
+        for val, clr in sorted(colors or [], key=lambda threshold: threshold[0])[::-1]:
             if value is not None and value <= val:
                 color = clr
         if value is None:
@@ -454,7 +453,7 @@ class String(ValueIndicator):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
-        if not any(p in self._source_transforms or p == 'name' for p in props):
+        if not any(p in self._source_transforms or p == 'label' for p in params):
             return props
         font_size = props.pop('font_size', self.font_size)
         title_font_size = props.pop('title_size', self.title_size)
@@ -469,146 +468,8 @@ class String(ValueIndicator):
         return props
 
 
-class Gauge(ValueIndicator):
-    """
-    A `Gauge` represents a value in some range as a position on
-    speedometer or gauge. It is similar to a `Dial` but visually a lot
-    busier. Requires the ECharts extension to be loaded.
-
-    Reference: https://panel.holoviz.org/reference/indicators/Gauge.html
-
-    :Example:
-
-    >>> pn.extension('echarts')
-    >>> Gauge(label='Speed', value=79, bounds=(0, 200), colors=[(0.4, 'green'), (1, 'red')])
-    """
-
-    annulus_width = param.Integer(default=10, doc="""
-      Width of the gauge annulus.""")
-
-    bounds = param.Range(default=(0, 100), doc="""
-      The upper and lower bound of the dial.""")
-
-    colors: list[tuple[float | int, str]] | None = param.List(default=None, item_type=tuple, doc="""
-      Color thresholds for the Gauge, specified as a list of tuples
-      of the fractional threshold and the color to switch to.""")  # type: ignore[assignment, ty:invalid-assignment]
-
-    custom_opts = param.Dict(doc="""
-      Additional options to pass to the ECharts Gauge definition.""")
-
-    height = param.Integer(default=300, bounds=(0, None), allow_None=True)
-
-    end_angle = param.Number(default=-45, doc="""
-      Angle at which the gauge ends.""")
-
-    format = param.String(default='{value}%', doc="""
-      Formatting string for the value indicator.""")
-
-    num_splits = param.Integer(default=10, doc="""
-      Number of splits along the gauge.""")
-
-    show_ticks = param.Boolean(default=True, doc="""
-      Whether to show ticks along the dials.""")
-
-    show_labels = param.Boolean(default=True, doc="""
-      Whether to show tick labels along the dials.""")
-
-    start_angle = param.Number(default=225, doc="""
-      Angle at which the gauge starts.""")
-
-    tooltip_format = param.String(default='{b} : {c}%', doc="""
-      Formatting string for the hover tooltip.""")
-
-    title_size = param.Integer(default=18, allow_None=True, doc="""
-      Size of title font.""")
-
-    value = param.Number(default=25, allow_None=True, doc="""
-      Value to indicate on the gauge a value within the declared bounds.""")
-
-    width = param.Integer(default=300, bounds=(0, None), allow_None=True)
-
-    _rename: t.ClassVar[Mapping[str, str | None]] = {}
-
-    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {
-        'annulus_width': None, 'bounds': None, 'colors': None,
-        'custom_opts': None, 'end_angle': None, 'format': None,
-        'num_splits': None, 'show_ticks': None, 'show_labels': None,
-        'start_angle': None, 'tooltip_format': None, 'title_size': None,
-        'value': None
-    }
-
-    @property
-    def _widget_type(self):
-        if 'panel.models.echarts' not in sys.modules:
-            from ..models.echarts import ECharts
-        else:
-            ECharts = sys.modules['panel.models.echarts'].ECharts
-        return ECharts
-
-    def __init__(self, **params):
-        from ..config import panel_extension
-        if 'echarts' not in panel_extension._loaded_extensions:
-            self.param.warning(
-                "Gauge requires the ECharts library. Ensure you call "
-                "pn.extension('echarts') before using Gauge components."
-            )
-        super().__init__(**params)
-        self._update_value_bounds()
-
-    @param.depends('bounds', watch=True)
-    def _update_value_bounds(self):
-        self.param.value.bounds = self.bounds
-
-    def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
-        props = super()._process_param_change(params)
-        vmin, vmax = props.pop('bounds', self.bounds)
-        props['data'] = data = {
-            # Keeps the surrounding surface visible under dark ECharts themes.
-            'backgroundColor': 'transparent',
-            'tooltip': {
-                'formatter': props.pop('tooltip_format', self.tooltip_format)
-            },
-            'series': [{
-                'name': 'Gauge',
-                'type': 'gauge',
-                'axisTick': {'show': props.pop('show_ticks', self.show_ticks)},
-                'axisLabel': {'show': props.pop('show_labels', self.show_labels)},
-                'title': {'fontWeight': 'bold', 'fontSize': props.pop('title_size', self.title_size)},
-                'splitLine': {'show': True},
-                'radius': '100%',
-                'detail': {'formatter': props.pop('format', self.format)},
-                'min': vmin,
-                'max': vmax,
-                'startAngle': props.pop('start_angle', self.start_angle),
-                'endAngle': props.pop('end_angle', self.end_angle),
-                'splitNumber': props.pop('num_splits', self.num_splits),
-                'data': [{'value': props.pop('value', self.value), 'name': self.label}],
-                'axisLine': {
-                    'lineStyle': {
-                        'width': props.pop('annulus_width', self.annulus_width),
-                    }
-                }
-            }]
-        }
-        sm = self.sizing_mode
-        if sm is not None and 'stretch' in sm:
-            data['responsive'] = True  # type: ignore[assignment]
-            if 'width' in props and ('both' in sm or 'width' in sm):
-                del props['width']
-            if 'height' in props  and ('both' in sm or 'height' in sm):
-                del props['height']
-        colors = props.pop('colors', self.colors)
-        if colors:
-            props['data']['series'][0]['axisLine']['lineStyle']['color'] = colors
-        custom_opts = props.pop('custom_opts', self.custom_opts)
-        if custom_opts:
-            gauge = props['data']['series'][0]
-            for k, v in custom_opts.items():
-                if k not in gauge or not isinstance(gauge[k], dict):
-                    gauge[k] = v
-                else:
-                    gauge[k].update(v)
-        return props
+# Gauge derives from ValueIndicator, so import it after defining the base.
+from .._extensions.echarts.gauge import Gauge  # noqa: E402
 
 
 class Dial(ValueIndicator):
@@ -807,8 +668,9 @@ class Dial(ValueIndicator):
         angle = start if np.isnan(fraction) else (start-radial_fraction)
         inner_radius = 1-self.annulus_width
 
+        colors = sorted(self.colors or [], key=lambda threshold: threshold[0])
         color = self.default_color
-        for val, clr in (self.colors or [])[::-1]:
+        for val, clr in colors[::-1]:
             if fraction <= val:
                 color = clr
 
@@ -820,7 +682,6 @@ class Dial(ValueIndicator):
         }
 
         x0s, y0s, x1s, y1s, clrs = [], [], [], [], []
-        colors = self.colors or []
         for (val, _), (_, clr) in zip(colors[:-1], colors[1:]):
             tangle = start-(distance*val)
             if (vmin + val * (vmax-vmin)) <= value:
@@ -1062,59 +923,78 @@ class LinearGauge(ValueIndicator):
         return float('nan') if self.value is None else self.value
 
     @property
-    def _color_intervals(self):
+    def _clamped_value(self) -> float:
         vmin, vmax = self.bounds
         value = self._value
-        ncolors = len(self.colors) if self.colors else 1
-        interval = (vmax-vmin)
-        if math.isfinite(value):
-            fraction = value / interval
-            idx = round(fraction * (ncolors-1))
-        else:
-            fraction = 0
-            idx = 0
+        return min(max(value, vmin), vmax) if math.isfinite(value) else vmin
+
+    def _scale_fraction(self, fraction: float) -> float:
+        vmin, vmax = self.bounds
+        if fraction == 0:
+            return vmin
+        if fraction == 1:
+            return vmax
+        return vmin + fraction * (vmax - vmin)
+
+    def _le(self, a: float, b: float) -> bool:
+        vmin, vmax = self.bounds
+        return a <= b or math.isclose(a, b, rel_tol=0.0, abs_tol=1e-12 * abs(vmax - vmin))
+
+    @property
+    def _color_thresholds(self) -> list[tuple[float, str]]:
         if not self.colors:
-            intervals = [
-                (fraction, self.default_color)
-            ]
-            intervals.append((1, self._unfilled_color))
-        elif self.show_boundaries:
-            intervals = [
-                c if isinstance(c, tuple) else ((i+1)/(ncolors), c)
-                for i, c in enumerate(self.colors)
-            ]
-        else:
-            intervals = [
-                self.colors[idx] if isinstance(self.colors[0], tuple)
-                else (fraction, self.colors[idx])
-            ]
-            intervals.append((1, self._unfilled_color))
-        return intervals
+            return []
+        _, vmax = self.bounds
+        ncolors = len(self.colors)
+        thresholds = []
+        for i, c in enumerate(self.colors):
+            fraction, color = c if isinstance(c, tuple) else ((i + 1) / ncolors, c)
+            thresholds.append((self._scale_fraction(fraction), color))
+        if thresholds[-1][0] < vmax:
+            thresholds[-1] = (vmax, thresholds[-1][1])
+        return thresholds
+
+    @property
+    def _color_intervals(self) -> list[tuple[float, str]]:
+        _, vmax = self.bounds
+        clamped = self._clamped_value
+        thresholds = self._color_thresholds
+        if not thresholds:
+            return [(clamped, self.default_color), (vmax, self._unfilled_color)]
+        if self.show_boundaries:
+            return thresholds
+        color = next(
+            (clr for threshold, clr in thresholds if self._le(clamped, threshold)),
+            thresholds[-1][1],
+        )
+        return [(clamped, color), (vmax, self._unfilled_color)]
 
     def _get_data(self, properties):
-        vmin, vmax = self.bounds
+        vmin, _ = self.bounds
         value = self._value
-        interval = (vmax-vmin)
+        clamped = self._clamped_value
+        unfilled = self._unfilled_color
         colors, values = [], [vmin]
-        above = False
-        prev = None
-        for (v, color) in self._color_intervals:
-            val = v*interval
-            if val == prev:
+        above = not math.isfinite(value)
+        prev = vmin
+        for val, color in self._color_intervals:
+            if self._le(val, prev):
                 continue
-            elif val > value:
-                if not above:
+            if above:
+                color = unfilled
+            elif not self._le(val, clamped):
+                if not self._le(clamped, prev):
                     colors.append(color)
-                    values.append(value)
-                    above = True
-                color = self._unfilled_color
+                    values.append(clamped)
+                above = True
+                color = unfilled
             colors.append(color)
             values.append(val)
             prev = val
-        value = self.format.format(value=value).replace('nan', self.nan_format)
+        formatted = self.format.format(value=value).replace('nan', self.nan_format)
         return (
             {'y0': values[:-1], 'y1': values[1:], 'color': colors},
-            {'y': [self._value], 'text': [value]}
+            {'y': [value], 'text': [formatted]}
         )
 
     def _get_model(self, doc, root=None, parent=None, comm=None):
@@ -1170,7 +1050,7 @@ class LinearGauge(ValueIndicator):
             )
             wedge_params = {'y': 0.5, 'x': 'y', 'angle': np.deg2rad(180)}
             text_params = {
-                'y': -0.4, 'x': 0, 'text_align': 'left',
+                'y': -0.4, 'x': self.bounds[0], 'text_align': 'left',
                 'text_baseline': 'top'
             }
         else:
@@ -1180,7 +1060,7 @@ class LinearGauge(ValueIndicator):
             )
             wedge_params = {'x': 0.5, 'y': 'y', 'angle': np.deg2rad(90)}
             text_params = {
-                'x': -0.4, 'y': 0, 'text_align': 'left',
+                'x': -0.4, 'y': self.bounds[0], 'text_align': 'left',
                 'text_baseline': 'bottom', 'angle': np.deg2rad(90)
             }
         model.scatter(
@@ -1204,9 +1084,8 @@ class LinearGauge(ValueIndicator):
 
     def _update_axes(self, model):
         vmin, vmax = self.bounds
-        interval = (vmax-vmin)
-        if self.show_boundaries:
-            ticks = [vmin] + [v*interval for (v, _) in self._color_intervals]
+        if self.show_boundaries and self.colors:
+            ticks = list(dict.fromkeys([vmin, *(val for val, _ in self._color_thresholds)]))
         else:
             ticks = [vmin, vmax]
         ticker = FixedTicker(ticks=ticks)
@@ -1234,8 +1113,11 @@ class LinearGauge(ValueIndicator):
                 self._update_figure(model)
             elif event.name == 'bounds':
                 self._update_bounds(model)
+                self._update_axes(model)
                 self._update_renderers(model)
             elif event.name in self._data_params:
+                if event.name == 'colors' and self.show_boundaries:
+                    self._update_axes(model)
                 update_data = True
             elif event.name == 'needle_color':
                 needle_r = model.select(name='needle_renderer')
@@ -1340,11 +1222,14 @@ class Trend(SyncableData, Indicator):
             self.plot_x in getattr(self.data, 'columns', []) and
             np.issubdtype(self.data[self.plot_x].dtype, np.datetime64)
         ):
-            x_ns = self.data[self.plot_x].astype(np.int64)
+            x_ns = self.data[self.plot_x].astype(np.int64).to_numpy()
             diffs = np.diff(x_ns)
-            min_diff = diffs[diffs > 0].min() if len(diffs) else 1
+            positive_diffs = diffs[diffs > 0]
+            min_diff = positive_diffs.min() if len(positive_diffs) else 1
             processed = dict(processed)
-            processed[self.plot_x] = (x_ns - x_ns[0]) / min_diff
+            processed[self.plot_x] = (
+                (x_ns - x_ns[0]) / min_diff if len(x_ns) else x_ns.astype(float)
+            )
         return self.data, processed
 
     def _init_params(self):
@@ -1353,6 +1238,7 @@ class Trend(SyncableData, Indicator):
         props['source'] = ColumnDataSource(data=self._data)
         return props
 
+    @param.depends('plot_y', watch=True)
     def _trigger_auto_values(self):
         trigger = []
         if self.value == 'auto':
@@ -1361,6 +1247,11 @@ class Trend(SyncableData, Indicator):
             trigger.append('value_change')
         if trigger:
             self.param.trigger(*trigger)
+
+    def _patch(self, patch):
+        super()._patch(patch)
+        if self.plot_y in patch:
+            self._trigger_auto_values()
 
     @updating
     def _stream(self, stream, rollover=None):
@@ -1398,6 +1289,19 @@ MARGIN = {
     "progress": {"column": (0, 10, 5, 10), "row": (12, 10, 0, 10)},
 }
 
+
+
+class _NullFile(io.TextIOBase):
+    """
+    File-like object that discards everything written to it.
+
+    Used instead of opening os.devnull, so no file handle is left open.
+    """
+
+    encoding = 'utf-8'
+
+    def write(self, s):
+        return len(s)
 
 
 class ptqdm(_tqdm or object):  # type: ignore
@@ -1440,9 +1344,10 @@ class Tqdm(Indicator):
 
     :Example:
 
+    >>> import time
     >>> tqdm = Tqdm()
     >>> for i in tqdm(range(0,10), desc="My loop", leave=True, colour='#666666'):
-    ...     time.sleep(timeout)
+    ...     time.sleep(0.1)
     """
 
     value = param.Integer(default=0, bounds=(-1, None), doc="""
@@ -1496,30 +1401,31 @@ class Tqdm(Indicator):
                 None, min_height=20, min_width=280, sizing_mode=sizing_mode,
                 margin=MARGIN["text_pane"][layout],
             )
-        if "progress" not in params:
-            from ..theme.base import resolve_component
-            params["progress"] = resolve_component(self._progress_type)(
-                active=False,
-                sizing_mode="stretch_width",
-                min_width=100,
-                margin=MARGIN["progress"][layout],
-            )
-
         # An explicit design=None opts the layout out of the session's design,
         # so the design is only forwarded when it was set on the Tqdm.
         layout_params = {
             p: params.get(p, getattr(self, p)) for p in Viewable.param
             if p != 'design' or 'design' in params
         }
-        if layout == 'row' or layout is Row:
-            params['layout'] = Row(
-                params['progress'], params['text_pane'], **layout_params
-            )
-        else:
-            params['layout'] = Column(
-                params['text_pane'], params['progress'], **layout_params
-            )
+        row = layout == 'row'
+        params['layout'] = (Row if row else Column)(**layout_params)
         super().__init__(**params)
+
+        if self.progress is None:
+            from ..theme.base import resolve_component
+
+            # Design-system progress bars may fix their mode at construction,
+            # so the initial value and max have to be passed in up front.
+            self.progress = resolve_component(self._progress_type)(
+                value=self.value,
+                max=self.max,
+                active=False,
+                sizing_mode="stretch_width",
+                min_width=100,
+                margin=MARGIN["progress"][layout],
+            )
+        items = [self.progress, self.text_pane]
+        self.layout[:] = items if row else items[::-1]
 
         self.param.watch(self._update_layout, list(Viewable.param))
 
@@ -1576,9 +1482,8 @@ class Tqdm(Indicator):
 
     def __call__(self, *args, **kwargs):
         kwargs['indicator'] = self
-        if not self.write_to_console:
-            f = open(os.devnull, 'w')
-            kwargs['file'] = f
+        if not self.write_to_console and 'file' not in kwargs:
+            kwargs['file'] = _NullFile()
         return ptqdm(*args, **kwargs)
 
     __call__.__doc__ = ptqdm.__doc__
@@ -1586,8 +1491,7 @@ class Tqdm(Indicator):
     def pandas(self, *args, **kwargs):
         kwargs['indicator'] = self
         if not self.write_to_console and 'file' not in kwargs:
-            f = open(os.devnull, 'w')
-            kwargs['file'] = f
+            kwargs['file'] = _NullFile()
         return ptqdm.pandas(*args, **kwargs)
 
     def reset(self):

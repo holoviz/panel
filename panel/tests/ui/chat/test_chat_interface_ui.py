@@ -6,11 +6,15 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import expect
 
-from panel.chat import ChatInterface, ChatMessage
-from panel.pane import SVG
-from panel.tests.util import serve_component
+from panel.chat import ChatAreaInput, ChatInterface, ChatMessage
+from panel.layout import Column
+from panel.pane import SVG, Markdown
+from panel.tests.util import serve_component, wait_until
+from panel.widgets import (
+    Button, Checkbox, FileInput, TextAreaInput,
+)
 
-pytestmark = [pytest.mark.ui, pytest.mark.internet]
+pytestmark = pytest.mark.ui
 
 
 def test_chat_interface_help(page):
@@ -88,83 +92,65 @@ def test_chat_interface_edit_message(page):
 
     serve_component(page, chat_interface)
 
-    # find the edit icon and click .ti.ti-edit
-    # trict mode violation: locator(".ti-edit") resolved to 2 elements
     page.locator(".ti-edit").first.click()
-
-    # find the input field and type new message
-    chat_input = page.locator(".bk-input").first
-    page.wait_for_timeout(200)
+    chat_input = page.locator(".edit-area .bk-input")
+    expect(chat_input).to_have_value("Edit this")
     chat_input.fill("Edited")
-
-    # click enter
     chat_input.press("Enter")
 
     expect(page.locator(".message").first).to_have_text("Edited")
-    for object in chat_interface.objects:
-        assert object.object == "Edited"
+    # The callback that edits the response runs after the browser shows the edit
+    wait_until(lambda: [m.object for m in chat_interface.objects] == ["Edited", "Edited"], page)
 
 
 def test_chat_interface_adaptive(page):
-    import os
-
-    # Use longer delays in CI environments
-    delay = 1.0 if os.getenv('CI') or os.getenv('GITHUB_ACTIONS') else 0.5
+    cancelled = []
 
     async def echo_callback(content, user, instance):
-        for i in range(3):
-            await asyncio.sleep(delay)
-            instance.send(content + str(i), respond=False)
+        instance.send(content + "0", respond=False)
+        if content == "Hello":
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.append(content)
+                raise
 
-    chat_interface = ChatInterface(adaptive=True, callback=echo_callback)
-
+    chat_interface = ChatInterface(adaptive=True, callback=echo_callback, placeholder_threshold=0)
     serve_component(page, chat_interface)
+
+    chat_input = page.locator(".bk-input").first
+    messages = page.locator(".message")
+    chat_input.fill("Hello")
+    chat_input.press("Enter")
+    expect(messages).to_have_text(["Hello", "Hello0"])
+
+    chat_input.fill("World")
+    chat_input.press("Enter")
+    expect(messages).to_have_text(["Hello", "Hello0", "World", "World0"])
+    assert cancelled == ["Hello"]
+
+
+def test_chat_interface_enter_after_button_rebuild(page):
+    chat = ChatInterface(reset_on_send=False)
+    for icon in ("check", "send"):
+        chat.button_properties = {"send": {"icon": icon}}
+    serve_component(page, chat)
 
     chat_input = page.locator(".bk-input").first
     chat_input.fill("Hello")
     chat_input.press("Enter")
-    expect(page.locator(".message").first).to_have_text("Hello")
-
-    # Wait for the first callback response to appear
-    expect(page.locator(".message").nth(1)).to_have_text("Hello0", timeout=5000)
-
-    # Send another message while callback is still running
-    chat_input.fill("World")
-    chat_input.press("Enter")
-
-    # Use longer delays in CI environments
-    wait_time = 2000 if os.getenv('CI') or os.getenv('GITHUB_ACTIONS') else 1000
-    page.wait_for_timeout(wait_time)
-
-    # If not in expected positions, check all messages
-    world_found = False
-    for i in range(4):
-        messages = page.locator(".message")
-        try:
-            expect(messages.nth(i)).to_contain_text("World", timeout=1000)
-            world_found = True
-            break
-        except Exception:
-            # If the message is not found in this position, try the next one
-            continue
-    assert world_found, "Expected to find 'World' message after interruption"
-
-    # Wait for responses to complete
-    page.wait_for_timeout(wait_time)
-
-    # In adaptive mode, the second message interrupts the first callback
-    # So we should have fewer messages than if both callbacks completed fully
-    messages = page.locator(".message")  # Re-query to get final count
-    message_count = messages.count()
-    assert message_count < 8, f"Expected less than 8 messages, got {message_count}"
+    expect(page.locator(".message")).to_have_text(["Hello"])
+    assert len(chat.objects) == 1
 
 
 def test_chat_interface_queue(page):
+    started = []
     released = []
 
     async def callback(contents, user, instance):
-        turn = len(released)
-        while len(released) == turn:
+        started.append(contents)
+        turn = len(started)
+        while len(released) < turn:
             await asyncio.sleep(0.05)
         return f"Re: {contents}"
 
@@ -201,6 +187,67 @@ def test_chat_interface_queue(page):
     expect(page.locator(".message").nth(3)).to_contain_text("Re: Second")
     expect(page.get_by_role("button", name="Stop")).to_be_hidden()
     assert chat_interface.queued == []
+
+
+def test_chat_interface_queue_insert_edit_remove(page):
+    chat = ChatInterface()
+    entry = chat.queue("Original")
+    edit = Button(label="Edit queue")
+    dispatch = Button(label="Dispatch")
+
+    def edit_queue(event):
+        chat.queue("First", index=0)
+        chat.update_queued(entry.id, "<second>")
+        chat.update_queued(entry.id, "<edited> & done")
+
+    edit.on_click(edit_queue)
+    dispatch.on_click(lambda event: chat.dispatch_queued())
+    serve_component(page, Column(chat, edit, dispatch))
+
+    queue = page.locator(".chat-interface-queued")
+    expect(queue.get_by_text("Original")).to_be_visible()
+    page.get_by_role("button", name="Edit queue").click()
+    expect(queue.get_by_text("<edited> & done")).to_be_visible()
+    queue.locator(".bk-TablerIcon").nth(1).click()
+    expect(queue.get_by_text("Queued")).to_have_count(1)
+    expect(queue.get_by_text("First")).to_be_visible()
+    page.get_by_role("button", name="Dispatch").click()
+    expect(queue).to_be_hidden()
+    expect(page.locator(".message")).to_have_text("First")
+
+
+def test_chat_interface_queued_upload_with_caption(page):
+    async def callback(contents):
+        if contents == "First":
+            await asyncio.Event().wait()
+        return "Received: " + ", ".join(pane.object for pane in contents)
+
+    upload = FileInput(label="Upload")
+    chat = ChatInterface(
+        widgets=[ChatAreaInput(label="Text"), upload], when_busy="queue",
+        callback=callback, placeholder_threshold=0,
+    )
+    serve_component(page, chat)
+    chat_input = page.locator("textarea.bk-input")
+    chat_input.fill("First")
+    chat_input.press("Enter")
+    stop = page.get_by_role("button", name="Stop")
+    expect(stop).to_be_visible()
+
+    page.get_by_text("Upload", exact=True).click()
+    page.locator('input[type="file"]').set_input_files({
+        "name": "note.txt", "mimeType": "text/plain", "buffer": b"Hello",
+    })
+    wait_until(lambda: upload.value == b"Hello", page)
+    page.get_by_role("button", name="Send").click()
+    expect(page.get_by_text("Queued note.txt")).to_be_visible()
+    stop.click()
+    expect(stop).to_be_hidden()
+
+    page.get_by_text("Text", exact=True).click()
+    chat_input.fill("Caption")
+    chat_input.press("Enter")
+    expect(page.locator(".message")).to_have_text(["First", "Hello", "Caption", "Received: Hello, Caption"])
 
 
 def test_chat_interface_exception_renders_classic_alert(page):
@@ -241,3 +288,104 @@ def test_chat_message_file_pane_hides_edit_icon(page, tmp_path):
 
     expect(page.locator("img")).to_be_visible()
     expect(page.locator(".ti-edit")).to_be_hidden()
+
+
+def test_chat_interface_preserves_disabled_enter_binding(page):
+    check = Checkbox(label="Disable enter", value=True)
+    chat_area = ChatAreaInput(disabled_enter=check.param.value)
+    chat_interface = ChatInterface(widgets=[chat_area])
+    status = Markdown(chat_area.param.disabled_enter.rx().rx.pipe(lambda v: f"disabled_enter={v}"))
+    serve_component(page, Column(check, status, chat_interface))
+
+    chat_input = page.locator("textarea.bk-input").first
+    checkbox = page.locator('input[type="checkbox"]').first
+
+    expect(page.get_by_text("disabled_enter=True")).to_be_visible()
+    chat_input.fill("draft")
+    chat_input.press("Enter")
+    expect(chat_input).to_have_value("draft")
+    expect(page.locator(".message")).to_have_count(0)
+
+    checkbox.uncheck()
+    expect(page.get_by_text("disabled_enter=False")).to_be_visible()
+    chat_input.focus()
+    chat_input.press("Enter")
+    expect(page.locator(".message")).to_have_count(1)
+    expect(page.locator(".message").first).to_contain_text("draft")
+    expect(chat_input).to_have_value("")
+
+    checkbox.check()
+    expect(page.get_by_text("disabled_enter=True")).to_be_visible()
+    chat_input.fill("held")
+    chat_input.press("Enter")
+    expect(chat_input).to_have_value("held")
+    expect(page.locator(".message")).to_have_count(1)
+
+
+def test_chat_interface_adaptive_button_only_tab_keeps_send(page):
+    started = []
+    cancelled = []
+    released = []
+
+    async def callback(contents, user, instance):
+        started.append(contents)
+        try:
+            while not released:
+                await asyncio.sleep(0.05)
+        except asyncio.CancelledError:
+            cancelled.append(contents)
+            raise
+        return f"Re: {contents}"
+
+    chat_interface = ChatInterface(
+        adaptive=True,
+        callback=callback,
+        widgets=[TextAreaInput(), ChatAreaInput()],
+        placeholder_threshold=0,
+    )
+    serve_component(page, chat_interface)
+
+    chat_input = page.locator("textarea.bk-input").first
+    send_button = page.get_by_role("button", name="Send")
+    stop_button = page.get_by_role("button", name="Stop")
+
+    chat_input.fill("First")
+    send_button.click()
+    expect(page.locator(".message")).to_have_count(1)
+    expect(page.locator(".message").first).to_have_text("First")
+    expect(stop_button).to_be_visible()
+    expect(send_button).to_be_visible()
+    expect(send_button).to_be_enabled()
+
+    chat_input.fill("Second")
+    send_button.click()
+    expect(page.locator(".message")).to_have_count(2)
+    expect(page.locator(".message").nth(1)).to_have_text("Second")
+
+    released.append(True)
+    expect(page.locator(".message")).to_have_count(3)
+    expect(page.locator(".message").nth(2)).to_have_text("Re: Second")
+    expect(stop_button).to_be_hidden()
+    assert started == ["First", "Second"]
+    assert cancelled == ["First"]
+
+
+def test_chat_interface_queued_validation_allows_corrected_draft(page):
+    """Queued validation must release Enter when it is the only way to send."""
+    inp = ChatAreaInput()
+    chat = ChatInterface(widgets=[inp], show_send=False)
+    status = Markdown("Ready")
+
+    def validate(event):
+        chat.disabled = len(event.new) > 5
+        status.object = "Too long" if chat.disabled else "Ready"
+
+    inp.param.watch(validate, "value_input", queued=True)
+    serve_component(page, Column(status, chat))
+    draft = page.locator("textarea.bk-input")
+    draft.fill("Too many characters")
+    expect(page.get_by_text("Too long")).to_be_visible()
+    draft.fill("Short")
+    expect(page.get_by_text("Ready")).to_be_visible()
+    draft.press("Enter")
+    expect(page.locator(".message")).to_have_text("Short")

@@ -4,6 +4,7 @@ A module containing testing utilities and fixtures.
 import asyncio
 import atexit
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
@@ -43,8 +44,8 @@ from panel.io.resources import (
 from panel.io.state import set_curdoc, state
 from panel.pane import HTML, Markdown
 from panel.tests.util import (
-    CDN_DIST_PATTERN, REMOTE_PATTERN, RemoteRequests, get_open_ports,
-    global_design, import_panel_ui, restore_classic_globals,
+    ACTION_TIMEOUT, CDN_DIST_PATTERN, REMOTE_PATTERN, RemoteRequests,
+    get_open_ports, global_design, import_panel_ui, restore_classic_globals,
     reverse_proxy as reverse_proxy_ctx, serve_and_wait, serve_local_dist,
     set_global_design,
 )
@@ -58,6 +59,14 @@ config.apply_signatures = False
 JUPYTER_PORT = 8887
 JUPYTER_TIMEOUT = 15 # s
 JUPYTER_PROCESS = None
+
+PROACTOR_SHUTDOWN_BUG = (
+    sys.platform == 'win32' and sys.implementation.name == 'cpython' and
+    (sys.version_info < (3, 14, 12) or (3, 15) <= sys.version_info < (3, 15, 4))
+)
+
+if PROACTOR_SHUTDOWN_BUG:
+    from asyncio.proactor_events import _ProactorBasePipeTransport
 
 if os.name != 'nt':
     import resource
@@ -171,10 +180,41 @@ def pytest_addoption(parser):
     parser.addoption('--repeat', action='store',
         help='Number of times to repeat each test')
 
+
+# Backport https://github.com/python/cpython/pull/163649 so wait_closed() can finish.
+def _proactor_connection_lost(self, exc):
+    if self._called_connection_lost:
+        return
+    try:
+        self._protocol.connection_lost(exc)
+    finally:
+        try:
+            if hasattr(self._sock, 'shutdown') and self._sock.fileno() != -1:
+                try:
+                    self._sock.shutdown(socket.SHUT_RDWR)
+                except OSError as err:
+                    if not isinstance(err, ConnectionError) and err.errno != errno.ENOTCONN:
+                        raise
+        finally:
+            self._sock.close()
+            self._sock = None
+            if self._server is not None:
+                if sys.version_info < (3, 13):
+                    self._server._detach()
+                else:
+                    self._server._detach(self)
+                self._server = None
+            self._called_connection_lost = True
+
+
 def pytest_configure(config):
     for marker, info in optional_markers.items():
         config.addinivalue_line("markers",
                                 "{}: {}".format(marker, info['marker-descr']))
+    if config.option.ui and PROACTOR_SHUTDOWN_BUG:
+        patch = pytest.MonkeyPatch()
+        patch.setattr(_ProactorBasePipeTransport, '_call_connection_lost', _proactor_connection_lost)
+        config.add_cleanup(patch.undo)
     if config.option.jupyter and not port_open(JUPYTER_PORT):
         start_jupyter()
 
@@ -351,8 +391,7 @@ def _serve_cached(route, remote_requests, cache_dir):
 
 @pytest.fixture
 def context(context, request):
-    # Set the default timeout to 20 secs
-    context.set_default_timeout(20_000)
+    context.set_default_timeout(ACTION_TIMEOUT)
     context.route(CDN_DIST_PATTERN, serve_local_dist)
     request.node._remote_requests = RemoteRequests(context)
     if ON_WINDOWS:
@@ -489,6 +528,18 @@ async def watch_files():
 @pytest.fixture
 def port():
     return get_open_ports()[0]
+
+
+@pytest.fixture(params=['grid', 'timeline'])
+def composite_chart(request):
+    pytest.importorskip('pyecharts')
+    from pyecharts.charts import Bar, Grid, Timeline
+    from pyecharts.options import GridOpts
+
+    bar = Bar().add_xaxis(['April']).add_yaxis('Sales', [45])
+    if request.param == 'grid':
+        return Grid().add(bar, GridOpts())
+    return Timeline().add(bar, '2026')
 
 
 @pytest.fixture

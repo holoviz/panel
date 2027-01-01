@@ -16,7 +16,7 @@ import zipfile
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache, partial
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -24,16 +24,34 @@ from bokeh.model import Model
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
+from ._extensions.jsoneditor import JSONEditor
+from ._extensions.terminal import DebuggerButtons, Terminal
 from .config import config, panel_extension
 from .io.resources import CDN_DIST, RESOURCE_URLS
+from .layout.float import FloatPanel
+from .layout.gridstack import GridStack
+from .layout.swipe import Swipe
+from .pane.deckgl import DeckGL
+from .pane.echarts import ECharts
+from .pane.perspective import Perspective
+from .pane.vizzu import Vizzu
+from .pane.vtk.vtk import (
+    VTKJS, VTKRenderWindow, VTKRenderWindowSynchronized, VTKVolume,
+)
 from .reactive import ReactiveHTML
 from .template.base import BasicTemplate
 from .theme import Design
 from .util import _descendents
+from .widgets.file_dropper import FileDropper
+from .widgets.indicators import Gauge
 
 BASE_DIR = pathlib.Path(__file__).parent
 BUNDLE_DIR = pathlib.Path(__file__).parent / 'dist' / 'bundled'
 LICENSE_DIR = BUNDLE_DIR / 'licenses'
+ESM_COMPONENTS = (
+    DebuggerButtons, DeckGL, ECharts, FileDropper, FloatPanel, Gauge, GridStack, JSONEditor,
+    Perspective, Swipe, Terminal, Vizzu, VTKJS, VTKRenderWindow, VTKRenderWindowSynchronized, VTKVolume,
+)
 
 # npm mandates no filename for license text, so each conventional spelling is
 # tried in turn.
@@ -47,7 +65,6 @@ LICENSE_NAMES = (
 # the url so that bumping a version without updating this table fails the build
 # instead of quietly shipping the terms of a different release.
 LICENSE_PACKAGES = {
-    'https://api.mapbox.com/mapbox-gl-js/v3.0.1/': 'mapbox-gl@3.0.1',
     'https://cdn.plot.ly/plotly-3.1.0.min.js': 'plotly.js-dist-min@3.1.0',
     'https://use.fontawesome.com/releases/v5.15.4/': '@fortawesome/fontawesome-free@5.15.4',
 }
@@ -194,10 +211,10 @@ def _license_spec(url):
     """
     The npm release a bundled url was taken from.
     """
-    npm_cdn = config.npm_cdn.rstrip('/') + '/'
-    if url.startswith(npm_cdn):
-        parts = url[len(npm_cdn):].split('/')
-        return '/'.join(parts[:2]) if parts[0].startswith('@') else parts[0]
+    for prefix in (config.npm_cdn.rstrip('/') + '/', 'https://esm.sh/'):
+        if url.startswith(prefix):
+            parts = urlsplit(url[len(prefix):]).path.split('/')
+            return '/'.join(parts[:2]) if parts[0].startswith('@') else parts[0]
     tarball = _NPM_TARBALL_RE.match(url)
     if tarball:
         return f"{tarball['package']}@{tarball['version']}"
@@ -520,6 +537,10 @@ def bundle_models(verbose=False, external=True, download_list=None):
 
     if not external:
         return
+
+    for component in ESM_COMPONENTS:
+        for url in component._importmap.get('imports', {}).values():
+            _register_license(url)
 
     # Extract Model dependencies
     js_files, css_files, resource_files = {}, {}, {}

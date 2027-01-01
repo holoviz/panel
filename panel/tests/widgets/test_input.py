@@ -1,4 +1,7 @@
+import logging
+
 from datetime import date, datetime, time as dt_time
+from io import StringIO
 from pathlib import Path
 
 import numpy as np
@@ -8,12 +11,14 @@ import pytest
 from bokeh.models.widgets import FileInput as BkFileInput
 
 from panel import config
+from panel.io.logging import panel_log_handler
 from panel.models.widgets import EnterEvent
 from panel.widgets import (
     ArrayInput, Checkbox, ColorPicker, DatePicker, DateRangePicker,
     DatetimeInput, DatetimePicker, DatetimeRangeInput, DatetimeRangePicker,
-    DatetimeRangeSlider, FileInput, FloatInput, IntInput, LiteralInput,
-    PasswordInput, StaticText, TextAreaInput, TextInput, TimePicker,
+    DatetimeRangeSlider, FileDropper, FileInput, FloatInput, IntInput,
+    LiteralInput, NumberInput, PasswordInput, StaticText, TextAreaInput,
+    TextInput, TimePicker,
 )
 
 
@@ -105,6 +110,23 @@ def test_daterange_picker(document, comm):
     # Check end value
     with pytest.raises(ValueError):
         date_range_picker._process_events({'value': ('2018-09-10', '2018-09-11')})
+
+
+@pytest.mark.parametrize('bound,prop', [('start', 'min_date'), ('end', 'max_date')])
+def test_daterange_picker_unset_bound(document, comm, bound, prop):
+    date_range_picker = DateRangePicker(
+        value=(date(2018, 9, 2), date(2018, 9, 3)),
+        start=date(2018, 9, 1), end=date(2018, 9, 10)
+    )
+    widget = date_range_picker.get_root(document, comm=comm)
+
+    date_range_picker.param.update(**{bound: None})
+    assert getattr(widget, prop) is None
+    assert widget.value == ('2018-09-02', '2018-09-03')
+
+    limit = date(2018, 9, 1) if bound == 'start' else date(2018, 9, 10)
+    date_range_picker.param.update(**{bound: limit})
+    assert getattr(widget, prop) == limit.isoformat()
 
 
 def test_datetime_picker(document, comm):
@@ -317,6 +339,113 @@ def test_time_picker_str(document, comm):
     assert time_picker.end == "12:00"
 
 
+def _chunk(widget, name, data, chunk=1, total=1, mime='text/plain'):
+    widget._handle_msg(dict(
+        id=name, name=name, type=mime, data=data, chunk=chunk, total_chunks=total,
+    ))
+
+
+def test_filedropper_name_updates_label(document, comm):
+    widget = FileDropper()
+    model = widget.get_root(document, comm=comm)
+    widget.name = 'Upload'
+    assert widget.label == model.data.title == 'Upload'
+
+
+def test_filedropper_width(document, comm):
+    widget = FileDropper(width=450)
+    model = widget.get_root(document, comm=comm)
+    assert 'width' not in model.data.properties()
+    assert model.width == 450
+    widget.width = 500
+    assert model.width == 500
+
+
+def test_filedropper_disabled(document, comm):
+    widget = FileDropper(disabled=True)
+    model = widget.get_root(document, comm=comm)
+    assert model.disabled and 'disabled' not in model.data.properties()
+    widget.disabled = False
+    assert not model.disabled
+
+
+def test_filedropper_disabled_remove():
+    widget = FileDropper(multiple=True)
+    _chunk(widget, 'complete', b'a')
+    _chunk(widget, 'partial', b'b', total=2)
+    widget.disabled = True
+    for name in ('complete', 'partial'):
+        widget._handle_msg(dict(id=name, name=name, remove=True))
+    assert not widget._uploads
+    assert widget.value == {'complete': 'a'}
+    assert widget.mime_type == {'complete': 'text/plain'}
+    widget.disabled = False
+    widget._handle_msg(dict(id='complete', name='complete', remove=True))
+    assert not widget.value and not widget.mime_type
+
+
+def test_filedropper_interleaved_chunks():
+    widget = FileDropper(multiple=True, chunk_size=2)
+    changes = []
+    widget.param.watch(lambda e: changes.append(dict(e.new)), 'value')
+    _chunk(widget, 'one', b'a\xc3', total=2)
+    _chunk(widget, 'two', b'\xff', total=2)
+    assert not widget.value and not widget.mime_type
+    _chunk(widget, 'one', b'\xa9', 2, 2)
+    _chunk(widget, 'two', b'b', 2, 2)
+    assert changes == [{'one': 'aé'}, {'one': 'aé', 'two': b'\xffb'}]
+    assert widget.mime_type == {'one': 'text/plain', 'two': 'text/plain'}
+    assert not widget._uploads
+
+
+@pytest.mark.parametrize('limits', [
+    {'max_files': 1}, {'max_file_size': '1 KB'}, {'max_total_file_size': '1kb'},
+])
+def test_filedropper_enforces_limits(document, limits):
+    widget = FileDropper(multiple=True, **limits)
+    model = widget.get_root(document)
+    for key in limits:
+        setattr(model.data, key, None)
+    _chunk(widget, 'one', b'a' * 500, total=2)
+    _chunk(widget, 'two', b'x' * 501, total=2)
+    _chunk(widget, 'two', b'y' * 500, 2, 2)
+    _chunk(widget, 'one', b'b' * 500, 2, 2)
+    assert widget.value == {'one': 'a' * 500 + 'b' * 500}
+    assert widget.mime_type == {'one': 'text/plain'}
+    assert not widget._uploads
+
+
+def test_filedropper_total_counts_utf8_bytes_and_releases_removed_files():
+    widget = FileDropper(multiple=True, max_total_file_size='1KB')
+    _chunk(widget, 'one', 'é'.encode() * 500)
+    _chunk(widget, 'two', b'a')
+    assert widget.value == {'one': 'é' * 500}
+    widget._handle_msg(dict(id='one', name='one', remove=True))
+    _chunk(widget, 'two', b'a')
+    assert widget.value == {'two': 'a'}
+    assert widget.mime_type == {'two': 'text/plain'}
+
+
+@pytest.mark.parametrize('interrupt', ['cancel', 'cleanup', 'out-of-order', 'oversized'])
+def test_filedropper_interrupted_upload(document, interrupt):
+    widget = FileDropper(chunk_size=2)
+    model = widget.get_root(document)
+    _chunk(widget, 'one', b'ab', total=3)
+    if interrupt == 'cancel':
+        widget._handle_msg(dict(id='one', name='one', remove=True))
+    elif interrupt == 'cleanup':
+        widget._cleanup(model)
+    elif interrupt == 'out-of-order':
+        _chunk(widget, 'one', b'e', 3, 3)
+    else:
+        _chunk(widget, 'one', b'cde', 2, 3)
+    _chunk(widget, 'one', b'cd', 2, 3)
+    _chunk(widget, 'one', b'e', 3, 3)
+    assert not widget.value and not widget.mime_type and not widget._uploads
+    _chunk(widget, 'one', b'', mime='application/octet-stream')
+    assert widget.value == {'one': b''}
+
+
 def test_file_input(document, comm):
     file_input = FileInput(accept='.txt')
 
@@ -461,11 +590,118 @@ def test_text_input_value_syncs_value_input_in_one_update(document, comm):
     # A Python-side value change carries value_input in the same update,
     # a frontend change leaves value_input to the frontend
     assert text._process_param_change({'value': 'X'}) == {'value': 'X', 'value_input': 'X'}
-    text._param__private.syncing.add('value')
-    try:
+    with param.parameterized._syncing(text, ['value']):
         assert text._process_param_change({'value': 'X'}) == {'value': 'X'}
-    finally:
-        text._param__private.syncing.discard('value')
+
+@pytest.fixture
+def panel_log(monkeypatch):
+    stream = StringIO()
+    monkeypatch.setattr(panel_log_handler, 'stream', stream)
+    return stream
+
+@pytest.fixture
+def panel_debug_log(panel_log, monkeypatch):
+    monkeypatch.setattr(panel_log_handler, 'level', logging.DEBUG)
+    return panel_log
+
+@pytest.mark.parametrize('prop', ['value', 'value_input'])
+def test_password_input_typed_value_not_logged(prop, document, comm, panel_debug_log):
+    password, text = PasswordInput(), TextInput()
+    for widget, typed in ((password, 'hunter2'), (text, 'visible')):
+        model = widget.get_root(document, comm=comm)
+        widget._comm_change(document, model.ref['id'], comm, None, prop, '', typed)
+
+    assert getattr(password, prop) == 'hunter2'
+    assert getattr(text, prop) == 'visible'
+    output = panel_debug_log.getvalue()
+    assert 'hunter2' not in output
+    assert f"{{'{prop}': '<redacted>'}}" in output
+    assert f"{{'{prop}': 'visible'}}" in output
+
+def test_password_input_redacts_dotted_property(document, comm, panel_debug_log):
+    password = PasswordInput()
+    password.child = TextInput()
+    model = password.get_root(document, comm=comm)
+    password._comm_change(document, model.id, comm, 'child', 'value', '', 'hunter2')
+
+    assert password.child.value == 'hunter2'
+    assert 'hunter2' not in panel_debug_log.getvalue()
+    assert "'child.value': '<redacted>'" in panel_debug_log.getvalue()
+
+@pytest.mark.parametrize('events', [
+    {'value': 'hunter2'},
+    {'value': 'hunter2', 'value_input': 'hunter2', 'placeholder': 'PIN'},
+], ids=['single', 'batch'])
+def test_password_input_value_not_logged_when_callback_fails(events, document, comm, panel_log):
+    password = PasswordInput()
+    password.get_root(document, comm=comm)
+    password.param.watch(lambda event: int(event.new), 'value')
+
+    with pytest.raises(RuntimeError, match='ValueError'):
+        password._process_events(events)
+
+    output = panel_log.getvalue()
+    assert output.count('Callback failed') == 1
+    assert "'value': '<redacted>'" in output
+    assert 'ValueError' in output
+    assert 'Traceback' not in output
+    assert 'hunter2' not in output
+
+@pytest.mark.parametrize('failure', ['conversion', 'watcher'])
+def test_password_input_failure_safe_to_log(document, comm, panel_log, caplog, monkeypatch, failure):
+    """The default exception handler propagates failures to the caller's logger."""
+    password = PasswordInput()
+    model = password.get_root(document, comm=comm)
+    if failure == 'conversion':
+        def convert(events):
+            return {'value': int(events.pop('value'))}
+
+        monkeypatch.setattr(password, '_process_property_change', convert)
+    else:
+        password.param.watch(lambda event: int(event.new), 'value')
+
+    value = 'hunter2'
+    try:
+        password._comm_change(document, model.id, comm, None, 'value', '', value)
+    except RuntimeError:
+        logging.exception('Failed to process update')
+
+    assert 'Failed to process update' in caplog.text
+    assert 'RuntimeError' in caplog.text
+    assert 'ValueError' in caplog.text
+    assert value not in caplog.text
+    assert 'ValueError' in panel_log.getvalue()
+    assert value not in panel_log.getvalue()
+
+def test_text_input_callback_failure_keeps_traceback(document, comm, panel_log):
+    text = TextInput()
+    text.get_root(document, comm=comm)
+    text.param.watch(lambda event: int(event.new), 'value')
+
+    with pytest.raises(ValueError):
+        text._process_events({'value': 'visible'})
+
+    output = panel_log.getvalue()
+    assert output.count('Callback failed') == 1
+    assert 'Traceback' in output
+    assert "invalid literal for int() with base 10: 'visible'" in output
+
+def test_log_redacted_applies_to_renamed_properties(panel_debug_log):
+    class Secret(PasswordInput):
+
+        _rename = {'value_input': 'typed'}
+
+    secret = Secret()
+    secret._process_events({'value': 'hunter2', 'typed': 'hunter3', 'placeholder': 'shown'})
+
+    assert secret.value == 'hunter2'
+    assert secret.value_input == 'hunter3'
+    output = panel_debug_log.getvalue()
+    assert 'hunter2' not in output
+    assert 'hunter3' not in output
+    assert "'value': '<redacted>'" in output
+    assert "'typed': '<redacted>'" in output
+    assert "'placeholder': 'shown'" in output
 
 def test_color_picker_set_value_none(document, comm):
     picker = ColorPicker(value='#ff0000')
@@ -601,6 +837,14 @@ def test_datetime_range_input_without_value(bounds):
     assert (dt_input._start.value, dt_input._end.value) == expected
 
 
+@pytest.mark.parametrize(('end', 'expected'), [(10, IntInput), (10.5, FloatInput)])
+def test_number_input_end_type(end, expected):
+    widget = NumberInput(value=1, start=0, end=end, step=1)
+
+    assert isinstance(widget, expected)
+    assert widget.end == end
+
+
 def test_int_input(document, comm):
     int_input = IntInput(label='Int input')
     widget = int_input.get_root(document, comm=comm)
@@ -703,3 +947,29 @@ def test_int_input_placeholder(document, comm):
 
     int_input.placeholder = "Bar"
     assert widget.placeholder == "Bar"
+
+
+@pytest.mark.parametrize('new_year', [2023, 2025])
+def test_date_range_picker_update_bounds_and_value(document, comm, new_year):
+    start, end = date(2024, 1, 1), date(2024, 12, 31)
+    new_start, new_end = date(new_year, 1, 1), date(new_year, 12, 31)
+    picker = DateRangePicker(start=start, end=end, value=(start, end))
+    model = picker.get_root(document, comm=comm)
+
+    picker.param.update(start=new_start, end=new_end, value=(new_start, new_end))
+
+    assert picker.value == (new_start, new_end)
+    assert picker.param.value.bounds == (new_start, new_end)
+    assert model.min_date == f'{new_year}-01-01'
+    assert model.max_date == f'{new_year}-12-31'
+    assert model.value == (f'{new_year}-01-01', f'{new_year}-12-31')
+
+
+def test_date_range_picker_rejects_batched_value_outside_new_bounds():
+    start, end = date(2024, 1, 1), date(2024, 12, 31)
+    picker = DateRangePicker(start=start, end=end, value=(start, end))
+
+    with pytest.raises(ValueError):
+        picker.param.update(end=date(2025, 12, 31), value=(start, date(2026, 12, 31)))
+
+    assert picker.value == (start, end)

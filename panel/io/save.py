@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import threading
 import typing as t
 
 from contextlib import contextmanager
@@ -63,6 +64,10 @@ else
   doc.idle.connect(done);
 """
 
+# save_png shares state.webdriver and patches Bokeh's export modules, so
+# concurrent exports would drive one browser and see each other's page.
+_SAVE_PNG_LOCK = threading.Lock()
+
 @contextmanager
 def _patch_export_html(get_layout_html: t.Callable[..., str]) -> Iterator[None]:
     # Since Bokeh 3.10 each export backend imports these from bokeh.io.util
@@ -112,21 +117,6 @@ def save_png(
       (the ``BOKEH_EXPORT_BACKEND`` setting, else Selenium if installed,
       else Playwright).
     """
-    if backend is None and state.webdriver is None:
-        # Bokeh's own resolution order, so a Selenium driver is only created
-        # (and cached on state) when Bokeh would have picked Selenium anyway.
-        configured = bk_settings.export_backend()
-        if configured not in ("selenium", "playwright"):
-            configured = "selenium" if importlib.util.find_spec("selenium") else "playwright"
-        backend = t.cast("ExportBackendType", configured)
-    if backend == "playwright":
-        # Bokeh's Playwright backend launches and reuses its own browser.
-        webdriver = None
-    else:
-        if state.webdriver is None:
-            state.webdriver = bk_webdriver.webdriver_control.create()
-        webdriver = state.webdriver
-
     if template is None:
         template = r"""\
         {% block preamble %}
@@ -152,10 +142,26 @@ def save_png(
             _always_new=True
         )
 
-    with _patch_export_html(get_layout_html):
-        img = get_screenshot_as_png(
-            model, driver=webdriver, timeout=timeout, resources=resources, backend=backend
-        )
+    with _SAVE_PNG_LOCK:
+        if backend is None and state.webdriver is None:
+            # Bokeh's own resolution order, so a Selenium driver is only created
+            # (and cached on state) when Bokeh would have picked Selenium anyway.
+            configured = bk_settings.export_backend()
+            if configured not in ("selenium", "playwright"):
+                configured = "selenium" if importlib.util.find_spec("selenium") else "playwright"
+            backend = t.cast("ExportBackendType", configured)
+        if backend == "playwright":
+            # Bokeh's Playwright backend launches and reuses its own browser.
+            webdriver = None
+        else:
+            if state.webdriver is None:
+                state.webdriver = bk_webdriver.webdriver_control.create()
+            webdriver = state.webdriver
+
+        with _patch_export_html(get_layout_html):
+            img = get_screenshot_as_png(
+                model, driver=webdriver, timeout=timeout, resources=resources, backend=backend
+            )
 
     if img.width == 0 or img.height == 0:
         raise ValueError("unable to save an empty image")

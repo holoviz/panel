@@ -2,11 +2,11 @@ import pathlib
 
 import pytest
 
-from panel.custom import ReactiveESM
+from panel.custom import ReactiveESM, _BundledJSComponent, _shared_importmap
 from panel.io import compile as compile_module
 from panel.io.compile import (
-    esbuild, find_module_bundles, generate_project, packages_from_code,
-    packages_from_importmap, replace_imports,
+    compile_components, esbuild, find_module_bundles, generate_project,
+    packages_from_code, packages_from_importmap, replace_imports,
 )
 
 
@@ -139,11 +139,18 @@ def external_esm():
     # Defined in a fixture, the module level components are compiled
     # by the find_module_bundles tests.
     class ExternalESM(ReactiveESM):
-        _esm = 'import * as React from "react"\nexport function render() { return React.version }'
+        _esm = """
+        import * as React from "react"
+        import {jsx} from "react/jsx-runtime"
+        export function render() { return jsx("span", {children: React.version}) }
+        """
         _esm_externals = ['react', 'icons/']
         _importmap = {'imports': {
             'react': 'https://cdn.example.org/shims/react-shim.js',
+            'react/': 'https://cdn.example.org/react/',
+            'react/jsx-runtime': 'https://esm.sh/react/jsx-runtime?deps=foo&external=react',
             'icons/': 'https://cdn.example.org/icons/',
+            'icons/edit': 'https://cdn.example.org/edit.js',
         }}
     return ExternalESM
 
@@ -153,6 +160,91 @@ def test_generate_project_leaves_externals_to_the_import_map(tmp_path, external_
 
     assert 'from "react"' in (tmp_path / 'ExternalESM.js').read_text(encoding='utf-8')
     assert '"dependencies": {}' in (tmp_path / 'package.json').read_text(encoding='utf-8')
+
+
+def test_prepare_shared_bundle_once(tmp_path):
+    calls = []
+
+    class Chart(_BundledJSComponent):
+        _esm = 'export function render() {}'
+        _bundle_files = {'plugin.js': ('text/javascript', 'use_plugin')}
+
+        @staticmethod
+        def _prepare_bundle(modules, dist):
+            calls.append((modules, dist))
+            (dist / 'plugin.js').write_text('export default {}')
+
+    class OtherChart(Chart):
+        pass
+
+    modules = tmp_path / 'node_modules'
+    modules.mkdir()
+    bundle = tmp_path / 'chart.bundle.js'
+    compile_components([Chart, OtherChart], build_dir=tmp_path, outfile=bundle, skip_npm=True, verbose=False)
+    assert calls == [(modules, tmp_path)]
+    assert (tmp_path / 'plugin.js').read_text() == 'export default {}'
+    assert 'Chart' in bundle.read_text()
+
+
+@pytest.mark.parametrize('outfile', [True, False])
+def test_minified_shared_bundle_importmap(tmp_path, external_esm, outfile):
+    class First(ReactiveESM):
+        _esm = 'export function render() {}'
+
+    bundle = tmp_path / 'shared.bundle.js'
+    (tmp_path / 'node_modules').mkdir()
+    result = compile_components(
+        [First, external_esm], build_dir=tmp_path, outfile=bundle if outfile else None,
+        skip_npm=True, minify=True, verbose=False,
+    )
+    if not outfile:
+        bundle.write_text(result, encoding='utf-8')
+    assert _shared_importmap(bundle, bundle.stat().st_mtime_ns) == external_esm._importmap
+    assert 'react/jsx-runtime' in bundle.read_text(encoding='utf-8').split('\n', 1)[1]
+
+
+def test_compile_components_esbuild_warning(tmp_path, capsys):
+    class DuplicateKey(ReactiveESM):
+        _esm = 'const data = {a: 1, a: 2}\nexport function render() { return data }'
+
+    (tmp_path / 'node_modules').mkdir()
+
+    assert compile_components([DuplicateKey], build_dir=tmp_path, skip_npm=True, verbose=False) is None
+    assert 'Duplicate key' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('extra', [
+    {'lazy.js': 'text/javascript'}, {'theme.css': 'text/css'}, {'LICENSE': 'text/plain'},
+])
+def test_esbuild_preserves_code_loaders(tmp_path, monkeypatch, extra):
+    class Local(_BundledJSComponent):
+        _bundle_files = {'chart.wasm': 'application/wasm', **extra}
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'index.js').write_text(
+        'import url from "./chart.wasm"; import "./theme.css"; export function render() { return url }'
+    )
+    (tmp_path / 'theme.css').write_text('body { color: red }')
+    (tmp_path / 'chart.wasm').write_bytes(b'wasm')
+    bundle = tmp_path / 'dist' / 'chart.js'
+    esbuild([Local], None, False, False, bundle)
+
+    assert 'function render' in bundle.read_text()
+    assert 'color: red' in bundle.with_suffix('.css').read_text()
+    assert (bundle.parent / 'chart.wasm').read_bytes() == b'wasm'
+
+
+def test_esbuild_isolates_library_globals(tmp_path, monkeypatch):
+    class Local(_BundledJSComponent):
+        _bundle_globals = ('library',)
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'index.js').write_text('globalThis.library = 1; globalThis.other = globalThis.library')
+    bundle = tmp_path / 'bundle.js'
+    esbuild([Local], None, True, False, bundle)
+    source = bundle.read_text()
+    assert 'globalThis.library' not in source
+    assert 'globalThis.other' in source
 
 
 def test_esbuild_marks_externals(monkeypatch, external_esm):

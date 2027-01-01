@@ -12,6 +12,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import TimeoutError, expect
 
 from panel.io.resources import CDN_DIST, DIST_DIR
+from panel.tests import util
 
 pytestmark = [pytest.mark.ui, pytest.mark.jupyter, pytest.mark.flaky(reruns=3)]
 
@@ -187,9 +188,10 @@ def _enable_jupyter_bokeh(page):
         ('jsoneditor', "pn.widgets.JSONEditor(value={'answer': 42}, height=160)", '.jsoneditor'),
         ('echarts', "pn.pane.ECharts({'xAxis': {}, 'yAxis': {}, 'series': []}, height=180)", '[_echarts_instance_]'),
         ('vega', "pn.pane.Vega({'$schema': 'https://vega.github.io/schema/vega-lite/v5.json', 'mark': 'bar', 'data': {'values': []}}, height=180)", '.vega-embed'),
-        # Without WebGL2, e.g. on Linux CI, the pane renders a message instead
-        ('deckgl', "pn.pane.DeckGL({'initialViewState': {'longitude': 0, 'latitude': 0, 'zoom': 1}, 'layers': []}, height=180)",
-         '.deckgl canvas, .deckgl-unavailable'),
+        pytest.param(
+            'deckgl', "pn.pane.DeckGL({'initialViewState': {'longitude': 0, 'latitude': 0, 'zoom': 1}, 'layers': []}, height=180)",
+            '.deckgl canvas', marks=pytest.mark.webgl,
+        ),
         ('terminal', 'pn.widgets.Terminal(height=100)', '.xterm'),
         ('katex', "pn.pane.LaTeX(r'$E = mc^2$')", '.katex'),
         ('plotly', "pn.pane.Plotly({'data': [{'type': 'bar', 'y': [1, 2, 3]}], 'layout': {}}, height=200)", '.js-plotly-plot'),
@@ -229,9 +231,24 @@ def test_nbclassic_component_resources(page, nbclassic_server, extension, compon
     ])
 
     try:
-        expect(page.locator(selector)).to_have_count(1, timeout=10000)
+        expect(page.locator(selector)).to_have_count(1, timeout=max(10_000, util.WAIT_TIMEOUT))
     except AssertionError as error:
         raise AssertionError(f'{error}\nConsole errors:\n' + '\n'.join(console_errors)) from error
+
+
+def test_nbclassic_echarts_gauge_callback(page, nbclassic_server):
+    notebook = pathlib.Path(__file__).parents[4] / 'examples/reference/panes/ECharts.ipynb'
+    cells = json.loads(notebook.read_text(encoding='utf-8'))['cells']
+    sources = (''.join(cell['source']) for cell in cells if cell['cell_type'] == 'code')
+    example = next(source for source in sources if 'slider.jscallback' in source)
+    run_notebook(page, nbclassic_server, 'echarts_gauge', [
+        'import panel as pn', 'pn.extension(inline=True)',
+        "pn.pane.ECharts.param.renderer.default = 'svg'",
+        example,
+    ])
+    expect(page.locator('svg text', has_text='50%')).to_be_visible()
+    page.get_by_role('slider').press('End')
+    expect(page.locator('svg text', has_text='100%')).to_be_visible()
 
 
 def test_nbclassic_component_comm(page, nbclassic_server):
@@ -249,6 +266,67 @@ def test_nbclassic_component_comm(page, nbclassic_server):
 
     page.get_by_role('button', name='Increment').click()
     expect(page.locator('.nbclassic-counter')).to_have_text('1')
+
+
+def test_nbclassic_filedropper_comm(page, nbclassic_server):
+    run_notebook(page, nbclassic_server, 'filedropper_comm', [
+        'import panel as pn\npn.extension(comms="default", inline=False)',
+        'dropper = pn.widgets.FileDropper(chunk_size=2)\n'
+        'text = pn.bind(lambda files: files.get("a.txt", ""), dropper)\n'
+        'pn.Column(dropper, pn.pane.Markdown(text, css_classes=["uploaded-text"]))',
+    ])
+
+    page.locator('.filepond--browser').set_input_files({
+        'name': 'a.txt', 'mimeType': 'text/plain', 'buffer': b'Hello',
+    })
+    expect(page.locator('.uploaded-text')).to_have_text('Hello', timeout=20000)
+
+
+def test_nbclassic_bokeh_data_source_callback(page, nbclassic_server):
+    run_notebook(page, nbclassic_server, 'bokeh_data_source_callback', [
+        'import panel as pn\nfrom bokeh.plotting import figure\npn.extension()',
+        """plot = figure(title='Initial revenue')
+plot.title.name = 'revenue-title'
+source = plot.line(x=[1, 2], y=[10, 20]).data_source
+source.name = 'revenue'
+changes = []
+
+def update_title(attr, old, new):
+    changes.append(list(new['y']))
+    plot.title.text = f"Total revenue: {sum(new['y'])}"
+
+source.on_change('data', update_title)
+pane = pn.pane.Bokeh(plot).servable()
+pane""",
+    ])
+    page.wait_for_function("""
+        () => window.Bokeh?.documents.some(doc =>
+            doc.get_model_by_name('revenue')?.data.y[0] === 10)
+    """)
+
+    page.evaluate("""
+        () => {
+            const cell = Jupyter.notebook.insert_cell_at_bottom('code')
+            cell.set_text([
+                "source.data.update(y=[30, 40])",
+                "print(f'Callbacks before push: {changes}')",
+                "pn.io.push_notebook(pane)",
+                "pn.io.push_notebook(pane)",
+                "print(f'Callbacks after push: {changes}')",
+            ].join('\\n'))
+            cell.execute()
+        }
+    """)
+    output = page.locator('.code_cell').last.locator('.output_subarea')
+    expect(output).to_contain_text('Callbacks after push: [[30, 40]]')
+    expect(output).to_contain_text('Callbacks before push: [[30, 40]]')
+    page.wait_for_function("""
+        () => window.Bokeh.documents.some(doc => {
+            const source = doc.get_model_by_name('revenue')
+            return source?.data.y[0] === 30 && source.data.y[1] === 40 &&
+                doc.get_model_by_name('revenue-title')?.text === 'Total revenue: 70'
+        })
+    """)
 
 
 def test_nbclassic_comm_does_not_echo_python_changes(page, nbclassic_server):

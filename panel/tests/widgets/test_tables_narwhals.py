@@ -4,6 +4,8 @@ e.g. Polars DataFrames and PyArrow Tables, via Narwhals.
 """
 import datetime as dt
 
+from zoneinfo import ZoneInfo
+
 import numpy as np
 import pandas as pd
 import param
@@ -12,7 +14,8 @@ import pytest
 from panel.models.tabulator import CellClickEvent, TableEditEvent
 from panel.tests.util import serve_and_request, wait_until
 from panel.util.dataframe import (
-    ROW_INDEX, has_index, is_dataframe, is_indexless, sort_frame, to_narwhals,
+    ROW_INDEX, add_row_index, has_index, is_dataframe, is_indexless,
+    sort_frame, to_narwhals,
 )
 from panel.widgets import TextInput
 from panel.widgets.tables import DataFrame, Tabulator
@@ -210,6 +213,13 @@ def test_tabulator_rejects_row_index_column(backend):
         Tabulator(backend({ROW_INDEX: [1, 2]}))
 
 
+def test_add_row_index_rejects_existing_row_index_column(backend):
+    df = backend({ROW_INDEX: [100, 200, 300], 'name': ['A', 'B', 'C']})
+    with pytest.raises(ValueError, match=f'reserved.*{ROW_INDEX}') as exc_info:
+        add_row_index(df)
+    assert type(exc_info.value) is ValueError
+
+
 def test_tabulator_replace_value_backend(frame, document, comm):
     table = Tabulator(pd.DataFrame(DATA))
     model = table.get_root(document, comm)
@@ -246,6 +256,28 @@ def test_tabulator_constant_scalar_filter(frame, document, comm):
     assert _row_mapping(table) == {0: 1}
     assert_same_frame_type(table.current_view, frame)
     assert to_dict(table.current_view) == {'int': [2], 'float': [6.28], 'str': ['B']}
+
+
+@pytest.mark.parametrize('column, value, expected', [
+    ('date', dt.date(2024, 1, 2), [2]),
+    ('datetime', dt.datetime(2024, 1, 2, 12), [3]),
+    ('datetime', dt.date(2024, 1, 2), [2]),
+    ('local', [dt.date(2024, 1, 2)], [2]),
+    ('local', (None, dt.date(2024, 1, 2)), [2]),
+])
+def test_tabulator_date_filter(backend, column, value, expected):
+    times = [dt.datetime(2024, 1, 2, h) for h in (1, 0, 12)]
+    frame = backend({
+        'id': [1, 2, 3],
+        'date': [dt.date(2024, 1, i) for i in (1, 2, 3)],
+        'datetime': times,
+        'local': [t.replace(tzinfo=ZoneInfo('Asia/Karachi')) for t in times],
+    })
+    table = Tabulator(frame)
+
+    table.add_filter(value, column)
+
+    assert to_dict(table.current_view)['id'] == expected
 
 
 def test_tabulator_constant_list_filter(frame, document, comm):
@@ -931,6 +963,25 @@ def test_tabulator_row_content(frame, embed_content, document, comm):
     assert table.expanded == [2]
     assert model.expanded == [0]
     assert model.children[0].text == '&lt;p&gt;C&lt;/p&gt;\n'
+
+
+@pytest.mark.parametrize('embed_content', [True, False])
+def test_tabulator_row_content_matches_rows(frame, embed_content, document, comm):
+    table = Tabulator(
+        frame, row_content=lambda row: row['int'], embed_content=embed_content,
+        expanded=[0, 2], pagination='remote', page_size=2
+    )
+    model = table.get_root(document, comm)
+
+    table.page = 2
+    assert model.expanded == [0]
+    assert {i: child.text for i, child in model.children.items()} == {0: '&lt;pre&gt;3&lt;/pre&gt;'}
+
+    table.pagination = None
+    table.add_filter([2, 3], 'int')
+    assert model.expanded == [1]
+    assert model.children[1].text == '&lt;pre&gt;3&lt;/pre&gt;'
+    assert len(model.children) == (2 if embed_content else 1)
 
 
 # Param integration
