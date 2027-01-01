@@ -922,7 +922,8 @@ def test_anywidget_change_event_is_only_for_traits(page):
     assert page.evaluate('seen') == ['resized']
 
 
-def test_anywidget_change_event_precedes_later_messages(page):
+@pytest.mark.parametrize('raises', [False, True])
+def test_anywidget_change_event_runs_once_after_held_updates(page, raises):
     widget = Exposed()
 
     def on_msg(*_):
@@ -933,14 +934,18 @@ def test_anywidget_change_event_precedes_later_messages(page):
 
     widget.on_msg(on_msg)
     serve_exposed(page, widget)
-    page.evaluate("""() => {
+    page.evaluate("""(raises) => {
       window.seen = []
-      m.on("change", () => seen.push(m.get("value")))
+      m.on("change:value", () => seen.push(["value", m.get("value")]))
+      m.on("change", () => {
+        seen.push(["change", m.get("value")])
+        if (raises) { throw new Error("must not stop the messages") }
+      })
       m.on("msg:custom", (msg) => seen.push(msg))
       m.send("start")
-    }""")
-    page.wait_for_function('seen.includes("sent 2")')
-    assert page.evaluate('seen') == [1, 'sent 1', 2, 'sent 2']
+    }""", raises)
+    page.wait_for_function('seen.length === 5')
+    assert page.evaluate('seen') == [['value', 1], 'sent 1', ['value', 2], 'sent 2', ['change', 2]]
 
 
 def test_anywidget_arrays_are_not_converted_to_entries(page):

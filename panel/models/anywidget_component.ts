@@ -464,7 +464,6 @@ export class AnyWidgetComponent extends ReactiveESM {
     if (this.traits != null && "state" in data) {
       // Python has yet to handle, and if needed correct, what was saved after that.
       this.apply_traits(Object.fromEntries(Object.entries(data.state).filter(([name]) => !(this._saved_in[name] > data.save))))
-      this.emit_change()
       return
     }
     const content = this.traits != null ? data.content : data
