@@ -74,7 +74,7 @@ export class ModalView extends BkColumnView {
     const dialog_overlay = div({class: "dialog-overlay"})
     dialog_overlay.addEventListener("click", () => {
       if (this.model.background_close) {
-        this.modal.hide()
+        this.modal?.hide()
       }
     })
 
