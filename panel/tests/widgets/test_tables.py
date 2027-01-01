@@ -2626,6 +2626,10 @@ def test_tabulator_patch_slice_none_bounds(document, comm):
     assert table.value['x'].tolist() == [300, 200, 100]
     np.testing.assert_array_equal(model.source.data['x'], [300, 200, 100])
 
+    table.patch({'x': [(slice(2, 2), [])]})
+    assert table.value['x'].tolist() == [300, 200, 100]
+    np.testing.assert_array_equal(model.source.data['x'], [300, 200, 100])
+
 
 @pytest.mark.parametrize('index,patch_slice,values,expected', [
     ([1, 2, 3], slice(1, 3), [99, 88], [99, 88, 30]),
