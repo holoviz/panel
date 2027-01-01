@@ -186,7 +186,7 @@ class PyComponent(Viewable, Layoutable):
 
             def __panel__(self):
                 return pn.widgets.Button(
-                    name=self._button_name, on_click=self._on_click
+                    label=self._button_name, on_click=self._on_click
                 )
 
             def _on_click(self, event):

@@ -21,11 +21,15 @@ Panel's `pn.bind` function allows you to *bind* functions to widgets, creating w
 To use `pn.bind`, follow these steps:
 
 ```python
+import panel as pn
+
+pn.extension()
+
 # 1. Define your function(s)
 def my_func(value):
-    return ...
+    return f"Double: {2 * value}"
 # 2. Define your widgets
-slider = pn.ui.IntSlider(...)
+slider = pn.ui.IntSlider(start=0, end=10)
 # 3. Bind your function to the widget(s)
 my_bound_func = pn.bind(my_func, value=slider)
 # 4. Layout and display your bound functions and widgets
