@@ -135,7 +135,7 @@ class TextInput(_TextInputBase):
 
     :Example:
 
-    >>> TextInput(name='Name', placeholder='Enter your name here ...')
+    >>> TextInput(label='Name', placeholder='Enter your name here ...')
     """
 
     enter_pressed = param.Event(doc="""
@@ -170,7 +170,7 @@ class PasswordInput(_TextInputBase):
     :Example:
 
     >>> PasswordInput(
-    ...     name='Password', placeholder='Enter your password here...'
+    ...     label='Password', placeholder='Enter your password here...'
     ... )
     """
 
@@ -190,7 +190,7 @@ class TextAreaInput(_TextInputBase):
     :Example:
 
     >>> TextAreaInput(
-    ...     name='Description', placeholder='Enter your description here...'
+    ...     label='Description', placeholder='Enter your description here...'
     ... )
     """
 
@@ -359,7 +359,7 @@ class StaticText(Widget):
 
     :Example:
 
-    >>> StaticText(name='Model', value='animagen2')
+    >>> StaticText(label='Model', value='animagen2')
     """
 
     value = param.Parameter(default=None, doc="""
@@ -414,7 +414,7 @@ class DatePicker(Widget):
     >>> DatePicker(
     ...     value=date(2025,1,1),
     ...     start=date(2025,1,1), end=date(2025,12,31),
-    ...     name='Date'
+    ...     label='Date'
     ... )
     """
 
@@ -473,6 +473,17 @@ class DatePicker(Widget):
         return params
 
 
+class _DatePickerRange(param.DateRange):
+
+    __slots__ = ()
+
+    def _validate(self, val):
+        if isinstance(self.owner, Widget):
+            # Batched updates defer the watcher that copies start/end into bounds.
+            self.bounds = (self.owner.start, self.owner.end)
+        super()._validate(val)
+
+
 class DateRangePicker(Widget):
     """
     The `DateRangePicker` allows selecting a `date` range using a text box
@@ -485,11 +496,11 @@ class DateRangePicker(Widget):
     >>> DateRangePicker(
     ...     value=(date(2025,1,1), date(2025,1,5)),
     ...     start=date(2025,1,1), end=date(2025,12,31),
-    ...     name='Date range'
+    ...     label='Date range'
     ... )
     """
 
-    value = param.DateRange(default=None, doc="""
+    value = _DatePickerRange(default=None, doc="""
         The current value""")
 
     start = param.CalendarDate(default=None, doc="""
@@ -683,7 +694,7 @@ class DatetimePicker(_DatetimePickerBase):
     >>> DatetimePicker(
     ...    value=datetime(2025,1,1,22,0),
     ...    start=date(2025,1,1), end=date(2025,12,31),
-    ...    military_time=True, name='Date and time'
+    ...    military_time=True, label='Date and time'
     ... )
     """
 
@@ -733,7 +744,7 @@ class DatetimeRangePicker(_DatetimePickerBase):
     >>> DatetimeRangePicker(
     ...    value=(datetime(2025,1,1,22,0), datetime(2025,1,2,22,0)),
     ...    start=date(2025,1,1), end=date(2025,12,31),
-    ...    military_time=True, name='Datetime Range'
+    ...    military_time=True, label='Datetime Range'
     ... )
     """
 
@@ -800,7 +811,7 @@ class TimePicker(_TimeCommon):
     :Example:
 
     >>> TimePicker(
-    ...     value="12:59:31", start="09:00:00", end="18:00:00", name="Time"
+    ...     value="12:59:31", start="09:00:00", end="18:00:00", label="Time"
     ... )
     """
 
@@ -845,7 +856,7 @@ class ColorPicker(Widget):
 
     :Example:
 
-    >>> ColorPicker(name='Color', value='#99ef78')
+    >>> ColorPicker(label='Color', value='#99ef78')
     """
 
     description = param.String(default=None, doc="""
@@ -1013,7 +1024,7 @@ class IntInput(_SpinnerBase, _IntInputBase):
 
     :Example:
 
-    >>> IntInput(name='Value', value=100, start=0, end=1000, step=10)
+    >>> IntInput(label='Value', value=100, start=0, end=1000, step=10)
     """
 
     step = param.Integer(default=1, bounds=(1, None), doc="The step size.")
@@ -1037,7 +1048,7 @@ class FloatInput(_SpinnerBase, _FloatInputBase):
 
     :Example:
 
-    >>> FloatInput(name='Value', value=5., step=1e-1, start=0, end=10)
+    >>> FloatInput(label='Value', value=5., step=1e-1, start=0, end=10)
     """
 
     placeholder = param.String(default='', doc="""
@@ -1068,7 +1079,7 @@ class FloatInput(_SpinnerBase, _FloatInputBase):
 class NumberInput(_SpinnerBase):
 
     def __new__(self, **params):
-        param_list = ["value", "start", "stop", "step"]
+        param_list = ["value", "start", "end", "step"]
         if all(isinstance(params.get(p, 0), int) for p in param_list):
             return IntInput(**params)
         else:
@@ -1094,7 +1105,7 @@ class LiteralInput(Widget):
 
     :Example:
 
-    >>> LiteralInput(name='Dictionary', value={'key': [1, 2, 3]}, type=dict)
+    >>> LiteralInput(label='Dictionary', value={'key': [1, 2, 3]}, type=dict)
     """
 
     description = param.String(default=None, doc="""
@@ -1216,7 +1227,8 @@ class ArrayInput(LiteralInput):
 
     :Example:
 
-    >>> To be determined ...
+    >>> import numpy as np
+    >>> ArrayInput(value=np.array([1, 2, 3]))
     """
 
     max_array_size = param.Integer(default=1000, doc="""
@@ -1286,7 +1298,7 @@ class DatetimeInput(LiteralInput):
 
     :Example:
 
-    >>> DatetimeInput(name='Datetime', value=datetime(2019, 2, 8))
+    >>> DatetimeInput(label='Datetime', value=datetime(2019, 2, 8))
     """
 
     value = param.Date(default=None, doc="""
@@ -1373,7 +1385,7 @@ class DatetimeRangeInput(CompositeWidget):
     :Example:
 
     >>> DatetimeRangeInput(
-    ...     name='Datetime Range',
+    ...     label='Datetime Range',
     ...     value=(datetime(2017, 1, 1), datetime(2018, 1, 10)),
     ...     start=datetime(2017, 1, 1), end=datetime(2019, 1, 1),
     ... )
@@ -1487,7 +1499,7 @@ class Checkbox(_BooleanWidget):
 
     :Example:
 
-    >>> Checkbox(name='Works with the tools you know and love', value=True)
+    >>> Checkbox(label='Works with the tools you know and love', value=True)
     """
 
     _widget_type: t.ClassVar[type[Model]] = _BkCheckbox
@@ -1504,7 +1516,7 @@ class Switch(_BooleanWidget):
 
     :Example:
 
-    >>> Switch(name='Works with the tools you know and love', value=True)
+    >>> Switch(label='Works with the tools you know and love', value=True)
     """
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {

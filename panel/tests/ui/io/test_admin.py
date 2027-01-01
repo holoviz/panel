@@ -39,14 +39,14 @@ def test_admin_navigation(page):
     page.goto(f'{base}/admin')
 
     expect(page.get_by_role('heading', name='Overview')).to_be_visible(timeout=RENDER_TIMEOUT)
-    expect(page.get_by_text('Total Sessions')).to_be_visible()
+    expect(page.get_by_text('Total Sessions')).to_be_visible(timeout=RENDER_TIMEOUT)
 
     page.get_by_role('button', name='Logs').click()
-    expect(page.get_by_role('heading', name='Logs')).to_be_visible()
-    expect(page.locator('.tabulator-row').first).to_be_visible()
+    expect(page.get_by_role('heading', name='Logs')).to_be_visible(timeout=RENDER_TIMEOUT)
+    expect(page.locator('.tabulator-row').first).to_be_visible(timeout=RENDER_TIMEOUT)
 
     page.get_by_role('button', name='Overview').click()
-    expect(page.get_by_text('Total Sessions')).to_be_visible()
+    expect(page.get_by_text('Total Sessions')).to_be_visible(timeout=RENDER_TIMEOUT)
 
 
 @pytest.mark.parametrize('prefix', ['', '/prefix'])

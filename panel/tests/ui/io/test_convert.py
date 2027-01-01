@@ -75,7 +75,7 @@ import pandas as pd
 import sys
 import panel as pn
 
-df = pd.read_csv('https://raw.githubusercontent.com/holoviz/panel/main/examples/assets/occupancy.csv')
+df = pd.read_csv('{url}occupancy.csv')
 tabulator = pn.widgets.Tabulator(df)
 
 tabulator.servable()
@@ -84,7 +84,7 @@ tabulator.servable()
 png_app = """
 import panel as pn
 
-png = pn.pane.PNG('https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png', width=200)
+png = pn.pane.PNG('{url}logo.png', width=200)
 
 png.servable()
 """
@@ -194,6 +194,9 @@ def http_serve():
     with tempfile.TemporaryDirectory() as temp_name:
         temp_path = pathlib.Path(temp_name)
 
+        root = pathlib.Path(__file__).parents[4]
+        shutil.copy(root / 'examples' / 'assets' / 'occupancy.csv', temp_path)
+        shutil.copy(root / 'panel' / 'tests' / 'test_data' / 'logo.png', temp_path)
         test_file = (temp_path / 'test.html')
         test_file.write_text('<html><body>Test</body></html>')
 
@@ -368,7 +371,7 @@ def test_pyodide_test_convert_tabulator_app(http_serve, page, runtime):
 
 @pytest.mark.parametrize('runtime', ['pyodide', 'pyodide-worker'])
 def test_pyodide_test_convert_csv_app(http_serve, page, runtime):
-    msgs = wait_for_app(http_serve, csv_app, page, runtime)
+    msgs = wait_for_app(http_serve, csv_app.format(url=http_serve.url), page, runtime)
 
     expected_titles = ['index', 'date', 'Temperature', 'Humidity', 'Light', 'CO2', 'HumidityRatio', 'Occupancy']
 
@@ -382,7 +385,7 @@ def test_pyodide_test_convert_csv_app(http_serve, page, runtime):
 
 @pytest.mark.parametrize('runtime', ['pyodide', 'pyodide-worker'])
 def test_pyodide_test_convert_png_app(http_serve, page, runtime):
-    msgs = wait_for_app(http_serve, png_app, page, runtime)
+    msgs = wait_for_app(http_serve, png_app.format(url=http_serve.url), page, runtime)
 
     expect(page.locator('img')).to_have_count(1)
 

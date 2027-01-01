@@ -630,6 +630,75 @@ def test_binary_layer_attributes(document, comm):
     assert np.array_equal(cds.data["getRadius"], new_radii)
 
 
+@pytest.mark.parametrize("channels", [3, 4])
+def test_bitmap_layer_numpy_image(document, comm, channels):
+    image = np.arange(2 * 3 * channels, dtype=np.uint8).reshape(2, 3, channels)
+    layer = {"@@type": "BitmapLayer", "bounds": [0, 0, 1, 1], "image": image}
+    pane = DeckGL({"layers": [{"data": [{"a": 1}]}, layer]})
+    model = pane.get_root(document, comm=comm)
+
+    points, bitmap = model.data.layers
+    assert points["data"] == 0
+    assert bitmap["image"] == {"__panel_deckgl_image__": True, "source": 1}
+    assert layer["image"] is image
+
+    sent = model.data.data_sources[1].data["image"]
+    assert sent.dtype == np.uint8
+    assert sent.shape == (2, 3, 4)
+    np.testing.assert_array_equal(sent[..., :channels], image)
+    if channels == 3:
+        assert (sent[..., 3] == 255).all()
+
+
+def test_bitmap_layer_numpy_image_update(document, comm):
+    image = np.zeros((2, 3, 4), dtype=np.uint8)
+    layer = {"@@type": "BitmapLayer", "bounds": [0, 0, 1, 1], "image": image}
+    pane = DeckGL({"layers": [layer]})
+    model = pane.get_root(document, comm=comm)
+    cds, = model.data.data_sources
+    sent = cds.data["image"]
+
+    layer["opacity"] = 0.5
+    pane.param.trigger("object")
+    assert cds.data["image"] is sent
+
+    image[0, 0] = 255
+    pane.param.trigger("object")
+    assert model.data.data_sources == [cds]
+    np.testing.assert_array_equal(cds.data["image"], image)
+
+    layer["image"] = np.ones((4, 5, 3), dtype=np.uint8)
+    pane.param.trigger("object")
+    assert model.data.data_sources == [cds]
+    assert cds.data["image"].shape == (4, 5, 4)
+
+    layer["image"] = "https://example.com/image.png"
+    pane.param.trigger("object")
+    assert model.data.layers[0]["image"] == "https://example.com/image.png"
+
+
+@pytest.mark.parametrize("image", [
+    np.zeros((2, 3, 3)),
+    np.zeros((2, 3), dtype=np.uint8),
+    np.zeros((2, 3, 2), dtype=np.uint8),
+], ids=["float", "2d", "two-channel"])
+def test_bitmap_layer_invalid_numpy_image(document, comm, image):
+    pane = DeckGL({"layers": [{"@@type": "BitmapLayer", "image": image}]})
+    with pytest.raises(ValueError, match="BitmapLayer image must be a uint8 array"):
+        pane.get_root(document, comm=comm)
+
+
+@pydeck_available
+def test_pydeck_bitmap_layer_numpy_image(document, comm):
+    image = np.zeros((2, 3, 4), dtype=np.uint8)
+    layer = pydeck.Layer("BitmapLayer", image=image, bounds=[0, 0, 1, 1])
+    pane = DeckGL(pydeck.Deck(layers=[layer]))
+    model = pane.get_root(document, comm=comm)
+
+    assert model.data.layers[0]["image"] == {"__panel_deckgl_image__": True, "source": 0}
+    np.testing.assert_array_equal(model.data.data_sources[0].data["image"], image)
+
+
 def test_stream_binary_attributes(document, comm):
     data = {"attributes": {
         "getPosition": np.array([[1, 2]], dtype=np.float32),

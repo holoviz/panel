@@ -455,6 +455,32 @@ def test_datetime_range_slider_value_none():
     assert dt_slider.value_end is None
 
 
+@pytest.mark.parametrize('widget_cls', [DateRangeSlider, DatetimeRangeSlider])
+@pytest.mark.parametrize(
+    'start,end',
+    [
+        (np.datetime64('1970-01-01'), np.datetime64('1970-01-02')),
+        (np.datetime64('1969-12-31'), np.datetime64('1970-01-01')),
+    ],
+)
+def test_date_range_slider_numpy_epoch_bounds(widget_cls, start, end, document):
+    slider = widget_cls(start=start, end=end)
+    assert slider.value == (start, end)
+    assert slider.value_start == start
+    assert slider.value_end == end
+
+    model = slider.get_root(document)
+    assert model.value is not None
+
+
+@pytest.mark.parametrize('widget_cls', [DateRangeSlider, DatetimeRangeSlider])
+def test_date_range_slider_missing_bound_sets_value_none(widget_cls, caplog):
+    with caplog.at_level('WARNING'):
+        slider = widget_cls(end=np.datetime64('1970-01-02'))
+    assert slider.value is None
+    assert "Parameter 'start' must be set" in caplog.text
+
+
 def test_discrete_slider(document, comm):
     discrete_slider = DiscreteSlider(label='DiscreteSlider', value=1,
                                      options=[0.1, 1, 10, 100])
@@ -602,6 +628,21 @@ def test_discrete_slider_disabled_range(document, comm):
     assert model.disabled
     assert model.value == 1
     assert model.end == 3
+
+
+def test_discrete_slider_throttled_on_options_change():
+    slider = DiscreteSlider(options=[10, 20], value=10)
+
+    seen = []
+    slider.param.watch(lambda event: seen.append(event.new), 'value_throttled')
+
+    slider.options = [30, 40]
+    assert slider.value == slider.value_throttled == 30
+    assert seen == [30]
+
+    slider.options = []
+    assert slider.value is slider.value_throttled is None
+    assert seen == [30, None]
 
 
 def test_discrete_slider_disabled(document, comm):

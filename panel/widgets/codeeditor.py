@@ -97,7 +97,7 @@ class CodeEditor(Widget):
 
     :Example:
 
-    >>> CodeEditor(value=py_code, language='python', theme='monokai')
+    >>> CodeEditor(value="print('Hello')", language='python', theme='monokai')
     """
 
     annotations: list[dict[str, t.Any]] = param.List(default=[], item_type=dict, doc="""

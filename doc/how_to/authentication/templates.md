@@ -57,7 +57,7 @@ panel serve app.py ... --logout-template logout.html
 When using `panel.serve` to dynamically serve the application you can configure the template with the `logout_template` argument:
 
 ```python
-pn.serve(..., logout_template=logout.html')
+pn.serve(..., logout_template='logout.html')
 ```
 
 The template may be a completely static HTML file or use Jinja2 templating syntax with the following variables being provided:

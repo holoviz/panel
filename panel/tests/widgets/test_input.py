@@ -17,8 +17,8 @@ from panel.widgets import (
     ArrayInput, Checkbox, ColorPicker, DatePicker, DateRangePicker,
     DatetimeInput, DatetimePicker, DatetimeRangeInput, DatetimeRangePicker,
     DatetimeRangeSlider, FileDropper, FileInput, FloatInput, IntInput,
-    LiteralInput, PasswordInput, StaticText, TextAreaInput, TextInput,
-    TimePicker,
+    LiteralInput, NumberInput, PasswordInput, StaticText, TextAreaInput,
+    TextInput, TimePicker,
 )
 
 
@@ -853,6 +853,14 @@ def test_datetime_range_input_without_value(bounds):
     assert (dt_input._start.value, dt_input._end.value) == expected
 
 
+@pytest.mark.parametrize(('end', 'expected'), [(10, IntInput), (10.5, FloatInput)])
+def test_number_input_end_type(end, expected):
+    widget = NumberInput(value=1, start=0, end=end, step=1)
+
+    assert isinstance(widget, expected)
+    assert widget.end == end
+
+
 def test_int_input(document, comm):
     int_input = IntInput(label='Int input')
     widget = int_input.get_root(document, comm=comm)
@@ -955,3 +963,29 @@ def test_int_input_placeholder(document, comm):
 
     int_input.placeholder = "Bar"
     assert widget.placeholder == "Bar"
+
+
+@pytest.mark.parametrize('new_year', [2023, 2025])
+def test_date_range_picker_update_bounds_and_value(document, comm, new_year):
+    start, end = date(2024, 1, 1), date(2024, 12, 31)
+    new_start, new_end = date(new_year, 1, 1), date(new_year, 12, 31)
+    picker = DateRangePicker(start=start, end=end, value=(start, end))
+    model = picker.get_root(document, comm=comm)
+
+    picker.param.update(start=new_start, end=new_end, value=(new_start, new_end))
+
+    assert picker.value == (new_start, new_end)
+    assert picker.param.value.bounds == (new_start, new_end)
+    assert model.min_date == f'{new_year}-01-01'
+    assert model.max_date == f'{new_year}-12-31'
+    assert model.value == (f'{new_year}-01-01', f'{new_year}-12-31')
+
+
+def test_date_range_picker_rejects_batched_value_outside_new_bounds():
+    start, end = date(2024, 1, 1), date(2024, 12, 31)
+    picker = DateRangePicker(start=start, end=end, value=(start, end))
+
+    with pytest.raises(ValueError):
+        picker.param.update(end=date(2025, 12, 31), value=(start, date(2026, 12, 31)))
+
+    assert picker.value == (start, end)
