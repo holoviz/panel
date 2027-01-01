@@ -44,7 +44,7 @@ With the plugin enabled, mypy correctly understands that assignments like `pn.ch
 
 ## Learn more
 
-Param's user guide has a full [Typing guide](https://param.holoviz.org/en/latest/user_guide/Typing.html) covering:
+Param's user guide has a full [Typing guide](https://param.holoviz.org/user_guide/Typing.html) covering:
 
 - Type inference from Parameter types
 - Choice of type checker (mypy, basedpyright)
