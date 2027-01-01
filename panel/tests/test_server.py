@@ -3095,6 +3095,8 @@ def test_serve_show_opens_single_tab(num_procs):
 
 @pytest.mark.parametrize('interpreter', [[], ['-m', 'IPython', '--simple-prompt']], ids=['python', 'ipython'])
 def test_serve_threaded_stops_when_leaving_prompt(interpreter):
+    if 'IPython' in interpreter:
+        pytest.importorskip('IPython')
     # https://github.com/holoviz/panel/issues/6776
     script = (
         "import panel as pn; "
@@ -3110,6 +3112,8 @@ def test_serve_threaded_stops_when_leaving_prompt(interpreter):
 
 @pytest.mark.parametrize('interpreter', [[], ['-m', 'IPython']], ids=['python', 'ipython'])
 def test_serve_threaded_after_main_thread_finishes(interpreter):
+    if 'IPython' in interpreter:
+        pytest.importorskip('IPython')
     # https://github.com/holoviz/panel/issues/9044
     port = get_open_ports()[0]
     script = (
