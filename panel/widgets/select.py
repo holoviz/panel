@@ -1074,12 +1074,13 @@ class _RadioGroupBase(SingleSelectBase):
 
         if 'labels' in props:
             props['labels'] = self.labels
-            if isIn(self.value, values):
-                # The selected option may have moved to another index
-                props['active'] = indexOf(self.value, values)
-            else:
+            if not isIn(self.value, values):
                 self.value = None
-                props['active'] = None
+            # The selected option may have moved to another index. Look the
+            # value up again since None can be an option and a watcher may
+            # have replaced the value that was just reset.
+            value = self.value
+            props['active'] = indexOf(value, values) if isIn(value, values) else None
         return props
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:

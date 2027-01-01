@@ -376,6 +376,33 @@ def test_radio_group_active_cleared_when_value_not_in_new_options(widget, docume
     assert model.active is None
 
 
+@pytest.mark.parametrize('widget', [RadioButtonGroup, RadioBoxGroup])
+def test_radio_group_active_when_value_reset_to_none_option(widget, document, comm):
+    group = widget(options={'A': 1, 'B': 2}, value=2)
+    model = group.get_root(document, comm=comm)
+
+    group.options = {'All': None, 'A': 1}
+
+    assert group.value is None
+    assert model.active == 0
+
+
+@pytest.mark.parametrize('widget', [RadioButtonGroup, RadioBoxGroup])
+def test_radio_group_active_when_watcher_replaces_reset_value(widget, document, comm):
+    group = widget(options=['a', 'b'], value='b')
+    model = group.get_root(document, comm=comm)
+
+    def select_last(event):
+        if event.new is None:
+            group.value = group.options[-1]
+
+    group.param.watch(select_last, 'value')
+    group.options = ['c', 'd']
+
+    assert group.value == 'd'
+    assert model.active == 1
+
+
 @pytest.mark.parametrize('widget', [Select, RadioButtonGroup, RadioBoxGroup])
 @pytest.mark.parametrize('option', [np.array([1, 2, 3]), pd.DataFrame({'a': [1]})])
 def test_select_non_scalar_options_default_value(widget, option):
