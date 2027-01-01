@@ -82,3 +82,24 @@ pn.ui.Column(
 ```{note}
 If you [enable threading](../concurrency/threading.md) by setting `config.nthreads` or `--num-threads` on the commandline deferred callbacks will be executed concurrently on separate threads.
 ```
+
+## Evaluate Tasks Only When Rendered
+
+With `defer_load=True` a function runs once the page has loaded. Use `pn.panel(..., lazy=True)` to run it only when its output has to be rendered. Combined with `dynamic=True` a tab is not computed until the user opens it.
+
+```python
+import time
+import panel as pn
+
+pn.extension(template="page")
+
+def long_running_task():
+    time.sleep(3)
+    return "# I'm computed when you open the tab"
+
+pn.Tabs(
+    ("Overview", "# I'm shown on load"),
+    ("Details", pn.panel(long_running_task, lazy=True)),
+    dynamic=True,
+).servable()
+```
