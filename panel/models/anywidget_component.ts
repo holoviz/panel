@@ -1,6 +1,5 @@
 import {server_event} from "@bokehjs/core/bokeh_events"
 import type * as p from "@bokehjs/core/properties"
-import type {Attrs} from "@bokehjs/core/types"
 import {uuid4} from "@bokehjs/core/util/string"
 import {isPlainObject} from "@bokehjs/core/util/types"
 import type {Transform} from "sucrase"
@@ -17,9 +16,7 @@ const COMMAND_RESPONSE = "anywidget-command-response"
 const MAX_PENDING_MSGS = 64
 
 class SaveEvent extends DataEvent {
-  static {
-    this.prototype.event_name = "save_event"
-  }
+  override event_name = "save_event"
 }
 
 @server_event("state_event")
@@ -31,26 +28,17 @@ function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
 
 const DECODED = new WeakMap<object, unknown>()
 
-// Jupyter hands out buffers as DataView. Cached, so `get` returns the same object until it changes,
-// and copied, so editing it doesn't hide the edit from the comparison in `setv`.
+function map_items(value: any, convert: (item: any) => any): any {
+  const entries = Object.entries(value).filter(([, item]) => item !== undefined)
+  return Array.isArray(value) ? value.map((item) => convert(item)) : Object.fromEntries(entries.map(([k, v]) => [k, convert(v)]))
+}
+
+// Jupyter hands out buffers as DataView. A copy, so edits don't change what `setv` compares with.
 function decode_trait(value: any): any {
-  if (value === null || typeof value !== "object") {
-    return value
+  if (value instanceof ArrayBuffer) {
+    return new DataView(value.slice(0))
   }
-  if (!DECODED.has(value)) {
-    let decoded = value
-    if (value instanceof ArrayBuffer) {
-      decoded = new DataView(value.slice(0))
-    } else if (Array.isArray(value)) {
-      const items = value.map(decode_trait)
-      decoded = items.some((item, i) => item !== value[i]) ? items : value
-    } else if (isPlainObject(value)) {
-      const items = Object.entries(value).map(([k, v]) => [k, decode_trait(v)])
-      decoded = items.some(([k, v]) => v !== value[k]) ? Object.fromEntries(items) : value
-    }
-    DECODED.set(value, decoded)
-  }
-  return DECODED.get(value)
+  return value?.constructor === Array || isPlainObject(value) ? map_items(value, decode_trait) : value
 }
 
 // Follows JSON.stringify, except for buffers.
@@ -59,12 +47,8 @@ function encode_trait(value: any): any {
     return value ?? null
   } else if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
     return to_array_buffer(value)
-  } else if (typeof value.toJSON === "function") {
-    return encode_trait(value.toJSON())
-  } else if (Array.isArray(value)) {
-    return value.map(encode_trait)
   }
-  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).map(([k, v]) => [k, encode_trait(v)]))
+  return typeof value.toJSON === "function" ? encode_trait(value.toJSON()) : map_items(value, encode_trait)
 }
 
 function cleanup_on_abort(signal: AbortSignal, cleanup: unknown, props?: unknown): void {
@@ -135,8 +119,11 @@ class AnyWidgetModelAdapter {
   get(name: any) {
     const {trait_prefix} = this.model
     if (trait_prefix) {
-      const field = trait_prefix + name
-      return decode_trait(field in this.data_changes ? this.data_changes[field] : this.model.data.attributes[field])
+      const value = {...this.model.data.attributes, ...this.data_changes}[trait_prefix + name]
+      if (value instanceof Object && !DECODED.has(value)) {
+        DECODED.set(value, decode_trait(value))
+      }
+      return DECODED.get(value) ?? value
     }
     let value
     const propPath = name.split(".")
@@ -179,22 +166,16 @@ class AnyWidgetModelAdapter {
   }
 
   save_changes() {
-    if (this.model.trait_prefix) {
-      this._save_traits()
-    } else {
-      this._apply_changes()
-    }
-    this.model.emit_change()
-  }
-
-  _save_traits() {
     const {data_changes, model} = this
-    this.data_changes = {}
-    if (Object.keys(data_changes).length > 0) {
+    if (!model.trait_prefix) {
+      this._apply_changes()
+    } else if (Object.keys(data_changes).length > 0) {
+      this.data_changes = {}
       // First, as a change handler may save or send something itself.
       model.trigger_event(new SaveEvent(data_changes))
       model.data.setv(data_changes, {sync: false})
     }
+    this.model.emit_change()
   }
 
   _apply_changes() {
@@ -442,7 +423,7 @@ export class AnyWidgetComponent extends ReactiveESM {
     super.connect_signals()
     this.connect(this.change, () => this._queue_change())
     this.connect(this.data.change, () => this._queue_change())
-    this.on_event(StateEvent, ({data}: StateEvent) => this.data.setv(data as Attrs, {sync: false}))
+    this.on_event(StateEvent, ({data}: StateEvent) => this.data.setv(data as any, {sync: false}))
   }
 
   send_custom(content: unknown, buffers?: BinaryBuffer[]): void {

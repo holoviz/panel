@@ -28,7 +28,6 @@ if t.TYPE_CHECKING:
     from bokeh.document import Document
     from bokeh.events import Event
     from bokeh.model import Model
-    from pyviz_comms import Comm
 
 # Avoids clashes with Panel and Bokeh, removed again by models/anywidget_component.ts.
 _PREFIX = 'trait_'
@@ -58,35 +57,33 @@ def _to_wire(value: t.Any, buffer: type = bytes) -> t.Any:
 
 def _equal(old: t.Any, new: t.Any) -> bool:
     """Whether two values are the same in the browser, unlike 1 and True."""
-    if type(old) is not type(new):
+    kinds = [(type(v), getattr(v, 'dtype', None), getattr(v, 'shape', None)) for v in (old, new)]
+    if kinds[0] != kinds[1]:
         return False
     elif isinstance(old, dict):
         return old.keys() == new.keys() and all(_equal(v, new[k]) for k, v in old.items())
     elif isinstance(old, list):
         return len(old) == len(new) and all(map(_equal, old, new))
     try:
-        if hasattr(old, 'dtype'):
-            return old.dtype == new.dtype and old.shape == new.shape and bool((old == new).all())
-        return bool(old == new)
+        same = old == new
+        return bool(same.all() if hasattr(same, 'all') else same)
     except Exception:
         return False
 
 
 def _trait_names(widget: t.Any) -> tuple[str, ...]:
     """The synced traits a widget adds to those every anywidget has."""
-    from anywidget import AnyWidget as Base
-
+    base = sys.modules['anywidget'].AnyWidget
     return tuple(sorted(
         name for name, trait in widget.traits(sync=True).items()
-        if name not in ('_esm', '_css', '_anywidget_id') and trait.this_class not in Base.__mro__
+        if name not in ('_esm', '_css', '_anywidget_id') and trait.this_class not in base.__mro__
     ))
 
 
 @cache
 def _data_model(names: tuple[str, ...]) -> type[DataModel]:
     """Shared by all widgets with these traits, as Bokeh never releases a data model."""
-    name = ReactiveMetaBase._unique_model_name('AnyWidgetTraits')
-    return type(name, (DataModel,), {_PREFIX + trait: Any() for trait in names})
+    return type(ReactiveMetaBase._unique_model_name('AnyWidgetTraits'), (DataModel,), {_PREFIX + trait: Any() for trait in names})
 
 
 class _Definition(Serializable):
@@ -127,17 +124,14 @@ class _WidgetLink:
 
     def _on_trait(self, change: t.Any) -> None:
         widget = change.owner
-        if change.name not in widget.keys:
-            return
-        elif widget._holding_sync:
+        if change.name in widget.keys and widget._holding_sync:
             # Without a kernel ipywidgets doesn't add it. Sent when the hold ends.
             widget._states_to_send.add(change.name)
-        else:
+        elif change.name in widget.keys:
             self.update(widget, change.name)
 
     def update(self, widget: t.Any, *names: str) -> None:
-        # Locked, so that the last state sent is the latest. Traits the browser
-        # saved together are in the property lock, and go to other pages together.
+        # The property lock has the traits a browser saved together.
         with self.lock:
             for component in list(self.components):
                 component._update_from_widget({*names, *widget._property_lock})
@@ -151,12 +145,7 @@ class _WidgetLink:
 
 
 class _WidgetComponent(AnyWidgetComponent):
-    """
-    Renders any widget. Panel caches component classes forever, so none are generated.
-
-    Traits are sent as events, in order with the messages and together when they
-    were saved together. The data of each model holds what its page has.
-    """
+    """Renders any widget. Panel caches component classes forever, so none are generated."""
 
     _bundle_path = None
     _model_props = ('bundle',)
@@ -196,9 +185,10 @@ class _WidgetComponent(AnyWidgetComponent):
 
     def _send_state(self, ref: str, values: dict[str, t.Any]) -> None:
         view, (model, _) = state._views.get(ref), self._models.get(ref, (None, None))
-        if view is None or model is None or ref in state._fake_roots or _is_destroyed(view[2]):
+        if not (view and model) or ref in state._fake_roots or _is_destroyed(view[2]):
             return
-        # Set directly, as Bokeh would send a patch per trait, and none for 1 and True.
+        # The data holds what the page has. Set directly, as Bokeh would send a patch
+        # per trait, out of order with the messages, and none when 1 becomes True.
         known = model.data._property_values
         changed = {k: v for k, v in values.items() if not _equal(known.get(k), v)}
         known.update(changed)
@@ -210,12 +200,16 @@ class _WidgetComponent(AnyWidgetComponent):
         self._update_esm()
         self._send_state(ref, self._get_state(self._traits))
 
-    def _save(self, model: Model, data: dict[str, t.Any]) -> None:
-        saved = {name: data[_PREFIX + name] for name in self._traits if _PREFIX + name in data}
-        model.data._property_values.update({_PREFIX + k: _to_wire(v) for k, v in saved.items()})
+    def _process_event(self, event: Event) -> None:
+        if not isinstance(event, SaveEvent):
+            if isinstance(event, DataEvent):
+                self._widget._handle_custom_msg(event.data, [memoryview(b) for b in event.buffers or ()])
+            return
+        saved = {name: event.data[_PREFIX + name] for name in self._traits if _PREFIX + name in event.data}
+        event.model.data._property_values.update({_PREFIX + k: _to_wire(v) for k, v in saved.items()})
         try:
+            # Custom deserializers can depend on the memoryviews Jupyter passes.
             self._widget.set_state({
-                # Custom deserializers can depend on the memoryviews Jupyter passes.
                 k: _to_wire(v, memoryview if self._widget.trait_metadata(k, 'from_json') else bytes)
                 for k, v in saved.items()
             })
@@ -223,23 +217,13 @@ class _WidgetComponent(AnyWidgetComponent):
             # A value the widget rejects or coerces need not notify.
             self._link.update(self._widget, *saved)
 
-    def _process_event(self, event: Event) -> None:
-        if isinstance(event, SaveEvent):
-            self._save(event.model, event.data)
-        elif isinstance(event, DataEvent):
-            self._widget._handle_custom_msg(event.data, [memoryview(b) for b in event.buffers or ()])
-        else:
-            super()._process_event(event)
-
     def _server_event(self, doc: Document, event: Event) -> None:
-        self._link.arrived.setdefault(doc, deque()).append((self, event))
+        self._link.arrived.setdefault(doc, deque()).append(event)
         super()._server_event(doc, event)
 
     def _process_bokeh_event(self, doc: Document, event: Event) -> None:
         # Events that wait for other edits can be overtaken, so take the earliest to arrive.
-        arrived = self._link.arrived.get(doc)
-        component, event = arrived.popleft() if arrived else (self, event)
-        super(_WidgetComponent, component)._process_bokeh_event(doc, event)
+        super()._process_bokeh_event(doc, (self._link.arrived.get(doc) or deque([event])).popleft())
 
     def _event_queues(self, event: Event | None) -> dict[Document, deque]:
         return self._link.queues
@@ -251,9 +235,6 @@ class _WidgetComponent(AnyWidgetComponent):
         # Naming a bundle keeps the browser from transpiling the source.
         return {'bundle': hashlib.sha256(esm.encode('utf-8')).hexdigest(), 'esm': esm}
 
-    def _render_esm(self, compiled=True, server=False) -> str:  # type: ignore[override]
-        return self._esm_props()['esm']
-
     def _update_esm(self) -> None:
         props = self._esm_props()
         for ref, (model, _) in self._models.copy().items():
@@ -261,19 +242,14 @@ class _WidgetComponent(AnyWidgetComponent):
                 self._apply_update({}, dict(props), model, ref)
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
-        props = super()._get_properties(doc)
-        data_model = _data_model(self._traits)
-        props.update(_defs=[_Definition(data_model)], data=data_model(**self._get_state(self._traits)))
-        # The class name becomes a CSS class, and the widget's CSS may have a rule for its own.
-        return {**props, **self._esm_props(), 'class_name': 'AnyWidget', 'trait_prefix': _PREFIX}
+        data = _data_model(self._traits)(**self._get_state(self._traits))
+        return {
+            **super()._get_properties(doc), **self._esm_props(), '_defs': [_Definition(type(data))], 'data': data,
+            'class_name': 'AnyWidget', 'trait_prefix': _PREFIX,  # Not the widget's name, its CSS may have a rule for that.
+        }
 
-    def _get_model(
-        self, doc: Document, root: Model | None = None,
-        parent: Model | None = None, comm: Comm | None = None
-    ) -> Model:
-        model = super()._get_model(doc, root, parent, comm)
-        self._register_events('save_event', model=model, doc=doc, comm=comm)
-        return model
+    def _register_events(self, *event_names: str, **kwargs: t.Any) -> None:
+        super()._register_events(*event_names, 'save_event', **kwargs)
 
 
 class AnyWidget(Pane):
@@ -326,10 +302,7 @@ class AnyWidget(Pane):
             _WidgetLink.of(self._component._widget).components.discard(self._component)
         self._component = component
 
-    def _get_model(
-        self, doc: Document, root: Model | None = None,
-        parent: Model | None = None, comm: Comm | None = None
-    ) -> Model:
+    def _get_model(self, doc, root=None, parent=None, comm=None):
         if root is None:
             return self.get_root(doc, comm)
         if rendered := self._rendered.pop(root.ref['id'], None):
