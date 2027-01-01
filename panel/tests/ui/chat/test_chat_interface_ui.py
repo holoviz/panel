@@ -389,3 +389,15 @@ def test_chat_interface_queued_validation_allows_corrected_draft(page):
     expect(page.get_by_text("Ready")).to_be_visible()
     draft.press("Enter")
     expect(page.locator(".message")).to_have_text("Short")
+
+
+@pytest.mark.parametrize("width, wraps", [(350, True), (900, False)])
+def test_chat_interface_buttons_wrap_below_input_when_narrow(page, width, wraps):
+    chat_interface = ChatInterface(width=width)
+    serve_component(page, chat_interface)
+
+    widget = page.locator(".chat-interface-input-widget")
+    send = page.locator(".chat-interface-input-button").first
+    expect(send).to_be_visible()
+    widget_box, send_box = widget.bounding_box(), send.bounding_box()
+    assert (send_box["y"] >= widget_box["y"] + widget_box["height"]) is wraps
