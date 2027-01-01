@@ -17,15 +17,19 @@ import time
 import uuid
 
 from functools import partial
+from itertools import count
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
 from urllib.parse import unquote, urlencode, urlparse
 
+import bokeh
 import numpy as np
 import param
 import pytest
 import requests
 
+from bokeh.util.paths import bokehjs_path
 from packaging.version import Version
 from tornado.httpclient import AsyncHTTPClient, HTTPRequest
 from tornado.httpserver import HTTPServer
@@ -87,8 +91,11 @@ pyarrow_available = pytest.mark.skipif(pyarrow is None, reason="requires pyarrow
 
 APP_PATTERN = re.compile(r'Bokeh app running at: http://localhost:(\d+)/')
 ON_POSIX = 'posix' in sys.builtin_module_names
-LOAD_TIMEOUT = 15_000
-WAIT_TIMEOUT = 5000
+# The tests that render WebGL in software can stall the others on CI for 20 seconds
+CI = bool(os.environ.get('CI'))
+LOAD_TIMEOUT = 60_000 if CI else 15_000
+WAIT_TIMEOUT = 60_000 if CI else 5000
+ACTION_TIMEOUT = 60_000 if CI else 20_000
 
 linux_only = pytest.mark.skipif(platform.system() != 'Linux', reason="Only supported on Linux")
 unix_only = pytest.mark.skipif(platform.system() == 'Windows', reason="Only supported on unix-like systems")
@@ -388,15 +395,21 @@ def get_ctrl_modifier():
         raise ValueError(f'No control modifier defined for platform {sys.platform}')
 
 
+# The system hands out ports above 32767 to any process, which can take one
+# before the server under test binds it.
+_ports = count(os.getpid() * 997)
+
+
 def get_open_ports(n=1):
-    sockets,ports = [], []
-    for _ in range(n):
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.bind(('127.0.0.1', 0))
-        ports.append(s.getsockname()[1])
-        sockets.append(s)
-    for s in sockets:
-        s.close()
+    ports = []
+    while len(ports) < n:
+        port = 20_000 + next(_ports) % 12_000
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(('127.0.0.1', port))
+            except OSError:
+                continue
+        ports.append(port)
     return tuple(ports)
 
 
@@ -486,6 +499,11 @@ def local_dist_file(url):
     """
     path = DIST_DIR / unquote(urlparse(url).path).removeprefix(urlparse(CDN_DIST).path)
     return path if path.is_file() else None
+
+
+def serve_local_bokehjs(route):
+    name = Path(urlparse(route.request.url).path).name.replace(f'-{bokeh.__version__}', '')
+    return route.fulfill(path=bokehjs_path() / 'js' / name)
 
 
 def _local_dist_response(route):
@@ -756,7 +774,7 @@ def http_serve_directory(directory=".", port=0):
         httpd.server_close()
         raise
 
-    address = f"http://{httpd.server_name}:{httpd.server_port}"
+    address = f"http://{hostname}:{httpd.server_port}"
 
     httpd.server_activate()
 

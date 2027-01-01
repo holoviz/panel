@@ -474,9 +474,14 @@ def test_deckgl_on_click_picks_object(page):
 
     box = page.locator(".deckgl").bounding_box()
     assert box is not None
-    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
 
-    wait_until(lambda: len(events) > 0, page, timeout=10000)
+    # deck.gl ignores a click if a stalled page handles the press and release too far apart
+    def click():
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.wait_for_timeout(500)
+        return len(events) > 0
+
+    wait_until(click, page, timeout=10000)
     event = events[-1]
     assert event.layer == "points"
     assert event.index == 0

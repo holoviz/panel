@@ -16,7 +16,9 @@ import panel as pn
 
 from panel.config import panel_extension as extension
 from panel.custom import JSComponent
-from panel.tests.util import serve_component, wait_until
+from panel.tests.util import WAIT_TIMEOUT, serve_component, wait_until
+
+TIMEOUT = max(20_000, WAIT_TIMEOUT)
 
 pytestmark = pytest.mark.ui
 
@@ -134,7 +136,6 @@ def _assert_no_duplicates(page):
     assert not duplicates, f'resources loaded more than once: {sorted(duplicates)}'
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('name', list(COMPONENTS))
 def test_undeclared_component_renders(page, name):
     factory, selector = COMPONENTS[name]
@@ -145,11 +146,10 @@ def test_undeclared_component_renders(page, name):
 
     msgs, _ = serve_component(page, app)
 
-    expect(page.locator(selector).first).to_be_visible(timeout=20000)
+    expect(page.locator(selector).first).to_be_visible(timeout=TIMEOUT)
     assert _errors(msgs) == []
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('name', list(COMPONENTS))
 def test_undeclared_component_renders_after_load(page, name):
     """
@@ -167,7 +167,7 @@ def test_undeclared_component_renders_after_load(page, name):
 
     msgs, _ = serve_component(page, app)
 
-    expect(page.locator(selector).first).to_be_visible(timeout=20000)
+    expect(page.locator(selector).first).to_be_visible(timeout=TIMEOUT)
     assert _errors(msgs) == []
 
 
@@ -211,7 +211,7 @@ def test_late_component_reuses_loaded_library(page):
 
     msgs, _ = serve_component(page, app)
 
-    expect(page.locator('.pnx-tabulator.tabulator')).to_have_count(1, timeout=20000)
+    expect(page.locator('.pnx-tabulator.tabulator')).to_have_count(1, timeout=TIMEOUT)
 
     page.click('.bk-btn')
 
@@ -220,7 +220,6 @@ def test_late_component_reuses_loaded_library(page):
     assert _errors(msgs) == []
 
 
-@pytest.mark.internet
 def test_esm_components_share_one_shim(page):
     def app():
         extension()
@@ -228,8 +227,8 @@ def test_esm_components_share_one_shim(page):
 
     msgs, _ = serve_component(page, app)
 
-    expect(page.locator('canvas').first).to_be_visible(timeout=20000)
-    expect(page.locator('perspective-viewer')).to_have_count(1, timeout=20000)
+    expect(page.locator('canvas').first).to_be_visible(timeout=TIMEOUT)
+    expect(page.locator('perspective-viewer')).to_have_count(1, timeout=TIMEOUT)
     assert _script_count(page, 'es-module-shims') == 1
     assert _errors(msgs) == []
 
@@ -256,7 +255,7 @@ def test_undeclared_component_renders_behind_prefix(page, name):
 
     msgs, _ = _prefixed(page, app)
 
-    expect(page.locator(selector).first).to_be_visible(timeout=20000)
+    expect(page.locator(selector).first).to_be_visible(timeout=TIMEOUT)
     assert _errors(msgs) == []
 
 
@@ -272,8 +271,8 @@ def test_declared_extension_renders_behind_prefix(page):
 
     msgs, _ = _prefixed(page, app)
 
-    expect(page.locator('.filepond--root')).to_have_count(1, timeout=20000)
-    expect(page.locator('perspective-viewer')).to_have_count(1, timeout=20000)
+    expect(page.locator('.filepond--root')).to_have_count(1, timeout=TIMEOUT)
+    expect(page.locator('perspective-viewer')).to_have_count(1, timeout=TIMEOUT)
     assert _script_count(page, 'filepond.esm.min.js') == 0
     _assert_no_duplicates(page)
     assert _errors(msgs) == []
@@ -296,9 +295,9 @@ def test_components_render_behind_reverse_proxy(page, reverse_proxy, extensions)
 
     msgs, _ = serve_component(page, {'/app': app}, port=port, proxy=proxy, suffix='/proxy/app')
 
-    expect(page.locator('.filepond--root')).to_have_count(1, timeout=20000)
-    expect(page.locator('perspective-viewer')).to_have_count(1, timeout=20000)
-    expect(page.locator('.pnx-tabulator.tabulator')).to_have_count(1, timeout=20000)
+    expect(page.locator('.filepond--root')).to_have_count(1, timeout=TIMEOUT)
+    expect(page.locator('perspective-viewer')).to_have_count(1, timeout=TIMEOUT)
+    expect(page.locator('.pnx-tabulator.tabulator')).to_have_count(1, timeout=TIMEOUT)
     assert _errors(msgs) == []
 
 
@@ -412,7 +411,7 @@ def test_lazy_component_ignores_stale_notebook_default(page):
 
         msgs, _ = serve_component(page, app)
 
-        expect(page.locator('.pnx-tabulator.tabulator')).to_have_count(1, timeout=20000)
+        expect(page.locator('.pnx-tabulator.tabulator')).to_have_count(1, timeout=TIMEOUT)
         assert _errors(msgs) == []
         assert _script_count(page, 'panel-preview') == 0
     finally:
@@ -743,12 +742,12 @@ def test_component_renders_when_host_does_not_serve_extension_routes(page):
 
     def app():
         extension()
-        return _echarts()
+        return _plotly()
 
     msgs, _ = serve_component(page, app)
 
-    expect(page.locator('canvas').first).to_be_visible(timeout=20000)
-    assert [url for url in requests if url.startswith(f'{CDN_DIST}bundled/echarts/')]
+    expect(page.locator('.js-plotly-plot')).to_be_visible(timeout=TIMEOUT)
+    assert [url for url in requests if url.startswith(f'{CDN_DIST}bundled/plotlyplot/')]
 
 
 def test_library_not_loaded_until_module_exports_assigned(page):
