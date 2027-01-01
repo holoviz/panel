@@ -800,13 +800,12 @@ class _MissingRoute(_Route):
 
 
 def test_sync_path_on_error_shows_a_fallback_while_on_the_path(page):
-    states, locations = [], []
+    sessions = []
 
     def app():
         state = _MissingRoute()
-        states.append(state)
         location = pn.state.location
-        locations.append(location)
+        sessions.append((state, location))
 
         def not_found(values):
             state.missing = location.path
@@ -819,15 +818,39 @@ def test_sync_path_on_error_shows_a_fallback_while_on_the_path(page):
 
     serve_component(page, {'/app/{subpath:path}': app}, suffix='/app/beta/nope')
     expect(page.locator('.markdown')).to_have_text('missing /beta/nope')
-    assert (states[0].project, states[0].view) == ('alpha', 'overview')
-    locations[0].navigate('/beta/board')
+    state, location = sessions[-1]
+    assert (state.project, state.view) == ('alpha', 'overview')
+    location.navigate('/beta/board')
     expect(page.locator('.markdown')).to_have_text('beta board')
     wait_until(lambda: page.evaluate('() => location.pathname') == '/app/beta/board', page)
     page.go_back()
     expect(page.locator('.markdown')).to_have_text('missing /beta/nope')
     page.go_forward()
     expect(page.locator('.markdown')).to_have_text('beta board')
-    assert (states[0].project, states[0].view) == ('beta', 'board')
+    assert (state.project, state.view) == ('beta', 'board')
+
+
+def test_location_restores_subpath_when_session_expires_before_connect(page):
+    expired = Event()
+    urls = []
+
+    def app():
+        pn.state.on_session_destroyed(lambda session_context: expired.set())
+        location = pn.state.location
+        urls.append((location.root, location.path, location.search))
+        return pn.pane.Markdown(location.path)
+
+    def delay_script(route):
+        expired.wait(timeout=5)
+        route.continue_()
+
+    page.route('**/static/js/bokeh.min.js*', delay_script)
+    serve_component(
+        page, {'/app/{subpath:path}': app}, prefix='/prefix', suffix='/prefix/app/beta/board?item=3',
+        check_unused_sessions_milliseconds=100, unused_session_lifetime_milliseconds=100,
+    )
+    assert urls == [('/prefix/app', '/beta/board', '?item=3')] * 2
+    expect(page.locator('.markdown')).to_have_text('/beta/board')
 
 
 def test_sync_path_under_a_server_prefix(page):

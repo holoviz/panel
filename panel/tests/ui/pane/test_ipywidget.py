@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from importlib.resources import files
+
 import pytest
 
 pytest.importorskip("ipywidgets")
@@ -26,7 +28,7 @@ except Exception:
     anywidget = None  # type: ignore
 requires_anywidget = pytest.mark.skipif(anywidget is None, reason="requires anywidget")
 
-pytestmark = [pytest.mark.ui, pytest.mark.internet]
+pytestmark = pytest.mark.ui
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -107,7 +109,10 @@ def test_anywidget(page):
         count = traitlets.Int(0).tag(sync=True)
 
     counter = CounterWidget()
-
+    module = files(anywidget).joinpath('nbextension', 'index.js').read_bytes()
+    page.route('https://unpkg.com/anywidget@*/dist/index*', lambda route: route.fulfill(
+        body=module, content_type='text/javascript', headers={'Access-Control-Allow-Origin': '*'}
+    ))
     serve_component(page, counter)
 
     page.locator('.lm-Widget button').click()

@@ -44,6 +44,7 @@ export class FileDownloadView extends InputWidgetView {
   _click_listener: any
   _prev_href: string | null = ""
   _prev_download: string | null = ""
+  _object_url: string | null = null
 
   override *children(): IterViews {
     yield* super.children()
@@ -68,10 +69,28 @@ export class FileDownloadView extends InputWidgetView {
   }
 
   override remove(): void {
+    this._revoke_object_url()
+
     if (this.icon_view != null) {
       this.icon_view.remove()
     }
     super.remove()
+  }
+
+  private _revoke_object_url(url: string | null = this._object_url): void {
+    if (url == null) {
+      return
+    }
+
+    URL.revokeObjectURL(url)
+
+    if (this._object_url === url) {
+      this._object_url = null
+    }
+
+    if (this._prev_href === url) {
+      this._prev_href = null
+    }
   }
 
   override async lazy_initialize(): Promise<void> {
@@ -190,9 +209,22 @@ export class FileDownloadView extends InputWidgetView {
   }
 
   _update_href(): void {
-    if (this.model.data) {
-      const blob = dataURItoBlob(this.model.data)
-      this.anchor_el.href = (URL as any).createObjectURL(blob)
+    const {data, _file_bytes} = this.model
+    let blob: Blob
+    if (data) {
+      blob = dataURItoBlob(data)
+    } else if (_file_bytes != null) {
+      const [bytes, type] = _file_bytes
+      blob = new Blob([bytes], {type})
+    } else {
+      return
+    }
+    const old_url = this._object_url
+    const new_url = URL.createObjectURL(blob)
+    this._object_url = new_url
+    this.anchor_el.href = new_url
+    if (old_url != null && old_url !== new_url) {
+      this._revoke_object_url(old_url)
     }
   }
 
@@ -232,6 +264,7 @@ export namespace FileDownload {
     icon: p.Property<Icon | null>
     label: p.Property<string>
     filename: p.Property<string | null>
+    _file_bytes: p.Property<[ArrayBuffer, string] | null>
     _transfers: p.Property<number>
   }
 }
@@ -250,7 +283,7 @@ export class FileDownload extends InputWidget {
   static {
     this.prototype.default_view = FileDownloadView
 
-    this.define<FileDownload.Props>(({Bool, Int, Nullable, Ref, Str}) => ({
+    this.define<FileDownload.Props>(({Bool, Bytes, Int, Nullable, Ref, Str, Tuple}) => ({
       auto:         [ Bool,          false ],
       clicks:       [ Int,                  0 ],
       data:         [ Nullable(Str),  null ],
@@ -259,6 +292,7 @@ export class FileDownload extends InputWidget {
       label:        [ Str,      "Download" ],
       filename:     [ Nullable(Str),  null ],
       button_type:  [ ButtonType,   "default" ], // TODO (bev)
+      _file_bytes:  [ Nullable(Tuple(Bytes, Str)), null ],
       _transfers:   [ Int,                  0 ],
     }))
 

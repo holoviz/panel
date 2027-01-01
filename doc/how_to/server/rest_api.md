@@ -49,8 +49,8 @@ def table(rows, scale):
     )
 
 pn.Column(
-    pn.widgets.IntSlider.from_param(controls.param.rows, name='Rows'),
-    pn.widgets.FloatSlider.from_param(controls.param.scale, name='Scale'),
+    pn.widgets.IntSlider.from_param(controls.param.rows, label='Rows'),
+    pn.widgets.FloatSlider.from_param(controls.param.scale, label='Scale'),
     pn.bind(table, controls.param.rows, controls.param.scale),
 ).servable()
 ```
