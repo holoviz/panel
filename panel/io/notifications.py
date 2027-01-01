@@ -278,11 +278,12 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
           }
         })""",
       "notifications": """
-      for (notification of [...data.notifications]) {
+      state.timers = state.timers || new Set();
+      for (const notification of [...data.notifications]) {
           if (notification._destroyed || notification._rendered) {
             continue
           }
-          var config = {
+          const config = {
             duration: notification.duration,
             type: notification.notification_type,
             message: notification.message
@@ -293,28 +294,47 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
           if (notification.icon != null) {
             config.icon = notification.icon;
           }
-          let toast = state.toaster.open(config);
-          function destroy() {
+          const toast = state.toaster.open(config);
+          let timer = null;
+          const clear_timer = () => {
+            if (timer != null) {
+              clearTimeout(timer);
+              state.timers.delete(timer);
+              timer = null;
+            }
+          }
+          const destroy = () => {
+            clear_timer();
             notification._destroyed = true;
           }
           notification._rendered = true
           toast.on('dismiss', destroy)
           if (notification.duration) {
-            setTimeout(destroy, notification.duration)
+            timer = setTimeout(destroy, notification.duration)
+            state.timers.add(timer)
           }
           if (notification.properties === undefined) {
-            return
+            continue
           }
           view.connect(notification.properties._destroyed.change, function () {
+            clear_timer();
             state.toaster.dismiss(toast)
           })
         }
       """,
-      "_clear": "state.toaster.dismissAll()",
+      "_clear": """
+        if (state.timers != null) {
+          for (const timer of state.timers) {
+            clearTimeout(timer);
+          }
+          state.timers.clear();
+        }
+        state.toaster.dismissAll();
+      """,
       "position": """
         script('_clear');
         script('render');
-        for (notification of data.notifications) {
+        for (const notification of data.notifications) {
           notification._rendered = false;
         }
         script('notifications');
