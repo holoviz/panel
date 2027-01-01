@@ -29,11 +29,10 @@ def test_webgl_without_automatic_fallback(headless_ci, page):
 
 @pytest.mark.webgl
 def test_webgl_wait_limits(page):
-    assert expect._timeout == util.WAIT_TIMEOUT == 20_000
-    assert util.LOAD_TIMEOUT == 30_000
+    assert expect._timeout == util.WAIT_TIMEOUT == (60_000 if util.CI else 20_000)
+    assert util.LOAD_TIMEOUT == (60_000 if util.CI else 30_000)
 
 
 def test_default_wait_limits(page):
-    assert expect._timeout is None
-    assert util.WAIT_TIMEOUT == 5000
-    assert util.LOAD_TIMEOUT == 15_000
+    assert expect._timeout == util.WAIT_TIMEOUT == (60_000 if util.CI else 5000)
+    assert util.LOAD_TIMEOUT == (60_000 if util.CI else 15_000)

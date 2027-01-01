@@ -4,35 +4,55 @@ Welcome to the Upgrade Guide for Panel! When we make backward-incompatible chang
 
 ## Version 1.13
 
+The components below load their bundles on demand. You no longer have to list them in [`pn.extension`](api/cheatsheet.md#pn-extension). Keep the name if you want to preload the bundle in a served app. For example, `pn.extension('vtk', sizing_mode='stretch_width')` preloads vtk.js and sets the sizing mode. `pn.extension(sizing_mode='stretch_width')` still sets the sizing mode and initializes Panel in a notebook.
+
 ### DeckGL
 
-Panel loads deck.gl 9.4 and MapLibre GL 5 when you display a `DeckGL` pane. You can remove `'deckgl'` from `pn.extension()`. Mapbox GL JS loads only for `mapbox://` styles. You can now assign a saved camera position to `view_state`.
+Panel loads deck.gl 9.4 and MapLibre GL 5 when you display a `DeckGL` pane. Mapbox GL JS loads only for `mapbox://` styles. You can now assign a saved camera position to `view_state`.
 
 In raw JavaScript callbacks, replace `target.data` with `target.data.spec` to access the top-level specification. The new `JSComponent` reserves `data` for its data model. `target.layers`, `target.initialViewState`, `target.data_sources` and `target.tooltip` still work. Panel no longer sets `window.deck` or `window.maplibregl`. To add custom layers, pass `layer_modules` or call `DeckGL.register_layer_module`.
 
+### ECharts and Gauge
+
+Panel loads ECharts on demand for `pn.pane.ECharts` and `pn.indicators.Gauge`. The default theme follows the app's dark mode and uses the ECharts 5 look in light mode. Set `theme='v6'` for the ECharts 6 palette and layout.
+
+In raw JavaScript callbacks, replace `target.data` with `target.data.object` to read or replace a chart's options. The new JSComponent reserves `data` for its data model. `target.renderer`, `target.theme` and `target.options` still work. Update a gauge's `value` in Python rather than editing its generated series. Panel no longer sets `window.echarts`. In `js_on_event` callbacks, use `cb_obj` for the chart instance and `cb_data` for the event.
+
 ### FileDropper
 
-Panel loads FilePond on demand. You can remove `'filedropper'` from `pn.extension()`. The widget no longer sets `window.FilePond`.
+Panel loads FilePond on demand. The widget no longer sets `window.FilePond`.
 
 Python now checks file count and size limits as chunks arrive. Set these limits in Python. A JavaScript callback can still change the browser's limits, but it cannot raise the server's limits.
 
+### JSONEditor
+
+`pn.extension('jsoneditor')` now preloads the editor in served apps. The widget uses JSONEditor 10.4.3 without Ace and loads Ajv only for schema validation. If a Content Security Policy blocks `unsafe-eval`, Ajv cannot compile schemas. The editor logs a warning and remains editable.
+
+In raw JavaScript callbacks, replace `target.data` with `target.data.value`. The new `JSComponent` reserves `data` for its data model. Other properties such as `target.mode` and `target.menu` still work. Panel no longer sets `window.JSONEditor`. In Python, `selection` is now a list of two dictionaries with `path` and `value` keys, or `[]` when nothing is selected.
+
 ### Perspective
 
-Panel loads Perspective on demand. You can remove `'perspective'` from `pn.extension()`. Standalone HTML with inline resources now includes the viewer, themes and WebAssembly files once per document. Use `resources='cdn'` for a smaller file that needs an internet connection.
+Panel loads Perspective on demand. Standalone HTML with inline resources now includes the viewer, themes and WebAssembly files once per document. Use `resources='cdn'` for a smaller file that needs an internet connection.
 
 The pane is now a `JSComponent`. Its Bokeh model is `panel.models.esm.ReactiveESM` instead of the removed `panel.models.perspective.Perspective`. JavaScript callbacks can still use `model.source`, `model.schema` and the other viewer properties. For direct access to Bokeh properties in Python, use `model.data`, for example `model.data.on_change('plugin', callback)`. Use `pane.on_click(callback)` for clicks. Panel no longer sets `window.perspective` or `window.perspective_viewer`.
 
 ### Terminal, Textual and Debugger
 
-Panel loads xterm.js on demand for `Terminal`, `Textual` and `Debugger`. You can remove `'terminal'` from `pn.extension()`. Existing JavaScript callbacks can still use `target.output` and `target.history`, but Panel no longer sets `window.Terminal`. If you inspect the Bokeh model from Python, use `model.data.history` for the transcript.
+Panel loads xterm.js on demand for `Terminal`, `Textual` and `Debugger`. Existing JavaScript callbacks can still use `target.output` and `target.history`, but Panel no longer sets `window.Terminal`. If you inspect the Bokeh model from Python, use `model.data.history` for the transcript.
 
 Only Python can start a command with `Terminal.subprocess.run()`. On Unix, Panel stops the process group when the last view closes. On Windows, `run()` raises `NotImplementedError`. Displaying logs and handling keyboard input still work on Windows.
 
 ### Vizzu
 
-Panel now loads Vizzu on demand. You can remove `'vizzu'` from `pn.extension()`. Existing calls, including `jslink` and JavaScript callbacks such as `target.tooltip = source.value`, still work.
+Panel now loads Vizzu on demand. Existing calls, including `jslink` and JavaScript callbacks such as `target.tooltip = source.value`, still work.
 
 If you access the underlying Bokeh model directly, use `model.data._source` and `model.data._columns` instead of `model.source` and `model.columns`. The pane uses a `JSComponent` instead of `VizzuChart` and no longer sets `window.Vizzu`.
+
+### VTK
+
+Panel loads vtk.js on demand for `VTK` and `VTKVolume`. Existing JavaScript callbacks can still use `target.camera`, `target.orientation_widget` and `target.renderer_el`.
+
+The panes use `JSComponent` instead of `panel.models.vtk` and no longer set `window.vtk`. If you read the underlying model directly, use `model.data._scene` for a render window, `model.data._volume_data` for a volume and `model.data._data` for a local `.vtkjs` file.
 
 ## Version 1.11
 
@@ -438,13 +458,13 @@ Going forward we strongly recommend that you always declare which components a p
 ```python
 import panel as pn
 
-pn.extension('tabulator', 'vega', ...)
+pn.extension('tabulator', 'vega')
 ```
 
 at the top of your application. The flipside of this is that if you call `pn.extension` but fail to declare the actual requirements then those resources will not be loaded and your application will not render correctly.
 
 :::{tip}
-We recommend always declaring all required extensions at the top of your application.
+This requirement applied to Panel 1.0. Current versions [load most libraries on demand](how_to/performance/resources.md).
 :::
 
 ### Smaller changes

@@ -13,15 +13,14 @@ from pathlib import Path
 import param
 
 from param.parameterized import eval_function_with_deps, iscoroutinefunction
-from pyviz_comms import JupyterComm
 
+from .._extensions.jsoneditor import JSONEditor as JSONEditor
 from ..io.notebook import push
 from ..io.resources import CDN_DIST
 from ..io.state import state
 from ..models import (
     FileDownload as _BkFileDownload, VideoStream as _BkVideoStream,
 )
-from ..util import lazy_load
 from .base import Widget
 from .button import (
     BUTTON_STYLES, BUTTON_TYPES, IconMixin,
@@ -341,82 +340,3 @@ class FileDownload(IconMixin):
             else:
                 fileobj = eval_function_with_deps(self.callback)
         self._sync_data(fileobj)
-
-
-
-class JSONEditor(Widget):
-    """
-    The `JSONEditor` provides a visual editor for JSON-serializable
-    datastructures, e.g. Python dictionaries and lists, with functionality for
-    different editing modes, inserting objects and validation using JSON
-    Schema.
-
-    Reference: https://panel.holoviz.org/reference/widgets/JSONEditor.html
-
-    :Example:
-
-    >>> JSONEditor(value={
-    ...     'dict'  : {'key': 'value'},
-    ...     'float' : 3.14,
-    ...     'int'   : 1,
-    ...     'list'  : [1, 2, 3],
-    ...     'string': 'A string',
-    ... }, mode='code')
-    """
-
-    menu = param.Boolean(default=True, doc="""
-        Adds main menu bar - Contains format, sort, transform, search
-        etc. functionality. true by default. Applicable in all types
-        of mode.""")
-
-    mode: t.Literal[
-        "tree", "view", "form", "text", "preview"
-    ] = param.Selector(default='tree', objects=[
-        "tree", "view", "form", "text", "preview"], doc="""
-        Sets the editor mode. In 'view' mode, the data and
-        datastructure is read-only. In 'form' mode, only the value can
-        be changed, the data structure is read-only. Mode 'code'
-        requires the Ace editor to be loaded on the page. Mode 'text'
-        shows the data as plain text. The 'preview' mode can handle
-        large JSON documents up to 500 MiB. It shows a preview of the
-        data, and allows to transform, sort, filter, format, or
-        compact the data.""")  # type: ignore[assignment, ty:invalid-assignment]
-
-    search = param.Boolean(default=True, doc="""
-        Enables a search box in the upper right corner of the
-        JSONEditor. true by default. Only applicable when mode is
-        'tree', 'view', or 'form'.""")
-
-    selection: list[str] = param.List(default=[], item_type=str, doc="""
-        Current selection.""")  # type: ignore[assignment, ty:invalid-assignment]
-
-    schema = param.Dict(default=None, doc="""
-        Validate the JSON object against a JSON schema. A JSON schema
-        describes the structure that a JSON object must have, like
-        required properties or the type that a value must have.
-
-        See http://json-schema.org/ for more information.""")
-
-    templates: list[dict[str, t.Any]] = param.List(item_type=dict, doc="""
-        Array of templates that will appear in the context menu, Each
-        template is a json object precreated that can be added as a
-        object value to any node in your document.""")  # type: ignore[assignment, ty:invalid-assignment]
-
-    value = param.Parameter(default={}, doc="""
-        JSON data to be edited.""")
-
-    _rename: t.ClassVar[Mapping[str, str | None]] = {
-        'label': None, 'value': 'data'
-    }
-
-    def _get_model(self, doc, root=None, parent=None, comm=None):
-        JSONEditor._widget_type = lazy_load(
-            "panel.models.jsoneditor", "JSONEditor", isinstance(comm, JupyterComm)
-        )
-        model = super()._get_model(doc, root, parent, comm)
-        self._register_events('json_edit', model=model, doc=doc, comm=comm)
-        return model
-
-    def _process_event(self, event) -> None:
-        if event.event_name == 'json_edit':
-            self.value  = event.data
