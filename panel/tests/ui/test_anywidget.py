@@ -68,30 +68,21 @@ def test_anywidget_binary_roundtrip_and_send_forms(page):
         """
 
     comp = BinaryWidget()
-    one_arg, two_arg = [], []
-    comp.on_msg(lambda msg: one_arg.append(msg))
-    comp.on_msg(lambda msg, bufs: two_arg.append((msg, bufs)))
+    received = []
+    comp.on_msg(lambda event: received.append((event.data, event.buffers)))
 
     serve_component(page, comp)
 
-    wait_until(lambda: len(two_arg) >= 1, page)
-    assert two_arg[0] == ({"from": "initialize"}, [b"\x09\x08\x07"])
-    assert one_arg[0] == {"from": "initialize"}
+    wait_until(lambda: received == [({"from": "initialize"}, [b"\x09\x08\x07"])], page)
 
     page.locator("#send-btn").click()
 
-    wait_until(lambda: len(two_arg) == 4, page)
-    assert one_arg[1:] == [
-        {"from": "render-plain"},
-        {"from": "render-3arg"},
-        {"from": "render-2arg"},
+    wait_until(lambda: len(received) == 4, page)
+    assert received[1:] == [
+        ({"from": "render-plain"}, []),
+        ({"from": "render-3arg"}, [bytes([99, 100]), bytes([13, 14, 15, 16]), bytes([11, 12, 13])]),
+        ({"from": "render-2arg"}, [bytes([13, 14, 15, 16])]),
     ]
-    assert two_arg[1] == ({"from": "render-plain"}, [])
-    assert two_arg[2] == (
-        {"from": "render-3arg"},
-        [bytes([99, 100]), bytes([13, 14, 15, 16]), bytes([11, 12, 13])],
-    )
-    assert two_arg[3] == ({"from": "render-2arg"}, [bytes([13, 14, 15, 16])])
 
     comp.send({"reply": "plain"})
     comp.send({"reply": "bin"}, buffers=[b"\x01\x02", memoryview(b"\x00\x0a\x0b\x0c\x00")[1:4]])
@@ -572,6 +563,36 @@ def test_anywidget_invoke_success_error_and_abort(page):
     }
 
 
+def test_anywidget_invoke_answers_only_the_page_that_asked(page):
+    class EchoWidget(AnyWidgetComponent):
+        @mark_command
+        def echo(self, msg, buffers):
+            return msg, [b"abc"]
+
+        _esm = """
+        export default {
+          render({ model, el, experimental }) {
+            window.__msgs = []
+            model.on("msg:custom", (msg) => window.__msgs.push(msg.kind))
+            window.__ask = async () => (await experimental.invoke("echo", "hello"))[0]
+          },
+        }
+        """
+
+    comp = EchoWidget()
+    _, port = serve_component(page, comp)
+    page.wait_for_function("window.__ask !== undefined")
+    other = page.context.new_page()
+    other.goto(f"http://localhost:{port}")
+    other.wait_for_function("window.__ask !== undefined")
+
+    assert page.evaluate("window.__ask()") == "hello"
+    comp.send({"kind": "broadcast"})
+    for p, kinds in ((page, ["anywidget-command-response", "broadcast"]), (other, ["broadcast"])):
+        p.wait_for_function("window.__msgs.includes('broadcast')")
+        assert p.evaluate("window.__msgs") == kinds
+
+
 def test_anywidget_async_render_receives_messages_in_order(page):
     class AsyncWidget(AnyWidgetComponent):
         _esm = """
@@ -622,7 +643,7 @@ def test_anywidget_send_drops_undefined(page):
 
     comp = UndefinedWidget()
     received = []
-    comp.on_msg(received.append)
+    comp.on_msg(lambda event: received.append(event.data))
     serve_component(page, comp)
 
     wait_until(lambda: received == [{"b": [None, {"d": 1}]}], page)
@@ -679,7 +700,7 @@ def test_anywidget_invoke_times_out(page):
         }
         """
 
-        def _handle_command(self, msg, buffers):
+        def _handle_command(self, event):
             pass
 
     serve_component(page, SilentWidget())
@@ -726,7 +747,7 @@ def test_anywidget_request_reply_is_not_replayed(page, hook):
         """.replace("HOOK", hook)
 
     comp = ReplyWidget()
-    comp.on_msg(lambda msg: comp.send(f"re:{msg}"))
+    comp.on_msg(lambda event: comp.send(f"re:{event.data}"))
     serve_component(page, comp)
 
     expect(page.locator("h1")).to_have_text("re:a,re:b,re:c")
@@ -847,7 +868,7 @@ def test_anywidget_model_methods_can_be_destructured(page):
 
     comp = DestructuredWidget()
     received = []
-    comp.on_msg(received.append)
+    comp.on_msg(lambda event: received.append(event.data))
     serve_component(page, comp)
     expect(page.locator("h1")).to_have_count(1)
 
