@@ -312,8 +312,12 @@ export class ReactiveESMView extends HTMLBoxView {
       reset_size(this.container, this.model, false)
     })
     this.on_change([esm, importmap], async () => {
-      this.compiled_module = await this.model.compiled_module
-      this.invalidate_render()
+      const load = this.model.compiled_module
+      const module = await load
+      if (this.model.compiled_module === load) {
+        this.compiled_module = module
+        this.invalidate_render()
+      }
     })
     this.on_change(class_name, () => {
       if (this.container == null) {
@@ -1247,9 +1251,13 @@ export class ReactiveESM extends HTMLBox {
         esm_module = declared.then(() => this._import_source(compiled))
       }
     }
-    this.compiled_module = (esm_module).then((mod: any) => {
+    const load: Promise<any> = this.compiled_module = (esm_module).then((mod: any) => {
       if (resolve) {
         resolve(mod)
+      }
+      // The source changed again while this module was loading.
+      if (this.compiled_module !== load) {
+        return this.compiled_module
       }
       try {
         let initialize

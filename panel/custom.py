@@ -937,7 +937,9 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         Parameters
         ----------
         callback: callable
-          A callable which will be given the msg data.
+          A callable which will be given an event with the message as
+          `data` and any binary buffers as `buffers`. To handle just
+          the data override `_handle_msg` instead.
         """
         self._msg__callbacks.append(callback)
 
@@ -1267,16 +1269,6 @@ class ReactComponent(ReactiveESM):
         return props
 
 
-def _accepts_buffers(callback: Callable) -> bool:
-    try:
-        params = inspect.signature(callback).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    second = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)][1:2]
-    # Other defaults are usually values bound in a loop, e.g. `lambda msg, i=i: ...`.
-    return any(p.default is p.empty or p.name == 'buffers' for p in second)
-
-
 class AnyWidgetComponent(ReactComponent):
     '''
     The `AnyWidgetComponent` allows you to create custom Panel components
@@ -1325,8 +1317,7 @@ class AnyWidgetComponent(ReactComponent):
 
     def send(self, msg: t.Any, buffers: t.Sequence[t.Any] | None = None) -> None:
         """Sends a JSON message, and optionally bytes-like buffers, to the frontend."""
-        data = [memoryview(buffer).tobytes() for buffer in buffers or ()]
-        self._send_event(ESMEvent, data=msg, buffers=data or None)
+        self._send_event(ESMEvent, data=msg, buffers=buffers)
 
     def _get_command(self, name: t.Any) -> Callable | None:
         return next((
@@ -1334,35 +1325,32 @@ class AnyWidgetComponent(ReactComponent):
             if getattr(attr := vars(cls).get(str(name)), '_anywidget_command', False)
         ), None)
 
-    def _handle_command(self, msg: dict[str, t.Any], buffers: list[bytes]) -> None:
+    def _handle_command(self, event: DataEvent) -> None:
+        msg = event.data
         name = msg.get('name')
         reply = {'id': msg.get('id'), 'kind': 'anywidget-command-response'}
+        # Only the page that asked gets the answer.
+        send = partial(self._send_event, ESMEvent, model=event.model)
         try:
             command = self._get_command(name)
             if command is None:
                 raise LookupError(f'{type(self).__name__} has no command {name!r}.')
-            response, out = command(self, msg.get('msg'), buffers)
+            response, out = command(self, msg.get('msg'), event.buffers)
             # Bokeh serializes the event later, where an error leaves the browser waiting.
             Serializer().encode(response)
-            self.send(dict(reply, response=response), out)
+            send(data=dict(reply, response=response), buffers=out)
         except Exception:
             log.exception('AnyWidget command %r failed.', name)
-            self.send(dict(reply, error=f'Command {name!r} failed.'))
+            send(data=dict(reply, error=f'Command {name!r} failed.'))
 
     def _process_event(self, event: Event) -> None:
-        if not isinstance(event, DataEvent):
-            super()._process_event(event)
-            return
-        msg, buffers = event.data, [bytes(buffer) for buffer in event.buffers or ()]
+        msg = event.data if isinstance(event, DataEvent) else None
         if isinstance(msg, dict) and msg.get('kind') == 'anywidget-command':
             has_handler = self._msg__callbacks or type(self)._handle_msg is not ReactiveESM._handle_msg
             if self._get_command(msg.get('name')) or not has_handler:
-                self._handle_command(msg, buffers)
+                self._handle_command(event)
                 return
-        for cb in self._msg__callbacks:
-            args = (msg, buffers) if _accepts_buffers(cb) else (msg,)
-            state.execute(partial(cb, *args), schedule=False)
-        state.execute(partial(self._handle_msg, msg), schedule=False)
+        super()._process_event(event)
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         props = super()._get_properties(doc)

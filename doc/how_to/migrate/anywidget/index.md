@@ -52,12 +52,12 @@ Their methods are also different reflecting differences between Traitlets and Pa
 | AnyWidget | Panel/ Bokeh |
 | --------- | ----- |
 | `model.get('some_value')` | `model.some_value`|
-| `model.save('some_value', 1)`<br>`model.save_changes()` | `model.some_value = 1`|
+| `model.set('some_value', 1)`<br>`model.save_changes()` | `model.some_value = 1`|
 | `model.on("change:some_value", () => {...})` | `model.on('change:some_value', () => {...})` |
 | `model.send(msg)` | `model.send_msg(msg)` |
 | `model.on("msg:custom", (msg, buffers) => {...})` | `model.on('msg:custom', (msg) => {...})` |
 
-In Python, register a callback for messages with `on_msg`. With `AnyWidgetComponent` it is called with the message, and with its binary buffers if it takes a second required argument or one named `buffers`. With `JSComponent` and `ReactComponent` it is called with an event that has the message as `event.data`.
+In Python, register a callback for messages with `on_msg`. Unlike in `AnyWidget`, where it gets the widget, the message and the buffers, it is called with an event that has the message as `event.data`. With `AnyWidgetComponent`, `event.buffers` has the binary buffers as a list of `bytes`.
 
 ### Convert React Code
 

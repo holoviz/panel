@@ -19,12 +19,12 @@ class DataEvent(ModelEvent):
 
     def __init__(self, model, data=None, buffers=None):
         self.data = data
-        self.buffers = buffers
+        self.buffers = [memoryview(buffer).tobytes() for buffer in buffers or ()]
         super().__init__(model=model)
 
     def event_values(self) -> dict[str, t.Any]:
         values = dict(super().event_values(), data=self.data)
-        if self.buffers is not None:
+        if self.buffers:
             values['buffers'] = self.buffers
         return values
 

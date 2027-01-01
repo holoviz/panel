@@ -6,8 +6,8 @@ pytest.importorskip("playwright")
 from bokeh.models import Button as BkButton, CustomJS
 from playwright.sync_api import expect
 
-from panel.custom import AnyWidgetComponent
-from panel.layout import Column, Row
+from panel.custom import AnyWidgetComponent, Child
+from panel.layout import Column, Row, Tabs
 from panel.pane import Bokeh, Markdown
 from panel.tests.util import serve_component, wait_until
 
@@ -68,30 +68,21 @@ def test_anywidget_binary_roundtrip_and_send_forms(page):
         """
 
     comp = BinaryWidget()
-    one_arg, two_arg = [], []
-    comp.on_msg(lambda msg: one_arg.append(msg))
-    comp.on_msg(lambda msg, bufs: two_arg.append((msg, bufs)))
+    received = []
+    comp.on_msg(lambda event: received.append((event.data, event.buffers)))
 
     serve_component(page, comp)
 
-    wait_until(lambda: len(two_arg) >= 1, page)
-    assert two_arg[0] == ({"from": "initialize"}, [b"\x09\x08\x07"])
-    assert one_arg[0] == {"from": "initialize"}
+    wait_until(lambda: received == [({"from": "initialize"}, [b"\x09\x08\x07"])], page)
 
     page.locator("#send-btn").click()
 
-    wait_until(lambda: len(two_arg) == 4, page)
-    assert one_arg[1:] == [
-        {"from": "render-plain"},
-        {"from": "render-3arg"},
-        {"from": "render-2arg"},
+    wait_until(lambda: len(received) == 4, page)
+    assert received[1:] == [
+        ({"from": "render-plain"}, []),
+        ({"from": "render-3arg"}, [bytes([99, 100]), bytes([13, 14, 15, 16]), bytes([11, 12, 13])]),
+        ({"from": "render-2arg"}, [bytes([13, 14, 15, 16])]),
     ]
-    assert two_arg[1] == ({"from": "render-plain"}, [])
-    assert two_arg[2] == (
-        {"from": "render-3arg"},
-        [bytes([99, 100]), bytes([13, 14, 15, 16]), bytes([11, 12, 13])],
-    )
-    assert two_arg[3] == ({"from": "render-2arg"}, [bytes([13, 14, 15, 16])])
 
     comp.send({"reply": "plain"})
     comp.send({"reply": "bin"}, buffers=[b"\x01\x02", memoryview(b"\x00\x0a\x0b\x0c\x00")[1:4]])
@@ -142,19 +133,8 @@ def test_anywidget_initialize_msg_two_views_and_view_removal(page):
     layout[1] = Markdown("gone")
     expect(page.locator(".aw-view")).to_have_count(1)
 
-    model_id = next(iter(comp._models.values()))[0].ref['id']
-    wait_until(
-        lambda: page.evaluate(f"Bokeh.documents[0].get_model_by_id('{model_id}').handlers['msg:custom'].size") == 2,
-        page,
-    )
-
-    # Dispatch another ESMEvent directly to verify the removed view's handler is gone
-    # and the initialize handler still runs once.
-    page.evaluate(f"""() => {{
-      const m = Bokeh.documents[0].get_model_by_id('{model_id}')
-      m._dispatch_esm_event({{data: {{seq: 2}}, buffers: undefined}})
-    }}""")
-    assert page.evaluate("window.__init_msgs") == [[{"seq": 1}, 1], [{"seq": 2}, 0]]
+    comp.send({"seq": 2})
+    wait_until(lambda: page.evaluate("window.__init_msgs") == [[{"seq": 1}, 1], [{"seq": 2}, 0]], page)
     assert len(page.evaluate("window.__render_msgs")) == 3
 
 
@@ -209,23 +189,22 @@ def test_anywidget_initialize_without_view_and_destroy_cleanup(page):
     wait_until(lambda: page.evaluate("window.__headless_changes") == [5], page)
 
     model_id = next(iter(comp._models.values()))[0].ref['id']
-    page.evaluate(f"""() => {{
-      const m = Bokeh.documents[0].get_model_by_id('{model_id}')
-      m._dispatch_esm_event({{data: {{hello: true}}, buffers: [new Uint8Array([42]).buffer]}})
-    }}""")
-    assert page.evaluate("window.__headless_msgs") == [[{"hello": True}, 1]]
+    comp.send({"hello": True}, buffers=[b"*"])
+    wait_until(lambda: page.evaluate("window.__headless_msgs") == [[{"hello": True}, 1]], page)
 
     # Destroying the model must abort signal, run cleanup, and disconnect watchers.
-    page.evaluate(f"Bokeh.documents[0].get_model_by_id('{model_id}').destroy()")
+    page.evaluate(f"""() => {{
+      window.__model = Bokeh.documents[0].get_model_by_id('{model_id}')
+      window.__model.destroy()
+    }}""")
     wait_until(lambda: page.evaluate("window.__headless_cleaned === true"), page)
     assert page.evaluate("window.__headless_aborted === true")
 
+    comp.send("gone")
     comp.value = 9
-    page.evaluate(f"""() => {{
-      const m = Bokeh.documents[0].get_model_by_id('{model_id}')
-      if (m) m.data.setv({{value: 10}})
-    }}""")
+    page.wait_for_function("window.__model.data.value === 9")
     assert page.evaluate("window.__headless_changes") == [5]
+    assert page.evaluate("window.__headless_msgs") == [[{"hello": True}, 1]]
 
 
 def test_anywidget_early_messages_queued_while_esm_held_back(page):
@@ -572,6 +551,36 @@ def test_anywidget_invoke_success_error_and_abort(page):
     }
 
 
+def test_anywidget_invoke_answers_only_the_page_that_asked(page):
+    class EchoWidget(AnyWidgetComponent):
+        @mark_command
+        def echo(self, msg, buffers):
+            return msg, [b"abc"]
+
+        _esm = """
+        export default {
+          render({ model, el, experimental }) {
+            window.__msgs = []
+            model.on("msg:custom", (msg) => window.__msgs.push(msg.kind))
+            window.__ask = async () => (await experimental.invoke("echo", "hello"))[0]
+          },
+        }
+        """
+
+    comp = EchoWidget()
+    _, port = serve_component(page, comp)
+    page.wait_for_function("window.__ask !== undefined")
+    other = page.context.new_page()
+    other.goto(f"http://localhost:{port}")
+    other.wait_for_function("window.__ask !== undefined")
+
+    assert page.evaluate("window.__ask()") == "hello"
+    comp.send({"kind": "broadcast"})
+    for p, kinds in ((page, ["anywidget-command-response", "broadcast"]), (other, ["broadcast"])):
+        p.wait_for_function("window.__msgs.includes('broadcast')")
+        assert p.evaluate("window.__msgs") == kinds
+
+
 def test_anywidget_async_render_receives_messages_in_order(page):
     class AsyncWidget(AnyWidgetComponent):
         _esm = """
@@ -622,7 +631,7 @@ def test_anywidget_send_drops_undefined(page):
 
     comp = UndefinedWidget()
     received = []
-    comp.on_msg(received.append)
+    comp.on_msg(lambda event: received.append(event.data))
     serve_component(page, comp)
 
     wait_until(lambda: received == [{"b": [None, {"d": 1}]}], page)
@@ -679,7 +688,7 @@ def test_anywidget_invoke_times_out(page):
         }
         """
 
-        def _handle_command(self, msg, buffers):
+        def _handle_command(self, event):
             pass
 
     serve_component(page, SilentWidget())
@@ -726,7 +735,7 @@ def test_anywidget_request_reply_is_not_replayed(page, hook):
         """.replace("HOOK", hook)
 
     comp = ReplyWidget()
-    comp.on_msg(lambda msg: comp.send(f"re:{msg}"))
+    comp.on_msg(lambda event: comp.send(f"re:{event.data}"))
     serve_component(page, comp)
 
     expect(page.locator("h1")).to_have_text("re:a,re:b,re:c")
@@ -847,7 +856,7 @@ def test_anywidget_model_methods_can_be_destructured(page):
 
     comp = DestructuredWidget()
     received = []
-    comp.on_msg(received.append)
+    comp.on_msg(lambda event: received.append(event.data))
     serve_component(page, comp)
     expect(page.locator("h1")).to_have_count(1)
 
@@ -1098,7 +1107,58 @@ def test_anywidget_nested_save_changes(page):
     wait_until(lambda: (comp.a, comp.b, comp.c) == (1, 20, 3), page)
 
 
-def test_anywidget_set_in_change_handler_is_kept_for_next_save(page):
+@pytest.mark.parametrize("derived", [False, True])
+@pytest.mark.parametrize("name", ["a", "b", "c"])
+def test_anywidget_nested_save_notifies_once_with_all_values(page, name, derived):
+    class SnapshotWidget(AnyWidgetComponent):
+        a = param.Integer(default=0)
+        b = param.Integer(default=0)
+        c = param.Integer(default=0)
+        d = param.Integer(default=0)
+
+        _esm = """
+        const values = (model) => ["a", "b", "c", "d"].map((name) => model.get(name))
+        export default {
+          initialize({ model }) {
+            window.__initialize = []
+            model.on("change", () => window.__initialize.push(values(model)))
+            model.on("change:NAME", () => {
+              if (DERIVED) { model.set("d", model.get("NAME") * 10) }
+              model.save_changes()
+            })
+          },
+          render({ model }) {
+            window.__render = []
+            model.on("change", () => window.__render.push(values(model)))
+            window.__save = () => {
+              model.set("a", 1)
+              model.set("b", 2)
+              model.set("c", 3)
+              model.save_changes()
+              return [window.__initialize, window.__render]
+            }
+          },
+        }
+        """.replace("NAME", name).replace("DERIVED", str(derived).lower())
+
+    comp = SnapshotWidget()
+    serve_component(page, comp)
+    page.wait_for_function("window.__save !== undefined")
+
+    saved = {"a": 1, "b": 2, "c": 3}
+    first = [*saved.values(), saved[name] * 10 * derived]
+    assert page.evaluate("window.__save()") == [[first], [first]]
+    wait_until(lambda: [comp.a, comp.b, comp.c, comp.d] == first, page)
+
+    updated = {"a": 4, "b": 5, "c": 6}
+    comp.param.update(**updated)
+    second = [*updated.values(), updated[name] * 10 * derived]
+    page.wait_for_function("window.__render.at(-1)[2] === 6")
+    assert page.evaluate("[window.__initialize, window.__render]") == [[first, second]] * 2
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_anywidget_set_in_change_handler_without_save(page, pending):
     class PendingSetWidget(AnyWidgetComponent):
         a = param.Integer(default=0)
         b = param.Integer(default=0)
@@ -1110,16 +1170,653 @@ def test_anywidget_set_in_change_handler_is_kept_for_next_save(page):
             const btn = document.createElement("button")
             btn.onclick = () => {
               model.set("a", 1)
+              if (PENDING) { model.set("b", 2) }
               model.save_changes()
+              window.__saved = [model.get("b")]
               model.save_changes()
+              window.__saved.push(model.get("b"))
             }
             el.append(btn)
           },
         }
-        """
+        """.replace("PENDING", str(pending).lower())
 
     comp = PendingSetWidget()
     serve_component(page, comp)
 
     page.locator("button").click()
     wait_until(lambda: (comp.a, comp.b) == (1, 5), page)
+    # A property the outer save has yet to apply gets the handler's value right away.
+    assert page.evaluate("window.__saved") == [5 if pending else 0, 5]
+
+
+def test_anywidget_early_messages_reach_every_initial_view(page):
+    class TwoViewWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          async initialize({ model }) {
+            window.__logs = [[]]
+            window.__resume = []
+            model.on("msg:custom", (msg) => window.__logs[0].push(msg))
+            await new Promise((resolve) => { window.__start = resolve })
+          },
+          async render({ model, el }) {
+            const i = window.__logs.push([]) - 1
+            if (i === 2 || i === 3) {
+              await new Promise((resolve) => { window.__resume[i] = resolve })
+            }
+            model.on("msg:custom", (msg) => window.__logs[i].push(msg))
+            el.append(document.createElement("h1"))
+          },
+        }
+        """
+
+    comp = TwoViewWidget()
+    layout = Row(Column(comp), Column(comp), Column(comp))
+    serve_component(page, layout, wait=False)
+    page.wait_for_function("window.__start !== undefined")
+    comp.send("early")
+    page.wait_for_function("window.__logs[0].length === 1")
+    page.evaluate("window.__start()")
+    page.wait_for_function("window.__resume.length === 4 && window.__logs[1].length === 1")
+
+    # Not there from the start, so it only gets what is sent from now on.
+    layout.append(Column(comp))
+    expect(page.locator("h1")).to_have_count(2)
+    comp.send("middle")
+    page.wait_for_function("window.__logs[4].length === 1")
+
+    page.evaluate("window.__resume[2]()")
+    page.wait_for_function("window.__logs[2].length === 2")
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    pending = f"Bokeh.documents[0].get_model_by_id('{model_id}')._pending_msgs"
+    assert page.evaluate(f"{pending}.length") == 2
+
+    # The last view that could still need them goes away.
+    layout[2] = Markdown("gone")
+    page.wait_for_function(f"{pending} === null")
+    comp.send("late")
+    page.wait_for_function("window.__logs[4].length === 2")
+    assert page.evaluate("window.__logs") == [
+        ["early", "middle", "late"], ["early", "middle", "late"], ["early", "middle", "late"], [], ["middle", "late"],
+    ]
+
+
+class PendingRenderWidget(AnyWidgetComponent):
+    hold = param.Selector(default="render", objects=["render", "initialize"])
+
+    _esm = """
+    export default {
+      async initialize({ model }) {
+        window.__log = []
+        window.__resume = []
+        model.on("msg:custom", (msg) => window.__log.push(`initialize ${msg}`))
+        if (model.get("hold") === "initialize") {
+          await new Promise((resolve) => { window.__start = resolve })
+        }
+      },
+      async render({ view, model }) {
+        const i = window.__resume.length
+        window.__view = view
+        model.on("msg:custom", (msg) => window.__log.push(`render ${i} ${msg}`))
+        await new Promise((resolve) => window.__resume.push(resolve))
+      },
+    }
+    """
+
+
+def test_anywidget_view_removed_during_first_render_is_not_replayed(page):
+    comp = PendingRenderWidget()
+    tabs = Tabs(("widget", comp), ("other", Markdown("other")), dynamic=True)
+    serve_component(page, tabs, wait=False)
+    page.wait_for_function("window.__resume?.length === 1")
+    comp.send("early")
+    page.wait_for_function("window.__log.includes('render 0 early')")
+
+    tabs.active = 1
+    page.wait_for_function("window.__view.is_destroyed")
+    page.evaluate("window.__resume[0]()")
+    tabs.active = 0
+    page.wait_for_function("window.__resume.length === 2")
+    comp.send("late")
+    page.wait_for_function("window.__log.includes('render 1 late')")
+    assert page.evaluate("window.__log") == [
+        "initialize early", "render 0 early", "initialize late", "render 1 late",
+    ]
+
+
+def test_anywidget_view_removed_before_first_render_keeps_early_messages(page):
+    comp = PendingRenderWidget(hold="initialize")
+    tabs = Tabs(("widget", comp), ("other", Markdown("other")), dynamic=True)
+    serve_component(page, tabs, wait=False)
+    page.wait_for_function("window.__start !== undefined")
+    comp.send("early")
+    page.wait_for_function("window.__log.includes('initialize early')")
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    page.evaluate("(id) => { window.__model = Bokeh.documents[0].get_model_by_id(id) }", model_id)
+
+    tabs.active = 1
+    page.wait_for_function("window.__model._event_views.size === 0")
+    page.evaluate("window.__start()")
+    tabs.active = 0
+    page.wait_for_function("window.__log.includes('render 0 early')")
+
+
+def test_anywidget_removed_pending_view_keeps_messages_for_other_view(page):
+    class SlowViewsWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          async render({ model }) {
+            window.__resume ??= []
+            window.__log ??= []
+            const i = window.__resume.length
+            await new Promise((resolve) => window.__resume.push(resolve))
+            model.on("msg:custom", (msg) => window.__log.push(`${i} ${msg}`))
+          },
+        }
+        """
+
+    comp = SlowViewsWidget()
+    layout = Row(Column(comp), Column(comp))
+    serve_component(page, layout, wait=False)
+    page.wait_for_function("window.__resume?.length === 2")
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    page.evaluate("(id) => { window.__model = Bokeh.documents[0].get_model_by_id(id) }", model_id)
+    comp.send("early")
+    page.wait_for_function("window.__model._pending_msgs.length === 1")
+
+    layout[0] = Markdown("gone")
+    page.wait_for_function("window.__model._event_views.size === 1")
+    page.evaluate("window.__resume.forEach((resolve) => resolve())")
+    page.wait_for_function("window.__model._pending_msgs === null")
+    assert page.evaluate("window.__log.map((entry) => entry.slice(2))") == ["early"]
+
+
+@pytest.mark.parametrize("failure", ["async", "sync"])
+@pytest.mark.parametrize("hook", ["initialize", "render"])
+def test_anywidget_failed_hook_is_disposed(page, hook, failure):
+    class FailingWidget(AnyWidgetComponent):
+        value = param.Integer(default=0)
+
+        _esm = """
+        window.__seen = []
+        const other = ({ model }) => {
+          model.on("change:value", () => window.__seen.push(model.get("value")))
+        }
+        const hook = ({ model, signal }) => {
+          window.__log = []
+          signal.addEventListener("abort", () => {
+            window.__log.push("abort")
+            model.off()
+            model.set("value", 5)
+            model.save_changes()
+          })
+          model.on("msg:custom change change:value", () => window.__log.push("called"))
+          const error = new Error("hook failed")
+          if ("FAILURE" === "sync") { throw error }
+          return Promise.reject(error)
+        }
+        export default { HOOK: hook, OTHER: other }
+        """.replace("HOOK", hook).replace("FAILURE", failure).replace(
+            "OTHER", "render" if hook == "initialize" else "initialize"
+        )
+
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    comp = FailingWidget()
+    serve_component(page, Column(comp, Markdown("sibling")))
+    wait_until(lambda: any("hook failed" in e for e in errors), page)
+    page.wait_for_function("window.__log.length > 0")
+    wait_until(lambda: comp.value == 5, page)
+
+    comp.send("after")
+    comp.value = 1
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    model = f"Bokeh.documents[0].get_model_by_id('{model_id}')"
+    page.wait_for_function(f"{model}.data.value === 1")
+    assert page.evaluate(f"{model}._pending_msgs") is None
+    assert page.evaluate("window.__seen") == ([5, 1] if hook == "render" else [])
+    # The change event follows in a microtask.
+    assert page.evaluate("new Promise((resolve) => setTimeout(() => resolve(window.__log)))") == ["abort"]
+
+
+@pytest.mark.parametrize("trigger", ["reload", "child", "remove"])
+def test_anywidget_save_during_cleanup_skips_removed_handlers(page, trigger):
+    class SavingCleanupWidget(AnyWidgetComponent):
+        child = Child()
+        x = param.Integer(default=0)
+
+        _esm = """
+        export default {
+          initialize({ model }) {
+            window.__log = []
+            window.__renders = 0
+            model.on("change:x", () => window.__log.push("initialize"))
+          },
+          render({ model, view, el }) {
+            const i = window.__renders++
+            window.__view = view
+            const handler = () => window.__log.push(`change:x ${i}`)
+            model.on("change:x", handler)
+            model.on("change", () => window.__log.push(`change ${i}`))
+            el.append(model.get_child("child"))
+            return () => {
+              window.__log.push(`cleanup ${i}`)
+              model.off("change:x", handler)
+              model.set("x", model.get("x") + 1)
+              model.save_changes()
+              window.__log.push(`done ${i}`)
+            }
+          },
+        }
+        """
+
+    comp = SavingCleanupWidget(child="first")
+    layout = Row(Column(comp), Column(comp))
+    serve_component(page, layout)
+    expect(page.locator(".markdown")).to_have_count(2)
+    page.wait_for_function("window.__renders === 2")
+
+    if trigger == "reload":
+        page.evaluate("window.__view.model.esm = 'export default { render() {} }'")
+    elif trigger == "child":
+        comp.child = "second"
+    else:
+        layout[0] = Markdown("gone")
+    cleanups = 1 if trigger == "remove" else 2
+    page.wait_for_function(f"window.__log.filter((entry) => entry.startsWith('done')).length === {cleanups}")
+
+    log = page.evaluate("window.__log")
+    assert log.count("initialize") == cleanups
+    for entry in log:
+        if entry.startswith("cleanup"):
+            i = entry.split()[1]
+            after = log[log.index(entry):]
+            assert f"change:x {i}" not in after
+            assert f"change {i}" not in after
+    if trigger != "child":
+        first = log[0].split()[1]
+        sibling = 1 - int(first)
+        assert log[:log.index(f"done {first}")] == [
+            f"cleanup {first}", "initialize", f"change:x {sibling}", f"change {sibling}"
+        ]
+
+
+def test_anywidget_invoke_removes_listener_if_sending_fails(page):
+    class CircularWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          render({ view, experimental }) {
+            window.__invoke = async () => {
+              const handlers = view.model.handlers["msg:custom"]
+              const msg = {}
+              msg.self = msg
+              const before = handlers.size
+              const {signal} = new AbortController()
+              const error = await experimental.invoke("echo", msg, { signal }).catch((e) => e.name)
+              return [error, handlers.size - before]
+            }
+          },
+        }
+        """
+
+    serve_component(page, CircularWidget())
+    page.wait_for_function("window.__invoke !== undefined")
+    assert page.evaluate("window.__invoke()") == ["TypeError", 0]
+
+
+def test_anywidget_late_failure_keeps_next_render(page):
+    class LateFailureWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          async render({ model, el, signal }) {
+            window.__reject ??= []
+            window.__signals ??= []
+            window.__signals.push(signal)
+            const h = document.createElement("h1")
+            model.on("msg:custom", (msg) => { h.textContent = msg })
+            el.append(h)
+            await new Promise((_, reject) => { window.__reject.push(reject) })
+          },
+        }
+        """
+
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    comp = LateFailureWidget()
+    serve_component(page, comp, wait=False)
+    page.wait_for_function("window.__reject?.length === 1")
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    page.evaluate("""(id) => {
+      const [view] = Bokeh.documents[0].get_model_by_id(id)._event_views
+      view.render_esm()
+    }""", model_id)
+    page.wait_for_function("window.__reject.length === 2")
+    page.evaluate("window.__reject[0](new Error('too late'))")
+    wait_until(lambda: any("too late" in e for e in errors), page)
+
+    comp.send("still here")
+    expect(page.locator("h1").last).to_have_text("still here")
+    assert page.evaluate("window.__signals.map((signal) => signal.aborted)") == [True, False]
+
+
+def test_anywidget_reload_replaces_view_handlers_and_keeps_cleanup_props(page):
+    class ReloadWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          render({ view, model, el, data }) {
+            window.__log ??= []
+            window.__swap = (esm) => { view.model.esm = esm }
+            view.model_proxy.on("msg:custom", () => window.__log.push("proxy 1"))
+            view.on_event(() => window.__log.push("view 1"))
+            model.on("msg:custom", () => window.__log.push("model 1"))
+            el.append(Object.assign(document.createElement("h1"), { textContent: "render 1" }))
+            return (props) => {
+              window.__same = [props.view === view, props.model === model, props.data === data, props.el === el]
+            }
+          },
+        }
+        """
+
+    comp = ReloadWidget()
+    serve_component(page, comp)
+    expect(page.locator("h1")).to_have_text("render 1")
+    page.evaluate("(esm) => window.__swap(esm)", ReloadWidget._esm.replace(' 1"', ' 2"'))
+    expect(page.locator("h1")).to_have_text("render 2")
+
+    comp.send("ok")
+    page.wait_for_function("window.__log.includes('model 2')")
+    assert sorted(page.evaluate("window.__log")) == ["model 2", "proxy 2", "view 2"]
+    assert page.evaluate("window.__same") == [True, True, True, True]
+
+
+def test_anywidget_reload_aborts_view_first_and_queues_messages_again(page):
+    class OrderWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          initialize({ signal }) {
+            window.__log = []
+            signal.addEventListener("abort", () => window.__log.push("initialize aborted"))
+          },
+          render({ view, model, signal }) {
+            window.__swap = (esm) => { view.model.esm = esm }
+            signal.addEventListener("abort", () => window.__log.push("render aborted"))
+            model.on("msg:custom", (msg) => window.__log.push(`old ${msg}`))
+            return () => { window.__log.push("render cleanup") }
+          },
+        }
+        """
+
+    comp = OrderWidget()
+    serve_component(page, comp)
+    page.wait_for_function("window.__swap !== undefined")
+    page.evaluate("(esm) => window.__swap(esm)", """
+    export default {
+      async initialize({ model }) {
+        window.__log.push("new initialize")
+        model.on("msg:custom", (msg) => window.__log.push(`initialize ${msg}`))
+        await new Promise((resolve) => { window.__resume = resolve })
+      },
+      render({ model }) {
+        model.on("msg:custom", (msg) => window.__log.push(`render ${msg}`))
+      },
+    }
+    """)
+    page.wait_for_function("window.__resume !== undefined")
+    comp.send("during")
+    page.wait_for_function("window.__log.includes('initialize during')")
+    page.evaluate("window.__resume()")
+    page.wait_for_function("window.__log.includes('render during')")
+    assert page.evaluate("window.__log") == [
+        "render aborted", "render cleanup", "initialize aborted", "new initialize",
+        "initialize during", "render during",
+    ]
+
+
+def test_anywidget_off_keeps_same_function_of_other_owner(page):
+    class SharedCallbackWidget(AnyWidgetComponent):
+        value = param.Integer(default=0)
+
+        _esm = """
+        const callback = () => { window.__calls += 1 }
+        export default {
+          initialize({ model }) {
+            window.__calls = 0
+            model.on("change:value", callback)
+          },
+          render({ model, el }) {
+            model.on("change:value", callback)
+            window.__off = (...args) => model.off(...args)
+            const h = document.createElement("h1")
+            model.on("change", () => { h.textContent = `${model.get("value")}: ${window.__calls}` })
+            el.append(h)
+          },
+        }
+        """
+
+    comp = SharedCallbackWidget()
+    serve_component(page, comp)
+    expect(page.locator("h1")).to_have_count(1)
+    comp.value = 1
+    expect(page.locator("h1")).to_have_text("1: 2")
+    page.evaluate("window.__off('change:value')")
+    comp.value = 2
+    expect(page.locator("h1")).to_have_text("2: 3")
+
+
+HELD_ESM = """
+import { NAME } from "https://panel-test.invalid/held.js"
+export default {
+  initialize({ model }) {
+    window.__log.push(`${NAME} initialize`)
+    model.on("msg:custom", (msg) => window.__log.push(`${NAME} initialize ${msg}`))
+  },
+  render({ model, el }) {
+    window.__log.push(`${NAME} render`)
+    model.on("msg:custom", (msg) => window.__log.push(`${NAME} render ${msg}`))
+    el.append(model.get_child("child"))
+  },
+}
+"""
+
+
+class HeldReloadWidget(AnyWidgetComponent):
+    child = Child()
+
+    _esm = """
+    export default {
+      render({ view, model, el, signal }) {
+        window.__view = view
+        window.__log ??= []
+        window.__log.push("old render")
+        signal.addEventListener("abort", () => window.__log.push("old abort"))
+        model.on("msg:custom", (msg) => window.__log.push(`old ${msg}`))
+        el.append(model.get_child("child"))
+      },
+    }
+    """
+
+
+@pytest.mark.parametrize("trigger", ["child", "queued render"])
+def test_anywidget_old_module_stays_down_during_reload(page, trigger):
+    held = []
+    page.route("**/held.js", lambda route: held.append(route))
+    comp = HeldReloadWidget(child="first")
+    serve_component(page, comp)
+    expect(page.locator(".markdown")).to_have_text("first")
+
+    page.evaluate("""([esm, queue_render]) => {
+      const view = window.__view
+      if (queue_render) { view.render_esm() }
+      view.model.esm = esm
+    }""", [HELD_ESM, trigger == "queued render"])
+    wait_until(lambda: len(held) == 1, page)
+    if trigger == "child":
+        comp.child = "second"
+        page.wait_for_function("window.__view.child_views[0]?.model.text.includes('second')")
+        page.evaluate("window.__view._update_children_chain")
+    comp.send("early")
+    page.wait_for_function("window.__log.includes('old early') || window.__view.model._pending_msgs?.length === 1")
+
+    held[0].fulfill(body="export const NAME = 'new'", content_type="application/javascript")
+    page.wait_for_function("window.__log.includes('new render')")
+    comp.send("late")
+    page.wait_for_function("window.__log.includes('new render late')")
+    expect(page.locator(".markdown")).to_have_text("second" if trigger == "child" else "first")
+    assert page.evaluate("window.__log") == [
+        "old render", "old abort", "new initialize", "new initialize early", "new render", "new render early",
+        "new initialize late", "new render late",
+    ]
+
+
+class ChildSwapWidget(AnyWidgetComponent):
+    child = Child()
+
+    _esm = """
+    export default {
+      async render({ view, model, el, signal, experimental }) {
+        window.__view = view
+        window.__signals ??= []
+        window.__settle ??= []
+        window.__signals.push(signal)
+        el.append(model.get_child("child"))
+        if (window.__signals.length === 1) {
+          await new Promise((resolve, reject) => window.__settle.push(resolve, reject))
+          if (signal.aborted) { return }
+        }
+        await experimental.invoke("start")
+        el.append(document.createElement("h1"))
+      },
+    }
+    """
+
+    def __init__(self, **params):
+        super().__init__(**params)
+        self.calls = 0
+
+    @mark_command
+    def start(self, msg, buffers):
+        self.calls += 1
+        return msg, []
+
+
+def swap_child_during_render(page, comp):
+    serve_component(page, comp, wait=False)
+    page.wait_for_function("window.__settle?.length === 2")
+    comp.child = "second"
+    page.wait_for_function("""() => {
+      const view = window.__view
+      return view.child_views[0]?.model.text.includes("second") && view._changed_children.length === 0
+    }""")
+
+
+@pytest.mark.parametrize("settle", ["resolve", "reject"])
+def test_anywidget_old_child_update_keeps_reloaded_render(page, settle):
+    comp = ChildSwapWidget(child="first")
+    swap_child_during_render(page, comp)
+    page.evaluate("""(esm) => {
+      window.__update = window.__view._update_children_chain
+      window.__view.model.esm = esm
+    }""", ChildSwapWidget._esm + "// reloaded")
+    expect(page.locator("h1")).to_have_count(1)
+    expect(page.locator(".markdown")).to_have_text("second")
+
+    page.evaluate("""async (i) => {
+      window.__settle[i](new Error("too late"))
+      await window.__update
+    }""", ["resolve", "reject"].index(settle))
+    # A further render would have started by now and been counted here.
+    assert page.evaluate("""() => new Promise((resolve) => {
+      setTimeout(() => resolve(window.__signals.map((signal) => signal.aborted)))
+    })""") == [True, False]
+    expect(page.locator(".markdown")).to_have_text("second")
+    assert comp.calls == 1
+
+
+def test_anywidget_child_update_recovers_from_failed_render(page):
+    comp = ChildSwapWidget(child="first")
+    swap_child_during_render(page, comp)
+    page.evaluate("window.__settle[1](new Error('failed'))")
+    expect(page.locator("h1")).to_have_count(1)
+    expect(page.locator(".markdown")).to_have_text("second")
+    assert page.evaluate("window.__signals.map((signal) => signal.aborted)") == [True, False]
+
+
+def test_anywidget_slow_import_does_not_replace_a_newer_module(page):
+    held = []
+    page.route("**/held.js", lambda route: held.append(route))
+    comp = HeldReloadWidget(child="first")
+    serve_component(page, comp)
+    expect(page.locator(".markdown")).to_have_text("first")
+
+    page.evaluate("(esm) => { window.__view.model.esm = esm }", HELD_ESM)
+    wait_until(lambda: len(held) == 1, page)
+    page.evaluate("""(esm) => {
+      const {model} = window.__view
+      window.__slow = model.compiled_module
+      model.esm = esm
+    }""", HELD_ESM.replace('import { NAME } from "https://panel-test.invalid/held.js"', 'const NAME = "latest"'))
+    page.wait_for_function("window.__log.includes('latest render')")
+
+    held[0].fulfill(body="export const NAME = 'slow'", content_type="application/javascript")
+    page.evaluate("window.__slow.then(() => new Promise((resolve) => setTimeout(resolve)))")
+    comp.send("hi")
+    page.wait_for_function("window.__log.some((entry) => entry.endsWith('render hi'))")
+    assert page.evaluate("window.__log") == [
+        "old render", "old abort", "latest initialize", "latest render", "latest initialize hi", "latest render hi",
+    ]
+
+
+def test_anywidget_throwing_render_gets_no_queued_message(page):
+    class ThrowingRenderWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          async initialize({ model }) {
+            window.__log = []
+            model.on("msg:custom", (msg) => window.__log.push(`initialize ${msg}`))
+            await new Promise((resolve) => { window.__resume = resolve })
+          },
+          render({ model, signal }) {
+            signal.addEventListener("abort", () => window.__log.push("abort"))
+            model.on("msg:custom", (msg) => window.__log.push(`render ${msg}`))
+            window.__log.push("throw")
+            throw new Error("render failed")
+          },
+        }
+        """
+
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    comp = ThrowingRenderWidget()
+    serve_component(page, comp, wait=False)
+    page.wait_for_function("window.__resume !== undefined")
+    comp.send("early")
+    page.wait_for_function("window.__log.length === 1")
+    page.evaluate("window.__resume()")
+    wait_until(lambda: any("render failed" in e for e in errors), page)
+
+    comp.send("late")
+    page.wait_for_function("window.__log.includes('initialize late')")
+    assert page.evaluate("window.__log") == ["initialize early", "throw", "abort", "initialize late"]
+
+
+def test_anywidget_throwing_view_handler_does_not_block_invoke(page):
+    class ThrowingViewWidget(AnyWidgetComponent):
+        @mark_command
+        def echo(self, msg, buffers):
+            return msg, buffers
+
+        _esm = """
+        export default {
+          async render({ view, el, experimental }) {
+            view.model_proxy.on("msg:custom", () => { throw new Error("view handler failed") })
+            const h = document.createElement("h1")
+            el.append(h)
+            h.textContent = await experimental.invoke("echo", "hi").then(([msg]) => msg, (e) => e.name)
+          },
+        }
+        """
+
+    serve_component(page, ThrowingViewWidget())
+    expect(page.locator("h1")).to_have_text("hi")
