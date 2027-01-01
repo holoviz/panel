@@ -1157,7 +1157,8 @@ def test_anywidget_nested_save_notifies_once_with_all_values(page, name, derived
     assert page.evaluate("[window.__initialize, window.__render]") == [[first, second]] * 2
 
 
-def test_anywidget_set_in_change_handler_is_kept_for_next_save(page):
+@pytest.mark.parametrize("pending", [False, True])
+def test_anywidget_set_in_change_handler_without_save(page, pending):
     class PendingSetWidget(AnyWidgetComponent):
         a = param.Integer(default=0)
         b = param.Integer(default=0)
@@ -1169,19 +1170,24 @@ def test_anywidget_set_in_change_handler_is_kept_for_next_save(page):
             const btn = document.createElement("button")
             btn.onclick = () => {
               model.set("a", 1)
+              if (PENDING) { model.set("b", 2) }
               model.save_changes()
+              window.__saved = [model.get("b")]
               model.save_changes()
+              window.__saved.push(model.get("b"))
             }
             el.append(btn)
           },
         }
-        """
+        """.replace("PENDING", str(pending).lower())
 
     comp = PendingSetWidget()
     serve_component(page, comp)
 
     page.locator("button").click()
     wait_until(lambda: (comp.a, comp.b) == (1, 5), page)
+    # A property the outer save has yet to apply gets the handler's value right away.
+    assert page.evaluate("window.__saved") == [5 if pending else 0, 5]
 
 
 def test_anywidget_early_messages_reach_every_initial_view(page):
@@ -1243,16 +1249,27 @@ def test_anywidget_failed_hook_is_disposed(page, hook, failure):
         value = param.Integer(default=0)
 
         _esm = """
+        window.__seen = []
+        const other = ({ model }) => {
+          model.on("change:value", () => window.__seen.push(model.get("value")))
+        }
         const hook = ({ model, signal }) => {
           window.__log = []
-          signal.addEventListener("abort", () => window.__log.push("abort"))
+          signal.addEventListener("abort", () => {
+            window.__log.push("abort")
+            model.off()
+            model.set("value", 5)
+            model.save_changes()
+          })
           model.on("msg:custom change change:value", () => window.__log.push("called"))
           const error = new Error("hook failed")
           if ("FAILURE" === "sync") { throw error }
           return Promise.reject(error)
         }
-        export default { HOOK: hook }
-        """.replace("HOOK", hook).replace("FAILURE", failure)
+        export default { HOOK: hook, OTHER: other }
+        """.replace("HOOK", hook).replace("FAILURE", failure).replace(
+            "OTHER", "render" if hook == "initialize" else "initialize"
+        )
 
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -1261,13 +1278,102 @@ def test_anywidget_failed_hook_is_disposed(page, hook, failure):
     serve_component(page, Column(comp, Markdown("sibling")))
     wait_until(lambda: any("hook failed" in e for e in errors), page)
     page.wait_for_function("window.__log.length > 0")
+    wait_until(lambda: comp.value == 5, page)
 
     comp.send("after")
     comp.value = 1
     model_id = next(iter(comp._models.values()))[0].ref['id']
-    page.wait_for_function(f"Bokeh.documents[0].get_model_by_id('{model_id}').data.value === 1")
+    model = f"Bokeh.documents[0].get_model_by_id('{model_id}')"
+    page.wait_for_function(f"{model}.data.value === 1")
+    assert page.evaluate(f"{model}._pending_msgs") is None
+    assert page.evaluate("window.__seen") == ([5, 1] if hook == "render" else [])
     # The change event follows in a microtask.
     assert page.evaluate("new Promise((resolve) => setTimeout(() => resolve(window.__log)))") == ["abort"]
+
+
+@pytest.mark.parametrize("trigger", ["reload", "child", "remove"])
+def test_anywidget_save_during_cleanup_skips_removed_handlers(page, trigger):
+    class SavingCleanupWidget(AnyWidgetComponent):
+        child = Child()
+        x = param.Integer(default=0)
+
+        _esm = """
+        export default {
+          initialize({ model }) {
+            window.__log = []
+            window.__renders = 0
+            model.on("change:x", () => window.__log.push("initialize"))
+          },
+          render({ model, view, el }) {
+            const i = window.__renders++
+            window.__view = view
+            const handler = () => window.__log.push(`change:x ${i}`)
+            model.on("change:x", handler)
+            model.on("change", () => window.__log.push(`change ${i}`))
+            el.append(model.get_child("child"))
+            return () => {
+              window.__log.push(`cleanup ${i}`)
+              model.off("change:x", handler)
+              model.set("x", model.get("x") + 1)
+              model.save_changes()
+              window.__log.push(`done ${i}`)
+            }
+          },
+        }
+        """
+
+    comp = SavingCleanupWidget(child="first")
+    layout = Row(Column(comp), Column(comp))
+    serve_component(page, layout)
+    expect(page.locator(".markdown")).to_have_count(2)
+    page.wait_for_function("window.__renders === 2")
+
+    if trigger == "reload":
+        page.evaluate("window.__view.model.esm = 'export default { render() {} }'")
+    elif trigger == "child":
+        comp.child = "second"
+    else:
+        layout[0] = Markdown("gone")
+    cleanups = 1 if trigger == "remove" else 2
+    page.wait_for_function(f"window.__log.filter((entry) => entry.startsWith('done')).length === {cleanups}")
+
+    log = page.evaluate("window.__log")
+    assert log.count("initialize") == cleanups
+    for entry in log:
+        if entry.startswith("cleanup"):
+            i = entry.split()[1]
+            after = log[log.index(entry):]
+            assert f"change:x {i}" not in after
+            assert f"change {i}" not in after
+    if trigger != "child":
+        first = log[0].split()[1]
+        sibling = 1 - int(first)
+        assert log[:log.index(f"done {first}")] == [
+            f"cleanup {first}", "initialize", f"change:x {sibling}", f"change {sibling}"
+        ]
+
+
+def test_anywidget_invoke_removes_listener_if_sending_fails(page):
+    class CircularWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          render({ view, experimental }) {
+            window.__invoke = async () => {
+              const handlers = view.model.handlers["msg:custom"]
+              const msg = {}
+              msg.self = msg
+              const before = handlers.size
+              const {signal} = new AbortController()
+              const error = await experimental.invoke("echo", msg, { signal }).catch((e) => e.name)
+              return [error, handlers.size - before]
+            }
+          },
+        }
+        """
+
+    serve_component(page, CircularWidget())
+    page.wait_for_function("window.__invoke !== undefined")
+    assert page.evaluate("window.__invoke()") == ["TypeError", 0]
 
 
 def test_anywidget_late_failure_keeps_next_render(page):

@@ -56,7 +56,11 @@ function invoke(model: AnyWidgetComponent, name: string, msg?: unknown, options:
       }
     }})
     signal.addEventListener("abort", on_abort)
-    model.send_custom({id, kind: "anywidget-command", name, msg}, options.buffers)
+    try {
+      model.send_custom({id, kind: "anywidget-command", name, msg}, options.buffers)
+    } catch (e) {
+      settle(() => reject(e))
+    }
   })
 }
 
@@ -270,9 +274,10 @@ export class AnyWidgetComponentView extends ReactiveESMView {
   }
 
   _teardown_render(): void {
-    this._controller?.abort()
+    // Before the abort, a cleanup function that saves must not call them.
     this._event_handlers = []
     this.model.remove_owner(this)
+    this._controller?.abort()
   }
 
   override render_esm(): void {
@@ -448,8 +453,8 @@ export class AnyWidgetComponent extends ReactiveESM {
   }
 
   _abort_initialize(): void {
-    this._init_controller?.abort()
     this.remove_owner(null)
+    this._init_controller?.abort()
   }
 
   // Views go first, they may use what `initialize` set up.
@@ -475,11 +480,17 @@ export class AnyWidgetComponent extends ReactiveESM {
     }
     this._teardown()
     const {signal} = this._init_controller = new AbortController()
+    const fail = () => {
+      if (!signal.aborted) {
+        this._pending_msgs = null
+        this._abort_initialize()
+      }
+    }
     let out: any
     try {
       out = initialize({model: new AnyWidgetModelAdapter(this, signal), signal, experimental: this.experimental})
     } catch (e) {
-      this._abort_initialize()
+      fail()
       throw e
     }
     if (out instanceof Promise) {
@@ -487,10 +498,7 @@ export class AnyWidgetComponent extends ReactiveESM {
         cleanup_on_abort(signal, cleanup)
         return true
       }, (e) => {
-        if (!signal.aborted) {
-          this._abort_initialize()
-          this._pending_msgs = null
-        }
+        fail()
         console.error(`Could not initialize module due to error: ${e}`)
         return false
       })
