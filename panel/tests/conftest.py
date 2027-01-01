@@ -44,8 +44,8 @@ from panel.io.resources import (
 from panel.io.state import set_curdoc, state
 from panel.pane import HTML, Markdown
 from panel.tests.util import (
-    CDN_DIST_PATTERN, REMOTE_PATTERN, RemoteRequests, get_open_ports,
-    global_design, import_panel_ui, restore_classic_globals,
+    ACTION_TIMEOUT, CDN_DIST_PATTERN, REMOTE_PATTERN, RemoteRequests,
+    get_open_ports, global_design, import_panel_ui, restore_classic_globals,
     reverse_proxy as reverse_proxy_ctx, serve_and_wait, serve_local_dist,
     set_global_design,
 )
@@ -391,8 +391,7 @@ def _serve_cached(route, remote_requests, cache_dir):
 
 @pytest.fixture
 def context(context, request):
-    # Set the default timeout to 20 secs
-    context.set_default_timeout(20_000)
+    context.set_default_timeout(ACTION_TIMEOUT)
     context.route(CDN_DIST_PATTERN, serve_local_dist)
     request.node._remote_requests = RemoteRequests(context)
     if ON_WINDOWS:
@@ -529,6 +528,18 @@ async def watch_files():
 @pytest.fixture
 def port():
     return get_open_ports()[0]
+
+
+@pytest.fixture(params=['grid', 'timeline'])
+def composite_chart(request):
+    pytest.importorskip('pyecharts')
+    from pyecharts.charts import Bar, Grid, Timeline
+    from pyecharts.options import GridOpts
+
+    bar = Bar().add_xaxis(['April']).add_yaxis('Sales', [45])
+    if request.param == 'grid':
+        return Grid().add(bar, GridOpts())
+    return Timeline().add(bar, '2026')
 
 
 @pytest.fixture

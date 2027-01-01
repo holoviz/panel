@@ -12,6 +12,7 @@ from unittest.mock import Mock
 from urllib.parse import urljoin
 
 import bokeh
+import param
 import pytest
 
 from bokeh.document import Document
@@ -34,10 +35,14 @@ from panel.layout import (
     FloatPanel, GridStack, Row, Swipe,
 )
 from panel.models.tabulator import TABULATOR_VERSION
-from panel.pane import DeckGL, Perspective, Vizzu
+from panel.pane import (
+    DeckGL, ECharts, Perspective, Vizzu, VTKVolume,
+)
 from panel.theme.native import Native
 from panel.util import edit_readonly
-from panel.widgets import Button, FileDropper, Terminal
+from panel.widgets import (
+    Button, FileDropper, Gauge, JSONEditor, Terminal,
+)
 from panel.widgets.debugger import DebuggerButtons
 from panel.widgets.file_dropper import FILEPOND_PACKAGES
 
@@ -369,14 +374,14 @@ def test_no_bundle_preloads_for_inline_or_notebook(server_document, mode):
 
 
 @pytest.mark.parametrize('autoreload', [False, True])
-@pytest.mark.parametrize('component', [DeckGL, Perspective, Vizzu])
+@pytest.mark.parametrize('component', [DeckGL, JSONEditor, Perspective, Vizzu, VTKVolume])
 def test_bundled_component_server(component, server_document, autoreload):
     with config.set(autoreload=autoreload):
         model = component().get_root(server_document)
     assert model.bundle == 'url'
     assert model.esm.split('?')[0] == f'./static/extensions/panel/{component._bundle.name}'
-    if component is DeckGL:
-        assert model.css_bundle.split('?')[0] == 'static/extensions/panel/deckgl.bundle.css'
+    if component in (DeckGL, JSONEditor):
+        assert model.css_bundle.split('?')[0] == f'static/extensions/panel/{component._bundle.stem}.css'
     assert not model.importmap
     assert 'files' not in model.data.esm_constants
 
@@ -400,34 +405,46 @@ def test_bundled_component_save(component, mode, monkeypatch, jupyter_endpoint):
         assert len(html) < 50_000
 
 
-@pytest.mark.parametrize('component', [DeckGL, Perspective, Vizzu])
-def test_pyodide_without_local_bundle(component, document, monkeypatch, tmp_path):
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_vtk_save(mode, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    output = StringIO()
+    VTKVolume().save(output, resources=mode)
+    html = output.getvalue()
+    assert (f'{CDN_DIST}vtk.bundle.js' in html) == (mode == 'cdn')
+    assert ('vtkOpenGLRenderWindow' in html) == (mode == 'inline')
+    assert '/panel-preview/static/extensions/panel/vtk.bundle' not in html
+
+
+@pytest.mark.parametrize('component', [DeckGL, ECharts, Gauge, JSONEditor, Perspective, Vizzu, VTKVolume])
+def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path, component):
     monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
     monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
-    monkeypatch.setattr(component, '_bundle', tmp_path / component._bundle.name)
+    name = component._bundle.name
+    monkeypatch.setattr(component._bundle_owner(), '_bundle', tmp_path / name)
 
     class Custom(component):
-        pass
+        __abstract = True  # Keep the test subclass out of automatic pane selection.
 
     with set_resource_mode('cdn'):
         model = Custom().get_root(document)
     assert model.bundle == 'url'
     assert model.class_name == component.__name__
     assert model.esm == f'{CDN_DIST}{component._bundle.name}'
-    if component is DeckGL:
-        assert model.css_bundle == f'{CDN_DIST}deckgl.bundle.css'
+    if component in (DeckGL, JSONEditor):
+        assert model.css_bundle == f'{CDN_DIST}{component._bundle.stem}.css'
     assert not model.importmap
 
 
-@pytest.mark.parametrize('component', [DeckGL, Perspective, Vizzu])
+@pytest.mark.parametrize('component', [DeckGL, JSONEditor, Perspective, Vizzu, VTKVolume])
 def test_bundled_component_files_notebook(component, document, comm, monkeypatch, jupyter_endpoint):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     with config.set(inline=False):
         model = component().get_root(document, comm)
     assert model.bundle == 'url'
     assert model.esm == f'/panel-preview/static/extensions/panel/{component._bundle.name}'
-    if component is DeckGL:
-        assert model.css_bundle == '/panel-preview/static/extensions/panel/deckgl.bundle.css'
+    if component in (DeckGL, JSONEditor):
+        assert model.css_bundle == f'/panel-preview/static/extensions/panel/{component._bundle.stem}.css'
     assert 'files' not in model.data.esm_constants
 
 
@@ -446,6 +463,68 @@ def test_inline_bundle_cache_releases_document():
     del doc
     gc.collect()
     assert reference() is None
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+@pytest.mark.parametrize('gl', [False, True])
+def test_echarts_save(mode, gl, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    output = StringIO()
+    option = {'grid3D': {}} if gl else {'title': {'text': '2D'}}
+    Row(Gauge(), ECharts(), ECharts(option), ECharts(option)).save(output, resources=mode)
+    html = output.getvalue()
+    assert (f'{CDN_DIST}echarts.bundle.js' in html) == (mode == 'cdn')
+    assert ('--x_x--0_0--' in html) == (mode == 'inline')
+    plugin = base64.b64encode((DIST_DIR / 'echarts-gl.js').read_bytes()).decode('ascii')
+    assert html.count(plugin) == (1 if gl and mode == 'inline' else 0)
+
+
+def test_echarts_notebook(document, comm, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    with config.set(inline=False):
+        model = ECharts({'grid3D': {}}).get_root(document, comm)
+    assert model.bundle == 'url'
+    assert model.esm == '/panel-preview/static/extensions/panel/echarts.bundle.js'
+    assert model.data._gl
+    assert not model.importmap
+
+
+@pytest.mark.parametrize('autoreload', [False, True])
+def test_optional_bundle_file(document, autoreload):
+    with set_resource_mode('inline'), config.set(autoreload=autoreload):
+        pane = ECharts()
+        model = pane.get_root(document)
+        document.add_root(model)
+        assert model.esm.files == {}
+        changes = []
+        document.on_change(lambda event: changes.append((event.attr, model.data._gl)))
+        pane.object = {'grid3D': {}}
+        assert ('files', True) in changes
+        assert model.esm.files['echarts-gl.js'].startswith('data:text/javascript;base64,')
+        assert ECharts({'globe': {}}).get_root(document).esm is model.esm
+        assert Gauge().get_root(document).esm is model.esm
+        pane.object = {}
+        assert not model.data._gl
+        assert ECharts().get_root(Document()).esm.files == {}
+
+
+def test_optional_file_relative_to_resolved_bundle(tmp_path, document):
+    class Local(_BundledJSComponent):
+        use_plugin = param.Boolean(default=False)
+        _bundle = tmp_path / 'original' / 'local.bundle.js'
+        _bundle_files = {'plugin.js': ('text/javascript', 'use_plugin')}
+
+        @classmethod
+        def _resolve_bundle_path(cls):
+            return tmp_path / 'local.bundle.js'
+
+    (tmp_path / 'local.bundle.js').write_text('export function render() {}', encoding='utf-8')
+    (tmp_path / 'plugin.js').write_bytes(b'js')
+    with set_resource_mode('inline'):
+        component = Local()
+        model = component.get_root(document)
+        component.use_plugin = True
+        assert model.esm.files == {'plugin.js': 'data:text/javascript;base64,anM='}
 
 
 def test_inline_bundle_files(tmp_path, document):
