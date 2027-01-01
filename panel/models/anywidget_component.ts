@@ -14,7 +14,12 @@ const COMMAND_RESPONSE = "anywidget-command-response"
 const MAX_PENDING_MSGS = 64
 
 function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
-  return buf instanceof ArrayBuffer ? buf : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice().buffer
+  if (buf instanceof ArrayBuffer) {
+    return buf
+  }
+  // A buffer that was created in an iframe is not an instance of this window's ArrayBuffer.
+  const bytes = ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : new Uint8Array(buf)
+  return bytes.slice().buffer
 }
 
 function cleanup_on_abort(signal: AbortSignal, cleanup: unknown, props?: unknown): void {

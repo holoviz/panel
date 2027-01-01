@@ -58,8 +58,12 @@ def test_anywidget_binary_roundtrip_and_send_forms(page):
               const slicedTyped = new Uint8Array(backing.buffer, 3, 4)
               const slicedView = new DataView(backing.buffer, 1, 3)
               const rawBuf = new Uint8Array([99, 100]).buffer
+              const frame = document.createElement("iframe")
+              document.body.append(frame)
+              const foreign = new frame.contentWindow.Uint8Array([1, 2, 3])
               model.send({ from: "render-plain" })
               model.send({ from: "render-3arg" }, undefined, [rawBuf, slicedTyped, slicedView])
+              model.send({ from: "iframe" }, undefined, [foreign.buffer, foreign])
               model.send({ from: "render-2arg" }, { buffers: [slicedTyped] })
             }
             el.append(btn, out)
@@ -77,10 +81,11 @@ def test_anywidget_binary_roundtrip_and_send_forms(page):
 
     page.locator("#send-btn").click()
 
-    wait_until(lambda: len(received) == 4, page)
+    wait_until(lambda: len(received) == 5, page)
     assert received[1:] == [
         ({"from": "render-plain"}, []),
         ({"from": "render-3arg"}, [bytes([99, 100]), bytes([13, 14, 15, 16]), bytes([11, 12, 13])]),
+        ({"from": "iframe"}, [b"\x01\x02\x03", b"\x01\x02\x03"]),
         ({"from": "render-2arg"}, [bytes([13, 14, 15, 16])]),
     ]
 
