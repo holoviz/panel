@@ -1,53 +1,40 @@
 import pytest
 
 from panel.layout import FlexBox
+from panel.layout.base import _SCROLL_MAPPING
 from panel.widgets import Button
 
 
 def test_flexbox_default_scroll(document):
-    fb = FlexBox(Button(label='A'))
+    fb = FlexBox(Button(label='A'), css_classes=['foo'])
     model = fb.get_root(document)
     assert fb.scroll is False
-    assert 'overflow-x' not in model.styles
-    assert 'overflow-y' not in model.styles
+    assert model.css_classes == ['foo']
 
 
-@pytest.mark.parametrize(
-    'flex_direction,scroll,expected_x,expected_y',
-    [
-        ('row', True, 'hidden', 'auto'),
-        ('row-reverse', True, 'hidden', 'auto'),
-        ('column', True, 'auto', 'hidden'),
-        ('column-reverse', True, 'auto', 'hidden'),
-        ('row', 'both-auto', 'auto', 'auto'),
-        ('row', 'x-auto', 'auto', 'hidden'),
-        ('row', 'y-auto', 'hidden', 'auto'),
-        ('row', 'both', 'scroll', 'scroll'),
-        ('row', 'x', 'scroll', 'hidden'),
-        ('row', 'y', 'hidden', 'scroll'),
-    ],
-)
-def test_flexbox_scroll_styles(document, flex_direction, scroll, expected_x, expected_y):
-    fb = FlexBox(Button(label='A'), flex_direction=flex_direction, scroll=scroll)
+@pytest.mark.parametrize('scroll', [True, *_SCROLL_MAPPING])
+def test_flexbox_scroll_css_class(document, scroll):
+    fb = FlexBox(Button(label='A'), scroll=scroll, css_classes=['foo'])
     model = fb.get_root(document)
-    assert model.styles['overflow-x'] == expected_x
-    assert model.styles['overflow-y'] == expected_y
-    assert fb.styles == {}
+    assert model.css_classes == ['foo', _SCROLL_MAPPING.get(scroll, 'scrollable')]
+    assert fb.css_classes == ['foo']
 
 
-def test_flexbox_scroll_updates_with_flex_direction_and_disable(document):
-    fb = FlexBox(Button(label='A'), flex_direction='row', scroll=True)
+def test_flexbox_scroll_update(document):
+    fb = FlexBox(Button(label='A'), css_classes=['foo'])
     model = fb.get_root(document)
-    assert model.styles['overflow-x'] == 'hidden'
-    assert model.styles['overflow-y'] == 'auto'
 
-    fb.flex_direction = 'column'
-    assert model.styles['overflow-x'] == 'auto'
-    assert model.styles['overflow-y'] == 'hidden'
+    fb.scroll = 'y-auto'
+    assert model.css_classes == ['foo', 'scrollable-vertical']
+
+    fb.css_classes = ['bar']
+    assert model.css_classes == ['bar', 'scrollable-vertical']
+
+    fb.param.update(scroll='x', css_classes=['baz'])
+    assert model.css_classes == ['baz', 'scroll-horizontal']
 
     fb.scroll = False
-    assert 'overflow-x' not in model.styles
-    assert 'overflow-y' not in model.styles
+    assert model.css_classes == ['baz']
 
 
 def test_flexbox_respects_fixed_height_and_width(document):

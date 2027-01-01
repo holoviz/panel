@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import typing as t
 
-from collections.abc import Mapping
 from pathlib import Path
 
 import param
 
 from param.parameterized import iscoroutinefunction, resolve_ref
 
+from ..io.resources import CDN_DIST
 from ..reactive import ReactiveHTML
-from .base import ListLike
+from .base import _SCROLL_MAPPING, ListLike
 
 if t.TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from bokeh.document import Document
     from typing_extensions import Self
 
 
@@ -85,9 +88,18 @@ class FlexBox(ListLike, ReactiveHTML):
         default=False,
         objects=[False, True, "both-auto", "y-auto", "x-auto", "both", "x", "y"],
         doc="""Whether to add scrollbars if the content overflows the size
-        of the container. Matches the scroll options of Column and Row.""")  # type: ignore[assignment, ty:invalid-assignment]
+        of the container. If True or "both-auto", will add scrollbars in
+        whichever direction the content overflows. If "x-auto" or "y-auto",
+        will only add scrollbars if the content overflows in the
+        respective direction. If "both", will always add scrollbars.
+        If "x" or "y", will always add scrollbars in the respective
+        direction.""")  # type: ignore[assignment, ty:invalid-assignment]
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {'scroll': None}
+
+    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {'scroll': None}
+
+    _stylesheets: t.ClassVar[list[str]] = [f'{CDN_DIST}css/listpanel.css']
 
     _template = (Path(__file__).parent / 'flexbox.html').read_text('utf-8')
 
@@ -112,49 +124,17 @@ class FlexBox(ListLike, ReactiveHTML):
                 params['objects'] = [panel(pane) for pane in objects]
         super().__init__(**params)
 
-    def _scroll_overflow(self, scroll: t.Any = None, direction: str | None = None) -> dict[str, str]:
-        if scroll is None:
-            scroll = self.scroll
-        if direction is None:
-            direction = self.flex_direction
-        if not scroll:
-            return {}
-        if scroll is True:
-            return (
-                {'overflow-x': 'hidden', 'overflow-y': 'auto'}
-                if direction.startswith('row')
-                else {'overflow-x': 'auto', 'overflow-y': 'hidden'}
-            )
-        mapping = {
-            'both-auto': {'overflow-x': 'auto', 'overflow-y': 'auto'},
-            'x-auto': {'overflow-x': 'auto', 'overflow-y': 'hidden'},
-            'y-auto': {'overflow-x': 'hidden', 'overflow-y': 'auto'},
-            'both': {'overflow-x': 'scroll', 'overflow-y': 'scroll'},
-            'x': {'overflow-x': 'scroll', 'overflow-y': 'hidden'},
-            'y': {'overflow-x': 'hidden', 'overflow-y': 'scroll'},
-        }
-        return mapping.get(scroll, {})
+    def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
+        if self.scroll and 'css_classes' in params:
+            scroll_class = _SCROLL_MAPPING.get(self.scroll, 'scrollable')
+            params = dict(params, css_classes=(params['css_classes'] or []) + [scroll_class])
+        return super()._process_param_change(params)
 
-    def _merged_styles(self, styles: Mapping[str, t.Any] | None) -> dict[str, t.Any]:
-        overflow = self._scroll_overflow()
-        merged = dict(styles or {})
-        for key in ('overflow-x', 'overflow-y'):
-            if key in overflow:
-                merged.setdefault(key, overflow[key])
-            elif key not in (self.styles or {}):
-                merged.pop(key, None)
-        return merged
-
-    def _get_properties(self, doc=None) -> dict[str, t.Any]:
-        props = super()._get_properties(doc)
-        if self._scroll_overflow():
-            props['styles'] = self._merged_styles(props.get('styles'))
-        return props
-
-    @param.depends('scroll', 'flex_direction', 'styles', watch=True)
-    def _sync_scroll_styles(self):
-        for model, _ in self._models.copy().values():
-            model.styles = self._merged_styles(self.styles)
+    def _update_properties(self, *events: param.parameterized.Event, doc: Document) -> dict[str, t.Any]:
+        properties = super()._update_properties(*events, doc=doc)
+        if 'css_classes' not in properties and any(e.name == 'scroll' for e in events):
+            properties.update(self._process_param_change({'css_classes': self.css_classes}))
+        return properties
 
     def clone(self, *objects: t.Any, **params: t.Any) -> Self:
         return super().clone(*objects, **params)
