@@ -1318,6 +1318,18 @@ def test_hash_containers_of_classes_and_modules(container):
     assert not hashes_equal(container([int, math]), container([str, math]))
     assert not hashes_equal(container([int, math]), container([int, io]))
 
+def test_cache_recreated_classes():
+    # As in an app script, which defines its classes anew for each session
+    @cache
+    def describe(model):
+        return model.number
+
+    for i in range(20):
+        model = type('Model', (), {'number': i})
+        assert describe(model) == describe(model) == i
+        del model
+        gc.collect()
+
 def test_deque_hash_recursive():
     first, second = deque([1]), deque([2])
     first.append(first)

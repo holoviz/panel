@@ -101,6 +101,9 @@ _SESSION_CACHES: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 # it is defined in the app, so their own locks cannot guard it.
 _STORE_LOCKS: dict[str, _StoreLock] = {}
 
+# A random token for each class that was hashed
+_CLASS_TOKENS: weakref.WeakKeyDictionary[type, bytes] = weakref.WeakKeyDictionary()
+
 _ARRAY_SIZE_LARGE = 100_000
 
 _ARRAY_SAMPLE_SIZE = 100_000
@@ -899,6 +902,19 @@ def _call_hash_func(hash_func, obj):
             f'{obj!r} with following error: {type(e).__name__}("{e}").'
         ) from e
 
+def _class_hash(cls: type) -> bytes:
+    """
+    Hashes a class by a token that is never reused, unlike its id() or
+    its name, since apps and notebooks recreate their classes.
+    """
+    try:
+        if cls in _BUILTIN_TYPES:
+            return b'class:' + cls.__qualname__.encode()
+        return b'class:' + _CLASS_TOKENS.setdefault(cls, uuid.uuid4().bytes)
+    except TypeError:
+        # The metaclass makes the class unhashable
+        raise ValueError(f'Could not hash object of type {type(cls).__name__}') from None
+
 def _generate_hash_inner(obj):
     hash_func = _find_hash_func(obj, _current_hash_tables())
     if hash_func is not None:
@@ -908,7 +924,7 @@ def _generate_hash_inner(obj):
         try:
             reduce_data = obj.__reduce__()
         except BaseException:
-            return _int_to_bytes(id(obj))
+            return _class_hash(obj)
         for item in reduce_data:
             h.update(_generate_hash(item))
         return h.digest()
