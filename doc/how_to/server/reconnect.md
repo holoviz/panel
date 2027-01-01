@@ -87,7 +87,7 @@ Sometimes you may want to prevent a session from expiring—for example, if a **
 
 ```python
 with pn.state.block_expiration():
-    # ... perform long-running task ...
+    ...  # perform long-running task
 ```
 
 If not used as a context manager you must manually call `pn.state.unblock_expiration()` otherwise you will cause a memory leak because the session will persist until the process is killed.

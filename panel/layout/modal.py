@@ -49,11 +49,9 @@ class Modal(ListPanel):
 
     @param.depends("open", watch=True)
     def _open(self):
-        from ..models.modal import ModalDialogEvent
         if not self._models:
             msg = "To use the Modal, you must use '.servable' in a server setting or output the Modal in Jupyter Notebook."
             warn(msg, category=PanelUserWarning)
-        self._send_event(ModalDialogEvent, open=self.open)
 
     def create_button(self, action: t.Literal["show", "hide", "toggle"], **kwargs):
         """Create a button to show, hide or toggle the modal."""
