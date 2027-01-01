@@ -481,6 +481,8 @@ export class DataTabulatorView extends HTMLBoxView {
   _styled_cells: WeakMap<HTMLElement, {version: number, props: string[]}> = new WeakMap()
   _building: boolean = false
   _pending_data: boolean = false
+  /** Changes that arrived while the table was building, applied once it is built. */
+  _pending_updates: Set<"columns" | "sorters"> = new Set()
   /** A data update in flight; its `renderComplete` must not run `postUpdate` a second time. */
   _updating_data: boolean = false
   _redrawing: boolean = false
@@ -512,13 +514,7 @@ export class DataTabulatorView extends HTMLBoxView {
       this.invalidate_render()
     }, 20, false))
 
-    this.on_change(columns, () => {
-      if (this.tabulator == null) {
-        return
-      }
-      this.tabulator.setColumns(this.getColumns())
-      this.setHidden()
-    })
+    this.on_change(columns, () => this.setColumns())
 
     this.on_change(download, () => {
       const ftype = this.model.filename.endsWith(".json") ? "json" : "csv"
@@ -557,6 +553,10 @@ export class DataTabulatorView extends HTMLBoxView {
     })
     this.on_change(hidden_columns, () => {
       if (this.tabulator == null) {
+        return
+      }
+      if (this.building) {
+        this._pending_updates.add("columns")
         return
       }
       this.setHidden()
@@ -854,6 +854,7 @@ export class DataTabulatorView extends HTMLBoxView {
     this._last_after_resize_el_height = null
     this._initializing = true
     this._building = true
+    this._pending_updates.clear()
     const container = div({style: {display: "contents"}})
     const el = div({style: {width: "100%", height: "100%", visibility: "hidden"}})
     this.container = el
@@ -999,7 +1000,8 @@ export class DataTabulatorView extends HTMLBoxView {
           sorts.push({field: s.field, dir: s.dir})
         }
       }
-      if (this.model.pagination !== "remote") {
+      // The initial sort of a table that is building must not overwrite newer sorters.
+      if (this.model.pagination !== "remote" && !this._pending_updates.has("sorters")) {
         this._updating_sort = true
         this.model.sorters = sorts.reverse()
         this._updating_sort = false
@@ -1039,6 +1041,14 @@ export class DataTabulatorView extends HTMLBoxView {
     }
     this._initializing = this._building = false
     this.setVisibility()
+    const pending = new Set(this._pending_updates)
+    this._pending_updates.clear()
+    if (pending.has("columns")) {
+      this.setColumns()
+    }
+    if (pending.has("sorters")) {
+      this.setSorters()
+    }
     if (this._pending_data) {
       this._updating_data = true
       void this.setData().finally(() => {
@@ -1556,6 +1566,23 @@ export class DataTabulatorView extends HTMLBoxView {
     return view.inputEl
   }
 
+  setColumns(): void {
+    if (this.tabulator == null) {
+      return
+    }
+    if (this.building) {
+      this._pending_updates.add("columns")
+      return
+    }
+    this.tabulator.setColumns(this.getColumns())
+    this.setHidden()
+  }
+
+  /** Tabulator is still building the table, which its API cannot change yet. */
+  get building(): boolean {
+    return this._building || !this.tabulator.initialized
+  }
+
   // Update table
   setData(): Promise<void> {
     if (this._initializing || this._building || !this.tabulator.initialized) {
@@ -1721,6 +1748,10 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   replaceData(): void {
+    if (this.building) {
+      this._pending_data = true
+      return
+    }
     const inds = this.model.source.selected.indices
     this.record_scroll()
     this._updating_scroll = true
@@ -1743,7 +1774,8 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   setFrozen(): void {
-    if (this.tabulator == null) {
+    // Rows created while building are frozen by the frozenRows option.
+    if (this.tabulator == null || this.building) {
       return
     }
     for (const row of this.model.frozen_rows) {
@@ -1766,6 +1798,10 @@ export class DataTabulatorView extends HTMLBoxView {
 
   setSorters(): void {
     if (this.tabulator == null || this._updating_sort) {
+      return
+    }
+    if (this.building) {
+      this._pending_updates.add("sorters")
       return
     }
     this.tabulator.setSort(this.sorters)
@@ -1870,7 +1906,8 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   setPage(): void {
-    if (this.tabulator == null) {
+    // tableBuilt sets the page.
+    if (this.tabulator == null || this.building) {
       return
     }
     if (this.model.pagination === "remote") {
