@@ -377,8 +377,12 @@ def script_to_html(
     with set_curdoc(document):
         app.initialize_document(document)
         state._on_load(None)
-    source = app._handlers[0]._runner.source
+    app_handler = app._handlers[0]
+    source = app_handler._runner.source
 
+    # Bokeh only logs exceptions raised by the script
+    if app_handler.failed:
+        raise RuntimeError(f'The file {filename} could not be run: {app_handler.error}')
     if not document.roots:
         raise RuntimeError(
             f'The file {filename} does not publish any Panel contents. '
@@ -751,7 +755,7 @@ def convert_apps(
         if verbose:
             print('Successfully wrote index.html.')
 
-    if not build_pwa:
+    if not build_pwa or not files:
         return
 
     # Write icons

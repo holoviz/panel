@@ -20,7 +20,8 @@ from panel import bind
 from panel.config import config
 from panel.io.convert import (
     BOKEH_CDN_WHL, BOKEH_VERSION, PANEL_CDN_WHL, PYODIDE_MODULE_URL,
-    PYODIDE_PYC_MODULE_URL, PYODIDE_VERSION, script_to_html,
+    PYODIDE_PYC_MODULE_URL, PYODIDE_VERSION, convert_app, convert_apps,
+    script_to_html,
 )
 from panel.io.resources import CDN_DIST
 from panel.io.state import state
@@ -167,6 +168,47 @@ def test_pyodide_template_uses_page_loader():
 
     assert html.count('id="loader"') == 1
     assert '<body class=' not in html
+
+
+@pytest.mark.parametrize('source', [
+    "import panel as pn\nimport not_a_module\npn.pane.Str('Ready').servable()",
+    "import panel as pn\npn.pane.Str('Ready').servable()\nimport not_a_module",
+], ids=['before_servable', 'after_servable'])
+def test_script_to_html_raises_script_error(source):
+    with pytest.raises(RuntimeError, match="No module named 'not_a_module'"):
+        script_to_html(StringIO(source))
+
+
+def test_script_to_html_raises_syntax_error():
+    with pytest.raises(RuntimeError, match='Invalid syntax in'):
+        script_to_html(StringIO("import panel as pn\npn.pane.Str('Ready'.servable()"))
+
+
+def test_script_to_html_without_contents_raises():
+    with pytest.raises(RuntimeError, match='does not publish any Panel contents'):
+        script_to_html(StringIO("import panel as pn"))
+
+
+def test_convert_app_reports_script_error(tmp_path, capsys):
+    app = tmp_path / 'app.py'
+    app.write_text("import panel as pn\npn.pane.Str('Ready').servable()\n1/0")
+
+    assert convert_app(app, tmp_path, requirements=[]) is None
+
+    out = capsys.readouterr().out
+    assert f'Failed to convert {app}' in out
+    assert 'division by zero' in out
+    assert 'Successfully converted' not in out
+    assert not (tmp_path / 'app.html').exists()
+
+
+def test_convert_apps_skips_pwa_files_if_all_apps_failed(tmp_path):
+    app = tmp_path / 'app.py'
+    app.write_text("import panel as pn\npn.pane.Str('Ready').servable()\n1/0")
+
+    convert_apps(app, tmp_path, requirements=[], build_pwa=True, max_workers=1)
+
+    assert list(tmp_path.iterdir()) == [app]
 
 
 def test_save_inline_resources():
