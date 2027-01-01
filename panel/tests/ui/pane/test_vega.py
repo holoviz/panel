@@ -135,6 +135,36 @@ def test_vega_updates_named_lookup_dataset(page):
     expect(february).to_have_attribute('aria-label', 'month: Feb; sales: 60')
 
 
+@pytest.mark.parametrize('named', [True, False])
+def test_vega_dataset_removed_and_restored(page, named):
+    def spec(values):
+        if named:
+            data = {'data': {'name': 'sales'}, 'datasets': {} if values is None else {'sales': values}}
+        else:
+            data = {'data': {} if values is None else {'values': values}}
+        return {
+            '$schema': 'https://vega.github.io/schema/vega-lite/v6.json',
+            'mark': 'bar',
+            'encoding': {
+                'x': {'field': 'month', 'type': 'ordinal'},
+                'y': {'field': 'sales', 'type': 'quantitative'},
+            },
+            **data
+        }
+
+    pane = Vega(spec([{'month': 'Jan', 'sales': 10}]))
+    serve_component(page, pane)
+
+    bar = page.locator('.vega-embed path[aria-label^="month: Jan; sales:"]')
+    expect(bar).to_have_attribute('aria-label', 'month: Jan; sales: 10')
+
+    pane.object = spec(None)
+    # Otherwise both changes are applied at once
+    wait_until(lambda: all(not model.data_sources for model, _ in pane._models.values()), page)
+    pane.object = spec([{'month': 'Jan', 'sales': 70}])
+    expect(bar).to_have_attribute('aria-label', 'month: Jan; sales: 70')
+
+
 @altair_available
 def test_altair_select_point(page, dataframe):
     multi = alt.selection_point(name='multi')  # selection of type "interval"
