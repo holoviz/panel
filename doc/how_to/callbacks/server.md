@@ -10,10 +10,9 @@ The Bokeh server that Panel builds on is designed to be thread safe which requir
 RuntimeError: _pending_writes should be non-None when we have a document lock, and we should have the lock when the document changes
 ```
 
-In the example below we will launch an application on a thread using `pn.serve` and make the Bokeh plot (in practice you may provide handles to this object on a class). To schedule a callback which updates the `y_range` by using the `pn.state.execute` method. This pattern will ensure that the update to the Bokeh model is executed on the correct thread:
+The example below launches an application on a thread using `pn.serve`. Inside `app`, `pn.state.execute` schedules the update to the plot’s `y_range` on the next tick of the current session, with the document lock held.
 
 ```python
-import time
 import panel as pn
 
 from bokeh.plotting import figure
@@ -21,11 +20,10 @@ from bokeh.plotting import figure
 def app():
     p = figure()
     p.line([1, 2, 3], [1, 2, 3])
+    pn.state.execute(lambda: p.y_range.update(start=0, end=4), schedule=True)
     return p
 
 pn.serve(app, threaded=True)
-
-pn.state.execute(lambda: p.y_range.update(start=0, end=4))
 ```
 
 ## Related Resources

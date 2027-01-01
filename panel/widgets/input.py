@@ -25,7 +25,6 @@ from bokeh.models.widgets import (
     Switch as _BkSwitch,
 )
 from bokeh.models.widgets.inputs import ClearInput
-from pyviz_comms import JupyterComm
 
 from ..config import config
 from ..layout import Column
@@ -33,8 +32,9 @@ from ..models import (
     DatetimePicker as _bkDatetimePicker, TextAreaInput as _bkTextAreaInput,
     TextInput as _BkTextInput, TimePicker as _BkTimePicker,
 )
-from ..util import lazy_load, param_reprs, try_datetime64_to_datetime
+from ..util import param_reprs, try_datetime64_to_datetime
 from .base import CompositeWidget, Widget
+from .file_dropper import FileDropper as FileDropper
 
 if t.TYPE_CHECKING:
     from bokeh.document import Document
@@ -43,7 +43,6 @@ if t.TYPE_CHECKING:
     from typing_extensions import Self
 
     from ..layout.base import ListLike, NamedListLike
-    from ..models.file_dropper import DeleteEvent, UploadEvent
 
 
 class _TextInputBase(Widget):
@@ -136,7 +135,7 @@ class TextInput(_TextInputBase):
 
     :Example:
 
-    >>> TextInput(name='Name', placeholder='Enter your name here ...')
+    >>> TextInput(label='Name', placeholder='Enter your name here ...')
     """
 
     enter_pressed = param.Event(doc="""
@@ -171,7 +170,7 @@ class PasswordInput(_TextInputBase):
     :Example:
 
     >>> PasswordInput(
-    ...     name='Password', placeholder='Enter your password here...'
+    ...     label='Password', placeholder='Enter your password here...'
     ... )
     """
 
@@ -191,7 +190,7 @@ class TextAreaInput(_TextInputBase):
     :Example:
 
     >>> TextAreaInput(
-    ...     name='Description', placeholder='Enter your description here...'
+    ...     label='Description', placeholder='Enter your description here...'
     ... )
     """
 
@@ -351,119 +350,6 @@ class FileInput(Widget):
         self._send_event(ClearInput)
 
 
-class FileDropper(Widget):
-    """
-    The `FileDropper` allows the user to upload one or more files to the server.
-
-    It is similar to the `FileInput` widget but additionally adds support
-    for chunked uploads, making it possible to upload large files. The
-    UI also supports previews for image files. Unlike `FileInput` the
-    uploaded files are stored as dictionary of bytes object indexed
-    by the filename.
-
-    Reference: https://panel.holoviz.org/reference/widgets/FileDropper.html
-
-    :Example:
-
-    >>> FileDropper(accepted_filetypes=['image/*'], multiple=True)
-    """
-
-    accepted_filetypes: list[str] = param.List(default=[], item_type=str, doc="""
-        List of accepted file types. Can be mime types, file extensions
-        or wild cards.For instance ['image/*'] will accept all images.
-        ['.png', 'image/jpeg'] will only accepts PNGs and JPEGs.""")  # type: ignore[assignment, ty:invalid-assignment]
-
-    chunk_size = param.Integer(default=10_000_000, doc="""
-        Size in bytes per chunk transferred across the WebSocket.""")
-
-    layout: t.Literal["circle", "compact", "integrated"] | None = param.Selector(
-        default=None, objects=["circle", "compact", "integrated"], doc="""
-        Compact mode removes padding. Integrated mode renders FilePond as part
-        of a bigger element. Circle mode keeps FilePond's per-file action
-        buttons and upload progress indicator inside the circular drop
-        area.""")  # type: ignore[assignment, ty:invalid-assignment]
-
-    max_file_size = param.String(default=None, doc="""
-        Maximum size of a file as a string with units given in KB or MB,
-        e.g. 5MB or 750KB.""")
-
-    max_files = param.Integer(default=None, doc="""
-        Maximum number of files that can be uploaded if multiple=True.""")
-
-    max_total_file_size = param.String(default=None, doc="""
-        Maximum size of all uploaded files, as a string with units given
-        in KB or MB, e.g. 5MB or 750KB.""")
-
-    mime_type = param.Dict(default={}, doc="""
-        A dictionary containing the mimetypes for each of the uploaded
-        files indexed by their filename.""")
-
-    multiple = param.Boolean(default=False, doc="""
-        Whether to allow uploading multiple files.""")
-
-    previews = param.ListSelector(default=["image", "pdf"],
-        objects=["image", "pdf"], doc="""
-        List of previews to enable in the FileDropper.
-        The following previews are available:
-        - image: Adds support for image previews.
-        - pdf: Adds support for PDF previews.""")
-
-    value = param.Dict(default={}, doc="""
-        A dictionary containing the uploaded file(s) as bytes or string
-        objects indexed by the filename. Files that have a text/* mimetype
-        will automatically be decoded as utf-8.""")
-
-    width = param.Integer(default=300, allow_None=True, doc="""
-      Width of this component. If sizing_mode is set to stretch
-      or scale mode this will merely be used as a suggestion.""")
-
-    _rename = {'value': None}
-
-    def __init__(self, **params):
-        super().__init__(**params)
-        self._file_buffer = {}
-
-    def _get_model(
-        self, doc: Document, root: Model | None = None,
-        parent: Model | None = None, comm: Comm | None = None
-    ) -> Model:
-        FileDropper._widget_type = lazy_load(
-            'panel.models.file_dropper', 'FileDropper', isinstance(comm, JupyterComm), root,
-            ext='filedropper'
-        )
-        model = super()._get_model(doc, root, parent, comm)
-        self._register_events('delete_event', 'upload_event', model=model, doc=doc, comm=comm)
-        return model
-
-    def _process_event(self, event: DeleteEvent | UploadEvent):
-        data = event.data
-        name = data['name']
-        if event.event_name == 'delete_event':
-            if name in self.mime_type:
-                del self.mime_type[name]
-            if name in self.value:
-                del self.value[name]
-            self.param.trigger('mime_type', 'value')
-            return
-
-        if data['chunk'] == 1:
-            self._file_buffer[name] = []
-        self._file_buffer[name].append(data['data'])
-        if data['chunk'] != data['total_chunks']:
-            return
-
-        buffers = self._file_buffer.pop(name)
-        file_buffer: bytes | str = b''.join(buffers)
-        if data['type'].startswith('text/') and isinstance(file_buffer, bytes):
-            try:
-                file_buffer = file_buffer.decode('utf-8')
-            except UnicodeDecodeError:
-                pass
-        self.value[name] = file_buffer
-        self.mime_type[name] = data['type']
-        self.param.trigger('mime_type', 'value')
-
-
 class StaticText(Widget):
     """
     The `StaticText` widget displays a text value, but does not allow editing
@@ -473,7 +359,7 @@ class StaticText(Widget):
 
     :Example:
 
-    >>> StaticText(name='Model', value='animagen2')
+    >>> StaticText(label='Model', value='animagen2')
     """
 
     value = param.Parameter(default=None, doc="""
@@ -528,7 +414,7 @@ class DatePicker(Widget):
     >>> DatePicker(
     ...     value=date(2025,1,1),
     ...     start=date(2025,1,1), end=date(2025,12,31),
-    ...     name='Date'
+    ...     label='Date'
     ... )
     """
 
@@ -587,6 +473,17 @@ class DatePicker(Widget):
         return params
 
 
+class _DatePickerRange(param.DateRange):
+
+    __slots__ = ()
+
+    def _validate(self, val):
+        if isinstance(self.owner, Widget):
+            # Batched updates defer the watcher that copies start/end into bounds.
+            self.bounds = (self.owner.start, self.owner.end)
+        super()._validate(val)
+
+
 class DateRangePicker(Widget):
     """
     The `DateRangePicker` allows selecting a `date` range using a text box
@@ -599,11 +496,11 @@ class DateRangePicker(Widget):
     >>> DateRangePicker(
     ...     value=(date(2025,1,1), date(2025,1,5)),
     ...     start=date(2025,1,1), end=date(2025,12,31),
-    ...     name='Date range'
+    ...     label='Date range'
     ... )
     """
 
-    value = param.DateRange(default=None, doc="""
+    value = _DatePickerRange(default=None, doc="""
         The current value""")
 
     start = param.CalendarDate(default=None, doc="""
@@ -657,10 +554,7 @@ class DateRangePicker(Widget):
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
         if 'value' in props and props['value'] is not None:
-            props['value'] = tuple(
-                v if v is None else self._convert_date_to_string(v)
-                for v in props['value']
-            )
+            props['value'] = tuple(self._convert_date_to_string(v) for v in props['value'])
         if 'min_date' in props:
             props['min_date'] = self._convert_date_to_string(props['min_date'])
         if 'max_date' in props:
@@ -673,7 +567,7 @@ class DateRangePicker(Widget):
 
     @staticmethod
     def _convert_date_to_string(v):
-        return v.strftime('%Y-%m-%d')
+        return None if v is None else v.strftime('%Y-%m-%d')
 
 
 class _DatetimePickerBase(Widget):
@@ -800,7 +694,7 @@ class DatetimePicker(_DatetimePickerBase):
     >>> DatetimePicker(
     ...    value=datetime(2025,1,1,22,0),
     ...    start=date(2025,1,1), end=date(2025,12,31),
-    ...    military_time=True, name='Date and time'
+    ...    military_time=True, label='Date and time'
     ... )
     """
 
@@ -850,7 +744,7 @@ class DatetimeRangePicker(_DatetimePickerBase):
     >>> DatetimeRangePicker(
     ...    value=(datetime(2025,1,1,22,0), datetime(2025,1,2,22,0)),
     ...    start=date(2025,1,1), end=date(2025,12,31),
-    ...    military_time=True, name='Datetime Range'
+    ...    military_time=True, label='Datetime Range'
     ... )
     """
 
@@ -917,7 +811,7 @@ class TimePicker(_TimeCommon):
     :Example:
 
     >>> TimePicker(
-    ...     value="12:59:31", start="09:00:00", end="18:00:00", name="Time"
+    ...     value="12:59:31", start="09:00:00", end="18:00:00", label="Time"
     ... )
     """
 
@@ -962,7 +856,7 @@ class ColorPicker(Widget):
 
     :Example:
 
-    >>> ColorPicker(name='Color', value='#99ef78')
+    >>> ColorPicker(label='Color', value='#99ef78')
     """
 
     description = param.String(default=None, doc="""
@@ -1130,7 +1024,7 @@ class IntInput(_SpinnerBase, _IntInputBase):
 
     :Example:
 
-    >>> IntInput(name='Value', value=100, start=0, end=1000, step=10)
+    >>> IntInput(label='Value', value=100, start=0, end=1000, step=10)
     """
 
     step = param.Integer(default=1, bounds=(1, None), doc="The step size.")
@@ -1154,7 +1048,7 @@ class FloatInput(_SpinnerBase, _FloatInputBase):
 
     :Example:
 
-    >>> FloatInput(name='Value', value=5., step=1e-1, start=0, end=10)
+    >>> FloatInput(label='Value', value=5., step=1e-1, start=0, end=10)
     """
 
     placeholder = param.String(default='', doc="""
@@ -1185,7 +1079,7 @@ class FloatInput(_SpinnerBase, _FloatInputBase):
 class NumberInput(_SpinnerBase):
 
     def __new__(self, **params):
-        param_list = ["value", "start", "stop", "step"]
+        param_list = ["value", "start", "end", "step"]
         if all(isinstance(params.get(p, 0), int) for p in param_list):
             return IntInput(**params)
         else:
@@ -1211,7 +1105,7 @@ class LiteralInput(Widget):
 
     :Example:
 
-    >>> LiteralInput(name='Dictionary', value={'key': [1, 2, 3]}, type=dict)
+    >>> LiteralInput(label='Dictionary', value={'key': [1, 2, 3]}, type=dict)
     """
 
     description = param.String(default=None, doc="""
@@ -1333,7 +1227,8 @@ class ArrayInput(LiteralInput):
 
     :Example:
 
-    >>> To be determined ...
+    >>> import numpy as np
+    >>> ArrayInput(value=np.array([1, 2, 3]))
     """
 
     max_array_size = param.Integer(default=1000, doc="""
@@ -1403,7 +1298,7 @@ class DatetimeInput(LiteralInput):
 
     :Example:
 
-    >>> DatetimeInput(name='Datetime', value=datetime(2019, 2, 8))
+    >>> DatetimeInput(label='Datetime', value=datetime(2019, 2, 8))
     """
 
     value = param.Date(default=None, doc="""
@@ -1494,7 +1389,7 @@ class DatetimeRangeInput(CompositeWidget):
     :Example:
 
     >>> DatetimeRangeInput(
-    ...     name='Datetime Range',
+    ...     label='Datetime Range',
     ...     value=(datetime(2017, 1, 1), datetime(2018, 1, 10)),
     ...     start=datetime(2017, 1, 1), end=datetime(2019, 1, 1),
     ... )
@@ -1608,7 +1503,7 @@ class Checkbox(_BooleanWidget):
 
     :Example:
 
-    >>> Checkbox(name='Works with the tools you know and love', value=True)
+    >>> Checkbox(label='Works with the tools you know and love', value=True)
     """
 
     _widget_type: t.ClassVar[type[Model]] = _BkCheckbox
@@ -1625,7 +1520,7 @@ class Switch(_BooleanWidget):
 
     :Example:
 
-    >>> Switch(name='Works with the tools you know and love', value=True)
+    >>> Switch(label='Works with the tools you know and love', value=True)
     """
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {

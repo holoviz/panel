@@ -95,7 +95,7 @@ class SingleSelectBase(SelectBase):
     def __init__(self, **params):
         super().__init__(**params)
         values = self.values
-        if self.value is None and None not in values and values and not self._allows_none:
+        if self.value is None and not isIn(None, values) and values and not self._allows_none:
             self.value = values[0]
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
@@ -145,7 +145,7 @@ class SingleSelectBase(SelectBase):
         if 'value' in params:
             if not self.values:
                 pass
-            elif params['value'] == '':
+            elif params['value'] == '' and self._restrict:
                 params['value'] = self.values[0] if self.values else None
             else:
                 if isIn(params['value'], self.unicode_values):
@@ -179,7 +179,7 @@ class Select(SingleSelectBase):
 
     :Example:
 
-    >>> Select(name='Study', options=['Biology', 'Chemistry', 'Physics'])
+    >>> Select(label='Study', options=['Biology', 'Chemistry', 'Physics'])
     """
 
     description = param.String(default=None, doc="""
@@ -243,7 +243,12 @@ class Select(SingleSelectBase):
         return params
 
     def _validate_disabled_options(self, *events):
-        if self.disabled_options and self.disabled_options == self.values:
+        values = self.values or []
+        if (
+            self.disabled_options
+            and len(self.disabled_options) == len(values)
+            and all(isIn(v, self.disabled_options) for v in values)
+        ):
             raise ValueError(
                 f'All the options of a {type(self).__name__} '
                 'widget cannot be disabled.'
@@ -251,24 +256,24 @@ class Select(SingleSelectBase):
         not_in_opts = [
             dopts
             for dopts in self.disabled_options
-            if dopts not in (self.values or [])
+            if not isIn(dopts, values)
         ]
         if not_in_opts:
             raise ValueError(
                 f'Cannot disable non existing options of {type(self).__name__}: {not_in_opts}'
             )
         if len(events) == 1:
-            if events[0].name == 'value' and self.value in self.disabled_options:
+            if events[0].name == 'value' and isIn(self.value, self.disabled_options):
                 raise ValueError(
                     f'Cannot set the value of {type(self).__name__} to '
                     f'{self.value!r} as it is a disabled option.'
                 )
-            elif events[0].name == 'disabled_options' and self.value in self.disabled_options:
+            elif events[0].name == 'disabled_options' and isIn(self.value, self.disabled_options):
                 raise ValueError(
                     f'Cannot set disabled_options of {type(self).__name__} to a list that '
                     f'includes the current value {self.value!r}.'
                 )
-        if self.value in self.disabled_options:
+        if isIn(self.value, self.disabled_options):
             raise ValueError(
                 f'Cannot initialize {type(self).__name__} with value {self.value!r} '
                 'as it is one of the disabled options.'
@@ -733,7 +738,7 @@ class ColorMap(SingleSelectBase):
 
     :Example:
 
-    >>> ColorMap(name='Reds', options={'Reds': ['white', 'red'], 'Blues': ['#ffffff', '#0000ff']})
+    >>> ColorMap(label='Reds', options={'Reds': ['white', 'red'], 'Blues': ['#ffffff', '#0000ff']})
     """
 
     options = param.Dict(default={}, doc="""
@@ -756,6 +761,11 @@ class ColorMap(SingleSelectBase):
 
     _widget_type: t.ClassVar[type[Model]] = PaletteSelect
 
+    def __init__(self, **params):
+        super().__init__(**params)
+        # Let an explicit selection in the same update take precedence.
+        self._internal_callbacks.append(self.param.watch(self._sync_options, 'options', precedence=1))
+
     @param.depends('value_name', watch=True, on_init=True)
     def _sync_value_name(self):
         if self.value_name and self.value_name in self.options:
@@ -763,9 +773,19 @@ class ColorMap(SingleSelectBase):
 
     @param.depends('value', watch=True, on_init=True)
     def _sync_value(self):
-        if self.value:
+        if self.value and self.options.get(self.value_name) is not self.value:
             idx = indexOf(self.value, self.values)
             self.value_name = self.labels[idx]
+
+    def _sync_options(self, event):
+        items = self._items
+        name = self.value_name
+        if name not in items:
+            try:
+                name = self.labels[indexOf(self.value, self.values)]
+            except ValueError:
+                name = next(iter(items), None)
+        self.param.update(value_name=name, value=items.get(name))
 
     def _process_param_change(self, params):
         if 'options' in params:
@@ -781,9 +801,8 @@ class ColorMap(SingleSelectBase):
                     ]
                 options.append((name, cmap))
             params['options'] = options
-        if 'value' in params and not isinstance(params['value'], (str, type(None))):
-            idx = indexOf(params['value'], self.values)
-            params['value'] = self.labels[idx]
+        if 'value_name' in params or 'value' in params or ('options' in params and not self.options):
+            params['value'] = self.value_name or ''
         return {
             self._property_mapping.get(p, p): v for p, v in params.items()
             if self._property_mapping.get(p, False) is not None
@@ -842,7 +861,7 @@ class MultiSelect(_MultiSelectBase):
     :Example:
 
     >>> MultiSelect(
-    ...     name='Frameworks', value=['Bokeh', 'Panel'],
+    ...     label='Frameworks', value=['Bokeh', 'Panel'],
     ...     options=['Bokeh', 'Dash', 'Panel', 'Streamlit', 'Voila'], size=8
     ... )
     """
@@ -917,7 +936,7 @@ class MultiChoice(_MultiSelectBase):
     :Example:
 
     >>> MultiChoice(
-    ...     name='Favourites', value=['Panel', 'hvPlot'],
+    ...     label='Favourites', value=['Panel', 'hvPlot'],
     ...     options=['Panel', 'hvPlot', 'HoloViews', 'GeoViews', 'Datashader', 'Param', 'Colorcet'],
     ...     max_items=2
     ... )
@@ -967,7 +986,7 @@ class AutocompleteInput(SingleSelectBase):
     :Example:
 
     >>> AutocompleteInput(
-    ...     name='Study', options=['Biology', 'Chemistry', 'Physics'],
+    ...     label='Study', options=['Biology', 'Chemistry', 'Physics'],
     ...     placeholder='Write your study here ...'
     ... )
     """
@@ -1110,7 +1129,7 @@ class RadioButtonGroup(_RadioGroupBase, _ButtonBase, TooltipMixin):
     :Example:
 
     >>> RadioButtonGroup(
-    ...     name='Plotting library', options=['Matplotlib', 'Bokeh', 'Plotly'],
+    ...     label='Plotting library', options=['Matplotlib', 'Bokeh', 'Plotly'],
     ...     color='success'
     ... )
     """
@@ -1147,7 +1166,7 @@ class RadioBoxGroup(_RadioGroupBase):
     :Example:
 
     >>> RadioBoxGroup(
-    ...     name='Sponsor', options=['Anaconda', 'Blackstone'], inline=True
+    ...     label='Sponsor', options=['Anaconda', 'Blackstone'], inline=True
     ... )
     """
 
@@ -1213,7 +1232,7 @@ class CheckButtonGroup(_CheckGroupBase, _ButtonBase, TooltipMixin):
     :Example:
 
     >>> CheckButtonGroup(
-    ...     name='Regression Models', value=['Lasso', 'Ridge'],
+    ...     label='Regression Models', value=['Lasso', 'Ridge'],
     ...     options=['Lasso', 'Linear', 'Ridge', 'Polynomial']
     ... )
     """
@@ -1248,7 +1267,7 @@ class CheckBoxGroup(_CheckGroupBase):
     :Example:
 
     >>> CheckBoxGroup(
-    ...     name='Fruits', value=['Apple', 'Pear'], options=['Apple', 'Banana', 'Pear', 'Strawberry'],
+    ...     label='Fruits', value=['Apple', 'Pear'], options=['Apple', 'Banana', 'Pear', 'Strawberry'],
     ...     inline=True
     ... )
     """
@@ -1283,24 +1302,51 @@ class ToggleGroup(SingleSelectBase):
     _behaviors = ['check', 'radio']
 
     def __new__(cls, widget_type='button', behavior='check', **params):
-        if widget_type not in ToggleGroup._widgets_type:
-            raise ValueError(f'widget_type {widget_type} is not valid. Valid options are {ToggleGroup._widgets_type}')
-        if behavior not in ToggleGroup._behaviors:
-            raise ValueError(f'behavior {widget_type} is not valid. Valid options are {ToggleGroup._behaviors}')
+        widget_cls = cls._widget_class(widget_type, behavior)
+        if behavior == 'radio' and isinstance(params.get('value'), list):
+            raise ValueError('Radio buttons require a single value, '
+                             'found: {}'.format(params['value']))
+        return widget_cls(**params)
 
+    @classmethod
+    def _widget_class(cls, widget_type: str, behavior: str) -> type[Widget]:
+        if widget_type not in cls._widgets_type:
+            raise ValueError(f'widget_type {widget_type!r} is not valid. Valid options are {cls._widgets_type}')
+        if behavior not in cls._behaviors:
+            raise ValueError(f'behavior {behavior!r} is not valid. Valid options are {cls._behaviors}')
         if behavior == 'check':
-            if widget_type == 'button':
-                return CheckButtonGroup(**params)
-            else:
-                return CheckBoxGroup(**params)
-        else:
-            if isinstance(params.get('value'), list):
-                raise ValueError('Radio buttons require a single value, '
-                                 'found: {}'.format(params['value']))
-            if widget_type == 'button':
-                return RadioButtonGroup(**params)
-            else:
-                return RadioBoxGroup(**params)
+            return CheckButtonGroup if widget_type == 'button' else CheckBoxGroup
+        return RadioButtonGroup if widget_type == 'button' else RadioBoxGroup
+
+    @classmethod
+    def from_param(  # type: ignore[override]
+        cls, parameter: param.Parameter, widget_type: str = 'button',
+        behavior: str | None = None, **params
+    ) -> Widget:
+        """
+        Construct a toggle group from a Parameter and link the two
+        bi-directionally.
+
+        If no `behavior` is given it is inferred from the parameter,
+        `'check'` for `List` and `ListSelector` parameters and `'radio'`
+        otherwise.
+
+        Parameters
+        ----------
+        parameter: param.Parameter
+          A parameter to create the widget from.
+        widget_type: str
+          Either `'button'` (default) or `'box'`.
+        behavior: str | None
+          Either `'check'` or `'radio'`.
+
+        Returns
+        -------
+        Widget instance linked to the supplied parameter
+        """
+        if behavior is None:
+            behavior = 'check' if isinstance(parameter, (param.List, param.ListSelector)) else 'radio'
+        return cls._widget_class(widget_type, behavior).from_param(parameter, **params)
 
 
 
@@ -1319,7 +1365,7 @@ class CrossSelector(CompositeWidget, MultiSelect):
     :Example:
 
     >>> CrossSelector(
-    ...     name='Fruits', value=['Apple', 'Pear'],
+    ...     label='Fruits', value=['Apple', 'Pear'],
     ...     options=['Apple', 'Banana', 'Pear', 'Strawberry']
     ... )
     """

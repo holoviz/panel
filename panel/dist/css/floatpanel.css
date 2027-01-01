@@ -1,3 +1,30 @@
+:host {
+  position: static !important;
+  width: var(--float-width, 0px) !important;
+  height: var(--float-height, 0px) !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  flex: none !important;
+}
+
+:host([data-minimized]) {
+  width: 0 !important;
+  height: 0 !important;
+}
+
+.float-panel {
+  position: absolute;
+  inset: 0;
+  width: auto !important;
+  height: auto !important;
+  pointer-events: none;
+}
+
+.float-panel > .jsPanel {
+  pointer-events: auto;
+}
+
 .jsPanel .jsPanel-content {
   background-color: var(
     --design-background-color,

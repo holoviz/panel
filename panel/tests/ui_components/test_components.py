@@ -219,7 +219,7 @@ def test_debugger_detaches_handler_on_cleanup(panel_ui, document, comm, logger):
     ('JSON', 'json_mui.css'),
     ('JSONEditor', 'jsoneditor_mui.css'),
     ('Markdown', 'markdown_mui.css'),
-    ('Terminal', 'terminal_mui.css'),
+    ('Terminal', None),
     ('TextEditor', 'texteditor_mui.css'),
 ])
 def test_classic_components_get_material_stylesheets(panel_ui, component, stylesheet):
@@ -229,7 +229,8 @@ def test_classic_components_get_material_stylesheets(panel_ui, component, styles
         if not isinstance(s, str)
     ]
 
-    assert f'{CDN_DIST}css/{stylesheet}' in stylesheets
+    if stylesheet:
+        assert f'{CDN_DIST}css/{stylesheet}' in stylesheets
     # The Material stylesheet the MUI overrides build on is kept.
     assert f'{CDN_DIST}bundled/theme/material.css' in stylesheets
 

@@ -251,3 +251,18 @@ def test_accordion_set_labels(document, comm):
     assert accordion.labels == ('X', 'Y')
     titles = [card.children[0].children[0].text for card in model.children]
     assert ['X' in titles[0], 'Y' in titles[1]] == [True, True]
+
+
+def test_accordion_set_card_collapsed_toggle_after_replacing_object(document, comm, accordion):
+    accordion.toggle = True
+    accordion.get_root(document, comm=comm)
+
+    accordion[0] = ('Tab1', Div())
+
+    cards = {card.title: card for card in accordion._panels.values()}
+
+    cards['Tab2'].collapsed = False
+    assert accordion.active == [1]
+
+    cards['Tab1'].collapsed = False
+    assert accordion.active == [0]

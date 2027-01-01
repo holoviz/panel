@@ -835,6 +835,30 @@ def test_reactive_html_child_resolves_reference(mode):
     source.value = 'Updated'
     assert component.child == 'Updated'
 
+@pytest.mark.parametrize('default', [0, None])
+def test_reactive_html_numeric_literal_child(default, document, comm):
+
+    class CustomGauge(ReactiveHTML):
+
+        value = param.Integer(default=default, bounds=(0, 100), allow_None=default is None)
+
+        _child_config = {'value': 'literal'}
+        _template = '<div id="container">${value}</div>'
+
+    gauge = CustomGauge(value=55)
+    model = gauge.get_root(document, comm)
+
+    assert model.data.value == '55'
+    assert gauge.value == 55
+
+    gauge.value = 0
+    assert model.data.value == '0'
+    assert gauge.value == 0
+
+    if default is None:
+        gauge.value = None
+        assert model.data.value is None
+
 def test_reactive_html_templated_children():
 
     class TestTemplatedChildren(ReactiveHTML):
@@ -1662,7 +1686,7 @@ def test_data_update_skips_closing_view(component, operation, closing, monkeypat
             return present
 
     if closing == 'removed':
-        monkeypatch.setattr(state, '_views', ClosingViews(state._views))
+        monkeypatch.setattr(type(state), '_views', ClosingViews(state._views))
     else:
         monkeypatch.delattr(doc, '_roots')
 
@@ -1780,7 +1804,7 @@ def test_update_skips_view_destroyed_after_lookup(document, monkeypatch):
             return self.get(key) is not None
 
     views = DestroyedOnLookup({model.id: state._views[model.id]})
-    monkeypatch.setattr(state, '_views', views)
+    monkeypatch.setattr(type(state), '_views', views)
     widget.value = 'new'
 
     assert not views

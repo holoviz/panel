@@ -112,7 +112,6 @@ param
 reactivity
 functions_vs_classes
 reactive
-interact
 parameterized
 callbacks
 ```

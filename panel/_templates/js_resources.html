@@ -18,6 +18,9 @@ configuration in a Resources object.
 :type resource_declarations: dict
 
 #}
+{% for url, kind in (preloads or {}).items() %}
+<link rel="preload" as="{{ kind }}"{% if kind == 'fetch' %} crossorigin="anonymous"{% endif %} href="{{ url | e }}">
+{% endfor %}
 <script type="esms-options">{"shimMode": true}</script>
 
 {% for file in js_files %}
