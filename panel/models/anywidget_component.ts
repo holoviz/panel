@@ -23,7 +23,12 @@ class SaveEvent extends DataEvent {
 class StateEvent extends ESMEvent {}
 
 function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
-  return buf instanceof ArrayBuffer ? buf : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice().buffer
+  if (buf instanceof ArrayBuffer) {
+    return buf
+  }
+  // A buffer that was created in an iframe is not an instance of this window's ArrayBuffer.
+  const bytes = ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : new Uint8Array(buf)
+  return bytes.slice().buffer
 }
 
 const DECODED = new WeakMap<object, unknown>()
