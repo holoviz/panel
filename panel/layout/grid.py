@@ -147,9 +147,11 @@ class GridBox(ListPanel):
         This is a copy of parts of the bokeh.layouts.grid implementation
         to avoid distributing non-filled columns.
         """
-        if nrows is not None or ncols is not None:
+        if not children:
+            return []
+        if nrows or ncols:
             N = len(children)
-            if ncols is None:
+            if not ncols:
                 ncols = int(math.ceil(N/nrows))
             layout = _col([ _row(children[i:i+ncols]) for i in range(0, N, ncols) ])
         else:

@@ -428,6 +428,34 @@ def test_gridbox_nrows(document, comm):
         assert child[1:] == coord
 
 
+def test_gridbox_empty_with_nrows_and_clear(document, comm):
+    grid_box = GridBox(nrows=2)
+
+    model = grid_box.get_root(document, comm=comm)
+    assert model.children == []
+
+    div1, div2 = Div(), Div()
+    grid_box.extend([div1, div2])
+    assert model.children == [(div1, 0, 0, 1, 1), (div2, 1, 0, 1, 1)]
+
+    grid_box.clear()
+    assert model.children == []
+
+
+@pytest.mark.parametrize('kwargs, expected', [
+    ({'nrows': 0}, [(0, 0, 1, 1), (1, 0, 1, 1), (2, 0, 1, 1)]),
+    ({'ncols': 0}, [(0, 0, 1, 1), (1, 0, 1, 1), (2, 0, 1, 1)]),
+    ({'nrows': 0, 'ncols': 0}, [(0, 0, 1, 1), (1, 0, 1, 1), (2, 0, 1, 1)]),
+    ({'nrows': 2, 'ncols': 0}, [(0, 0, 1, 1), (0, 1, 1, 1), (1, 0, 1, 1)]),
+    ({'nrows': 0, 'ncols': 2}, [(0, 0, 1, 1), (0, 1, 1, 1), (1, 0, 1, 1)]),
+])
+def test_gridbox_zero_nrows_or_ncols(document, comm, kwargs, expected):
+    grid_box = GridBox(Div(), Div(), Div(), **kwargs)
+
+    model = grid_box.get_root(document, comm=comm)
+    assert [child[1:] for child in model.children] == expected
+
+
 def test_gridspec_fixed_ncols():
     grid = GridSpec(ncols=3)
     for index in range(5):
