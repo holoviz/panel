@@ -430,6 +430,17 @@ def test_nested_select_defaults(document, comm):
     assert select._max_depth == 3
 
 
+@pytest.mark.parametrize('options', [
+    [np.array([1, 2]), np.array([3, 4])],
+    [pd.DataFrame({'a': [1]}), pd.DataFrame({'a': [2]})],
+], ids=['array', 'DataFrame'])
+def test_nested_select_non_scalar_options_default_value(options):
+    select = NestedSelect(options={'A': options})
+
+    assert select.value[0] == 'A'
+    assert select.value[1] is options[0]
+
+
 def test_nested_select_from_multi_index(df_multiindex):
     select = NestedSelect.from_values(df_multiindex.index)
 

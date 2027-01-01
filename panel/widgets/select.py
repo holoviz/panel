@@ -588,7 +588,7 @@ class NestedSelect(CompositeWidget):
             # get by levels keys
             value = values.get(name)
 
-        if options_iterable and options and value not in options:
+        if options_iterable and options and not isIn(value, options):
             if value is not None and error:
                 raise ValueError(
                     f"Failed to set value {value!r} for level {name!r}, "
