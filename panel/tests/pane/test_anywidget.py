@@ -14,6 +14,7 @@ traitlets = pytest.importorskip('traitlets')
 ipywidgets = pytest.importorskip('ipywidgets')
 
 from bokeh.core.serialization import Serializer
+from bokeh.document import Document
 
 import panel as pn
 
@@ -114,7 +115,9 @@ def states(monkeypatch):
     events = []
     monkeypatch.setattr(
         'panel.custom.AnyWidgetComponent._send_event',
-        lambda self, event, model=None, **kwargs: events.append(kwargs['data'])
+        lambda self, event, model=None, **kwargs: events.append(
+            {k: v for k, v in kwargs['data'].items() if k != 'save'}
+        )
     )
     return events
 
@@ -318,6 +321,57 @@ def test_saved_traits_are_not_sent_back(document, comm, states):
     assert states == []
     edit(pane, low=7)
     assert states == [{'trait_low': 5}]
+
+
+def test_state_names_the_last_save_it_accounts_for(document, comm, monkeypatch):
+    widget = Bounds()
+    panes = [AnyWidget(widget), AnyWidget(widget)]
+    models = [get_model(pane, document, comm) for pane in panes]
+    for model in models:
+        document.add_root(model)
+    events = []
+    monkeypatch.setattr(
+        'panel.custom.AnyWidgetComponent._send_event',
+        lambda self, event, model, data: events.append((models.index(model), data))
+    )
+    panes[0]._component._process_event(SaveEvent(models[0], {'trait_low': 4, 'save': 3}))
+    assert sorted(events) == [(0, {'trait_low': 1, 'save': 3}), (1, {'trait_low': 1, 'save': 0})]
+
+
+def test_saved_traits_are_set_in_the_order_they_arrive(document, comm):
+    class Scaled(anywidget.AnyWidget):
+        _esm = ESM
+        scale = traitlets.Int(1).tag(sync=True)
+        data = traitlets.Int(0).tag(
+            sync=True, from_json=lambda v, w: v * w.scale, to_json=lambda v, w: v // w.scale
+        )
+
+    for values in ({'scale': 3, 'data': 4}, {'data': 4, 'scale': 3}):
+        widget, expected, seen = Scaled(), Scaled(), []
+        pane = AnyWidget(widget)
+        get_model(pane, document, comm)
+        widget.observe(lambda e: seen.append(e.name), ['scale', 'data'])
+        expected.set_state(values)
+        edit(pane, **values)
+        assert widget.data == pane.component.data == expected.data
+        assert seen == list(values)
+
+
+def test_unhandled_events_do_not_keep_the_session(monkeypatch):
+    monkeypatch.setattr('panel.reactive.Syncable._server_event', lambda *args: None)
+    doc, widget = Document(), Counter()
+    pane = AnyWidget(widget)
+    pane._component._server_event(doc, SaveEvent(None, {}))
+    refs = [weakref.ref(doc), weakref.ref(pane._component)]
+    del doc, pane
+    gc.collect()
+    assert [ref() for ref in refs] == [None, None]
+
+
+def test_traits_of_every_anywidget_are_left_out(document, comm):
+    pane = AnyWidget(Counter(tooltip='hint'))
+    assert traits(get_model(pane, document, comm)) == {'value': 0}
+    assert 'tooltip' not in pane.component.param
 
 
 def test_saves_cannot_set_other_traits(document, comm):

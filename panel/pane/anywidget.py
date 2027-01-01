@@ -35,6 +35,7 @@ _PREFIX = 'trait_'
 # Loading only sets css_classes, so it doesn't have to be passed on.
 _LAYOUT_PARAMS = [p for p in Reactive.param if p not in ('name', 'loading')]
 _LOCK = threading.RLock()
+_QUEUES: dict[Document, deque] = {}
 _CHILD_ERROR = 'pn.pane.AnyWidget does not support widgets with child widgets, use pn.pane.IPyWidget.'
 
 
@@ -101,8 +102,6 @@ class _WidgetLink:
 
     def __init__(self, widget: t.Any) -> None:
         self.components: weakref.WeakSet[_WidgetComponent] = weakref.WeakSet()
-        self.queues: dict[Document, deque] = {}
-        self.arrived: weakref.WeakKeyDictionary[Document, deque] = weakref.WeakKeyDictionary()
         self.lock = threading.RLock()
         self.mirror = param.Model.from_traitlets(  # type: ignore[attr-defined]
             widget, include=[name for name in _trait_names(widget) if not name.startswith('_')]
@@ -193,7 +192,7 @@ class _WidgetComponent(AnyWidgetComponent):
         changed = {k: v for k, v in values.items() if not _equal(known.get(k), v)}
         known.update(changed)
         if changed and model.document is not None:
-            self._send_event(StateEvent, model=model, data=changed)
+            self._send_event(StateEvent, model=model, data={**changed, 'save': getattr(model.data, '_save', 0)})
 
     def _resync(self, ref: str, since: int) -> None:
         super()._resync(ref, since)
@@ -205,8 +204,12 @@ class _WidgetComponent(AnyWidgetComponent):
             if isinstance(event, DataEvent):
                 self._widget._handle_custom_msg(event.data, [memoryview(b) for b in event.buffers or ()])
             return
-        saved = {name: event.data[_PREFIX + name] for name in self._traits if _PREFIX + name in event.data}
-        event.model.data._property_values.update({_PREFIX + k: _to_wire(v) for k, v in saved.items()})
+        names = {_PREFIX + name: name for name in self._traits}
+        # Keeps the order, as a deserializer can depend on traits set before.
+        saved = {names[k]: v for k, v in event.data.items() if k in names}
+        with self._link.lock:
+            event.model.data._property_values.update({_PREFIX + k: _to_wire(v) for k, v in saved.items()})
+            event.model.data._save = event.data.get('save', 0)
         try:
             # Custom deserializers can depend on the memoryviews Jupyter passes.
             self._widget.set_state({
@@ -218,15 +221,17 @@ class _WidgetComponent(AnyWidgetComponent):
             self._link.update(self._widget, *saved)
 
     def _server_event(self, doc: Document, event: Event) -> None:
-        self._link.arrived.setdefault(doc, deque()).append(event)
+        # On the document, so that events of a closed session go with it.
+        vars(doc).setdefault('_anywidget_events', deque()).append((self, event))
         super()._server_event(doc, event)
 
     def _process_bokeh_event(self, doc: Document, event: Event) -> None:
-        # Events that wait for other edits can be overtaken, so take the earliest to arrive.
-        super()._process_bokeh_event(doc, (self._link.arrived.get(doc) or deque([event])).popleft())
+        # Events that wait for other edits can be overtaken, so take the page's earliest.
+        component, event = (vars(doc).get('_anywidget_events') or deque([(self, event)])).popleft()
+        super(_WidgetComponent, component)._process_bokeh_event(doc, event)
 
     def _event_queues(self, event: Event | None) -> dict[Document, deque]:
-        return self._link.queues
+        return _QUEUES
 
     def _esm_props(self) -> dict[str, str]:
         esm = str(self._widget._esm)

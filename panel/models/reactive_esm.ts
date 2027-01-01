@@ -9,7 +9,6 @@ import {DOMView} from "@bokehjs/core/dom_view"
 import type {View} from "@bokehjs/core/view"
 import type {HasProps} from "@bokehjs/core/has_props"
 import {Enum} from "@bokehjs/core/kinds"
-import {serialize} from "@bokehjs/core/serialization"
 import type * as p from "@bokehjs/core/properties"
 import type {Attrs, Dict} from "@bokehjs/core/types"
 import type {LayoutDOM} from "@bokehjs/models/layouts/layout_dom"
@@ -58,9 +57,7 @@ export class DataEvent extends ModelEvent {
   }
 
   protected override get event_values(): Attrs {
-    // Bokeh would send all of a model that was added since the last event, and fails on its _defs.
-    const model = {[serialize]: () => this.origin!.ref()}
-    const values: Attrs = {model, data: this.data}
+    const values: Attrs = {model: this.origin, data: this.data}
     if (this.buffers !== undefined) {
       values.buffers = this.buffers
     }

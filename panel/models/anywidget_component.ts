@@ -1,5 +1,6 @@
 import {server_event} from "@bokehjs/core/bokeh_events"
 import type * as p from "@bokehjs/core/properties"
+import {serialize} from "@bokehjs/core/serialization"
 import {uuid4} from "@bokehjs/core/util/string"
 import {isPlainObject} from "@bokehjs/core/util/types"
 import type {Transform} from "sucrase"
@@ -15,8 +16,15 @@ type InvokeOptions = {buffers?: BinaryBuffer[], signal?: AbortSignal}
 const COMMAND_RESPONSE = "anywidget-command-response"
 const MAX_PENDING_MSGS = 64
 
-class SaveEvent extends DataEvent {
-  override event_name = "save_event"
+class WidgetEvent extends DataEvent {
+  constructor(override event_name: string, data: unknown, buffers?: ArrayBuffer[]) {
+    super(data, buffers)
+  }
+
+  protected override get event_values() {
+    // Bokeh would send all of a model that was added since the last event, and fails on its _defs.
+    return {...super.event_values, model: {[serialize]: () => this.origin!.ref()}}
+  }
 }
 
 @server_event("state_event")
@@ -50,7 +58,7 @@ function decode_trait(value: any): any {
 function encode_trait(value: any): any {
   if (value === null || typeof value !== "object") {
     return value ?? null
-  } else if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+  } else if (Object.prototype.toString.call(value) === "[object ArrayBuffer]" || ArrayBuffer.isView(value)) {
     return to_array_buffer(value)
   }
   return typeof value.toJSON === "function" ? encode_trait(value.toJSON()) : map_items(value, encode_trait)
@@ -177,7 +185,9 @@ class AnyWidgetModelAdapter {
     } else if (Object.keys(data_changes).length > 0) {
       this.data_changes = {}
       // First, as a change handler may save or send something itself.
-      model.trigger_event(new SaveEvent(data_changes))
+      const save = model._last_save += 1
+      Object.keys(data_changes).forEach((field) => model._saved_in[field] = save)
+      model.trigger_event(new WidgetEvent("save_event", {...data_changes, save}))
       model.data.setv(data_changes, {sync: false})
     }
     this.model.emit_change()
@@ -419,6 +429,9 @@ export class AnyWidgetComponent extends ReactiveESM {
   _change_queued: boolean = false
   _handler_depth: number = 0
   _destroyed: boolean = false
+  // Counts the saves, and has the last one of each field.
+  _last_save: number = 0
+  _saved_in: Record<string, number> = {}
 
   constructor(attrs?: Partial<AnyWidgetComponent.Attrs>) {
     super(attrs)
@@ -428,13 +441,19 @@ export class AnyWidgetComponent extends ReactiveESM {
     super.connect_signals()
     this.connect(this.change, () => this._queue_change())
     this.connect(this.data.change, () => this._queue_change())
-    this.on_event(StateEvent, ({data}: StateEvent) => this.data.setv(data as any, {sync: false}))
+    this.on_event(StateEvent, ({data}) => {
+      const {save, ...state} = data as any
+      // Python has yet to handle, and if needed correct, what was saved after that.
+      const current = Object.entries(state).filter(([field]) => !(this._saved_in[field] > save))
+      this.data.setv(Object.fromEntries(current), {sync: false})
+    })
   }
 
   send_custom(content: unknown, buffers?: BinaryBuffer[]): void {
     // Jupyter sends JSON, which e.g. drops undefined where Bokeh raises.
     const data = content === undefined ? null : JSON.parse(JSON.stringify(content))
-    this.trigger_event(new DataEvent(data, buffers?.length ? Array.from(buffers, to_array_buffer) : undefined))
+    const copies = buffers?.length ? Array.from(buffers, to_array_buffer) : undefined
+    this.trigger_event(this.trait_prefix ? new WidgetEvent("data_event", data, copies) : new DataEvent(data, copies))
   }
 
   protected override _dispatch_esm_event(event: ESMEvent): void {

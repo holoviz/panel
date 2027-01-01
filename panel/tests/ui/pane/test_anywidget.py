@@ -504,23 +504,32 @@ def test_anywidget_saves_and_messages_arrive_in_order(page):
     assert log == [(i, i, -i) for i in range(1, 13)]
 
 
-def test_anywidget_saves_and_messages_stay_in_order_behind_other_edits(page):
-    widget, log = Exposed(), []
-    widget.on_msg(lambda _, msg, buffers: log.append((msg, widget.value, text.value_input)))
+class Sender(anywidget.AnyWidget):
+    """Has its model in window.sender, to send from another widget than Exposed."""
+
+    _esm = "export default { render({ model }) { window.sender = model } }"
+
+
+@pytest.mark.parametrize('sender', ['m', 'sender'])
+def test_anywidget_saves_and_messages_stay_in_order_behind_other_edits(page, sender):
+    widget, other, log = Exposed(), Sender(), []
+    for w in (widget, other):
+        w.on_msg(lambda _, msg, buffers: log.append((msg, widget.value, text.value_input)))
     text = TextInput()
-    serve_exposed(page, widget, text)
+    serve_exposed(page, widget, text, AnyWidget(other))
+    page.wait_for_function('window.sender != null')
     # The edit of the text is still waiting when the first events arrive.
-    page.evaluate("""async () => {
+    page.evaluate("""async (sender) => {
       const input = Bokeh.documents[0].roots().flatMap((r) => [...r.references()])
         .find((model) => "value_input" in model.attributes)
       input.value_input = "typed"
       for (let i = 1; i <= 60; i++) {
         m.set("value", i)
         m.save_changes()
-        m.send(i)
+        window[sender].send(i)
         await new Promise((resolve) => setTimeout(resolve, 3))
       }
-    }""")
+    }""", sender)
     wait_until(lambda: len(log) == 60, page)
     assert log == [(i, i, 'typed') for i in range(1, 61)]
 
@@ -550,6 +559,99 @@ def test_anywidget_saves_and_messages_stay_in_order_with_threads(page, threads):
     wait_until(lambda: len(log) == 12, page)
     assert log[-1] == (12, 11)
     page.wait_for_function('m.get("value") === 11')
+
+
+def test_anywidget_message_waits_for_the_save_of_another_widget(page, threads):
+    started, release = threading.Event(), threading.Event()
+
+    class Slow(Exposed):
+        @traitlets.validate('value')
+        def _clamp(self, proposal):
+            started.set()
+            release.wait(10)
+            return min(proposal.value, 5)
+
+    widget, sender, log = Slow(), Sender(), []
+    sender.on_msg(lambda _, msg, buffers: log.append((msg, widget.value)))
+    serve_exposed(page, widget, AnyWidget(sender))
+    page.wait_for_function('window.sender != null')
+    page.evaluate('m.set("value", 8); m.save_changes(); sender.send("commit")')
+    try:
+        assert started.wait(5)
+        # Time for a message that doesn't wait for the save before it.
+        page.wait_for_timeout(200)
+        assert log == []
+    finally:
+        release.set()
+    wait_until(lambda: log == [('commit', 5)], page)
+
+
+@pytest.mark.parametrize('saves, expected', [
+    ([{'value': 8}, {'value': 2}], (2, 0)),
+    ([{'value': 'invalid'}, {'value': 2}], (2, 0)),
+    ([{'value': 2}, {'value': 8}], (5, 0)),
+    ([{'value': 8}, {'other': 3}], (5, 3)),
+    ([{'value': 1, 'other': 1}, {'other': 20}], (1, 20)),
+    ([{'value': 1}, {'value': 2}], (2, 20)),
+], ids=['coerced', 'rejected', 'last-coerced', 'other-trait', 'observer', 'observer-only'])
+def test_anywidget_correction_does_not_undo_a_later_save(page, saves, expected):
+    class Clamped(Exposed):
+        @traitlets.validate('value')
+        def _clamp(self, proposal):
+            return min(proposal.value, 5)
+
+    widget = Clamped()
+    if expected[1] == 20:
+        widget.observe(lambda e: setattr(widget, 'other', e.new * 10), 'value')
+    widget.on_msg(lambda *_: widget.send('done'))
+    pane = serve_exposed(page, widget)
+    page.evaluate("""(saves) => {
+      m.on("msg:custom", () => { window.state = [m.get("value"), m.get("other")] })
+      for (const save of saves) {
+        Object.entries(save).forEach(([name, value]) => m.set(name, value))
+        m.save_changes()
+      }
+      m.send("last")
+    }""", saves)
+    page.wait_for_function('window.state != null')
+    assert tuple(page.evaluate('state')) == expected
+    assert (widget.value, widget.other) == (pane.component.value, pane.component.other) == expected
+    widget.value = 4
+    page.wait_for_function('m.get("value") === 4')
+
+
+def test_anywidget_python_change_after_a_save_in_initialize(page):
+    class Early(Exposed):
+        _esm = Exposed._esm.replace('render(', """initialize({ model }) {
+            model.set("value", 1)
+            model.save_changes()
+          },
+          render(""", 1)
+
+    widget = Early()
+    serve_exposed(page, widget)
+    wait_until(lambda: widget.value == 1, page)
+    widget.value = 7
+    page.wait_for_function('m.get("value") === 7')
+
+
+def test_anywidget_buffers_from_an_iframe(page):
+    class Buffers(Exposed):
+        data = traitlets.Any().tag(sync=True)
+
+    widget = Buffers()
+    serve_exposed(page, widget)
+    page.evaluate("""() => {
+      const frame = document.createElement("iframe")
+      document.body.append(frame)
+      const view = new frame.contentWindow.Uint8Array([9, 8, 7]).subarray(1)
+      m.set("data", {raw: view.buffer, nested: [view.buffer, view]})
+      m.save_changes()
+    }""")
+    wait_until(lambda: widget.data == {'raw': b'\x09\x08\x07', 'nested': [b'\x09\x08\x07', b'\x08\x07']}, page)
+    page.evaluate('m.set("data", new (document.querySelector("iframe").contentWindow.ArrayBuffer)(2)); m.save_changes()')
+    wait_until(lambda: widget.data == bytes(2), page)
+    assert page.evaluate('m.get("data") instanceof DataView')
 
 
 def test_anywidget_save_is_one_message(page):
