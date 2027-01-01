@@ -207,9 +207,10 @@ class _WidgetComponent(AnyWidgetComponent):
         names = {_PREFIX + name: name for name in self._traits}
         # Keeps the order, as a deserializer can depend on traits set before.
         saved = {names[k]: v for k, v in event.data.items() if k in names}
+        data = event.model.data  # type: ignore[union-attr]
         with self._link.lock:
-            event.model.data._property_values.update({_PREFIX + k: _to_wire(v) for k, v in saved.items()})
-            event.model.data._save = event.data.get('save', 0)
+            data._property_values.update({_PREFIX + k: _to_wire(v) for k, v in saved.items()})
+            data._save = event.data.get('save', 0)
         try:
             # Custom deserializers can depend on the memoryviews Jupyter passes.
             self._widget.set_state({
