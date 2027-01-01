@@ -229,18 +229,28 @@ asv run --python=same --quick -b 'layout.NamedLayout'
 
 `--python=same` uses the installed Panel without rebuilding it. If your editable install points elsewhere, set `ASV_PYTHONPATH` to the absolute path of this checkout for that command only. ASV ignores `PYTHONPATH`.
 
-For a comparison, commit your changes first. ASV builds each revision in a virtual environment using the current Python version. It sets `PANEL_LITE=1` to skip TypeScript compilation and asset downloads. This makes comparisons possible without Node.js, but benchmarks can't depend on generated bundles. Leave `ASV_PYTHONPATH` unset so the installed wheels take precedence.
+To compare commits, leave `ASV_PYTHONPATH` unset and commit your changes first. ASV builds a wheel for each revision with `PANEL_LITE=1` to skip TypeScript compilation and asset downloads. This makes comparisons possible without Node.js, but benchmarks can't depend on generated bundles. Run the full suite from the repository root with Python 3.14:
 
 ```bash
+python -m pip install asv==0.6.6 virtualenv==21.19.0
+asv machine --yes  # once per machine
 asv check
-asv continuous main HEAD -b 'layout.NamedLayout'
-asv publish
-asv preview
+asv continuous main HEAD --factor 1.15 --no-stats --interleave-rounds
+asv compare main HEAD --split --factor 1.15 --no-stats
+python scripts/check_benchmark_tracks.py "$(git rev-parse main)" "$(git rev-parse HEAD)"
 ```
 
-ASV runs the current benchmarks against both wheels. When changing Panel's dependency bounds, check that the versions pinned in the `matrix` in `asv.conf.json` still install with both revisions. Cases that need an API missing from an older release (such as the chat queue in 1.11.2) show up as `n/a`. A change to a private API's signature or return value can cause an error instead. Pass `--show-stderr` to see the details.
+ASV runs the current benchmarks against both wheels with the runtime dependencies pinned in `benchmarks/requirements.txt`. Check that both wheels pass `pip check` when updating the pins or Panel's dependency bounds. The suite sets `PANEL_INLINE=false` so development builds and releases both load bundles from the CDN by default. `--python=same` uses your installed dependencies instead of the pins.
 
-Omit `-b` for a full comparison. Use `--quick` to check that benchmarks work, not to compare timings. `asv publish` graphs saved results for commits on `main`.
+The track check compares results from the same machine and ASV environment. If more than one pair matches, pass `--machine NAME` or `--env NAME` to `scripts/check_benchmark_tracks.py` to select one.
+
+Add the `run-benchmarks` label to a pull request to compare GitHub's test merge commit with its first parent, the tip of the base branch. This isolates the PR even when its branch is behind the base. New commits rerun the comparison while the label is present. Every Monday the same job compares `main` in `holoviz/panel` with its first-parent history from a week earlier.
+
+CI runs all `track_*` cases and a subset of timings for components, interactions, layouts, query edits and cache hits. The job summary shows the split comparison and lists any count or size changes separately. A median time increase over 15% or any change to a tracked value, even a decrease, fails the job.
+
+Cases that need an API missing from an older release (such as the chat queue in 1.11.2) show up as `n/a`. A change to a private API's signature or return value can cause an error instead. Pass `--show-stderr` to see the details.
+
+For a focused comparison, run `asv continuous main HEAD -b 'layout.NamedLayout'`. Use `--quick` to check that benchmarks work, not to compare timings. `asv publish` graphs saved results for commits on `main`; run `asv preview` to view them.
 
 Some timings cover a batch of operations to reduce noise. For example, each `state.Execute` sample runs 100 callbacks. Expect more noise from first page and autoload requests, which use a fresh server per sample, and from the cold-start benchmark `timeraw_first_root`. Check the spread before interpreting a small difference.
 
