@@ -97,7 +97,8 @@ from .loading import _loading_css_classes
 from .logging import LOG_SESSION_CREATED
 from .pages import page_theme
 from .proxy import (
-    login_redirect_url, normalize_root_path, root_path as proxy_root_path,
+    login_redirect_url, normalize_root_path, relative_url,
+    root_path as proxy_root_path,
 )
 from .reload import record_modules
 from .resources import (
@@ -1988,7 +1989,8 @@ class RootHandler(LoginUrlMixin, BkRootHandler):
         display_routes = self.settings.get('panel_display_routes', {})
         routes = [display_routes.get(route, route) for route in self.applications]
         if (redirect := index_redirect(routes, self.use_redirect)) is not None:
-            self.redirect(redirect)
+            # The prefixed root may be requested without a trailing slash
+            self.redirect(relative_url(self.request.path, f'{self.prefix}{redirect[1:]}'))
             return
         items = index_page_items(
             routes, self.prefix, index=self.index, uri=self.request.uri
