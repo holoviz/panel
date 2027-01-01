@@ -134,9 +134,7 @@ pn.ui.Vega(fig, sizing_mode="stretch_width", height=400).servable()
 :::{note}
 Vega is the name of the JavaScript plotting library used by Altair.
 
-We must add `"vega"` as an argument to `pn.extension` in the example to load the Vega Javascript dependencies in the browser.
-
-If we forget to add `"vega"` to `pn.extension`, then the Altair figure might not display.
+We pass `"vega"` to `pn.extension` to load Vega up front. By default, Panel can also load it when the first Altair figure is displayed.
 :::
 
 ::::
@@ -272,9 +270,7 @@ pn.ui.Plotly(fig, height=400, sizing_mode="stretch_width").servable()
 ```
 
 :::{note}
-We must add `"plotly"` as an argument to `pn.extension` in the example to load the Plotly JavaScript dependencies in the browser.
-
-If we forget to add `"plotly"` to `pn.extension`, then the Plotly figure might not display.
+We pass `"plotly"` to `pn.extension` to load Plotly up front. By default, Panel can also load it when the first Plotly figure is displayed.
 :::
 
 ::::

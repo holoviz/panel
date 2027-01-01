@@ -22,7 +22,7 @@ class WidgetBox(Paper):
 
     :Example:
 
-    >>> WidgetBox(TextInput(label='Name'), Button(label='Submit'), disabled=True)
+    >>> WidgetBox(pn.ui.TextInput(label='Name'), pn.ui.Button(label='Submit'), disabled=True)
     """
 
     disabled = param.Boolean(default=False, doc="""

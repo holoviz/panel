@@ -262,6 +262,62 @@ def _pandas_hash(obj: t.Any) -> bytes:
         return b"%s" % pickle.dumps(obj, pickle.HIGHEST_PROTOCOL)
     return h.digest()
 
+def _is_arrow(obj: t.Any) -> bool:
+    """Whether the object is a PyArrow table, batch, array or scalar."""
+    if 'pyarrow' not in sys.modules:
+        return False
+    import pyarrow as pa
+    return isinstance(obj, (pa.Table, pa.RecordBatch, pa.ChunkedArray, pa.Array, pa.Scalar))
+
+class _HashWriter(io.RawIOBase):
+    """Hashes what is written to it, so that it need not be held in memory."""
+
+    def __init__(self, hasher):
+        self._hasher = hasher
+
+    def writable(self):
+        return True
+
+    def write(self, data):
+        self._hasher.update(data)
+        return len(data)
+
+def _arrow_hash(obj: t.Any) -> bytes:
+    import pyarrow as pa
+
+    h = hashlib.new("md5")
+    h.update(type(obj).__name__.encode())
+    if isinstance(obj, pa.Scalar):
+        obj = pa.repeat(obj, 1)
+    if isinstance(obj, pa.RecordBatch):
+        obj = pa.Table.from_batches([obj])
+    elif not isinstance(obj, pa.Table):
+        obj = pa.table({'': obj})
+
+    h.update(_int_to_bytes(obj.num_rows))
+    rows = None
+    if _current_approximate() and obj.num_rows >= _DATAFRAME_ROWS_LARGE:
+        # NOTE: Sampling makes the hash approximate, see _pandas_hash
+        import numpy as np
+        rows = np.random.RandomState(0).randint(obj.num_rows, size=_DATAFRAME_SAMPLE_SIZE)
+        rows.sort()
+    offset = 0
+    with pa.ipc.new_stream(_HashWriter(h), obj.schema) as writer:
+        # Sampled per batch, since Table.take copies all the chunks into one
+        for batch in obj.to_batches():
+            end = offset + batch.num_rows
+            if rows is not None:
+                start, stop = np.searchsorted(rows, [offset, end])
+                try:
+                    batch = batch.take(pa.array(rows[start:stop] - offset))
+                except pa.ArrowNotImplementedError:
+                    # Not all types support take, e.g. string_view, so
+                    # such a batch is hashed in full
+                    pass
+            writer.write_batch(batch)
+            offset = end
+    return h.digest()
+
 def _polars_combine_hash_expr(columns):
     """
     Inspired by pd.core.util.hashing.combine_hash_arrays,
@@ -851,6 +907,10 @@ def _generate_hash_inner(obj):
         for item in reduce_data:
             h.update(_generate_hash(item))
         return h.digest()
+    if _is_arrow(obj):
+        # Not in the registry, so that a custom hash function for a base
+        # class such as pa.Array still applies to its subclasses
+        return _arrow_hash(obj)
     return _int_to_bytes(id(obj))
 
 def _generate_hash_tracked(obj, hash_stack):

@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import pytest
 
+from panel.config import config
 from panel.io.resources import BUNDLE_DIR
 from panel.tests import util
 from panel.tests.ui.build_esm import NPM_CACHE, ROOT as ESM_ROOT
@@ -29,6 +30,12 @@ def expect_timeout():
     except ImportError:
         return
     expect.set_options(timeout=util.WAIT_TIMEOUT)
+
+
+@pytest.fixture(autouse=True, scope='session')
+def resource_timeout():
+    if util.CI:
+        config.resource_timeout = util.WAIT_TIMEOUT
 
 
 @pytest.fixture
@@ -123,8 +130,8 @@ def browser(request, browser, browser_name, browser_type_launch_args, launch_bro
 
     from playwright.sync_api import expect
 
-    monkeypatch.setattr(util, 'WAIT_TIMEOUT', 20_000)
-    monkeypatch.setattr(util, 'LOAD_TIMEOUT', 30_000)
+    monkeypatch.setattr(util, 'WAIT_TIMEOUT', max(20_000, util.WAIT_TIMEOUT))
+    monkeypatch.setattr(util, 'LOAD_TIMEOUT', max(30_000, util.LOAD_TIMEOUT))
     request.addfinalizer(partial(expect.set_options, timeout=expect._timeout))
     expect.set_options(timeout=util.WAIT_TIMEOUT)
 

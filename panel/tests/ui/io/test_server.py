@@ -185,7 +185,8 @@ def test_server_session_owned_loops(context, threaded, request):
         doc = state.curdoc
         session = doc.session_context
         owner = session.server_context.application_context.io_loop
-        builds[session.id] = owner
+        # The server builds a session again if a slow browser connects after it expired
+        builds.setdefault(session.id, owner)
         button = Button(label='Click')
 
         async def clicked(event):
@@ -207,7 +208,7 @@ def test_server_session_owned_loops(context, threaded, request):
         for page in pages:
             page.get_by_role('button', name='Click').click()
         for page in pages:
-            expect(page.get_by_role('button', name='Same loop')).to_be_visible(timeout=15000)
+            expect(page.get_by_role('button', name='Same loop')).to_be_visible()
         assert len(builds) == 4
         assert len(set(builds.values())) == 2
     finally:
