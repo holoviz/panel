@@ -13,6 +13,8 @@ import panel.io
 
 from panel.io import resources
 from panel.io.document import MockSessionContext
+from panel.io.state import set_curdoc
+from panel.layout import Column
 from panel.pane import Markdown
 
 
@@ -183,3 +185,39 @@ async def test_link_docs_runs_session_callbacks(pyodide_io):
     patches.clear()
     md.object = 'Updated'
     assert [event['kind'] for patch in patches for event in patch['events']] == ['ModelChanged']
+
+
+@pytest.mark.parametrize('worker', [False, True])
+async def test_link_docs_drops_changes_to_models_removed_before_linking(pyodide_io, worker):
+    doc = Document()
+    doc.hold()
+    doc._session_context = lambda: MockSessionContext(document=doc)
+    kept, removed = Markdown('Initial'), Markdown('Initial')
+    layout = Column(kept, removed)
+    layout.server_doc(doc)
+    kept_model, removed_model = doc.roots[0].children
+    with set_curdoc(doc):
+        removed.object = 'Removed'
+        layout.objects = [kept]
+        kept.object = 'Kept'
+    # Serializing the Document marks all its models as sent
+    doc.to_json()
+    doc._session_context = None
+
+    patches, ready = [], []
+    doc.on_event('document_ready', lambda event: ready.append(event))
+    if worker:
+        pyodide_io._link_docs_worker(doc, lambda patch, buffers, msg_id: patches.append(patch), setter='js')
+    else:
+        pyodide_io._link_docs(doc, SimpleNamespace(
+            on_change=lambda *args: None,
+            apply_json_patch=lambda patch, buffers: patches.append(patch)
+        ))
+
+    changed = [
+        event['model']['id'] for patch in patches for event in patch['events']
+        if event['kind'] == 'ModelChanged'
+    ]
+    assert kept_model.id in changed
+    assert removed_model.id not in changed
+    assert len(ready) == 1
