@@ -13,7 +13,7 @@ You can contribute in many ways, for example, by
 - Contributing very clear and easily reproducible [Bug Reports or Feature Requests](https://github.com/holoviz/panel/issues).
 - Improving the Panel documentation or adding Panel examples to other projects documentation.
 - Participating in the biweekly HoloViz meetings or weekly triaging meetings.
-- Becoming a member of the [HoloViz Steering Committee](https://github.com/holoviz/holoviz/blob/main/doc/governance/org-docs/STEERING-COMMITTEE.md).
+- Becoming a member of the [HoloViz Steering Committee](https://github.com/holoviz/holoviz/blob/main/doc/about/governance/org-docs/STEERING-COMMITTEE.md).
 - Improving our code base. For example, by improving doc strings, type annotations or tests.
 
 Before you start contributing to our code base or documentation, please make sure your contribution is well described and discussed in a [Github Issue](https://github.com/holoviz/panel/issues). To **get started** check out the [Developer Guide](https://panel.holoviz.org/developer_guide/index.html).
