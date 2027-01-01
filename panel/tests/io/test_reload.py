@@ -11,7 +11,6 @@ import pytest
 
 from panel.io import reload
 from panel.io.location import Location
-from panel.io.logging import panel_logger
 from panel.io.reload import (
     _check_file, _modules, _reload, _watched_files, in_denylist,
     record_modules, watch,
@@ -136,7 +135,6 @@ async def test_reload_retries_same_paths_with_polling(monkeypatch, caplog, error
             raise OSError(errno.EMFILE, 'Cannot poll either')
         raise error
 
-    monkeypatch.setattr(panel_logger, 'propagate', True)
     monkeypatch.setattr(reload, 'watched_modules', lambda: ({}, ['app.py', 'static']))
     monkeypatch.setattr(reload, 'awatch', awatch)
     await reload.async_file_watcher(stop)
@@ -166,7 +164,6 @@ async def test_reload_handles_grouped_watcher_limits(monkeypatch, caplog, groupe
         raise ExceptionGroup('task group', [ExceptionGroup('watch', [error])])
         yield
 
-    monkeypatch.setattr(panel_logger, 'propagate', True)
     monkeypatch.setattr(reload, 'awatch', awatch)
     await reload.async_file_watcher()
 

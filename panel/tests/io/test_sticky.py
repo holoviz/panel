@@ -23,7 +23,6 @@ from tornado.ioloop import IOLoop
 import panel.io.sticky as sticky
 
 from panel.io.application import Application as PanelApplication
-from panel.io.logging import panel_logger
 from panel.io.server import Server
 from panel.io.state import state
 from panel.io.sticky import (
@@ -518,8 +517,7 @@ def test_dispatcher_never_bypasses_affinity(dispatcher, monkeypatch, limit, comp
 
 @unix_only
 @pytest.mark.parametrize('operation', ['parse_request_head', 'choose_worker'])
-def test_dispatcher_isolates_routing_errors(dispatcher, operation, caplog, monkeypatch):
-    monkeypatch.setattr(panel_logger, 'propagate', True)
+def test_dispatcher_isolates_routing_errors(dispatcher, operation, caplog):
     dispatcher, _, _ = dispatcher
     client, conn = socket.socketpair()
     listener = Mock()

@@ -44,7 +44,6 @@ from panel.io.document import (
     extra_socket_handlers, hold, init_doc, schedule_write_events, unlocked,
     write_events,
 )
-from panel.io.logging import panel_logger
 from panel.io.model import apply_changes_without_dispatch
 from panel.io.state import (
     _state, _ViewRegistry, set_curdoc, state,
@@ -1065,12 +1064,10 @@ class _ClosingWSConnection:
 
 
 @pytest.mark.asyncio
-async def test_write_message_handles_connection_closed_mid_message(caplog, monkeypatch):
+async def test_write_message_handles_connection_closed_mid_message(caplog):
     from tornado.websocket import WebSocketHandler
 
     from panel.io.document import _dispatch_write_task, _write_message
-
-    monkeypatch.setattr(panel_logger, 'propagate', True)
 
     class ClosingSocket(WebSocketHandler):
         def __init__(self):
