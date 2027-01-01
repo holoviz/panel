@@ -34,7 +34,7 @@ from panel.param import (
 from panel.tests.util import async_wait_until, mpl_available, mpl_figure
 from panel.widgets import (
     AutocompleteInput, Button, Checkbox, DatePicker, DatetimeInput,
-    EditableFloatSlider, EditableRangeSlider, FloatInput, IntInput,
+    EditableFloatSlider, EditableRangeSlider, FloatInput, IntInput, IntSlider,
     LiteralInput, NumberInput, RangeSlider, Tabulator,
 )
 
@@ -2138,6 +2138,217 @@ def test_rerender_bounded_widget_when_bounds_set_and_unset():
 
     assert isinstance(p._widgets['num'], LiteralInput)
     assert p._widgets['num'] in p._widget_box
+
+
+def test_rerender_widget_does_not_accumulate_watchers():
+    class Test(param.Parameterized):
+        num = param.Integer(default=5, bounds=(0, 10))
+
+    test = Test()
+    p = Param(test)
+    slider = p._widgets['num']
+    assert isinstance(slider, IntSlider)
+    n_callbacks = len(p._internal_callbacks)
+
+    # Bounded so a regression fails instead of looping forever on param<2.6
+    rerender, rerenders = p._rerender_widget, []
+
+    def limited_rerender(p_name):
+        rerenders.append(p_name)
+        assert len(rerenders) <= 4
+        rerender(p_name)
+
+    p._rerender_widget = limited_rerender
+
+    for i in range(1, 5):
+        test.param.num.bounds = (0, None)
+        assert len(rerenders) == i
+        assert len(p._internal_callbacks) == n_callbacks
+        test.param.num.bounds = (0, 10)
+
+    widget = p._widgets['num']
+    assert isinstance(widget, IntInput)
+    assert p._widget_box.objects[1:] == [widget]
+
+    # The current widget stays in sync in both directions
+    test.num = 7
+    assert widget.value == 7
+    widget.value = 3
+    assert test.num == 3
+    test.param.num.label = 'Renamed'
+    assert widget.label == 'Renamed'
+
+    # The replaced widget is detached
+    slider.value = 9
+    assert test.num == 3
+    assert widget.value == 3
+
+
+def test_rerender_widget_calls_every_bounds_watcher():
+    class Test(param.Parameterized):
+        num = param.Integer(default=5, bounds=(0, 10))
+
+    test = Test()
+    first, second = Param(test), Param(test)
+    bounds = []
+    test.param.watch(lambda e: bounds.append(e.new), 'num', what='bounds')
+
+    # Bounded so a regression fails instead of looping forever on param<2.6
+    for p in (first, second):
+        rerender, rerenders = p._rerender_widget, []
+
+        def limited_rerender(p_name, rerender=rerender, rerenders=rerenders):
+            rerenders.append(p_name)
+            assert len(rerenders) <= 1
+            rerender(p_name)
+
+        p._rerender_widget = limited_rerender
+
+    test.param.num.bounds = (0, None)
+
+    assert bounds == [(0, None)]
+    assert isinstance(first._widgets['num'], IntInput)
+    assert isinstance(second._widgets['num'], IntInput)
+
+
+def test_rerender_widget_links_step_of_new_widget():
+    class Test(param.Parameterized):
+        num = param.Range(default=(1, 2), step=1)
+
+    test = Test()
+    p = Param(test)
+    assert isinstance(p._widgets['num'], LiteralInput)
+
+    test.param.num.bounds = (0, 5)
+    assert isinstance(p._widgets['num'], RangeSlider)
+
+    test.param.num.step = 0.5
+    assert p._widgets['num'].step == 0.5
+
+
+def _callbacks_for(pane, owner):
+    return [
+        cb for cb in pane._internal_callbacks
+        if (cb.cls if cb.inst is None else cb.inst) is owner
+    ]
+
+
+def test_update_widgets_unwatches_replaced_object():
+    import gc
+    import weakref
+
+    class Model(param.Parameterized):
+        x = param.Integer(default=1, bounds=(0, 10))
+
+    class Other(param.Parameterized):
+        y = param.String(default='a')
+
+    class StrModel(param.Parameterized):
+        x = param.String(default='hello')
+
+    a1, a2 = Model(x=1), Model(x=2)
+    a1_ref = weakref.ref(a1)
+    pane = Param(a1)
+    w1 = pane._widgets['x']
+    assert _callbacks_for(pane, a1)
+    assert _callbacks_for(pane, w1)
+
+    pane.object = a2
+    assert _callbacks_for(pane, a1) == []
+    assert _callbacks_for(pane, w1) == []
+    assert _callbacks_for(pane, a2)
+
+    a1.x = 9
+    a1.param.x.label = 'STALE'
+    assert pane._widgets['x'].value == 2
+    assert a2.x == 2
+    assert pane._widgets['x'].label == 'X'
+
+    a2.x = 7
+    assert pane._widgets['x'].value == 7
+    pane._widgets['x'].value = 3
+    assert a2.x == 3
+
+    del a1
+    gc.collect()
+    assert a1_ref() is None
+
+    # Switching to a class with different parameters takes the two-step update path
+    other = Other()
+    pane.object = other
+    assert _callbacks_for(pane, a2) == []
+    assert _callbacks_for(pane, other)
+
+    # Setting object to None removes all object and widget watchers
+    pane.object = None
+    assert _callbacks_for(pane, other) == []
+    assert pane._widget_callbacks == []
+    assert all(cb.inst is pane for cb in pane._internal_callbacks)
+
+    # Replacing incompatible parameter types must not crash on old object mutation
+    old_str = StrModel()
+    type_pane = Param(old_str)
+    type_pane.object = Model(x=2)
+    assert _callbacks_for(type_pane, old_str) == []
+    old_str.x = 'not-an-int'
+    assert type_pane._widgets['x'].value == 2
+
+
+def test_update_widgets_unwatches_replaced_class():
+    class ClsA(param.Parameterized):
+        x = param.Integer(default=1, bounds=(0, 10))
+
+    class ClsB(param.Parameterized):
+        x = param.Integer(default=2, bounds=(0, 10))
+
+    pane = Param(ClsA)
+    assert _callbacks_for(pane, ClsA)
+
+    pane.object = ClsB
+    assert _callbacks_for(pane, ClsA) == []
+    assert _callbacks_for(pane, ClsB)
+
+    ClsA.x = 8
+    assert pane._widgets['x'].value == 2
+    assert ClsB.x == 2
+
+
+def test_update_widgets_does_not_accumulate_or_leak_hidden_and_subobject_watchers():
+    class Sub(param.Parameterized):
+        s = param.Integer(default=1)
+
+    class Parent(param.Parameterized):
+        hidden = param.Integer(default=1, precedence=-1)
+        visible = param.Integer(default=2, bounds=(0, 10))
+        sub = param.Parameter(default=Sub())
+
+    parent = Parent()
+    pane = Param(parent, display_threshold=0)
+    n_callbacks = len(pane._internal_callbacks)
+    n_obj_callbacks = len(_callbacks_for(pane, parent))
+    hidden_w = pane._widgets['hidden']
+    sub_row = pane._widgets['sub']
+    assert _callbacks_for(pane, hidden_w)
+    assert _callbacks_for(pane, sub_row[0])
+    assert _callbacks_for(pane, sub_row[1])
+
+    for flag in (False, True, False):
+        pane.show_labels = flag
+
+    assert len(pane._internal_callbacks) == n_callbacks
+    assert len(_callbacks_for(pane, parent)) == n_obj_callbacks
+    assert _callbacks_for(pane, hidden_w) == []
+    assert _callbacks_for(pane, sub_row[0]) == []
+    assert _callbacks_for(pane, sub_row[1]) == []
+
+    # _rerender_widget keeps _widget_callbacks in sync for subsequent _update_widgets calls
+    parent.param.visible.bounds = (0, None)
+    assert isinstance(pane._widgets['visible'], IntInput)
+    rebuilt_visible = pane._widgets['visible']
+    pane.object = None
+    assert _callbacks_for(pane, parent) == []
+    assert _callbacks_for(pane, rebuilt_visible) == []
+    assert pane._widget_callbacks == []
 
 
 def test_numberinput_bounds():

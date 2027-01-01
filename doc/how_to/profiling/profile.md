@@ -24,12 +24,16 @@ Once enabled the launch profiler will profile each application separately and pr
 In addition to profiling the launch step of an application it is often also important to get insight into the interactive performance of an application. For that reason Panel also provides the `pn.io.profile` decorator that can be added to any callback and will report the profiling results on the **User Profiling** page of the [`/admin` panel](../profiling/admin.md), with one tab per profile name. The `profile` helper takes two arguments, the name to record the profiling results under and the profiling `engine` to use.
 
 ```python
+import panel as pn
+
+widget = pn.ui.IntSlider(label='Clusters', start=1, end=10)
+
 @pn.io.profile('clustering', engine='snakeviz')
 def get_clustering(event):
     # some expensive calculation
     ...
 
-widget.param.watch(my_callback, 'value')
+widget.param.watch(get_clustering, 'value')
 ```
 
 <img src="../../_static/images/user_profiling.png" width="80%"></img>

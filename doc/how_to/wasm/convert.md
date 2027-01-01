@@ -86,7 +86,7 @@ You can now add the `script.html` (and `script.js` file if you used the `pyodide
 - If the converted app does not work as expected, you can most often find the errors in the browser
 console. [This guide](https://balsamiq.com/support/faqs/browserconsole/) describes how to open the
 console.
-- You can find answers to the most frequently asked questions about *Python in the browser* in the [Pyodide - FAQ](https://pyodide.org/en/stable/usage/faq.html) or the [PyScript FAQ](https://docs.pyscript.net/latest/reference/faq.html). For example the answer to "How can I load external data?".
+- You can find answers to the most frequently asked questions about *Python in the browser* in the [Pyodide - FAQ](https://pyodide.org/en/stable/usage/faq.html) or the [PyScript FAQ](https://docs.pyscript.net/latest/faq/). For example the answer to "How can I load external data?".
 
 ## Formats
 
@@ -99,7 +99,7 @@ Using the `--to` argument on the CLI you can control the format of the file that
 
 ## Requirements
 
-The `panel convert` command will try its best to figure out the requirements of your script based on the imports, which means that in most cases you won't have to provide the explicit `--requirements` argument. However, if some library uses an optional import that cannot be inferred from the list of imports in your app you will have to provide an explicit list of dependencies. Note that `panel` and its dependencies including NumPy and Bokeh will be added loaded automatically, e.g. the explicit requirements for the app above would look like this:
+The `panel convert` command infers requirements from your script's imports. It can use distribution metadata from the conversion environment to identify which installed package provides an imported module, including submodules of a shared namespace and packages whose distribution name differs from the import name, such as `PyYAML` for `yaml`. Because this depends on what is installed, the inferred requirements can differ between environments. Use `--requirements` when an import is ambiguous, the metadata is unavailable, or a library needs an optional dependency that your script does not import. Panel and its dependencies, including NumPy and Bokeh, are added automatically. For the app above, the explicit requirements would look like this:
 
 ```bash
 panel convert script.py --to pyodide-worker --out pyodide --requirements xgboost scikit-learn pandas

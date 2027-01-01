@@ -38,10 +38,11 @@ from panel.io.document import (
     _UNCONNECTED_EVENTS, _WRITE_BLOCK, MockSessionContext, _cleanup_doc,
     _client_has_document, _defer_until_unlocked, _destroy_document,
     _drop_undefined_changes, _is_write_blocked, _keep_unsent_models_new,
-    _schedule_locked, _socket_dispatcher, _suppress_property_callbacks,
-    _take_held_events, _track_unwritten, _untrack_unwritten, _write_tasks,
-    dispatch_django, dispatch_tornado, extra_socket_handlers, hold, init_doc,
-    schedule_write_events, unlocked, write_events,
+    _schedule_locked, _send_pending_patches_tracked, _socket_dispatcher,
+    _suppress_property_callbacks, _take_held_events, _track_unwritten,
+    _untrack_unwritten, _write_tasks, dispatch_django, dispatch_tornado,
+    extra_socket_handlers, hold, init_doc, schedule_write_events, unlocked,
+    write_events,
 )
 from panel.io.model import apply_changes_without_dispatch
 from panel.io.state import (
@@ -2659,6 +2660,88 @@ def test_unlocked_change_while_locked_callback_writes_is_deferred(monkeypatch):
 
     wait_until(lambda: _sends_text(messages, 'c'))
     assert _undefined_references(messages, known) == []
+
+
+@pytest.mark.xdist_group(name="server")
+def test_unlocked_change_before_locked_callback_flush_starts_is_written_last(monkeypatch):
+    """
+    Bokeh hands a locked callback's pending writes to a task that starts
+    on a later iteration of the event loop. A change to the same property
+    made by an unlocked context before that task starts must not reach
+    the client first, or the older value overwrites the newer one.
+    """
+    md = pn.pane.Markdown('a')
+    doc, messages, _ = _serve_with_message_log(md, monkeypatch)
+    session = doc.session_context.session
+    asyncio_loop = doc.session_context.server_context.application_context.io_loop.asyncio_loop
+    send_pending_patches = session._send_pending_patches
+
+    def change():
+        with set_curdoc(doc):
+            md.object = 'fresh'
+
+    def send_after_change(pending):
+        asyncio.get_running_loop().call_soon(change, context=contextvars.Context())
+        return send_pending_patches(pending)
+
+    monkeypatch.setattr(session, '_send_pending_patches', send_after_change)
+
+    def holder():
+        with set_curdoc(doc):
+            # Makes the pending writes non-empty, so the change below joins them
+            doc.roots[0].css_classes = ['pending']
+            md.object = 'stale'
+
+    async def trigger():
+        await session.with_document_locked(holder)
+
+    asyncio.run_coroutine_threadsafe(trigger(), asyncio_loop).result(timeout=5)
+
+    wait_until(lambda: _sends_text(messages, 'fresh') and _sends_text(messages, 'stale'))
+    assert 'fresh' in _text_changes(messages)[-1]['new']
+
+
+def test_models_attached_before_the_write_starts_are_held_back():
+    doc = Document()
+    session = SimpleNamespace(document=doc)
+    pending = [SimpleNamespace(event=None)]
+    held = []
+
+    async def send_pending_patches(session, pending):
+        model = attached
+        held.append(document_module._is_unwritten(model, document_module._UNWRITTEN[doc]))
+
+    async def run():
+        nonlocal attached
+        task = _send_pending_patches_tracked(send_pending_patches, session, pending)
+        attached = BkColumn()
+        doc.add_root(attached)
+        await task
+
+    attached = None
+    asyncio.run(run())
+    assert held == [True]
+    assert doc not in document_module._UNWRITTEN
+
+
+def test_pending_patches_cancelled_before_writing_are_untracked():
+    doc = Document()
+    session = SimpleNamespace(document=doc)
+    pending = [SimpleNamespace(event=None)]
+
+    async def send_pending_patches(session, pending):
+        pass
+
+    async def run():
+        task = _send_pending_patches_tracked(send_pending_patches, session, pending)
+        assert doc in document_module._UNWRITTEN
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0)
+
+    asyncio.run(run())
+    assert doc not in document_module._UNWRITTEN
 
 
 def _rerender_with_linked_range(holder, other):

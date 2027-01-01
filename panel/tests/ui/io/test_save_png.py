@@ -1,3 +1,4 @@
+from inspect import iscoroutinefunction
 from io import BytesIO
 
 import pytest
@@ -10,26 +11,39 @@ from panel.pane import (
     HoloViews, Markdown, Perspective, Vega,
 )
 from panel.tests.util import (
-    CDN_DIST_PATTERN, hv_available, serve_local_dist_async,
+    CDN_DIST_PATTERN, hv_available, serve_local_bokehjs, serve_local_dist,
+    serve_local_dist_async,
 )
 
 pytestmark = pytest.mark.ui
 
 
+# With the loop running from the first export, Bokeh 3.10 keeps its browser on one thread.
 @pytest.fixture(autouse=True)
-def local_panel_dist(monkeypatch):
-    # Bokeh exports from its own browser, which the context fixture's route
-    # to the local panel/dist does not cover.
+def offline_export(monkeypatch, playwright):
     from bokeh.io.browser import playwright_control
 
     get_page = playwright_control.get_page
 
-    async def get_routed_page(**kwargs):
-        page = await get_page(**kwargs)
-        await page.route(CDN_DIST_PATTERN, serve_local_dist_async)
+    def get_routed_page(**kwargs):
+        page = get_page(**kwargs)
+        page.context.set_offline(True)
+        page.route(CDN_DIST_PATTERN, serve_local_dist)
+        page.route('https://cdn.bokeh.org/**', serve_local_bokehjs)
         return page
 
-    monkeypatch.setattr(playwright_control, 'get_page', get_routed_page)
+    async def serve_bokehjs_async(route):
+        await serve_local_bokehjs(route)
+
+    async def get_routed_page_async(**kwargs):
+        page = await get_page(**kwargs)
+        await page.context.set_offline(True)
+        await page.route(CDN_DIST_PATTERN, serve_local_dist_async)
+        await page.route('https://cdn.bokeh.org/**', serve_bokehjs_async)
+        return page
+
+    routed = get_routed_page_async if iscoroutinefunction(get_page) else get_routed_page
+    monkeypatch.setattr(playwright_control, 'get_page', routed)
 
 VEGA = {
     'data': {'values': [{'x': 'A', 'y': 5}, {'x': 'B', 'y': 3}]},

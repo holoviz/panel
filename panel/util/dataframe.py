@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import sys
 import typing as t
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -186,7 +187,12 @@ def add_row_index(obj: t.Any, offset: int = 0) -> t.Any:
     tracked through filtering and sorting.
     """
     import narwhals.stable.v2 as nw
-    df = to_narwhals(obj).with_row_index(ROW_INDEX)
+    df = to_narwhals(obj)
+    if ROW_INDEX in df.columns:
+        raise ValueError(
+            f'DataFrame already contains reserved column {ROW_INDEX!r}.'
+        )
+    df = df.with_row_index(ROW_INDEX)
     if offset:
         df = df.with_columns(nw.col(ROW_INDEX) + offset)
     return df.to_native()
@@ -224,6 +230,23 @@ def row_dict(obj: t.Any, row: int) -> dict[str, t.Any]:
     the row index column.
     """
     return to_narwhals(drop_row_index(obj))[row:row+1].rows(named=True)[0]
+
+
+def is_missing(value: t.Any) -> bool:
+    """
+    Whether the scalar is a missing value, i.e. None, NaN, NaT or NA.
+    """
+    if value is None:
+        return True
+    # pd.NA and pd.NaT can only exist once pandas was imported, and Tabulator
+    # must work on polars or pyarrow data without importing it.
+    pd = sys.modules.get('pandas')
+    if pd is not None and pd.api.types.is_scalar(value):
+        return bool(pd.isna(value))
+    try:
+        return bool(value != value)
+    except (TypeError, ValueError):
+        return False
 
 
 def column_to_numpy(obj: t.Any, column: str) -> np.ndarray:

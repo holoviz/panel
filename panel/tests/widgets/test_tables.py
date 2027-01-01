@@ -5,9 +5,11 @@ import gc
 import random
 import string
 import threading
+import time
 import warnings
 import weakref
 
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -26,10 +28,11 @@ from bokeh.transform import transform
 from packaging.version import Version
 
 from panel.depends import bind
-from panel.io.state import set_curdoc
+from panel.io.state import set_curdoc, state
 from panel.models.tabulator import (
     CellClickEvent, SelectionEvent, TableEditEvent,
 )
+from panel.pane import Str
 from panel.tests.util import (
     async_wait_until, mpl_available, serve_and_request, wait_until,
 )
@@ -979,6 +982,154 @@ def test_tabulator_content_embed_and_expand(document, comm):
     assert len(calls) == len(df)
 
 
+@pytest.mark.parametrize('embed_content', [True, False])
+@pytest.mark.parametrize('pagination,update,expanded', [
+    ('remote', lambda t: t.param.update(page=2), [4]),
+    ('remote', lambda t: t.param.update(page_size=5), [1, 4]),
+    ('remote', lambda t: t.param.update(sorters=[{'field': 'A', 'dir': 'desc'}]), [4]),
+    ('remote', lambda t: t.param.update(filters=[{'field': 'A', 'type': '>', 'value': 2}]), [4]),
+    ('remote', lambda t: t.param.update(pagination=None), [1, 4]),
+    ('remote', lambda t: t.param.update(value=pd.DataFrame({'A': range(10, 14)})), []),
+    ('remote', lambda t: t.add_filter((4, 6), 'A'), [4]),
+    ('remote', lambda t: t.stream({'A': [7, 8]}, follow=False), [1]),
+    (None, lambda t: t.param.update(value=pd.DataFrame({'A': range(10, 14)})), []),
+    (None, lambda t: t.add_filter((4, 6), 'A'), [4]),
+    (None, lambda t: t.stream({'A': [7, 8]}), [1, 4]),
+], ids=[
+    'page', 'page_size', 'sorters', 'filters', 'pagination', 'value', 'add_filter',
+    'stream', 'value-unpaginated', 'add_filter-unpaginated', 'stream-unpaginated',
+])
+def test_tabulator_row_content_matches_rows(document, comm, embed_content, pagination, update, expanded):
+    table = Tabulator(
+        pd.DataFrame({'A': range(7)}), row_content=lambda row: row.A, expanded=[1, 4],
+        embed_content=embed_content, pagination=pagination, page_size=3
+    )
+    model = table.get_root(document, comm)
+
+    update(table)
+
+    rows = model.source.data['A']
+    assert [rows[i] for i in model.expanded] == expanded
+    assert {i: child.text for i, child in model.children.items()} == {
+        i: f'&lt;pre&gt;{rows[i]}&lt;/pre&gt;'
+        for i in (range(len(rows)) if embed_content else model.expanded)
+    }
+
+
+def test_tabulator_content_embed_enabled_after_render(document, comm):
+    table = Tabulator(pd.DataFrame({'A': range(3)}), row_content=lambda row: row.A)
+    model = table.get_root(document, comm)
+    assert model.children == {}
+
+    table.embed_content = True
+
+    assert list(model.children) == [0, 1, 2]
+
+
+@pytest.mark.parametrize('expanded', [[], [1]])
+def test_tabulator_content_embed_renders_new_rows_once(document, comm, expanded):
+    rendered = []
+    def row_content(row):
+        rendered.append(row.A)
+        return row.A
+
+    table = Tabulator(
+        pd.DataFrame({'A': range(5)}), embed_content=True, row_content=row_content,
+        expanded=expanded, pagination='remote', page_size=2
+    )
+    table.add_filter((1, 9), 'A')
+    assert rendered == []
+
+    table.get_root(document, comm)
+    assert rendered == [1, 2]
+
+    table.page_size = 3
+    assert rendered == [1, 2, 3]
+
+    rendered.clear()
+    table.value = pd.DataFrame({'A': range(2, 8)})
+    assert rendered == [2, 3, 4]
+
+
+def test_tabulator_row_content_not_rendered_for_hidden_rows(document, comm):
+    rendered = []
+    def row_content(row):
+        rendered.append(row.A)
+        return row.A
+
+    table = Tabulator(
+        pd.DataFrame({'A': range(5)}), row_content=row_content,
+        expanded=[0, 4], pagination='remote', page_size=3
+    )
+    table.get_root(document, comm)
+    assert rendered == [0]
+
+    table.page = 2
+    assert rendered == [0, 4]
+
+
+@pytest.mark.parametrize('embed_content', [True, False])
+@pytest.mark.parametrize('params', [
+    {'page': 2},
+    {'value': pd.DataFrame({'A': range(6)})},
+    {'row_content': lambda row: row.A},
+], ids=['page', 'value', 'row_content'])
+def test_tabulator_row_content_cleans_up_replaced_content(document, comm, embed_content, params):
+    contents = []
+    def row_content(row):
+        contents.append(Str(row.A))
+        return contents[-1]
+
+    table = Tabulator(
+        pd.DataFrame({'A': range(5)}), embed_content=embed_content, row_content=row_content,
+        expanded=[0, 1, 2], pagination='remote', page_size=3
+    )
+    table.get_root(document, comm)
+    old = contents[:]
+    assert [len(content._models) for content in old] == [1, 1, 1]
+
+    table.param.update(**params)
+
+    assert [len(content._models) for content in old] == [0, 0, 0]
+
+
+@pytest.mark.parametrize('embed_content', [True, False])
+@pytest.mark.parametrize('stream', [pd.Series({'A': 5}), pd.DataFrame({'A': [5]})], ids=['series', 'frame'])
+def test_tabulator_row_content_stream_rollover(document, comm, embed_content, stream):
+    table = Tabulator(
+        pd.DataFrame({'A': range(5)}), embed_content=embed_content,
+        row_content=lambda row: row.A, expanded=[1, 4]
+    )
+    model = table.get_root(document, comm)
+    expanded = []
+    model.on_change('expanded', lambda attr, old, new: expanded.append(new))
+
+    table.stream(stream, rollover=3)
+
+    assert list(model.source.data['A']) == [3, 4, 5]
+    assert expanded == [[1]]
+    assert model.children[1].text == '&lt;pre&gt;4&lt;/pre&gt;'
+
+
+@pytest.mark.parametrize('closing', ['removed', 'destroyed'])
+def test_tabulator_row_content_skips_closing_view(closing, monkeypatch):
+    table = Tabulator(
+        pd.DataFrame({'A': range(2)}), embed_content=True, row_content=lambda row: row.A
+    )
+    doc = Document()
+    first = table.get_root(doc)
+    second = table.get_root(Document())
+    if closing == 'removed':
+        monkeypatch.delitem(state._views, first.ref['id'])
+    else:
+        monkeypatch.delattr(doc, '_roots')
+
+    table.stream({'A': [2]})
+
+    assert list(first.children) == [0, 1]
+    assert list(second.children) == [0, 1, 2]
+
+
 def test_tabulator_selected_and_filtered_dataframe(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(df, selection=list(range(len(df))))
@@ -1514,6 +1665,90 @@ def test_tabulator_remote_clamped_page_watcher(document, comm, change):
     assert pages == [2, 1]
     assert table.page == model.page == 1
     assert list(model.source.data['a']) == list(range(table.page_size))
+
+
+@pytest.fixture
+def table_patches(server_document, monkeypatch):
+    doc = server_document
+    doc.session_context.server_context.application_context.io_loop = None
+    session = doc.session_context.session
+    session._subscribed_connections = set()
+    session._pending_writes = session._lock = None
+    monkeypatch.setitem(state._connected, doc, True)
+    monkeypatch.setitem(state._loaded, doc, True)
+    patches = []
+
+    def record(doc, connections, events):
+        patches.append(list(events))
+
+    monkeypatch.setattr('panel.io.document.write_events', record)
+    return patches
+
+
+@pytest.mark.parametrize('pagination,change', [
+    ('remote', 'frontend'), ('remote', 'page'), ('remote', 'scheduled'), ('remote', 'page_size'),
+    ('remote', 'add_filter'), ('remote', 'filters'), ('remote', 'sorters'),
+    ('remote', 'value'), ('local', 'value'), (None, 'value'),
+])
+def test_tabulator_sends_content_with_data(server_document, table_patches, pagination, change, monkeypatch):
+    table = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=True, pagination=pagination, page_size=2,
+        row_content=lambda row: Button(label=f'Row {row.a}'),
+    )
+    model = table.get_root(server_document)
+    server_document.add_root(model)
+    server_document.to_json()
+
+    if change == 'frontend':
+        table._process_events({'page': 2})
+    elif change == 'page':
+        table.page = 2
+    elif change == 'scheduled':
+        # A second session's event loop may drain its queue after each submission.
+        monkeypatch.setattr('panel.io.document._schedule_locked', lambda doc, fn, *args: fn(*args))
+        with set_curdoc(Document()):
+            table.page = 2
+    elif change == 'page_size':
+        table.page_size = 3
+    elif change == 'add_filter':
+        table.add_filter([2, 3], 'a')
+    elif change == 'filters':
+        table.filters = [{'field': 'a', 'type': '>', 'value': 1}]
+    elif change == 'sorters':
+        table.sorters = [{'field': 'a', 'dir': 'desc'}]
+    else:
+        table.value = table.value.iloc[2:]
+
+    updates = [{'data', 'children'} & {e.attr for e in patch} for patch in table_patches]
+    assert [attrs for attrs in updates if attrs] == [{'data', 'children'}]
+    labels = [child.label for child in model.children.values()]
+    assert labels == [f'Row {a}' for a in model.source.data['a']]
+
+
+@pytest.mark.parametrize('clamp', [False, True])
+def test_tabulator_page_watcher_sends_progress(server_document, table_patches, clamp):
+    table = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=True, pagination='remote',
+        page=2 if clamp else 1, page_size=2, row_content=lambda row: str(row.a),
+    )
+    status = TextInput()
+    model = status.get_root(server_document)
+    server_document.add_root(model)
+    server_document.add_root(table.get_root(server_document))
+    server_document.to_json()
+
+    def sent_values():
+        return [e.new for patch in table_patches for e in patch if e.model is model and e.attr == 'value']
+
+    def update_status(event):
+        status.value = 'Loading'
+        assert sent_values() == ['Loading']
+        status.value = 'Done'
+
+    table.param.watch(update_status, 'page')
+    table._process_events({'page_size': 4} if clamp else {'page': 2})
+
+    assert sent_values() == ['Loading', 'Done']
 
 
 def test_tabulator_remote_page_size_and_page(document, comm):
@@ -3856,6 +4091,30 @@ def test_tabulator_stream_dataframe_with_filter(document, comm):
     for col, values in model.source.data.items():
         np.testing.assert_array_equal(values, expected[col])
 
+@pytest.mark.parametrize("pagination", [None, "local", "remote"])
+@pytest.mark.parametrize("incoming_status", ["closed", "open"])
+def test_tabulator_stream_rollover_with_filter(document, comm, pagination, incoming_status):
+    df = pd.DataFrame({
+        "order": list("ABCDE"),
+        "status": ["open", "closed", "open", "open", "closed"],
+    })
+    table = Tabulator(df, pagination=pagination, page_size=5)
+    model = table.get_root(document, comm)
+    table.add_filter("open", "status")
+    assert list(model.source.data["order"]) == ["A", "C", "D"]
+
+    table.stream(pd.DataFrame({
+        "order": ["F", "G"],
+        "status": [incoming_status, "closed"],
+    }), rollover=5, follow=False)
+
+    expected = ["C", "D"] + (["F"] if incoming_status == "open" else [])
+    assert list(table.value["order"]) == list("CDEFG")
+    assert list(table.current_view["order"]) == expected
+    assert list(model.source.data["order"]) == expected
+    assert table.selection == []
+
+
 def test_tabulator_stream_dataframe_selectable_rows(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(df, selectable_rows=lambda df: list(range(0, len(df), 2)))
@@ -4208,6 +4467,91 @@ def test_edit_with_datetime_aware_column():
     wait_until(lambda: len(events) == 1)
     assert events[0].value == 'new'
     assert events[0].old == 'b'
+
+
+@pytest.fixture
+def us_eastern_server(monkeypatch):
+    if not hasattr(time, 'tzset'):  # Windows
+        yield
+        return
+    monkeypatch.setenv('TZ', 'US/Eastern')
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def _edit_dates(df, row, value, **params):
+    """
+    Sends the 'date' column back the way the client does after a cell edit.
+    """
+    table = Tabulator(df, **params)
+    model = table.get_root()
+    values = np.array(model.source.data['date'])
+    values[row] = np.nan if value is None else pd.Timestamp(value, tz='UTC').timestamp() * 1000
+    table._process_events({'data': {'date': values}})
+    return list(table.value['date'])
+
+
+@pytest.mark.usefixtures('us_eastern_server')
+def test_edit_date_column_on_server_behind_utc():
+    df = pd.DataFrame({'date': [dt.date(2024, 1, 1), dt.date(2024, 1, 2)]})
+
+    assert _edit_dates(df, 1, '2024-05-05') == [dt.date(2024, 1, 1), dt.date(2024, 5, 5)]
+
+
+def test_edit_date_column_before_epoch():
+    df = pd.DataFrame({'date': [dt.date(1950, 3, 1), dt.date(2024, 1, 2)]})
+
+    assert _edit_dates(df, 1, '1949-05-05') == [dt.date(1950, 3, 1), dt.date(1949, 5, 5)]
+
+
+@pytest.mark.parametrize('missing', [None, np.nan, pd.NaT, pd.NA])
+def test_edit_date_column_with_missing_value(missing):
+    dates = pd.Series([dt.date(2024, 1, 1), missing, dt.date(2024, 1, 3)], dtype=object)
+
+    edited = _edit_dates(pd.DataFrame({'date': dates}), 2, '2024-05-05')
+    assert edited[::2] == [dt.date(2024, 1, 1), dt.date(2024, 5, 5)]
+    assert pd.isna(edited[1])
+
+
+def test_clear_cell_in_date_column():
+    df = pd.DataFrame({'date': [dt.date(2024, 1, 1), dt.date(2024, 1, 2)]})
+
+    assert _edit_dates(df, 1, None) == [dt.date(2024, 1, 1), None]
+
+
+def test_edit_object_datetime_column_keeps_time():
+    times = [dt.datetime(2024, 1, 1, 10, 30), dt.datetime(2024, 1, 2)]
+    df = pd.DataFrame({'date': pd.Series(times, dtype=object)})
+
+    assert _edit_dates(df, 1, '2024-05-05 12:00') == [times[0], dt.datetime(2024, 5, 5, 12)]
+
+
+@pytest.mark.parametrize('index', [None, ['x', 'y', 'z'], [5, 6, 7]])
+@pytest.mark.parametrize('params', [{}, {'pagination': 'remote', 'page_size': 3}])
+def test_edit_tz_aware_column_keeps_other_rows(index, params):
+    # 07:30 UTC on 10 March 2024 falls into the DST gap if read as local time
+    times = pd.to_datetime(
+        ['2024-01-01 15:00', '2024-03-10 07:30', '2024-03-10 02:30'], utc=True
+    ).tz_convert('US/Eastern')
+    df = pd.DataFrame({'date': times}, index=index)
+
+    # Tabulator displays tz-aware columns in UTC
+    expected = [times[0], times[1], pd.Timestamp('2024-05-05 12:00', tz='UTC')]
+    assert _edit_dates(df, 2, '2024-05-05 12:00', **params) == expected
+
+
+def test_tz_aware_column_sent_back_unchanged_does_not_trigger():
+    times = pd.date_range('2024-01-01 10:00', periods=2, tz='US/Eastern')
+    table = Tabulator(pd.DataFrame({'date': times}, index=['x', 'y']))
+    model = table.get_root()
+    events = []
+    table.param.watch(events.append, 'value')
+
+    table._process_events({'data': {'date': np.array(model.source.data['date'])}})
+
+    assert events == []
 
 def test_tabulator_cell_click_event():
     df = makeMixedDataFrame()
@@ -4893,6 +5237,32 @@ def test_tabulator_sort_strings_case_insensitive_with_ties():
     assert list(table.current_view['n']) == [0, 4, 1, 2, 5, 3]
 
 
+@pytest.mark.parametrize('low,mid,high', [
+    (dt.date(2024, 1, 1), dt.date(2024, 2, 1), dt.date(2024, 3, 1)),
+    (dt.time(1), dt.time(2), dt.time(3)),
+    (Decimal('2'), Decimal('10'), Decimal('30')),
+    (2, 10, 30),
+], ids=['date', 'time', 'decimal', 'int'])
+def test_tabulator_sort_object_column_with_missing(low, mid, high):
+    df = pd.DataFrame({'a': pd.Series([high, low, None, mid], dtype=object), 'n': range(4)})
+    table = Tabulator(df, sorters=[{'field': 'a', 'dir': 'asc'}])
+    assert list(table.current_view['n']) == [1, 3, 0, 2]
+    table.sorters = [{'field': 'a', 'dir': 'desc'}]
+    assert list(table.current_view['n']) == [0, 3, 1, 2]
+
+
+def test_tabulator_sort_mixed_object_column():
+    df = pd.DataFrame({'a': pd.Series([10, 'b', 2, 'A', None], dtype=object), 'n': range(5)})
+    table = Tabulator(df, sorters=[{'field': 'a', 'dir': 'asc'}])
+    assert list(table.current_view['n']) == [4, 3, 1, 0, 2]
+
+
+def test_tabulator_sort_categorical_with_missing():
+    cats = pd.Categorical(['mid', 'High', None, 'low'], categories=['low', 'mid', 'High'], ordered=True)
+    table = Tabulator(pd.DataFrame({'a': cats, 'n': range(4)}), sorters=[{'field': 'a', 'dir': 'asc'}])
+    assert list(table.current_view['n']) == [3, 0, 1, 2]
+
+
 def test_tabulator_sort_multiple_columns():
     df = pd.DataFrame({'a': [1, 0, 1, 0], 'b': ['x', 'y', 'w', 'z'], 'n': range(4)})
     table = Tabulator(df, sorters=[{'field': 'a', 'dir': 'asc'}, {'field': 'b', 'dir': 'desc'}])
@@ -5311,3 +5681,181 @@ def test_tabulator_filter_from_other_thread_synced_during_edit(dataframe, docume
         edit.join(5)
 
     assert list(model.source.data['int']) == [7, 9]
+
+
+def test_tabulator_multiindex_editable(document, comm):
+    df = pd.DataFrame(
+        {'A': [1, 2, 3, 4], 'B': [10, 20, 30, 40]},
+        index=pd.MultiIndex.from_tuples(
+            [('A', 'a'), ('A', 'b'), ('B', 'a'), ('B', 'b')],
+            names=['Level1', 'Level2'],
+        ),
+    )
+
+    table = Tabulator(df)
+    model = table.get_root(document, comm=comm)
+    assert model.editable is True
+
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    data = {k: list(v) for k, v in table._get_data()[1].items()}
+    data['A'][1] = 99
+    table._process_event(TableEditEvent(model, column='A', row=1, value=99, old=2))
+    table._process_data(data)
+
+    assert table.value.iloc[1]['A'] == 99
+    assert edits == [('A', 1, 2, 99)]
+
+    hier_table = Tabulator(df, hierarchical=True)
+    hier_model = hier_table.get_root(document, comm=comm)
+    assert hier_model.editable is False
+    hier_hidden = Tabulator(df, hierarchical=True, show_index=False)
+    hier_hidden_model = hier_hidden.get_root(document, comm=comm)
+    assert hier_hidden_model.editable is False
+
+
+@pytest.mark.parametrize('show_index', [True, False])
+@pytest.mark.parametrize('order', ['event_first', 'patch_first'])
+def test_tabulator_multiindex_remote_pagination_filtered_edit(document, comm, show_index, order):
+    df = pd.DataFrame(
+        {'A': ['A', 'A', 'B', 'B'], 'B': [10, 20, 30, 40]},
+        index=pd.MultiIndex.from_tuples(
+            [('A', 'a'), ('A', 'b'), ('B', 'a'), ('B', 'b')],
+            names=['Level1', 'Level2'],
+        ),
+    )
+
+    table = Tabulator(
+        df, pagination='remote', page_size=2, header_filters=True, show_index=show_index
+    )
+    model = table.get_root(document, comm)
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'A', 'type': '=', 'value': 'B'}]
+    data = {k: list(v) for k, v in model.source.data.items()}
+    data['A'][0] = 'Q'
+    event = TableEditEvent(model, column='A', row=0, value='Q', old='B')
+    if order == 'event_first':
+        table._process_event(event)
+        assert edits == []
+        table._process_events({'data': data})
+    else:
+        table._process_events({'data': data})
+        assert edits == []
+        table._process_event(event)
+
+    assert table.value.iloc[2]['A'] == 'Q'
+    assert edits == [('A', 2, 'B', 'Q')]
+    assert table._pending_edits == {}
+    table._process_events({'data': data})
+    assert edits == [('A', 2, 'B', 'Q')]
+
+
+def test_tabulator_multiindex_datetime_remote_pagination_filtered_edit():
+    dates = pd.date_range('2024-01-01', periods=4, freq='D')
+    df = pd.DataFrame(
+        {'A': ['A', 'A', 'B', 'B']},
+        index=pd.MultiIndex.from_arrays([dates, ['a', 'b', 'a', 'b']], names=['Date', 'Level2']),
+    )
+
+    table = Tabulator(
+        df, pagination='remote', page_size=2, header_filters=True, show_index=True
+    )
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'A', 'type': '=', 'value': 'B'}]
+    data = {k: list(v) for k, v in table._get_data()[1].items()}
+    # Simulate browser sending datetime index values as epoch milliseconds
+    data['Date'] = [int(pd.Timestamp(v).value // 10**6) for v in data['Date']]
+    table._process_event(TableEditEvent(None, column='A', row=0, value='Q', old='B'))
+    data['A'][0] = 'Q'
+    table._process_data(data)
+
+    assert table.value.iloc[2]['A'] == 'Q'
+    assert edits == [('A', 2, 'B', 'Q')]
+
+
+@pytest.mark.parametrize('pagination', [None, 'remote'])
+def test_tabulator_multiindex_index_level_filter_edit_callback(pagination):
+    df = pd.DataFrame(
+        {'A': [1, 2, 3, 4], 'B': [10, 20, 30, 40]},
+        index=pd.MultiIndex.from_tuples(
+            [('A', 'a'), ('A', 'b'), ('B', 'a'), ('B', 'b')],
+            names=['Level1', 'Level2'],
+        ),
+    )
+
+    table = Tabulator(df, pagination=pagination, header_filters=True)
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'Level2', 'type': '=', 'value': 'b'}]
+    data = {k: list(v) for k, v in table._get_data()[1].items()}
+    row = 0 if pagination == 'remote' else 1
+    table._process_event(TableEditEvent(None, column='A', row=row, value=99, old=2))
+    data['A'][row] = 99
+    table._process_data(data)
+
+    assert table.value.iloc[1]['A'] == 99
+    assert edits == [('A', 1, 2, 99)]
+
+
+@pytest.mark.parametrize('order', ['event_first', 'patch_first'])
+def test_tabulator_multiindex_keywords_match_all_remove_second_keyword(document, comm, order):
+    df = pd.DataFrame(
+        {'A': ['red blue', 'green yellow', 'red blue']},
+        index=pd.MultiIndex.from_tuples([('a', 0), ('a', 1), ('b', 0)], names=['L1', 'L2']),
+    )
+
+    table = Tabulator(
+        df,
+        pagination='remote',
+        page_size=2,
+        header_filters={'A': {'type': 'input', 'func': 'keywords', 'matchAll': True}},
+    )
+    model = table.get_root(document, comm)
+    edits = []
+    table.on_edit(lambda e: edits.append((e.column, e.row, e.old, e.value)))
+    table.filters = [{'field': 'A', 'type': 'keywords', 'value': 'red blue'}]
+    data = {k: list(v) for k, v in model.source.data.items()}
+    data['A'][0] = 'red'
+    event = TableEditEvent(model, column='A', row=0, value='red', old='red blue')
+    if order == 'event_first':
+        table._process_event(event)
+        table._process_events({'data': data})
+    else:
+        table._process_events({'data': data})
+        table._process_event(event)
+
+    assert table.value.iloc[0]['A'] == 'red'
+    assert edits == [('A', 0, 'red blue', 'red')]
+    assert ('a', 0) in table.current_view.index
+
+
+def test_tabulator_hierarchical_editable_updates_on_value_change(document, comm):
+    multi_df = pd.DataFrame(
+        {'A': [1, 2]},
+        index=pd.MultiIndex.from_tuples([('A', 'a'), ('A', 'b')], names=['L1', 'L2']),
+    )
+    flat_df = pd.DataFrame({'A': [1, 2]})
+
+    table = Tabulator(None, hierarchical=True, show_index=False)
+    model = table.get_root(document, comm)
+    assert model.editable is True
+
+    table.value = multi_df
+    assert model.editable is False
+
+    table.value = flat_df
+    assert model.editable is True
+
+    table.disabled = True
+    assert model.editable is False
+    table.value = multi_df
+    assert model.editable is False
+    table.value = flat_df
+    assert model.editable is False
+
+    table.disabled = False
+    assert model.editable is True
+    table.value = multi_df
+    assert model.editable is False
