@@ -116,10 +116,10 @@ The `MenuList` lists the wind projects of a state. Every item has an `href`, so 
         data = turbines[turbines.t_state == state]
         by_manufacturer = data.groupby("t_manu").size().nlargest(10).sort_values()
         indicators = pn.ui.Row(
-            pn.ui.Number(name="Turbines", value=len(data), format="{value:,}", font_size="28pt"),
-            pn.ui.Number(name="Projects", value=data.p_name.nunique(), font_size="28pt"),
+            pn.ui.Number(label="Turbines", value=len(data), format="{value:,}", font_size="28pt"),
+            pn.ui.Number(label="Projects", value=data.p_name.nunique(), font_size="28pt"),
             pn.ui.Number(
-                name="Capacity (MW)", value=round(data.t_cap.sum() / 1000), format="{value:,}",
+                label="Capacity (MW)", value=round(data.t_cap.sum() / 1000), format="{value:,}",
                 font_size="28pt",
             ),
         )
@@ -316,10 +316,10 @@ class WindTurbineExplorer(pn.viewable.Viewer):
         data = turbines[turbines.t_state == state]
         by_manufacturer = data.groupby("t_manu").size().nlargest(10).sort_values()
         indicators = pn.ui.Row(
-            pn.ui.Number(name="Turbines", value=len(data), format="{value:,}", font_size="28pt"),
-            pn.ui.Number(name="Projects", value=data.p_name.nunique(), font_size="28pt"),
+            pn.ui.Number(label="Turbines", value=len(data), format="{value:,}", font_size="28pt"),
+            pn.ui.Number(label="Projects", value=data.p_name.nunique(), font_size="28pt"),
             pn.ui.Number(
-                name="Capacity (MW)", value=round(data.t_cap.sum() / 1000), format="{value:,}",
+                label="Capacity (MW)", value=round(data.t_cap.sum() / 1000), format="{value:,}",
                 font_size="28pt",
             ),
         )

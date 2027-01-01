@@ -190,6 +190,8 @@ pn.ui.Container(
 When you create a Plotly `Figure` directly you can provide a discrete color sequence via the `colorway` of its `layout`, i.e.:
 
 ```python
+import plotly.graph_objects as go
+
 go.Figure(layout={"colorway": colors})
 ```
 :::
