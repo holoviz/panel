@@ -23,9 +23,6 @@ if t.TYPE_CHECKING:
     from bokeh.events import Event
     from bokeh.model import Model
 
-# Marks the events that carry traits, as 'anywidget-command' marks those of commands.
-_TRAITS = 'panel-traits'
-
 # Loading only sets css_classes, so it doesn't have to be passed on.
 _LAYOUT_PARAMS = [p for p in Reactive.param if p not in ('name', 'loading')]
 _LOCK = threading.RLock()
@@ -98,7 +95,7 @@ class _WidgetLink:
                 answer = isinstance(content, dict) and (content.get('kind'), content.get('id'))
                 model = self.command[1] if answer == self.command[0] else None
                 for component in list(self.components):
-                    component._send_event(ESMEvent, model=model, data=content, buffers=buffers)
+                    component._send_event(ESMEvent, model=model, data={'content': content}, buffers=buffers)
             elif msg.get('method') == 'update':
                 self.update(widget, *msg['state'], *(path[0] for path in msg['buffer_paths']))
 
@@ -167,9 +164,12 @@ class _WidgetComponent(AnyWidgetComponent):
             changed = {k: v for k, v in values.items() if not _equal(model.traits.get(k), v)}
             model.traits.update(changed)
             if changed and model.document is not None:
-                self._send_event(ESMEvent, model=model, data={
-                    'kind': _TRAITS, 'state': changed, 'save': getattr(model, '_save', 0)
-                })
+                self._send_event(ESMEvent, model=model, data={'state': changed, 'save': getattr(model, '_save', 0)})
+
+    def _update_model(self, events: t.Any, msg: dict[str, t.Any], *args: t.Any) -> None:
+        with self._link.lock:
+            # The source may have changed, or changed back, while the update was waiting.
+            super()._update_model(events, {**msg, **self._esm_props()} if 'esm' in msg else msg, *args)
 
     def _resync(self, ref: str, since: int) -> None:
         super()._resync(ref, since)
@@ -178,18 +178,18 @@ class _WidgetComponent(AnyWidgetComponent):
     def _process_event(self, event: Event) -> None:
         if not isinstance(event, DataEvent):
             return
-        msg = event.data if isinstance(event.data, dict) else {}
         with self._link.event_lock:
-            if msg.get('kind') == _TRAITS:
-                self._save(event.model, **msg)  # type: ignore[union-attr]
+            if 'state' in event.data:
+                self._save(event.model, **event.data)  # type: ignore[union-attr]
                 return
-            self._link.command = (('anywidget-command-response', msg.get('id')), event.model)
+            msg = event.data['content']
+            self._link.command = (('anywidget-command-response', msg.get('id') if isinstance(msg, dict) else None), event.model)
             try:
-                self._widget._handle_custom_msg(event.data, [memoryview(b) for b in event.buffers or ()])
+                self._widget._handle_custom_msg(msg, [memoryview(b) for b in event.buffers or ()])
             finally:
                 self._link.command = (None, None)
 
-    def _save(self, model: t.Any, state: dict[str, t.Any], save: int = 0, **_: t.Any) -> None:
+    def _save(self, model: t.Any, state: dict[str, t.Any], save: int) -> None:
         # Keeps the order, as a deserializer can depend on traits set before.
         saved = {k: v for k, v in state.items() if k in self._traits}
         with self._link.lock:

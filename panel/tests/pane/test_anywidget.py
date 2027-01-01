@@ -90,7 +90,7 @@ def traits(model):
 
 
 def save(model, save=1, **values):
-    return DataEvent(model, {'kind': 'panel-traits', 'state': values, 'save': save})
+    return DataEvent(model, {'state': values, 'save': save})
 
 
 def edit(pane, **values):
@@ -104,7 +104,7 @@ def sent(monkeypatch):
     events = []
     monkeypatch.setattr(
         'panel.custom.AnyWidgetComponent._send_event',
-        lambda self, event, **kwargs: events.append((self, kwargs['data'], kwargs['buffers']))
+        lambda self, event, **kwargs: events.append((self, kwargs['data']['content'], kwargs['buffers']))
     )
     return events
 
@@ -285,7 +285,7 @@ def test_notebook_edit_reaches_the_widget_together(document, comm):
                 'type': 'event', 'name': 'data_event', 'values': {'type': 'map', 'entries': [
                     ['model', model.ref],
                     ['data', {'type': 'map', 'entries': [
-                        ['kind', 'panel-traits'], ['save', 1],
+                        ['save', 1],
                         ['state', {'type': 'map', 'entries': [['low', 2], ['high', 3]]}],
                     ]}],
                 ]}
@@ -500,7 +500,7 @@ def test_message_from_browser_reaches_widget():
     widget, msgs = Messages(), []
     pane = AnyWidget(widget)
     widget.on_msg(lambda *args: msgs.append(args))
-    pane._component._process_event(DataEvent(None, data={'a': 1}, buffers=[b'12']))
+    pane._component._process_event(DataEvent(None, data={'content': {'a': 1}}, buffers=[b'12']))
     assert msgs == [(widget, {'a': 1}, [b'12'])]
     assert isinstance(msgs[0][2][0], memoryview)
 
@@ -516,7 +516,7 @@ def test_widget_send_reaches_every_pane(sent):
 def test_command(sent):
     pane = AnyWidget(Messages())
     pane._component._process_event(DataEvent(
-        None, data={'kind': 'anywidget-command', 'id': 'x', 'name': 'double', 'msg': 4}, buffers=[b'a']
+        None, data={'content': {'kind': 'anywidget-command', 'id': 'x', 'name': 'double', 'msg': 4}}, buffers=[b'a']
     ))
     assert [msg for _, *msg in sent] == [[
         {'id': 'x', 'kind': 'anywidget-command-response', 'response': 8}, [b'aa']

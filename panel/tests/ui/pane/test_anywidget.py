@@ -1,4 +1,5 @@
 import gc
+import json
 import threading
 import weakref
 
@@ -724,15 +725,39 @@ def test_anywidget_buffers_from_an_iframe(page):
     assert page.evaluate('m.get("data") instanceof DataView')
 
 
-def test_anywidget_save_is_one_message(page):
-    sent = []
-    page.on('websocket', lambda ws: ws.on('framesent', lambda data: sent.append(str(data))))
+def test_anywidget_traits_are_sent_as_one_message(page):
+    sent, received = [], []
+
+    def record(events, data):
+        if isinstance(data, str) and '"events"' in data:
+            events.extend(json.loads(data)['events'])
+
+    def observe(ws):
+        ws.on('framesent', lambda data: record(sent, data))
+        ws.on('framereceived', lambda data: record(received, data))
+
+    page.on('websocket', observe)
     widget = Exposed()
-    serve_exposed(page, widget)
+    text = TextInput()
+    serve_exposed(page, widget, text)
+    sent.clear()
+    received.clear()
     page.evaluate('m.set("value", 1); m.set("other", 2); m.save_changes(); m.save_changes()')
     wait_until(lambda: widget.other == 2, page)
-    assert len([data for data in sent if 'panel-traits' in data]) == 1
-    assert not [data for data in sent if 'trait_value' in data and 'ModelChanged' in data]
+    with widget.hold_sync():
+        widget.value = 10
+        widget.other = 11
+    page.wait_for_function('m.get("other") === 11')
+    # A property that is patched, to see that those are recorded.
+    page.locator('input').fill('typed')
+    wait_until(lambda: text.value_input == 'typed', page)
+    text.placeholder = 'changed'
+    expect(page.locator('input')).to_have_attribute('placeholder', 'changed')
+    for events, patched in [(sent, 'value_input'), (received, 'placeholder')]:
+        attrs = {event['attr'] for event in events if event['kind'] == 'ModelChanged'}
+        assert patched in attrs
+        assert 'traits' not in attrs
+        assert len([event for event in events if event['kind'] == 'MessageSent' and '"save"' in json.dumps(event)]) == 1
 
 
 def test_anywidget_held_traits_change_together(page):
@@ -879,3 +904,115 @@ def test_anywidget_first_event_of_a_replaced_widget(page, first):
     else:
         page.evaluate('m.send("hi")')
         wait_until(lambda: msgs == ['hi'], page)
+
+
+def test_anywidget_traits_and_keys_named_constructor(page):
+    class Names(Exposed):
+        constructor = traitlets.Unicode('var').tag(sync=True)
+        plain = traitlets.Bytes(b'ab').tag(sync=True)
+        data = traitlets.Dict({'constructor': 'abc', 'blob': b'xy'}).tag(sync=True)
+
+    widget, msgs = Names(), []
+    widget.on_msg(lambda _, msg, buffers: msgs.append(msg))
+    serve_exposed(page, widget)
+    assert page.evaluate("""() => {
+      const data = m.get("data")
+      return [m.get("constructor"), m.get("plain") instanceof DataView, data.constructor, data.blob instanceof DataView]
+    }""") == ['var', True, 'abc', True]
+    assert page.evaluate("""() => {
+      let changes = 0
+      m.on("change:data", () => { changes += 1 })
+      // Equal to the saved value.
+      m.set("data", m.get("data"))
+      m.save_changes()
+      const data = m.get("data")
+      data.blob.setUint8(0, 65)
+      m.set("constructor", "new")
+      m.set("data", {...data, nested: [{constructor: 1}]})
+      m.save_changes()
+      m.send({constructor: "message"})
+      return changes
+    }""") == 1
+    wait_until(lambda: msgs == [{'constructor': 'message'}], page)
+    assert widget.constructor == 'new'
+    assert widget.data == {'constructor': 'abc', 'blob': b'Ay', 'nested': [{'constructor': 1}]}
+
+
+@pytest.mark.parametrize('bad', ['1n', '(() => { const a = []; a.push(a); return a })()'], ids=['send', 'copy'])
+def test_anywidget_python_change_after_a_failed_save(page, bad):
+    class Data(Exposed):
+        data = traitlets.Any().tag(sync=True)
+
+    widget = Data()
+    serve_exposed(page, widget)
+    page.evaluate('m.on("msg:custom", () => { window.state = [m.get("value"), m.get("other")] })')
+    assert page.evaluate(f"""() => {{
+      m.set("value", 1)
+      m.set("data", {bad})
+      try {{ m.save_changes() }} catch (e) {{ return true }}
+    }}""")
+    widget.value = 5
+    widget.send('done')
+    page.wait_for_function('window.state != null')
+    assert page.evaluate('state') == [5, 0]
+    page.evaluate('m.set("other", 3); m.save_changes()')
+    wait_until(lambda: widget.other == 3, page)
+    assert widget.value == 5
+
+
+@pytest.mark.parametrize('threaded, direct', [
+    (['other', 'ready'], []),
+    (['other', 'ready', 'last'], []),
+    (['other'], ['last']),
+], ids=['reverted', 'changed-again', 'changed-directly'])
+def test_anywidget_esm_changed_while_the_document_is_busy(page, threaded, direct):
+    widget = Exposed()
+    original = widget._esm
+    expected, done = [*threaded, *direct][-1], threading.Event()
+
+    def set_sources(texts):
+        for text in texts:
+            widget._esm = original.replace('ready', text)
+
+    def on_msg(*_):
+        # Changes made in the thread wait until the callback is done.
+        thread = threading.Thread(target=set_sources, args=(threaded,))
+        thread.start()
+        thread.join(5)
+        set_sources(direct)
+        done.set()
+
+    widget.on_msg(on_msg)
+    pane = serve_exposed(page, widget)
+    model = next(iter(pane._component._models.values()))[0]
+    page.evaluate('m.send("start")')
+    wait_until(done.is_set, page)
+    # Arrives after the changes that waited.
+    widget.value = 42
+    page.wait_for_function('m.get("value") === 42')
+    expect(page.locator('.any-widget')).to_have_text(expected)
+    assert model.esm == widget._esm
+
+
+def test_anywidget_messages_that_look_like_saves(page):
+    widget, msgs = Exposed(), []
+    widget.on_msg(lambda _, msg, buffers: msgs.append(msg))
+    serve_exposed(page, widget)
+    looks = [
+        {'kind': 'panel-traits', 'state': {'value': 12}, 'save': 1},
+        {'state': {'value': 12}, 'save': 1},
+        {'content': 'nested'},
+        'state',
+        None,
+    ]
+    page.evaluate("""(msgs) => {
+      window.seen = []
+      m.on("msg:custom", (msg) => seen.push(msg))
+      msgs.forEach((msg) => m.send(msg))
+    }""", looks)
+    wait_until(lambda: msgs == looks, page)
+    for msg in looks:
+        widget.send(msg)
+    page.wait_for_function('seen.length === 5')
+    assert page.evaluate('seen') == looks
+    assert widget.value == page.evaluate('m.get("value")') == 0

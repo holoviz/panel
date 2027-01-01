@@ -2,11 +2,10 @@ import type * as p from "@bokehjs/core/properties"
 import {serialize} from "@bokehjs/core/serialization"
 import {Comparator} from "@bokehjs/core/util/eq"
 import {uuid4} from "@bokehjs/core/util/string"
-import {isPlainObject} from "@bokehjs/core/util/types"
 import type {Transform} from "sucrase"
 
 import {discard_if_removed} from "./layout"
-import {DataEvent, type ESMEvent, ReactiveESM, ReactiveESMView} from "./reactive_esm"
+import {DataEvent, ESMEvent, ReactiveESM, ReactiveESMView} from "./reactive_esm"
 
 type BinaryBuffer = ArrayBuffer | ArrayBufferView
 type Handler = {owner: unknown, cb: (...args: any[]) => void, model?: AnyWidgetModelAdapter}
@@ -14,13 +13,12 @@ type PendingMsg = {content: any, buffers: DataView[], seen: Set<unknown>}
 type InvokeOptions = {buffers?: BinaryBuffer[], signal?: AbortSignal}
 
 const COMMAND_RESPONSE = "anywidget-command-response"
-const TRAITS = "panel-traits"
 const MAX_PENDING_MSGS = 64
 
 class WidgetEvent extends DataEvent {
   protected override get event_values() {
     // Bokeh would send all of a model that was added since the last event.
-    return {...super.event_values, model: {[serialize]: () => this.origin!.ref()}}
+    return {...super.event_values, data: to_maps(this.data), model: {[serialize]: () => this.origin!.ref()}}
   }
 }
 
@@ -33,9 +31,18 @@ function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
   return bytes.slice().buffer
 }
 
-function map_items(value: any, convert: (item: any) => any): any {
+function map_items(value: any, convert: (item: any) => any, collect: (entries: [string, any][]) => any = Object.fromEntries): any {
   const entries = Object.entries(value).filter(([, item]) => item !== undefined)
-  return Array.isArray(value) ? value.map((item) => convert(item)) : Object.fromEntries(entries.map(([k, v]) => [k, convert(v)]))
+  return Array.isArray(value) ? value.map((item) => convert(item)) : collect(entries.map(([k, v]) => [k, convert(v)]))
+}
+
+// By prototype, as Bokeh takes an object with a "constructor" key for an instance of some class.
+function is_container(value: any): boolean {
+  return value != null && [Array.prototype, Object.prototype].includes(Object.getPrototypeOf(value))
+}
+
+function to_maps(value: any): any {
+  return is_container(value) ? map_items(value, to_maps, (entries) => new Map(entries)) : value
 }
 
 // Jupyter hands out buffers as DataView. A copy, so edits don't change what the next save is compared with.
@@ -43,7 +50,7 @@ function decode_trait(value: any): any {
   if (value instanceof ArrayBuffer) {
     return new DataView(value.slice(0))
   }
-  return value?.constructor === Array || isPlainObject(value) ? map_items(value, decode_trait) : value
+  return is_container(value) ? map_items(value, decode_trait) : value
 }
 
 // Follows JSON.stringify, except for buffers. A copy, as the widget may go on editing the value.
@@ -169,12 +176,12 @@ class AnyWidgetModelAdapter {
     if (model.traits == null) {
       this._apply_changes()
     } else if (Object.keys(data_changes).length > 0) {
-      const state = Object.fromEntries(Object.entries(data_changes).map(([k, v]) => [k, encode_trait(v)]))
-      const save = model._last_save += 1
-      Object.keys(state).forEach((name) => model._saved_in[name] = save)
       this.data_changes = {}
-      // First, as a change handler may save or send something itself.
-      model.trigger_event(new WidgetEvent({kind: TRAITS, state, save}))
+      const state = map_items(data_changes, encode_trait)
+      const save = model._last_save += 1
+      // Before the change handlers, which may save or send something. Raises if it can't be sent.
+      model.trigger_event(new WidgetEvent({state, save}))
+      Object.keys(state).forEach((name) => model._saved_in[name] = save)
       model.apply_traits(state)
     }
     this.model.emit_change()
@@ -427,12 +434,13 @@ export class AnyWidgetComponent extends ReactiveESM {
   send_custom(content: unknown, buffers?: BinaryBuffer[]): void {
     // Jupyter sends JSON, which e.g. drops undefined where Bokeh raises.
     const data = content === undefined ? null : JSON.parse(JSON.stringify(content))
-    const Event = this.traits != null ? WidgetEvent : DataEvent
-    this.trigger_event(new Event(data, buffers?.length ? Array.from(buffers, to_array_buffer) : undefined))
+    const arrays = buffers?.length ? Array.from(buffers, to_array_buffer) : undefined
+    // Wrapped, so that no message can look like a save.
+    this.trigger_event(this.traits != null ? new WidgetEvent({content: data}, arrays) : new DataEvent(data, arrays))
   }
 
   apply_traits(state: Record<string, unknown>): void {
-    const changed = Object.keys(state).filter((name) => !new Comparator({no_fail: true}).eq(this.traits![name], state[name]))
+    const changed = Object.keys(state).filter((name) => !new Comparator({no_fail: true}).eq(to_maps(this.traits![name]), to_maps(state[name])))
     // All of them before the first handler. Also those that are equal, as the widget may have edited its copy.
     Object.assign(this.traits!, state)
     Object.assign(this._values, decode_trait(state))
@@ -448,13 +456,14 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   protected override _dispatch_esm_event(event: ESMEvent): void {
     const {data, buffers} = event as any
-    if (this.traits != null && data?.kind === TRAITS) {
+    if (this.traits != null && "state" in data) {
       // Python has yet to handle, and if needed correct, what was saved after that.
       const current = Object.entries(data.state).filter(([name]) => !(this._saved_in[name] > data.save))
       this.apply_traits(Object.fromEntries(current))
       return
     }
-    const msg = {content: data, buffers: (buffers ?? []).map((b: ArrayBuffer) => new DataView(b)), seen: new Set<unknown>()}
+    const content = this.traits != null ? data.content : data
+    const msg = {content, buffers: (buffers ?? []).map((b: ArrayBuffer) => new DataView(b)), seen: new Set<unknown>()}
     if (this._pending_msgs === null || msg.content?.kind === COMMAND_RESPONSE) {
       this.deliver([msg], msg)
     } else {
@@ -463,7 +472,7 @@ export class AnyWidgetComponent extends ReactiveESM {
       this.deliver(this._pending_msgs, msg)
     }
     // Last, handlers added through the view aren't guarded and may throw.
-    super._dispatch_esm_event(event)
+    super._dispatch_esm_event(new ESMEvent(content, buffers))
   }
 
   deliver(msgs: PendingMsg[] = this._pending_msgs ?? [], latest?: PendingMsg): void {
