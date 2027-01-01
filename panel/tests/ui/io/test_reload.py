@@ -1,5 +1,7 @@
 import os
 import pathlib
+import subprocess
+import sys
 
 import pytest
 
@@ -11,7 +13,7 @@ except ImportError:
     pytestmark = [pytest.mark.skip("playwright not available")]
 
 from panel.io.state import state
-from panel.tests.util import serve_component
+from panel.tests.util import serve_component, unix_only, wait_until
 
 CURPATH = pathlib.Path(__file__).parent
 
@@ -78,6 +80,36 @@ def test_load_app_with_no_content(page, autoreload, py_file):
     serve_component(page, path)
 
     expect(page.locator('.alert')).to_have_count(1)
+
+@unix_only
+def test_serve_autoreload_reuses_open_tab(page, port, tmp_path):
+    opened = tmp_path / 'opened.log'
+    browser = tmp_path / 'browser.sh'
+    browser.write_text(f'#!/bin/sh\necho "$1" >> "{opened}"\n')
+    browser.chmod(0o755)
+    script = tmp_path / 'script.py'
+    source = (
+        "import panel as pn\n"
+        "def app(): return pn.pane.Markdown('foo')\n"
+        f"pn.serve(app, port={port}, autoreload=True, show=True)\n"
+    )
+    script.write_text(source)
+    env = dict(os.environ, BROWSER=f'{browser} %s')
+    proc = subprocess.Popen([sys.executable, str(script)], env=env)
+    try:
+        wait_until(opened.exists, timeout=30000)
+        page.goto(f'http://localhost:{port}/')
+        expect(page.locator('.markdown')).to_have_text('foo')
+
+        # Tornado polls twice a second and has to see the original file first
+        page.wait_for_timeout(1500)
+        script.write_text(source.replace('foo', 'changed'))
+
+        expect(page.locator('.markdown')).to_have_text('changed', timeout=30000)
+        assert len(opened.read_text().splitlines()) == 1
+    finally:
+        proc.terminate()
+        proc.wait(10)
 
 def test_reload_app_on_local_module_change(page, autoreload, py_files):
     py_file, module = py_files
