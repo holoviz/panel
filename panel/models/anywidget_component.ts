@@ -130,7 +130,7 @@ class AnyWidgetModelAdapter {
 
   get(name: any) {
     if (this.model.traits != null) {
-      return {...this.model._values, ...this.data_changes}[name]
+      return {...this.model._values, ...this.model._unsaved}[name]
     }
     let value
     const propPath = name.split(".")
@@ -160,7 +160,9 @@ class AnyWidgetModelAdapter {
   }
 
   set(name: string, value: any) {
-    if (this.model.traits != null ? name in this.model.traits : name.split(".")[0] in this.model.data.attributes) {
+    if (this.model.traits != null && name in this.model.traits) {
+      this.model._unsaved[name] = value
+    } else if (name.split(".")[0] in this.model.data.attributes) {
       this.data_changes = {...this.data_changes, [name]: value}
     } else if (name in this.model.attributes) {
       this.model_changes = {...this.model_changes, [name]: value}
@@ -168,17 +170,22 @@ class AnyWidgetModelAdapter {
   }
 
   save_changes() {
-    const {data_changes, model} = this
+    const {model} = this
     if (model.traits == null) {
       this._apply_changes()
-    } else if (Object.keys(data_changes).length > 0) {
-      this.data_changes = {}
-      const state = map_items(data_changes, encode_trait)
-      const save = model._last_save += 1
-      // Before the change handlers, which may save or send something. Raises if it can't be sent.
-      model.trigger_event(new WidgetEvent({state, save}))
-      Object.keys(state).forEach((name) => model._saved_in[name] = save)
-      model.apply_traits(state)
+    } else {
+      const unsaved = model._unsaved
+      model._unsaved = {}
+      const state = map_items(unsaved, encode_trait)
+      const changed = model.changed_traits(state)
+      if (changed.length > 0) {
+        const save = model._last_save += 1
+        // Before the change handlers, which may save or send something. Raises if it can't be sent.
+        // Without equal values, which could undo a change from Python that is still on its way.
+        model.trigger_event(new WidgetEvent({state: Object.fromEntries(changed.map((name) => [name, state[name]])), save}))
+        changed.forEach((name) => model._saved_in[name] = save)
+      }
+      model.apply_traits(state, changed)
     }
     this.model.emit_change()
   }
@@ -409,8 +416,10 @@ export class AnyWidgetComponent extends ReactiveESM {
   _change_queued: boolean = false
   _handler_depth: number = 0
   _destroyed: boolean = false
-  // The traits as the widget gets them.
+  // The traits as last saved or received, as the widget gets them, and those it set since.
+  _saved: Record<string, unknown> = {}
   _values: Record<string, unknown> = {}
+  _unsaved: Record<string, unknown> = {}
   // Counts the saves. By trait, the last save and the last update that changed it.
   _last_save: number = 0
   _saved_in: Record<string, number> = {}
@@ -422,7 +431,10 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   override connect_signals(): void {
     super.connect_signals()
+    this._saved = {...this.traits}
     this._values = decode_trait(this.traits)
+    // Bokeh replaces them when the model returns to the page, e.g. in dynamic tabs.
+    this.connect(this.properties.traits.change, () => this.apply_traits(this.traits!))
     Object.keys(this.traits ?? {}).forEach((name) => this.handlers[`change:${name}`] = new Set())
     this.connect(this.change, () => { if (this.traits == null) { this._queue_change() } }) // Else it's the pane's layout.
     this.connect(this.data.change, () => this._queue_change())
@@ -436,10 +448,17 @@ export class AnyWidgetComponent extends ReactiveESM {
     this.trigger_event(this.traits != null ? new WidgetEvent({content: data}, arrays) : new DataEvent(data, arrays))
   }
 
-  apply_traits(state: Record<string, unknown>): void {
-    const changed = Object.keys(state).filter((name) => !new Comparator({no_fail: true}).eq(to_maps(this.traits![name]), to_maps(state[name])))
+  changed_traits(state: Record<string, unknown>): string[] {
+    return Object.keys(state).filter((name) => !new Comparator({no_fail: true}).eq(to_maps(this._saved[name]), to_maps(state[name])))
+  }
+
+  apply_traits(state: Record<string, unknown>, changed: string[] = this.changed_traits(state)): void {
+    // A value that was set without changing it must not hide or undo the update.
+    const edited = this.changed_traits(map_items(this._unsaved, encode_trait))
+    Object.keys(state).filter((name) => !edited.includes(name)).forEach((name) => delete this._unsaved[name])
     // All of them before the first handler. Also those that are equal, as the widget may have edited its copy.
     Object.assign(this.traits!, state)
+    Object.assign(this._saved, state)
     Object.assign(this._values, decode_trait(state))
     changed.forEach((name) => this._changed_by[name] = changed) // The state would keep replaced buffers alive.
     this._handler_depth += 1

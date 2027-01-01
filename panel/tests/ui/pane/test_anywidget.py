@@ -16,7 +16,7 @@ from playwright.sync_api import expect
 
 from panel.io import hold
 from panel.io.state import state
-from panel.layout import Column, Row
+from panel.layout import Column, Row, Tabs
 from panel.pane import AnyWidget
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import TextInput
@@ -1119,6 +1119,93 @@ def test_anywidget_edit_of_an_unsaved_value_is_saved(page):
     wait_until(lambda: widget.data == [6, 4], page)
     # An edit that is dropped by setting the saved value again.
     assert page.evaluate('m.get("data")[0] = 7, m.set("data", [6, 4]), m.save_changes(), m.get("data")') == [6, 4]
+
+
+@pytest.mark.parametrize('rerendered', [False, True])
+def test_anywidget_value_set_without_a_change_does_not_undo_an_update(page, rerendered):
+    widget = Exposed()
+    widget.on_msg(lambda *_: widget.send('done'))
+    pane = serve_exposed(page, widget)
+    page.evaluate('m.set("other", m.get("other"))')
+    if rerendered:
+        widget._esm = widget._esm.replace('ready', 'again')
+        expect(page.get_by_text('again')).to_be_visible()
+    page.evaluate("""() => {
+      window.seen = []
+      m.on("change:other", (model, value) => seen.push([value, m.get("other")]))
+      m.on("msg:custom", (msg) => seen.push(msg))
+    }""")
+    widget.other = 2
+    widget.send('updated')
+    page.wait_for_function('seen.includes("updated")')
+    page.evaluate('m.set("value", 1); m.save_changes(); m.send("commit")')
+    page.wait_for_function('seen.includes("done")')
+    assert page.evaluate('seen') == [[2, 2], 'updated', 'done']
+    assert (widget.value, widget.other, pane.component.other) == (1, 2, 2)
+
+
+def test_anywidget_edit_survives_an_update_until_it_is_saved(page):
+    widget = Exposed()
+    serve_exposed(page, widget)
+    page.evaluate('m.on("msg:custom", (msg) => { window.reply = msg }); m.set("other", 5)')
+    with widget.hold_sync():
+        widget.value = 1
+        widget.other = 2
+    widget.send('updated')
+    page.wait_for_function('window.reply === "updated"')
+    assert page.evaluate('[m.get("value"), m.get("other")]') == [1, 5]
+    page.evaluate('m.save_changes()')
+    wait_until(lambda: widget.other == 5, page)
+
+
+def test_anywidget_saves_only_what_changed(page):
+    widget, msgs, states = Exposed(), [], []
+    set_state = widget.set_state
+    widget.set_state = lambda state: (states.append(state), set_state(state))
+    widget.on_msg(lambda _, msg, buffers: msgs.append(msg))
+    serve_exposed(page, widget)
+    # Python may have changed the other trait without the page knowing yet.
+    page.evaluate("""() => {
+      m.set("other", 0)
+      m.save_changes()
+      m.set("value", 1)
+      m.set("other", 0)
+      m.save_changes()
+      m.send("done")
+    }""")
+    wait_until(lambda: msgs == ['done'], page)
+    assert states == [{'value': 1}]
+
+
+@pytest.mark.parametrize('value', [2, 0])
+def test_anywidget_changed_while_its_dynamic_tab_is_hidden(page, value):
+    class Tracked(Counter):
+        _esm = COUNTER.replace('export default { render }', """
+        export default {
+          initialize({ model }) {
+            window.seen = []
+            model.on("change:value", () => seen.push(model.get("value")))
+          },
+          render
+        }""")
+
+    widget = Tracked()
+    tabs = Tabs(('Counter', AnyWidget(widget)), ('Other', 'elsewhere'), dynamic=True)
+    serve_component(page, tabs)
+    counter = page.locator('.counter')
+    counter.click()
+    expect(counter).to_have_text('count is 1')
+    wait_until(lambda: widget.value == 1, page)
+    page.get_by_text('Other', exact=True).click()
+    expect(page.get_by_text('elsewhere')).to_be_visible()
+    expect(counter).to_have_count(0)
+    widget.value = value
+    page.get_by_text('Counter', exact=True).click()
+    expect(counter).to_have_text(f'count is {value}')
+    assert page.evaluate('seen') == [1, value]
+    counter.click()
+    wait_until(lambda: widget.value == value + 1, page)
+    expect(counter).to_have_text(f'count is {value + 1}')
 
 
 def test_anywidget_equal_python_assignment_needs_send_state(page):
