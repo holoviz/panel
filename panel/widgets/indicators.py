@@ -1220,7 +1220,7 @@ class Trend(SyncableData, Indicator):
         processed = ColumnDataSource.from_df(self.data)
         if (
             self.plot_x in getattr(self.data, 'columns', []) and
-            np.issubdtype(self.data[self.plot_x].dtype, np.datetime64)
+            getattr(self.data[self.plot_x].dtype, 'kind', None) == 'M'
         ):
             x_ns = self.data[self.plot_x].astype(np.int64).to_numpy()
             diffs = np.diff(x_ns)
@@ -1237,6 +1237,12 @@ class Trend(SyncableData, Indicator):
         self._processed, self._data = self._get_data()
         props['source'] = ColumnDataSource(data=self._data)
         return props
+
+    @param.depends('plot_x', watch=True)
+    def _update_plot_x(self):
+        # Datetime columns of a DataFrame are only normalized for plot_x
+        if not isinstance(self.data, dict):
+            self._sync_cds()
 
     @param.depends('plot_y', watch=True)
     def _trigger_auto_values(self):

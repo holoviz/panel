@@ -2,6 +2,7 @@ import random
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from panel import (
     Column, Param, Row, WidgetBox, state,
@@ -77,6 +78,22 @@ def test_trend_datetime_duplicate_and_empty(document, comm):
     trend = Trend(data=empty, plot_x="Date", plot_y="Sales")
     model = trend.get_root(document, comm)
     assert len(model.source.data["Date"]) == 0
+
+
+@pytest.mark.parametrize("tz", [None, "UTC"])
+def test_trend_switch_plot_x_to_datetime(document, comm, tz):
+    data = pd.DataFrame({
+        "x": [0, 1, 2],
+        "Date": pd.date_range("2020-01-01", periods=3, freq="D", tz=tz),
+        "y": [100, 120, 150],
+    })
+    trend = Trend(data=data)
+    model = trend.get_root(document, comm)
+
+    trend.plot_x = "Date"
+
+    assert model.plot_x == "Date"
+    np.testing.assert_array_equal(model.source.data["Date"], [0.0, 1.0, 2.0])
 
 
 def test_trend_auto_value_stream(document, comm):
