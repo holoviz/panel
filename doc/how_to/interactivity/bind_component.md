@@ -82,10 +82,10 @@ In this way we can update both the current `object` and the `styles` **Parameter
 In some cases it may be tempting to use `watch=True` when calling `pn.bind` to update a component:
 
 ```python
-pn.bind(update_value, select, slider, watch=True)
+pn.bind(object_creator, select, slider, watch=True)
 ```
 
-However, this pattern recreates the object whenever the inputs change and is generally considered an anti-pattern.
+However, `watch=True` calls the function when the inputs change and discards its return value. Use it for side effects, not to display the result.
 
 A better approach is to assign the bound function directly to the component parameter that should update:
 

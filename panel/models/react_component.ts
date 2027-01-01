@@ -869,7 +869,7 @@ function react_model_proxy(view: ReactComponentView, libs: ReactLibs, Child: any
           React.useEffect(() => {
             // Compares against the latest state, not the closure's initial
             // one, and catches lists that only shrank.
-            const cb = () => {
+            const update = () => {
               const current_models = unique_models(data_model.attributes[child])
               set_children((previous: any[]) => {
                 if (previous.length === current_models.length &&
@@ -880,6 +880,15 @@ function react_model_proxy(view: ReactComponentView, libs: ReactLibs, Child: any
                   React.createElement(Child, {parent: target, name: child, key: model.id, id: model.id, model})
                 ))
               })
+            }
+            const cb = () => {
+              // Commit replacements before the cleanup timer can remove the old views.
+              const flush = libs.flushSync ?? libs.react_dom?.flushSync
+              if (target._scheduled_removals.length > 0 && flush != null) {
+                flush(update)
+              } else {
+                update()
+              }
             }
             target.on_child_render(child, cb)
             return () => target.remove_on_child_render(child, cb)

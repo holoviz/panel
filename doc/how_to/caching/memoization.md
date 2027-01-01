@@ -13,6 +13,8 @@ If you've ever used the Python `@lru_cache` decorator, you will be familiar with
 The `pn.cache` decorator can easily be combined with the different Panel APIs, including `pn.bind` and `pn.depends`, providing a powerful way to speed up your applications.
 
 ```python
+import panel as pn
+
 @pn.cache(max_items=10, policy='LRU')
 def load_data(path):
     return ... # Load some data
@@ -181,11 +183,11 @@ def process(df):
 def load_data(path):
     return pd.read_csv(path)
 
-df = load_data('data.csv')
+df = load_data(DATASETS['Penguins'])
 df['new'] = 1        # this column is now in the cached result
 ```
 
-Treat cached results as read-only, and copy them if you need to modify them, e.g. `load_data('data.csv').copy()`.
+Treat cached results as read-only, and copy them if you need to modify them, e.g. `load_data(DATASETS['Penguins']).copy()`.
 
 ## Related Resources
 
