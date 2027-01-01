@@ -210,6 +210,30 @@ def test_viewable_design_and_loading_watchers():
     assert isinstance(md._design, Bootstrap)
 
 
+def test_viewable_design_string_init_and_update():
+    from panel.theme import Bootstrap, Material, Native
+    from panel.widgets import FileInput
+
+    widget = FileInput(design='material')
+    assert isinstance(widget._design, Material)
+
+    widget.design = 'Bootstrap'
+    assert isinstance(widget._design, Bootstrap)
+
+    widget.design = None
+    assert isinstance(widget._design, Native)
+
+    explicit_cls = FileInput(design=Material)
+    assert isinstance(explicit_cls._design, Material)
+
+    explicit_instance = FileInput(design=Material(theme='dark'))
+    assert isinstance(explicit_instance._design, Material)
+    assert type(explicit_instance._design.theme).__name__ == 'MaterialDarkTheme'
+
+    with pytest.raises(ValueError, match="Design 'nonexistent' was not recognized"):
+        FileInput(design='nonexistent')
+
+
 @pytest.fixture
 def preprocess_hooks_active(monkeypatch):
     # Make every default preprocessing hook consider walking the tree

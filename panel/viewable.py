@@ -1048,14 +1048,15 @@ class Viewable(Renderable, Layoutable, ServableMixin):
         document_designs[doc] = design
 
     def _update_design(self, explicit=True):
-        from .theme import Design
+        from .theme import Design, resolve_design
         from .theme.native import Native
         if isinstance(self.design, Design):
             self._design = self.design
         elif self.design is None:
             self._design = self._instantiate_design(Native, config.theme) if explicit else None
         else:
-            self._design = self._instantiate_design(self.design, config.theme)
+            design = resolve_design(self.design)
+            self._design = self._instantiate_design(design, config.theme)
 
     def _update_loading(self, *_) -> None:
         if self.loading:
