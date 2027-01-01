@@ -165,6 +165,9 @@ examples/reference/panes/calculator.tcss
 app_panel.py
 app_streamlit.py
 
+# Benchmarks
+.asv/
+
 # pixi
 .pixi
 pixi.lock

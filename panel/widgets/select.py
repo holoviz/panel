@@ -177,7 +177,7 @@ class Select(SingleSelectBase):
 
     :Example:
 
-    >>> Select(name='Study', options=['Biology', 'Chemistry', 'Physics'])
+    >>> Select(label='Study', options=['Biology', 'Chemistry', 'Physics'])
     """
 
     description = param.String(default=None, doc="""
@@ -429,6 +429,15 @@ class NestedSelect(CompositeWidget):
         super().__init__(**params)
         self._update_widgets()
 
+    def _get_level_key(self, i):
+        """
+        The key of level i in the value dictionary.
+        """
+        level = self._levels[i]
+        if isinstance(level, dict):
+            return level.get("name", i)
+        return level
+
     def _gather_values_from_widgets(self, up_to_i=None):
         """
         Gather values from all the select widgets to update the class' value.
@@ -437,11 +446,7 @@ class NestedSelect(CompositeWidget):
         for i, select in enumerate(self._widgets):
             if up_to_i is not None and i >= up_to_i:
                 break
-            level = self._levels[i]
-            if isinstance(level, dict):
-                name = level.get("name", i)
-            else:
-                name = level
+            name = self._get_level_key(i)
             values[name] = select.value if select.options else None
 
         return values
@@ -565,11 +570,8 @@ class NestedSelect(CompositeWidget):
         elif name is None:
             # get by index
             value = list(values.values())[i] if i < len(values) else None
-        elif isinstance(self._levels[0], int):
-            # get by levels keys, which are enumerations
-            value = values.get(i)
         else:
-            # get by levels keys, which are strings
+            # get by levels keys
             value = values.get(name)
 
         if options_iterable and options and value not in options:
@@ -691,9 +693,13 @@ class NestedSelect(CompositeWidget):
                         curr_options = list(options.keys())
                     else:
                         curr_options = options
+                    # values keyed by the widget label are accepted too
+                    key = self._get_level_key(i)
+                    if set_values is not None and key not in set_values:
+                        key = curr_select.label
                     curr_value = self._lookup_value(
                         i, curr_options, set_values,
-                        name=curr_select.label, error=True
+                        name=key, error=True
                     )
 
                     with param.discard_events(self):
@@ -725,7 +731,7 @@ class ColorMap(SingleSelectBase):
 
     :Example:
 
-    >>> ColorMap(name='Reds', options={'Reds': ['white', 'red'], 'Blues': ['#ffffff', '#0000ff']})
+    >>> ColorMap(label='Reds', options={'Reds': ['white', 'red'], 'Blues': ['#ffffff', '#0000ff']})
     """
 
     options = param.Dict(default={}, doc="""
@@ -750,10 +756,11 @@ class ColorMap(SingleSelectBase):
 
     def __init__(self, **params):
         super().__init__(**params)
-        # Apply an explicit value or name in the same batch before choosing a fallback.
-        self._internal_callbacks.append(self.param.watch(self._sync_options, 'options'))
+        # Let an explicit selection in the same update take precedence.
+        self._internal_callbacks.append(self.param.watch(self._sync_options, 'options', precedence=1))
 
     def clone(self, *objects: t.Any, **params: t.Any) -> Self:
+        # The value and its name must not be inherited separately.
         if 'value' in params:
             params.setdefault('value_name', None)
         elif 'options' in params:
@@ -761,27 +768,28 @@ class ColorMap(SingleSelectBase):
             params.setdefault('value_name', self._selected_name(params['options']))
         return super().clone(*objects, **params)
 
-    def _selected_name(self, options):
-        try:
-            index = indexOf(self.value, options.values())
-        except ValueError:
-            return self.value_name if self.value_name in options else next(iter(options), None)
-        return list(options)[index]
-
-    def _sync_options(self, event):
-        name = self._selected_name(self.options)
-        self.param.update(value_name=name, value=self.options.get(name))
-
     @param.depends('value_name', watch=True, on_init=True)
     def _sync_value_name(self):
-        if self.value_name in self.options:
+        if self.value_name and self.value_name in self.options:
             self.value = self.options[self.value_name]
 
     @param.depends('value', watch=True, on_init=True)
     def _sync_value(self):
-        if self.value is not None:
+        if self.value and self.options.get(self.value_name) is not self.value:
             idx = indexOf(self.value, self.values)
             self.value_name = self.labels[idx]
+
+    def _selected_name(self, options):
+        if self.value_name in options:
+            return self.value_name
+        try:
+            return list(options)[indexOf(self.value, list(options.values()))]
+        except ValueError:
+            return next(iter(options), None)
+
+    def _sync_options(self, event):
+        name = self._selected_name(self.options)
+        self.param.update(value_name=name, value=self.options.get(name))
 
     def _process_param_change(self, params):
         if 'options' in params:
@@ -797,7 +805,7 @@ class ColorMap(SingleSelectBase):
                     ]
                 options.append((name, cmap))
             params['options'] = options
-        if 'options' in params or 'value' in params or 'value_name' in params:
+        if 'value_name' in params or 'value' in params or ('options' in params and not self.options):
             params['value'] = self.value_name or ''
         return {
             self._property_mapping.get(p, p): v for p, v in params.items()
@@ -882,7 +890,7 @@ class MultiSelect(_MultiSelectBase):
     :Example:
 
     >>> MultiSelect(
-    ...     name='Frameworks', value=['Bokeh', 'Panel'],
+    ...     label='Frameworks', value=['Bokeh', 'Panel'],
     ...     options=['Bokeh', 'Dash', 'Panel', 'Streamlit', 'Voila'], size=8
     ... )
     """
@@ -957,7 +965,7 @@ class MultiChoice(_MultiSelectBase):
     :Example:
 
     >>> MultiChoice(
-    ...     name='Favourites', value=['Panel', 'hvPlot'],
+    ...     label='Favourites', value=['Panel', 'hvPlot'],
     ...     options=['Panel', 'hvPlot', 'HoloViews', 'GeoViews', 'Datashader', 'Param', 'Colorcet'],
     ...     max_items=2
     ... )
@@ -1007,7 +1015,7 @@ class AutocompleteInput(SingleSelectBase):
     :Example:
 
     >>> AutocompleteInput(
-    ...     name='Study', options=['Biology', 'Chemistry', 'Physics'],
+    ...     label='Study', options=['Biology', 'Chemistry', 'Physics'],
     ...     placeholder='Write your study here ...'
     ... )
     """
@@ -1088,16 +1096,21 @@ class _RadioGroupBase(SingleSelectBase):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super(SingleSelectBase, self)._process_param_change(params)
-        if 'labels' in props:
-            props['labels'] = self.labels
-            props.setdefault('active', self.value)
+        values = self.values
         if 'active' in props:
-            try:
-                props['active'] = indexOf(props['active'], self.values)
-            except ValueError:
+            value = props['active']
+            if value in values:
+                props['active'] = indexOf(value, values)
+            else:
                 if self.value is not None:
                     self.value = None
                 props['active'] = None
+
+        if 'labels' in props:
+            props['labels'] = self.labels
+            value = self.value
+            if not isIn(value, values):
+                self.value = None
         return props
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
@@ -1135,7 +1148,7 @@ class RadioButtonGroup(_RadioGroupBase, _ButtonBase, TooltipMixin):
     :Example:
 
     >>> RadioButtonGroup(
-    ...     name='Plotting library', options=['Matplotlib', 'Bokeh', 'Plotly'],
+    ...     label='Plotting library', options=['Matplotlib', 'Bokeh', 'Plotly'],
     ...     color='success'
     ... )
     """
@@ -1172,7 +1185,7 @@ class RadioBoxGroup(_RadioGroupBase):
     :Example:
 
     >>> RadioBoxGroup(
-    ...     name='Sponsor', options=['Anaconda', 'Blackstone'], inline=True
+    ...     label='Sponsor', options=['Anaconda', 'Blackstone'], inline=True
     ... )
     """
 
@@ -1238,7 +1251,7 @@ class CheckButtonGroup(_CheckGroupBase, _ButtonBase, TooltipMixin):
     :Example:
 
     >>> CheckButtonGroup(
-    ...     name='Regression Models', value=['Lasso', 'Ridge'],
+    ...     label='Regression Models', value=['Lasso', 'Ridge'],
     ...     options=['Lasso', 'Linear', 'Ridge', 'Polynomial']
     ... )
     """
@@ -1273,7 +1286,7 @@ class CheckBoxGroup(_CheckGroupBase):
     :Example:
 
     >>> CheckBoxGroup(
-    ...     name='Fruits', value=['Apple', 'Pear'], options=['Apple', 'Banana', 'Pear', 'Strawberry'],
+    ...     label='Fruits', value=['Apple', 'Pear'], options=['Apple', 'Banana', 'Pear', 'Strawberry'],
     ...     inline=True
     ... )
     """
@@ -1371,7 +1384,7 @@ class CrossSelector(CompositeWidget, MultiSelect):
     :Example:
 
     >>> CrossSelector(
-    ...     name='Fruits', value=['Apple', 'Pear'],
+    ...     label='Fruits', value=['Apple', 'Pear'],
     ...     options=['Apple', 'Banana', 'Pear', 'Strawberry']
     ... )
     """

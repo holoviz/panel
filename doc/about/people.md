@@ -14,7 +14,7 @@ Philipp Rudiger (@philippfr)
 
 ## Steering Committee
 
-The Panel project is governed by the [HoloViz steering committee](https://github.com/holoviz/holoviz/blob/main/doc/governance/org-docs/STEERING-COMMITTEE.md).
+The Panel project is governed by the [HoloViz steering committee](https://github.com/holoviz/holoviz/blob/main/doc/about/governance/org-docs/STEERING-COMMITTEE.md).
 
 ## CoC Subcommittee
 
