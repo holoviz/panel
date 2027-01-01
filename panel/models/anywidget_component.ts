@@ -288,8 +288,10 @@ export class AnyWidgetComponentView extends ReactiveESMView {
 
   override remove(): void {
     super.remove()
+    // A view that never started to render leaves the messages to its replacement.
+    const started = this._rendering !== null && !this._controller?.signal.aborted
     this._teardown_render()
-    if (this.model._early_views !== null) {
+    if (started || this.model._early_views !== null) {
       this.model.release(this)
     }
   }
@@ -304,8 +306,10 @@ export class AnyWidgetComponentView extends ReactiveESMView {
     const watchers = changed.flatMap((child) => this.model._esm_watchers.get(child) ?? [])
     watchers.filter(({view}) => view === this).forEach(({orig}) => void (async () => orig())())
     // Renders share the container, so they must not overlap.
+    const controller = this._controller
     await this._rendering?.catch(() => {})
-    if (changed.some((child) => this.accessed_children.includes(child))) {
+    // A render that started in the meantime already has the new children.
+    if (controller === this._controller && changed.some((child) => this.accessed_children.includes(child))) {
       this._teardown_render()
       this._stale_children = true
       await super._update_children_pass()

@@ -7,7 +7,7 @@ from bokeh.models import Button as BkButton, CustomJS
 from playwright.sync_api import expect
 
 from panel.custom import AnyWidgetComponent, Child
-from panel.layout import Column, Row
+from panel.layout import Column, Row, Tabs
 from panel.pane import Bokeh, Markdown
 from panel.tests.util import serve_component, wait_until
 
@@ -1242,6 +1242,96 @@ def test_anywidget_early_messages_reach_every_initial_view(page):
     ]
 
 
+class PendingRenderWidget(AnyWidgetComponent):
+    hold = param.Selector(default="render", objects=["render", "initialize"])
+
+    _esm = """
+    export default {
+      async initialize({ model }) {
+        window.__log = []
+        window.__resume = []
+        model.on("msg:custom", (msg) => window.__log.push(`initialize ${msg}`))
+        if (model.get("hold") === "initialize") {
+          await new Promise((resolve) => { window.__start = resolve })
+        }
+      },
+      async render({ view, model }) {
+        const i = window.__resume.length
+        window.__view = view
+        model.on("msg:custom", (msg) => window.__log.push(`render ${i} ${msg}`))
+        await new Promise((resolve) => window.__resume.push(resolve))
+      },
+    }
+    """
+
+
+def test_anywidget_view_removed_during_first_render_is_not_replayed(page):
+    comp = PendingRenderWidget()
+    tabs = Tabs(("widget", comp), ("other", Markdown("other")), dynamic=True)
+    serve_component(page, tabs, wait=False)
+    page.wait_for_function("window.__resume?.length === 1")
+    comp.send("early")
+    page.wait_for_function("window.__log.includes('render 0 early')")
+
+    tabs.active = 1
+    page.wait_for_function("window.__view.is_destroyed")
+    page.evaluate("window.__resume[0]()")
+    tabs.active = 0
+    page.wait_for_function("window.__resume.length === 2")
+    comp.send("late")
+    page.wait_for_function("window.__log.includes('render 1 late')")
+    assert page.evaluate("window.__log") == [
+        "initialize early", "render 0 early", "initialize late", "render 1 late",
+    ]
+
+
+def test_anywidget_view_removed_before_first_render_keeps_early_messages(page):
+    comp = PendingRenderWidget(hold="initialize")
+    tabs = Tabs(("widget", comp), ("other", Markdown("other")), dynamic=True)
+    serve_component(page, tabs, wait=False)
+    page.wait_for_function("window.__start !== undefined")
+    comp.send("early")
+    page.wait_for_function("window.__log.includes('initialize early')")
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    page.evaluate("(id) => { window.__model = Bokeh.documents[0].get_model_by_id(id) }", model_id)
+
+    tabs.active = 1
+    page.wait_for_function("window.__model._event_views.size === 0")
+    page.evaluate("window.__start()")
+    tabs.active = 0
+    page.wait_for_function("window.__log.includes('render 0 early')")
+
+
+def test_anywidget_removed_pending_view_keeps_messages_for_other_view(page):
+    class SlowViewsWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          async render({ model }) {
+            window.__resume ??= []
+            window.__log ??= []
+            const i = window.__resume.length
+            await new Promise((resolve) => window.__resume.push(resolve))
+            model.on("msg:custom", (msg) => window.__log.push(`${i} ${msg}`))
+          },
+        }
+        """
+
+    comp = SlowViewsWidget()
+    layout = Row(Column(comp), Column(comp))
+    serve_component(page, layout, wait=False)
+    page.wait_for_function("window.__resume?.length === 2")
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    page.evaluate("(id) => { window.__model = Bokeh.documents[0].get_model_by_id(id) }", model_id)
+    comp.send("early")
+    page.wait_for_function("window.__model._pending_msgs.length === 1")
+
+    layout[0] = Markdown("gone")
+    page.wait_for_function("window.__model._event_views.size === 1")
+    page.evaluate("window.__resume.forEach((resolve) => resolve())")
+    page.wait_for_function("window.__model._pending_msgs === null")
+    assert page.evaluate("window.__log.map((entry) => entry.slice(2))") == ["early"]
+
+
 @pytest.mark.parametrize("failure", ["async", "sync"])
 @pytest.mark.parametrize("hook", ["initialize", "render"])
 def test_anywidget_failed_hook_is_disposed(page, hook, failure):
@@ -1578,6 +1668,79 @@ def test_anywidget_old_module_stays_down_during_reload(page, trigger):
         "old render", "old abort", "new initialize", "new initialize early", "new render", "new render early",
         "new initialize late", "new render late",
     ]
+
+
+class ChildSwapWidget(AnyWidgetComponent):
+    child = Child()
+
+    _esm = """
+    export default {
+      async render({ view, model, el, signal, experimental }) {
+        window.__view = view
+        window.__signals ??= []
+        window.__settle ??= []
+        window.__signals.push(signal)
+        el.append(model.get_child("child"))
+        if (window.__signals.length === 1) {
+          await new Promise((resolve, reject) => window.__settle.push(resolve, reject))
+          if (signal.aborted) { return }
+        }
+        await experimental.invoke("start")
+        el.append(document.createElement("h1"))
+      },
+    }
+    """
+
+    def __init__(self, **params):
+        super().__init__(**params)
+        self.calls = 0
+
+    @mark_command
+    def start(self, msg, buffers):
+        self.calls += 1
+        return msg, []
+
+
+def swap_child_during_render(page, comp):
+    serve_component(page, comp, wait=False)
+    page.wait_for_function("window.__settle?.length === 2")
+    comp.child = "second"
+    page.wait_for_function("""() => {
+      const view = window.__view
+      return view.child_views[0]?.model.text.includes("second") && view._changed_children.length === 0
+    }""")
+
+
+@pytest.mark.parametrize("settle", ["resolve", "reject"])
+def test_anywidget_old_child_update_keeps_reloaded_render(page, settle):
+    comp = ChildSwapWidget(child="first")
+    swap_child_during_render(page, comp)
+    page.evaluate("""(esm) => {
+      window.__update = window.__view._update_children_chain
+      window.__view.model.esm = esm
+    }""", ChildSwapWidget._esm + "// reloaded")
+    expect(page.locator("h1")).to_have_count(1)
+    expect(page.locator(".markdown")).to_have_text("second")
+
+    page.evaluate("""async (i) => {
+      window.__settle[i](new Error("too late"))
+      await window.__update
+    }""", ["resolve", "reject"].index(settle))
+    # A further render would have started by now and been counted here.
+    assert page.evaluate("""() => new Promise((resolve) => {
+      setTimeout(() => resolve(window.__signals.map((signal) => signal.aborted)))
+    })""") == [True, False]
+    expect(page.locator(".markdown")).to_have_text("second")
+    assert comp.calls == 1
+
+
+def test_anywidget_child_update_recovers_from_failed_render(page):
+    comp = ChildSwapWidget(child="first")
+    swap_child_during_render(page, comp)
+    page.evaluate("window.__settle[1](new Error('failed'))")
+    expect(page.locator("h1")).to_have_count(1)
+    expect(page.locator(".markdown")).to_have_text("second")
+    assert page.evaluate("window.__signals.map((signal) => signal.aborted)") == [True, False]
 
 
 def test_anywidget_slow_import_does_not_replace_a_newer_module(page):
