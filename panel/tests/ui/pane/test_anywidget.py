@@ -14,6 +14,7 @@ traitlets = pytest.importorskip('traitlets')
 
 from playwright.sync_api import expect
 
+from panel.io import hold
 from panel.io.state import state
 from panel.layout import Column, Row
 from panel.pane import AnyWidget
@@ -884,6 +885,85 @@ def test_anywidget_nested_save_notifies_once(page, name):
     assert page.evaluate('seen') == [first, second]
 
 
+@pytest.mark.parametrize('source', ['browser', 'python'])
+@pytest.mark.parametrize('name', ['other', 'value'])
+def test_anywidget_nested_save_notifies_each_trait_once(page, source, name):
+    widget, msgs = Exposed(), []
+    widget.on_msg(lambda _, msg, buffers: msgs.append(msg))
+    serve_exposed(page, widget)
+    page.evaluate("""(name) => {
+      m.on(`change:${name}`, () => { m.set("value", 20); m.save_changes() })
+      m.on("change:value", () => m.send(m.get("value")))
+      m.on("change", () => m.send("done"))
+    }""", name)
+    if source == 'browser':
+        page.evaluate('m.set("other", 1); m.set("value", 2); m.save_changes()')
+    else:
+        with widget.hold_sync():
+            widget.other = 1
+            widget.value = 2
+    wait_until(lambda: 'done' in msgs, page)
+    assert msgs == [20, 'done']
+    assert (widget.other, widget.value) == (1, 20)
+
+
+def test_anywidget_change_event_is_only_for_traits(page):
+    widget = Exposed()
+    pane = serve_exposed(page, widget)
+    page.evaluate("""() => {
+      window.seen = []
+      m.on("change", () => seen.push(m.get("value")))
+      m.on("msg:custom", (msg) => seen.push(msg))
+    }""")
+    pane.width = 280
+    page.wait_for_function('m.model.width === 280')
+    widget.send('resized')
+    page.wait_for_function('seen.includes("resized")')
+    assert page.evaluate('seen') == ['resized']
+
+
+def test_anywidget_change_event_precedes_later_messages(page):
+    widget = Exposed()
+
+    def on_msg(*_):
+        with hold():
+            for i in (1, 2):
+                widget.value = i
+                widget.send(f'sent {i}')
+
+    widget.on_msg(on_msg)
+    serve_exposed(page, widget)
+    page.evaluate("""() => {
+      window.seen = []
+      m.on("change", () => seen.push(m.get("value")))
+      m.on("msg:custom", (msg) => seen.push(msg))
+      m.send("start")
+    }""")
+    page.wait_for_function('seen.includes("sent 2")')
+    assert page.evaluate('seen') == [1, 'sent 1', 2, 'sent 2']
+
+
+def test_anywidget_arrays_are_not_converted_to_entries(page):
+    class Items(Exposed):
+        data = traitlets.List([1, 2]).tag(sync=True)
+
+    widget = Items()
+    serve_exposed(page, widget)
+    assert page.evaluate("""() => {
+      const { entries } = Object
+      let arrays = 0
+      Object.entries = (value) => { arrays += Array.isArray(value); return entries(value) }
+      try {
+        m.set("data", [3, [4]])
+        m.save_changes()
+      } finally {
+        Object.entries = entries
+      }
+      return [arrays, m.get("data")]
+    }""") == [0, [3, [4]]]
+    wait_until(lambda: widget.data == [3, [4]], page)
+
+
 def test_anywidget_values_equal_only_in_python(page):
     np = pytest.importorskip('numpy')
 
@@ -1010,6 +1090,45 @@ def test_anywidget_first_event_of_a_replaced_widget(page, first):
     else:
         page.evaluate('m.send("hi")')
         wait_until(lambda: msgs == ['hi'], page)
+
+
+def test_anywidget_replacement_gets_messages_once_it_is_ready(page, context):
+    class Loader(anywidget.AnyWidget):
+        _esm = """
+        export default {
+          render({ model }) {
+            window.seen = []
+            model.on("msg:custom", (msg) => seen.push([msg, model.get("value")]))
+            model.send("ready")
+          }
+        }
+        """
+        value = traitlets.Int(0).tag(sync=True)
+
+    old, new, ready = Exposed(), Loader(), []
+    pane = AnyWidget(old)
+
+    def replace(*_):
+        pane.object = new
+        # The other page doesn't show the new widget yet.
+        new.value = 1
+
+    def on_ready(*_):
+        ready.append(1)
+        if len(ready) == 2:
+            new.send('load')
+
+    old.on_msg(replace)
+    new.on_msg(on_ready)
+    _, port = serve_component(page, pane)
+    other = context.new_page()
+    other.goto(f'http://localhost:{port}')
+    for p in (page, other):
+        p.wait_for_function('window.m != null')
+    page.evaluate('m.send("replace")')
+    for p in (page, other):
+        p.wait_for_function('window.seen?.length > 0')
+        assert p.evaluate('seen') == [['load', 1]]
 
 
 def test_anywidget_traits_and_keys_named_constructor(page):

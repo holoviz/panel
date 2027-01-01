@@ -32,8 +32,8 @@ function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
 }
 
 function map_items(value: any, convert: (item: any) => any, collect: (entries: [string, any][]) => any = Object.fromEntries): any {
-  const entries = Object.entries(value).filter(([, item]) => item !== undefined)
-  return Array.isArray(value) ? value.map((item) => convert(item)) : collect(entries.map(([k, v]) => [k, convert(v)]))
+  const entries = () => Object.entries(value).filter(([, item]) => item !== undefined)
+  return Array.isArray(value) ? value.map((item) => convert(item)) : collect(entries().map(([k, v]) => [k, convert(v)]))
 }
 
 // By prototype, as Bokeh takes an object with a "constructor" key for an instance of some class.
@@ -160,11 +160,7 @@ class AnyWidgetModelAdapter {
   }
 
   set(name: string, value: any) {
-    if (this.model.traits != null) {
-      if (name in this.model.traits) {
-        this.data_changes = {...this.data_changes, [name]: value}
-      }
-    } else if (name.split(".")[0] in this.model.data.attributes) {
+    if (this.model.traits != null ? name in this.model.traits : name.split(".")[0] in this.model.data.attributes) {
       this.data_changes = {...this.data_changes, [name]: value}
     } else if (name in this.model.attributes) {
       this.model_changes = {...this.model_changes, [name]: value}
@@ -415,9 +411,10 @@ export class AnyWidgetComponent extends ReactiveESM {
   _destroyed: boolean = false
   // The traits as the widget gets them.
   _values: Record<string, unknown> = {}
-  // Counts the saves, and has the last one of each trait.
+  // Counts the saves. By trait, the last save and the last update that changed it.
   _last_save: number = 0
   _saved_in: Record<string, number> = {}
+  _changed_by: Record<string, unknown> = {}
 
   constructor(attrs?: Partial<AnyWidgetComponent.Attrs>) {
     super(attrs)
@@ -427,7 +424,7 @@ export class AnyWidgetComponent extends ReactiveESM {
     super.connect_signals()
     this._values = decode_trait(this.traits)
     Object.keys(this.traits ?? {}).forEach((name) => this.handlers[`change:${name}`] = new Set())
-    this.connect(this.change, () => this._queue_change())
+    this.connect(this.change, () => { if (this.traits == null) { this._queue_change() } }) // Else it's the pane's layout.
     this.connect(this.data.change, () => this._queue_change())
   }
 
@@ -444,11 +441,14 @@ export class AnyWidgetComponent extends ReactiveESM {
     // All of them before the first handler. Also those that are equal, as the widget may have edited its copy.
     Object.assign(this.traits!, state)
     Object.assign(this._values, decode_trait(state))
+    changed.forEach((name) => this._changed_by[name] = state)
     this._handler_depth += 1
     try {
       for (const name of changed) {
         this._queue_change()
         for (const {cb, model} of [...this.handlers[`change:${name}`]]) {
+          // A handler that saved the trait again has notified all of them.
+          if (this._changed_by[name] !== state) { break }
           // Widgets written for Jupyter can rely on the arguments Backbone passes.
           const value = model!.get(name)
           cb(Object.assign(Object.create(model!), {changed: {[name]: value}}), value)
@@ -463,8 +463,8 @@ export class AnyWidgetComponent extends ReactiveESM {
     const {data, buffers} = event as any
     if (this.traits != null && "state" in data) {
       // Python has yet to handle, and if needed correct, what was saved after that.
-      const current = Object.entries(data.state).filter(([name]) => !(this._saved_in[name] > data.save))
-      this.apply_traits(Object.fromEntries(current))
+      this.apply_traits(Object.fromEntries(Object.entries(data.state).filter(([name]) => !(this._saved_in[name] > data.save))))
+      this.emit_change()
       return
     }
     const content = this.traits != null ? data.content : data
