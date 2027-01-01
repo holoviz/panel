@@ -277,6 +277,13 @@ def test_vega_pane(document, comm, example):
     assert pane._models == {}
 
 
+@pytest.mark.parametrize('schema', [{}, {'$schema': 'https://example.com/other.json'}])
+def test_vega_pane_dict_without_vega_schema_error(schema):
+    spec = {k: v for k, v in vega_example.items() if k != '$schema'}
+    with pytest.raises(ValueError, match=r"'\$schema'.*vega-lite"):
+        Vega(dict(spec, **schema))
+
+
 def test_vega_geometry_data(document, comm):
     pane = pn.panel(gdf_example)
 

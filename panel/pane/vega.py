@@ -279,6 +279,15 @@ class Vega(ModelPane):
             return
         self.selection = type('Selection', (param.Parameterized,), params)()
 
+    def _type_error(self, object):
+        if isinstance(object, dict):
+            raise ValueError(
+                f"{type(self).__name__} pane requires a dictionary to declare a "
+                "Vega or Vega-Lite '$schema', e.g. "
+                "{'$schema': 'https://vega.github.io/schema/vega-lite/v6.json', ...}."
+            )
+        super()._type_error(object)
+
     @classmethod
     def is_altair(cls, obj):
         if 'altair' in sys.modules:
