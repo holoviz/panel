@@ -1582,10 +1582,25 @@ class BaseTable(ReactiveData, Widget):
                         )
                     patch_ind, value = sv
                     data_ind = patch_ind
-                    if isinstance(patch_ind, slice):
-                        data_ind = range(patch_ind.start, patch_ind.stop, patch_ind.step or 1)
+                    is_slice = isinstance(patch_ind, slice)
+                    positions = None
+                    if is_slice:
+                        if as_index and patch_ind.start is not None and patch_ind.stop is not None:
+                            data_ind = range(patch_ind.start, patch_ind.stop, patch_ind.step or 1)
+                        else:
+                            data_ind = range(*patch_ind.indices(len(self.value)))
                     if as_index:
-                        if not isinstance(data_ind, range):
+                        if is_slice:
+                            positions = []
+                            for ind in data_ind:
+                                pos = self.value.index.get_loc(ind)
+                                if not isinstance(pos, int):
+                                    raise ValueError(
+                                        'Patching a table with duplicate index values is not supported. '
+                                        f'Found this duplicate index: {ind!r}'
+                                    )
+                                positions.append(pos)
+                        else:
                             patch_ind = self.value.index.get_loc(patch_ind)
                             if not isinstance(patch_ind, int):
                                 raise ValueError(
@@ -1605,9 +1620,25 @@ class BaseTable(ReactiveData, Widget):
                         value = datetime_as_utctimestamp(value)
                     elif isinstance(value, dt.date):
                         value = datetime_as_utctimestamp(dt.datetime.combine(value, dt.time()))
-                    values.append((patch_ind, value))
-                patches[k] = values
-            self._patch(patches)
+                    if is_slice:
+                        is_scalar = isinstance(value, (str, bytes)) or not hasattr(value, '__len__')
+                        if positions is None:
+                            positions = list(data_ind)
+                        if not positions:
+                            continue
+                        step = data_ind.step
+                        if not is_scalar and step > 0 and positions == list(range(positions[0], positions[-1] + 1, step)):
+                            values.append((slice(positions[0], positions[-1] + step, step), value))
+                        elif is_scalar:
+                            values.extend((pos, value) for pos in positions)
+                        else:
+                            values.extend(zip(positions, value))
+                    else:
+                        values.append((patch_ind, value))
+                if values:
+                    patches[k] = values
+            if patches:
+                self._patch(patches)
         else:
             raise ValueError(
                 f"Patching with a patch_value of type {type(patch_value).__name__} "
@@ -2701,7 +2732,11 @@ class Tabulator(BaseTable):
             expanded = []
             for ind, val in values:
                 if isinstance(ind, slice):
-                    expanded.extend(zip(range(ind.start or 0, ind.stop, ind.step or 1), val))
+                    rows = range(*ind.indices(len(self.value)))
+                    if isinstance(val, (str, bytes)) or not hasattr(val, '__len__'):
+                        expanded.extend((row, val) for row in rows)
+                    else:
+                        expanded.extend(zip(rows, val))
                 else:
                     expanded.append((ind, val))
             if not expanded:
