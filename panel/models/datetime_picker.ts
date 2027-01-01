@@ -60,7 +60,11 @@ export class DatetimePickerView extends InputWidgetView {
       }
     })
     this.on_change(inline, () => this._picker?.set("inline", this.model.inline))
-    this.on_change([enable_time, enable_seconds, military_time], () => this._create_picker())
+    this.on_change([enable_time, enable_seconds, military_time], () => {
+      if (this._picker != null) {
+        this._create_picker()
+      }
+    })
     this.on_change(mode, () => this._picker?.set("mode", this.model.mode))
     this.on_change(date_format, () => this._picker?.set("dateFormat", this.model.date_format))
   }
