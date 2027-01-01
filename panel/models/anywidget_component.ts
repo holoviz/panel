@@ -206,27 +206,39 @@ class AnyWidgetAdapter extends AnyWidgetModelAdapter {
 }
 
 function render_anywidget(view: AnyWidgetComponentView): void {
-  if (view.is_destroyed) {
+  const {container, model} = view
+  // Without a render module the ESM changed since this render was requested.
+  if (view.is_destroyed || model.render_module === null) {
     return
   }
-  const {container, model} = view
   view._teardown_render()
   const {signal} = view._controller = new AbortController()
   const adapter = new AnyWidgetAdapter(view, signal)
+  // A late failure must not touch the view's next render.
+  const dispose = () => {
+    if (!signal.aborted) {
+      view._teardown_render()
+      model.release(view)
+    }
+  }
   const render = () => {
     const props = {view, model: adapter, data: model.data, el: container, signal, experimental: model.experimental}
-    view._rendering = new Promise<any>((resolve) => resolve(view.render_fn?.(props))).then((cleanup) => {
+    view._rendering = new Promise<any>((resolve) => {
+      try {
+        resolve(view.render_fn?.(props))
+      } catch (e) {
+        // Right away, before its handlers get the queued messages.
+        dispose()
+        throw e
+      }
+    }).then((cleanup) => {
       cleanup_on_abort(signal, cleanup, props)
       if (!signal.aborted) {
         view._rendering = null
         view.after_rendered()
       }
     }, (error) => {
-      // A late failure must not touch the view's next render.
-      if (!signal.aborted) {
-        view._teardown_render()
-        model.release(view)
-      }
+      dispose()
       throw error
     }).finally(() => {
       if (!signal.aborted) {
@@ -324,6 +336,7 @@ export class AnyWidgetComponent extends ReactiveESM {
   _early_views: Set<unknown> | null = null
   _init_controller: AbortController | null = null
   _change_queued: boolean = false
+  _handler_depth: number = 0
   _destroyed: boolean = false
 
   constructor(attrs?: Partial<AnyWidgetComponent.Attrs>) {
@@ -343,16 +356,17 @@ export class AnyWidgetComponent extends ReactiveESM {
   }
 
   protected override _dispatch_esm_event(event: ESMEvent): void {
-    super._dispatch_esm_event(event)
     const {data, buffers} = event
     const msg = {content: data as any, buffers: (buffers ?? []).map((b) => new DataView(b)), seen: new Set<unknown>()}
     if (this._pending_msgs === null || msg.content?.kind === COMMAND_RESPONSE) {
       this.deliver([msg], msg)
-      return
+    } else {
+      this._pending_msgs.push(msg)
+      this._pending_msgs.splice(0, this._pending_msgs.length - MAX_PENDING_MSGS)
+      this.deliver(this._pending_msgs, msg)
     }
-    this._pending_msgs.push(msg)
-    this._pending_msgs.splice(0, this._pending_msgs.length - MAX_PENDING_MSGS)
-    this.deliver(this._pending_msgs, msg)
+    // Last, handlers added through the view aren't guarded and may throw.
+    super._dispatch_esm_event(event)
   }
 
   deliver(msgs: PendingMsg[] = this._pending_msgs ?? [], latest?: PendingMsg): void {
@@ -391,7 +405,8 @@ export class AnyWidgetComponent extends ReactiveESM {
   }
 
   emit_change(): void {
-    if (this._change_queued) {
+    // Inside a change:<name> handler the rest of the update may still be missing.
+    if (this._change_queued && this._handler_depth === 0) {
       this._change_queued = false
       for (const {cb} of [...this.handlers.change]) {
         cb()
@@ -408,7 +423,14 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   override watch(view: ReactiveESMView | null, prop: string, cb: any, force: boolean = false): void {
     // Bokeh connects a function only once, even if several owners register it.
-    const slot = (...args: any[]) => cb(...args)
+    const slot = (...args: any[]) => {
+      this._handler_depth += 1
+      try {
+        cb(...args)
+      } finally {
+        this._handler_depth -= 1
+      }
+    }
     super.watch(view, prop, slot, force)
     const watcher = this._esm_watchers.get(prop)?.find(({orig}) => orig === slot)
     if (watcher == null) {
@@ -441,6 +463,7 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   override async recompile(): Promise<void> {
     this._teardown()
+    this.render_module = null
     this._pending_msgs = []
     this._early_views = null
     return super.recompile()
