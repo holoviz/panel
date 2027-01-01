@@ -1101,9 +1101,13 @@ def test_anywidget_esm_changed_while_the_document_is_busy(page, threaded, direct
 
 
 def test_anywidget_scheduled_change_follows_those_of_a_thread(page):
-    widget = Exposed()
+    class Styled(Exposed):
+        _css = '.any-widget { color: red; }'
+
+    widget = Styled()
 
     def set_value(value):
+        widget._css = f'.any-widget {{ color: rgb({value}, 0, 0); }}'
         widget.value = value
         widget.send(value)
 
@@ -1112,7 +1116,7 @@ def test_anywidget_scheduled_change_follows_those_of_a_thread(page):
         thread.start()
         thread.join(5)
         # Set directly, the browser would get it before the 1.
-        state.execute(lambda: set_value(2), schedule=True)
+        state.curdoc.add_next_tick_callback(lambda: set_value(2))
 
     widget.on_msg(on_msg)
     serve_exposed(page, widget)
@@ -1123,6 +1127,7 @@ def test_anywidget_scheduled_change_follows_those_of_a_thread(page):
     }""")
     page.wait_for_function('seen.length === 2')
     assert page.evaluate('seen') == [[1, 1], [2, 2]]
+    expect(page.get_by_text('ready')).to_have_css('color', 'rgb(2, 0, 0)')
 
 
 def test_anywidget_messages_that_look_like_saves(page):
