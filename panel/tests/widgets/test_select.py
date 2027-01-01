@@ -738,6 +738,46 @@ def test_nested_select_partial_value_set(document, comm):
     assert select.value == {'Name': 'Ben', 'Var': 'temp', 'Level': 500}
 
 
+@pytest.mark.parametrize('levels,value', [
+    (
+        [{'name': 'Kind', 'label': 'Category'}, {'name': 'Name', 'label': 'Item'}],
+        {'Kind': 'Tree', 'Name': 'pine'},
+    ),
+    ([2, 5], {2: 'Tree', 5: 'pine'}),
+    ([1, 0], {1: 'Tree', 0: 'pine'}),
+    (['Kind', 5], {'Kind': 'Tree', 5: 'pine'}),
+    ([{'label': 'Category'}, {'label': 'Item'}], {0: 'Tree', 1: 'pine'}),
+    (
+        [{'name': 'Kind', 'label': 'Category'}, {'name': 'Name', 'label': 'Item'}],
+        {'Category': 'Tree', 'Item': 'pine'},
+    ),
+    ([{'label': 'Category'}, {'label': 'Item'}], {'Category': 'Tree', 'Item': 'pine'}),
+])
+def test_nested_select_update_value_level_keys(document, comm, levels, value):
+    options = {'Fruit': ['apple', 'banana'], 'Tree': ['oak', 'pine']}
+    select = NestedSelect(options=options, levels=levels)
+    select.value = value
+    assert select._widgets[0].value == 'Tree'
+    assert select._widgets[0].options == ['Fruit', 'Tree']
+    assert select._widgets[1].value == 'pine'
+    assert select._widgets[1].options == ['oak', 'pine']
+
+
+def test_nested_select_update_value_invalid_keeps_selection(document, comm):
+    options = {'Fruit': ['apple', 'banana'], 'Tree': ['oak', 'pine']}
+    select = NestedSelect(
+        options=options,
+        levels=[{'name': 'Kind', 'label': 'Category'}, {'name': 'Name', 'label': 'Item'}],
+        value={'Kind': 'Tree', 'Name': 'pine'},
+    )
+    with pytest.raises(ValueError, match="Failed to set value 'nope'"):
+        select.value = {'Kind': 'Fruit', 'Name': 'nope'}
+    assert select._widgets[0].value == 'Tree'
+    assert select._widgets[1].value == 'pine'
+    assert select._widgets[1].options == ['oak', 'pine']
+    assert select.value == {'Kind': 'Tree', 'Name': 'pine'}
+
+
 def test_nested_select_custom_widgets(document, comm):
     options = {
         "Andrew": {
@@ -1425,6 +1465,41 @@ def test_colormap_set_value(document, comm):
 
     assert model.value == 'A'
     assert color_map.value == ['#ff0', '#0ff']
+
+def test_colormap_replace_options_before_render(document, comm):
+    color_map = ColorMap(options={'A': ['red'], 'B': ['blue']}, value_name='A')
+    color_map.options = {'B': ['green'], 'C': ['yellow']}
+
+    assert color_map.value_name == 'B'
+    assert color_map.value == ['green']
+    assert color_map.get_root(document, comm=comm).value == 'B'
+
+@pytest.mark.parametrize(('options', 'name'), [
+    ({'B': ['green'], 'C': ['yellow']}, 'B'),
+    ({'B': ['blue'], 'A': ['green']}, 'A'),
+    ({'B': ['green'], 'A': ['green']}, 'A'),
+    ({'B': ['blue'], 'C': ['red']}, 'C'),
+    ({}, None),
+])
+def test_colormap_replace_options(document, comm, options, name):
+    color_map = ColorMap(options={'A': ['red'], 'B': ['blue']}, value_name='A')
+    model = color_map.get_root(document, comm=comm)
+
+    color_map.options = options
+
+    assert color_map.value_name == name
+    assert color_map.value == options.get(name)
+    assert model.items == list(options.items())
+    assert model.value == (name or '')
+
+def test_colormap_replace_options_with_value(document, comm):
+    color_map = ColorMap(options={'A': ['red']})
+    model = color_map.get_root(document, comm=comm)
+
+    color_map.param.update(options={'A': ['green'], 'C': ['yellow']}, value=['yellow'])
+
+    assert color_map.value == ['yellow']
+    assert color_map.value_name == model.value == 'C'
 
 @mpl_available
 def test_colormap_mpl_cmap(document, comm):

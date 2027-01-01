@@ -477,6 +477,27 @@ def test_vega_can_support_datasets_with_pandas(document, comm):
     pane.get_root(document, comm=comm)
 
 
+def test_vega_datasets_kept_on_spec_after_render(document, comm):
+    records = [{'x': 'A', 'y': 5}, {'x': 'B', 'y': 3}]
+    spec = {
+        '$schema': 'https://vega.github.io/schema/vega-lite/v6.json',
+        'data': {'name': 'sales'},
+        'datasets': {'sales': records},
+        'mark': 'bar',
+        'encoding': {
+            'x': {'type': 'ordinal', 'field': 'x'},
+            'y': {'type': 'quantitative', 'field': 'y'}
+        }
+    }
+
+    for _ in range(2):
+        model = Vega(spec).get_root(document, comm=comm)
+        assert model.data['datasets'] == {}
+        np.testing.assert_array_equal(model.data_sources['sales'].data['y'], [5, 3])
+
+    assert spec['datasets'] == {'sales': records}
+
+
 class TestVegaExport:
     """Tests for Vega.export() method."""
 

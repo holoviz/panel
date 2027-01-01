@@ -390,11 +390,11 @@ class ICO(ImageBase):
     :Example:
 
     >>> ICO(
-    ...     some_url,
+    ...     'https://panel.holoviz.org/_static/icons/favicon.ico',
     ...     alt_text='An .ico file',
     ...     link_url='https://en.wikipedia.org/wiki/ICO_(file_format)',
     ...     width=50
-    ...
+    ... )
     """
 
     filetype: t.ClassVar[str] = 'ico'
