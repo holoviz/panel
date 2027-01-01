@@ -358,7 +358,7 @@ class Number(ValueIndicator):
 
     :Example:
 
-    >>> Number(label='Rate', value=72, format='{value}%', colors=[(80, 'green'), (100, 'red')]
+    >>> Number(label='Rate', value=72, format='{value}%', colors=[(80, 'green'), (100, 'red')])
     """
 
     default_color = param.String(default='currentcolor', doc="""
@@ -1344,9 +1344,10 @@ class Tqdm(Indicator):
 
     :Example:
 
+    >>> import time
     >>> tqdm = Tqdm()
     >>> for i in tqdm(range(0,10), desc="My loop", leave=True, colour='#666666'):
-    ...     time.sleep(timeout)
+    ...     time.sleep(0.1)
     """
 
     value = param.Integer(default=0, bounds=(-1, None), doc="""

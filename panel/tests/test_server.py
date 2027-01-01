@@ -1,6 +1,7 @@
 import asyncio
 import datetime as dt
 import gzip
+import importlib.util
 import json
 import logging
 import os
@@ -25,6 +26,7 @@ import requests
 
 from bokeh.client import pull_session
 from bokeh.events import ButtonClick
+from bokeh.models import ImportedStyleSheet
 from bokeh.util.token import (
     generate_jwt_token, generate_session_id, get_session_id,
 )
@@ -614,6 +616,57 @@ def test_server_template_resources_not_duplicated():
         urls = re.findall(r'<(?:script|link)[^>]*(?:src|href)="([^"]+)"', html)
         assert urls
         assert len(urls) == len(set(urls)), f"Duplicated resources in {app}: {urls}"
+
+
+def test_server_template_local_component_stylesheet_no_404(tmp_path, monkeypatch):
+    (tmp_path / 'counter_button.js').write_text(
+        "export function render({ el }) { el.innerHTML = '<button class=\"counter-button\">0</button>'; }\n",
+        encoding='utf-8',
+    )
+    (tmp_path / 'counter_button.css').write_text(
+        ".counter-button { background-color: #d32f2f; }\n",
+        encoding='utf-8',
+    )
+    mod_name = '_panel_test_server_local_css_8020'
+    mod_file = tmp_path / f'{mod_name}.py'
+    mod_file.write_text(
+        "from pathlib import Path\n"
+        "from panel.custom import JSComponent\n"
+        "class CounterButton(JSComponent):\n"
+        "    _esm = Path(__file__).parent / 'counter_button.js'\n"
+        "    _stylesheets = [Path('counter_button.css')]\n",
+        encoding='utf-8',
+    )
+    spec = importlib.util.spec_from_file_location(mod_name, mod_file)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, mod_name, module)
+    spec.loader.exec_module(module)
+
+    from panel.template import FastListTemplate
+    components = []
+
+    def _app():
+        comp = module.CounterButton()
+        components.append(comp)
+        return FastListTemplate(title='Test', main=[comp])
+
+    port = serve_and_wait({'app': _app})
+    app_url = f"http://127.0.0.1:{port}/app"
+    resp = requests.get(app_url, timeout=30)
+    assert resp.status_code == 200
+    link_hrefs = re.findall(r'<link[^>]*href="([^"]+)"', resp.text)
+    assert not any('counter_button.css' in href for href in link_hrefs), link_hrefs
+
+    assert len(components) == 1
+    model = next(iter(components[0]._models.values()))[0]
+    sheet_urls = [s.url for s in model.stylesheets if isinstance(s, ImportedStyleSheet)]
+    expected_suffix = f'components/{mod_name}/CounterButton/_stylesheets/counter_button.css'
+    matched = [url for url in sheet_urls if url.endswith(expected_suffix)]
+    assert matched, sheet_urls
+
+    comp_css = requests.get(urljoin(app_url, matched[0]), timeout=30)
+    assert comp_css.status_code == 200
+    assert '#d32f2f' in comp_css.text
 
 
 def test_server_compresses_responses():

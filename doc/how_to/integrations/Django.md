@@ -6,7 +6,7 @@ Since Panel 1.10.0 Panel serves its applications on its own [ASGI](https://asgi.
 
 ## Setup
 
-Install Django and an ASGI server, e.g. [uvicorn](https://www.uvicorn.org/):
+Install Django and an ASGI server, e.g. [uvicorn](https://uvicorn.dev/):
 
 ::::{tab-set}
 

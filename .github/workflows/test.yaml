@@ -259,7 +259,8 @@ jobs:
         shell: pixi run -e test-ui bash -e {0}
         run: pixi run -e lite lite-build
       - name: Check if auth should run
-        if: "!github.event.pull_request.head.repo.fork"
+        # Pull requests from forks and Dependabot have no access to the secrets
+        if: env.AUTH0_OAUTH_KEY != ''
         run: |
           echo "PANEL_TEST_AUTH=1" >> $GITHUB_ENV
       - name: Get the ISO week
