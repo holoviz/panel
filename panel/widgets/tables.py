@@ -1047,7 +1047,7 @@ class BaseTable(ReactiveData, Widget):
                 # timezone so the comparison does not raise or silently
                 # return wrong results (#9585).
                 tz = getattr(col.dtype, 'tz', None)
-                if tz is not None and isinstance(val, pd.Timestamp) and val.tzinfo is None:
+                if tz is not None and getattr(val, 'tzinfo', None) is None:
                     val = val.tz_localize(tz)
             if op == '=':
                 filters.append(col == val)
