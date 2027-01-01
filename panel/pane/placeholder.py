@@ -19,7 +19,7 @@ class Placeholder(ReplacementPane):
 
     :Example:
 
-    >>> with Placeholder("⏳ Idle"):
+    >>> with Placeholder("⏳ Idle") as placeholder:
     ...     placeholder.object = "🏃 Running..."
     """
 

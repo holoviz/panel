@@ -171,7 +171,7 @@ import pandas as pd
 import panel as pn
 ```
 
-- `hvplot.pandas`: This library provides a high-level plotting interface for Pandas DataFrames using [HoloViews](https://holoviews.holoviz.org/).
+- `hvplot.pandas`: This library provides a high-level plotting interface for Pandas DataFrames using [HoloViews](https://holoviews.org/).
 - `pandas`: This library is used for data manipulation and analysis.
 - `panel`: This is the [Panel](https://panel.holoviz.org/) library used for creating interactive dashboards and apps.
 

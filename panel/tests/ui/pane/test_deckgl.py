@@ -474,9 +474,14 @@ def test_deckgl_on_click_picks_object(page):
 
     box = page.locator(".deckgl").bounding_box()
     assert box is not None
-    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
 
-    wait_until(lambda: len(events) > 0, page, timeout=10000)
+    # deck.gl ignores a click if a stalled page handles the press and release too far apart
+    def click():
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.wait_for_timeout(500)
+        return len(events) > 0
+
+    wait_until(click, page, timeout=10000)
     event = events[-1]
     assert event.layer == "points"
     assert event.index == 0
@@ -728,6 +733,38 @@ def test_deckgl_binary_attributes_render(page):
     page.get_by_role("button", name="Stream").click()
     wait_until(lambda: _blue_pixels(page).any(), page)
     assert _red_pixels(page).any()
+    assert not errors
+
+
+@pytest.mark.webgl
+def test_deckgl_numpy_image_render(page):
+    errors = _watch_errors(page)
+    image = np.zeros((2, 3, 3), dtype=np.uint8)
+    image[0] = [255, 0, 0]
+    image[1] = [0, 0, 255]
+
+    layer = {"@@type": "BitmapLayer", "bounds": [6.1, 46, 6.3, 46.06], "image": image}
+    pane = DeckGL({
+        "initialViewState": {"latitude": 46.03, "longitude": 6.2, "zoom": 11},
+        "mapStyle": None,
+        "layers": [layer],
+    }, height=400, width=600)
+
+    def flip():
+        layer["image"] = np.repeat(image[::-1], 2, axis=1)
+        pane.param.trigger("object")
+
+    _serve_actions(page, pane, Flip=flip)
+
+    def red_above_blue():
+        red, blue = _red_pixels(page), _blue_pixels(page)
+        if not (red.any() and blue.any()):
+            return None
+        return bool(np.nonzero(red)[0].mean() < np.nonzero(blue)[0].mean())
+
+    wait_until(lambda: red_above_blue() is True, page, timeout=15000)
+    page.get_by_role("button", name="Flip").click()
+    wait_until(lambda: red_above_blue() is False, page)
     assert not errors
 
 
