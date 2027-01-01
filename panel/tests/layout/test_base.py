@@ -655,6 +655,27 @@ def test_pass_objects_ref(document, comm, layout):
     assert isinstance(md3, Markdown)
     assert md3.object == 'foo'
 
+def test_float_panel_title_and_children(document, comm):
+    child = Markdown('First')
+    title = '<b>Formatted</b><img src=x onerror="alert(1)">'
+    panel = FloatPanel(child, name=title, offsetx=-10, offsety=-5)
+    model = panel.get_root(document, comm)
+    assert panel.name == title
+    assert 'objects' not in panel._linkable_params
+    assert '<b>Formatted</b>' in model.data._title
+    assert 'onerror' not in model.data._title
+    with param.edit_constant(panel):
+        panel.name = 'Updated'
+    assert model.data._title == 'Updated'
+    first = model.data.objects[0]
+    panel.append('Second')
+    assert model.data.objects[0] is first
+    assert panel.select(Markdown) == list(panel)
+    assert panel.clone().objects == panel.objects
+    panel.pop(0)
+    assert model.id not in child._models
+
+
 @pytest.mark.parametrize('layout', [Accordion, FloatPanel, Tabs])
 def test_pass_objects_param_ref(layout):
     class Source(param.Parameterized):

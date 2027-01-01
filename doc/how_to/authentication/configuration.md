@@ -48,7 +48,7 @@ panel serve oauth_example.py --login-endpoint /signin --logout-endpoint /signoff
 or in Python:
 
 ```python
-pn.serve(app, login_endpoint="/signin", logout_endpoint="/signoff", ...)
+pn.serve(app, login_endpoint="/signin", logout_endpoint="/signoff")
 ```
 
 or in Python:
@@ -74,7 +74,7 @@ PANEL_OAUTH_KEY=... PANEL_OAUTH_KEY=... panel serve oauth_example.py ...
 or in Python:
 
 ```python
-pn.serve(app, oauth_key=..., oauth_secret=..., ...)
+pn.serve(app, oauth_key=..., oauth_secret=...)
 ```
 
 The only exception to authenticating with a `oauth_secret` are the generic password and code challenge based OAuth providers. If you picked one of these then you must only provide the client ID using the `--oauth-key` CLI argument or `PANEL_OAUTH_KEY` environment variable.
@@ -94,7 +94,7 @@ PANEL_OAUTH_EXTRA_PARAMS={'tenant_id': ...} panel serve oauth_example.py ...
 or in Python:
 
 ```python
-pn.serve(app, oauth_extra_params={'tenant_id': ...}, ...)
+pn.serve(app, oauth_extra_params={'tenant_id': ...})
 ```
 
 The `oauth_extra_params` can also be used to provide the authentication URLs for the `'generic'`, `'password'`, and `'auth_code'` OAuth providers. Specifically you can provide a `'AUTHORIZE_URL'`, `'TOKEN_URL'` and `'USER_URL'` as extra parameters. Lastly it may be used to define the [scopes](#scopes).
@@ -116,7 +116,7 @@ PANEL_COOKIE_SECRET=... panel serve oauth_example.py ...
 or in Python:
 
 ```python
-pn.serve(app, cookie_secret="my-super-secret-secret", ...)
+pn.serve(app, cookie_secret="my-super-secret-secret")
 ```
 
 ## `cookie_path`
@@ -142,7 +142,7 @@ PANEL_COOKIE_PATH=/sub/path panel serve oauth_example.py ...
 or in Python:
 
 ```python
-pn.serve(app, cookie_path="/sub/path", ...)
+pn.serve(app, cookie_path="/sub/path")
 ```
 
 The cookies Panel sets during authentication are `HttpOnly` and `SameSite=Lax`, and they are marked `Secure` when the request is made over HTTPS. If a proxy terminates TLS in front of Panel, serve with `--use-xheaders` so that Panel sees the original protocol.
@@ -216,7 +216,7 @@ PANEL_OAUTH_SCOPE=openid panel serve oauth_example.py
 or in Python:
 
 ```python
-pn.serve(app, ..., oauth_extra_params={'scope': 'openid'})
+pn.serve(app, oauth_extra_params={'scope': 'openid'})
 ```
 
 ## Summary
