@@ -52,7 +52,7 @@ Their methods are also different reflecting differences between Traitlets and Pa
 | AnyWidget | Panel/ Bokeh |
 | --------- | ----- |
 | `model.get('some_value')` | `model.some_value`|
-| `model.save('some_value', 1)`<br>`model.save_changes()` | `model.some_value = 1`|
+| `model.set('some_value', 1)`<br>`model.save_changes()` | `model.some_value = 1`|
 | `model.on("change:some_value", () => {...})` | `model.on('change:some_value', () => {...})` |
 | `model.send(msg)` | `model.send_msg(msg)` |
 | `model.on("msg:custom", (msg, buffers) => {...})` | `model.on('msg:custom', (msg) => {...})` |

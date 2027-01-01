@@ -937,7 +937,9 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         Parameters
         ----------
         callback: callable
-          A callable which will be given the msg data.
+          A callable which will be given an event with the message as
+          `data` and any binary buffers as `buffers`. To handle just
+          the data override `_handle_msg` instead.
         """
         self._msg__callbacks.append(callback)
 
