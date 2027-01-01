@@ -8,6 +8,7 @@ import weakref
 
 from collections import deque
 
+import numpy as np
 import param
 
 from ..custom import AnyWidgetComponent
@@ -56,11 +57,7 @@ def _equal(old: t.Any, new: t.Any) -> bool:
         return old.keys() == new.keys() and all(_equal(v, new[k]) for k, v in old.items())
     elif isinstance(old, list):
         return len(old) == len(new) and all(map(_equal, old, new))
-    try:
-        same = old == new
-        return bool(same.all() if hasattr(same, 'all') else same)
-    except Exception:
-        return False
+    return np.array_equal(old, new) if hasattr(old, 'dtype') else bool(old == new)
 
 
 def _trait_names(widget: t.Any) -> tuple[str, ...]:
@@ -77,14 +74,12 @@ class _WidgetLink:
     def __init__(self, widget: t.Any) -> None:
         self.components: weakref.WeakSet[_WidgetComponent] = weakref.WeakSet()
         self.lock = threading.RLock()
-        # Held while an event is handled. If two sessions edit a widget at the same
-        # time, traitlets skips validators and messages see half of an edit.
+        # Held while an event is handled. In edits from two sessions at once, traitlets skips validators and messages see half an edit.
         self.event_lock = threading.RLock()
         # The answer expected for the command being handled, and the model that asked.
         self.command: tuple[t.Any, Model | None] = (None, None)
-        self.mirror = param.Model.from_traitlets(  # type: ignore[attr-defined]
-            widget, include=[name for name in _trait_names(widget) if not name.startswith('_')]
-        )
+        names = [name for name in _trait_names(widget) if not name.startswith('_')]
+        self.mirror = param.Model.from_traitlets(widget, include=names)  # type: ignore[attr-defined]
         ref = weakref.ref(widget)
 
         def send(msg, buffers=None):
@@ -163,8 +158,7 @@ class _WidgetComponent(AnyWidgetComponent):
                 continue
             if '_esm' in names and model.esm != (esm := self._esm_props())['esm']:
                 self._apply_update({}, esm, model, ref)
-            # The model holds what the page has. Edited in place, as Bokeh would send patches
-            # out of order with the messages, and none when 1 becomes True.
+            # The model holds what the page has. Edited in place, as Bokeh would send patches out of order with the messages, and none when 1 becomes True.
             changed = {k: v for k, v in values.items() if not _equal(model.traits.get(k), v)}
             model.traits.update(changed)
             if changed and model.document is not None:
@@ -201,10 +195,8 @@ class _WidgetComponent(AnyWidgetComponent):
             model._save = save
         try:
             # Custom deserializers can depend on the memoryviews Jupyter passes.
-            self._widget.set_state({
-                k: _to_wire(v, memoryview if self._widget.trait_metadata(k, 'from_json') else bytes)
-                for k, v in saved.items()
-            })
+            buffers = {k: memoryview if self._widget.trait_metadata(k, 'from_json') else bytes for k in saved}
+            self._widget.set_state({k: _to_wire(v, buffers[k]) for k, v in saved.items()})
         finally:
             # A value the widget rejects or coerces need not notify.
             self._link.update(self._widget, *saved)
@@ -263,9 +255,7 @@ class AnyWidget(Pane):
         self._component: t.Any = None
         self._rendered: dict[str, Reactive] = {}
         super().__init__(object, **params)
-        self._internal_callbacks.append(self.param.watch(
-            lambda *events: self._component.param.update({e.name: e.new for e in events}), _LAYOUT_PARAMS
-        ))
+        self._internal_callbacks.append(self.param.watch(lambda *events: self._component.param.update({e.name: e.new for e in events}), _LAYOUT_PARAMS))
 
     @classmethod
     def applies(cls, obj: t.Any) -> float | bool | None:

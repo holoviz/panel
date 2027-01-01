@@ -32,8 +32,7 @@ function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
 }
 
 function map_items(value: any, convert: (item: any) => any, collect: (entries: [string, any][]) => any = Object.fromEntries): any {
-  const entries = () => Object.entries(value).filter(([, item]) => item !== undefined)
-  return Array.isArray(value) ? value.map((item) => convert(item)) : collect(entries().map(([k, v]) => [k, convert(v)]))
+  return Array.isArray(value) ? value.map((item) => convert(item)) : collect(Object.entries(value).filter(([, v]) => v !== undefined).map(([k, v]) => [k, convert(v)]))
 }
 
 // By prototype, as Bokeh takes an object with a "constructor" key for an instance of some class.
@@ -47,10 +46,7 @@ function to_maps(value: any): any {
 
 // Jupyter hands out buffers as DataView. A copy, so edits don't change what the next save is compared with.
 function decode_trait(value: any): any {
-  if (value instanceof ArrayBuffer) {
-    return new DataView(value.slice(0))
-  }
-  return is_container(value) ? map_items(value, decode_trait) : value
+  return value instanceof ArrayBuffer ? new DataView(value.slice(0)) : is_container(value) ? map_items(value, decode_trait) : value
 }
 
 // Follows JSON.stringify, except for buffers. A copy, as the widget may go on editing the value.
@@ -170,18 +166,16 @@ class AnyWidgetModelAdapter {
   }
 
   save_changes() {
-    const {model} = this
+    const {model, model: {_unsaved}} = this
     if (model.traits == null) {
       this._apply_changes()
     } else {
-      const unsaved = model._unsaved
       model._unsaved = {}
-      const state = map_items(unsaved, encode_trait)
+      const state = map_items(_unsaved, encode_trait)
       const changed = model.changed_traits(state)
       if (changed.length > 0) {
         const save = model._last_save += 1
-        // Before the change handlers, which may save or send something. Raises if it can't be sent.
-        // Without equal values, which could undo a change from Python that is still on its way.
+        // Before the change handlers, which may save or send. An equal value could undo a change from Python that is on its way.
         model.trigger_event(new WidgetEvent({state: Object.fromEntries(changed.map((name) => [name, state[name]])), save}))
         changed.forEach((name) => model._saved_in[name] = save)
       }
@@ -420,10 +414,9 @@ export class AnyWidgetComponent extends ReactiveESM {
   _saved: Record<string, unknown> = {}
   _values: Record<string, unknown> = {}
   _unsaved: Record<string, unknown> = {}
-  // Counts the saves. By trait, the last save and the last update that changed it.
+  // Counts the saves, and has the last one of each trait.
   _last_save: number = 0
   _saved_in: Record<string, number> = {}
-  _changed_by: Record<string, string[]> = {}
 
   constructor(attrs?: Partial<AnyWidgetComponent.Attrs>) {
     super(attrs)
@@ -433,8 +426,7 @@ export class AnyWidgetComponent extends ReactiveESM {
     super.connect_signals()
     this._saved = {...this.traits}
     this._values = decode_trait(this.traits)
-    // Bokeh replaces them when the model returns to the page, e.g. in dynamic tabs.
-    this.connect(this.properties.traits.change, () => this.apply_traits(this.traits!))
+    this.connect(this.properties.traits.change, () => this.apply_traits({...this.traits})) // Set when a dynamic tab is opened again.
     Object.keys(this.traits ?? {}).forEach((name) => this.handlers[`change:${name}`] = new Set())
     this.connect(this.change, () => { if (this.traits == null) { this._queue_change() } }) // Else it's the pane's layout.
     this.connect(this.data.change, () => this._queue_change())
@@ -458,16 +450,15 @@ export class AnyWidgetComponent extends ReactiveESM {
     Object.keys(state).filter((name) => !edited.includes(name)).forEach((name) => delete this._unsaved[name])
     // All of them before the first handler. Also those that are equal, as the widget may have edited its copy.
     Object.assign(this.traits!, state)
-    Object.assign(this._saved, state)
     Object.assign(this._values, decode_trait(state))
-    changed.forEach((name) => this._changed_by[name] = changed) // The state would keep replaced buffers alive.
+    changed.forEach((name) => this._saved[name] = state[name])
     this._handler_depth += 1
     try {
       for (const name of changed) {
         this._queue_change()
         for (const {cb, model} of [...this.handlers[`change:${name}`]]) {
           // A handler that saved the trait again has notified all of them.
-          if (this._changed_by[name] !== changed) { break }
+          if (!Object.is(this._saved[name], state[name])) { break }
           // Widgets written for Jupyter can rely on the arguments Backbone passes.
           const value = model!.get(name)
           cb(Object.assign(Object.create(model!), {changed: {[name]: value}}), value)

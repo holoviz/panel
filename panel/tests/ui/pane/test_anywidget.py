@@ -1144,6 +1144,23 @@ def test_anywidget_value_set_without_a_change_does_not_undo_an_update(page, rere
     assert (widget.value, widget.other, pane.component.other) == (1, 2, 2)
 
 
+@pytest.mark.parametrize('source', ['browser', 'python'])
+def test_anywidget_change_to_nan(page, source):
+    class Number(Exposed):
+        number = traitlets.Float(1).tag(sync=True)
+
+    widget = Number()
+    serve_exposed(page, widget)
+    page.evaluate('window.seen = []; m.on("change:number", () => seen.push(String(m.get("number"))))')
+    if source == 'browser':
+        page.evaluate('m.set("number", NaN); m.save_changes()')
+        wait_until(lambda: widget.number != widget.number, page)
+    else:
+        widget.number = float('nan')
+    page.wait_for_function('seen.length > 0')
+    assert page.evaluate('seen') == ['NaN']
+
+
 def test_anywidget_edit_survives_an_update_until_it_is_saved(page):
     widget = Exposed()
     serve_exposed(page, widget)
