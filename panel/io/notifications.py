@@ -278,7 +278,6 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
           }
         })""",
       "notifications": """
-      state.timers = state.timers || new Set();
       for (const notification of [...data.notifications]) {
           if (notification._destroyed || notification._rendered) {
             continue
@@ -295,42 +294,23 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
             config.icon = notification.icon;
           }
           const toast = state.toaster.open(config);
-          let timer = null;
-          const clear_timer = () => {
-            if (timer != null) {
-              clearTimeout(timer);
-              state.timers.delete(timer);
-              timer = null;
-            }
-          }
           const destroy = () => {
-            clear_timer();
             notification._destroyed = true;
           }
           notification._rendered = true
           toast.on('dismiss', destroy)
           if (notification.duration) {
-            timer = setTimeout(destroy, notification.duration)
-            state.timers.add(timer)
+            setTimeout(destroy, notification.duration)
           }
           if (notification.properties === undefined) {
             continue
           }
           view.connect(notification.properties._destroyed.change, function () {
-            clear_timer();
             state.toaster.dismiss(toast)
           })
         }
       """,
-      "_clear": """
-        if (state.timers != null) {
-          for (const timer of state.timers) {
-            clearTimeout(timer);
-          }
-          state.timers.clear();
-        }
-        state.toaster.dismissAll();
-      """,
+      "_clear": "state.toaster.dismissAll()",
       "position": """
         script('_clear');
         script('render');

@@ -206,3 +206,28 @@ def test_notifications_dismiss_earlier_keeps_newer(page):
 
     expect(page.locator('.notyf__message')).to_have_text(['Second'])
     wait_until(lambda: [n.message for n in notifications.notifications] == ['Second'], page)
+
+
+def test_notifications_cleared_stays_cleared_on_position_change(page):
+    handles = []
+
+    def app():
+        config.notifications = True
+        area = state.notifications
+        send = Button(label='Send', on_click=lambda _: handles.append(area.info('Cleared', duration=1500)))
+        clear = Button(label='Clear', on_click=lambda _: area.clear())
+        move = Button(label='Move', on_click=lambda _: area.param.update(position='top-left'))
+        return Column(send, clear, move)
+
+    serve_component(page, app)
+
+    page.get_by_role('button', name='Send').click()
+    expect(page.locator('.notyf__message')).to_have_text(['Cleared'])
+    page.get_by_role('button', name='Clear').click()
+    expect(page.locator('.notyf__message')).to_have_count(0)
+    wait_until(lambda: handles[0]._destroyed, page)
+
+    # Changing the position creates a new toaster and renders again
+    page.get_by_role('button', name='Move').click()
+    expect(page.locator('.notyf')).to_have_count(2)
+    expect(page.locator('.notyf__message')).to_have_count(0)
