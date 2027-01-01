@@ -49,6 +49,33 @@ def test_material_template_dark_select_options_are_readable(page):
     expect(option).to_have_css('color', 'rgb(255, 255, 255)')
 
 
+def test_material_template_dark_select_groups_are_readable(page):
+    tmpl = MaterialTemplate(theme='dark')
+    tmpl.main.append(Select(groups={'G': ['A', 'B']}))
+
+    serve_component(page, tmpl)
+
+    group = page.locator('select.bk-input optgroup')
+    expect(group).to_have_css('background-color', 'rgb(33, 37, 41)')
+    expect(group).to_have_css('color', 'rgb(255, 255, 255)')
+
+
+def test_material_template_select_list_box_shows_selected_and_disabled(page):
+    tmpl = MaterialTemplate(theme='dark')
+    tmpl.main.append(Select(options=['A', 'B', 'C'], value='A', disabled_options=['B'], size=3))
+
+    serve_component(page, tmpl)
+
+    options = page.locator('select.bk-input option')
+    expect(options).to_have_count(3)
+    styles = options.evaluate_all(
+        "els => els.map(el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).color])"
+    )
+    selected, disabled, normal = styles
+    assert selected[0] != normal[0]
+    assert disabled[1] != normal[1]
+
+
 def test_material_template_stretch_both_plot_stays_in_viewport_after_stream(page):
     from bokeh.models import ColumnDataSource
     from bokeh.plotting import figure

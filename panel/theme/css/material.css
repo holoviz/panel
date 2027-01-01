@@ -335,8 +335,9 @@ select.bk-input:focus {
   box-shadow: unset;
 }
 
-/* The select is transparent, so the native dropdown would fall back to a white background. */
-select.bk-input option {
+/* The select is transparent, so the native dropdown would fall back to a white background.
+   List boxes (multiple or size) keep the browser's selected and disabled styling. */
+select.bk-input:not([multiple], [size]) :is(option, optgroup) {
   background-color: var(--mdc-theme-background);
   color: var(--mdc-theme-on-background);
 }
