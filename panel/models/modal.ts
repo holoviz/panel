@@ -76,7 +76,7 @@ export class ModalView extends BkColumnView {
     dialog.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.stopPropagation()
-        this.modal.hide()
+        this.modal?.hide()
       }
     })
 
