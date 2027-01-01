@@ -78,8 +78,7 @@ class _WidgetLink:
         self.event_lock = threading.RLock()
         # The answer expected for the command being handled, and the model that asked.
         self.command: tuple[t.Any, Model | None] = (None, None)
-        names = [name for name in _trait_names(widget) if not name.startswith('_')]
-        self.mirror = param.Model.from_traitlets(widget, include=names)  # type: ignore[attr-defined]
+        self.mirror = param.Model.from_traitlets(widget, include=[n for n in _trait_names(widget) if n[0] != '_'])  # type: ignore[attr-defined]
         ref = weakref.ref(widget)
 
         def send(msg, buffers=None):
@@ -178,8 +177,7 @@ class _WidgetComponent(AnyWidgetComponent):
             return
         with self._link.event_lock:
             if 'state' in event.data:
-                self._save(event.model, **event.data)  # type: ignore[union-attr]
-                return
+                return self._save(event.model, **event.data)  # type: ignore[union-attr]
             msg = event.data['content']
             self._link.command = (('anywidget-command-response', msg.get('id') if isinstance(msg, dict) else None), event.model)
             try:

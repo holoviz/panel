@@ -946,6 +946,34 @@ def test_anywidget_nested_save_notifies_each_trait_once(page, source, name):
 
 
 @pytest.mark.parametrize('source', ['browser', 'python'])
+@pytest.mark.parametrize('selected', [2, 3])
+def test_anywidget_nested_saves_back_to_the_same_value_notify_once(page, source, selected):
+    class Select(Exposed):
+        category = traitlets.Int(0).tag(sync=True)
+        selected = traitlets.Int(1).tag(sync=True)
+
+    widget, msgs = Select(), []
+    widget.on_msg(lambda _, msg, buffers: msgs.append(msg))
+    serve_exposed(page, widget)
+    # A new category clears the selection, and an empty selection becomes the category's default.
+    page.evaluate("""() => {
+      const select = (value) => { m.set("selected", value); m.save_changes() }
+      m.on("change:category", () => select(0))
+      m.on("change:selected", (_, value) => value === 0 ? select(m.get("category") * 2) : m.send(value))
+      m.on("change", () => m.send("done"))
+    }""")
+    if source == 'browser':
+        page.evaluate('(value) => { m.set("category", 1); m.set("selected", value); m.save_changes() }', selected)
+    else:
+        with widget.hold_sync():
+            widget.category = 1
+            widget.selected = selected
+    wait_until(lambda: 'done' in msgs, page)
+    assert msgs == [2, 'done']
+    assert (widget.category, widget.selected) == (1, 2)
+
+
+@pytest.mark.parametrize('source', ['browser', 'python'])
 def test_anywidget_replaced_buffer_is_released(page, source):
     class Payload(Exposed):
         payload = traitlets.Bytes().tag(sync=True)
@@ -1173,6 +1201,32 @@ def test_anywidget_edit_survives_an_update_until_it_is_saved(page):
     assert page.evaluate('[m.get("value"), m.get("other")]') == [1, 5]
     page.evaluate('m.save_changes()')
     wait_until(lambda: widget.other == 5, page)
+
+
+@pytest.mark.parametrize('edit', [None, 2, 5])
+def test_anywidget_update_does_not_notify_of_an_unsaved_edit(page, edit):
+    widget, requests = Exposed(), []
+    pane = serve_exposed(page, widget)
+    widget.on_msg(lambda _, msg, buffers: requests.append((msg, widget.value, pane.component.value)))
+    page.evaluate("""(edit) => {
+      m.on("change:value", (_, value) => m.send(value))
+      m.on("change:other", (_, value) => m.send(`other ${value}`))
+      m.on("change", () => m.send("change"))
+      m.on("msg:custom", (msg) => { window.reply = msg })
+      if (edit !== null) { m.set("value", edit) }
+    }""", edit)
+    widget.value = 2
+    widget.other = 1
+    widget.send('updated')
+    page.wait_for_function('window.reply === "updated"')
+    page.evaluate('m.save_changes(); m.send("done")')
+    wait_until(lambda: bool(requests) and requests[-1][0] == 'done', page)
+    update = [('other 1', 2, 2), ('change', 2, 2)]
+    if edit == 5:
+        expected = [*update, (5, 5, 5), ('change', 5, 5), ('done', 5, 5)]
+    else:
+        expected = [(2, 2, 2), ('change', 2, 2), *update, ('done', 2, 2)]
+    assert requests == expected
 
 
 def test_anywidget_saves_only_what_changed(page):
