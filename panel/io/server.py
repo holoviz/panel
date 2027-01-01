@@ -77,7 +77,7 @@ from tornado.web import (
 from tornado.wsgi import WSGIContainer
 
 # Internal imports
-from ..config import config
+from ..config import config, panel_extension
 from ..util import HTML_SANITIZER, edit_readonly, fullpath
 from ..util.warnings import warn
 from .admin_auth import (
@@ -602,6 +602,10 @@ def server_html_page_for_session(
 
     with set_curdoc(doc):
         bundle = bundle_resources(doc.roots, resources)
+        if resources.mode in ('server', 'cdn') and state._is_server_session:
+            for name in config._bundle_preloads:
+                if component := panel_extension._bundled.get(name):
+                    bundle.preloads.update(component._preload_urls())
         html = html_page_for_render_items(
             bundle, {}, [render_item], title, template=template,
             template_variables=template_variables
@@ -2039,7 +2043,6 @@ class PrecompressedStaticMixin:
         if self.should_return_304():  # type: ignore[attr-defined]
             self.set_status(304)  # type: ignore[attr-defined]
             return
-        self.set_header('Content-Encoding', 'gzip')  # type: ignore[attr-defined]
         self.set_header('Content-Length', len(body))  # type: ignore[attr-defined]
         if include_body:
             self.write(body)  # type: ignore[attr-defined]
@@ -2063,8 +2066,11 @@ class PrecompressedStaticMixin:
         if not (ctype.startswith('text/') or ctype in GZipContentEncoding.CONTENT_TYPES):
             return False, None
         stat = os.stat(absolute)
+        handler.modified = handler.get_modified_time()
         if stat.st_size < GZipContentEncoding.MIN_LENGTH:
-            return False, None
+            # Streaming forces Tornado to start gzip even for tiny files, leaving
+            # its writer open if the client disconnects before the final flush.
+            return False, pathlib.Path(absolute).read_bytes()
         key = (absolute, stat.st_mtime_ns, stat.st_size)
         body = _GZIP_CACHE.get(key)
         if body is None:
@@ -2073,7 +2079,7 @@ class PrecompressedStaticMixin:
             if len(_GZIP_CACHE) >= _GZIP_CACHE_SIZE:
                 _GZIP_CACHE.clear()
             _GZIP_CACHE[key] = body
-        handler.modified = handler.get_modified_time()
+        handler.set_header('Content-Encoding', 'gzip')
         return False, body
 
 
@@ -2309,7 +2315,7 @@ def serve(
     each app is served, e.g. `serve({'app': panel1, 'app2': panel2})`
     will serve apps at /app and /app2 on the server.
 
-    Reference: https://panel.holoviz.org/user_guide/Server_Configuration.html#serving-multiple-apps
+    Reference: https://panel.holoviz.org/how_to/server/multiple.html
 
     Parameters
     ----------

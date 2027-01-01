@@ -14,7 +14,8 @@ import pytest
 from panel.models.tabulator import CellClickEvent, TableEditEvent
 from panel.tests.util import serve_and_request, wait_until
 from panel.util.dataframe import (
-    ROW_INDEX, has_index, is_dataframe, is_indexless, sort_frame, to_narwhals,
+    ROW_INDEX, add_row_index, has_index, is_dataframe, is_indexless,
+    sort_frame, to_narwhals,
 )
 from panel.widgets import TextInput
 from panel.widgets.tables import DataFrame, Tabulator
@@ -210,6 +211,13 @@ def test_tabulator_show_index_has_no_effect(frame, document, comm):
 def test_tabulator_rejects_row_index_column(backend):
     with pytest.raises(ValueError, match=ROW_INDEX):
         Tabulator(backend({ROW_INDEX: [1, 2]}))
+
+
+def test_add_row_index_rejects_existing_row_index_column(backend):
+    df = backend({ROW_INDEX: [100, 200, 300], 'name': ['A', 'B', 'C']})
+    with pytest.raises(ValueError, match=f'reserved.*{ROW_INDEX}') as exc_info:
+        add_row_index(df)
+    assert type(exc_info.value) is ValueError
 
 
 def test_tabulator_replace_value_backend(frame, document, comm):
@@ -955,6 +963,25 @@ def test_tabulator_row_content(frame, embed_content, document, comm):
     assert table.expanded == [2]
     assert model.expanded == [0]
     assert model.children[0].text == '&lt;p&gt;C&lt;/p&gt;\n'
+
+
+@pytest.mark.parametrize('embed_content', [True, False])
+def test_tabulator_row_content_matches_rows(frame, embed_content, document, comm):
+    table = Tabulator(
+        frame, row_content=lambda row: row['int'], embed_content=embed_content,
+        expanded=[0, 2], pagination='remote', page_size=2
+    )
+    model = table.get_root(document, comm)
+
+    table.page = 2
+    assert model.expanded == [0]
+    assert {i: child.text for i, child in model.children.items()} == {0: '&lt;pre&gt;3&lt;/pre&gt;'}
+
+    table.pagination = None
+    table.add_filter([2, 3], 'int')
+    assert model.expanded == [1]
+    assert model.children[1].text == '&lt;pre&gt;3&lt;/pre&gt;'
+    assert len(model.children) == (2 if embed_content else 1)
 
 
 # Param integration

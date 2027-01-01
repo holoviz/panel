@@ -36,7 +36,7 @@ class LaTeX(ModelPane):
 
     >>> pn.extension('katex')
     >>> LaTeX(
-    ...     'The LaTeX pane supports two delimiters: $LaTeX$ and \(LaTeX\)',
+    ...     r'The LaTeX pane supports two delimiters: $LaTeX$ and \(LaTeX\)',
     ...     styles={'font-size': '18pt'}, width=800
     ... )
     """

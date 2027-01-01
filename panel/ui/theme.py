@@ -18,7 +18,7 @@ from .layout import (
 from .pane import JSON, DataFrame, Markdown
 from .widgets import (
     Button, CodeEditor, DictInput, FileDropper, JSONEditor, ListInput,
-    Tabulator, Terminal, TextEditor, TupleInput,
+    Tabulator, TextEditor, TupleInput,
 )
 
 # Newer panel-material-ui versions replace the classic materialize theme with
@@ -107,9 +107,6 @@ class MaterialUIDesign(MaterialDesign):
                 'stylesheets': [Inherit, f'{CDN_DIST}css/tabulator_mui.css'],
             },
         }),
-        Terminal: {
-            'stylesheets': [Inherit, f'{CDN_DIST}css/terminal_mui.css'],
-        },
         TextEditor: {
             'stylesheets': [Inherit, f'{CDN_DIST}css/texteditor_mui.css'],
         },

@@ -11,7 +11,10 @@ def test_no_blocklist_imports():
     import sys
     import panel
 
-    blocklist = {"pandas", "bokeh.plotting", "panel_material_ui"}
+    blocklist = {
+        "pandas", "bokeh.plotting", "panel_material_ui", "pydeck", "panel_deckgl",
+        "pyvista", "vtk", "vtkmodules",
+    }
     mods = blocklist & set(sys.modules)
 
     if mods:
@@ -21,6 +24,21 @@ def test_no_blocklist_imports():
     output = check_output([sys.executable, '-c', dedent(check)])
 
     assert output == b""
+
+
+def test_extension_does_not_import_unrelated_components():
+    check = """\
+    import sys
+    import panel as pn
+
+    before = set(sys.modules)
+    pn.extension('tabulator')
+    assert 'panel.compiler' not in sys.modules
+    components = ('panel._extensions.', 'panel.layout.', 'panel.pane.', 'panel.widgets.')
+    imported = {name for name in sys.modules.keys() - before if name.startswith(components)}
+    assert not imported, imported
+    """
+    check_output([sys.executable, '-c', dedent(check)])
 
 
 BLOCK_PANDAS = """\
@@ -149,3 +167,27 @@ def test_admin_without_pandas_errors():
         assert 'requires pandas' in str(e)
         print('OK')
     """)
+
+
+def test_pyodide_imports_without_tornado():
+    check = """\
+    import sys
+
+    from unittest.mock import MagicMock
+
+    class BlockTornado:
+        def find_spec(self, name, path=None, target=None):
+            if name.partition('.')[0] == 'tornado':
+                raise ModuleNotFoundError(f'{name} is blocked', name=name)
+
+    sys.meta_path.insert(0, BlockTornado())
+    for name in ('_pyodide', 'js', 'pyodide', 'pyodide.ffi', 'pyodide_js'):
+        sys.modules[name] = MagicMock()
+
+    import panel as pn
+    import panel.io.location
+    import panel.io.pyodide
+
+    assert pn.state._is_pyodide
+    """
+    check_output([sys.executable, '-c', dedent(check)])
