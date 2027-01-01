@@ -20,7 +20,7 @@ if not (PANEL_LOCAL_WHL.is_file() and BOKEH_LOCAL_WHL.is_file()):
         allow_module_level=True
     )
 
-pytestmark = [pytest.mark.ui, pytest.mark.flaky(reruns=3), pytest.mark.usefixtures('cache_remote_requests')]
+pytestmark = [pytest.mark.ui, pytest.mark.pyodide, pytest.mark.flaky(reruns=3), pytest.mark.usefixtures('cache_remote_requests')]
 
 
 if os.name == "nt":
@@ -75,7 +75,7 @@ import pandas as pd
 import sys
 import panel as pn
 
-df = pd.read_csv('https://raw.githubusercontent.com/holoviz/panel/main/examples/assets/occupancy.csv')
+df = pd.read_csv('{url}occupancy.csv')
 tabulator = pn.widgets.Tabulator(df)
 
 tabulator.servable()
@@ -84,7 +84,7 @@ tabulator.servable()
 png_app = """
 import panel as pn
 
-png = pn.pane.PNG('https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png', width=200)
+png = pn.pane.PNG('{url}logo.png', width=200)
 
 png.servable()
 """
@@ -116,6 +116,34 @@ class Sender(JSComponent):
 received = []
 out = pn.pane.Str('')
 pn.Row(Sender(), out).servable();
+"""
+
+file_download_app = """
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import panel as pn
+
+directory = TemporaryDirectory()
+path = Path(directory.name) / 'example.zip'
+path.write_bytes(bytes([0, 255, 128]))
+pn.widgets.FileDownload(file=path).servable()
+"""
+
+ui_file_download_app = """
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import panel as pn
+
+directory = TemporaryDirectory()
+path = Path(directory.name) / 'example.zip'
+path.write_bytes(bytes([0, 255, 128]))
+
+def callback():
+    return path
+
+pn.ui.FileDownload(callback=callback, filename='example.zip', auto={auto}).servable()
 """
 
 error_app = """
@@ -166,6 +194,9 @@ def http_serve():
     with tempfile.TemporaryDirectory() as temp_name:
         temp_path = pathlib.Path(temp_name)
 
+        root = pathlib.Path(__file__).parents[4]
+        shutil.copy(root / 'examples' / 'assets' / 'occupancy.csv', temp_path)
+        shutil.copy(root / 'panel' / 'tests' / 'test_data' / 'logo.png', temp_path)
         test_file = (temp_path / 'test.html')
         test_file.write_text('<html><body>Test</body></html>')
 
@@ -247,6 +278,38 @@ def test_pyodide_test_convert_esm_messages_with_binary_data(http_serve, page, ru
     assert [msg for msg in msgs if msg.type == 'error' and 'favicon' not in msg.location['url']] == []
 
 
+@pytest.mark.parametrize('auto', [True, False])
+def test_pyodide_ui_file_download_saves_bytes(http_serve, page, auto):
+    wait_for_app(http_serve, ui_file_download_app.format(auto=auto), page, 'pyodide')
+
+    if auto:
+        with page.expect_download() as download_info:
+            page.get_by_text('Download example.zip', exact=True).click()
+    else:
+        page.get_by_text('Fetch example.zip', exact=True).click()
+        expect(page.get_by_text('Download example.zip', exact=True)).to_be_visible(timeout=TIMEOUT)
+        with page.expect_download() as download_info:
+            page.get_by_text('Download example.zip', exact=True).click()
+
+    download = download_info.value
+    assert download.suggested_filename == 'example.zip'
+    assert download.path().read_bytes() == b'\x00\xff\x80'
+
+
+@pytest.mark.parametrize('runtime', RUNTIMES)
+def test_pyodide_file_download_uses_binary_data(http_serve, page, runtime):
+    wait_for_app(http_serve, file_download_app, page, runtime)
+
+    with page.expect_download() as download_info:
+        page.get_by_text('Download example.zip', exact=True).click()
+
+    download = download_info.value
+    assert download.suggested_filename == 'example.zip'
+    assert download.path().read_bytes() == b'\x00\xff\x80'
+    assert page.evaluate('Bokeh.documents[0].roots()[0].data') is None
+    assert page.evaluate('Bokeh.documents[0].roots()[0]._file_bytes[0].byteLength') == 3
+
+
 @pytest.mark.parametrize('runtime', RUNTIMES)
 def test_pyodide_test_convert_button_app(http_serve, page, runtime):
     msgs = wait_for_app(http_serve, button_app, page, runtime)
@@ -308,7 +371,7 @@ def test_pyodide_test_convert_tabulator_app(http_serve, page, runtime):
 
 @pytest.mark.parametrize('runtime', ['pyodide', 'pyodide-worker'])
 def test_pyodide_test_convert_csv_app(http_serve, page, runtime):
-    msgs = wait_for_app(http_serve, csv_app, page, runtime)
+    msgs = wait_for_app(http_serve, csv_app.format(url=http_serve.url), page, runtime)
 
     expected_titles = ['index', 'date', 'Temperature', 'Humidity', 'Light', 'CO2', 'HumidityRatio', 'Occupancy']
 
@@ -322,7 +385,7 @@ def test_pyodide_test_convert_csv_app(http_serve, page, runtime):
 
 @pytest.mark.parametrize('runtime', ['pyodide', 'pyodide-worker'])
 def test_pyodide_test_convert_png_app(http_serve, page, runtime):
-    msgs = wait_for_app(http_serve, png_app, page, runtime)
+    msgs = wait_for_app(http_serve, png_app.format(url=http_serve.url), page, runtime)
 
     expect(page.locator('img')).to_have_count(1)
 

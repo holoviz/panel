@@ -8,30 +8,20 @@ This guide addresses how to customize the theme of a template.
 
 ---
 
-To implement a custom template theme you should declare a generic class and a specific class implementation for all the templates that should be supported, e.g. here is an example of what the definition of a `DarkTheme` might look like for the `MaterialTemplate`.
+A template's design selects a theme for light or dark mode. To customize the Bokeh plots in a dark `MaterialTemplate`, subclass `MaterialDarkTheme` and register it with a custom Material design:
 
 ```python
-import param
-import panel as pn
-from panel.template.theme import Theme
 from bokeh.themes import DARK_MINIMAL
+from panel.theme.material import Material, MaterialDarkTheme
 
-class DarkTheme(Theme): # generic class
-    """
-    The DarkTheme provides a dark color palette
-    """
+class CustomDarkTheme(MaterialDarkTheme):
+    bokeh_theme = DARK_MINIMAL
 
-    bokeh_theme = param.ClassSelector(class_=(Theme, str), default=DARK_MINIMAL)
-
-class MaterialDarkTheme(DarkTheme): # specific class
-
-    # css = param.Filename() Here we could declare some custom CSS to apply
-
-    # This tells Panel to use this implementation
-    _template = pn.template.MaterialTemplate
+class CustomMaterial(Material):
+    _themes = {**Material._themes, 'dark': CustomDarkTheme}
 ```
 
-Once these classes are created, the themes can be imported and applied to a template. We will use the generic `DarkTheme` that is shipped with Panel to simplify the example below:
+Pass `design=CustomMaterial, theme='dark'` to `pn.template.MaterialTemplate` to use this theme. The standalone example below uses Panel's built-in dark theme instead.
 
 :::{card} app.py
 

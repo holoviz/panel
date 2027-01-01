@@ -27,7 +27,8 @@ permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Merging several PRs in a row would otherwise leave main without a finished run
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -73,6 +74,7 @@ jobs:
       doc_change: ${{ steps.filter.outputs.doc }}
       img_change: ${{ steps.filter.outputs.img }}
       matrix: ${{ env.MATRIX }}
+      ui_matrix: ${{ env.UI_MATRIX }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name != 'pull_request'
@@ -104,10 +106,26 @@ jobs:
             OPTION="full"
           elif [[ "${GITHUB_EVENT_NAME}" == 'push' && "${GITHUB_REF_TYPE}" == 'tag' ]]; then
             OPTION="full"
+          elif [[ "${GITHUB_EVENT_NAME}" == 'pull_request' ]]; then
+            OPTION="pull_request"
           else
             OPTION="default"
           fi
           echo "MATRIX_OPTION=$OPTION" >> $GITHUB_ENV
+      # GitHub drops jobs that wait too long for one of the few macOS runners, so
+      # PRs only ask for one and main tests the rest
+      - name: Set test matrix with 'pull_request' option
+        if: env.MATRIX_OPTION == 'pull_request'
+        run: |
+          MATRIX=$(jq -nsc '{
+              "os": ["ubuntu-latest", "windows-latest"],
+              "environment": ["test-312", "test-314"],
+              "include": [
+                {"os": "ubuntu-latest", "environment": "test-315"},
+                {"os": "macos-latest", "environment": "test-314"}
+              ]
+          }')
+          echo "MATRIX=$MATRIX" >> $GITHUB_ENV
       - name: Set test matrix with 'default' option
         if: env.MATRIX_OPTION == 'default'
         run: |
@@ -135,6 +153,26 @@ jobs:
           }')
           echo "MATRIX=$MATRIX" >> $GITHUB_ENV
 
+      - name: Set UI test matrix
+        run: |
+          OS='["ubuntu-latest", "windows-latest"]'
+          if [[ "${MATRIX_OPTION}" != 'pull_request' ]]; then
+            OS='["ubuntu-latest", "macos-latest", "windows-latest"]'
+          fi
+          # Concurrent kernel starts starve other browsers on Windows.
+          # Running Pyodide alongside software WebGL can exhaust the Windows job's time limit
+          UI_MATRIX=$(jq -nc --argjson os "$OS" '{
+              "os": $os,
+              "environment": ["test-ui"],
+              "suite": ["ui"],
+              "include": [
+                {"os": "windows-latest", "markers": "not pyodide and not jupyter", "workers": "-n 3"},
+                {"os": "windows-latest", "environment": "test-ui", "suite": "jupyter", "markers": "jupyter and not pyodide", "workers": "-n 0"},
+                {"os": "windows-latest", "environment": "test-ui", "suite": "pyodide", "markers": "pyodide"}
+              ]
+          }')
+          echo "UI_MATRIX=$UI_MATRIX" >> $GITHUB_ENV
+
   pixi_lock:
     name: Pixi lock
     runs-on: ubuntu-latest
@@ -153,7 +191,7 @@ jobs:
       matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
     env:
       ENV: ${{ matrix.environment }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: holoviz-dev/holoviz_tasks/pixi-install@11eb638302f76ec64217e2eeddfb11df1f788b54 # v1.0.2
         with:
@@ -177,15 +215,13 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
   ui_test_suite:
-    name: ui:${{ matrix.environment }}:${{ matrix.os }}
+    name: ${{ matrix.suite }}:${{ matrix.environment }}:${{ matrix.os }}
     needs: [pre_commit, setup, pixi_lock]
     runs-on: ${{ matrix.os }}
     if: needs.setup.outputs.code_change == 'true' || needs.setup.outputs.doc_change == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        os: ["ubuntu-latest", "macos-latest", "windows-latest"]
-        environment: ["test-ui"]
+      matrix: ${{ fromJson(needs.setup.outputs.ui_matrix) }}
     timeout-minutes: 60
     env:
       PANEL_LOG_LEVEL: info
@@ -210,6 +246,7 @@ jobs:
           environments: ${{ matrix.environment }}
         id: install
       - name: Build pyodide wheels
+        if: runner.os != 'Windows' || matrix.suite == 'pyodide'
         run: pixi run -e test-ui "python ./scripts/build_pyodide_wheels.py"
       - name: Launch JupyterLab
         shell: pixi run -e test-ui bash -e {0}
@@ -218,10 +255,12 @@ jobs:
           (jupyter lab --config panel/tests/ui/jupyter_server_test_config.py --port 8887 > /tmp/jupyterlab_server.log 2>&1) &
           curl -fsS --retry 180 --retry-delay 1 --retry-connrefused http://127.0.0.1:8887/lab >/dev/null
       - name: Build JupyterLite
+        if: runner.os != 'Windows' || matrix.suite == 'pyodide'
         shell: pixi run -e test-ui bash -e {0}
         run: pixi run -e lite lite-build
       - name: Check if auth should run
-        if: "!github.event.pull_request.head.repo.fork"
+        # Pull requests from forks and Dependabot have no access to the secrets
+        if: env.AUTH0_OAUTH_KEY != ''
         run: |
           echo "PANEL_TEST_AUTH=1" >> $GITHUB_ENV
       - name: Get the ISO week
@@ -233,16 +272,19 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .pytest_cache/d/remote-requests
-          key: ui-remote-requests-${{ runner.os }}-${{ steps.week.outputs.week }}
-          restore-keys: ui-remote-requests-${{ runner.os }}-
+          key: ${{ matrix.suite }}-remote-requests-${{ runner.os }}-${{ steps.week.outputs.week }}
+          restore-keys: ${{ matrix.suite }}-remote-requests-${{ runner.os }}-
       - name: Test UI
+        env:
+          MARKERS: ${{ matrix.markers }}
+          WORKERS: ${{ matrix.workers }}
         run: |
           FAIL="--screenshot only-on-failure --full-page-screenshot --output ui_screenshots --tracing retain-on-failure"
-          pixi run -e "${ENV}" test-ui --jupyter $COV $FAIL
+          pixi run -e "${ENV}" test-ui --jupyter $WORKERS -m "$MARKERS" $COV $FAIL
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: ui_screenshots_${{ runner.os }}
+          name: ${{ matrix.suite }}_screenshots_${{ runner.os }}
           path: ./ui_screenshots
           if-no-files-found: ignore
       - name: Stop JupyterLab

@@ -1,4 +1,11 @@
+import re
+import time
+
 from importlib.util import find_spec
+
+import pytest
+
+DOWNLOAD_ERROR = re.compile(r"HTTP Error (403|429|5)|HTTPError: (403|429|5)")
 
 collect_ignore_glob = [
     "apps/",
@@ -86,6 +93,23 @@ if find_spec("seaborn") is None:
 def pytest_configure(config):
     # A cell that never finishes would otherwise hang until the job times out
     config.option.nbval_cell_timeout = min(config.option.nbval_cell_timeout, 60)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    """
+    Run a cell again if a server refused a download, which otherwise fails
+    this cell and all that use its data. pytest-rerunfailures can't tell, as
+    nbval keeps the error of the cell out of the exception.
+    """
+    for delay in (10, 20, 40, 60, None):
+        try:
+            return (yield) if delay == 10 else item.runtest()
+        except Exception as e:
+            traceback = re.sub(r"\x1b\[[0-9;]*m", "", str(getattr(e, "inner_traceback", "")))
+            if delay is None or not DOWNLOAD_ERROR.search(traceback):
+                raise
+            time.sleep(delay)
 
 
 def pytest_runtest_makereport(item, call):
