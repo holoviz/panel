@@ -8,7 +8,10 @@ import requests
 from bokeh.model import Model
 
 from panel import compiler
+from panel._extensions.echarts.echarts import ECHARTS_VERSION, ECharts
+from panel._extensions.jsoneditor import JSONEDITOR_VERSION, JSONEditor
 from panel._extensions.terminal.terminal import XTERM_VERSION
+from panel._extensions.vtk.panes import VTK_JS_VERSION, VTKVolume
 from panel.config import config
 from panel.custom import JSComponent
 from panel.io.compile import extract_dependencies
@@ -265,6 +268,8 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     compiler.bundle_templates(download_list=download_list)
     compiler.bundle_themes(download_list=download_list)
 
+    assert f'echarts@{ECHARTS_VERSION}' in compiler._LICENSE_SOURCES
+    assert 'echarts-gl@2.1.0' in compiler._LICENSE_SOURCES
     assert f'@deck.gl/core@{DECKGL_VERSION}' in compiler._LICENSE_SOURCES
     assert f'maplibre-gl@{MAPLIBRE_VERSION}' in compiler._LICENSE_SOURCES
     for package, version in FILEPOND_PACKAGES.items():
@@ -274,10 +279,15 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
         assert dependencies[f'@perspective-dev/{pkg}'] == PERSPECTIVE_VERSION
         assert f'@perspective-dev/{pkg}@{PERSPECTIVE_VERSION}' in compiler._LICENSE_SOURCES
     assert f'vizzu@{VIZZU_VERSION}' in compiler._LICENSE_SOURCES
+    _, dependencies = extract_dependencies(JSONEditor)
+    assert dependencies == {'jsoneditor': JSONEDITOR_VERSION, 'ajv': '6.15.1', 'vanilla-picker': '2.12.3'}
+    for package, version in dependencies.items():
+        assert f'{package}@{version}' in compiler._LICENSE_SOURCES
     _, dependencies = extract_dependencies(Terminal)
     assert dependencies['@xterm/xterm'] == XTERM_VERSION
     for package, version in dependencies.items():
         assert f'{package}@{version}' in compiler._LICENSE_SOURCES
+    assert f'@kitware/vtk.js@{VTK_JS_VERSION}' in compiler._LICENSE_SOURCES
     assert f'gridstack@{GRIDSTACK_VERSION}' in compiler._LICENSE_SOURCES
     assert f'jspanel4@{JSPANEL_VERSION}' in compiler._LICENSE_SOURCES
     assert f'dompurify@{DOMPURIFY_VERSION}' in compiler._LICENSE_SOURCES
@@ -285,6 +295,11 @@ def test_every_bundled_url_can_be_attributed(monkeypatch, tmp_path, registered_m
     # A stale entry is as bad as a missing one, since it pins a version that
     # nothing is bundled from any more.
     assert set(compiler.LICENSE_PACKAGES.values()) <= set(compiler._LICENSE_SOURCES)
+
+
+def test_echarts_bundle_matches_license_versions():
+    _, dependencies = extract_dependencies(ECharts)
+    assert dependencies == {'echarts': ECHARTS_VERSION, 'echarts-gl': '2.1.0'}
 
 
 def test_deckgl_bundle_matches_license_version():
@@ -304,6 +319,11 @@ def test_filedropper_bundle_matches_license_versions():
     assert dependencies == FILEPOND_PACKAGES
     for path in FileDropper._esm_css:
         assert f'import "{path}"' in source
+
+
+def test_vtk_bundle_matches_license_version():
+    _, dependencies = extract_dependencies(VTKVolume)
+    assert dependencies['@kitware/vtk.js'] == VTK_JS_VERSION
 
 
 def test_gridstack_bundle_matches_license_version():

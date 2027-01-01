@@ -17,9 +17,11 @@ How to use layouts in 2 simple steps
 
 1. Define your Python objects
 
->>> some_python_object = ...
->>> some_widget = pn.widgets...
->>> some_pane = pn.pane...
+>>> import panel as pn
+>>> pn.extension()
+>>> some_python_object = "# Settings"
+>>> some_widget = pn.widgets.Checkbox(label="Show details")
+>>> some_pane = pn.pane.Markdown("**Details** are hidden by default.")
 
 2. Define your layouts
 

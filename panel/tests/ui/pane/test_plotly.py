@@ -659,6 +659,7 @@ def _send(page, doc, models, prop, value):
     wait_until(lambda: all(getattr(model, prop) is None for model in models), page)
 
 
+@pytest.mark.usefixtures('esm_modules')
 @pytest.mark.parametrize('name', list(RESTYLES))
 def test_plotly_restyles_before_render_match_mounted_plot(page, name):
     gd, toggle, doc, models, _ = _serve_mounted_and_unmounted(page)
@@ -671,6 +672,7 @@ def test_plotly_restyles_before_render_match_mounted_plot(page, name):
     wait_until(lambda: gd.nth(1).evaluate(READ_TRACES) == gd.nth(0).evaluate(READ_TRACES), page)
 
 
+@pytest.mark.usefixtures('esm_modules')
 @pytest.mark.parametrize('name', list(RELAYOUTS))
 def test_plotly_relayouts_before_render_match_mounted_plot(page, name):
     gd, toggle, doc, models, _ = _serve_mounted_and_unmounted(page)
@@ -683,6 +685,7 @@ def test_plotly_relayouts_before_render_match_mounted_plot(page, name):
     wait_until(lambda: gd.nth(1).evaluate(READ_LAYOUT) == gd.nth(0).evaluate(READ_LAYOUT), page)
 
 
+@pytest.mark.usefixtures('esm_modules')
 def test_plotly_updates_before_render_stay_bounded(page):
     gd, toggle, doc, models, _ = _serve_mounted_and_unmounted(page)
     model = models[1]

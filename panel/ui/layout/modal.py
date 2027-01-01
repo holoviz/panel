@@ -22,7 +22,7 @@ class Modal(Dialog):
     :Example:
 
     >>> modal = Modal('Some content')
-    >>> Column(modal.create_button('show', label='Open'), modal)
+    >>> pn.ui.Column(modal.create_button('show', label='Open'), modal)
     """
 
     background_close = param.Boolean(default=True, doc="""

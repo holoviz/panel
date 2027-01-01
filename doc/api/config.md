@@ -8,6 +8,9 @@ keyword arguments to [`pn.extension`](cheatsheet.md#pn-extension) or via environ
 For example to set the `embed` option the following approaches can be used:
 
 ```python
+import os
+import panel as pn
+
 pn.config.embed = True
 pn.extension(embed=True)
 os.environ['PANEL_EMBED'] = 'True'

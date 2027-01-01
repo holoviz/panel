@@ -244,3 +244,102 @@ def test_modal_multiple_updates(page):
     wait_until(lambda: not modal.open, page)
     modal.open = True
     expect(content).to_be_visible()
+
+
+def test_modal_server_changes_do_not_echo(page):
+    modal = Modal(Spacer(width=200, height=200))
+    changes = []
+    modal.param.watch(lambda event: changes.append(event.new), "open")
+
+    serve_component(page, modal)
+    content = page.locator("#pnx_dialog_content")
+    expect(content).to_be_hidden()
+
+    # Hold browser messages until both server-side requests have rendered.
+    page.evaluate("""() => {
+        const send = WebSocket.prototype.send
+        const pending = []
+        WebSocket.prototype.send = function(message) {
+            pending.push([this, message])
+        }
+        window.releaseModalMessages = () => {
+            WebSocket.prototype.send = send
+            const messages = pending.map(([, message]) => message)
+            for (const [socket, message] of pending) {
+                send.call(socket, message)
+            }
+            return messages.filter(message => {
+                if (typeof message !== "string") return false
+                try {
+                    return JSON.parse(message).events?.some(
+                        event => event.kind === "ModelChanged" && event.attr === "open"
+                    )
+                } catch {
+                    return false
+                }
+            })
+        }
+    }""")
+
+    modal.open = True
+    expect(content).to_be_visible()
+    modal.open = False
+    expect(content).to_be_hidden()
+
+    echoes = page.evaluate("window.releaseModalMessages()")
+    assert not echoes
+    assert changes == [True, False]
+
+
+@pytest.mark.parametrize("close_with", ["button", "background"])
+def test_modal_user_close_updates_open(page, close_with):
+    modal = Modal(Spacer(width=200, height=200), open=True)
+    changes = []
+    modal.param.watch(lambda event: changes.append(event.new), "open")
+
+    serve_component(page, modal)
+    content = page.locator("#pnx_dialog_content")
+    expect(content).to_be_visible()
+
+    if close_with == "button":
+        page.locator("#pnx_dialog_close").click()
+    else:
+        page.mouse.click(0, 0)
+    expect(content).to_be_hidden()
+    wait_until(lambda: not modal.open, page)
+    assert changes == [False]
+
+    modal.open = True
+    expect(content).to_be_visible()
+    modal.open = False
+    expect(content).to_be_hidden()
+    assert changes == [False, True, False]
+
+
+def test_modal_user_close_syncs_other_sessions(page):
+    modal = Modal(Spacer(width=200, height=200), open=True)
+    changes = []
+    modal.param.watch(lambda event: changes.append(event.new), "open")
+
+    _, port = serve_component(page, modal)
+    content = page.locator("#pnx_dialog_content")
+    expect(content).to_be_visible()
+
+    other = page.context.new_page()
+    try:
+        other.goto(f"http://127.0.0.1:{port}", wait_until="domcontentloaded")
+        other_content = other.locator("#pnx_dialog_content")
+        expect(other_content).to_be_visible()
+
+        page.locator("#pnx_dialog_close").click()
+        expect(content).to_be_hidden()
+        expect(other_content).to_be_hidden()
+        wait_until(lambda: not modal.open, page)
+        assert changes == [False]
+
+        modal.open = True
+        expect(content).to_be_visible()
+        expect(other_content).to_be_visible()
+        assert changes == [False, True]
+    finally:
+        other.close()

@@ -39,7 +39,7 @@ class ChatStep(Card):
 
     :Example:
 
-    >>> ChatStep("Hello world!", title="Running calculation...', status="running")
+    >>> ChatStep("Hello world!", title="Running calculation...", status="running")
     """
 
     collapsed = param.Boolean(default=False, doc="""
