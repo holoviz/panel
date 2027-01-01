@@ -2,6 +2,7 @@
 CLI-level tests for `panel migrate`.
 """
 import argparse
+import io
 import pathlib
 import subprocess
 import sys
@@ -48,6 +49,23 @@ def test_migrate_fix_keeps_line_endings(tmp_path, eol):
     assert ret == 0
 
     assert app.read_bytes() == eol.join([b'import panel as pn', b"pn.ui.Button(label='Go')", b''])
+
+
+@pytest.mark.parametrize('linesep', ['\n', '\r\n'], ids=['posix', 'windows'])
+def test_migrate_diff_keeps_crlf_line_endings(tmp_path, monkeypatch, linesep):
+    app = tmp_path / 'app.py'
+    app.write_bytes(b"import panel as pn\r\npn.widgets.Button(name='Go')\r\n")
+    buffer = io.BytesIO()
+    stdout = io.TextIOWrapper(buffer, encoding='utf-8', newline=linesep)
+    monkeypatch.setattr('os.linesep', linesep)
+    monkeypatch.setattr('sys.stdout', stdout)
+
+    _invoke([str(app)], diff=True)
+    stdout.flush()
+
+    out = buffer.getvalue()
+    assert b"+pn.ui.Button(label='Go')\r\n" in out
+    assert b'\r\r\n' not in out
 
 
 def test_migrate_dry_run_by_default(py_file, capsys):

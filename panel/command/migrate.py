@@ -120,6 +120,9 @@ class Migrate(Subcommand):
                     result.source.splitlines(keepends=True),
                     fromfile=str(path), tofile=str(path),
                 )
+                if os.linesep == '\r\n':
+                    # stdout already turns '\n' into '\r\n' on Windows.
+                    diff = (line.replace('\r\n', '\n') for line in diff)
                 sys.stdout.writelines(diff)
             if args.fix:
                 path.write_text(result.source, encoding='utf-8', newline='')
