@@ -85,6 +85,12 @@ class PlayerBase(Widget):
             params['value_throttled'] = params['value']
         super().__init__(**params)
 
+    def _apply_throttling(self, props: dict[str, t.Any]) -> None:
+        if config.throttled:
+            props.pop('value', None)
+            if 'value_throttled' in props:
+                props['value'] = props['value_throttled']
+
     def play(self):
         self.direction = 1
 
@@ -107,7 +113,7 @@ class Player(PlayerBase):
 
     :Example:
 
-    >>> Player(name='Player', start=0, end=100, value=32, loop_policy='loop', value_align='top_center')
+    >>> Player(label='Player', start=0, end=100, value=32, loop_policy='loop', value_align='center')
     """
 
     start = param.Integer(default=0, doc="Lower bound on the slider value")
@@ -132,11 +138,7 @@ class Player(PlayerBase):
         super().__init__(**params)
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
-        if config.throttled:
-            if "value" in props:
-                del props["value"]
-            if "value_throttled" in props:
-                props["value"] = props["value_throttled"]
+        self._apply_throttling(props)
         return super()._process_property_change(props)
 
     def _get_embed_state(self, root, values=None, max_opts=3):
@@ -159,7 +161,7 @@ class DiscretePlayer(PlayerBase, SelectBase):
     :Example:
 
     >>> DiscretePlayer(
-    ...     name='Discrete Player',
+    ...     label='Discrete Player',
     ...     options=[2, 4, 8, 16, 32, 64, 128], value=32,
     ...     loop_policy='loop',
     ...     value_align='start'
@@ -194,7 +196,9 @@ class DiscretePlayer(PlayerBase, SelectBase):
             elif values:
                 self.value = values[0]
         if 'value_throttled' in params:
-            del params['value_throttled']
+            throttled = params.pop('value_throttled')
+            if isIn(throttled, values):
+                params['value_throttled'] = indexOf(throttled, values)
         return super()._process_param_change(params)
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
@@ -203,4 +207,5 @@ class DiscretePlayer(PlayerBase, SelectBase):
                 value = props.pop(prop)
                 if value < len(self.options):
                     props[prop] = self.values[value]
+        self._apply_throttling(props)
         return props

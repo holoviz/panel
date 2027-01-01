@@ -226,6 +226,7 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
         # Add all render items to the document
         objs, models = [], []
         stylesheets, sizing_modes = {}, {}
+        seen_stylesheets: set[tuple[type, str]] = set()
         tracked_models: set[Model] = set()
         # A single design override for every render item; config.set is
         # expensive enough that entering it per item dominated this loop.
@@ -249,9 +250,19 @@ class BaseTemplate(param.Parameterized, MimeRenderMixin, ServableMixin, Resource
                     for sub in obj.select(Viewable):
                         submodel = sub._models.get(mref)
                         for stylesheet in getattr(sub, '_stylesheets', []):
-                            if isinstance(stylesheet, PurePath):
-                                stylesheet = str(stylesheet)
+                            if isinstance(stylesheet, os.PathLike) or not isinstance(stylesheet, str):
+                                continue
                             if not stylesheet.endswith('.css'):
+                                continue
+                            key = (type(sub), stylesheet)
+                            if key in seen_stylesheets:
+                                continue
+                            seen_stylesheets.add(key)
+                            if (
+                                not isurl(stylesheet)
+                                and not stylesheet.startswith('//')
+                                and resolve_custom_path(sub, stylesheet)
+                            ):
                                 continue
                             sts_name = f'extra_{os.path.basename(stylesheet)}'
                             stylesheets[sts_name] = stylesheet

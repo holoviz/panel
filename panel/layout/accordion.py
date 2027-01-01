@@ -189,7 +189,11 @@ class Accordion(NamedListPanel):
         self._updating_active = True
         try:
             if self.toggle and events and not events[0].new:
-                active = [list(self._panels.values()).index(events[0].obj)]
+                # _panels is ordered by card creation, not by position
+                active = [
+                    i for i, pane in enumerate(self.objects)
+                    if self._panels.get(id(pane)) is events[0].obj
+                ]
             else:
                 active = []
                 for i, pane in enumerate(self.objects):
