@@ -782,6 +782,11 @@ def jupyter_endpoint(monkeypatch):
     monkeypatch.setenv(JUPYTER_ENDPOINT_ENV, '1')
 
 @pytest.fixture(autouse=True)
+def resource_mode(monkeypatch):
+    # Bundling the resources of a page sets the mode for the whole process.
+    monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'server')
+
+@pytest.fixture(autouse=True)
 def cache_cleanup():
     state.clear_caches()
     Design._resolve_modifiers_cached.cache_clear()
