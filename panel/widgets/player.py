@@ -133,8 +133,10 @@ class Player(PlayerBase):
                 raise ValueError('Supply either length or start and end to Player not both')
             params['start'] = 0
             params['end'] = params.pop('length')-1
-        elif params.get('start', 0) > 0 and 'value' not in params:
-            params['value'] = params['start']
+        elif 'value' not in params and (
+            params.get('start', 0) > 0 or params.get('end', 10) < 0
+        ):
+            params['value'] = params.get('start', 0)
         super().__init__(**params)
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
