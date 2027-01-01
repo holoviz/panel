@@ -12,14 +12,15 @@ How to use Panel widgets in 4 simple steps
 
 1. Define your function
 
+>>> import panel as pn
+>>> pn.extension(template="page")
 >>> def my_func(value1, value2):
-...    ...
-...    return some_python_object
+...     return f"Sum: {value1 + value2}"
 
 2. Define your widgets
 
->>> widget1 = pn.widgets.SomeWidget(value=..., ...).servable(area='sidebar')
->>> widget2 = pn.widgets.AnotherWidget(value=..., ...).servable(area='sidebar')
+>>> widget1 = pn.widgets.IntSlider(label='A', value=1, end=10).servable(target='sidebar')
+>>> widget2 = pn.widgets.IntSlider(label='B', value=2, end=10).servable(target='sidebar')
 
 3. Bind the function to your widgets
 

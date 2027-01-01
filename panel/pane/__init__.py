@@ -14,13 +14,15 @@ How to use Panel panes in 2 simple steps
 
 1. Define your Python objects
 
->>> some_python_object = ...
->>> another_python_object = ...
+>>> import panel as pn
+>>> pn.extension()
+>>> title = "# Results"
+>>> data = {"score": 42}
 
 2. Define your panes
 
->>> pn.pane.SomePane(some_python_object).servable()
->>> pn.pane.AnotherPane(another_python_object).servable()
+>>> pn.pane.Markdown(title).servable()
+>>> pn.pane.JSON(data).servable()
 
 Most often you don't have to wrap your Python object into a specific
 pane. Just add your Python object to `pn.panel`, `pn.Column`, `pn.Row` or

@@ -9,7 +9,8 @@ import pytest
 
 from panel.io.location import Location
 from panel.io.reload import (
-    _check_file, _modules, _watched_files, in_denylist, record_modules, watch,
+    _check_file, _modules, _reload, _watched_files, in_denylist,
+    record_modules, watch,
 )
 from panel.io.state import state
 from panel.tests.util import async_wait_until
@@ -21,6 +22,23 @@ def test_record_modules_not_stdlib():
         import dis  # noqa
     assert _modules == old_modules
     _modules.clear()
+
+def test_reload_same_size_edit_within_one_second(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(tmp_path)
+    source = tmp_path / 'reload_same_size.py'
+    source.write_text('value = 1')
+    os.utime(source, (10000, 10000))
+    try:
+        with record_modules():
+            assert importlib.import_module(source.stem).value == 1
+        source.write_text('value = 2')
+        os.utime(source, (10000.25, 10000.25))
+        _reload({str(source): source.stem}, {(2, str(source))})
+        assert importlib.import_module(source.stem).value == 2
+    finally:
+        sys.modules.pop(source.stem, None)
+        _modules.discard(source.stem)
+
 
 def test_check_file():
     modify_times = {}
