@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import inspect
 import io
 import json
 import os
@@ -20,6 +21,7 @@ from bokeh import __version__
 from bokeh.core.serialization import Buffer, Serialized, Serializer
 from bokeh.core.types import ID
 from bokeh.document import Document
+from bokeh.document.events import SessionCallbackAdded, SessionCallbackRemoved
 from bokeh.document.json import PatchJson
 from bokeh.embed.elements import script_for_render_items
 from bokeh.embed.util import standalone_docs_json_and_render_items
@@ -27,6 +29,9 @@ from bokeh.embed.wrappers import wrap_in_script_tag
 from bokeh.events import DocumentReady
 from bokeh.io.doc import set_curdoc
 from bokeh.model import Model
+from bokeh.server.callbacks import (
+    NextTickCallback, PeriodicCallback, SessionCallback, TimeoutCallback,
+)
 from bokeh.settings import settings as bk_settings
 from js import JSON, XMLHttpRequest
 
@@ -334,6 +339,59 @@ def _convert_json_patch(json_patch):
 # Holds proxied functions so they are not GCed
 _proxies: list = []
 
+# Handles of the session callbacks scheduled on the event loop
+_session_callbacks: dict[SessionCallback, asyncio.Handle | asyncio.Task] = {}
+
+async def _run_session_callback(callback: SessionCallback) -> None:
+    if callback not in _session_callbacks:
+        # Removed after its task was scheduled
+        return
+    try:
+        result = callback.callback()
+        if inspect.isawaitable(result):
+            await result
+    except Exception as e:
+        state._handle_exception(e)
+
+def _start_session_callback(callback: SessionCallback) -> asyncio.Task:
+    task = asyncio.ensure_future(_run_session_callback(callback))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return task
+
+async def _repeat_session_callback(callback: PeriodicCallback) -> None:
+    while True:
+        await asyncio.sleep(callback.period / 1000)
+        # In a task of its own, so that an error does not end the loop and a
+        # callback that removes itself is not cancelled halfway.
+        await asyncio.wait([_start_session_callback(callback)])
+
+def _dispatch_session_callback_event(event: SessionCallbackAdded | SessionCallbackRemoved) -> None:
+    """
+    Schedules or cancels a callback added with ``add_next_tick_callback``,
+    ``add_timeout_callback`` or ``add_periodic_callback`` on the event
+    loop, which is what a Bokeh server session does on the server. The
+    events carry no model state, so they must not be sent to the
+    frontend.
+    """
+    callback = event.callback
+    if isinstance(event, SessionCallbackRemoved):
+        handle = _session_callbacks.pop(callback, None)
+        if handle is not None:
+            handle.cancel()
+        return
+    loop = asyncio.get_event_loop()
+    if isinstance(callback, PeriodicCallback):
+        handle = loop.create_task(_repeat_session_callback(callback))
+    elif isinstance(callback, TimeoutCallback):
+        handle = loop.call_later(callback.timeout / 1000, _start_session_callback, callback)
+    elif isinstance(callback, NextTickCallback):
+        handle = loop.call_soon(_start_session_callback, callback)
+    else:
+        return
+    # One-shot callbacks remove themselves when they run, dropping the handle
+    _session_callbacks[callback] = handle
+
 def _link_docs(pydoc: Document, jsdoc: t.Any) -> None:
     """
     Links Python and JS documents in Pyodide ensuring that messages
@@ -384,6 +442,9 @@ def _link_docs(pydoc: Document, jsdoc: t.Any) -> None:
 
     def pysync(event):
         global _patching
+        if isinstance(event, (SessionCallbackAdded, SessionCallbackRemoved)):
+            _dispatch_session_callback_event(event)
+            return
         setter = getattr(event, 'setter', None)
         if setter is not None and setter == 'js':
             return
@@ -424,6 +485,9 @@ def _link_docs_worker(doc: Document, dispatch_fn: t.Any, msg_id: str | None = No
         An optional message ID to pass through to the dispatch_fn.
     """
     def pysync(event):
+        if isinstance(event, (SessionCallbackAdded, SessionCallbackRemoved)):
+            _dispatch_session_callback_event(event)
+            return
         if setter is not None and getattr(event, 'setter', None) == setter:
             return
         json_patch, buffer_map = _process_document_events(doc, [event])

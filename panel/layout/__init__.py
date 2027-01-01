@@ -17,9 +17,11 @@ How to use layouts in 2 simple steps
 
 1. Define your Python objects
 
->>> some_python_object = ...
->>> some_widget = pn.widgets...
->>> some_pane = pn.pane...
+>>> import panel as pn
+>>> pn.extension()
+>>> some_python_object = "# Settings"
+>>> some_widget = pn.widgets.Checkbox(label="Show details")
+>>> some_pane = pn.pane.Markdown("**Details** are hidden by default.")
 
 2. Define your layouts
 
@@ -35,17 +37,17 @@ from .base import (  # noqa
 from .card import Card  # noqa
 from .feed import Feed  # noqa
 from .flex import FlexBox  # noqa
-from .float import FloatPanel  # noqa
 from .grid import GridBox, GridSpec  # noqa
 from .modal import Modal
 from .spacer import (  # noqa
     Divider, HSpacer, Spacer, VSpacer,
 )
-from .swipe import Swipe  # noqa
 from .tabs import Tabs  # noqa
 
 # panel.custom imports panes that depend on the layouts above.
+from .float import FloatPanel  # isort:skip noqa
 from .gridstack import GridStack  # isort:skip noqa
+from .swipe import Swipe  # isort:skip noqa
 
 __all__ = (
     "Accordion",

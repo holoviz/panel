@@ -318,11 +318,11 @@ class Button(_ButtonBase, _ClickButton, IconMixin, TooltipMixin):
     It also provides an additional `clicks` parameter, that can be
     watched to subscribe to click events.
 
-    Reference: https://panel.holoviz.org/reference/widgets/Button.html#widgets-gallery-button
+    Reference: https://panel.holoviz.org/reference/widgets/Button.html
 
     :Example:
 
-    >>> pn.widgets.Button(name='Click me', icon='caret-right', color='primary')
+    >>> pn.widgets.Button(label='Click me', icon='caret-right', color='primary')
     """
 
     clicks = param.Integer(default=0, doc="""
@@ -414,7 +414,7 @@ class Button(_ButtonBase, _ClickButton, IconMixin, TooltipMixin):
         Example
         -------
 
-        >>> button = pn.widgets.Button(name='Click me')
+        >>> button = pn.widgets.Button(label='Click me')
         >>> def handle_click(event):
         ...    print("I was clicked!")
         >>> button.on_click(handle_click)
@@ -442,7 +442,7 @@ class Toggle(_ButtonBase, IconMixin):
 
     :Example:
 
-    >>> Toggle(name='Toggle', color='success')
+    >>> Toggle(label='Toggle', color='success')
     """
 
     value = param.Boolean(default=False, doc="""
@@ -479,7 +479,7 @@ class MenuButton(_ButtonBase, _ClickButton, IconMixin):
     :Example:
 
     >>> menu_items = [('Option A', 'a'), ('Option B', 'b'), None, ('Option C', 'c')]
-    >>> MenuButton(name='Dropdown', items=menu_items, color='primary')
+    >>> MenuButton(label='Dropdown', items=menu_items, color='primary')
     """
 
     clicked = param.String(default=None, doc="""

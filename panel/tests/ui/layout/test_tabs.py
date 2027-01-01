@@ -36,9 +36,8 @@ def test_tabs_toggle_visible(page):
     expect(tab_panels.last).to_have_text("Bar")
 
 
-@pytest.mark.internet
-def test_tabs_toggle_clickable(page):
-    url = "https://assets.holoviz.org/panel/samples/png_sample.png"
+def test_tabs_toggle_clickable(page, sample_server):
+    url = f"{sample_server}/sample.png"
     png_pane = PNG(url, link_url=url, target="_self")
 
     tabs = Tabs(("Foo", png_pane), ("Bar", "Bar"), active=1)
@@ -52,9 +51,9 @@ def test_tabs_toggle_clickable(page):
     expect(tab_panels).to_have_count(1)
     expect(tab_panels.last).to_be_visible()
 
+    initial_url = page.url
     page.mouse.click(200, 200)
-
-    assert page.url.startswith('http://127.0.0.1')
+    assert page.url == initial_url
 
     tabs_root.locator('.bk-tab').first.click(force=True)
 

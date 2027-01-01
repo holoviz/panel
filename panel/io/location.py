@@ -314,7 +314,14 @@ class Location(Syncable):
         except ImportError:
             return cls()
 
-        uri = request.uri
+        from .auth import _is_websocket
+        protocol, uri = request.protocol, request.uri
+        if _is_websocket(request):
+            # The page's session can expire before BokehJS connects.
+            from .server import _app_route_path
+            path, separator, query = uri.partition('?')
+            uri = _app_route_path(path, '/ws') + separator + query
+            protocol = {'ws': 'http', 'wss': 'https'}.get(protocol, protocol)
         # The path a proxy serves the server on, which a Tornado request
         # lacks, is part of the URL the browser loaded.
         root = normalize_root_path(getattr(request, 'proxy_root_path', None))
@@ -322,7 +329,7 @@ class Location(Syncable):
             uri == root or uri.startswith((f'{root}/', f'{root}?', f'{root}#'))
         ):
             uri = root + uri
-        params = _get_location_params(request.protocol, request.host, uri)
+        params = _get_location_params(protocol, request.host, uri)
         loc = cls()
         with edit_readonly(loc):
             loc.param.update(params)

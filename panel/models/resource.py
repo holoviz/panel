@@ -3,7 +3,7 @@ Declares the property that carries a component's resource specification.
 
 The resource bearing models do not share a single base: ``HTMLBox`` covers
 most of them, but ``KaTeX`` derives from Bokeh's ``Markup``,
-``FileDropper`` from ``InputWidget``, ``Modal`` from ``Column`` and the
+``Modal`` from ``Column`` and the
 plot models from ``LayoutDOM``. The property is therefore declared through
 a mixin, the same pattern Bokeh uses for ``FillProps`` and friends.
 """
