@@ -256,17 +256,24 @@ def extension(monkeypatch):
         yield panel_extension
 
 
+@pytest.mark.parametrize('name', ['deckgl', 'echarts', 'filedropper', 'jsoneditor', 'perspective', 'vizzu', 'vtk'])
+def test_bundled_extension_is_noop(extension, caplog, name):
+    extension(name)
+    assert name not in extension._loaded_extensions
+    assert name not in caplog.text
+
+
 def test_extension_repeated_across_documents(extension, monkeypatch):
     applied = []
     monkeypatch.setattr(extension, '_apply_signatures', lambda self: applied.append(True))
     with patch('panel.config._descendents', wraps=_descendents) as scan:
         for _ in range(3):
             with set_curdoc(Document()):
-                extension('floatpanel', 'tabulator', 'floatpanel', apply_signatures=True)
-                extension('tabulator', 'floatpanel')
-                assert state._extensions == ['floatpanel', 'tabulator']
+                extension('notifications', 'tabulator', 'notifications', apply_signatures=True)
+                extension('tabulator', 'notifications')
+                assert state._extensions == ['notifications', 'tabulator']
         scan.assert_called_once_with(ReactiveHTML, concrete=True)
-    assert extension._loaded_extensions == ['floatpanel', 'tabulator']
+    assert extension._loaded_extensions == ['notifications', 'tabulator']
     assert applied == [True] * 6
 
 
@@ -274,24 +281,24 @@ def test_extension_notebook_repeats(extension, monkeypatch, caplog):
     monkeypatch.setattr(builtins, '__IPYTHON__', True, raising=False)
     monkeypatch.setattr(builtins, 'get_ipython', object, raising=False)
     monkeypatch.setattr(bk_settings.simple_ids, 'set_value', lambda value: None)
-    extension('gridstack', 'gridstack')
+    extension('gridstack', 'floatpanel', 'gridstack')
     extension('tabulator', 'gridstack', 'unknown')
     extension('tabulator')
-    assert extension._loaded_extensions == ['gridstack', 'tabulator']
+    assert extension._loaded_extensions == ['gridstack', 'floatpanel', 'tabulator']
     assert 'unknown extension not recognized' in caplog.text
 
 
 def test_extension_restores_registration(extension, monkeypatch):
     from panel.models.tabulator import DataTabulator
 
-    extension('tabulator', 'floatpanel')
+    extension('tabulator', 'notifications')
     name = DataTabulator.__qualified_model__
     monkeypatch.delitem(_default_resolver._known_models, name)
     ReactiveHTMLMetaclass._loaded_extensions.clear()
-    extension('tabulator', 'floatpanel')
+    extension('tabulator', 'notifications')
     assert _default_resolver.known_models[name] is DataTabulator
-    assert 'floatpanel' in ReactiveHTMLMetaclass._loaded_extensions
-    assert extension._loaded_extensions == ['tabulator', 'floatpanel']
+    assert 'notifications' in ReactiveHTMLMetaclass._loaded_extensions
+    assert extension._loaded_extensions == ['tabulator', 'notifications']
 
 
 def test_extension_concurrent_model_registration(extension, monkeypatch):

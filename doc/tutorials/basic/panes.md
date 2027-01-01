@@ -20,7 +20,7 @@ When we ask you to *run the code* in the sections below, you may either execute 
 
 ```{pyodide}
 import panel as pn
-pn.extension("echarts", "plotly", "vega", "vizzu")
+pn.extension("plotly", "vega")
 ```
 
 ## Display Strings
@@ -134,9 +134,7 @@ pn.ui.Vega(fig, sizing_mode="stretch_width", height=400).servable()
 :::{note}
 Vega is the name of the JavaScript plotting library used by Altair.
 
-We must add `"vega"` as an argument to `pn.extension` in the example to load the Vega Javascript dependencies in the browser.
-
-If we forget to add `"vega"` to `pn.extension`, then the Altair figure might not display.
+We pass `"vega"` to `pn.extension` to load Vega up front. By default, Panel can also load it when the first Altair figure is displayed.
 :::
 
 ::::
@@ -149,7 +147,7 @@ Run the code below.
 ```{pyodide}
 import panel as pn
 
-pn.extension("echarts")
+pn.extension()
 
 config = {
     'title': {
@@ -168,12 +166,6 @@ config = {
 }
 pn.ui.ECharts(config, height=400, sizing_mode="stretch_width").servable()
 ```
-
-:::{note}
-We must add `"echarts"` as an argument to `pn.extension` in the example to load the ECharts Javascript dependencies in the browser.
-
-If we forget to add `"echarts"` to `pn.extension`, then the ECharts figure might not display.
-:::
 
 ::::
 
@@ -278,9 +270,7 @@ pn.ui.Plotly(fig, height=400, sizing_mode="stretch_width").servable()
 ```
 
 :::{note}
-We must add `"plotly"` as an argument to `pn.extension` in the example to load the Plotly JavaScript dependencies in the browser.
-
-If we forget to add `"plotly"` to `pn.extension`, then the Plotly figure might not display.
+We pass `"plotly"` to `pn.extension` to load Plotly up front. By default, Panel can also load it when the first Plotly figure is displayed.
 :::
 
 ::::
@@ -294,7 +284,7 @@ Run the code below.
 import pandas as pd
 import panel as pn
 
-pn.extension("vizzu")
+pn.extension()
 
 data = pd.DataFrame([
     ('Monday', 7), ('Tuesday', 4), ('Wednesday', 9), ('Thursday', 4),
@@ -307,11 +297,7 @@ pn.ui.Vizzu(
 ).servable()
 ```
 
-:::{note}
-We must add `"vizzu"` as an argument to `pn.extension` in the example to load the Vizzu JavaScript dependencies in the browser.
-
-If we forget to add `"vizzu"` to `pn.extension`, then the Vizzu figure might not display.
-:::
+Panel loads Vizzu when it displays the first chart.
 
 ::::
 
