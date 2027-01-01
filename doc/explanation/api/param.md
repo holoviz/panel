@@ -11,6 +11,9 @@ Parameters are objects that express the semantics of a value of an attribute on 
 To make this more concrete let's look at a parameter definition, in this case for the Panel `TextInput` widget `value` parameter:
 
 ```python
+import param
+from panel.widgets import Widget
+
 class TextInput(Widget):
 
     ...
