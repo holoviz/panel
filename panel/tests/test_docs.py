@@ -47,8 +47,11 @@ CLASSIC_PAGES = {
 REPO_PATH = Path(__file__).parents[2]
 REPO_RAW_URL = "https://raw.githubusercontent.com/holoviz/panel/main/"
 DOC_PATH = REPO_PATH / "doc"
-IGNORED = ['vtk']
-doc_files = [df for df in sorted(DOC_PATH.rglob("*.md")) if not any(ig in str(df).lower() for ig in IGNORED)]
+IGNORED = ['vtk', 'node_modules']
+doc_files = [
+    df for df in sorted(DOC_PATH.rglob("*.md"))
+    if not any(ig in str(df.relative_to(DOC_PATH)).lower() for ig in IGNORED)
+]
 doc_available = pytest.mark.skipif(not DOC_PATH.is_dir(), reason="folder 'doc' not found")
 
 ALLOWED_NO_DOCS_MODULES = ("scipy", ) # TODO(3.15): Until release
@@ -853,9 +856,8 @@ def test_ui_reference_examples_execute(ui_reference_pages, section, name, tmp_pa
     elif name == "Terminal":
         from panel.widgets.terminal import TerminalSubprocess
 
-        # Don't fork the pytest worker or redirect its output.
+        # The example command requires a Unix pseudo-terminal.
         monkeypatch.setattr(TerminalSubprocess, "run", lambda *args: None)
-        monkeypatch.setattr(sys, "__stdout__", sys.stdout)
         logger = logging.getLogger("terminal")
         monkeypatch.setattr(logger, "handlers", [])
         monkeypatch.setattr(logger, "level", logging.DEBUG)

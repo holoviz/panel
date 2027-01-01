@@ -1,13 +1,18 @@
+import base64
+import gc
 import os
 import re
+import weakref
 
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 from pathlib import Path
 from threading import Event
+from unittest.mock import Mock
 from urllib.parse import urljoin
 
 import bokeh
+import param
 import pytest
 
 from bokeh.document import Document
@@ -24,12 +29,22 @@ from panel.io.resources import (
     resolve_resource_cdn, resolve_stylesheet, set_resource_mode,
     stylesheet_scope,
 )
+from panel.io.server import server_html_page_for_session
 from panel.io.state import set_curdoc, state
-from panel.layout import FloatPanel, GridStack, Swipe
+from panel.layout import (
+    FloatPanel, GridStack, Row, Swipe,
+)
 from panel.models.tabulator import TABULATOR_VERSION
+from panel.pane import (
+    DeckGL, ECharts, Perspective, Vizzu, VTKVolume,
+)
 from panel.theme.native import Native
 from panel.util import edit_readonly
-from panel.widgets import Button
+from panel.widgets import (
+    Button, FileDropper, Gauge, JSONEditor, Terminal,
+)
+from panel.widgets.debugger import DebuggerButtons
+from panel.widgets.file_dropper import FILEPOND_PACKAGES
 
 from ..conftest import TEST_DIR
 
@@ -78,7 +93,10 @@ def test_module_tags_appends_unlisted_exports():
 def test_render_js_emits_one_tag_per_module(document):
     resources = Resources(mode='cdn')
     with set_resource_mode('cdn'), set_curdoc(document):
-        extension('filedropper', 'perspective', 'vizzu')
+        modules = ('filedropper', 'modal')
+        extension(*modules)
+        assert 'modal' in extension._loaded_extensions
+        assert 'filedropper' not in extension._loaded_extensions
         rendered = resources.render_js
         tags = module_tags(resources.js_modules, resources.js_module_exports)
         assert tags
@@ -297,6 +315,243 @@ def test_resources_reactive_html_inline(document):
         assert (base / 'notyf.min.css').read_text(encoding='utf-8') in resources.css_raw
 
 
+@pytest.mark.parametrize('mode', ['server', 'cdn'])
+@pytest.mark.parametrize('autoreload', [False, True])
+def test_bundle_preloads_match_server_models(server_document, mode, autoreload):
+    with set_resource_mode(mode), config.set(autoreload=autoreload):
+        state.rel_path = '../..'
+        extension('gridstack', 'vizzu', 'gridstack')
+        grid = GridStack().get_root(server_document)
+        vizzu = Vizzu().get_root(server_document)
+        html = server_html_page_for_session(
+            Mock(document=server_document), Resources(mode=mode), 'App', token='test',
+            template='{% block js_resources %}{{ bokeh_js }}{% endblock %}',
+        )
+    head = html.split('</head>')[0]
+    wasm = '../../static/extensions/panel/cvizzu.wasm'
+    for url in (vizzu.esm, wasm):
+        assert head.count(f'<link rel="preload" as="fetch" crossorigin="anonymous" href="{url}">') == 1
+    if autoreload:
+        assert '?' in vizzu.esm
+        assert 'gridstack.bundle.' not in head
+    else:
+        assert head.count(f'<link rel="preload" as="fetch" crossorigin="anonymous" href="{grid.esm}">') == 1
+        assert head.count(f'<link rel="preload" as="style" href="{grid.css_bundle}">') == 1
+
+
+def test_bundle_declared_before_component_import(server_document, monkeypatch):
+    monkeypatch.delitem(extension._bundled, 'swipe')
+    extension('swipe')
+
+    class LateSwipe(_BundledJSComponent):
+        _bundle = Swipe._bundle
+
+    html = server_html_page_for_session(
+        Mock(document=server_document), Resources(mode='server'), 'App', token='test',
+    )
+    assert 'rel="preload" as="fetch" crossorigin="anonymous" href="./static/extensions/panel/swipe.bundle.js"' in html
+
+
+def test_bundle_preloads_inherit_module_declarations():
+    with config.set(_bundle_preloads=[]):
+        extension('swipe')
+        with set_curdoc(Document()):
+            extension('vizzu')
+            assert set(config._bundle_preloads) == {'swipe', 'vizzu'}
+        with set_curdoc(Document()):
+            assert set(config._bundle_preloads) == {'swipe'}
+
+
+@pytest.mark.parametrize('mode', ['inline', 'server'])
+def test_no_bundle_preloads_for_inline_or_notebook(server_document, mode):
+    if mode == 'server':
+        server_document.session_context.server_context = None
+    extension('vizzu')
+    html = server_html_page_for_session(
+        Mock(document=server_document), Resources(mode=mode), 'App', token='test',
+    )
+    assert 'rel="preload"' not in html
+
+
+@pytest.mark.parametrize('autoreload', [False, True])
+@pytest.mark.parametrize('component', [DeckGL, JSONEditor, Perspective, Vizzu, VTKVolume])
+def test_bundled_component_server(component, server_document, autoreload):
+    with config.set(autoreload=autoreload):
+        model = component().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm.split('?')[0] == f'./static/extensions/panel/{component._bundle.name}'
+    if component in (DeckGL, JSONEditor):
+        assert model.css_bundle.split('?')[0] == f'static/extensions/panel/{component._bundle.stem}.css'
+    assert not model.importmap
+    assert 'files' not in model.data.esm_constants
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+@pytest.mark.parametrize('component', [Perspective, Vizzu])
+def test_bundled_component_save(component, mode, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    output = StringIO()
+    Row(component(), component()).save(output, resources=mode)
+    html = output.getvalue()
+    assert (f'{CDN_DIST}{component._bundle.name}' in html) == (mode == 'cdn')
+    for name in component._bundle_files:
+        encoded = base64.b64encode((DIST_DIR / name).read_bytes()).decode('ascii')
+        assert html.count(encoded) == (1 if mode == 'inline' else 0)
+    assert f'/panel-preview/static/extensions/panel/{component._bundle.name}' not in html
+    assert 'vizzu@' not in html
+    assert '/bundled/perspective/' not in html
+    if mode == 'cdn':
+        assert '@perspective-dev/' not in html
+        assert len(html) < 50_000
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_vtk_save(mode, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    output = StringIO()
+    VTKVolume().save(output, resources=mode)
+    html = output.getvalue()
+    assert (f'{CDN_DIST}vtk.bundle.js' in html) == (mode == 'cdn')
+    assert ('vtkOpenGLRenderWindow' in html) == (mode == 'inline')
+    assert '/panel-preview/static/extensions/panel/vtk.bundle' not in html
+
+
+@pytest.mark.parametrize('component', [DeckGL, ECharts, Gauge, JSONEditor, Perspective, Vizzu, VTKVolume])
+def test_pyodide_without_local_bundle(document, monkeypatch, tmp_path, component):
+    monkeypatch.setattr(type(state), '_is_pyodide', property(lambda _: True))
+    monkeypatch.setattr('panel.custom.DIST_DIR', tmp_path)
+    name = component._bundle.name
+    monkeypatch.setattr(component._bundle_owner(), '_bundle', tmp_path / name)
+
+    class Custom(component):
+        __abstract = True  # Keep the test subclass out of automatic pane selection.
+
+    with set_resource_mode('cdn'):
+        model = Custom().get_root(document)
+    assert model.bundle == 'url'
+    assert model.class_name == component.__name__
+    assert model.esm == f'{CDN_DIST}{component._bundle.name}'
+    if component in (DeckGL, JSONEditor):
+        assert model.css_bundle == f'{CDN_DIST}{component._bundle.stem}.css'
+    assert not model.importmap
+
+
+@pytest.mark.parametrize('component', [DeckGL, JSONEditor, Perspective, Vizzu, VTKVolume])
+def test_bundled_component_files_notebook(component, document, comm, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    with config.set(inline=False):
+        model = component().get_root(document, comm)
+    assert model.bundle == 'url'
+    assert model.esm == f'/panel-preview/static/extensions/panel/{component._bundle.name}'
+    if component in (DeckGL, JSONEditor):
+        assert model.css_bundle == f'/panel-preview/static/extensions/panel/{component._bundle.stem}.css'
+    assert 'files' not in model.data.esm_constants
+
+
+def test_perspective_inline_notebook(document, comm):
+    with config.set(inline=True):
+        first = Perspective().get_root(document, comm)
+        second = Perspective().get_root(document, comm)
+    assert first.esm is second.esm
+    assert first.esm.files.keys() == Perspective._bundle_files.keys()
+
+
+def test_inline_bundle_cache_releases_document():
+    doc = Document()
+    doc.add_root(Perspective._bundle_esm(doc, 'inline', Perspective._bundle.read_text(encoding='utf-8')))
+    reference = weakref.ref(doc)
+    del doc
+    gc.collect()
+    assert reference() is None
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+@pytest.mark.parametrize('gl', [False, True])
+def test_echarts_save(mode, gl, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    output = StringIO()
+    option = {'grid3D': {}} if gl else {'title': {'text': '2D'}}
+    Row(Gauge(), ECharts(), ECharts(option), ECharts(option)).save(output, resources=mode)
+    html = output.getvalue()
+    assert (f'{CDN_DIST}echarts.bundle.js' in html) == (mode == 'cdn')
+    assert ('--x_x--0_0--' in html) == (mode == 'inline')
+    plugin = base64.b64encode((DIST_DIR / 'echarts-gl.js').read_bytes()).decode('ascii')
+    assert html.count(plugin) == (1 if gl and mode == 'inline' else 0)
+
+
+def test_echarts_notebook(document, comm, monkeypatch, jupyter_endpoint):
+    monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
+    with config.set(inline=False):
+        model = ECharts({'grid3D': {}}).get_root(document, comm)
+    assert model.bundle == 'url'
+    assert model.esm == '/panel-preview/static/extensions/panel/echarts.bundle.js'
+    assert model.data._gl
+    assert not model.importmap
+
+
+@pytest.mark.parametrize('autoreload', [False, True])
+def test_optional_bundle_file(document, autoreload):
+    with set_resource_mode('inline'), config.set(autoreload=autoreload):
+        pane = ECharts()
+        model = pane.get_root(document)
+        document.add_root(model)
+        assert model.esm.files == {}
+        changes = []
+        document.on_change(lambda event: changes.append((event.attr, model.data._gl)))
+        pane.object = {'grid3D': {}}
+        assert ('files', True) in changes
+        assert model.esm.files['echarts-gl.js'].startswith('data:text/javascript;base64,')
+        assert ECharts({'globe': {}}).get_root(document).esm is model.esm
+        assert Gauge().get_root(document).esm is model.esm
+        pane.object = {}
+        assert not model.data._gl
+        assert ECharts().get_root(Document()).esm.files == {}
+
+
+def test_optional_file_relative_to_resolved_bundle(tmp_path, document):
+    class Local(_BundledJSComponent):
+        use_plugin = param.Boolean(default=False)
+        _bundle = tmp_path / 'original' / 'local.bundle.js'
+        _bundle_files = {'plugin.js': ('text/javascript', 'use_plugin')}
+
+        @classmethod
+        def _resolve_bundle_path(cls):
+            return tmp_path / 'local.bundle.js'
+
+    (tmp_path / 'local.bundle.js').write_text('export function render() {}', encoding='utf-8')
+    (tmp_path / 'plugin.js').write_bytes(b'js')
+    with set_resource_mode('inline'):
+        component = Local()
+        model = component.get_root(document)
+        component.use_plugin = True
+        assert model.esm.files == {'plugin.js': 'data:text/javascript;base64,anM='}
+
+
+def test_inline_bundle_files(tmp_path, document):
+    class Local(_BundledJSComponent):
+        _bundle = tmp_path / 'local.bundle.js'
+        _bundle_files = {'a.wasm': 'application/wasm', 'b.js': 'text/javascript'}
+        _constants = {'title': 'Chart'}
+
+    Local._bundle.write_text('export function render() {}', encoding='utf-8')
+    wasm = tmp_path / 'a.wasm'
+    wasm.write_bytes(b'first')
+    (tmp_path / 'b.js').write_bytes(b'js')
+    with set_resource_mode('inline'):
+        model = Local().get_root(document)
+        assert model.data.esm_constants == {'title': 'Chart'}
+        assert model.esm.files == {
+            'a.wasm': 'data:application/wasm;base64,Zmlyc3Q=',
+            'b.js': 'data:text/javascript;base64,anM=',
+        }
+        assert Local().get_root(document).esm is model.esm
+        assert Local().get_root(Document()).esm is not model.esm
+        mtime = wasm.stat().st_mtime + 1
+        wasm.write_bytes(b'second')
+        os.utime(wasm, (mtime, mtime))
+        assert Local().get_root(document).esm.files['a.wasm'].endswith('c2Vjb25k')
+
+
 def test_swipe_server(server_document):
     model = Swipe().get_root(server_document)
     assert model.bundle == 'url'
@@ -314,12 +569,47 @@ def test_swipe_save(mode):
     assert 'swipe.bundle.css' not in html
 
 
+def test_filedropper_server(server_document):
+    model = FileDropper().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm == './static/extensions/panel/filedropper.bundle.js'
+    assert model.css_bundle == 'static/extensions/panel/filedropper.bundle.css'
+    resources = Resources(mode='server')
+    assert not any('filepond' in url for url in resources.js_files + resources.css_files)
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+def test_filedropper_save(mode):
+    output = StringIO()
+    FileDropper().save(output, resources=mode)
+    html = output.getvalue()
+    for suffix in ('js', 'css'):
+        assert (f'{CDN_DIST}filedropper.bundle.{suffix}' in html) == (mode == 'cdn')
+    for marker in ('Drop your files', '.filepond--image-preview-wrapper', '.filepond--pdf-preview-wrapper'):
+        assert (marker in html) == (mode == 'inline')
+    assert 'filepond@' not in html
+
+
+def test_filedropper_source(document, tmp_path):
+    class SourceFileDropper(FileDropper):
+        _bundle = tmp_path / 'missing.bundle.js'
+
+    model = SourceFileDropper().get_root(document)
+    assert model.bundle is None
+    assert model.importmap['imports'] == {
+        pkg: f'https://esm.sh/{pkg}@{version}' for pkg, version in FILEPOND_PACKAGES.items()
+    }
+    for pkg in ('filepond', 'filepond-plugin-image-preview', 'filepond-plugin-pdf-preview'):
+        url = f'{config.npm_cdn}/{pkg}@{FILEPOND_PACKAGES[pkg]}/dist/{pkg}.css'
+        assert f'@import url("{url}");' in model.css_bundle
+
+
 def test_floatpanel_server(server_document):
     extension('floatpanel')
     model = FloatPanel().get_root(server_document)
     assert model.bundle == 'url'
     assert model.esm == './static/extensions/panel/floatpanel.bundle.js'
-    assert model.css_bundle == 'static/extensions/panel/floatpanel.bundle.css'
+    assert model.css_bundle == f'./static/extensions/panel/floatpanel.bundle.css?v={JS_VERSION}'
     resources = Resources(mode='server')
     assert not any('jspanel' in url for url in resources.js_files + resources.css_files)
 
@@ -359,6 +649,30 @@ def test_overlapping_server_resource_modes(monkeypatch, mode):
     assert active_modes == ('server', 'server')
 
 
+@pytest.mark.parametrize('component', [Terminal, DebuggerButtons])
+def test_terminal_server(server_document, component):
+    extension('terminal')
+    model = component().get_root(server_document)
+    assert model.bundle == 'url'
+    assert model.esm == './static/extensions/panel/terminal.bundle.js'
+    assert model.css_bundle == 'static/extensions/panel/terminal.bundle.css'
+    assert not model.importmap
+    resources = Resources(mode='server')
+    assert not any('xterm' in url for url in resources.js_files + resources.css_files)
+
+
+@pytest.mark.parametrize('mode', ['inline', 'cdn'])
+@pytest.mark.parametrize('component', [Terminal, DebuggerButtons])
+def test_terminal_save(mode, component):
+    output = StringIO()
+    component().save(output, resources=mode)
+    html = output.getvalue()
+    for suffix in ('js', 'css'):
+        assert (f'{CDN_DIST}terminal.bundle.{suffix}' in html) == (mode == 'cdn')
+    assert ('terminal-container' in html) == (mode == 'inline')
+    assert ('.xterm-screen' in html) == (mode == 'inline')
+
+
 def test_gridstack_server(server_document):
     extension('gridstack')
     model = GridStack().get_root(server_document)
@@ -369,13 +683,13 @@ def test_gridstack_server(server_document):
     assert not any('gridstack' in url for url in resources.js_files + resources.css_files)
 
 
-@pytest.mark.parametrize('layout', [GridStack, FloatPanel])
-def test_bundled_layout_notebook(document, comm, monkeypatch, jupyter_endpoint, layout):
+@pytest.mark.parametrize('component', [DebuggerButtons, FileDropper, FloatPanel, GridStack, Terminal])
+def test_bundled_component_notebook(document, comm, monkeypatch, jupyter_endpoint, component):
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     with config.set(inline=False):
-        model = layout().get_root(document, comm)
+        model = component().get_root(document, comm)
     assert model.bundle == 'url'
-    prefix = f'/panel-preview/static/extensions/panel/{layout.__name__.lower()}.bundle'
+    prefix = f'/panel-preview/static/extensions/panel/{component._bundle.stem}'
     assert model.esm == f'{prefix}.js'
     assert model.css_bundle == f'{prefix}.css'
 
@@ -396,16 +710,19 @@ def test_gridstack_save(mode, inline, monkeypatch, jupyter_endpoint):
 
 
 @pytest.mark.parametrize('inline', [True, False])
-def test_gridstack_notebook_inline(document, comm, monkeypatch, jupyter_endpoint, inline):
+@pytest.mark.parametrize(('component', 'marker'), [
+    (GridStack, '--gs-cell-height'), (FileDropper, '.filepond--pdf-preview-wrapper'),
+])
+def test_bundled_component_notebook_inline(document, comm, monkeypatch, jupyter_endpoint, inline, component, marker):
     monkeypatch.setattr(settings.resources, '_user_value', _Unset)
     monkeypatch.setenv('BOKEH_RESOURCES', 'inline')
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', True)
     monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'cdn')
     with config.set(inline=inline):
-        model = GridStack().get_root(document, comm)
+        model = component().get_root(document, comm)
     assert model.bundle != 'url'
-    assert model.esm.source == GridStack._bundle.read_text(encoding='utf-8')
-    assert '--gs-cell-height' in model.css_bundle
+    assert model.esm.source == component._bundle.read_text(encoding='utf-8')
+    assert marker in model.css_bundle
 
 
 @pytest.mark.parametrize('mode', ['inline', 'cdn'])
@@ -431,15 +748,17 @@ def test_js_only_bundle(document, tmp_path, monkeypatch, mode):
         assert model.esm.source == JSOnly._esm
 
 
-def test_gridstack_notebook_cdn(document, comm, monkeypatch):
+@pytest.mark.parametrize('component', [GridStack, FileDropper])
+def test_bundled_component_notebook_cdn(document, comm, monkeypatch, component):
     monkeypatch.delenv('BOKEH_RESOURCES', raising=False)
     monkeypatch.setattr('panel.io.resources.NOTEBOOK_RESOURCES', False)
     monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'cdn')
     with config.set(inline=False):
-        model = GridStack().get_root(document, comm)
+        model = component().get_root(document, comm)
     assert model.bundle == 'url'
-    assert model.esm == f'{CDN_DIST}gridstack.bundle.js'
-    assert model.css_bundle == f'{CDN_DIST}gridstack.bundle.css'
+    prefix = f'{CDN_DIST}{component.__name__.lower()}.bundle'
+    assert model.esm == f'{prefix}.js'
+    assert model.css_bundle == f'{prefix}.css'
 
 
 def test_gridstack_subclass_esm(document):

@@ -9,7 +9,7 @@ from panel.template import MaterialTemplate
 from panel.tests.util import serve_component
 from panel.widgets import Select
 
-pytestmark = [pytest.mark.ui, pytest.mark.internet]
+pytestmark = pytest.mark.ui
 
 
 def test_material_template_no_console_errors(page):

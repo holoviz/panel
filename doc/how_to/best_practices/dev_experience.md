@@ -46,7 +46,7 @@ clicks = pn.bind(show_clicks, button.clicks)  # not button.clicks!
 pn.ui.Row(button, clicks)
 ```
 
-## Inherit from `pn.viewer.Viewer` or `pn.custom.PyComponent`
+## Inherit from `pn.viewable.Viewer` or `pn.custom.PyComponent`
 
 ### Good
 
@@ -73,6 +73,8 @@ ExampleApp().servable();
 `Viewer` is ideal if you're building a class with some fairly specific business logic, *but* if you are building a reusable component assembled from other Panel components use [`PyComponent`](https://panel.holoviz.org/reference/custom_components/PyComponent.html) instead.
 
 ```python
+from panel.custom import Children, PyComponent
+
 class MultipleChildren(PyComponent):
 
     objects = Children()

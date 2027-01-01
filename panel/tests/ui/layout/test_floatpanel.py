@@ -273,7 +273,12 @@ def test_float_panel_plot_resize_and_restore(page, contained):
     initial = canvas.bounding_box()
     assert initial['height'] > 150
     handle = page.locator('.jsPanel-resizeit-se')
-    handle.drag_to(handle, target_position={'x': 150, 'y': 100}, force=True)
+    # The handle's center is on the outer edge of the window, which can be clipped.
+    handle.hover(position={'x': 5, 'y': 5})
+    corner = handle.bounding_box()
+    page.mouse.down()
+    page.mouse.move(corner['x'] + 150, corner['y'] + 100)
+    page.mouse.up()
     wait_until(lambda: canvas.bounding_box()['width'] > initial['width'] + 100, page)
     wait_until(lambda: canvas.bounding_box()['height'] > initial['height'] + 50, page)
     resized = canvas.bounding_box()
