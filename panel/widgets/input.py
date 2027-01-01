@@ -1357,9 +1357,13 @@ class DatetimeInput(LiteralInput):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = Widget._process_param_change(self, params)
-        if 'value' in props or 'format' in params:
-            value = props.get('value', self.value)
-            props['value'] = '' if value is None else datetime.strftime(value, self.format)
+        if 'value' in props:
+            value = props['value']
+            if value is None:
+                value = ''
+            else:
+                value = datetime.strftime(props['value'], self.format)
+            props['value'] = value
         return props
 
 
