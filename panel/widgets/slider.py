@@ -465,7 +465,7 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         self._slider.param.watch(self._sync_value, 'value_throttled')
         self._text.value = label
         self._composite[1] = self._slider
-        if any(event.name == 'options' for event in events) and self.value_throttled not in values:
+        if any(event.name == 'options' for event in events) and not isIn(self.value_throttled, values):
             with param.edit_constant(self):
                 self.value_throttled = self.value
 

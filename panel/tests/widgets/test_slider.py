@@ -701,6 +701,20 @@ def test_discrete_slider_ambiguous_options(options, document, comm):
     assert discrete_slider.value_throttled is second
 
 
+@pytest.mark.parametrize('make', [
+    lambda: {'2024': pd.DataFrame({'a': [1, 2]}), '2025': pd.DataFrame({'a': [3, 4]})},
+    lambda: {'2024': np.array([1, 2]), '2025': np.array([3, 4])},
+], ids=['DataFrame', 'array'])
+def test_discrete_slider_replace_ambiguous_options(make):
+    discrete_slider = DiscreteSlider(options=make())
+
+    new = make()
+    discrete_slider.options = new
+
+    assert discrete_slider.value is new['2024']
+    assert discrete_slider.value_throttled is new['2024']
+
+
 @pytest.mark.parametrize('options', [
     [date(2024, 1, 1), date(2024, 2, 1)],
     [datetime(2024, 1, 1, 12), datetime(2024, 2, 1)],
