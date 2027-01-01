@@ -256,6 +256,13 @@ def extension(monkeypatch):
         yield panel_extension
 
 
+@pytest.mark.parametrize('name', ['deckgl', 'echarts', 'filedropper', 'jsoneditor', 'perspective', 'vizzu', 'vtk'])
+def test_bundled_extension_is_noop(extension, caplog, name):
+    extension(name)
+    assert name not in extension._loaded_extensions
+    assert name not in caplog.text
+
+
 def test_extension_repeated_across_documents(extension, monkeypatch):
     applied = []
     monkeypatch.setattr(extension, '_apply_signatures', lambda self: applied.append(True))

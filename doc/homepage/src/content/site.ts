@@ -49,9 +49,9 @@ export const heroCode: {key: HeroKey | null; text: string}[] = [
   {key: null, text: ''},
   {key: null, text: 'pn.extension()'},
   {key: null, text: ''},
-  {key: 'widgets', text: 'window = pn.ui.IntSlider(name="Window", value=30, start=5, end=90)'},
-  {key: 'widgets', text: 'sigma  = pn.ui.FloatSlider(name="Volatility", value=1.0, start=0.2, end=3)'},
-  {key: 'widgets', text: 'ticker = pn.ui.RadioButtonGroup(name="Series", options=["AAPL", "MSFT", "NVDA"])'},
+  {key: 'widgets', text: 'window = pn.ui.IntSlider(label="Window", value=30, start=5, end=90)'},
+  {key: 'widgets', text: 'sigma  = pn.ui.FloatSlider(label="Volatility", value=1.0, start=0.2, end=3)'},
+  {key: 'widgets', text: 'ticker = pn.ui.RadioButtonGroup(label="Series", options=["AAPL", "MSFT", "NVDA"])'},
   {key: null, text: ''},
   {key: 'bind', text: 'def series(window, sigma, ticker):'},
   {key: 'bind', text: '    rng = np.random.default_rng(sum(map(ord, ticker)))'},
@@ -77,7 +77,7 @@ export const paths = [
   {
     title: 'In a notebook',
     body: 'Explore data with live widgets and plots in Jupyter, JupyterLab, VS Code, Colab or marimo.',
-    code: 'pn.ui.Row(controls, plot)',
+    code: 'pn.ui.Row(window, plot)',
   },
   {
     title: 'From your editor',
@@ -148,6 +148,8 @@ export const growth = {
       body:
         'Group data, settings and behavior in a component. Param lets you define valid values and how changes affect the app, making components easier to reuse and test.',
       code: [
+        'import param',
+        '',
         'class Explorer(pn.viewable.Viewer):',
         '    data = param.DataFrame(allow_refs=True)',
         '    window = param.Integer(30, bounds=(5, 90))',
@@ -155,6 +157,9 @@ export const growth = {
         '    @param.depends("data", "window")',
         '    def plot(self):',
         '        return view(self.data, self.window)',
+        '',
+        '    def __panel__(self):',
+        '        return pn.panel(self.plot)',
       ].join('\n'),
     },
     {

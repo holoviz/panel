@@ -108,6 +108,7 @@ def test_plotly_2d_plot(page, plotly_2d_plot):
     }, page)
 
 
+@pytest.mark.webgl
 def test_plotly_3d_plot(page, plotly_3d_plot):
     plot_3d, title = plotly_3d_plot
 
@@ -115,7 +116,7 @@ def test_plotly_3d_plot(page, plotly_3d_plot):
 
     # main pane
     plotly_plot = page.locator('.js-plotly-plot .plot-container.plotly')
-    expect(plotly_plot).to_have_count(1, timeout=10_000)
+    expect(plotly_plot).to_have_count(1)
     expect(plotly_plot).to_contain_text(title, use_inner_text=True)
 
     plot_title = page.locator('.g-gtitle')
@@ -123,7 +124,7 @@ def test_plotly_3d_plot(page, plotly_3d_plot):
 
     # actual plot
     plot = page.locator('.js-plotly-plot .plot-container.plotly .gl-container #scene')
-    expect(plot).to_have_count(1)
+    expect(plot.locator('canvas[width]')).to_be_visible()
 
     color_bar = page.locator('.colorbar')
     expect(color_bar).to_have_count(1)
@@ -658,6 +659,7 @@ def _send(page, doc, models, prop, value):
     wait_until(lambda: all(getattr(model, prop) is None for model in models), page)
 
 
+@pytest.mark.usefixtures('esm_modules')
 @pytest.mark.parametrize('name', list(RESTYLES))
 def test_plotly_restyles_before_render_match_mounted_plot(page, name):
     gd, toggle, doc, models, _ = _serve_mounted_and_unmounted(page)
@@ -670,6 +672,7 @@ def test_plotly_restyles_before_render_match_mounted_plot(page, name):
     wait_until(lambda: gd.nth(1).evaluate(READ_TRACES) == gd.nth(0).evaluate(READ_TRACES), page)
 
 
+@pytest.mark.usefixtures('esm_modules')
 @pytest.mark.parametrize('name', list(RELAYOUTS))
 def test_plotly_relayouts_before_render_match_mounted_plot(page, name):
     gd, toggle, doc, models, _ = _serve_mounted_and_unmounted(page)
@@ -682,6 +685,7 @@ def test_plotly_relayouts_before_render_match_mounted_plot(page, name):
     wait_until(lambda: gd.nth(1).evaluate(READ_LAYOUT) == gd.nth(0).evaluate(READ_LAYOUT), page)
 
 
+@pytest.mark.usefixtures('esm_modules')
 def test_plotly_updates_before_render_stay_bounded(page):
     gd, toggle, doc, models, _ = _serve_mounted_and_unmounted(page)
     model = models[1]

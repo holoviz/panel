@@ -593,6 +593,87 @@ def test_polars_dataframe_hash_dtype():
     df2 = pl.DataFrame({"A": [0, 1, 2]}, schema={"A": pl.Int32})
     assert not hashes_equal(df1, df2)
 
+def _arrow_objects(pa, values):
+    array = pa.array(values)
+    return {
+        'Table': pa.table({'A': array}),
+        'RecordBatch': pa.record_batch({'A': array}),
+        'ChunkedArray': pa.chunked_array([array]),
+        'Array': array,
+        'Scalar': array[0],
+    }
+
+@pytest.mark.parametrize('kind', ['Table', 'RecordBatch', 'ChunkedArray', 'Array', 'Scalar'])
+def test_arrow_hash(kind):
+    pa = pytest.importorskip("pyarrow")
+    obj = _arrow_objects(pa, [1, 2, None])[kind]
+    assert hashes_equal(obj, _arrow_objects(pa, [1, 2, None])[kind])
+    assert not hashes_equal(obj, _arrow_objects(pa, [3, 2, None])[kind])
+    assert not hashes_equal(obj, _arrow_objects(pa, [1.0, 2.0, None])[kind])
+
+def test_arrow_table_hash_row_order():
+    pa = pytest.importorskip("pyarrow")
+    table = pa.table({"A": [0.0, 1.0, 2.0], "B": ["foo1", "foo2", "foo3"]})
+    assert not hashes_equal(table, table.take([2, 1, 0]))
+
+def test_arrow_table_hash_column_names():
+    pa = pytest.importorskip("pyarrow")
+    table = pa.table({"A": [0, 1, 2]})
+    assert not hashes_equal(table, table.rename_columns(["B"]))
+
+def test_arrow_dictionary_hash():
+    pa = pytest.importorskip("pyarrow")
+    # The indices are the same, only the values they refer to differ
+    arr1 = pa.array(["a", "b"]).dictionary_encode()
+    arr2 = pa.array(["a", "c"]).dictionary_encode()
+    assert arr1.indices == arr2.indices
+    assert not hashes_equal(arr1, arr2)
+
+@pytest.mark.parametrize('dtype', ['int64', 'string_view'])
+def test_arrow_hash_large_table(dtype):
+    pa = pytest.importorskip("pyarrow")
+    values = pa.array(np.arange(100_000)).cast('string' if dtype == 'string_view' else dtype)
+    table = pa.table({"A": pa.array(values.to_pylist(), dtype)})
+    same = pa.table({"A": pa.array(values.to_pylist(), dtype)})
+    assert hashes_equal(table, same)
+    assert not hashes_equal(table, table.slice(1))
+    assert not hashes_equal(table, pa.concat_tables([table.slice(50_000), table.slice(0, 50_000)]))
+
+def test_arrow_hash_approximate():
+    pa = pytest.importorskip("pyarrow")
+    values = np.zeros(1_000_000)
+    table = pa.table({"A": values})
+    # One row that the sample does not include
+    sampled = np.random.RandomState(0).randint(len(values), size=100_000)
+    values = values.copy()
+    values[np.setdiff1d(np.arange(len(values)), sampled)[0]] = 1
+    changed = pa.table({"A": values})
+    assert hashes_equal(table, changed)
+    assert (
+        compute_hash(None, None, (table,), {}, approximate=False) !=
+        compute_hash(None, None, (changed,), {}, approximate=False)
+    )
+
+def test_arrow_custom_hash_func():
+    pa = pytest.importorskip("pyarrow")
+
+    @cache(hash_funcs={pa.Array: lambda arr: b'same'})
+    def first(arr):
+        return arr[0].as_py()
+
+    assert first(pa.array([1])) == 1
+    assert first(pa.array([2])) == 1
+
+def test_cache_arrow_temporary_tables():
+    pa = pytest.importorskip("pyarrow")
+
+    @cache
+    def to_list(table):
+        return table["A"].to_pylist()
+
+    # Each table is freed after the call, so its address may be reused
+    assert [to_list(pa.table({"A": [i]})) for i in range(100)] == [[i] for i in range(100)]
+
 def test_ufunc_hash():
     assert hashes_equal(np.absolute, np.absolute)
     assert not hashes_equal(np.sin, np.cos)

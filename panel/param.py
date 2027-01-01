@@ -278,6 +278,7 @@ class Param(Pane):
             params['name'] = param_name(object.name)
         super().__init__(object, **params)
         self._updating_params = []
+        self._widget_callbacks = []
 
         # Construct Layout
         kwargs = {p: v for p, v in self.param.values().items()
@@ -361,16 +362,24 @@ class Param(Pane):
             self.parameters = parameters
             return
 
-        for cb in list(self._internal_callbacks):
-            if cb.inst in self._widget_box.objects:
-                cb.inst.param.unwatch(cb)
-                self._internal_callbacks.remove(cb)
+        widget_callbacks = self._widget_callbacks
+        widget_callback_ids = {id(cb) for cb in widget_callbacks}
+        self._internal_callbacks = [
+            cb for cb in self._internal_callbacks if id(cb) not in widget_callback_ids
+        ]
+        self._widget_callbacks = []
+        for cb in widget_callbacks:
+            (cb.cls if cb.inst is None else cb.inst).param.unwatch(cb)
 
         # Construct widgets
+        n_callbacks = len(self._internal_callbacks)
         if self.object is None:
             self._widgets = {}
         else:
-            self._widgets = self._get_widgets()
+            try:
+                self._widgets = self._get_widgets()
+            finally:
+                self._widget_callbacks.extend(self._internal_callbacks[n_callbacks:])
 
         alias = {'_title': 'name'}
         widgets = [widget for p, widget in self._widgets.items()
@@ -437,6 +446,7 @@ class Param(Pane):
             if toggle:
                 watchers.append(toggle.param.watch(toggle_pane, 'value'))
             self._internal_callbacks += watchers
+            self._widget_callbacks += watchers
 
             if self.expand:
                 if self.expand_button:
@@ -797,15 +807,19 @@ class Param(Pane):
 
     def _rerender_widget(self, p_name):
         old = self._widgets[p_name]
-        callbacks, linked = [], set()
+        callbacks, linked, removed = [], set(), set()
         for w in self._internal_callbacks:
             if w.inst is old:
                 old.param.unwatch(w)
+                removed.add(id(w))
                 continue
             if self._is_object_link(w, p_name):
                 linked.add(w.what)
             callbacks.append(w)
         self._internal_callbacks = callbacks
+        self._widget_callbacks = [
+            w for w in self._widget_callbacks if id(w) not in removed
+        ]
         n_callbacks = len(callbacks)
         self._widgets[p_name] = self.widget(p_name)
         # The existing links look up the current widget, so discard the new
@@ -818,6 +832,7 @@ class Param(Pane):
                 self.object.param.unwatch(w)
             else:
                 self._internal_callbacks.append(w)
+                self._widget_callbacks.append(w)
         self._rerender()
 
     def _is_object_link(self, watcher, p_name):

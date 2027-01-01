@@ -4,7 +4,7 @@ This guide addresses how to style Matplotlib plots displayed using the [Matplotl
 
 There are nearly 30 builtin styles to Matplotlib that can be activated with the `plt.style.use` function. The style names are listed in the `plt.style.available` array.
 
-For more info check out the [Matplotlib style sheets reference](https://matplotlib.org/stable/gallery/style_sheets/style_sheets_reference.html) and the alternative themes [dracula theme](https://draculatheme.com/matplotlib) and [gadfly](https://towardsdatascience.com/a-new-plot-theme-for-matplotlib-gadfly-2cffc745ff84).
+For more info check out the [Matplotlib style sheets reference](https://matplotlib.org/stable/gallery/style_sheets/style_sheets_reference.html) and the alternative themes [dracula theme](https://draculatheme.com/matplotlib) and [gadfly](https://medium.com/data-science/a-new-plot-theme-for-matplotlib-gadfly-2cffc745ff84).
 
 The gif below displays an example of what can be achieved with a little styling of the `Matplotlib` figure and the `FastListTemplate`.
 

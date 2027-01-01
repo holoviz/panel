@@ -55,6 +55,10 @@ Conversely, what Panel adds on top of Bokeh is full bidirectional communication 
 
 As an example creating a simple plot might look like this::
 
+    import panel as pn
+    from matplotlib.figure import Figure
+
+    pn.extension()
     fig = Figure(figsize=(10, 6))
     ax = fig.subplots()
     ax.plot([1, 2, 3])
@@ -62,7 +66,11 @@ As an example creating a simple plot might look like this::
 
 When using the pandas plotting API we create the figure and axes in the same way as before but then pass the axis to the plotting call::
 
-    df = pd.DataFrame({"x": [1, 2, 3])
+    import pandas as pd
+
+    fig = Figure(figsize=(10, 6))
+    ax = fig.subplots()
+    df = pd.DataFrame({"x": [1, 2, 3]})
     df.plot(ax=ax)
     pn.ui.Matplotlib(fig)
 
@@ -125,9 +133,9 @@ That said, Panel is in no way a clone of Shiny; Panel is a complete solution for
 
 **A:** Of course! Panels can completely reconfigure themselves as needed, so it is possible to build just about anything you can see in a web page. In practice, one of these approaches can probably do what you want:
 
-- Panel `Pipelines <user_guide/Pipelines.html>`__ provide an easy way to build a workflow where users first start on one page, make selections, then move to subsequent pages.  Pipelines can be linear (with one following page each time) or branching (with choices made on one page determining where to go on the next).
+- Panel `Pipelines <how_to/pipeline/index.html>`__ provide an easy way to build a workflow where users first start on one page, make selections, then move to subsequent pages.  Pipelines can be linear (with one following page each time) or branching (with choices made on one page determining where to go on the next).
 - Panel `Tabs <reference/layouts/Tabs.html>`__ let you provide users with a selection of different panels to choose from in any order, using one at a time.
-- Bokeh/Panel `Templates <user_guide/Templates.html>`__ let you create arbitrary HTML/JS/CSS web pages around your panel components, where you can provide any control mechanism you like (though with a lot more effort than pipelines or tabs, unless you can copy an existing template).
+- Bokeh/Panel `Templates <how_to/templates/index.html>`__ let you create arbitrary HTML/JS/CSS web pages around your panel components, where you can provide any control mechanism you like (though with a lot more effort than pipelines or tabs, unless you can copy an existing template).
 - `Bokeh embed functions <http://docs.bokeh.org/en/1.3.2/docs/user_guide/embed.html>`__ allow you to embed static or server based Panel objects into your existing website.
 
 **Q: Which server architecture should I use with Panel?**
