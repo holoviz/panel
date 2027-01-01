@@ -32,10 +32,12 @@ def test_discrete_player_reorder_options(document, comm):
     player.options = ['Mar', 'Jan', 'Feb']
     assert player.value == 'Feb'
     assert model.value == 2
+    assert model.value_throttled == 2
 
     player.options = ['Dec', 'Mar', 'Jan', 'Feb']
     assert player.value == 'Feb'
     assert model.value == 3
+    assert model.value_throttled == 3
     assert model.end == 3
 
 
