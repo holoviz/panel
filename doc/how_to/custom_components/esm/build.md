@@ -261,6 +261,8 @@ you will end up with a single `custom.bundle.js` file placed in the `my_package/
 When developing multiple components you may also have some shared code for utilities that will be reused. Such shared modules can be included by defining a dictionary of modules under `_esm_shared` variable:
 
 ```python
+import pathlib
+
 class Base(JSComponent):
     _bundle = './dist/custom.bundle.js'
 

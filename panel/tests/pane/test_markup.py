@@ -603,6 +603,17 @@ def test_json_pane(document, comm):
     pane._cleanup(model)
     assert pane._models == {}
 
+@pytest.mark.parametrize('obj, text', [
+    ([], '[]'), ('[]', '[]'), (0, '0'), ('0', '0'), (False, 'false'),
+    ({}, '{}'), (None, '{}'), ('', '{}'),
+])
+def test_json_pane_falsy_object(document, comm, obj, text):
+    pane = JSON(obj)
+
+    model = pane.get_root(document, comm=comm)
+
+    assert model.text == text
+
 def test_json_pane_rerenders_on_depth_change(document, comm):
     pane = JSON({'a': 2}, depth=2)
 

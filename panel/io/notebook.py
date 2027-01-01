@@ -309,7 +309,7 @@ def mime_renderer(obj):
 
 
 def render_mimebundle(
-    model: Model, doc: Document, comm: Comm,
+    model: Model, doc: Document, comm: Comm | None,
     manager: CommManager | None = None,
     location: Location | None = None,
     resources: str = 'cdn'
@@ -321,7 +321,7 @@ def render_mimebundle(
     # WARNING: Patches the client comm created by some external library
     #          e.g. HoloViews, with an on_open handler that will initialize
     #          the server comm.
-    if manager and manager.client_comm_id in _JupyterCommManager._comms:
+    if comm is not None and manager and manager.client_comm_id in _JupyterCommManager._comms:
         client_comm = _JupyterCommManager._comms[manager.client_comm_id]
         if not client_comm._on_open:
             client_comm._on_open = lambda _: comm.init()
@@ -335,7 +335,8 @@ def render_mimebundle(
         doc.add_root(loc)
     bundle = render_model(model, comm, resources)
     # A Bokeh hold defers Python callbacks as well as outgoing patches.
-    doc._panel_notebook_patches = (comm.id, [])
+    if comm is not None:
+        doc._panel_notebook_patches = (comm.id, [])
     return bundle
 
 

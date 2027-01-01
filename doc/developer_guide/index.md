@@ -236,6 +236,14 @@ UI tests can be run with the following task. This task is only available in the 
 pixi run test-ui
 ```
 
+#### Testing with a slow connection
+
+Some tests only pass because everything is fast. To find out whether a test waits for what it needs, delay the messages between Python and the browser with `--ui-delay=browser`, `server` or `both`, or the browser's animation frames with `--ui-delay=frames`:
+
+```bash
+pytest panel/tests/ui/widgets/test_tabulator.py --ui -p panel.tests.ui.latency --ui-delay=both --force-reruns=0
+```
+
 #### Testing with other browsers
 
 The `test-ui` task explicitly selects Chromium.

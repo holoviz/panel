@@ -406,6 +406,11 @@ class TestChatMessage:
         message = ChatMessage(DataFrame(pd.DataFrame({'a': [1, 2, 3]})))
         assert message.serialize() == "DataFrame=   a\n0  1\n1  2\n2  3"
 
+    @pytest.mark.parametrize("contents", [b"hi", bytearray(b"hi"), BytesIO(b"hi")])
+    def test_serialize_byte_like(self, contents):
+        message = ChatMessage(contents)
+        assert message.serialize() == type(contents).__name__
+
     def test_repr(self):
         message = ChatMessage(object="Hello", user="User", avatar="A", reactions=["favorite"])
         assert repr(message) == "ChatMessage(object='Hello', user='User', reactions=['favorite'])"
@@ -605,3 +610,12 @@ class TestChatMessage:
         )
         assert isinstance(message._object_panel, Markdown)
         assert message._object_panel.object == str(svg_path)
+
+    @pytest.mark.parametrize("contents, mime_type, expected", [
+        (b"Hello", "text/plain", "Markdown='Hello'"),
+        (b"\x89PNG\r\n\x1a\n", "image/png", "Image"),
+        (b"%PDF-1.4", "application/pdf", "PDF"),
+    ])
+    def test_serialize_file_input_message(self, contents, mime_type, expected):
+        message = ChatMessage(object=_FileInputMessage(contents, "file", mime_type))
+        assert message.serialize() == expected
