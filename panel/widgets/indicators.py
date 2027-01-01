@@ -1278,7 +1278,12 @@ class Trend(SyncableData, Indicator):
         if 'value_change' in props and props['value_change'] == 'auto':
             if len(ys) > 1:
                 y1, y2 = self._data.get(self.plot_y)[-2:]
-                props['value_change'] = 0 if y1 == 0 else (y2/y1 - 1)
+                if y1 == 0:
+                    props['value_change'] = 0
+                elif y1 < 0:
+                    props['value_change'] = 1 - y2/y1
+                else:
+                    props['value_change'] = y2/y1 - 1
             else:
                 props['value_change'] = 0
         return props
