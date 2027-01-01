@@ -13,7 +13,7 @@ How much of the theme is applied depends on the plotting library:
 | Bokeh, hvPlot and HoloViews | Background, fonts, text, axis, grid, legend, colorbar and hover tooltip styling, the active toolbar highlight in the primary color, and light/dark mode |
 | Plotly | Background, fonts, text, axis and grid colors, and light/dark mode |
 | Vega and Altair | Switches to the Vega `dark` theme in dark mode |
-| ECharts | Gauge charts switch to the ECharts `dark` theme in dark mode |
+| ECharts | `Gauge` and `ECharts` with `theme='default'` switch to the ECharts `dark` theme in dark mode |
 | Matplotlib | Nothing, the plot is rendered as a static image |
 
 This guide covers the automatic theming inside `panel.ui` apps. To style a plot yourself, e.g. with a library's own themes and templates, see the library-specific guides for [Altair](altair), [ECharts](echarts), [Matplotlib](matplotlib), [Plotly](plotly) and [Vega](vega).
@@ -190,6 +190,8 @@ pn.ui.Container(
 When you create a Plotly `Figure` directly you can provide a discrete color sequence via the `colorway` of its `layout`, i.e.:
 
 ```python
+import plotly.graph_objects as go
+
 go.Figure(layout={"colorway": colors})
 ```
 :::

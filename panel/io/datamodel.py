@@ -104,6 +104,8 @@ def list_param_to_ppt(p, kwargs):
         pass
     elif issubclass(p.item_type, Viewable):
         item_type = bp.Instance(Model)
+    elif issubclass(p.item_type, Model):
+        item_type = bp.Instance(p.item_type)
     elif issubclass(p.item_type, pm.Parameterized):
         return bp.List(bp.Instance(DataModel)), [(ParameterizedList, lambda ps: [create_linked_datamodel(p) for p in ps])]
     return bp.List(item_type, **kwargs)
@@ -111,6 +113,8 @@ def list_param_to_ppt(p, kwargs):
 def class_selector_to_model(p, kwargs):
     if isinstance(p.class_, type) and issubclass(p.class_, Viewable):
         return bp.Nullable(bp.Instance(Model), **kwargs)
+    elif isinstance(p.class_, type) and issubclass(p.class_, Model) and p.is_instance:
+        return bp.Instance(p.class_, **kwargs)
     elif isinstance(p.class_, type) and issubclass(p.class_, pm.Parameterized):
         return (bp.Instance(DataModel, **kwargs), [(Parameterized, create_linked_datamodel)])
     else:
@@ -196,6 +200,8 @@ def construct_data_model(parameterized, name=None, ignore=[], types={}, extras={
             continue
         nullable = getattr(p, 'allow_None', False)
         default = p.default
+        if ptype is pm.String and not isinstance(p, pm.String) and default is not None:
+            default = str(default)
         kwargs = {'default': default, 'help': p.doc}
         if prop is None:
             bk_prop, accepts = bp.Any(**kwargs), []

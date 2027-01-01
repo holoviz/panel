@@ -28,7 +28,8 @@
     "typescript-eslint": "^8.56.1"
   },
   "files": [
-    "dist/**/*.{js,js.map,d.ts,json,css,whl}"
+    "dist/**/*.{js,js.map,d.ts,json,css,wasm,whl}",
+    "dist/bundled/licenses/**/*.txt"
   ],
   "main": "dist/panel.min.js",
   "scripts": {
