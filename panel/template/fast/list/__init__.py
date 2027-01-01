@@ -22,6 +22,8 @@ class FastListTemplate(FastBaseTemplate):
 
     :Example:
 
+    >>> some_slider = pn.widgets.IntSlider(label="Value", end=10)
+    >>> some_python_object = pn.bind(str, some_slider)
     >>> pn.template.FastListTemplate(
     ...     site="Panel", title="FastListTemplate", accent="#A01346",
     ...     sidebar=[pn.pane.Markdown("## Settings"), some_slider],
@@ -33,11 +35,11 @@ class FastListTemplate(FastBaseTemplate):
 
     You can also use the `FastListTemplate` as shown below
 
-    >>> pn.extension(..., template="fast")
-    >>> pn.state.template.param.update(site="Panel", title="FastListTemplate", accent="#A01346")
+    >>> pn.extension(template="fast")
+    >>> pn.state.template.param.update(site="Panel", title="FastListTemplate", accent_base_color="#A01346")
     >>> pn.pane.Markdown("## Settings").servable(target="sidebar")
-    >>> some_slider = pn.widgets.IntSlider(...).servable(target="sidebar")
-    >>> ...
+    >>> some_slider = pn.widgets.IntSlider(label="Value", end=10).servable(target="sidebar")
+    >>> some_python_object = pn.bind(str, some_slider)
     >>> pn.panel(some_python_object).servable(target="main")
 
     This api is great for more exploratory use cases.

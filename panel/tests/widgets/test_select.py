@@ -1274,7 +1274,7 @@ def test_toggle_group_radio(document, comm):
 
 
 class _ToggleParams(param.Parameterized):
-    single = param.Selector(default='b', objects=['a', 'b', 'c'])
+    single: param.Selector = param.Selector(default='b', objects=['a', 'b', 'c'])
     multi = param.ListSelector(default=['b'], objects=['a', 'b', 'c'])
 
 
@@ -1425,6 +1425,41 @@ def test_colormap_set_value(document, comm):
 
     assert model.value == 'A'
     assert color_map.value == ['#ff0', '#0ff']
+
+def test_colormap_replace_options_before_render(document, comm):
+    color_map = ColorMap(options={'A': ['red'], 'B': ['blue']}, value_name='A')
+    color_map.options = {'B': ['green'], 'C': ['yellow']}
+
+    assert color_map.value_name == 'B'
+    assert color_map.value == ['green']
+    assert color_map.get_root(document, comm=comm).value == 'B'
+
+@pytest.mark.parametrize(('options', 'name'), [
+    ({'B': ['green'], 'C': ['yellow']}, 'B'),
+    ({'B': ['blue'], 'A': ['green']}, 'A'),
+    ({'B': ['green'], 'A': ['green']}, 'A'),
+    ({'B': ['blue'], 'C': ['red']}, 'C'),
+    ({}, None),
+])
+def test_colormap_replace_options(document, comm, options, name):
+    color_map = ColorMap(options={'A': ['red'], 'B': ['blue']}, value_name='A')
+    model = color_map.get_root(document, comm=comm)
+
+    color_map.options = options
+
+    assert color_map.value_name == name
+    assert color_map.value == options.get(name)
+    assert model.items == list(options.items())
+    assert model.value == (name or '')
+
+def test_colormap_replace_options_with_value(document, comm):
+    color_map = ColorMap(options={'A': ['red']})
+    model = color_map.get_root(document, comm=comm)
+
+    color_map.param.update(options={'A': ['green'], 'C': ['yellow']}, value=['yellow'])
+
+    assert color_map.value == ['yellow']
+    assert color_map.value_name == model.value == 'C'
 
 @mpl_available
 def test_colormap_mpl_cmap(document, comm):

@@ -113,7 +113,7 @@ class Player(PlayerBase):
 
     :Example:
 
-    >>> Player(name='Player', start=0, end=100, value=32, loop_policy='loop', value_align='top_center')
+    >>> Player(label='Player', start=0, end=100, value=32, loop_policy='loop', value_align='center')
     """
 
     start = param.Integer(default=0, doc="Lower bound on the slider value")
@@ -161,7 +161,7 @@ class DiscretePlayer(PlayerBase, SelectBase):
     :Example:
 
     >>> DiscretePlayer(
-    ...     name='Discrete Player',
+    ...     label='Discrete Player',
     ...     options=[2, 4, 8, 16, 32, 64, 128], value=32,
     ...     loop_policy='loop',
     ...     value_align='start'

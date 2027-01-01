@@ -49,7 +49,9 @@ log = logging.getLogger(__name__)
 COOKIE_NAME = 'panel_worker'
 
 MAX_HEAD_BYTES = 65536
-HEAD_TIMEOUT = 10.0
+# A browser that stalls between connecting and sending its request doesn't retry
+# a WebSocket, so wait as long as nginx does. MAX_PENDING bounds the idle sockets.
+HEAD_TIMEOUT = 60.0
 MAX_PENDING = 1024
 MAX_SESSIONS = 100_000
 MAX_RESTARTS = 100

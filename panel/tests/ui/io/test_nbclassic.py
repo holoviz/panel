@@ -236,6 +236,21 @@ def test_nbclassic_component_resources(page, nbclassic_server, extension, compon
         raise AssertionError(f'{error}\nConsole errors:\n' + '\n'.join(console_errors)) from error
 
 
+def test_nbclassic_echarts_gauge_callback(page, nbclassic_server):
+    notebook = pathlib.Path(__file__).parents[4] / 'examples/reference/panes/ECharts.ipynb'
+    cells = json.loads(notebook.read_text(encoding='utf-8'))['cells']
+    sources = (''.join(cell['source']) for cell in cells if cell['cell_type'] == 'code')
+    example = next(source for source in sources if 'slider.jscallback' in source)
+    run_notebook(page, nbclassic_server, 'echarts_gauge', [
+        'import panel as pn', 'pn.extension(inline=True)',
+        "pn.pane.ECharts.param.renderer.default = 'svg'",
+        example,
+    ])
+    expect(page.locator('svg text', has_text='50%')).to_be_visible()
+    page.get_by_role('slider').press('End')
+    expect(page.locator('svg text', has_text='100%')).to_be_visible()
+
+
 def test_nbclassic_component_comm(page, nbclassic_server):
     """Verify that a nbclassic browser event reaches Panel's notebook comm."""
     counter_cell = (

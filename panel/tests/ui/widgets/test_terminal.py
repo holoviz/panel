@@ -49,6 +49,8 @@ def _switch_tab(page, tabs, active):
     wait_until(lambda: tabs.active == active, page)
     if active == 1:
         expect(page.locator('.xterm')).to_be_visible()
+    elif tabs.dynamic:
+        expect(page.locator('.xterm')).to_have_count(0)
     else:
         expect(page.locator('.xterm')).to_be_hidden()
 
