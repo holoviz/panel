@@ -448,13 +448,17 @@ class _state(param.Parameterized):
         """
         Marks the current context as running under the session's
         document lock. Must only be entered while the lock is held.
+
+        Also makes the session's Document current, since a callback
+        scheduled from another session inherits that session's curdoc.
         """
         owner = object()
         previous = self._document_lock_owners.get(session)
         self._document_lock_owners[session] = owner
         token = self._document_lock.set(owner)
         try:
-            yield
+            with set_curdoc(session.document):
+                yield
         finally:
             self._document_lock.reset(token)
             if self._document_lock_owners.get(session) is owner:
