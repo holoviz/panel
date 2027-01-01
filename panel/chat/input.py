@@ -20,7 +20,8 @@ if t.TYPE_CHECKING:
 class ChatAreaInput(_PnTextAreaInput):
     """
     The `ChatAreaInput` allows entering any multiline string using a text input
-    box, with the ability to press enter to submit the message.
+    box, with the ability to press enter to submit the message. Pressing the
+    up arrow key in an empty input recalls previously sent messages.
 
     Unlike TextAreaInput, the `ChatAreaInput` defaults to auto_grow=True and
     max_rows=10, and the value is not synced to the server until the enter key
