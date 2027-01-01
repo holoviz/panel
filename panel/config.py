@@ -874,19 +874,20 @@ _config_uninitialized = False
 
 class panel_extension(_pyviz_extension):
     """
-    Initializes and configures Panel. You should always run `pn.extension`
-    as it declares which components should be loaded in your app or notebook.
+    Initializes and configures Panel. Call `pn.extension()` before displaying
+    Panel objects in a notebook.
 
     - Initialize the notebook extension to enable bi-directional
       communication and loading JS and CSS resources.
-    - Load `.js` libraries (positional arguments).
+    - Load libraries up front or preload component bundles in a served app.
     - Update the global configuration `pn.config` (keyword arguments).
 
     Parameters
     ----------
     *args : tuple[str]
-        Positional arguments listing the extension to load. For example "plotly",
-        "tabulator".
+        Extension names, e.g. "plotly" or "vtk". Bundled components load on
+        demand. For the effect of each name, see
+        https://panel.holoviz.org/api/cheatsheet.html#pn-extension
     **params : dict[str,Any]
         Keyword arguments to be set on the `pn.config` element. See
         https://panel.holoviz.org/api/config.html
@@ -899,7 +900,7 @@ class panel_extension(_pyviz_extension):
     This will
 
     - Initialize the notebook extension.
-    - Enable you to use the `Plotly` pane by loading `plotly.js`.
+    - Load `plotly.js` up front instead of on first use.
     - Set the default `sizing_mode` to `stretch_width` instead of `fixed`.
     - Set the global configuration `pn.config.template` to `page`, i.e.
       components marked `.servable()` are added to a `pn.ui.Page`.
