@@ -586,6 +586,76 @@ def test_anywidget_message_waits_for_the_save_of_another_widget(page, threads):
     wait_until(lambda: log == [('commit', 5)], page)
 
 
+def test_anywidget_sessions_do_not_skip_validators_of_each_other(page, context, threads):
+    started, release, done = threading.Event(), threading.Event(), threading.Event()
+
+    class Slow(Exposed):
+        @traitlets.validate('value', 'other')
+        def _clamp(self, proposal):
+            if proposal.trait.name == 'value':
+                started.set()
+                release.wait(10)
+            return min(proposal.value, 5)
+
+    widget, log = Slow(), []
+
+    def on_msg(*_):
+        log.append((widget.value, widget.other))
+        done.set()
+
+    widget.on_msg(on_msg)
+    _, port = serve_component(page, lambda: AnyWidget(widget))
+    other = context.new_page()
+    other.goto(f'http://localhost:{port}')
+    for p in (page, other):
+        p.wait_for_function('window.m != null')
+    page.evaluate('m.set("value", 8); m.save_changes()')
+    try:
+        assert started.wait(5)
+        other.evaluate('m.set("other", 9); m.save_changes(); m.send("commit")')
+        # Time for a save that doesn't wait for the one of the other session.
+        assert not done.wait(0.5)
+    finally:
+        release.set()
+    wait_until(lambda: log == [(5, 5)], page)
+    for p in (page, other):
+        p.wait_for_function('m.get("value") === 5 && m.get("other") === 5')
+
+
+def test_anywidget_command_is_answered_to_the_page_that_sent_it(page, context):
+    class Echo(Exposed):
+        _esm = """
+        export default {
+          render({ model, experimental }) {
+            window.msgs = []
+            model.on("msg:custom", (msg, buffers) => msgs.push([msg.kind, buffers.length]))
+            window.ask = async () => {
+              const [response, buffers] = await experimental.invoke("echo", "hello")
+              return [response, buffers[0].getUint8(0)]
+            }
+          }
+        }
+        """
+
+        @anywidget.experimental.command
+        def echo(self, msg, buffers):
+            self.send({'kind': 'called'})
+            return msg, [b'A']
+
+    widget = Echo()
+    _, port = serve_component(page, lambda: Row(AnyWidget(widget)))
+    other = context.new_page()
+    other.goto(f'http://localhost:{port}')
+    for p in (page, other):
+        p.wait_for_function('window.ask != null')
+    assert page.evaluate('ask()') == ['hello', 65]
+    widget.send({'kind': 'last'})
+    for p in (page, other):
+        p.wait_for_function('msgs.at(-1)?.[0] === "last"')
+    assert page.evaluate('msgs') == [['called', 0], ['anywidget-command-response', 1], ['last', 0]]
+    assert other.evaluate('msgs') == [['called', 0], ['last', 0]]
+
+
 @pytest.mark.parametrize('saves, expected', [
     ([{'value': 8}, {'value': 2}], (2, 0)),
     ([{'value': 'invalid'}, {'value': 2}], (2, 0)),
@@ -661,7 +731,7 @@ def test_anywidget_save_is_one_message(page):
     serve_exposed(page, widget)
     page.evaluate('m.set("value", 1); m.set("other", 2); m.save_changes(); m.save_changes()')
     wait_until(lambda: widget.other == 2, page)
-    assert len([data for data in sent if 'save_event' in data]) == 1
+    assert len([data for data in sent if 'panel-traits' in data]) == 1
     assert not [data for data in sent if 'trait_value' in data and 'ModelChanged' in data]
 
 
@@ -723,6 +793,74 @@ def test_anywidget_edited_buffer_is_saved(page):
       return [changes, m.get("data").getUint8(0), m.get("data") === m.get("data")]
     }""") == [1, 65, True]
     wait_until(lambda: (widget.data, widget.nested) == (b'Ay', {'a': [b'By']}), page)
+
+
+@pytest.mark.parametrize('nested', [False, True])
+def test_anywidget_reused_buffer_is_saved_again(page, nested):
+    class Buffer(Exposed):
+        data = traitlets.Any(b'xy').tag(sync=True)
+
+    widget = Buffer()
+    widget.on_msg(lambda *_: widget.send('done'))
+    serve_exposed(page, widget)
+    page.evaluate("""(nested) => {
+      const first = () => (nested ? m.get("data")[0] : m.get("data")).getUint8(0)
+      window.seen = []
+      m.on("change:data", () => seen.push(first()))
+      m.on("msg:custom", () => { window.state = [...seen, first()] })
+      const a = new Uint8Array([3, 4])
+      for (const value of [3, 6]) {
+        a[0] = value
+        m.set("data", nested ? [a.buffer] : a.buffer)
+        m.save_changes()
+      }
+      a[0] = 9
+      m.send("last")
+    }""", nested)
+    page.wait_for_function('window.state != null')
+    assert page.evaluate('state') == [3, 6, 6]
+    assert widget.data == ([b'\x06\x04'] if nested else b'\x06\x04')
+
+
+def test_anywidget_edit_of_an_unsaved_value_is_saved(page):
+    class Items(Exposed):
+        data = traitlets.List([1, 2]).tag(sync=True)
+
+    widget = Items()
+    serve_exposed(page, widget)
+    assert page.evaluate("""() => {
+      m.set("data", [3, 4])
+      m.get("data")[0] = 6
+      const same = m.get("data") === m.get("data")
+      m.save_changes()
+      return [same, m.get("data"), m.get("data") === m.get("data")]
+    }""") == [True, [6, 4], True]
+    wait_until(lambda: widget.data == [6, 4], page)
+    # An edit that is dropped by setting the saved value again.
+    assert page.evaluate('m.get("data")[0] = 7, m.set("data", [6, 4]), m.save_changes(), m.get("data")') == [6, 4]
+
+
+def test_anywidget_equal_python_assignment_needs_send_state(page):
+    np = pytest.importorskip('numpy')
+
+    class Typed(Exposed):
+        flag = traitlets.Dict({'v': False}).tag(sync=True)
+        data = traitlets.Any().tag(sync=True)
+
+    widget = Typed(data=np.array([1], dtype='int32'))
+    serve_exposed(page, widget)
+    page.evaluate("""() => {
+      window.seen = []
+      m.on("msg:custom", () => seen.push([typeof m.get("flag").v, m.get("data").dtype]))
+    }""")
+    widget.flag = {'v': 0}
+    widget.data = np.array([1], dtype='float32')
+    widget.send('assigned')
+    widget.send_state(['flag', 'data'])
+    widget.send('sent')
+    page.wait_for_function('seen.length === 2')
+    # traitlets doesn't notify about the assignments.
+    assert page.evaluate('seen') == [['boolean', 'int32'], ['number', 'float32']]
 
 
 @pytest.mark.parametrize('first', ['save', 'send'])

@@ -34,18 +34,6 @@ class ESMEvent(DataEvent):
     event_name = 'esm_event'
 
 
-class SaveEvent(DataEvent):
-    """The traits an anywidget saved together."""
-
-    event_name = 'save_event'
-
-
-class StateEvent(DataEvent):
-    """Traits of an anywidget that changed together in Python."""
-
-    event_name = 'state_event'
-
-
 class ESMBundle(Model):
 
     files = bp.Dict(bp.String, bp.String)
@@ -121,4 +109,4 @@ class AnyWidgetComponent(ReactComponent):
     Renders AnyWidget esm definitions by adding a compatibility layer.
     """
 
-    trait_prefix = bp.String()  # Added to the names the ESM uses to get those in data.
+    traits = bp.Any()  # All traits of a wrapped anywidget, None for other components.

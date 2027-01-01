@@ -1,34 +1,28 @@
-import {server_event} from "@bokehjs/core/bokeh_events"
 import type * as p from "@bokehjs/core/properties"
 import {serialize} from "@bokehjs/core/serialization"
+import {Comparator} from "@bokehjs/core/util/eq"
 import {uuid4} from "@bokehjs/core/util/string"
 import {isPlainObject} from "@bokehjs/core/util/types"
 import type {Transform} from "sucrase"
 
 import {discard_if_removed} from "./layout"
-import {DataEvent, ESMEvent, ReactiveESM, ReactiveESMView} from "./reactive_esm"
+import {DataEvent, type ESMEvent, ReactiveESM, ReactiveESMView} from "./reactive_esm"
 
 type BinaryBuffer = ArrayBuffer | ArrayBufferView
-type Handler = {owner: unknown, cb: (...args: any[]) => void}
+type Handler = {owner: unknown, cb: (...args: any[]) => void, model?: AnyWidgetModelAdapter}
 type PendingMsg = {content: any, buffers: DataView[], seen: Set<unknown>}
 type InvokeOptions = {buffers?: BinaryBuffer[], signal?: AbortSignal}
 
 const COMMAND_RESPONSE = "anywidget-command-response"
+const TRAITS = "panel-traits"
 const MAX_PENDING_MSGS = 64
 
 class WidgetEvent extends DataEvent {
-  constructor(override event_name: string, data: unknown, buffers?: ArrayBuffer[]) {
-    super(data, buffers)
-  }
-
   protected override get event_values() {
-    // Bokeh would send all of a model that was added since the last event, and fails on its _defs.
+    // Bokeh would send all of a model that was added since the last event.
     return {...super.event_values, model: {[serialize]: () => this.origin!.ref()}}
   }
 }
-
-@server_event("state_event")
-class StateEvent extends ESMEvent {}
 
 function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
   if (buf instanceof ArrayBuffer) {
@@ -39,14 +33,12 @@ function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
   return bytes.slice().buffer
 }
 
-const DECODED = new WeakMap<object, unknown>()
-
 function map_items(value: any, convert: (item: any) => any): any {
   const entries = Object.entries(value).filter(([, item]) => item !== undefined)
   return Array.isArray(value) ? value.map((item) => convert(item)) : Object.fromEntries(entries.map(([k, v]) => [k, convert(v)]))
 }
 
-// Jupyter hands out buffers as DataView. A copy, so edits don't change what `setv` compares with.
+// Jupyter hands out buffers as DataView. A copy, so edits don't change what the next save is compared with.
 function decode_trait(value: any): any {
   if (value instanceof ArrayBuffer) {
     return new DataView(value.slice(0))
@@ -54,12 +46,12 @@ function decode_trait(value: any): any {
   return value?.constructor === Array || isPlainObject(value) ? map_items(value, decode_trait) : value
 }
 
-// Follows JSON.stringify, except for buffers.
+// Follows JSON.stringify, except for buffers. A copy, as the widget may go on editing the value.
 function encode_trait(value: any): any {
   if (value === null || typeof value !== "object") {
     return value ?? null
   } else if (Object.prototype.toString.call(value) === "[object ArrayBuffer]" || ArrayBuffer.isView(value)) {
-    return to_array_buffer(value)
+    return to_array_buffer(ArrayBuffer.isView(value) ? value : new Uint8Array(value))
   }
   return typeof value.toJSON === "function" ? encode_trait(value.toJSON()) : map_items(value, encode_trait)
 }
@@ -130,13 +122,8 @@ class AnyWidgetModelAdapter {
   }
 
   get(name: any) {
-    const {trait_prefix} = this.model
-    if (trait_prefix) {
-      const value = {...this.model.data.attributes, ...this.data_changes}[trait_prefix + name]
-      if (value instanceof Object && !DECODED.has(value)) {
-        DECODED.set(value, decode_trait(value))
-      }
-      return DECODED.get(value) ?? value
+    if (this.model.traits != null) {
+      return {...this.model._values, ...this.data_changes}[name]
     }
     let value
     const propPath = name.split(".")
@@ -166,10 +153,9 @@ class AnyWidgetModelAdapter {
   }
 
   set(name: string, value: any) {
-    const {trait_prefix} = this.model
-    if (trait_prefix) {
-      if (trait_prefix + name in this.model.data.attributes) {
-        this.data_changes = {...this.data_changes, [trait_prefix + name]: encode_trait(value)}
+    if (this.model.traits != null) {
+      if (name in this.model.traits) {
+        this.data_changes = {...this.data_changes, [name]: value}
       }
     } else if (name.split(".")[0] in this.model.data.attributes) {
       this.data_changes = {...this.data_changes, [name]: value}
@@ -180,15 +166,16 @@ class AnyWidgetModelAdapter {
 
   save_changes() {
     const {data_changes, model} = this
-    if (!model.trait_prefix) {
+    if (model.traits == null) {
       this._apply_changes()
     } else if (Object.keys(data_changes).length > 0) {
+      const state = Object.fromEntries(Object.entries(data_changes).map(([k, v]) => [k, encode_trait(v)]))
+      const save = model._last_save += 1
+      Object.keys(state).forEach((name) => model._saved_in[name] = save)
       this.data_changes = {}
       // First, as a change handler may save or send something itself.
-      const save = model._last_save += 1
-      Object.keys(data_changes).forEach((field) => model._saved_in[field] = save)
-      model.trigger_event(new WidgetEvent("save_event", {...data_changes, save}))
-      model.data.setv(data_changes, {sync: false})
+      model.trigger_event(new WidgetEvent({kind: TRAITS, state, save}))
+      model.apply_traits(state)
     }
     this.model.emit_change()
   }
@@ -227,26 +214,16 @@ class AnyWidgetModelAdapter {
     this.model.send_custom(content, buffers ?? callbacks?.buffers)
   }
 
-  _watch(name: string, cb: Handler["cb"]) {
-    const field = this.model.trait_prefix + name
-    // Widgets written for Jupyter can rely on the arguments Backbone passes.
-    this.model.watch(this.view, field, !this.model.trait_prefix ? cb : () => {
-      const value = this.get(name)
-      cb(Object.assign(Object.create(this), {changed: {[name]: value}}), value)
-    })
-    Object.assign(this.model._esm_watchers.get(field)?.at(-1) ?? {}, {orig: cb})
-  }
-
   on(events: string, cb: Handler["cb"]) {
     // An async render or initialize may get here after it was torn down.
     if (this.signal.aborted) {
       return
     }
     for (const event of events.trim().split(/\s+/)) {
-      if (event.startsWith("change:")) {
-        this._watch(event.slice("change:".length), cb)
+      if (event.startsWith("change:") && !(event in this.model.handlers)) {
+        this.model.watch(this.view, event.slice("change:".length), cb)
       } else if (event in this.model.handlers) {
-        this.model.handlers[event].add({owner: this.view, cb})
+        this.model.handlers[event].add({owner: this.view, cb, model: this})
         queueMicrotask(() => this.model.deliver())
       } else {
         console.error(`Event of type '${event}' not recognized.`)
@@ -264,8 +241,8 @@ class AnyWidgetModelAdapter {
       return
     }
     for (const event of events.trim().split(/\s+/)) {
-      if (event.startsWith("change:")) {
-        this.model.unwatch(this.view, this.model.trait_prefix + event.slice("change:".length), cb)
+      if (event.startsWith("change:") && !(event in this.model.handlers)) {
+        this.model.unwatch(this.view, event.slice("change:".length), cb)
       } else if (event in this.model.handlers) {
         remove_handlers(this.model.handlers[event], this.view, cb)
       } else {
@@ -406,7 +383,7 @@ export namespace AnyWidgetComponent {
   export type Attrs = p.AttrsOf<Props>
 
   export type Props = ReactiveESM.Props & {
-    trait_prefix: p.Property<string>
+    traits: p.Property<Record<string, unknown> | null>
   }
 }
 
@@ -429,7 +406,9 @@ export class AnyWidgetComponent extends ReactiveESM {
   _change_queued: boolean = false
   _handler_depth: number = 0
   _destroyed: boolean = false
-  // Counts the saves, and has the last one of each field.
+  // The traits as the widget gets them.
+  _values: Record<string, unknown> = {}
+  // Counts the saves, and has the last one of each trait.
   _last_save: number = 0
   _saved_in: Record<string, number> = {}
 
@@ -439,26 +418,43 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   override connect_signals(): void {
     super.connect_signals()
+    this._values = decode_trait(this.traits)
+    Object.keys(this.traits ?? {}).forEach((name) => this.handlers[`change:${name}`] = new Set())
     this.connect(this.change, () => this._queue_change())
     this.connect(this.data.change, () => this._queue_change())
-    this.on_event(StateEvent, ({data}) => {
-      const {save, ...state} = data as any
-      // Python has yet to handle, and if needed correct, what was saved after that.
-      const current = Object.entries(state).filter(([field]) => !(this._saved_in[field] > save))
-      this.data.setv(Object.fromEntries(current), {sync: false})
-    })
   }
 
   send_custom(content: unknown, buffers?: BinaryBuffer[]): void {
     // Jupyter sends JSON, which e.g. drops undefined where Bokeh raises.
     const data = content === undefined ? null : JSON.parse(JSON.stringify(content))
-    const copies = buffers?.length ? Array.from(buffers, to_array_buffer) : undefined
-    this.trigger_event(this.trait_prefix ? new WidgetEvent("data_event", data, copies) : new DataEvent(data, copies))
+    const Event = this.traits != null ? WidgetEvent : DataEvent
+    this.trigger_event(new Event(data, buffers?.length ? Array.from(buffers, to_array_buffer) : undefined))
+  }
+
+  apply_traits(state: Record<string, unknown>): void {
+    const changed = Object.keys(state).filter((name) => !new Comparator({no_fail: true}).eq(this.traits![name], state[name]))
+    // All of them before the first handler. Also those that are equal, as the widget may have edited its copy.
+    Object.assign(this.traits!, state)
+    Object.assign(this._values, decode_trait(state))
+    for (const name of changed) {
+      this._queue_change()
+      for (const {cb, model} of [...this.handlers[`change:${name}`]]) {
+        // Widgets written for Jupyter can rely on the arguments Backbone passes.
+        const value = model!.get(name)
+        cb(Object.assign(Object.create(model!), {changed: {[name]: value}}), value)
+      }
+    }
   }
 
   protected override _dispatch_esm_event(event: ESMEvent): void {
-    const {data, buffers} = event
-    const msg = {content: data as any, buffers: (buffers ?? []).map((b) => new DataView(b)), seen: new Set<unknown>()}
+    const {data, buffers} = event as any
+    if (this.traits != null && data?.kind === TRAITS) {
+      // Python has yet to handle, and if needed correct, what was saved after that.
+      const current = Object.entries(data.state).filter(([name]) => !(this._saved_in[name] > data.save))
+      this.apply_traits(Object.fromEntries(current))
+      return
+    }
+    const msg = {content: data, buffers: (buffers ?? []).map((b: ArrayBuffer) => new DataView(b)), seen: new Set<unknown>()}
     if (this._pending_msgs === null || msg.content?.kind === COMMAND_RESPONSE) {
       this.deliver([msg], msg)
     } else {
@@ -613,8 +609,8 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   static {
     this.prototype.default_view = AnyWidgetComponentView
-    this.define<AnyWidgetComponent.Props>(({Str}) => ({
-      trait_prefix: [ Str, "" ],
+    this.define<AnyWidgetComponent.Props>(({Any}) => ({
+      traits: [ Any, null ],
     }))
   }
 }

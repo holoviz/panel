@@ -7,20 +7,14 @@ import typing as t
 import weakref
 
 from collections import deque
-from functools import cache
 
 import param
 
-from bokeh.core.properties import Any
-from bokeh.core.serialization import Serializable, Serializer
-from bokeh.model import DataModel
-
 from ..custom import AnyWidgetComponent
-from ..io.document import _is_destroyed
 from ..io.state import state
 from ..layout.spacer import Spacer
-from ..models.esm import DataEvent, SaveEvent, StateEvent
-from ..reactive import Reactive, ReactiveMetaBase
+from ..models.esm import DataEvent, ESMEvent
+from ..reactive import Reactive
 from ..viewable import _SYNC_CLOCK
 from .base import Pane
 
@@ -29,8 +23,8 @@ if t.TYPE_CHECKING:
     from bokeh.events import Event
     from bokeh.model import Model
 
-# Avoids clashes with Panel and Bokeh, removed again by models/anywidget_component.ts.
-_PREFIX = 'trait_'
+# Marks the events that carry traits, as 'anywidget-command' marks those of commands.
+_TRAITS = 'panel-traits'
 
 # Loading only sets css_classes, so it doesn't have to be passed on.
 _LAYOUT_PARAMS = [p for p in Reactive.param if p not in ('name', 'loading')]
@@ -74,27 +68,10 @@ def _equal(old: t.Any, new: t.Any) -> bool:
 
 def _trait_names(widget: t.Any) -> tuple[str, ...]:
     """The synced traits a widget adds to those every anywidget has."""
-    base = sys.modules['anywidget'].AnyWidget
     return tuple(sorted(
         name for name, trait in widget.traits(sync=True).items()
-        if name not in ('_esm', '_css', '_anywidget_id') and trait.this_class not in base.__mro__
+        if name not in ('_esm', '_css', '_anywidget_id') and trait.this_class not in sys.modules['anywidget'].AnyWidget.__mro__
     ))
-
-
-@cache
-def _data_model(names: tuple[str, ...]) -> type[DataModel]:
-    """Shared by all widgets with these traits, as Bokeh never releases a data model."""
-    return type(ReactiveMetaBase._unique_model_name('AnyWidgetTraits'), (DataModel,), {_PREFIX + trait: Any() for trait in names})
-
-
-class _Definition(Serializable):
-    """Defines a data model for pages loaded before it existed. Others already have it."""
-
-    def __init__(self, model: type) -> None:
-        self.model = model
-
-    def to_serializable(self, serializer: Serializer) -> t.Any:
-        return None if serializer.has_ref(self.model) else serializer.encode(self.model)
 
 
 class _WidgetLink:
@@ -103,6 +80,11 @@ class _WidgetLink:
     def __init__(self, widget: t.Any) -> None:
         self.components: weakref.WeakSet[_WidgetComponent] = weakref.WeakSet()
         self.lock = threading.RLock()
+        # Held while an event is handled. If two sessions edit a widget at the same
+        # time, traitlets skips validators and messages see half of an edit.
+        self.event_lock = threading.RLock()
+        # The answer expected for the command being handled, and the model that asked.
+        self.command: tuple[t.Any, Model | None] = (None, None)
         self.mirror = param.Model.from_traitlets(  # type: ignore[attr-defined]
             widget, include=[name for name in _trait_names(widget) if not name.startswith('_')]
         )
@@ -112,8 +94,11 @@ class _WidgetLink:
             widget = ref()
             type(widget)._send(widget, msg, buffers=buffers)
             if msg.get('method') == 'custom':
+                content = _to_wire(msg['content'])
+                answer = isinstance(content, dict) and (content.get('kind'), content.get('id'))
+                model = self.command[1] if answer == self.command[0] else None
                 for component in list(self.components):
-                    component.send(_to_wire(msg['content']), buffers)
+                    component._send_event(ESMEvent, model=model, data=content, buffers=buffers)
             elif msg.get('method') == 'update':
                 self.update(widget, *msg['state'], *(path[0] for path in msg['buffer_paths']))
 
@@ -123,11 +108,9 @@ class _WidgetLink:
 
     def _on_trait(self, change: t.Any) -> None:
         widget = change.owner
-        if change.name in widget.keys and widget._holding_sync:
+        if change.name in widget.keys:
             # Without a kernel ipywidgets doesn't add it. Sent when the hold ends.
-            widget._states_to_send.add(change.name)
-        elif change.name in widget.keys:
-            self.update(widget, change.name)
+            widget._states_to_send.add(change.name) if widget._holding_sync else self.update(widget, change.name)
 
     def update(self, widget: t.Any, *names: str) -> None:
         # The property lock has the traits a browser saved together.
@@ -138,9 +121,7 @@ class _WidgetLink:
     @classmethod
     def of(cls, widget: t.Any) -> _WidgetLink:
         with _LOCK:
-            if '_panel_link' not in vars(widget):
-                vars(widget)['_panel_link'] = cls(widget)
-        return widget._panel_link
+            return vars(widget).get('_panel_link') or vars(widget).setdefault('_panel_link', cls(widget))
 
 
 class _WidgetComponent(AnyWidgetComponent):
@@ -158,59 +139,62 @@ class _WidgetComponent(AnyWidgetComponent):
         super().__init__(**params)
         self._link = _WidgetLink.of(widget)
         self._link.components.add(self)
-        self._update_css()
+
+    @property
+    def _stylesheets(self) -> list[str]:  # type: ignore[override]
+        return [str(getattr(self._widget, '_css', ''))]
 
     def _get_state(self, names: t.Container[str]) -> dict[str, t.Any]:
         values = self._widget.get_state([name for name in self._traits if name in names])
         child_trait = getattr(sys.modules['anywidget'], 'WidgetTrait', ())
         if any(isinstance(trait, child_trait) and values.get(name) for name, trait in self._widget.traits().items()):
             raise ValueError(_CHILD_ERROR)
-        return {_PREFIX + name: _to_wire(value) for name, value in values.items()}
-
-    def _update_css(self) -> None:
-        self._stylesheets = [str(getattr(self._widget, '_css', ''))]  # type: ignore[misc]
-        self.param.trigger('stylesheets')
+        return {name: _to_wire(value) for name, value in values.items()}
 
     def _update_from_widget(self, names: t.Container[str]) -> None:
         # Has Panel call _resync on roots that are being rendered.
         next(_SYNC_CLOCK)
-        if '_esm' in names:
-            self._update_esm()
         if '_css' in names:
-            self._update_css()
+            self.param.trigger('stylesheets')
         values = self._get_state(names)
-        for ref in list(self._models):
-            self._send_state(ref, values)
-
-    def _send_state(self, ref: str, values: dict[str, t.Any]) -> None:
-        view, (model, _) = state._views.get(ref), self._models.get(ref, (None, None))
-        if not (view and model) or ref in state._fake_roots or _is_destroyed(view[2]):
-            return
-        # The data holds what the page has. Set directly, as Bokeh would send a patch
-        # per trait, out of order with the messages, and none when 1 becomes True.
-        known = model.data._property_values
-        changed = {k: v for k, v in values.items() if not _equal(known.get(k), v)}
-        known.update(changed)
-        if changed and model.document is not None:
-            self._send_event(StateEvent, model=model, data={**changed, 'save': getattr(model.data, '_save', 0)})
+        for ref, (model, _) in self._models.copy().items():
+            if self._get_live_view(ref) is None or ref in state._fake_roots:
+                continue
+            if '_esm' in names and model.esm != (esm := self._esm_props())['esm']:
+                self._apply_update({}, esm, model, ref)
+            # The model holds what the page has. Edited in place, as Bokeh would send patches
+            # out of order with the messages, and none when 1 becomes True.
+            changed = {k: v for k, v in values.items() if not _equal(model.traits.get(k), v)}
+            model.traits.update(changed)
+            if changed and model.document is not None:
+                self._send_event(ESMEvent, model=model, data={
+                    'kind': _TRAITS, 'state': changed, 'save': getattr(model, '_save', 0)
+                })
 
     def _resync(self, ref: str, since: int) -> None:
         super()._resync(ref, since)
-        self._update_esm()
-        self._send_state(ref, self._get_state(self._traits))
+        self._update_from_widget((*self._traits, '_esm'))
 
     def _process_event(self, event: Event) -> None:
-        if not isinstance(event, SaveEvent):
-            if isinstance(event, DataEvent):
-                self._widget._handle_custom_msg(event.data, [memoryview(b) for b in event.buffers or ()])
+        if not isinstance(event, DataEvent):
             return
-        names = {_PREFIX + name: name for name in self._traits}
+        msg = event.data if isinstance(event.data, dict) else {}
+        with self._link.event_lock:
+            if msg.get('kind') == _TRAITS:
+                self._save(event.model, **msg)  # type: ignore[union-attr]
+                return
+            self._link.command = (('anywidget-command-response', msg.get('id')), event.model)
+            try:
+                self._widget._handle_custom_msg(event.data, [memoryview(b) for b in event.buffers or ()])
+            finally:
+                self._link.command = (None, None)
+
+    def _save(self, model: t.Any, state: dict[str, t.Any], save: int = 0, **_: t.Any) -> None:
         # Keeps the order, as a deserializer can depend on traits set before.
-        saved = {names[k]: v for k, v in event.data.items() if k in names}
-        data = event.model.data  # type: ignore[union-attr]
+        saved = {k: v for k, v in state.items() if k in self._traits}
         with self._link.lock:
-            data._property_values.update({_PREFIX + k: _to_wire(v) for k, v in saved.items()})
-            data._save = event.data.get('save', 0)
+            model.traits.update(_to_wire(saved))
+            model._save = save
         try:
             # Custom deserializers can depend on the memoryviews Jupyter passes.
             self._widget.set_state({
@@ -234,28 +218,19 @@ class _WidgetComponent(AnyWidgetComponent):
     def _event_queues(self, event: Event | None) -> dict[Document, deque]:
         return _QUEUES
 
-    def _esm_props(self) -> dict[str, str]:
+    def _esm_props(self) -> dict[str, t.Any]:
         esm = str(self._widget._esm)
         if esm.startswith(('http://', 'https://')):
             esm = f'import * as mod from "{esm}"; export default mod.default ?? mod'
         # Naming a bundle keeps the browser from transpiling the source.
         return {'bundle': hashlib.sha256(esm.encode('utf-8')).hexdigest(), 'esm': esm}
 
-    def _update_esm(self) -> None:
-        props = self._esm_props()
-        for ref, (model, _) in self._models.copy().items():
-            if model.esm != props['esm']:
-                self._apply_update({}, dict(props), model, ref)
-
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
-        data = _data_model(self._traits)(**self._get_state(self._traits))
         return {
-            **super()._get_properties(doc), **self._esm_props(), '_defs': [_Definition(type(data))], 'data': data,
-            'class_name': 'AnyWidget', 'trait_prefix': _PREFIX,  # Not the widget's name, its CSS may have a rule for that.
+            **super()._get_properties(doc), **self._esm_props(), 'traits': self._get_state(self._traits),
+            'class_name': 'AnyWidget',  # Not the widget's name, its CSS may have a rule for that.
+            'data': AnyWidgetComponent._data_model(),  # Bokeh doesn't register private ones.
         }
-
-    def _register_events(self, *event_names: str, **kwargs: t.Any) -> None:
-        super()._register_events(*event_names, 'save_event', **kwargs)
 
 
 class AnyWidget(Pane):

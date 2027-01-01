@@ -13,13 +13,12 @@ anywidget = pytest.importorskip('anywidget')
 traitlets = pytest.importorskip('traitlets')
 ipywidgets = pytest.importorskip('ipywidgets')
 
-from bokeh.core.serialization import Serializer
 from bokeh.document import Document
 
 import panel as pn
 
 from panel.models.comm_manager import CommManager
-from panel.models.esm import DataEvent, SaveEvent
+from panel.models.esm import DataEvent
 from panel.pane import AnyWidget, IPyWidget
 
 ESM = "export default { render() {} }"
@@ -87,17 +86,17 @@ def get_model(pane, document, comm):
 
 
 def traits(model):
-    return {
-        name.removeprefix(model.trait_prefix): value
-        for name, value in model.data.properties_with_values().items()
-        if name.startswith(model.trait_prefix)
-    }
+    return dict(model.traits)
+
+
+def save(model, save=1, **values):
+    return DataEvent(model, {'kind': 'panel-traits', 'state': values, 'save': save})
 
 
 def edit(pane, **values):
     "Handles traits saved together as if they came from the browser."
     model = next(iter(pane._component._models.values()))[0]
-    pane._component._process_event(SaveEvent(model, {f'trait_{name}': value for name, value in values.items()}))
+    pane._component._process_event(save(model, **values))
 
 
 @pytest.fixture
@@ -115,9 +114,7 @@ def states(monkeypatch):
     events = []
     monkeypatch.setattr(
         'panel.custom.AnyWidgetComponent._send_event',
-        lambda self, event, model=None, **kwargs: events.append(
-            {k: v for k, v in kwargs['data'].items() if k != 'save'}
-        )
+        lambda self, event, model=None, **kwargs: events.append(kwargs['data']['state'])
     )
     return events
 
@@ -259,7 +256,7 @@ def test_edits_reach_the_widget_together(document, comm, states):
     widget.observe(lambda _: seen.append((widget.a, widget.b)), ['a', 'b'])
     edit(pane, a=1, b=2)
     assert seen == [(1, 2), (1, 2)]
-    assert states == [{'trait_a': 1, 'trait_b': 2}]
+    assert states == [{'a': 1, 'b': 2}]
 
 
 class Bounds(anywidget.AnyWidget):
@@ -285,9 +282,12 @@ def test_notebook_edit_reaches_the_widget_together(document, comm):
         'header': {'msgid': '1', 'msgtype': 'PATCH-DOC'}, 'metadata': {}, '_buffers': {},
         'content': {'events': [{
             'kind': 'MessageSent', 'msg_type': 'bokeh_event', 'msg_data': {
-                'type': 'event', 'name': 'save_event', 'values': {'type': 'map', 'entries': [
+                'type': 'event', 'name': 'data_event', 'values': {'type': 'map', 'entries': [
                     ['model', model.ref],
-                    ['data', {'type': 'map', 'entries': [['trait_low', 2], ['trait_high', 3]]}],
+                    ['data', {'type': 'map', 'entries': [
+                        ['kind', 'panel-traits'], ['save', 1],
+                        ['state', {'type': 'map', 'entries': [['low', 2], ['high', 3]]}],
+                    ]}],
                 ]}
             }
         }]}
@@ -307,10 +307,10 @@ def test_hold_sync_sends_traits_together(document, comm, states):
         widget._esm = 'export default {}'
         assert states == []
         assert traits(root.children[0]) == {'low': 0, 'high': 1}
-    assert states == [{'trait_low': 10, 'trait_high': 11}]
+    assert states == [{'low': 10, 'high': 11}]
     assert root.children[0].esm == 'export default {}'
     pane.component.param.update(high=21, low=20)
-    assert states[1:] == [{'trait_low': 20, 'trait_high': 21}]
+    assert states[1:] == [{'low': 20, 'high': 21}]
 
 
 def test_saved_traits_are_not_sent_back(document, comm, states):
@@ -320,7 +320,7 @@ def test_saved_traits_are_not_sent_back(document, comm, states):
     edit(pane, high=5, low=3)
     assert states == []
     edit(pane, low=7)
-    assert states == [{'trait_low': 5}]
+    assert states == [{'low': 5}]
 
 
 def test_state_names_the_last_save_it_accounts_for(document, comm, monkeypatch):
@@ -332,10 +332,10 @@ def test_state_names_the_last_save_it_accounts_for(document, comm, monkeypatch):
     events = []
     monkeypatch.setattr(
         'panel.custom.AnyWidgetComponent._send_event',
-        lambda self, event, model, data: events.append((models.index(model), data))
+        lambda self, event, model, data: events.append((models.index(model), data['state'], data['save']))
     )
-    panes[0]._component._process_event(SaveEvent(models[0], {'trait_low': 4, 'save': 3}))
-    assert sorted(events) == [(0, {'trait_low': 1, 'save': 3}), (1, {'trait_low': 1, 'save': 0})]
+    panes[0]._component._process_event(save(models[0], 3, low=4))
+    assert sorted(events) == [(0, {'low': 1}, 3), (1, {'low': 1}, 0)]
 
 
 @pytest.mark.parametrize('values', [{'scale': 3, 'data': 4}, {'data': 4, 'scale': 3}])
@@ -361,7 +361,7 @@ def test_unhandled_events_do_not_keep_the_session(monkeypatch):
     monkeypatch.setattr('panel.reactive.Syncable._server_event', lambda *args: None)
     doc, widget = Document(), Counter()
     pane = AnyWidget(widget)
-    pane._component._server_event(doc, SaveEvent(None, {}))
+    pane._component._server_event(doc, save(None))
     refs = [weakref.ref(doc), weakref.ref(pane._component)]
     del doc, pane
     gc.collect()
@@ -548,19 +548,6 @@ def test_same_pane_twice_in_a_root_is_replaced(document, comm):
     assert [traits(model)['width'] for model in models] == [3, 3]
 
 
-def test_definition_is_sent_to_loaded_pages_only(document, comm):
-    model = get_model(AnyWidget(Counter()), document, comm)
-    name = type(model.data).__qualified_model__
-    encoded = Serializer().encode([model._defs, model._defs])
-    assert encoded[0][0]['name'] == name
-    assert encoded[1] == [None]
-
-    document.add_root(model)
-    doc_json = document.to_json(deferred=False)
-    assert [d['name'] for d in doc_json['defs']].count(name) == 1
-    assert doc_json['roots'][0]['attributes']['_defs'] == [None]
-
-
 def test_replace_object(document, comm, sent):
     old, new = Counter(value=1), Clashes()
     pane = AnyWidget(old, width=200)
@@ -716,7 +703,7 @@ def define_widget():
 
 
 def test_no_classes_are_kept_per_widget_class(document, comm):
-    refs, data_models = [], set()
+    refs = []
     for _ in range(3):
         cls = define_widget()
         widget = cls()
@@ -724,7 +711,6 @@ def test_no_classes_are_kept_per_widget_class(document, comm):
         root = pane.get_root(document, comm)
         widget.value = 1
         edit(pane, value=2)
-        data_models.add(type(root.children[0].data))
         refs += [weakref.ref(cls), weakref.ref(widget), weakref.ref(pane._component)]
         component_class = type(pane._component)
         pane._cleanup(root)
@@ -734,21 +720,16 @@ def test_no_classes_are_kept_per_widget_class(document, comm):
     gc.collect()
     gc.collect()
     assert [ref() for ref in refs] == [None] * 9
-    # Panel and Bokeh never release these.
-    assert len(data_models) == 1
+    # Panel never releases these.
     assert component_class.__subclasses__() == []
 
 
-def test_widgets_with_added_traits_share_a_data_model(document, comm):
-    data_models = set()
-    for _ in range(3):
-        widget = Counter()
-        widget.add_traits(extra=traitlets.Int(1).tag(sync=True))
-        model = get_model(AnyWidget(widget), document, comm)
-        widget.extra = 2
-        assert traits(model) == {'value': 0, 'extra': 2}
-        data_models.add(type(model.data))
-    assert len(data_models) == 1
+def test_added_traits_are_synced(document, comm):
+    widget = Counter()
+    widget.add_traits(extra=traitlets.Int(1).tag(sync=True))
+    model = get_model(AnyWidget(widget), document, comm)
+    widget.extra = 2
+    assert traits(model) == {'value': 0, 'extra': 2}
 
 
 def test_removed_pane_is_collected(document, comm):

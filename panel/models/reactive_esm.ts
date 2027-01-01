@@ -74,7 +74,7 @@ export class ESMEvent extends DataEvent {
 
   static override from_values(values: object) {
     const {model, data, buffers} = values as {model: ReactiveESM, data: any, buffers?: ArrayBuffer[]}
-    const event = new this(data, buffers)
+    const event = new ESMEvent(data, buffers)
     event.origin = model
     return event
   }
