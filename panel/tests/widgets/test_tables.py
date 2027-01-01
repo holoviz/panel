@@ -1881,6 +1881,28 @@ def test_tabulator_frozen_cols(document, comm):
     ]
 
 
+@pytest.mark.parametrize('columns, frozen_columns, expected, frozen', [
+    (['A', 'B'], [0], ['index', 'A', 'B'], ['index']),
+    (['A', 'B'], [1], ['A', 'index', 'B'], ['A']),
+    (['A', 'B'], [-1], ['B', 'index', 'A'], ['B']),
+    (['A', 'B'], [0, 2], ['index', 'B', 'A'], ['index', 'B']),
+    (['A', 'B'], {1: 'left'}, ['A', 'index', 'B'], ['A']),
+    (['A', 'B'], {0: 'right'}, ['A', 'B', 'index'], ['index']),
+    (['A', 'B'], {'A': None}, ['index', 'A', 'B'], []),
+    # Integers which are a column name are not treated as a position
+    ([0, 1], [1], ['1', 'index', '0'], ['1']),
+])
+def test_tabulator_frozen_cols_by_position(columns, frozen_columns, expected, frozen, document, comm):
+    df = pd.DataFrame([[1, 2], [3, 4]], columns=columns)
+    table = Tabulator(df, frozen_columns=frozen_columns)
+
+    model = table.get_root(document, comm)
+
+    config = model.configuration['columns']
+    assert [col['field'] for col in config] == expected
+    assert [col['field'] for col in config if col.get('frozen')] == frozen
+
+
 def test_tabulator_movable_columns(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(df, movable_columns=True)
