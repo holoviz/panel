@@ -9,8 +9,22 @@ from bokeh.core.serialization import Serializer
 
 from panel.config import config
 from panel.widgets.indicators import (
-    Dial, Gauge, LinearGauge, Number, Tqdm, Trend,
+    Dial, Gauge, LinearGauge, Number, String, Tqdm, Trend,
 )
+
+
+@pytest.mark.parametrize(('indicator_cls', 'value'), [(Number, 42), (String, 'Ready')])
+def test_indicator_label_update(indicator_cls, value, document, comm):
+    indicator = indicator_cls(label='Original', value=value)
+    model = indicator.get_root(document, comm)
+
+    indicator.label = 'Updated'
+    assert 'Updated' in model.text
+    assert 'Original' not in model.text
+
+    indicator.label = ''
+    assert 'Updated' not in model.text
+    assert str(value) in model.text
 
 
 def test_number_none(document, comm):
@@ -928,6 +942,16 @@ def test_trend_plot_y_updates_auto_values(document, comm):
 
     assert model.value == 15
     assert model.value_change == 0.5
+
+
+def test_trend_patch_updates_auto_values(document, comm):
+    trend = Trend(data={'x': [0, 1, 2], 'y': [1., 2., 3.]})
+    model = trend.get_root(document, comm)
+
+    trend.patch({'y': [(2, 6.)]})
+
+    assert model.value == 6.
+    assert model.value_change == 2.
 
 
 def test_trend_stream_updates_auto_values(document, comm):

@@ -14,9 +14,12 @@ Whenever a request is made to an endpoint that is serving a Panel application a 
 
 A session creation callback can be registered globally using the `pn.state.on_session_created` method. When we are already in a session it is not possible to set up such a callback. This means that to set up session creation callbacks when using `panel serve` on the commandline you must provide a `--setup` script, that will run before the server is started. In the case of a dynamically started server using `pn.serve` you can set the callback up before starting the server.
 
-The callback must accept a `bokeh.application.SessionContext` as the first and only argument:
+The callback must accept a `bokeh.application.application.SessionContext` as the first and only argument:
 
 ```python
+import panel as pn
+from bokeh.application.application import SessionContext
+
 def session_created(session_context: SessionContext):
     print(f'Created a session running at the {session_context.request.uri} endpoint')
 

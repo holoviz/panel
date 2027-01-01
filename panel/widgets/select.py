@@ -179,7 +179,7 @@ class Select(SingleSelectBase):
 
     :Example:
 
-    >>> Select(name='Study', options=['Biology', 'Chemistry', 'Physics'])
+    >>> Select(label='Study', options=['Biology', 'Chemistry', 'Physics'])
     """
 
     description = param.String(default=None, doc="""
@@ -737,7 +737,7 @@ class ColorMap(SingleSelectBase):
 
     :Example:
 
-    >>> ColorMap(name='Reds', options={'Reds': ['white', 'red'], 'Blues': ['#ffffff', '#0000ff']})
+    >>> ColorMap(label='Reds', options={'Reds': ['white', 'red'], 'Blues': ['#ffffff', '#0000ff']})
     """
 
     options = param.Dict(default={}, doc="""
@@ -760,6 +760,11 @@ class ColorMap(SingleSelectBase):
 
     _widget_type: t.ClassVar[type[Model]] = PaletteSelect
 
+    def __init__(self, **params):
+        super().__init__(**params)
+        # Let an explicit selection in the same update take precedence.
+        self._internal_callbacks.append(self.param.watch(self._sync_options, 'options', precedence=1))
+
     @param.depends('value_name', watch=True, on_init=True)
     def _sync_value_name(self):
         if self.value_name and self.value_name in self.options:
@@ -767,9 +772,19 @@ class ColorMap(SingleSelectBase):
 
     @param.depends('value', watch=True, on_init=True)
     def _sync_value(self):
-        if self.value:
+        if self.value and self.options.get(self.value_name) is not self.value:
             idx = indexOf(self.value, self.values)
             self.value_name = self.labels[idx]
+
+    def _sync_options(self, event):
+        items = self._items
+        name = self.value_name
+        if name not in items:
+            try:
+                name = self.labels[indexOf(self.value, self.values)]
+            except ValueError:
+                name = next(iter(items), None)
+        self.param.update(value_name=name, value=items.get(name))
 
     def _process_param_change(self, params):
         if 'options' in params:
@@ -785,9 +800,8 @@ class ColorMap(SingleSelectBase):
                     ]
                 options.append((name, cmap))
             params['options'] = options
-        if 'value' in params and not isinstance(params['value'], (str, type(None))):
-            idx = indexOf(params['value'], self.values)
-            params['value'] = self.labels[idx]
+        if 'value_name' in params or 'value' in params or ('options' in params and not self.options):
+            params['value'] = self.value_name or ''
         return {
             self._property_mapping.get(p, p): v for p, v in params.items()
             if self._property_mapping.get(p, False) is not None
@@ -846,7 +860,7 @@ class MultiSelect(_MultiSelectBase):
     :Example:
 
     >>> MultiSelect(
-    ...     name='Frameworks', value=['Bokeh', 'Panel'],
+    ...     label='Frameworks', value=['Bokeh', 'Panel'],
     ...     options=['Bokeh', 'Dash', 'Panel', 'Streamlit', 'Voila'], size=8
     ... )
     """
@@ -921,7 +935,7 @@ class MultiChoice(_MultiSelectBase):
     :Example:
 
     >>> MultiChoice(
-    ...     name='Favourites', value=['Panel', 'hvPlot'],
+    ...     label='Favourites', value=['Panel', 'hvPlot'],
     ...     options=['Panel', 'hvPlot', 'HoloViews', 'GeoViews', 'Datashader', 'Param', 'Colorcet'],
     ...     max_items=2
     ... )
@@ -971,7 +985,7 @@ class AutocompleteInput(SingleSelectBase):
     :Example:
 
     >>> AutocompleteInput(
-    ...     name='Study', options=['Biology', 'Chemistry', 'Physics'],
+    ...     label='Study', options=['Biology', 'Chemistry', 'Physics'],
     ...     placeholder='Write your study here ...'
     ... )
     """
@@ -1114,7 +1128,7 @@ class RadioButtonGroup(_RadioGroupBase, _ButtonBase, TooltipMixin):
     :Example:
 
     >>> RadioButtonGroup(
-    ...     name='Plotting library', options=['Matplotlib', 'Bokeh', 'Plotly'],
+    ...     label='Plotting library', options=['Matplotlib', 'Bokeh', 'Plotly'],
     ...     color='success'
     ... )
     """
@@ -1151,7 +1165,7 @@ class RadioBoxGroup(_RadioGroupBase):
     :Example:
 
     >>> RadioBoxGroup(
-    ...     name='Sponsor', options=['Anaconda', 'Blackstone'], inline=True
+    ...     label='Sponsor', options=['Anaconda', 'Blackstone'], inline=True
     ... )
     """
 
@@ -1217,7 +1231,7 @@ class CheckButtonGroup(_CheckGroupBase, _ButtonBase, TooltipMixin):
     :Example:
 
     >>> CheckButtonGroup(
-    ...     name='Regression Models', value=['Lasso', 'Ridge'],
+    ...     label='Regression Models', value=['Lasso', 'Ridge'],
     ...     options=['Lasso', 'Linear', 'Ridge', 'Polynomial']
     ... )
     """
@@ -1252,7 +1266,7 @@ class CheckBoxGroup(_CheckGroupBase):
     :Example:
 
     >>> CheckBoxGroup(
-    ...     name='Fruits', value=['Apple', 'Pear'], options=['Apple', 'Banana', 'Pear', 'Strawberry'],
+    ...     label='Fruits', value=['Apple', 'Pear'], options=['Apple', 'Banana', 'Pear', 'Strawberry'],
     ...     inline=True
     ... )
     """
@@ -1350,7 +1364,7 @@ class CrossSelector(CompositeWidget, MultiSelect):
     :Example:
 
     >>> CrossSelector(
-    ...     name='Fruits', value=['Apple', 'Pear'],
+    ...     label='Fruits', value=['Apple', 'Pear'],
     ...     options=['Apple', 'Banana', 'Pear', 'Strawberry']
     ... )
     """

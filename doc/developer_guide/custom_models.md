@@ -62,7 +62,8 @@ Add the file *panel/models/chartjs.py* and the code
 
 ```python
 from bokeh.core.properties import Int, String
-from bokeh.models import HTMLBox
+
+from panel.models.layout import HTMLBox
 
 class ChartJS(HTMLBox):
     """Custom ChartJS Model"""
@@ -82,19 +83,17 @@ from .chartjs import ChartJS
 Add the file *panel/models/chartjs.ts* and the code
 
 ```typescript
-// See https://docs.bokeh.org/en/latest/docs/reference/models/layouts.html
-import { HTMLBox, HTMLBoxView } from "@bokehjs/models/layouts/html_box"
+import { HTMLBox, HTMLBoxView } from "./layout"
 
 // See https://docs.bokeh.org/en/latest/docs/reference/core/properties.html
-import * as p from "@bokehjs/core/properties"
+import type * as p from "@bokehjs/core/properties"
 
 // The view of the Bokeh extension/ HTML element
 // Here you can define how to render the model as well as react to model changes or View events.
 export class ChartJSView extends HTMLBoxView {
-    model: ChartJS
-    objectElement: any // Element
+    declare model: ChartJS
 
-    connect_signals(): void {
+    override connect_signals(): void {
         super.connect_signals()
 
         this.on_change(this.model.properties.object, () => {
@@ -102,12 +101,13 @@ export class ChartJSView extends HTMLBoxView {
         })
     }
 
-    render(): void {
+    override render(): void {
         super.render()
-        this.el.innerHTML = `<button type="button">${this.model.object}</button>`
-        this.objectElement = this.el.firstElementChild
-
-        this.objectElement.addEventListener("click", () => {this.model.clicks+=1;}, false)
+        const button = document.createElement("button")
+        button.type = "button"
+        button.textContent = this.model.object
+        button.addEventListener("click", () => this.model.clicks++)
+        this.shadow_el.appendChild(button)
     }
 }
 
@@ -123,19 +123,19 @@ export interface ChartJS extends ChartJS.Attrs { }
 
 // The Bokeh .ts model corresponding to the Bokeh .py model
 export class ChartJS extends HTMLBox {
-    properties: ChartJS.Props
+    declare properties: ChartJS.Props
 
     constructor(attrs?: Partial<ChartJS.Attrs>) {
         super(attrs)
     }
 
-    static __module__ = "panel.models.chartjs"
+    static override __module__ = "panel.models.chartjs"
 
     static {
         this.prototype.default_view = ChartJSView;
 
-        this.define<ChartJS.Props>(({Int, String}) => ({
-            object: [String, "Click Me!"],
+        this.define<ChartJS.Props>(({Int, Str}) => ({
+            object: [Str, "Click Me!"],
             clicks: [Int, 0],
         }))
     }
