@@ -1144,3 +1144,228 @@ def test_anywidget_set_in_change_handler_is_kept_for_next_save(page):
 
     page.locator("button").click()
     wait_until(lambda: (comp.a, comp.b) == (1, 5), page)
+
+
+def test_anywidget_early_messages_reach_every_initial_view(page):
+    class TwoViewWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          async initialize({ model }) {
+            window.__logs = [[]]
+            window.__resume = []
+            model.on("msg:custom", (msg) => window.__logs[0].push(msg))
+            await new Promise((resolve) => { window.__start = resolve })
+          },
+          async render({ model, el }) {
+            const i = window.__logs.push([]) - 1
+            if (i === 2 || i === 3) {
+              await new Promise((resolve) => { window.__resume[i] = resolve })
+            }
+            model.on("msg:custom", (msg) => window.__logs[i].push(msg))
+            el.append(document.createElement("h1"))
+          },
+        }
+        """
+
+    comp = TwoViewWidget()
+    layout = Row(Column(comp), Column(comp), Column(comp))
+    serve_component(page, layout, wait=False)
+    page.wait_for_function("window.__start !== undefined")
+    comp.send("early")
+    page.wait_for_function("window.__logs[0].length === 1")
+    page.evaluate("window.__start()")
+    page.wait_for_function("window.__resume.length === 4 && window.__logs[1].length === 1")
+
+    # Not there from the start, so it only gets what is sent from now on.
+    layout.append(Column(comp))
+    expect(page.locator("h1")).to_have_count(2)
+    comp.send("middle")
+    page.wait_for_function("window.__logs[4].length === 1")
+
+    page.evaluate("window.__resume[2]()")
+    page.wait_for_function("window.__logs[2].length === 2")
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    pending = f"Bokeh.documents[0].get_model_by_id('{model_id}')._pending_msgs"
+    assert page.evaluate(f"{pending}.length") == 2
+
+    # The last view that could still need them goes away.
+    layout[2] = Markdown("gone")
+    page.wait_for_function(f"{pending} === null")
+    comp.send("late")
+    page.wait_for_function("window.__logs[4].length === 2")
+    assert page.evaluate("window.__logs") == [
+        ["early", "middle", "late"], ["early", "middle", "late"], ["early", "middle", "late"], [], ["middle", "late"],
+    ]
+
+
+@pytest.mark.parametrize("failure", ["async", "sync"])
+@pytest.mark.parametrize("hook", ["initialize", "render"])
+def test_anywidget_failed_hook_is_disposed(page, hook, failure):
+    class FailingWidget(AnyWidgetComponent):
+        value = param.Integer(default=0)
+
+        _esm = """
+        const hook = ({ model, signal }) => {
+          window.__log = []
+          signal.addEventListener("abort", () => window.__log.push("abort"))
+          model.on("msg:custom change change:value", () => window.__log.push("called"))
+          const error = new Error("hook failed")
+          if ("FAILURE" === "sync") { throw error }
+          return Promise.reject(error)
+        }
+        export default { HOOK: hook }
+        """.replace("HOOK", hook).replace("FAILURE", failure)
+
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    comp = FailingWidget()
+    serve_component(page, Column(comp, Markdown("sibling")))
+    wait_until(lambda: any("hook failed" in e for e in errors), page)
+    page.wait_for_function("window.__log.length > 0")
+
+    comp.send("after")
+    comp.value = 1
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    page.wait_for_function(f"Bokeh.documents[0].get_model_by_id('{model_id}').data.value === 1")
+    # The change event follows in a microtask.
+    assert page.evaluate("new Promise((resolve) => setTimeout(() => resolve(window.__log)))") == ["abort"]
+
+
+def test_anywidget_late_failure_keeps_next_render(page):
+    class LateFailureWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          async render({ model, el, signal }) {
+            window.__reject ??= []
+            window.__signals ??= []
+            window.__signals.push(signal)
+            const h = document.createElement("h1")
+            model.on("msg:custom", (msg) => { h.textContent = msg })
+            el.append(h)
+            await new Promise((_, reject) => { window.__reject.push(reject) })
+          },
+        }
+        """
+
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    comp = LateFailureWidget()
+    serve_component(page, comp, wait=False)
+    page.wait_for_function("window.__reject?.length === 1")
+    model_id = next(iter(comp._models.values()))[0].ref['id']
+    page.evaluate("""(id) => {
+      const [view] = Bokeh.documents[0].get_model_by_id(id)._event_views
+      view.render_esm()
+    }""", model_id)
+    page.wait_for_function("window.__reject.length === 2")
+    page.evaluate("window.__reject[0](new Error('too late'))")
+    wait_until(lambda: any("too late" in e for e in errors), page)
+
+    comp.send("still here")
+    expect(page.locator("h1").last).to_have_text("still here")
+    assert page.evaluate("window.__signals.map((signal) => signal.aborted)") == [True, False]
+
+
+def test_anywidget_reload_replaces_view_handlers_and_keeps_cleanup_props(page):
+    class ReloadWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          render({ view, model, el, data }) {
+            window.__log ??= []
+            window.__swap = (esm) => { view.model.esm = esm }
+            view.model_proxy.on("msg:custom", () => window.__log.push("proxy 1"))
+            view.on_event(() => window.__log.push("view 1"))
+            model.on("msg:custom", () => window.__log.push("model 1"))
+            el.append(Object.assign(document.createElement("h1"), { textContent: "render 1" }))
+            return (props) => {
+              window.__same = [props.view === view, props.model === model, props.data === data, props.el === el]
+            }
+          },
+        }
+        """
+
+    comp = ReloadWidget()
+    serve_component(page, comp)
+    expect(page.locator("h1")).to_have_text("render 1")
+    page.evaluate("(esm) => window.__swap(esm)", ReloadWidget._esm.replace(' 1"', ' 2"'))
+    expect(page.locator("h1")).to_have_text("render 2")
+
+    comp.send("ok")
+    page.wait_for_function("window.__log.includes('model 2')")
+    assert sorted(page.evaluate("window.__log")) == ["model 2", "proxy 2", "view 2"]
+    assert page.evaluate("window.__same") == [True, True, True, True]
+
+
+def test_anywidget_reload_aborts_view_first_and_queues_messages_again(page):
+    class OrderWidget(AnyWidgetComponent):
+        _esm = """
+        export default {
+          initialize({ signal }) {
+            window.__log = []
+            signal.addEventListener("abort", () => window.__log.push("initialize aborted"))
+          },
+          render({ view, model, signal }) {
+            window.__swap = (esm) => { view.model.esm = esm }
+            signal.addEventListener("abort", () => window.__log.push("render aborted"))
+            model.on("msg:custom", (msg) => window.__log.push(`old ${msg}`))
+            return () => { window.__log.push("render cleanup") }
+          },
+        }
+        """
+
+    comp = OrderWidget()
+    serve_component(page, comp)
+    page.wait_for_function("window.__swap !== undefined")
+    page.evaluate("(esm) => window.__swap(esm)", """
+    export default {
+      async initialize({ model }) {
+        window.__log.push("new initialize")
+        model.on("msg:custom", (msg) => window.__log.push(`initialize ${msg}`))
+        await new Promise((resolve) => { window.__resume = resolve })
+      },
+      render({ model }) {
+        model.on("msg:custom", (msg) => window.__log.push(`render ${msg}`))
+      },
+    }
+    """)
+    page.wait_for_function("window.__resume !== undefined")
+    comp.send("during")
+    page.wait_for_function("window.__log.includes('initialize during')")
+    page.evaluate("window.__resume()")
+    page.wait_for_function("window.__log.includes('render during')")
+    assert page.evaluate("window.__log") == [
+        "render aborted", "render cleanup", "initialize aborted", "new initialize",
+        "initialize during", "render during",
+    ]
+
+
+def test_anywidget_off_keeps_same_function_of_other_owner(page):
+    class SharedCallbackWidget(AnyWidgetComponent):
+        value = param.Integer(default=0)
+
+        _esm = """
+        const callback = () => { window.__calls += 1 }
+        export default {
+          initialize({ model }) {
+            window.__calls = 0
+            model.on("change:value", callback)
+          },
+          render({ model, el }) {
+            model.on("change:value", callback)
+            window.__off = (...args) => model.off(...args)
+            const h = document.createElement("h1")
+            model.on("change", () => { h.textContent = `${model.get("value")}: ${window.__calls}` })
+            el.append(h)
+          },
+        }
+        """
+
+    comp = SharedCallbackWidget()
+    serve_component(page, comp)
+    expect(page.locator("h1")).to_have_count(1)
+    comp.value = 1
+    expect(page.locator("h1")).to_have_text("1: 2")
+    page.evaluate("window.__off('change:value')")
+    comp.value = 2
+    expect(page.locator("h1")).to_have_text("2: 3")

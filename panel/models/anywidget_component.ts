@@ -214,18 +214,23 @@ function render_anywidget(view: AnyWidgetComponentView): void {
   const {signal} = view._controller = new AbortController()
   const adapter = new AnyWidgetAdapter(view, signal)
   const render = () => {
-    view._rendering = new Promise<any>((resolve) => resolve(view.render_fn?.({
-      view, model: adapter, data: model.data, el: container, signal, experimental: model.experimental,
-    }))).then((cleanup) => {
-      cleanup_on_abort(signal, cleanup, {model: adapter, el: container})
+    const props = {view, model: adapter, data: model.data, el: container, signal, experimental: model.experimental}
+    view._rendering = new Promise<any>((resolve) => resolve(view.render_fn?.(props))).then((cleanup) => {
+      cleanup_on_abort(signal, cleanup, props)
       if (!signal.aborted) {
         view._rendering = null
         view.after_rendered()
       }
+    }, (error) => {
+      // A late failure must not touch the view's next render.
+      if (!signal.aborted) {
+        view._teardown_render()
+        model.release(view)
+      }
+      throw error
     }).finally(() => {
       if (!signal.aborted) {
-        model.deliver()
-        model._pending_msgs = null
+        model.release(view)
       }
     })
   }
@@ -254,6 +259,7 @@ export class AnyWidgetComponentView extends ReactiveESMView {
 
   _teardown_render(): void {
     this._controller?.abort()
+    this._event_handlers = []
     this.model.remove_owner(this)
   }
 
@@ -263,14 +269,12 @@ export class AnyWidgetComponentView extends ReactiveESMView {
     super.render_esm()
   }
 
-  override disconnect_signals(): void {
-    super.disconnect_signals()
-    this.model.remove_owner(this)
-  }
-
   override remove(): void {
     super.remove()
-    this._controller?.abort()
+    this._teardown_render()
+    if (this.model._early_views !== null) {
+      this.model.release(this)
+    }
   }
 
   protected override async _update_children_pass(): Promise<void> {
@@ -314,8 +318,10 @@ export class AnyWidgetComponent extends ReactiveESM {
   experimental = {invoke: (name: string, msg?: unknown, options?: InvokeOptions) => invoke(this, name, msg, options)}
   // Settles once an async `initialize` has, null if there is nothing to wait for.
   initialized: Promise<boolean> | null = null
-  // Messages from before the first render, null once that is done.
+  // Messages for handlers that the first renders have yet to add, null once those are done.
   _pending_msgs: PendingMsg[] | null = []
+  // The views whose first render isn't done, null while that is all of them.
+  _early_views: Set<unknown> | null = null
   _init_controller: AbortController | null = null
   _change_queued: boolean = false
   _destroyed: boolean = false
@@ -341,18 +347,21 @@ export class AnyWidgetComponent extends ReactiveESM {
     const {data, buffers} = event
     const msg = {content: data as any, buffers: (buffers ?? []).map((b) => new DataView(b)), seen: new Set<unknown>()}
     if (this._pending_msgs === null || msg.content?.kind === COMMAND_RESPONSE) {
-      this.deliver([msg])
+      this.deliver([msg], msg)
       return
     }
     this._pending_msgs.push(msg)
     this._pending_msgs.splice(0, this._pending_msgs.length - MAX_PENDING_MSGS)
-    this.deliver()
+    this.deliver(this._pending_msgs, msg)
   }
 
-  deliver(msgs: PendingMsg[] = this._pending_msgs ?? []): void {
-    for (const {content, buffers, seen} of [...msgs]) {
+  deliver(msgs: PendingMsg[] = this._pending_msgs ?? [], latest?: PendingMsg): void {
+    for (const msg of [...msgs]) {
+      const {content, buffers, seen} = msg
       // Tracked by owner, a handler it adds later must not get old messages.
-      const handlers = [...this.handlers["msg:custom"]].filter(({owner}) => !seen.has(owner))
+      const handlers = [...this.handlers["msg:custom"]].filter(({owner}) => {
+        return !seen.has(owner) && (msg === latest || (this._early_views?.has(owner) ?? true))
+      })
       handlers.forEach(({owner}) => seen.add(owner))
       for (const {cb} of handlers) {
         try {
@@ -361,6 +370,15 @@ export class AnyWidgetComponent extends ReactiveESM {
           console.error("Error in msg:custom handler:", e)
         }
       }
+    }
+  }
+
+  release(view: AnyWidgetComponentView): void {
+    this.deliver()
+    this._early_views ??= new Set(this._event_views)
+    this._early_views.delete(view)
+    if (this._early_views.size === 0) {
+      this._pending_msgs = null
     }
   }
 
@@ -389,10 +407,16 @@ export class AnyWidgetComponent extends ReactiveESM {
   }
 
   override watch(view: ReactiveESMView | null, prop: string, cb: any, force: boolean = false): void {
-    super.watch(view, prop, cb, force)
+    // Bokeh connects a function only once, even if several owners register it.
+    const slot = (...args: any[]) => cb(...args)
+    super.watch(view, prop, slot, force)
+    const watcher = this._esm_watchers.get(prop)?.find(({orig}) => orig === slot)
+    if (watcher == null) {
+      return
+    }
+    watcher.orig = cb
     if (view != null && this.children.includes(prop)) {
       // The view calls child handlers itself, before the next render cleans up their elements.
-      const watcher = this._esm_watchers.get(prop)!.at(-1)!
       watcher.signal.disconnect(watcher.cb)
     }
   }
@@ -403,12 +427,22 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   _abort_initialize(): void {
     this._init_controller?.abort()
-    this.initialized = null
     this.remove_owner(null)
   }
 
-  override async recompile(): Promise<void> {
+  // Views go first, they may use what `initialize` set up.
+  _teardown(): void {
+    for (const view of this._event_views) {
+      (view as AnyWidgetComponentView)._teardown_render()
+    }
     this._abort_initialize()
+    this.initialized = null
+  }
+
+  override async recompile(): Promise<void> {
+    this._teardown()
+    this._pending_msgs = []
+    this._early_views = null
     return super.recompile()
   }
 
@@ -416,14 +450,24 @@ export class AnyWidgetComponent extends ReactiveESM {
     if (this._destroyed) {
       return
     }
-    this._abort_initialize()
+    this._teardown()
     const {signal} = this._init_controller = new AbortController()
-    const out = initialize({model: new AnyWidgetModelAdapter(this, signal), signal, experimental: this.experimental})
+    let out: any
+    try {
+      out = initialize({model: new AnyWidgetModelAdapter(this, signal), signal, experimental: this.experimental})
+    } catch (e) {
+      this._abort_initialize()
+      throw e
+    }
     if (out instanceof Promise) {
       this.initialized = out.then((cleanup) => {
         cleanup_on_abort(signal, cleanup)
         return true
       }, (e) => {
+        if (!signal.aborted) {
+          this._abort_initialize()
+          this._pending_msgs = null
+        }
         console.error(`Could not initialize module due to error: ${e}`)
         return false
       })
@@ -434,7 +478,7 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   override destroy(): void {
     this._destroyed = true
-    this._abort_initialize()
+    this._teardown()
     super.destroy()
   }
 
