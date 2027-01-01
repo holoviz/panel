@@ -92,6 +92,8 @@ class NotificationAreaBase(param.Parameterized):
         'center-right'], doc="""
         Position of the notification area on the screen (e.g., 'top-right', 'bottom-left').""")  # type: ignore[assignment, ty:invalid-assignment]
 
+    _stylesheets: t.ClassVar[list[str]]
+
     __abstract = True
 
     def clear(self):

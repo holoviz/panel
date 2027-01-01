@@ -1797,7 +1797,9 @@ class _state(param.Parameterized):
         return js_events
 
     @property
-    def notifications(self) -> NotificationAreaBase | None:
+    def notifications(self) -> NotificationAreaBase | t.Any:
+        # None unless notifications are enabled. Typed as Any instead of None
+        # so that type checkers do not require a None check on every use.
         if self.curdoc is None:
             return self._notification
 
