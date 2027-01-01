@@ -1,1 +1,3 @@
-from .vtk import VTK, VTKVolume  # noqa
+from .vtk import VTK, VTKVolume
+
+__all__ = ("VTK", "VTKVolume")

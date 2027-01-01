@@ -11,10 +11,13 @@ import copy
 import inspect
 import os
 import sys
+import threading
 import typing as t
 import warnings
 
 from contextlib import contextmanager
+from functools import cache
+from importlib import import_module
 from weakref import WeakKeyDictionary
 
 import param
@@ -31,6 +34,8 @@ from .util import _descendents, set_bokeh_validation
 if t.TYPE_CHECKING:
     from bokeh.document import Document
 
+    from .custom import _BundledJSComponent
+
 _LOCAL_DEV_VERSION = (
     any(v in __version__ for v in ('post', 'dirty'))
     and not state._is_pyodide
@@ -43,6 +48,14 @@ _LOCAL_DEV_VERSION = (
 
 _PATH = os.path.abspath(os.path.dirname(__file__))
 _config_uninitialized = True
+
+@cache
+def _dist_bundle_names() -> set[str]:
+    from .io.resources import DIST_DIR
+
+    # A declaration can precede the import that registers the component.
+    return {path.name.removesuffix('.bundle.js') for path in DIST_DIR.glob('*.bundle.js')}
+
 
 def validate_config(config, parameter, value):
     """
@@ -273,6 +286,9 @@ class _config(_base_config):
     ] = param.Selector(
         default='DEBUG', objects=['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'],
         doc="Log level of the Admin Panel logger")  # type: ignore[assignment, ty:invalid-assignment]
+
+    _bundle_preloads = param.List(default=[], item_type=str, doc="""
+        Bundled components declared for this app with pn.extension.""")
 
     _cdn_root = param.String(
         default="https://cdn.holoviz.org/panel/", doc="""
@@ -858,19 +874,20 @@ _config_uninitialized = False
 
 class panel_extension(_pyviz_extension):
     """
-    Initializes and configures Panel. You should always run `pn.extension`
-    as it declares which components should be loaded in your app or notebook.
+    Initializes and configures Panel. Call `pn.extension()` before displaying
+    Panel objects in a notebook.
 
     - Initialize the notebook extension to enable bi-directional
       communication and loading JS and CSS resources.
-    - Load `.js` libraries (positional arguments).
+    - Load libraries up front or preload component bundles in a served app.
     - Update the global configuration `pn.config` (keyword arguments).
 
     Parameters
     ----------
     *args : tuple[str]
-        Positional arguments listing the extension to load. For example "plotly",
-        "tabulator".
+        Extension names, e.g. "plotly" or "vtk". Bundled components load on
+        demand. For the effect of each name, see
+        https://panel.holoviz.org/api/cheatsheet.html#pn-extension
     **params : dict[str,Any]
         Keyword arguments to be set on the `pn.config` element. See
         https://panel.holoviz.org/api/config.html
@@ -883,55 +900,43 @@ class panel_extension(_pyviz_extension):
     This will
 
     - Initialize the notebook extension.
-    - Enable you to use the `Plotly` pane by loading `plotly.js`.
+    - Load `plotly.js` up front instead of on first use.
     - Set the default `sizing_mode` to `stretch_width` instead of `fixed`.
     - Set the global configuration `pn.config.template` to `page`, i.e.
       components marked `.servable()` are added to a `pn.ui.Page`.
     """
 
     _loaded: bool = False
+    _registration_lock: t.ClassVar[threading.RLock] = threading.RLock()
+
+    _bundled: t.ClassVar[dict[str, type[_BundledJSComponent]]] = {}
 
     _imports: t.ClassVar[dict[str, str]] = {
         'ace': 'panel.models.ace',
         'bokeh-tables': 'bokeh.models.widgets.tables',
         'codeeditor': 'panel.models.ace',
-        'deckgl': 'panel.models.deckgl',
-        'echarts': 'panel.models.echarts',
-        'filedropper': 'panel.models.file_dropper',
+        'floatpanel': 'panel.layout.float',
+        'gridstack': 'panel.layout.gridstack',
         'ipywidgets': 'panel.io.ipywidget',
-        'jsoneditor': 'panel.models.jsoneditor',
         'katex': 'panel.models.katex',
         'mathjax': 'panel.models.mathjax',
         'modal': 'panel.models.modal',
-        'perspective': 'panel.models.perspective',
         'plotly': 'panel.models.plotly',
         'tabulator': 'panel.models.tabulator',
-        'terminal': 'panel.models.terminal',
         'texteditor': 'panel.models.quill',
-        'vizzu': 'panel.models.vizzu',
         'vega': 'panel.models.vega',
-        'vtk': 'panel.models.vtk'
     }
 
     # Check whether these are loaded before rendering (if any item
     # in the list is available the extension will be confidered as
     # loaded)
     _globals: t.ClassVar[dict[str, list[str]]] = {
-        'deckgl': ['deck'],
-        'echarts': ['echarts'],
-        'filedropper': ['FilePond'],
-        'floatpanel': ['jsPanel'],
-        'gridstack': ['GridStack'],
         'katex': ['katex'],
         'mathjax': ['MathJax'],
         'modal': ['A11yDialog'],
-        'perspective': ["customElements.get('perspective-viewer')"],
         'plotly': ['Plotly'],
         'tabulator': ['Tabulator'],
-        'terminal': ['Terminal', 'xtermjs'],
         'vega': ['vega'],
-        'vizzu': ['Vizzu'],
-        'vtk': ['vtk']
     }
 
     _loaded_extensions: list[str] = []
@@ -960,6 +965,11 @@ class panel_extension(_pyviz_extension):
             params['notifications'] = True
         if params.get('notifications', config.notifications) and 'notifications' not in args:
             args += ('notifications',)
+        declared = [arg for arg in args if arg in self._bundled or arg in _dist_bundle_names()]
+        if declared:
+            with self._registration_lock:
+                config._bundle_preloads = list(dict.fromkeys([*config._bundle_preloads, *declared]))
+            args = tuple(arg for arg in args if arg not in declared or arg in self._imports)
         unknown = set(args).difference(self._imports, self._loaded_extensions)
         if unknown:
             unknown.difference_update(cls._extension_name for cls in _descendents(ReactiveHTML, concrete=True))
@@ -975,14 +985,14 @@ class panel_extension(_pyviz_extension):
 
                 # Bokeh can clear its resolver independently of Panel's loaded extensions.
                 module = self._imports[arg]
-                if module in sys.modules:
-                    for model in sys.modules[module].__dict__.values():
+                # Another session may still be importing a module visible in sys.modules.
+                imported = import_module(module)
+                with self._registration_lock:
+                    for model in vars(imported).values():
                         if isinstance(model, type) and issubclass(model, Model):
                             qual = getattr(model, '__qualified_model__', None)
                             if qual and qual not in _default_resolver.known_models:
                                 _default_resolver.add(model)
-                else:
-                    __import__(module)
             elif arg in unknown:
                 self.param.warning(f'{arg} extension not recognized and '
                                    'will be skipped.')
@@ -990,10 +1000,11 @@ class panel_extension(_pyviz_extension):
             else:
                 ReactiveHTMLMetaclass._loaded_extensions.add(arg)
 
-            if arg not in self._loaded_extensions:
-                self._loaded_extensions.append(arg)
-            if doc_extensions is not None and arg not in doc_extensions:
-                doc_extensions.append(arg)
+            with self._registration_lock:
+                if arg not in self._loaded_extensions:
+                    self._loaded_extensions.append(arg)
+                if doc_extensions is not None and arg not in doc_extensions:
+                    doc_extensions.append(arg)
 
         for k, v in params.items():
             if k in ('css_files', 'raw_css', 'global_css'):
@@ -1007,36 +1018,38 @@ class panel_extension(_pyviz_extension):
             else:
                 setattr(config, k, v)
 
-        loaded = self._loaded
-        panel_extension._loaded = True
-
-        # Short circuit pyvista extension load if VTK is already initialized
-        if loaded and args == ('vtk',) and 'vtk' in self._loaded_extensions:
-            curframe = inspect.currentframe()
-            calframe = inspect.getouterframes(curframe, 2)
-            if len(calframe) >= 3 and 'pyvista' in calframe[2].filename:
-                return
-
         if 'holoviews' in sys.modules:
             import holoviews as hv
             import holoviews.plotting.bokeh  # noqa
-            loaded = loaded or getattr(hv.extension, '_loaded', False)
+        else:
+            hv = None
 
-            if hv.Store.current_backend in hv.Store.renderers:
-                backend = hv.Store.current_backend
-            else:
-                backend = 'bokeh'
-            if not loaded or (loaded and backend != hv.Store.current_backend) and hasattr(hv.Store, 'set_current_backend'):
-                hv.Store.set_current_backend(backend)
-            else:
-                hv.Store.current_backend = backend
+        with self._registration_lock:
+            loaded = self._loaded
+            panel_extension._loaded = True
 
-        if not loaded and config.load_entry_points:
-            self._load_entry_points()
+            if hv is not None:
+                loaded = loaded or getattr(hv.extension, '_loaded', False)
 
-        # Runs after the entry-point hooks so the classes they define get signatures too.
-        if config.apply_signatures:
-            self._apply_signatures()
+                if hv.Store.current_backend in hv.Store.renderers:
+                    backend = hv.Store.current_backend
+                else:
+                    backend = 'bokeh'
+                if not loaded or (loaded and backend != hv.Store.current_backend) and hasattr(hv.Store, 'set_current_backend'):
+                    hv.Store.set_current_backend(backend)
+                else:
+                    hv.Store.current_backend = backend
+
+            if not loaded and config.load_entry_points:
+                try:
+                    self._load_entry_points()
+                except BaseException:
+                    panel_extension._loaded = False
+                    raise
+
+            # Entry points can define classes that need signatures too.
+            if config.apply_signatures:
+                self._apply_signatures()
 
         # Abort if IPython not found
         if not (_in_ipython or 'ip' in params):
@@ -1061,7 +1074,7 @@ class panel_extension(_pyviz_extension):
             __import__(self._imports['ipywidgets'])
 
         nb_loaded = published = getattr(self, '_repeat_execution_in_cell', False)
-        if 'holoviews' in sys.modules:
+        if hv is not None:
             if getattr(hv.extension, '_loaded', False):
                 nb_loaded = True
             else:

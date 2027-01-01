@@ -41,6 +41,9 @@ class Tabs(NamedListPanel):
     >>> pn.Tabs(('Scatter', plot1), some_pane_with_a_name)
     """
 
+    active = param.Integer(default=0, bounds=(-1, None), doc="""
+        Index of the currently displayed tab, or -1 if no tab is active.""")
+
     closable = param.Boolean(default=False, doc="""
         Whether it should be possible to close tabs.""")
 
@@ -91,6 +94,8 @@ class Tabs(NamedListPanel):
         # No active tabs will have a value of -1
         self.param.active.bounds = (-1, len(event.new)-1)
         super()._update_names(event)
+        if event.new and self.active >= len(event.new):
+            self.active = len(event.new) - 1
 
     def _cleanup(self, root: Model | None = None) -> None:
         super()._cleanup(root)

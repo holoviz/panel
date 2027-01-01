@@ -26,7 +26,7 @@ import panel as pn
 pn.extension()
 ```
 
-The extension ensures that the [`pyviz_comms`](https://github.com/holoviz/pyviz_comms) and all required Javascript and CSS resources are added to your notebook environment. If you are going to be using any custom extensions, such as [Vega](../reference/panes/Vega) or [Tabulator](../reference/widgets/Tabulator) you must ensure that you initialize these as well.
+The extension sets up [`pyviz_comms`](https://github.com/holoviz/pyviz_comms) for communication with Python. Panel loads the libraries for [Vega](../reference/panes/Vega) and [Tabulator](../reference/widgets/Tabulator) on demand by default. To load them up front, pass their names to [`pn.extension`](../api/cheatsheet.md#pn-extension):
 
 ```{pyodide}
 pn.extension('vega', 'tabulator')
