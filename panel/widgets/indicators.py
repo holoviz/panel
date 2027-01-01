@@ -358,7 +358,7 @@ class Number(ValueIndicator):
 
     :Example:
 
-    >>> Number(label='Rate', value=72, format='{value}%', colors=[(80, 'green'), (100, 'red')]
+    >>> Number(label='Rate', value=72, format='{value}%', colors=[(80, 'green'), (100, 'red')])
     """
 
     default_color = param.String(default='currentcolor', doc="""
@@ -397,7 +397,7 @@ class Number(ValueIndicator):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
-        if not any(p in self._source_transforms or p == 'name' for p in props):
+        if not any(p in self._source_transforms or p == 'label' for p in params):
             return props
         font_size = props.pop('font_size', self.font_size)
         title_font_size = props.pop('title_size', self.title_size)
@@ -453,7 +453,7 @@ class String(ValueIndicator):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
-        if not any(p in self._source_transforms or p == 'name' for p in props):
+        if not any(p in self._source_transforms or p == 'label' for p in params):
             return props
         font_size = props.pop('font_size', self.font_size)
         title_font_size = props.pop('title_size', self.title_size)
@@ -1248,6 +1248,11 @@ class Trend(SyncableData, Indicator):
         if trigger:
             self.param.trigger(*trigger)
 
+    def _patch(self, patch):
+        super()._patch(patch)
+        if self.plot_y in patch:
+            self._trigger_auto_values()
+
     @updating
     def _stream(self, stream, rollover=None):
         self._trigger_auto_values()
@@ -1339,9 +1344,10 @@ class Tqdm(Indicator):
 
     :Example:
 
+    >>> import time
     >>> tqdm = Tqdm()
     >>> for i in tqdm(range(0,10), desc="My loop", leave=True, colour='#666666'):
-    ...     time.sleep(timeout)
+    ...     time.sleep(0.1)
     """
 
     value = param.Integer(default=0, bounds=(-1, None), doc="""

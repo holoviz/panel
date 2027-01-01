@@ -24,6 +24,7 @@ from bokeh.model import Model
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
+from ._extensions.jsoneditor import JSONEditor
 from ._extensions.terminal import DebuggerButtons, Terminal
 from .config import config, panel_extension
 from .io.resources import CDN_DIST, RESOURCE_URLS
@@ -34,6 +35,9 @@ from .pane.deckgl import DeckGL
 from .pane.echarts import ECharts
 from .pane.perspective import Perspective
 from .pane.vizzu import Vizzu
+from .pane.vtk.vtk import (
+    VTKJS, VTKRenderWindow, VTKRenderWindowSynchronized, VTKVolume,
+)
 from .reactive import ReactiveHTML
 from .template.base import BasicTemplate
 from .theme import Design
@@ -44,7 +48,10 @@ from .widgets.indicators import Gauge
 BASE_DIR = pathlib.Path(__file__).parent
 BUNDLE_DIR = pathlib.Path(__file__).parent / 'dist' / 'bundled'
 LICENSE_DIR = BUNDLE_DIR / 'licenses'
-ESM_COMPONENTS = (DebuggerButtons, DeckGL, ECharts, FileDropper, FloatPanel, Gauge, GridStack, Perspective, Swipe, Terminal, Vizzu)
+ESM_COMPONENTS = (
+    DebuggerButtons, DeckGL, ECharts, FileDropper, FloatPanel, Gauge, GridStack, JSONEditor,
+    Perspective, Swipe, Terminal, Vizzu, VTKJS, VTKRenderWindow, VTKRenderWindowSynchronized, VTKVolume,
+)
 
 # npm mandates no filename for license text, so each conventional spelling is
 # tried in turn.
