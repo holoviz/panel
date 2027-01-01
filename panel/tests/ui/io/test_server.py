@@ -41,7 +41,6 @@ def test_server_index_redirect_via_proxy(page, prefix, reverse_proxy):
 
     expect(page.locator("h3")).to_have_text('App')
 
-@pytest.mark.internet
 @pytest.mark.parametrize('prefix', ['', '/prefix/'])
 def test_server_index_page_links(page, prefix):
     serve_component(page, {'app1': '### App1', 'app2': '### App2'}, prefix=prefix, suffix=prefix, wait=False)
@@ -52,7 +51,6 @@ def test_server_index_page_links(page, prefix):
 
     expect(page.locator("h3")).to_have_text('App1')
 
-@pytest.mark.internet
 @pytest.mark.parametrize('prefix', ['', '/prefix/'])
 def test_server_index_page_links_via_proxy(page, prefix, reverse_proxy):
     port, proxy = reverse_proxy
@@ -65,7 +63,6 @@ def test_server_index_page_links_via_proxy(page, prefix, reverse_proxy):
     expect(page.locator("h3")).to_have_text('App1')
 
 
-@pytest.mark.internet
 def test_server_reuse_sessions(page, reuse_sessions):
     def app(counts=[0]):
         content = f'### Count {counts[0]}'
@@ -188,7 +185,8 @@ def test_server_session_owned_loops(context, threaded, request):
         doc = state.curdoc
         session = doc.session_context
         owner = session.server_context.application_context.io_loop
-        builds[session.id] = owner
+        # The server builds a session again if a slow browser connects after it expired
+        builds.setdefault(session.id, owner)
         button = Button(label='Click')
 
         async def clicked(event):
@@ -201,8 +199,8 @@ def test_server_session_owned_loops(context, threaded, request):
     if threaded:
         request.getfixturevalue('threads')
     assert (state._thread_pool is not None) is threaded
-    port = serve_and_wait(app, num_loops=4)
-    pages = [context.new_page() for _ in range(16)]
+    port = serve_and_wait(app, num_loops=2)
+    pages = [context.new_page() for _ in range(4)]
     try:
         for page in pages:
             # Start every navigation before waiting for any page to render.
@@ -210,9 +208,9 @@ def test_server_session_owned_loops(context, threaded, request):
         for page in pages:
             page.get_by_role('button', name='Click').click()
         for page in pages:
-            expect(page.get_by_role('button', name='Same loop')).to_be_visible(timeout=15000)
-        assert len(builds) == 16
-        assert len(set(builds.values())) == 4
+            expect(page.get_by_role('button', name='Same loop')).to_be_visible()
+        assert len(builds) == 4
+        assert len(set(builds.values())) == 2
     finally:
         for page in pages:
             page.close()

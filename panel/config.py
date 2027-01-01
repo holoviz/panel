@@ -874,19 +874,20 @@ _config_uninitialized = False
 
 class panel_extension(_pyviz_extension):
     """
-    Initializes and configures Panel. You should always run `pn.extension`
-    as it declares which components should be loaded in your app or notebook.
+    Initializes and configures Panel. Call `pn.extension()` before displaying
+    Panel objects in a notebook.
 
     - Initialize the notebook extension to enable bi-directional
       communication and loading JS and CSS resources.
-    - Load `.js` libraries (positional arguments).
+    - Load libraries up front or preload component bundles in a served app.
     - Update the global configuration `pn.config` (keyword arguments).
 
     Parameters
     ----------
     *args : tuple[str]
-        Positional arguments listing the extension to load. For example "plotly",
-        "tabulator".
+        Extension names, e.g. "plotly" or "vtk". Bundled components load on
+        demand. For the effect of each name, see
+        https://panel.holoviz.org/api/cheatsheet.html#pn-extension
     **params : dict[str,Any]
         Keyword arguments to be set on the `pn.config` element. See
         https://panel.holoviz.org/api/config.html
@@ -899,7 +900,7 @@ class panel_extension(_pyviz_extension):
     This will
 
     - Initialize the notebook extension.
-    - Enable you to use the `Plotly` pane by loading `plotly.js`.
+    - Load `plotly.js` up front instead of on first use.
     - Set the default `sizing_mode` to `stretch_width` instead of `fixed`.
     - Set the global configuration `pn.config.template` to `page`, i.e.
       components marked `.servable()` are added to a `pn.ui.Page`.
@@ -914,41 +915,28 @@ class panel_extension(_pyviz_extension):
         'ace': 'panel.models.ace',
         'bokeh-tables': 'bokeh.models.widgets.tables',
         'codeeditor': 'panel.models.ace',
-        'deckgl': 'panel.models.deckgl',
-        'echarts': 'panel.models.echarts',
-        'filedropper': 'panel.models.file_dropper',
         'floatpanel': 'panel.layout.float',
         'gridstack': 'panel.layout.gridstack',
         'ipywidgets': 'panel.io.ipywidget',
-        'jsoneditor': 'panel.models.jsoneditor',
         'katex': 'panel.models.katex',
         'mathjax': 'panel.models.mathjax',
         'modal': 'panel.models.modal',
-        'perspective': 'panel.models.perspective',
         'plotly': 'panel.models.plotly',
         'tabulator': 'panel.models.tabulator',
-        'terminal': 'panel.models.terminal',
         'texteditor': 'panel.models.quill',
         'vega': 'panel.models.vega',
-        'vtk': 'panel.models.vtk'
     }
 
     # Check whether these are loaded before rendering (if any item
     # in the list is available the extension will be confidered as
     # loaded)
     _globals: t.ClassVar[dict[str, list[str]]] = {
-        'deckgl': ['deck'],
-        'echarts': ['echarts'],
-        'filedropper': ['FilePond'],
         'katex': ['katex'],
         'mathjax': ['MathJax'],
         'modal': ['A11yDialog'],
-        'perspective': ["customElements.get('perspective-viewer')"],
         'plotly': ['Plotly'],
         'tabulator': ['Tabulator'],
-        'terminal': ['Terminal', 'xtermjs'],
         'vega': ['vega'],
-        'vtk': ['vtk']
     }
 
     _loaded_extensions: list[str] = []
@@ -1039,13 +1027,6 @@ class panel_extension(_pyviz_extension):
         with self._registration_lock:
             loaded = self._loaded
             panel_extension._loaded = True
-
-            # Short circuit pyvista extension load if VTK is already initialized
-            if loaded and args == ('vtk',) and 'vtk' in self._loaded_extensions:
-                curframe = inspect.currentframe()
-                calframe = inspect.getouterframes(curframe, 2)
-                if len(calframe) >= 3 and 'pyvista' in calframe[2].filename:
-                    return
 
             if hv is not None:
                 loaded = loaded or getattr(hv.extension, '_loaded', False)

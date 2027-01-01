@@ -28,10 +28,11 @@ from bokeh.transform import transform
 from packaging.version import Version
 
 from panel.depends import bind
-from panel.io.state import set_curdoc
+from panel.io.state import set_curdoc, state
 from panel.models.tabulator import (
     CellClickEvent, SelectionEvent, TableEditEvent,
 )
+from panel.pane import Str
 from panel.tests.util import (
     async_wait_until, mpl_available, serve_and_request, wait_until,
 )
@@ -981,6 +982,154 @@ def test_tabulator_content_embed_and_expand(document, comm):
     assert len(calls) == len(df)
 
 
+@pytest.mark.parametrize('embed_content', [True, False])
+@pytest.mark.parametrize('pagination,update,expanded', [
+    ('remote', lambda t: t.param.update(page=2), [4]),
+    ('remote', lambda t: t.param.update(page_size=5), [1, 4]),
+    ('remote', lambda t: t.param.update(sorters=[{'field': 'A', 'dir': 'desc'}]), [4]),
+    ('remote', lambda t: t.param.update(filters=[{'field': 'A', 'type': '>', 'value': 2}]), [4]),
+    ('remote', lambda t: t.param.update(pagination=None), [1, 4]),
+    ('remote', lambda t: t.param.update(value=pd.DataFrame({'A': range(10, 14)})), []),
+    ('remote', lambda t: t.add_filter((4, 6), 'A'), [4]),
+    ('remote', lambda t: t.stream({'A': [7, 8]}, follow=False), [1]),
+    (None, lambda t: t.param.update(value=pd.DataFrame({'A': range(10, 14)})), []),
+    (None, lambda t: t.add_filter((4, 6), 'A'), [4]),
+    (None, lambda t: t.stream({'A': [7, 8]}), [1, 4]),
+], ids=[
+    'page', 'page_size', 'sorters', 'filters', 'pagination', 'value', 'add_filter',
+    'stream', 'value-unpaginated', 'add_filter-unpaginated', 'stream-unpaginated',
+])
+def test_tabulator_row_content_matches_rows(document, comm, embed_content, pagination, update, expanded):
+    table = Tabulator(
+        pd.DataFrame({'A': range(7)}), row_content=lambda row: row.A, expanded=[1, 4],
+        embed_content=embed_content, pagination=pagination, page_size=3
+    )
+    model = table.get_root(document, comm)
+
+    update(table)
+
+    rows = model.source.data['A']
+    assert [rows[i] for i in model.expanded] == expanded
+    assert {i: child.text for i, child in model.children.items()} == {
+        i: f'&lt;pre&gt;{rows[i]}&lt;/pre&gt;'
+        for i in (range(len(rows)) if embed_content else model.expanded)
+    }
+
+
+def test_tabulator_content_embed_enabled_after_render(document, comm):
+    table = Tabulator(pd.DataFrame({'A': range(3)}), row_content=lambda row: row.A)
+    model = table.get_root(document, comm)
+    assert model.children == {}
+
+    table.embed_content = True
+
+    assert list(model.children) == [0, 1, 2]
+
+
+@pytest.mark.parametrize('expanded', [[], [1]])
+def test_tabulator_content_embed_renders_new_rows_once(document, comm, expanded):
+    rendered = []
+    def row_content(row):
+        rendered.append(row.A)
+        return row.A
+
+    table = Tabulator(
+        pd.DataFrame({'A': range(5)}), embed_content=True, row_content=row_content,
+        expanded=expanded, pagination='remote', page_size=2
+    )
+    table.add_filter((1, 9), 'A')
+    assert rendered == []
+
+    table.get_root(document, comm)
+    assert rendered == [1, 2]
+
+    table.page_size = 3
+    assert rendered == [1, 2, 3]
+
+    rendered.clear()
+    table.value = pd.DataFrame({'A': range(2, 8)})
+    assert rendered == [2, 3, 4]
+
+
+def test_tabulator_row_content_not_rendered_for_hidden_rows(document, comm):
+    rendered = []
+    def row_content(row):
+        rendered.append(row.A)
+        return row.A
+
+    table = Tabulator(
+        pd.DataFrame({'A': range(5)}), row_content=row_content,
+        expanded=[0, 4], pagination='remote', page_size=3
+    )
+    table.get_root(document, comm)
+    assert rendered == [0]
+
+    table.page = 2
+    assert rendered == [0, 4]
+
+
+@pytest.mark.parametrize('embed_content', [True, False])
+@pytest.mark.parametrize('params', [
+    {'page': 2},
+    {'value': pd.DataFrame({'A': range(6)})},
+    {'row_content': lambda row: row.A},
+], ids=['page', 'value', 'row_content'])
+def test_tabulator_row_content_cleans_up_replaced_content(document, comm, embed_content, params):
+    contents = []
+    def row_content(row):
+        contents.append(Str(row.A))
+        return contents[-1]
+
+    table = Tabulator(
+        pd.DataFrame({'A': range(5)}), embed_content=embed_content, row_content=row_content,
+        expanded=[0, 1, 2], pagination='remote', page_size=3
+    )
+    table.get_root(document, comm)
+    old = contents[:]
+    assert [len(content._models) for content in old] == [1, 1, 1]
+
+    table.param.update(**params)
+
+    assert [len(content._models) for content in old] == [0, 0, 0]
+
+
+@pytest.mark.parametrize('embed_content', [True, False])
+@pytest.mark.parametrize('stream', [pd.Series({'A': 5}), pd.DataFrame({'A': [5]})], ids=['series', 'frame'])
+def test_tabulator_row_content_stream_rollover(document, comm, embed_content, stream):
+    table = Tabulator(
+        pd.DataFrame({'A': range(5)}), embed_content=embed_content,
+        row_content=lambda row: row.A, expanded=[1, 4]
+    )
+    model = table.get_root(document, comm)
+    expanded = []
+    model.on_change('expanded', lambda attr, old, new: expanded.append(new))
+
+    table.stream(stream, rollover=3)
+
+    assert list(model.source.data['A']) == [3, 4, 5]
+    assert expanded == [[1]]
+    assert model.children[1].text == '&lt;pre&gt;4&lt;/pre&gt;'
+
+
+@pytest.mark.parametrize('closing', ['removed', 'destroyed'])
+def test_tabulator_row_content_skips_closing_view(closing, monkeypatch):
+    table = Tabulator(
+        pd.DataFrame({'A': range(2)}), embed_content=True, row_content=lambda row: row.A
+    )
+    doc = Document()
+    first = table.get_root(doc)
+    second = table.get_root(Document())
+    if closing == 'removed':
+        monkeypatch.delitem(state._views, first.ref['id'])
+    else:
+        monkeypatch.delattr(doc, '_roots')
+
+    table.stream({'A': [2]})
+
+    assert list(first.children) == [0, 1]
+    assert list(second.children) == [0, 1, 2]
+
+
 def test_tabulator_selected_and_filtered_dataframe(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(df, selection=list(range(len(df))))
@@ -1516,6 +1665,90 @@ def test_tabulator_remote_clamped_page_watcher(document, comm, change):
     assert pages == [2, 1]
     assert table.page == model.page == 1
     assert list(model.source.data['a']) == list(range(table.page_size))
+
+
+@pytest.fixture
+def table_patches(server_document, monkeypatch):
+    doc = server_document
+    doc.session_context.server_context.application_context.io_loop = None
+    session = doc.session_context.session
+    session._subscribed_connections = set()
+    session._pending_writes = session._lock = None
+    monkeypatch.setitem(state._connected, doc, True)
+    monkeypatch.setitem(state._loaded, doc, True)
+    patches = []
+
+    def record(doc, connections, events):
+        patches.append(list(events))
+
+    monkeypatch.setattr('panel.io.document.write_events', record)
+    return patches
+
+
+@pytest.mark.parametrize('pagination,change', [
+    ('remote', 'frontend'), ('remote', 'page'), ('remote', 'scheduled'), ('remote', 'page_size'),
+    ('remote', 'add_filter'), ('remote', 'filters'), ('remote', 'sorters'),
+    ('remote', 'value'), ('local', 'value'), (None, 'value'),
+])
+def test_tabulator_sends_content_with_data(server_document, table_patches, pagination, change, monkeypatch):
+    table = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=True, pagination=pagination, page_size=2,
+        row_content=lambda row: Button(label=f'Row {row.a}'),
+    )
+    model = table.get_root(server_document)
+    server_document.add_root(model)
+    server_document.to_json()
+
+    if change == 'frontend':
+        table._process_events({'page': 2})
+    elif change == 'page':
+        table.page = 2
+    elif change == 'scheduled':
+        # A second session's event loop may drain its queue after each submission.
+        monkeypatch.setattr('panel.io.document._schedule_locked', lambda doc, fn, *args: fn(*args))
+        with set_curdoc(Document()):
+            table.page = 2
+    elif change == 'page_size':
+        table.page_size = 3
+    elif change == 'add_filter':
+        table.add_filter([2, 3], 'a')
+    elif change == 'filters':
+        table.filters = [{'field': 'a', 'type': '>', 'value': 1}]
+    elif change == 'sorters':
+        table.sorters = [{'field': 'a', 'dir': 'desc'}]
+    else:
+        table.value = table.value.iloc[2:]
+
+    updates = [{'data', 'children'} & {e.attr for e in patch} for patch in table_patches]
+    assert [attrs for attrs in updates if attrs] == [{'data', 'children'}]
+    labels = [child.label for child in model.children.values()]
+    assert labels == [f'Row {a}' for a in model.source.data['a']]
+
+
+@pytest.mark.parametrize('clamp', [False, True])
+def test_tabulator_page_watcher_sends_progress(server_document, table_patches, clamp):
+    table = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=True, pagination='remote',
+        page=2 if clamp else 1, page_size=2, row_content=lambda row: str(row.a),
+    )
+    status = TextInput()
+    model = status.get_root(server_document)
+    server_document.add_root(model)
+    server_document.add_root(table.get_root(server_document))
+    server_document.to_json()
+
+    def sent_values():
+        return [e.new for patch in table_patches for e in patch if e.model is model and e.attr == 'value']
+
+    def update_status(event):
+        status.value = 'Loading'
+        assert sent_values() == ['Loading']
+        status.value = 'Done'
+
+    table.param.watch(update_status, 'page')
+    table._process_events({'page_size': 4} if clamp else {'page': 2})
+
+    assert sent_values() == ['Loading', 'Done']
 
 
 def test_tabulator_remote_page_size_and_page(document, comm):

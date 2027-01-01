@@ -353,8 +353,7 @@ function hide_amd_module(url: string): void {
  *
  * `async = false` on a dynamically inserted script keeps execution in
  * insertion order while still fetching in parallel, which is what the
- * eager path relies on for order-significant libraries (echarts before
- * echarts-gl, vega before vega-lite before vega-embed, ...).
+ * eager path relies on for libraries like vega, vega-lite and vega-embed.
  */
 function inject_script(url: string): Promise<void> {
   const el = document.createElement("script")
@@ -851,8 +850,8 @@ export interface ExternalResourcesModel {
  * Bokeh property declaration for models that carry a resource spec.
  *
  * The resource bearing models do not share a single base (`HTMLBox`
- * covers most of them, but `KaTeX` derives from `Markup`, `FileDropper`
- * from `InputWidget` and so on) and TypeScript has no multiple
+ * covers most of them, but `KaTeX` derives from `Markup`, `Modal`
+ * from `Column` and so on) and TypeScript has no multiple
  * inheritance, so the declaration is applied per class instead.
  */
 export function define_external_resources(cls: any): void {

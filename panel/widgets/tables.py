@@ -754,9 +754,13 @@ class BaseTable(ReactiveData, Widget):
         return processed.index[row]
 
     @updating
-    def _update_cds(self, *events: param.parameterized.Event):
+    def _refresh_data(self):
         self._processed, data = self._get_data()
         self._data = {k: _convert_datetime_array_ignore_list(v) for k, v in data.items()}
+
+    @updating
+    def _update_cds(self, *events: param.parameterized.Event):
+        self._refresh_data()
         named_events = {e.name: e for e in events}
         msg = {'data': self._data}
         for ref, (m, _) in self._models.copy().items():
@@ -1504,7 +1508,7 @@ class BaseTable(ReactiveData, Widget):
         Patch a Dataframe with a Dictionary of Columns.
         >>> value = pd.DataFrame({"x": [1, 2], "y": ["a", "b"]})
         >>> tabulator = Tabulator(value=value)
-        >>> patch_value = {"x": [(slice(2), (3,4))], "y": [(1,'d')]}
+        >>> patch_value = {"x": [(slice(0, 2), (3,4))], "y": [(1,'d')]}
         >>> tabulator.patch(patch_value)
         >>> tabulator.value.to_dict("list")
         {'x': [3, 4], 'y': ['a', 'd']}
@@ -1693,7 +1697,7 @@ class DataFrame(BaseTable):
 
     :Example:
 
-    >>> DataFrame(df, name='DataFrame')
+    >>> DataFrame(df, label='DataFrame')
     """
 
     auto_edit = param.Boolean(default=False, doc="""
@@ -2051,8 +2055,6 @@ class Tabulator(BaseTable):
         'frozen_columns', 'groups', 'selectable', 'hierarchical', 'sortable'
     ]
 
-    _content_params: t.ClassVar[list[str]] = _data_params + ['expanded', 'row_content', 'embed_content']
-
     _manual_params: t.ClassVar[list[str]] = BaseTable._manual_params + _config_params
 
     _priority_changes: t.ClassVar[list[str]] = ['data', 'filters']
@@ -2097,7 +2099,7 @@ class Tabulator(BaseTable):
         self._pending_edits = {}
         super().__init__(value=value, **params)
         self._configuration = configuration
-        self.param.watch(self._update_children, self._content_params)
+        self.param.watch(self._update_children, ['expanded', 'row_content', 'embed_content'])
         self.param.watch(self._clear_selection_remote_pagination, 'value')
         self.param.watch(self._update_hidden_columns, 'show_index')
         if click_handler:
@@ -2504,7 +2506,7 @@ class Tabulator(BaseTable):
 
     def _get_children(self):
         if self.row_content is None or self.value is None:
-            return {}, [], []
+            return {}, []
         df = self._processed
         if is_indexless(df):
             return self._get_indexless_children(df)
@@ -2530,23 +2532,21 @@ class Tabulator(BaseTable):
         else:
             expanded = []
             for i in self.expanded:
+                if i >= len(self.value):
+                    continue
                 idx = self.value.index[i]
-                if idx in self._indexed_children:
-                    child = self._indexed_children[idx]
-                else:
-                    child = self._get_row_content_panel(self.value.iloc[i])
                 try:
                     loc = df.index.get_loc(idx)
                 except KeyError:
                     continue
+                if idx in self._indexed_children:
+                    child = self._indexed_children[idx]
+                else:
+                    child = self._get_row_content_panel(self.value.iloc[i])
                 expanded.append(loc)
                 indexed_children[idx] = children[loc] = child
-        removed = [
-            child for idx, child in self._indexed_children.items()
-            if idx not in indexed_children
-        ]
         self._indexed_children = indexed_children
-        return children, removed, expanded
+        return children, expanded
 
     def _get_indexless_children(self, df):
         """
@@ -2574,23 +2574,17 @@ class Tabulator(BaseTable):
             expanded = []
             locs = {idx: i for i, idx in enumerate(positions)}
             for idx in self.expanded:
-                if idx >= len(self.value):
+                if idx not in locs:
                     continue
                 elif idx in self._indexed_children:
                     child = self._indexed_children[idx]
                 else:
                     child = self._get_row_content_panel(row_dict(self.value, idx))
-                if idx not in locs:
-                    continue
                 loc = locs[idx]
                 expanded.append(loc)
                 indexed_children[idx] = children[loc] = child
-        removed = [
-            child for idx, child in self._indexed_children.items()
-            if idx not in indexed_children
-        ]
         self._indexed_children = indexed_children
-        return children, removed, expanded
+        return children, expanded
 
     def _get_model_children(self, doc, root, parent, comm=None):
         ref = root.ref['id']
@@ -2604,26 +2598,39 @@ class Tabulator(BaseTable):
             models[i] = model
         return models
 
-    def _update_children(self, *events):
-        page_event = all(e.name in ('page', 'page_size', 'pagination', 'sorters') for e in events)
-        if (page_event and self.pagination != 'remote'):
-            return
+    def _update_children(self, *events, data=None):
         for event in events:
+            if event.obj is not self:
+                continue
             if event.name == 'value' and self._indexes_changed(event.old, event.new):
-                self.expanded = []
                 self._indexed_children.clear()
-                return
+                self.expanded = []
             elif event.name == 'row_content':
                 self._indexed_children.clear()
-        self._child_panels, removed, expanded = self._get_children()
+        if not self._models:
+            return
+        old = self._child_panels
+        self._child_panels, expanded = self._get_children()
+        changed = self._child_panels != old
+        removed = set(old.values()) - set(self._child_panels.values())
+        named_events = {e.name: e for e in events}
         for ref, (m, _) in self._models.copy().items():
             msg = {'expanded': expanded}
-            if not self.embed_content or any(e.name == 'row_content' for e in events):
-                root, doc, comm = state._views[ref][1:]
+            if data is not None:
+                msg['source.data'] = data
+            if changed and (view := self._get_live_view(ref)):
+                _, root, doc, comm = view
                 for child_panel in removed:
                     child_panel._cleanup(root)
                 msg['children'] = self._get_model_children(doc, root, m, comm)
-            self._apply_update([], msg, m, ref)
+            self._apply_update(named_events, msg, m, ref)
+
+    def _update_model(self, events, msg, root, model, doc, comm):
+        # Schedule one update per view so new rows never expose the old controls.
+        if 'source.data' in msg:
+            data = msg.pop('source.data')
+            super()._update_model(events, {'data': data}, root, model.source, doc, comm)
+        super()._update_model(events, msg, root, model, doc, comm)
 
     def _apply_stream(self, ref, model, stream, rollover, data):
         if self._filters and rollover is not None:
@@ -2645,6 +2652,7 @@ class Tabulator(BaseTable):
         super()._stream(stream, rollover)
         self._update_style()
         self._update_selectable()
+        self._update_children()
 
     def stream(self, stream_value, rollover=None, reset_index=True, follow=True):
         for ref, (model, _) in self._models.copy().items():
@@ -2748,16 +2756,16 @@ class Tabulator(BaseTable):
         recompute = not all(
             e.obj is self and e.name in ('page', 'page_size', 'pagination') for e in events
         )
-        super()._update_cds(*events)
-        if self.pagination:
-            self._update_max_page()
-        if self.pagination == 'remote':
-            page = self._data_page = self.param.page.crop_to_bounds(self.page)
-            if self.page != page:
-                if any(e.obj is self and e.name == 'value' and self._indexes_changed(e.old, e.new) for e in events):
-                    self.expanded = []
-                    self._indexed_children.clear()
-                self.page = page
+        self._refresh_data()
+        # Page watchers must see the clamped page's data and controls.
+        with param.parameterized.batch_call_watchers(self):
+            if self.pagination:
+                self._update_max_page()
+            if self.pagination == 'remote':
+                self._data_page = self.param.page.crop_to_bounds(self.page)
+                if self.page != self._data_page:
+                    self.page = self._data_page
+            self._update_children(*events, data=self._data)
         self._update_selected()
         self._update_style(recompute)
         self._update_selectable()
@@ -2972,7 +2980,7 @@ class Tabulator(BaseTable):
         )
         model = super()._get_model(doc, root, parent, comm)
         root = root or model
-        self._child_panels, removed, expanded = self._get_children()
+        self._child_panels, expanded = self._get_children()
         model.expanded = expanded
         model.children = self._get_model_children(doc, root, parent, comm)
         self._link_props(model, ['page', 'sorters', 'expanded', 'filters', 'page_size'], doc, root, comm)
