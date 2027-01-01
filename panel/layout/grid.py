@@ -461,7 +461,9 @@ class GridSpec(Panel):
 
         subgrid = self._object_grid[yidx, xidx]
         if isinstance(subgrid, np.ndarray):
-            deleted = dict([list(o)[0] for o in subgrid.flatten()])
+            deleted = dict([list(o)[0] for o in subgrid.flatten() if o is not None])
+        elif subgrid is None:
+            return
         else:
             deleted = [list(subgrid)[0][0]]
         self.objects = {
@@ -477,7 +479,7 @@ class GridSpec(Panel):
 
         subgrid = self._object_grid[yidx, xidx]
         if isinstance(subgrid, np.ndarray):
-            objects = dict([list(o)[0] for o in subgrid.flatten()])
+            objects = dict([list(o)[0] for o in subgrid.flatten() if o is not None])
             gspec = self.clone(objects=objects)
             xoff, yoff = gspec._xoffset, gspec._yoffset
             adjusted = []
@@ -500,6 +502,8 @@ class GridSpec(Panel):
             if gspec.max_height:
                 gspec.max_height = int(gspec.max_height * height_scale)
             return gspec
+        elif subgrid is None:
+            return None
         else:
             return list(subgrid)[0][1]
 
@@ -590,7 +594,7 @@ class GridSpec(Panel):
             if isinstance(subgrid, set):
                 objects = [list(subgrid)[0][0]] if subgrid else []
             else:
-                objects = [list(o)[0][0] for o in subgrid.flatten()]
+                objects = [list(o)[0][0] for o in subgrid.flatten() if o is not None]
             for dkey in set(objects):
                 try:
                     del new_objects[dkey]

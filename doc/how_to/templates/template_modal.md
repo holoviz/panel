@@ -36,7 +36,7 @@ dfi_sine = hvplot.bind(sine, freq, phase).interactive()
 # Add components to the sidebar, main, and header
 template.sidebar.extend([freq, phase])
 template.main.append(
-    pn.ui.Card(dfi_sine.hvplot(heiht=200, min_height=400).output(), title='Sine')
+    pn.ui.Card(dfi_sine.hvplot(min_height=400).output(), title='Sine')
 )
 template.header.append('## Header')
 

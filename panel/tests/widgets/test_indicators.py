@@ -1,13 +1,31 @@
 import io
+import logging
+
+from decimal import Decimal
 
 import pytest
 
+from bokeh.core.serialization import Serializer
 from bokeh.models import ColumnDataSource
 
 from panel.config import config
 from panel.widgets.indicators import (
-    Dial, Gauge, LinearGauge, Number, Tqdm, Trend,
+    Dial, Gauge, LinearGauge, Number, String, Tqdm, Trend,
 )
+
+
+@pytest.mark.parametrize(('indicator_cls', 'value'), [(Number, 42), (String, 'Ready')])
+def test_indicator_label_update(indicator_cls, value, document, comm):
+    indicator = indicator_cls(label='Original', value=value)
+    model = indicator.get_root(document, comm)
+
+    indicator.label = 'Updated'
+    assert 'Updated' in model.text
+    assert 'Original' not in model.text
+
+    indicator.label = ''
+    assert 'Updated' not in model.text
+    assert str(value) in model.text
 
 
 def test_number_none(document, comm):
@@ -154,6 +172,23 @@ def test_gauge_bounds():
         dial.value = 100
 
 
+def test_gauge_layout_properties(document):
+    gauge = Gauge()
+    model = gauge.get_root(document)
+    assert not {'disabled', 'height', 'width'}.intersection(model.data.properties())
+    gauge.param.update(disabled=True, height=230, width=320)
+    assert model.disabled
+    assert (model.height, model.width) == (230, 320)
+    gauge.disabled = False
+    assert not model.disabled
+
+
+def test_gauge_linkable_params():
+    gauge = Gauge()
+    assert 'width' in gauge._linkable_params
+    assert not {'_dark', '_spec'}.intersection(gauge._linkable_params)
+
+
 def test_gauge_creation():
     gauge = Gauge(label="Test", value=50, bounds=(0, 100))
     assert gauge.value == 50
@@ -171,6 +206,28 @@ def test_gauge_custom_opts():
     assert gauge.custom_opts == {'pointer': {'width': 5}}
 
 
+def test_gauge_replace_title():
+    gauge = Gauge(custom_opts={'title': None})
+    assert gauge.get_root().data._spec['series'][0]['title'] is None
+
+
+def test_gauge_serializes_custom_opts():
+    import numpy as np
+    pytest.importorskip('pyecharts')
+    from pyecharts.commons.utils import JsCode
+
+    formatter = JsCode('function(v) { return v + "!" }')
+    gauge = Gauge(custom_opts={'detail': {'formatter': formatter}, 'center': np.array([50, 25])})
+    series = gauge.get_root().data._spec['series'][0]
+    assert series['detail']['formatter'] == formatter.js_code
+    assert series['center'] == [50, 25]
+
+
+def test_gauge_rejects_python_formatter():
+    with pytest.raises(TypeError, match='Python functions'):
+        Gauge(custom_opts={'detail': {'formatter': lambda v: str(v)}}).get_root()
+
+
 def test_gauge_process_param_change():
     gauge = Gauge(label="G", value=50, bounds=(0, 100))
     msg = gauge._process_param_change({
@@ -179,11 +236,11 @@ def test_gauge_process_param_change():
         'format': '{value}%', 'start_angle': 225, 'end_angle': -45,
         'num_splits': 10, 'annulus_width': 10,
     })
-    assert 'data' in msg
-    assert msg['data']['series'][0]['type'] == 'gauge'
-    assert msg['data']['series'][0]['data'][0]['value'] == 50
-    assert msg['data']['series'][0]['min'] == 0
-    assert msg['data']['series'][0]['max'] == 100
+    assert '_spec' in msg
+    assert msg['_spec']['series'][0]['type'] == 'gauge'
+    assert msg['_spec']['series'][0]['data'][0]['value'] == 50
+    assert msg['_spec']['series'][0]['min'] == 0
+    assert msg['_spec']['series'][0]['max'] == 100
 
 
 def test_gauge_process_param_change_with_colors():
@@ -196,7 +253,7 @@ def test_gauge_process_param_change_with_colors():
         'num_splits': 10, 'annulus_width': 10,
         'colors': [(0.5, 'green'), (1, 'red')],
     })
-    assert msg['data']['series'][0]['axisLine']['lineStyle']['color'] == [
+    assert msg['_spec']['series'][0]['axisLine']['lineStyle']['color'] == [
         (0.5, 'green'), (1, 'red')
     ]
 
@@ -206,29 +263,94 @@ def test_gauge_colors_out_of_order(document, comm):
 
     model = gauge.get_root(document, comm)
 
-    assert model.data['series'][0]['axisLine']['lineStyle']['color'] == [
+    assert model.data._spec['series'][0]['axisLine']['lineStyle']['color'] == [
         (0.4, 'green'), (0.8, 'yellow'), (1, 'red')
     ]
 
     gauge.colors = [(1, 'red'), (0.5, 'green')]
 
-    assert model.data['series'][0]['axisLine']['lineStyle']['color'] == [
+    assert model.data._spec['series'][0]['axisLine']['lineStyle']['color'] == [
         (0.5, 'green'), (1, 'red')
     ]
 
 
-def test_gauge_warns_without_extension(caplog):
-    import logging
-
+def test_gauge_needs_no_named_extension(caplog, monkeypatch):
     from panel.config import panel_extension
-    original = list(panel_extension._loaded_extensions)
-    try:
-        panel_extension._loaded_extensions.clear()
-        with caplog.at_level(logging.WARNING):
-            Gauge(label="G", value=50, bounds=(0, 100))
-        assert "Gauge requires the ECharts library" in caplog.text
-    finally:
-        panel_extension._loaded_extensions.extend(original)
+
+    monkeypatch.setattr(panel_extension, '_loaded_extensions', [])
+    with caplog.at_level(logging.WARNING):
+        Gauge(label='G', value=50)
+    assert 'Gauge requires the ECharts library' not in caplog.text
+
+
+@pytest.mark.parametrize('params', [{'width': None}, {'sizing_mode': 'stretch_width'}])
+def test_gauge_implicit_size(params):
+    gauge = Gauge(height=None, **params)
+    model = gauge.get_root()
+    assert model.min_height == 100
+    if gauge.width is None:
+        assert model.min_width == 100
+    gauge.height = 60
+    assert model.min_height is None
+    assert model.height == 60
+    gauge.height = None
+    assert model.min_height == 100
+
+
+def test_gauge_switch_stretched_dimensions():
+    gauge = Gauge(sizing_mode='stretch_width')
+    model = gauge.get_root()
+    assert (model.width, model.height) == (None, 300)
+    gauge.width = 450
+    assert model.width is None
+    gauge.sizing_mode = 'stretch_height'
+    assert (model.width, model.height) == (450, None)
+    gauge.sizing_mode = 'stretch_both'
+    assert (model.width, model.height) == (None, None)
+    gauge.sizing_mode = 'fixed'
+    assert (model.width, model.height) == (450, 300)
+
+
+def test_gauge_background_is_transparent():
+    assert Gauge(value=25)._process_param_change({})['_spec']['backgroundColor'] == 'transparent'
+
+
+def test_gauge_decimal_values():
+    gauge = Gauge(value=Decimal('1.25'), bounds=(0, Decimal('2.5')), colors=[(Decimal('0.5'), 'green')])
+    spec = gauge.get_root().data._spec
+    Serializer().encode(spec)
+    series = spec['series'][0]
+    assert series['data'][0]['value'] == 1.25
+    assert series['max'] == 2.5
+    assert series['axisLine']['lineStyle']['color'] == [(0.5, 'green')]
+
+
+def test_gauge_numeric_format():
+    """Support numeric precision without changing plain ECharts templates (#5928)."""
+    gauge = Gauge(format='{value:0.2f} MPa', value=1.234)
+    model = gauge.get_root()
+    assert model.data._spec['series'][0]['detail']['formatter'] == '1.23 MPa'
+    gauge.value = 2
+    assert model.data._spec['series'][0]['detail']['formatter'] == '2.00 MPa'
+    gauge.value = None
+    assert model.data._spec['series'][0]['detail']['formatter'] == '- MPa'
+    gauge.format = '{value}%'
+    assert model.data._spec['series'][0]['detail']['formatter'] == '{value}%'
+
+
+def test_gauge_update_bounds_label_and_style():
+    gauge = Gauge(label='Temperature', custom_opts={'title': {'color': 'red'}})
+    model = gauge.get_root()
+    gauge.name = 'Room'
+    assert gauge.label == 'Room'
+    assert model.data._spec['series'][0]['data'] == [{'name': 'Room', 'value': 25}]
+    gauge.bounds = (10, 50)
+    series = model.data._spec['series'][0]
+    assert series['data'] == [{'name': 'Room', 'value': 25}]
+    assert series['title'] == {'fontSize': 18, 'fontWeight': 'bold', 'color': 'red'}
+    assert (series['min'], series['max']) == (10, 50)
+    with pytest.raises(ValueError):
+        gauge.value = 60
 
 
 def test_tqdm_color():
@@ -825,8 +947,24 @@ def test_linear_gauge_orientation_change_updates_ticks_and_label(document, comm)
     assert text_renderers[0].glyph.y == 20
 
 
-def test_gauge_background_is_transparent():
-    assert Gauge(value=25)._process_param_change({})['data']['backgroundColor'] == 'transparent'
+def test_trend_plot_y_updates_auto_values(document, comm):
+    trend = Trend(data={'x': [0, 1], 'y': [1, 2], 'sales': [10, 15]})
+    model = trend.get_root(document, comm)
+
+    trend.plot_y = 'sales'
+
+    assert model.value == 15
+    assert model.value_change == 0.5
+
+
+def test_trend_patch_updates_auto_values(document, comm):
+    trend = Trend(data={'x': [0, 1, 2], 'y': [1., 2., 3.]})
+    model = trend.get_root(document, comm)
+
+    trend.patch({'y': [(2, 6.)]})
+
+    assert model.value == 6.
+    assert model.value_change == 2.
 
 
 def test_trend_stream_updates_auto_values(document, comm):

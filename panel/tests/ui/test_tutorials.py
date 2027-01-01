@@ -21,7 +21,13 @@ tutorial_apps = sorted(TUTORIALS_PATH.rglob("app.py"))
     "app", tutorial_apps,
     ids=[a.parent.relative_to(TUTORIALS_PATH).as_posix() for a in tutorial_apps]
 )
-def test_tutorial_app_loads(app, page, port, cache_remote_requests):
+def test_tutorial_app_loads(app, page, port, cache_remote_requests, sample_server, tmp_path):
+    source = app.read_text(encoding='utf-8')
+    turbines = 'https://assets.holoviz.org/panel/tutorials/turbines.csv.gz'
+    if turbines in source:
+        app = tmp_path / app.name
+        app.write_text(source.replace(turbines, f'{sample_server}/turbines.csv.gz'), encoding='utf-8')
+
     errors, messages = [], []
     page.on("console", lambda msg: (messages if msg.type != "error" else errors).append(msg.text))
     page.on("pageerror", lambda exc: errors.append(str(exc)))
