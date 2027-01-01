@@ -480,7 +480,11 @@ class CallbackGenerator:
         references = {k: v for k, v in link.param.values().items()
                       if k not in ('source', 'target', 'name', 'code', 'args')}
 
-        src_model = self._resolve_model(root_model, source, src_spec[0])
+        # A composite widget renders a layout, so the property may be on a child
+        child = getattr(source, '_js_sources', {}).get(src_spec[1]) if src_spec[0] is None else None
+        src_model = self._resolve_model(
+            root_model, getattr(source, child) if child else source, src_spec[0]
+        )
         if src_model is None:
             return
         ref = root_model.ref['id']

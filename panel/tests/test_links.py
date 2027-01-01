@@ -22,7 +22,8 @@ from panel.reactive import Reactive
 from panel.tests.util import hv_available
 from panel.util.warnings import PanelUserWarning
 from panel.widgets import (
-    Button, ColorPicker, CrossSelector, DatetimeInput, FloatInput, FloatSlider,
+    Button, ColorPicker, CrossSelector, DatetimeInput, EditableFloatSlider,
+    EditableIntSlider, EditableRangeSlider, FloatInput, FloatSlider, IntSlider,
     RangeSlider, Tabulator, TextInput,
 )
 
@@ -486,6 +487,47 @@ def test_crossselector_jscallback_width_registers(document, comm):
     assert 'change:width' in model.js_property_callbacks
 
 
+@pytest.mark.parametrize('widget', [
+    EditableFloatSlider, EditableIntSlider, EditableRangeSlider
+])
+def test_editable_slider_jscallback_registers_on_slider(widget, document, comm):
+    slider = widget(start=0, end=10)
+    slider.jscallback(value='some_code')
+    row = Row(slider)
+
+    root = row.get_root(document, comm)
+
+    model = slider._slider._models[root.ref['id']][0]
+    customjs = model.js_property_callbacks['change:value'][-1]
+    assert customjs.args['source'] is model
+    assert customjs.code == "try { some_code } catch(err) { console.log(err) }"
+
+
+def test_editable_slider_jslink_registers_on_slider(document, comm):
+    slider = EditableIntSlider(start=0, end=10, value=5)
+    other = IntSlider(start=0, end=10)
+    slider.jslink(other, value='value')
+    row = Row(slider, other)
+
+    root = row.get_root(document, comm)
+
+    model = slider._slider._models[root.ref['id']][0]
+    target = other._models[root.ref['id']][0]
+    customjs = model.js_property_callbacks['change:value'][-1]
+    assert customjs.args['source'] is model
+    assert customjs.args['target'] is target
+    assert target.value == 5
+
+
+def test_editable_slider_jscallback_width_registers_on_layout(document, comm):
+    slider = EditableIntSlider(start=0, end=10)
+    slider.jscallback(width='some_code')
+
+    model = slider.get_root(document, comm)
+
+    assert 'change:width' in model.js_property_callbacks
+
+
 def test_tabulator_jslink_skips_missing_value(dataframe, document, comm):
     table = Tabulator(value=dataframe)
     other = TextInput()
@@ -591,8 +633,6 @@ def test_unrelated_views_do_not_compare_link_targets(document, comm):
 
 
 def test_link_to_child_appended_to_layout(document, comm):
-    from panel.widgets import IntSlider
-
     source, target = IntSlider(), IntSlider()
     source.jslink(target, value='value')
     row = Row(source)
@@ -605,8 +645,6 @@ def test_link_to_child_appended_to_layout(document, comm):
 
 
 def test_appending_unlinked_children_skips_link_processing(document, comm, monkeypatch):
-    from panel.widgets import IntSlider
-
     source, target = IntSlider(), IntSlider()
     source.jslink(target, value='value')
     row = Row(source, target)
