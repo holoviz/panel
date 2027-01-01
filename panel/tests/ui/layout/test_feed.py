@@ -5,6 +5,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect
 
 from panel import Feed
+from panel.custom import JSComponent
 from panel.layout.spacer import Spacer
 from panel.tests.util import serve_component, wait_until
 
@@ -152,6 +153,78 @@ def test_feed_scroll_to_latest_while_building_latest_children(page):
     wait_until(at_latest, page)
 
 
+def test_feed_stays_at_top_while_replacement_loads(page):
+    """Removing entries during a replacement can temporarily leave less than a screenful."""
+    class SlowReplacement(JSComponent):
+        _esm = """
+        await new Promise(resolve => { window.finishReplacement = resolve })
+        export function render({el}) { el.textContent = 'Replacement' }
+        """
+
+    feed = Feed(*range(30), height=250)
+    serve_component(page, feed)
+    feed_el = page.locator('.bk-panel-models-feed-Feed')
+    feed.extend([*range(30, 39), SlowChild()])
+    page.wait_for_function("typeof window.finishLoading === 'function'")
+    feed.objects = [*feed.objects[25:39], SlowReplacement(), *range(50, 70)]
+    page.wait_for_function("typeof window.finishReplacement === 'function'")
+
+    page.evaluate('window.finishLoading()')
+    expect(page.locator('pre')).to_have_count(14)
+    # A scroll to the end would run on the next frame.
+    page.evaluate('() => new Promise(requestAnimationFrame)')
+    assert feed_el.evaluate('(el) => el.scrollTop') == 0
+
+    page.evaluate('window.finishReplacement()')
+    expect(page.locator('pre')).to_have_count(34)
+    page.evaluate('() => new Promise(requestAnimationFrame)')
+    assert feed_el.evaluate('(el) => el.scrollTop') == 0
+
+
+@pytest.mark.parametrize('scroll', [False, True])
+def test_feed_replace_child_during_initial_fill(page, scroll):
+    """An empty Feed should follow its first entries only on request."""
+    feed = Feed(height=250)
+    serve_component(page, feed)
+    feed_el = page.locator('.bk-panel-models-feed-Feed')
+    entries = feed_el.locator('pre')
+    feed.objects = [*range(20), SlowChild()]
+    page.wait_for_function("typeof window.finishLoading === 'function'")
+    feed[-1] = 20
+    expect(entries).to_have_text(['20'])
+    if scroll:
+        feed.scroll_to_latest()
+        # One entry fits without scrolling, so wait for the next message instead.
+        feed[-1].object = 21
+        expect(entries.last).to_have_text('21')
+
+    page.evaluate('window.finishLoading()')
+    expect(entries).to_have_count(21)
+    page.evaluate('() => new Promise(requestAnimationFrame)')
+    if scroll:
+        assert feed_el.evaluate('(el) => el.scrollHeight - el.scrollTop - el.clientHeight') <= 1
+    else:
+        assert feed_el.evaluate('(el) => el.scrollTop') == 0
+
+
+def test_feed_scroll_to_latest_while_earlier_children_load(page):
+    """Replacing a slow child can finish before its siblings are rendered."""
+    feed = Feed(*range(30), height=250)
+    serve_component(page, feed)
+    feed.extend([*range(30, 39), SlowChild()])
+    page.wait_for_function("typeof window.finishLoading === 'function'")
+    feed[-1] = 39
+    entries = page.locator('pre')
+    expect(entries.last).to_have_text('39')
+
+    feed.scroll_to_latest()
+    wait_until(lambda: feed.visible_range is not None and feed.visible_range[-1] == 39, page)
+    page.evaluate('window.finishLoading()')
+    expect(entries).to_have_count(40)
+    feed_el = page.locator('.bk-panel-models-feed-Feed')
+    wait_until(lambda: feed_el.evaluate('(el) => el.scrollHeight - el.scrollTop - el.clientHeight') <= 1, page)
+
+
 def test_feed_scroll_to_latest_outside_limit_stays(page):
     feed = Feed(*list(range(ITEMS)), height=250)
     serve_component(page, feed)
@@ -263,3 +336,10 @@ def test_feed_reset_visible_range(page):
     # assert view reset
     page.wait_for_timeout(500)
     expect(pre.last).to_have_text("19")
+
+
+class SlowChild(JSComponent):
+    _esm = """
+    await new Promise(resolve => { window.finishLoading = resolve })
+    export function render({el}) { el.textContent = 'Loaded' }
+    """

@@ -18,7 +18,7 @@ The dispatcher tracks up to 100,000 sessions. It forgets a session when Bokeh de
 
 If a worker stops reporting its load or accepting connections for 10 seconds, the dispatcher prefers other workers for new sessions. Requests for existing sessions and connections already handed to a worker wait for it to finish, even during a long callback or a slow `--setup` script. If all workers are busy, new requests can wait too. Each worker's queue holds at most 256 connections. If the owner's queue is full, the dispatcher refuses the connection rather than starting a second copy of the session.
 
-The dispatcher closes connections with incomplete headers after 10 seconds or at the 64 KiB header limit. If more than 1,024 connections are waiting for headers, it closes the oldest incomplete one.
+The dispatcher closes connections with incomplete headers after 60 seconds or at the 64 KiB header limit. If more than 1,024 connections are waiting for headers, it closes the oldest incomplete one.
 
 The dispatcher routes whole TCP connections, so every later request on a kept-alive HTTP connection stays with the worker the connection was handed to, whatever cookie it carries. If a worker crashes the dispatcher restarts it in the same slot; the sessions it held are lost, and clients with its cookie are routed to the restarted worker.
 

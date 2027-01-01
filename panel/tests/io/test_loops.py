@@ -208,6 +208,17 @@ def test_only_partial_heads_back_off(server, monkeypatch):
         assert not acceptor.pending
 
 
+def test_stalled_client_keeps_its_connection(server):
+    acceptor = server._loop_group.acceptor
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        listener = Mock()
+        listener.accept.side_effect = [(reader, ()), BlockingIOError]
+        acceptor.accept(listener)
+        acceptor._check_pending(time.monotonic() + 40)
+        assert list(acceptor.pending) == [reader]
+
+
 async def test_discard_checks_session_liveness(server):
     context = server._tornado.applications['/app']
     session = await context.create_session_if_needed('live')

@@ -36,8 +36,9 @@ export class FeedView extends ColumnView {
   _sync: boolean
   _reference: number | null = null
   _reference_view: UIElementView | null = null
-  protected _children_update: Promise<void> | null = null
+  protected _children_update: Promise<UIElementView[]> | null = null
   protected _latest_scroll_pending: boolean = false
+  protected _latest_scroll_epoch: number = 0
   protected _latest_last: string | null = null
 
   override initialize(): void {
@@ -117,14 +118,29 @@ export class FeedView extends ColumnView {
     return nodes
   }
 
+  protected get at_latest(): boolean {
+    // Filling an empty Feed must not jump to the end.
+    return this.child_views.length > 0 && this.distance_from_latest <= 1
+  }
+
   override async update_children(): Promise<void> {
-    // An empty Feed has no latest child to follow, so filling it must not
-    // jump to the end.
-    const at_latest = this.child_views.length > 0 && this.distance_from_latest <= 1
-    const update = this._rebuild_children()
+    let at_latest = this.at_latest
+    let keep_position = true
+    const scroll_epoch = this._latest_scroll_epoch
+    this._sync = false
+    const update = this.build_child_views()
     this._children_update = update
     try {
-      await update
+      const created = await update
+      /* eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a newer update can finish during await */
+      if (this._children_update === null) {
+        // A short replacement fits even if nobody asked to follow it.
+        const scrolled = this.el.scrollTop > 0 || this._latest_scroll_epoch !== scroll_epoch
+        at_latest = (at_latest || scrolled) && this.at_latest
+        // Entries that arrive late above the replacement were not scrolled past.
+        keep_position = scrolled
+      }
+      this._rebuild_children(created, keep_position)
     } finally {
       if (this._children_update === update) {
         this._children_update = null
@@ -143,6 +159,7 @@ export class FeedView extends ColumnView {
   }
 
   _scroll_to_latest_children(): void {
+    this._latest_scroll_epoch++
     // A Feed that cannot scroll yet reports nothing, so leave the retry to
     // scroll_position rather than holding the visibility.
     if (!this._latest_pending || !this._land_latest_scroll()) {
@@ -152,9 +169,7 @@ export class FeedView extends ColumnView {
     }
   }
 
-  protected async _rebuild_children(): Promise<void> {
-    this._sync = false
-    const created = await this.build_child_views()
+  protected _rebuild_children(created: UIElementView[], keep_position: boolean): void {
     // Measured after the build, since the Feed may scroll while it awaits
     const last = this._last_visible
     const scroll_top = this.el.scrollTop
@@ -211,7 +226,7 @@ export class FeedView extends ColumnView {
     // The reference child may have been removed, its offset is then meaningless.
     const reference = this._reference_view
     const reference_top = this._reference || 0
-    if (is_prepended && reference != null && this.child_views.includes(reference)) {
+    if (keep_position && is_prepended && reference != null && this.child_views.includes(reference)) {
       requestAnimationFrame(() => {
         const offset = reference.el.offsetTop - reference_top
         // A scroll to where it already is would cancel one in progress.

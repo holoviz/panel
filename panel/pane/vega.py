@@ -188,6 +188,9 @@ def _to_json(obj):
                 json['data'] = dict(data)
             elif isinstance(data, list):
                 json['data'] = [dict(d) for d in data]
+        # Datasets are popped into data sources, which must not empty the user's spec
+        if isinstance(json.get('datasets'), dict):
+            json['datasets'] = dict(json['datasets'])
         return json
     return _altair_to_dict(obj)
 
