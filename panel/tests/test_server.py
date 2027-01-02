@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 import weakref
 
 from concurrent.futures import ThreadPoolExecutor
@@ -55,6 +56,7 @@ from panel.tests.util import (
     get_open_ports, reverse_proxy as reverse_proxy_ctx, serve_and_request,
     serve_and_wait, unix_only, wait_for_server, wait_until,
 )
+from panel.util.warnings import PanelUserWarning
 from panel.widgets import (
     Button, Tabulator, TextEditor, TextInput,
 )
@@ -147,6 +149,26 @@ def test_server_static_dirs():
 
     with open(__file__, encoding='utf-8') as f:
         assert f.read() == r.content.decode('utf-8').replace('\r\n', '\n')
+
+def test_get_server_warns_on_unknown_option(tmp_path):
+    with pytest.warns(PanelUserWarning, match="'static_dics'.*Did you mean 'static_dirs'"):
+        server = get_server(
+            Markdown('# Title'), address='127.0.0.1', static_dics={'assets': str(tmp_path)}
+        )
+    server.stop()
+
+
+def test_get_server_known_passthrough_options_do_not_warn():
+    # Options of Panel's Server, Bokeh's Server and BokehTornado, and Tornado
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', PanelUserWarning)
+        server = get_server(
+            Markdown('# Title'), address='127.0.0.1', num_loops=1, use_xheaders=True,
+            keep_alive_milliseconds=1000, http_server_kwargs={}, websocket_ping_interval=10,
+            use_forwarded_uri=True
+        )
+    server.stop()
+
 
 def test_server_non_ascii_route():
     r = serve_and_request({'/儀表板': Markdown('# Title')}, suffix='/%E5%84%80%E8%A1%A8%E6%9D%BF')
