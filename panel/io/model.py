@@ -69,7 +69,7 @@ def monkeypatch_events(events: Sequence[DocumentChangedEvent]) -> None:
 _DATA_EVENTS = (ModelChangedEvent, ColumnDataChangedEvent, ColumnsStreamedEvent, ColumnsPatchedEvent)
 _ROW_EVENTS = (ColumnsStreamedEvent, ColumnsPatchedEvent)
 _DATA_CHANGES: WeakKeyDictionary[Model, int] = WeakKeyDictionary()
-# Streams that are still to be sent to every client
+# Streams that are still to be sent to every client of a session
 _UNSENT_STREAMS: WeakKeyDictionary[Model, WeakSet[ColumnsStreamedEvent]] = WeakKeyDictionary()
 _DATA_LOCK = threading.Lock()
 
@@ -79,7 +79,7 @@ def _changes_data(event: DocumentChangedEvent) -> bool:
         isinstance(event.model, ColumnDataSource)
     )
 
-def number_data_change(event: DocumentChangedEvent) -> None:
+def number_data_change(doc: Document, event: DocumentChangedEvent) -> None:
     """
     Numbers the changes to a data source, which shows whether a message
     contains everything that happened since its data was replaced.
@@ -88,10 +88,12 @@ def number_data_change(event: DocumentChangedEvent) -> None:
     if not _changes_data(event) or hasattr(event, '_panel_change'):
         return
     source = event.model  # type: ignore[attr-defined]
+    # Notebooks can be sent changes that other clients are not and vice versa.
+    session = doc.session_context is not None and getattr(doc, '_panel_notebook_patches', None) is None
     with _DATA_LOCK:
         _DATA_CHANGES[source] = change = _DATA_CHANGES.get(source, 0) + 1
         event._panel_change = change  # type: ignore[attr-defined]
-        if isinstance(event, ColumnsStreamedEvent) and event.setter is None:
+        if session and isinstance(event, ColumnsStreamedEvent) and event.setter is None:
             _UNSENT_STREAMS.setdefault(source, WeakSet()).add(event)
 
 def _sends_live_data(event: DocumentChangedEvent) -> bool:
@@ -104,10 +106,11 @@ def _sends_live_data(event: DocumentChangedEvent) -> bool:
 
 def _without_rows(event: ColumnDataChangedEvent, streams: list[ColumnsStreamedEvent]) -> ColumnDataChangedEvent:
     event = copy(event)
+    # The client may have been sent the rows of the other columns already.
+    event.cols = None
     event.data = {
         col: values[:max(len(values) - sum(len(stream.data.get(col, ())) for stream in streams), 0)]
         for col, values in getattr(event.model, event.attr).items()
-        if event.cols is None or col in event.cols
     }
     return event
 
@@ -123,6 +126,8 @@ def _rows_added_since(event: DocumentPatchedEvent, later: list[t.Any]) -> list[C
         unsent = list(_UNSENT_STREAMS.get(event.model, ()))
         latest = _DATA_CHANGES.get(event.model, 0)
     streams = {getattr(e, '_panel_change', None): e for e in [*unsent, *later]}
+    if len(streams) < latest - change:
+        return []
     added = [streams.get(number) for number in range(change + 1, latest + 1)]
     if (
         all(isinstance(e, ColumnsStreamedEvent) and e.rollover is None for e in added)
@@ -136,6 +141,8 @@ def _has_all_changes_since(event: DocumentPatchedEvent, later: list[t.Any]) -> b
     if change is None:
         return False
     latest = _DATA_CHANGES.get(event.model, 0)  # type: ignore[attr-defined]
+    if len(later) < latest - change:
+        return False
     return {getattr(e, '_panel_change', None) for e in later}.issuperset(range(change + 1, latest + 1))
 
 def separate_data_changes(events: Sequence[DocumentPatchedEvent]) -> list[DocumentPatchedEvent]:
@@ -155,15 +162,22 @@ def separate_data_changes(events: Sequence[DocumentPatchedEvent]) -> list[Docume
         for event in events:
             if isinstance(event, ColumnsStreamedEvent) and event.model in _UNSENT_STREAMS:
                 _UNSENT_STREAMS[event.model].discard(event)
+    changes: dict[Model, list[t.Any]] = {}
+    for event in events:
+        if _changes_data(event):
+            changes.setdefault(event.model, []).append(event)  # type: ignore[attr-defined]
+    rows = {source for source, made in changes.items() if any(isinstance(e, _ROW_EVENTS) for e in made)}
+    position = dict.fromkeys(changes, 0)
     result: list[DocumentPatchedEvent] = []
     included: set[Model] = set()
-    for i, event in enumerate(events):
+    for event in events:
         if _changes_data(event):
             source = event.model  # type: ignore[attr-defined]
+            position[source] += 1
             if source in included:
                 continue
-            if _sends_live_data(event):
-                later: list[t.Any] = [e for e in events[i+1:] if _changes_data(e) and e.model is source]  # type: ignore[attr-defined]
+            if _sends_live_data(event) and (source in rows or position[source] == len(changes[source])):
+                later = changes[source][position[source]:]
                 if added := _rows_added_since(event, later):
                     event = _without_rows(t.cast('ColumnDataChangedEvent', event), added)
                 elif any(isinstance(e, _ROW_EVENTS) for e in later) and _has_all_changes_since(event, later):

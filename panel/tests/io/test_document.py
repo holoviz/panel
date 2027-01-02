@@ -1065,6 +1065,7 @@ def test_replacing_a_column_after_removing_another_keeps_lengths_equal():
 @pytest.mark.parametrize('partial', [False, True])
 def test_rows_still_to_be_sent_are_not_part_of_replaced_data(partial):
     source, doc, client = _document_and_client({'x': [1], 'y': [1]})
+    doc._session_context = lambda: SimpleNamespace(session=None)
     events = []
     doc.on_change(events.append)
     if partial:
@@ -1085,6 +1086,7 @@ def _sent(events):
 
 def test_rows_already_sent_stay_part_of_replaced_data():
     source, doc, client = _document_and_client({'x': [1]})
+    doc._session_context = lambda: SimpleNamespace(session=None)
     events = []
     doc.on_change(events.append)
     source.data = {'x': [10]}
@@ -1097,11 +1099,47 @@ def test_rows_already_sent_stay_part_of_replaced_data():
 def test_rows_streamed_by_a_client_stay_part_of_replaced_data():
     # That client is not sent its own rows
     source, doc, client = _document_and_client({'x': [1]})
+    doc._session_context = lambda: SimpleNamespace(session=None)
     events = []
     doc.on_change(events.append)
     source.data = {'x': [10]}
     source.data._stream(doc, source, {'x': [20]}, None, object())
     assert _sent(events[:1]) == [('ColumnDataChanged', [('x', [10, 20])])]
+
+
+def test_columns_keep_equal_lengths_if_changes_are_sent_separately():
+    source, doc, client = _document_and_client({'x': [1, 2], 'y': [1, 2], 'z': [1, 2]})
+    doc._session_context = lambda: SimpleNamespace(session=None)
+    events = []
+    doc.on_change(events.append)
+    with hold(doc):
+        source.remove('z')
+        source.data['x'] = [10, 20]
+        source.stream({'x': [30], 'y': [30]})
+    _assert_synced(source, client, [[event] for event in events])
+
+
+def test_rows_sent_to_a_notebook_before_held_data_are_kept():
+    source, doc, client = _document_and_client({'x': [1]})
+    patches, events = [], []
+    doc._panel_notebook_patches = ('comm', patches)
+    doc.on_change(events.append)
+    source.on_change('name', lambda attr, old, new: source.stream({'x': [9]}))
+    doc.hold('collect')
+    source.name = 'a'
+    source.data = {'x': [5]}
+    doc.unhold()
+    _assert_synced(source, client, [patches])
+
+
+def test_rows_only_sent_to_a_notebook_stay_part_of_replaced_data(comm):
+    source, doc, client = _document_and_client({'x': [1]})
+    events = []
+    doc.on_change(events.append)
+    source.data = {'x': [10]}
+    with hold(doc, comm=comm):
+        source.stream({'x': [20]})
+        assert _sent(events) == [('ColumnDataChanged', [('x', [10, 20])])]
 
 
 def test_changes_are_kept_if_later_ones_are_sent_separately():
