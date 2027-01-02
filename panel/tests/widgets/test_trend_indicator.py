@@ -2,6 +2,7 @@ import random
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from panel import (
     Column, Param, Row, WidgetBox, state,
@@ -16,6 +17,15 @@ def test_constructor():
 
 def manualtest_constructor():
     return Trend(label="Test")
+
+
+def test_trend_initial_selection(document, comm):
+    trend = Trend(data={'x': [0, 1], 'y': [1, 2]}, selection=[1])
+    model = trend.get_root(document, comm)
+
+    assert model.source.selected.indices == [1]
+    trend.selection = [0]
+    assert model.source.selected.indices == [0]
 
 
 def test_trend_auto_value(document, comm):
@@ -42,6 +52,21 @@ def test_trend_date_range_x_axis(document, comm):
     assert len(x_data) == 5
     assert x_data.dtype == np.float64
     assert x_data[0] == 0.0
+    assert model.value == 110
+
+
+@pytest.mark.parametrize('tz', ['UTC', 'US/Eastern'])
+def test_trend_timezone_aware_datetime(document, comm, tz):
+    data = pd.DataFrame({
+        "Date": pd.date_range(start="2020-01-01", periods=5, freq="D", tz=tz),
+        "Sales": [100, 120, 150, 130, 110],
+    })
+
+    trend = Trend(data=data, plot_x="Date", plot_y="Sales")
+    model = trend.get_root(document, comm)
+
+    x_data = model.source.data["Date"]
+    np.testing.assert_array_equal(x_data, [0.0, 1.0, 2.0, 3.0, 4.0])
     assert model.value == 110
 
 

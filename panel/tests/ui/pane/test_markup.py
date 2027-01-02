@@ -8,6 +8,7 @@ import pytest
 
 pytest.importorskip("playwright")
 
+from bokeh.models import Div
 from playwright.sync_api import expect
 
 from panel.config import config
@@ -19,7 +20,7 @@ from panel.pane import (
     HTML as HTMLPane, JSON, Alert, DataFrame, Markdown, Str,
 )
 from panel.tests.util import serve_component, wait_until
-from panel.widgets import Button
+from panel.widgets import Button, IntSlider
 
 pytestmark = pytest.mark.ui
 
@@ -39,6 +40,16 @@ def test_dataframe_header_justify(page, justify, alignment):
     pane.text_align = 'center'
     expect(page.locator('.panel-df tbody td').first).to_have_css('text-align', 'center')
     expect(page.locator('.panel-df thead th').nth(1)).to_have_css('text-align', alignment)
+
+
+def test_numeric_jslink_to_html(page):
+    slider = IntSlider(start=0, end=3, value=1)
+    target = HTMLPane('Initial', css_classes=['target'])
+    slider.jslink(target, value='object')
+    serve_component(page, Column(slider, target))
+    expect(page.locator('.target')).to_have_text('1')
+    page.get_by_role('slider').press('ArrowLeft')
+    expect(page.locator('.target')).to_have_text('0')
 
 
 def test_json_links_open_in_new_tab(page):
@@ -273,6 +284,23 @@ def test_markdown_pane_stream_emoji(page):
 
     expect(page.locator('.markdown p')).to_have_text('Hi 😀 there 🎉🎉 bold 👍 end')
     expect(page.locator('.markdown strong')).to_have_text('bold')
+
+
+def test_html_stream_without_view(page):
+    html = HTML(text='Start')
+    # A model referenced only through tags has no view.
+    serve_component(page, Div(text='Parent', tags=[html]))
+    doc = html.document
+    model = f"Bokeh.documents[0].get_model_by_id('{html.id}')"
+
+    def append(suffix, start):
+        doc.callbacks.send_event(HTMLStreamEvent(model=html, patch=suffix, start=start))
+
+    doc.add_next_tick_callback(lambda: append(' continued', 5))
+    wait_until(lambda: page.evaluate(f'{model}.stream_text') == 'Start continued', page)
+    page.evaluate(f"{model}.text = 'New'")
+    doc.add_next_tick_callback(lambda: append(' text', 3))
+    wait_until(lambda: page.evaluate(f'{model}.stream_text') == 'New text', page)
 
 
 def test_html_pane_stream_events_applied_in_order(page):
@@ -617,3 +645,22 @@ def test_markdown_code_block_bg_follows_code_bg_color(page):
     serve_component(page, pane)
 
     expect(page.locator('.codehilite')).to_have_css('background-color', 'rgb(255, 0, 0)')
+
+
+def test_markdown_renderer_and_options_update(page):
+    pane = Markdown('# Heading\n\none\ntwo\n\n<b>x</b>')
+    serve_component(page, pane)
+
+    expect(page.locator('.header-anchor')).to_have_count(1)
+    expect(page.locator('br')).to_have_count(0)
+    expect(page.locator('b')).to_have_text('x')
+
+    pane.hard_line_break = True
+    expect(page.locator('br')).to_have_count(1)
+
+    pane.renderer_options = {'html': False}
+    expect(page.locator('b')).to_have_count(0)
+    expect(page.locator('p').last).to_have_text('<b>x</b>')
+
+    pane.renderer = 'markdown'
+    expect(page.locator('.header-anchor')).to_have_count(0)

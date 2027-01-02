@@ -7,21 +7,21 @@ export class TextAreaInputView extends BkTextAreaInputView {
   override connect_signals(): void {
     super.connect_signals()
 
-    const {value, max_rows} = this.model.properties
+    const {auto_grow, rows, value, max_rows} = this.model.properties
 
-    this.on_change([max_rows, value], () => this.update_rows())
+    this.on_change([auto_grow, rows, max_rows, value], () => this.update_rows())
   }
 
   update_rows(): void {
-    if (!this.model.auto_grow) {
-      return
-    }
-
-    // Use this.el directly to access the textarea element
     const textarea = this.input_el
-    const textLines = textarea.value.split("\n")
-    const numRows = Math.max(textLines.length, this.model.rows, 1)
-    textarea.rows = Math.min(numRows, this.model.max_rows || Infinity)
+    let rows = this.model.rows
+    if (this.model.auto_grow) {
+      const lines = textarea.value.split("\n").length
+      rows = Math.min(Math.max(lines, rows, 1), this.model.max_rows || Infinity)
+    }
+    if (textarea.rows != rows) {
+      textarea.rows = rows
+    }
   }
 
   override render(): void {

@@ -737,6 +737,38 @@ def test_deckgl_binary_attributes_render(page):
 
 
 @pytest.mark.webgl
+def test_deckgl_numpy_image_render(page):
+    errors = _watch_errors(page)
+    image = np.zeros((2, 3, 3), dtype=np.uint8)
+    image[0] = [255, 0, 0]
+    image[1] = [0, 0, 255]
+
+    layer = {"@@type": "BitmapLayer", "bounds": [6.1, 46, 6.3, 46.06], "image": image}
+    pane = DeckGL({
+        "initialViewState": {"latitude": 46.03, "longitude": 6.2, "zoom": 11},
+        "mapStyle": None,
+        "layers": [layer],
+    }, height=400, width=600)
+
+    def flip():
+        layer["image"] = np.repeat(image[::-1], 2, axis=1)
+        pane.param.trigger("object")
+
+    _serve_actions(page, pane, Flip=flip)
+
+    def red_above_blue():
+        red, blue = _red_pixels(page), _blue_pixels(page)
+        if not (red.any() and blue.any()):
+            return None
+        return bool(np.nonzero(red)[0].mean() < np.nonzero(blue)[0].mean())
+
+    wait_until(lambda: red_above_blue() is True, page, timeout=15000)
+    page.get_by_role("button", name="Flip").click()
+    wait_until(lambda: red_above_blue() is False, page)
+    assert not errors
+
+
+@pytest.mark.webgl
 def test_deckgl_geodataframe_and_polars_render(page):
     gpd = pytest.importorskip("geopandas")
     pl = pytest.importorskip("polars")

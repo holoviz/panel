@@ -147,7 +147,11 @@ that accepts these same parameters.
       {% endblock %}
     </style>
     {% if material_ui and not (theme_managed or is_page) %}
+      {% if inline_theme_css %}
+    <style>{{ inline_theme_css | safe }}</style>
+      {% else %}
     <link rel="stylesheet" href="{{ dist_url }}bundled/theme/{{ theme_name }}.css">
+      {% endif %}
     {% endif %}
   {%   block css_resources -%}
     {{- bokeh_css if bokeh_css }}

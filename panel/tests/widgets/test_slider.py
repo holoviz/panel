@@ -455,6 +455,32 @@ def test_datetime_range_slider_value_none():
     assert dt_slider.value_end is None
 
 
+@pytest.mark.parametrize('widget_cls', [DateRangeSlider, DatetimeRangeSlider])
+@pytest.mark.parametrize(
+    'start,end',
+    [
+        (np.datetime64('1970-01-01'), np.datetime64('1970-01-02')),
+        (np.datetime64('1969-12-31'), np.datetime64('1970-01-01')),
+    ],
+)
+def test_date_range_slider_numpy_epoch_bounds(widget_cls, start, end, document):
+    slider = widget_cls(start=start, end=end)
+    assert slider.value == (start, end)
+    assert slider.value_start == start
+    assert slider.value_end == end
+
+    model = slider.get_root(document)
+    assert model.value is not None
+
+
+@pytest.mark.parametrize('widget_cls', [DateRangeSlider, DatetimeRangeSlider])
+def test_date_range_slider_missing_bound_sets_value_none(widget_cls, caplog):
+    with caplog.at_level('WARNING'):
+        slider = widget_cls(end=np.datetime64('1970-01-02'))
+    assert slider.value is None
+    assert "Parameter 'start' must be set" in caplog.text
+
+
 def test_discrete_slider(document, comm):
     discrete_slider = DiscreteSlider(label='DiscreteSlider', value=1,
                                      options=[0.1, 1, 10, 100])
@@ -501,6 +527,17 @@ def test_discrete_slider_options_do_not_accumulate_watchers():
     assert len(slider.param.watchers['disabled']['value']) == initial_count
     slider.disabled = True
     assert slider._slider.disabled
+
+
+def test_discrete_slider_show_value_update():
+    slider = DiscreteSlider(options=['A', 'B'])
+    label, track = slider.get_root().children
+    slider.show_value = False
+    assert not label.visible
+    assert track.visible
+    slider.show_value = True
+    assert label.visible
+    assert not track.show_value
 
 
 def test_discrete_slider_label_update(document, comm):
@@ -912,6 +949,14 @@ def test_editable_rangeslider(document, comm,
     slider.fixed_end = slider.value[1] - diff1
     assert slider._slider.end == slider.fixed_end == slider_widget.end
     slider.fixed_end = None
+
+def test_editable_range_slider_format_update():
+    slider = EditableRangeSlider(start=0, end=10, value=(1, 5))
+    row, track = slider.get_root().children
+    _, start, _, end = row.children
+    slider.format = '0.00'
+    assert start.format == end.format == track.format == '0.00'
+
 
 def test_editable_range_slider_disabled():
     slider = EditableRangeSlider(disabled=True)

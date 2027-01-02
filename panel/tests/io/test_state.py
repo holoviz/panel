@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+import typing as t
 import uuid
 import weakref
 
@@ -22,6 +23,7 @@ from panel.config import config
 from panel.io.application import build_applications
 from panel.io.callbacks import PeriodicCallback
 from panel.io.document import MockSessionContext
+from panel.io.notifications import NotificationAreaBase
 from panel.io.state import (
     _SharedThreadPoolExecutor, _state, set_curdoc, state,
 )
@@ -860,6 +862,18 @@ def _session_doc():
     return doc
 
 
+@pytest.mark.parametrize(('title', 'expected'), [
+    (None, 'App title'), ('Override', 'Override'), ({'/app': 'Custom'}, 'Custom'),
+])
+def test_function_app_document_title(title, expected):
+    def app():
+        state.curdoc.title = 'App title'
+        return Markdown('a')
+
+    application = build_applications({'/app': app}, title=title)['/app']
+    assert application.create_document().title == expected
+
+
 def test_function_app_schedules_onload_once(monkeypatch):
     scheduled = []
 
@@ -1075,3 +1089,11 @@ def test_notifications_created_once_for_concurrent_first_access(monkeypatch):
 
     assert len(seen) == 2 and seen[0] is seen[1]
     assert state._notifications[doc] is seen[0]
+
+
+def test_notifications_type_does_not_require_none_check():
+    # https://github.com/holoviz/panel/issues/6824
+    hints = t.get_type_hints(
+        _state.notifications.fget, localns={'NotificationAreaBase': NotificationAreaBase}
+    )
+    assert set(t.get_args(hints['return'])) == {NotificationAreaBase, t.Any}

@@ -259,3 +259,34 @@ def test_button_conflicting_appearance_aliases_warn():
     with pytest.warns(PendingDeprecationWarning, match="Both 'color' and 'button_type'"):
         _normalize_button_appearance_constructor_params(params)
     assert params['color'] == 'primary'
+
+
+@pytest.mark.parametrize('widget_cls', [Button, Toggle, MenuButton])
+def test_icon_mixin_size_and_clear_updates(widget_cls, document, comm):
+    from bokeh.models.ui import SVGIcon, TablerIcon
+
+    kwargs = {'items': [('A', 'a')]} if widget_cls is MenuButton else {}
+    widget = widget_cls(icon='star', **kwargs)
+    model = widget.get_root(document, comm=comm)
+
+    assert isinstance(model.icon, TablerIcon)
+    assert model.icon.size == '1em'
+
+    widget.icon_size = '26px'
+    assert isinstance(model.icon, TablerIcon)
+    assert model.icon.icon_name == 'star'
+    assert model.icon.size == '26px'
+
+    widget.icon = None
+    assert model.icon is None
+
+    widget.icon = '<svg></svg>'
+    assert isinstance(model.icon, SVGIcon)
+    assert model.icon.size == '26px'
+
+    widget.icon_size = '14px'
+    assert isinstance(model.icon, SVGIcon)
+    assert model.icon.size == '14px'
+
+    widget.icon = ''
+    assert model.icon is None

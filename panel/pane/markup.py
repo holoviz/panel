@@ -14,6 +14,7 @@ import typing as t
 
 from functools import partial
 from html import escape, unescape
+from numbers import Real
 
 import param  # type: ignore
 
@@ -275,6 +276,10 @@ class HTML(HTMLBasePane):
         'sanitize_html': None, 'sanitize_hook': None, 'stream': None
     }
 
+    _target_transforms: t.ClassVar[Mapping[str, str | None]] = {
+        'object': "value == null ? '' : String(value)"
+    }
+
     _rerender_params: t.ClassVar[list[str]] = [
         'object', 'sanitize_html', 'sanitize_hook'
     ]
@@ -292,6 +297,8 @@ class HTML(HTMLBasePane):
 
     def _transform_object(self, obj: t.Any) -> dict[str, t.Any]:
         text = '' if obj is None else obj
+        if isinstance(text, Real):
+            text = str(text)
         if not hasattr(text, '_repr_html_') and hasattr(text, 'to_frame'):
             # A pandas Series has no HTML repr of its own
             text = text.to_frame()
@@ -697,7 +704,8 @@ class Markdown(HTMLBasePane):
     }
 
     _rerender_params: t.ClassVar[list[str]] = [
-        'object', 'dedent', 'extensions', 'css_classes', 'plugins', 'disable_anchors'
+        'object', 'dedent', 'extensions', 'css_classes', 'plugins',
+        'disable_anchors', 'hard_line_break', 'renderer', 'renderer_options'
     ]
 
     _target_transforms: t.ClassVar[Mapping[str, str | None]] = {
