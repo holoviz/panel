@@ -156,7 +156,8 @@ def serve():
     def _serve(app, **kwargs):
         port = _free_port()
         server = pn.serve(
-            app, port=port, address="127.0.0.1", threaded=True, show=False, **kwargs
+            app, port=port, address="127.0.0.1", websocket_origin=f"127.0.0.1:{port}",
+            threaded=True, show=False, **kwargs
         )
         servers.append(server)
         url = f"http://127.0.0.1:{port}"
@@ -177,7 +178,8 @@ def served_script():
         port = _free_port()
         process = subprocess.Popen([
             sys.executable, "-m", "panel", "serve", str(path),
-            "--port", str(port), "--address", "127.0.0.1", *args
+            "--port", str(port), "--address", "127.0.0.1",
+            "--allow-websocket-origin", f"127.0.0.1:{port}", *args
         ])
         processes.append(process)
         url = f"http://127.0.0.1:{port}/{Path(path).stem}"

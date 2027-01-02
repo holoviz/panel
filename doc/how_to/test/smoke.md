@@ -118,7 +118,11 @@ The test points straight at the broken line. Fix `app_broken.py` by replacing `u
 Every new `apps/app_*.py` file is picked up automatically, so this one test file covers all your apps.
 
 :::{tip}
-`runpy.run_path` runs the script in a fresh namespace every time, so the test does not depend on the order in which the apps run, and you do not need to remove anything from `sys.modules` afterwards.
+`runpy.run_path` runs the script in a fresh namespace every time, so you do not need to remove it from `sys.modules` afterwards. Global settings such as `pn.extension(sizing_mode=...)` do carry over to the apps that run after it.
+:::
+
+:::{note}
+The smoke test runs without a user session, so `pn.state.curdoc` and `pn.state.location` are `None`. Apps that use them, for example to sync widgets with the URL, fail this test even though they work with `panel serve`. Test those with the `served_script` fixture described in [Test UI rendering](uitests).
 :::
 
 ## Smoke test in the browser
