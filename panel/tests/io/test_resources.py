@@ -25,7 +25,7 @@ from panel.custom import JSComponent, _BundledJSComponent
 from panel.io.resources import (
     CDN_DIST, DIST_DIR, JS_RESOURCES, JS_VERSION, PANEL_DIR, Resources,
     bundle_resources, component_resource_path, get_resource_mode,
-    imported_stylesheet, module_tags, resolve_custom_path,
+    imported_stylesheet, loading_stylesheet, module_tags, resolve_custom_path,
     resolve_resource_cdn, resolve_stylesheet, set_resource_mode,
     stylesheet_scope,
 )
@@ -1042,3 +1042,11 @@ def test_imported_stylesheet_skips_stale_document_stylesheet(document):
         stylesheet = imported_stylesheet(url)
     assert stylesheet is not destroyed
     assert stylesheet.url == url
+
+
+def test_stylesheet_scope_without_document_hides_outer_scope(document):
+    with stylesheet_scope(document):
+        assert loading_stylesheet('a {}').css == 'a {}'
+        with stylesheet_scope(None):
+            assert loading_stylesheet('a {}') == 'a {}'
+        assert loading_stylesheet('a {}').css == 'a {}'

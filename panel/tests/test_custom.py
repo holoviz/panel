@@ -4,9 +4,12 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import weakref
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
@@ -21,7 +24,7 @@ from bokeh.protocol import Protocol
 
 from panel.config import config
 from panel.custom import (
-    JSComponent, PyComponent, ReactComponent, ReactiveESM,
+    _ESM_SUBSCRIPTIONS, JSComponent, PyComponent, ReactComponent, ReactiveESM,
 )
 from panel.io.document import _cleanup_doc
 from panel.io.state import set_curdoc, state
@@ -810,6 +813,9 @@ def test_reactive_esm_get_model_drops_default_properties(document, comm, monkeyp
         assert prop not in kwargs
     # Even a None spec must be passed so the model does not resolve its own
     assert 'external_resources' in kwargs
+    assert kwargs['subscribed_events'] == {'dom_event', 'data_event'}
+    assert model._event_callbacks['dom_event'] == model._event_callbacks['data_event']
+    assert len(model._event_callbacks['dom_event']) == 1
     assert model.data.value == 2
     assert model.class_name == 'ESMWithDefaults'
     assert model.esm == esm._render_esm(not config.autoreload)
@@ -821,6 +827,283 @@ def test_reactive_esm_get_model_drops_default_properties(document, comm, monkeyp
     assert model.visible is True
 
 
+def test_esm_constructor_omits_defaults_without_mutating_input():
+    from panel.custom import _construct_esm_model
+
+    model_type = ESMWithDefaults._bokeh_model
+    props = dict(align='auto', esm='', class_name='', width=123, data=ESMWithDefaults._data_model())
+    original = props.copy()
+    expected = model_type(**props)
+    model = _construct_esm_model(model_type, props)
+    assert model.properties_with_values(include_defaults=False) == expected.properties_with_values(include_defaults=False)
+    assert props == original
+
+
+def test_esm_reuses_layout_validation_only_at_construction(document, monkeypatch):
+    first = ESMWithDefaults(width=123, margin=(7, 9)).get_root(document)
+    prop = first.lookup('margin').property
+    prepare = prop.prepare_value
+    calls = []
+
+    def record(owner, name, value, **kwargs):
+        calls.append(value)
+        return prepare(owner, name, value, **kwargs)
+
+    monkeypatch.setattr(prop, 'prepare_value', record)
+    unused = first.lookup('max_height').property
+    monkeypatch.setattr(unused, 'assertions', list(unused.assertions))
+    unused.asserts(lambda owner, value: False, 'unexpected max_height')
+    second = ESMWithDefaults(width=321, margin=(7, 9)).get_root(document)
+    assert (7, 9) not in calls
+    assert second.margin == first.margin == (7, 9)
+    assert second.width == second.min_width == 321
+    assert first.width == first.min_width == 123
+    second.margin = (8, 10)
+    assert (8, 10) in calls
+
+
+def test_esm_owner_assertions_see_earlier_constructor_values(document, monkeypatch):
+    model = ESMWithDefaults().get_root(document)
+    prop = model.lookup('class_name').property
+    monkeypatch.setattr(prop, 'assertions', list(prop.assertions))
+    prop.asserts(lambda owner, value: owner.width == 123, 'missing initial width')
+    assert ESMWithDefaults(width=123).get_root(document).width == 123
+
+
+def test_esm_layout_plan_validates_transformed_values(document):
+    class Transformed(ESMWithDefaults):
+        def _process_param_change(self, params):
+            props = super()._process_param_change(params)
+            props['width'] = -1
+            return props
+
+    with pytest.raises(ValueError, match='width'):
+        Transformed().get_root(document)
+
+
+def test_esm_bulk_links_preserve_independent_callbacks(document, monkeypatch):
+    from panel.models.esm import DataEvent
+
+    left, right = ESMWithDataDefaults(), ESMWithDataDefaults()
+    layout = ReactWithChildren(items=[left, right])
+    messages = []
+    left.on_msg(lambda event: messages.append(event.data))
+    right.on_msg(lambda event: messages.append(event.data))
+    model_type = left._data_model
+    properties = model_type.properties
+    lookups = []
+
+    def record(*args, **kwargs):
+        if not args and not kwargs:
+            lookups.append(True)
+        return properties(*args, **kwargs)
+
+    assert 'count' in left._linked_properties
+    with monkeypatch.context() as m:
+        m.setattr(model_type, 'properties', staticmethod(record))
+        root = layout.get_root(document)
+    assert len(lookups) <= 1
+    first, second = root.data.items
+    assert first.data._callbacks['count'] is not first.data._callbacks['label']
+    assert first.data._callbacks['count'] is not second.data._callbacks['count']
+    first.data.count = 4
+    assert (left.count, right.count) == (4, 1)
+    document.add_root(root)
+    document.callbacks.trigger_event(DataEvent(second, 'second'))
+    assert messages == ['second']
+    layout._cleanup(root)
+    document.callbacks.trigger_event(DataEvent(second, 'after cleanup'))
+    assert messages == ['second']
+
+
+@pytest.mark.parametrize('method', ['_link_props', '_register_events'])
+def test_esm_registration_honors_instance_override(document, method):
+    child = ESMWithDefaults()
+    override = Mock(wraps=getattr(child, method))
+    setattr(child, method, override)
+    ReactWithChildren(items=[child]).get_root(document)
+    override.assert_called_once()
+
+
+def test_esm_bulk_registration_uses_each_child_comm(document, comm):
+    from pyviz_comms import Comm
+
+    from panel.models.esm import DataEvent
+
+    other = Comm()
+
+    class SeparateComm(ESMWithDefaults):
+        def _get_model(self, doc, root, parent, comm):
+            return super()._get_model(doc, root, parent, other)
+
+    children = [ESMWithDefaults(), SeparateComm()]
+    root = ReactWithChildren(items=children).get_root(document, comm)
+    messages = []
+    for child, model, expected in zip(children, root.data.items, [comm, other], strict=True):
+        change, = model.data._callbacks['value']
+        assert change.func == child._comm_change
+        assert change.args == (document, root.id, expected, None)
+        model.data.value = 9
+        assert child.value == 9
+        event, = model._event_callbacks['data_event']
+        assert event.func == child._comm_event
+        child.on_msg(lambda event: messages.append(event.data))
+        model._trigger_event(DataEvent(model, 'received'))
+    assert messages == ['received', 'received']
+
+
+def test_esm_bulk_registration_preserves_child_cleanup(document):
+    leaf = ESMWithDefaults()
+
+    class CleanupSibling(ESMWithDefaults):
+        def _get_model(self, doc, root, parent, comm):
+            leaf._cleanup(root)
+            return super()._get_model(doc, root, parent, comm)
+
+    root = ReactWithChildren(items=[leaf, CleanupSibling()]).get_root(document)
+    cleaned, sibling = root.data.items
+    assert not cleaned._event_callbacks
+    assert sibling._event_callbacks['data_event']
+
+
+def test_esm_bulk_registration_preserves_replaced_data_callbacks(document):
+    changes = []
+
+    class CustomLinks(ESMWithDefaults):
+        def _get_model(self, *args, **kwargs):
+            model = super()._get_model(*args, **kwargs)
+            model.data._callbacks = {'value': [lambda attr, old, new: changes.append(new)]}
+            return model
+
+    child = CustomLinks()
+    root = ReactWithChildren(items=[child]).get_root(document)
+    model = root.data.items[0]
+    model.data.value = 9
+    assert changes == [9]
+    assert child.value == 1
+    assert model._event_callbacks['data_event']
+
+
+def test_esm_child_callbacks_available_during_build(document):
+    from panel.models.esm import DataEvent
+
+    class ChildWithHook(ESMWithDefaults):
+        def _get_model(self, *args, **kwargs):
+            model = super()._get_model(*args, **kwargs)
+            model.data.value = 9
+            model._trigger_event(DataEvent(model, 'during build'))
+            return model
+
+    child = ChildWithHook()
+    messages = []
+    child.on_msg(lambda event: messages.append(event.data))
+    ReactWithChildren(items=[child]).get_root(document)
+    assert child.value == 9
+    assert messages == ['during build']
+
+
+def test_esm_bulk_registration_does_not_link_embedded_data(document):
+    from panel.models.esm import DataEvent
+
+    child = ESMWithDefaults()
+    messages = []
+    child.on_msg(lambda event: messages.append(event.data))
+    with config.set(embed=True):
+        root = ReactWithChildren(items=[child]).get_root(document)
+    model = root.data.items[0]
+    model.data.value = 9
+    model._trigger_event(DataEvent(model, 'embedded'))
+    assert child.value == 1
+    assert messages == ['embedded']
+
+
+def test_esm_failed_render_finishes_pending_child_links(document):
+    class Broken(ESMWithDefaults):
+        def _get_model(self, *args, **kwargs):
+            raise RuntimeError('cannot render')
+
+    child = ESMWithDefaults()
+    with pytest.raises(RuntimeError, match='cannot render'):
+        ReactWithChildren(items=[child, Broken()]).get_root(document)
+    (model, root), = child._models.values()
+    assert _ESM_SUBSCRIPTIONS.get() is None
+    assert '_pending_subscriptions' not in vars(model.data)
+    model.data.value = 9
+    assert child.value == 9
+
+
+def test_esm_bulk_registration_is_not_shared_between_threads(document):
+    parent = ReactWithChildren()
+    root = parent.get_root(document)
+    barrier = threading.Barrier(2, timeout=5)
+    batches = []
+
+    class Waiting(ESMWithDefaults):
+        def _get_properties(self, doc):
+            batches.append(_ESM_SUBSCRIPTIONS.get())
+            barrier.wait()
+            return super()._get_properties(doc)
+
+    children = [Waiting(), Waiting()]
+    groups = [ReactWithChildren(items=[child]) for child in children]
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda group: group._get_model(document, root, root, None), groups))
+    assert None not in batches
+    assert batches[0] is not batches[1]
+    for child in children:
+        model, _ = child._models[root.ref['id']]
+        assert '_pending_subscriptions' not in vars(model.data)
+        model.data.value = 9
+        assert child.value == 9
+
+
+def test_esm_register_events_override_controls_subscriptions(document):
+    class Quiet(ESMWithDefaults):
+        def _register_events(self, *events, model, doc, comm):
+            super()._register_events('data_event', model=model, doc=doc, comm=comm)
+
+    model = Quiet().get_root(document)
+    assert set(model.subscribed_events) == {'data_event'}
+
+
+def test_esm_leaf_keeps_default_children(document, monkeypatch):
+    leaf = ESMWithDefaults()
+    model_type = leaf._bokeh_model
+    assign = model_type.__setattr__
+
+    def check(self, name, value):
+        assert name != 'children'
+        assign(self, name, value)
+
+    with monkeypatch.context() as m:
+        m.setattr(model_type, '__setattr__', check)
+        model = leaf.get_root(document)
+    assert model.children == []
+    assert ReactWithChildren(items=[]).get_root(document).children == ['items']
+
+
+@pytest.mark.parametrize(('attr', 'default', 'themed'), [('visible', True, False), ('value', 1, 2)])
+def test_esm_default_reads_avoid_missing_theme_lookups(document, monkeypatch, attr, default, themed):
+    root = ESMWithDefaults().get_root(document)
+    model = root.data if attr == 'value' else root
+    missing = []
+    lookup = type(model).__getattr__
+
+    def record(self, name):
+        missing.append(name)
+        return lookup(self, name)
+
+    monkeypatch.setattr(type(model), '__getattr__', record)
+    assert getattr(model, attr) == default
+    assert model.themed_values() is None
+    assert '__themed_values__' not in missing
+
+    model.apply_theme({attr: themed})
+    assert getattr(model, attr) == themed
+    model.unapply_theme()
+    assert getattr(model, attr) == default
+
+
 def test_reactive_esm_get_model_matches_unfiltered_model(document, comm):
     from panel.io.resource_spec import resource_spec
 
@@ -830,7 +1113,6 @@ def test_reactive_esm_get_model_matches_unfiltered_model(document, comm):
     props = esm._get_properties(document)
     props['external_resources'] = resource_spec(ESMWithDefaults)
     full = type(model)(**props)
-    # Events are subscribed to after the model is constructed
     values = {k: v for k, v in model._property_values.items() if k != 'subscribed_events'}
     assert set(values) == set(full._property_values)
     for name, value in values.items():
@@ -887,7 +1169,8 @@ def test_reactive_esm_data_model_drops_default_properties(document, comm, monkey
     esm = ESMWithDataDefaults(count=2, direction='ltr', disabled=False, number=0.5)
     model = esm.get_root(document, comm)
 
-    assert set(kwargs) == {'count', 'esm_constants', 'name'}
+    assert set(kwargs) == {'count', 'name'}
+    assert model.data.esm_constants == {}
     assert model.data.count == 2
 
     # The frontend DataModel is generated from the serialized definition,
@@ -895,9 +1178,17 @@ def test_reactive_esm_data_model_drops_default_properties(document, comm, monkey
     serializer = Serializer()
     modeldef = serializer.encode(ESMWithDataDefaults._data_model)
     defaults = {prop['name']: prop.get('default') for prop in modeldef['properties']}
+    assert defaults['esm_constants'] == serializer.encode({})
     for name in ('direction', 'disabled', 'label', 'items', 'number', 'options'):
         assert defaults[name] == serializer.encode(getattr(esm, name))
         assert getattr(model.data, name) == getattr(esm, name)
+
+
+def test_reactive_esm_data_model_keeps_nonempty_constants(document):
+    class WithConstants(ESMWithDefaults):
+        _constants = {'factor': 2}
+
+    assert WithConstants().get_root(document).data.esm_constants == {'factor': 2}
 
 
 def test_reactive_esm_data_model_respects_subclass_defaults(document, comm, monkeypatch):
