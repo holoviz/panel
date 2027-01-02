@@ -1060,17 +1060,21 @@ export class DataTabulatorView extends HTMLBoxView {
       const local = this.model.pagination === "local"
       this._updating_data = true
       this._updating_page ||= local
-      void this.setData().finally(() => {
+      const table = this.tabulator
+      void this.setData().then(async () => {
         this._updating_data = false
-      }).then(async () => {
+        if (table !== this.tabulator) {
+          return
+        }
         if (local) {
-          try {
-            await this._setLocalPage()
-          } finally {
-            this._updating_page = false
-          }
+          await this._setLocalPage()
         }
         this.postUpdate()
+      }).finally(() => {
+        this._updating_data = false
+        if (local) {
+          this._updating_page = false
+        }
       })
     }
     this._request_resize_redraw()
@@ -1807,7 +1811,8 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   updatePage(pageno: number): void {
-    if (this.model.pagination === "local" && this.model.page !== pageno && !this._updating_page) {
+    // Pages loaded while building, e.g. by a pending page size reset, must not overwrite the model's page.
+    if (this.model.pagination === "local" && this.model.page !== pageno && !this._updating_page && !this._building) {
       this._updating_page = true
       this.model.page = pageno
       this._updating_page = false

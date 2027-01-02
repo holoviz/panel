@@ -6288,18 +6288,25 @@ def test_tabulator_row_change_while_building(page, change):
     assert errors == []
 
 
-@pytest.mark.parametrize('change', ['page_size', 'page_size_remote', 'shrink', 'stream'])
+@pytest.mark.parametrize('change', [
+    'page_size', 'page_size_remote', 'shrink', 'stream', 'page_size_and_page',
+    'page_size_initial_page', 'page_size_and_stream',
+])
 def test_tabulator_pagination_change_while_building(page, change):
     """Changes to the page size, data and page made before Tabulator has built a paginated table are applied once it is."""
-    df = pd.DataFrame({'A': list(range(6)), 'B': list('abcdef')})
+    df = pd.DataFrame({'A': list(range(12)), 'B': list('abcdefghijkl')})
     if change == 'page_size_remote':
-        widget = Tabulator(df, pagination='remote', page_size=2, page_size_options=[2, 4, 6])
+        widget = Tabulator(df.iloc[:6], pagination='remote', page_size=2, page_size_options=[2, 4, 6])
     elif change == 'shrink':
-        widget = Tabulator(df, pagination='local', page_size=2, page=3)
+        widget = Tabulator(df.iloc[:6], pagination='local', page_size=2, page=3)
     elif change == 'stream':
         widget = Tabulator(df.iloc[:4], pagination='local', page_size=2)
-    else:
+    elif change == 'page_size_and_page':
         widget = Tabulator(df, pagination='local', page_size=2)
+    elif change == 'page_size_initial_page':
+        widget = Tabulator(df, pagination='local', page_size=2, page=2)
+    else:
+        widget = Tabulator(df.iloc[:6], pagination='local', page_size=2)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.add_init_script(_HOLD_TABULATOR_BUILD)
@@ -6307,6 +6314,7 @@ def test_tabulator_pagination_change_while_building(page, change):
     serve_component(page, widget)
     wait_until(lambda: page.evaluate('window.__heldTabulators.length') == 1, page)
 
+    expected_page = None
     if change in ('page_size', 'page_size_remote'):
         widget.page_size = 4
         wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.page_size') == 4, page)
@@ -6315,10 +6323,23 @@ def test_tabulator_pagination_change_while_building(page, change):
         widget.value = df.iloc[:2]
         wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.max_page') == 1, page)
         expected = ['0', '1']
-    else:
-        widget.stream(df.iloc[4:], reset_index=False)
+    elif change == 'stream':
+        widget.stream(df.iloc[4:6], reset_index=False)
         wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.source.data.A.length') == 6, page)
-        expected = ['4', '5']
+        expected, expected_page = ['4', '5'], 3
+    elif change == 'page_size_and_stream':
+        widget.page_size = 3
+        widget.stream(df.iloc[6:], reset_index=False, follow=True)
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.source.data.A.length') == 12, page)
+        expected, expected_page = ['9', '10', '11'], 4
+    else:
+        widget.page_size = 3
+        if change == 'page_size_and_page':
+            widget.page = 2
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.page_size') == 3, page)
+        expected, expected_page = ['3', '4', '5'], 2
+    if expected_page is not None:
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.page') == expected_page, page)
     page.evaluate('window.__releaseTabulators()')
 
     wait_for_table(page)
@@ -6327,6 +6348,7 @@ def test_tabulator_pagination_change_while_building(page, change):
     if change == 'page_size_remote':
         expect(page.locator('.tabulator-page-size')).to_have_value('4')
         assert page.evaluate(f'{_TABULATOR_MODEL}.page_size') == 4
-    elif change == 'stream':
-        assert widget.page == 3
+    if expected_page is not None:
+        assert widget.page == expected_page
+        assert page.evaluate(f'{_TABULATOR_MODEL}.page') == expected_page
     assert errors == []
