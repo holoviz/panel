@@ -8,6 +8,7 @@ import threading
 import weakref
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -1055,6 +1056,79 @@ def test_esm_bulk_registration_is_not_shared_between_threads(document):
         assert '_pending_subscriptions' not in vars(model.data)
         model.data.value = 9
         assert child.value == 9
+
+
+def test_esm_rendered_later_in_a_copied_context_is_registered(document):
+    contexts = []
+
+    class Copying(ESMWithDefaults):
+        def _get_properties(self, doc):
+            contexts.append(copy_context())
+            return super()._get_properties(doc)
+
+    root = ReactWithChildren(items=[Copying()]).get_root(document)
+    late = ESMWithDefaults()
+    model = contexts[0].run(late._get_model, document, root, root, None)
+    assert '_pending_subscriptions' not in vars(model.data)
+    model.data.value = 9
+    assert late.value == 9
+
+
+def test_esm_rendered_by_a_worker_in_a_copied_context_has_its_own_batch(document):
+    batches = []
+
+    class Recording(ESMWithDefaults):
+        def _get_properties(self, doc):
+            batches.append(_ESM_SUBSCRIPTIONS.get())
+            return super()._get_properties(doc)
+
+    class Offloading(ESMWithDefaults):
+        def _get_model(self, doc, root=None, parent=None, comm=None):
+            group = ReactWithChildren(items=[Recording()])
+            with ThreadPoolExecutor(1) as pool:
+                pool.submit(copy_context().run, group._get_model, doc, root, root, comm).result()
+            return super()._get_model(doc, root, parent, comm)
+
+    ReactWithChildren(items=[Recording(), Offloading()]).get_root(document)
+    assert None not in batches
+    assert batches[0] is not batches[1]
+
+
+def test_esm_pending_callbacks_wait_for_another_thread_to_register(document):
+    child = ESMWithDefaults()
+    registering, read = threading.Event(), threading.Event()
+    results = []
+
+    class Reader(ESMWithDefaults):
+        def _get_model(self, *args, **kwargs):
+            (model, _), = child._models.values()
+            batch = vars(model.data)['_pending_subscriptions']
+            groups = batch.groups
+
+            class Slow(type(groups)):
+                def items(self):
+                    registering.set()
+                    read.wait(0.2)
+                    return super().items()
+
+            batch.groups = Slow(list, groups)
+
+            def lookup():
+                registering.wait(5)
+                try:
+                    results.append(len(model.data._callbacks))
+                except Exception as e:
+                    results.append(e)
+                read.set()
+
+            thread = threading.Thread(target=lookup)
+            thread.start()
+            batch.register()
+            thread.join()
+            return super()._get_model(*args, **kwargs)
+
+    ReactWithChildren(items=[child, Reader()]).get_root(document)
+    assert results and isinstance(results[0], int) and results[0] > 0
 
 
 def test_esm_register_events_override_controls_subscriptions(document):

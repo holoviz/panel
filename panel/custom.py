@@ -9,6 +9,7 @@ import os
 import pathlib
 import sys
 import textwrap
+import threading
 import typing as t
 
 from abc import abstractmethod
@@ -216,27 +217,39 @@ class _ESMSubscriptions:
         self.doc = doc
         self.root = root
         self.comm = comm
+        # Tasks and threads started during a render inherit its batch, but must not add to it.
+        self.thread: int | None = threading.get_ident()
+        self.lock = threading.RLock()
         self.groups: defaultdict[tuple[str, ...], list[tuple[t.Any, ...]]] = defaultdict(list)
 
     def add(self, component, model, data, properties):
-        # Unshadow the non-data descriptors until the batch is registered.
-        callbacks = data.__dict__.pop('_callbacks')
-        events = model.__dict__.pop('_event_callbacks')
-        model.__dict__['_pending_subscriptions'] = data.__dict__['_pending_subscriptions'] = self
-        self.groups[properties].append((component, model, data, callbacks, events))
+        with self.lock:
+            model.__dict__['_pending_subscriptions'] = data.__dict__['_pending_subscriptions'] = self
+            # Unshadow the non-data descriptors until the batch is registered.
+            callbacks = data.__dict__.pop('_callbacks')
+            events = model.__dict__.pop('_event_callbacks')
+            self.groups[properties].append((component, model, data, callbacks, events))
+
+    def close(self):
+        self.thread = None
+        self.register()
 
     def register(self):
+        with self.lock:
+            self._register()
+
+    def _register(self):
         doc, ref, comm = self.doc, self.root.id, self.comm
         groups, self.groups = self.groups, defaultdict(list)
         pending = []
         # Restore every registry before anything can fail or look one up.
         for properties, group in groups.items():
             for component, model, data, callbacks, events in group:
-                model.__dict__.pop('_pending_subscriptions', None)
-                data.__dict__.pop('_pending_subscriptions', None)
                 # Cleanup or an extension may have replaced either registry during render.
                 linked = data.__dict__.setdefault('_callbacks', callbacks) is callbacks
                 subscribed = model.__dict__.setdefault('_event_callbacks', events) is events
+                model.__dict__.pop('_pending_subscriptions', None)
+                data.__dict__.pop('_pending_subscriptions', None)
                 pending.append((component, properties if linked else (), callbacks, events if subscribed else None))
         for component, properties, callbacks, events in pending:
             if properties:
@@ -869,7 +882,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         root = root or model
         subscriptions = _ESM_SUBSCRIPTIONS.get()
         token = None
-        if subscriptions is None or subscriptions.root is not root:
+        if subscriptions is None or subscriptions.root is not root or subscriptions.thread != threading.get_ident():
             subscriptions = _ESMSubscriptions(doc, root, comm)
             token = _ESM_SUBSCRIPTIONS.set(subscriptions)
         try:
@@ -897,7 +910,7 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         finally:
             if token is not None:
                 _ESM_SUBSCRIPTIONS.reset(token)
-                subscriptions.register()
+                subscriptions.close()
         self._setup_autoreload()
         return model
 

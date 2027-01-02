@@ -48,10 +48,13 @@ class _PendingCallbacks:
         if obj is None:
             return self
         batch = obj.__dict__.get('_pending_subscriptions')
-        if batch is None:
-            raise AttributeError(self.name)
-        batch.register()
-        return obj.__dict__[self.name]
+        if batch is not None:
+            batch.register()
+        # Another thread may have registered the batch since the lookup started.
+        try:
+            return obj.__dict__[self.name]
+        except KeyError:
+            raise AttributeError(self.name) from None
 
 
 class ReactiveESM(HTMLBox):
