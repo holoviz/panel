@@ -512,6 +512,22 @@ def test_hosted_component_sizes_itself_after_layout(page):
     expect(box).to_have_css('height', '222px')
 
 
+def test_hosted_unscoped_styles_stay_local(page):
+    imported = '@import url("data:text/css,b%7Boutline%3A6px%20solid%20red%7D");'
+    embedded = HTML('<style>b { border: 8px solid red }</style><b>embedded</b>')
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[
+            embedded, HTML('<b>importing</b>', stylesheets=[imported]), HTML('<b>neighbour</b>'),
+        ]))
+    expect(page.get_by_text('embedded')).to_have_css('border-top-width', '8px')
+    expect(page.get_by_text('importing')).to_have_css('outline-width', '6px')
+    neighbour = page.get_by_text('neighbour')
+    expect(neighbour).to_have_css('border-top-width', '0px')
+    expect(neighbour).to_have_css('outline-style', 'none')
+    embedded.object = '<b>plain</b>'
+    expect(page.get_by_text('plain')).to_have_css('border-top-width', '0px')
+
+
 def test_hosted_markup_decorations(page):
     code = Markdown('''```python
 x = 1

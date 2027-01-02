@@ -3,6 +3,7 @@ import {Column} from "@bokehjs/models/layouts/column"
 import {Row} from "@bokehjs/models/layouts/row"
 import {build_view} from "@bokehjs/core/build_views"
 import {is_equal} from "@bokehjs/core/util/eq"
+import {InlineStyleSheet} from "@bokehjs/models/dom/stylesheets"
 import type {LayoutDOM} from "@bokehjs/models/layouts/layout_dom"
 import type {UIElementView} from "@bokehjs/models/ui/ui_element"
 
@@ -190,6 +191,12 @@ class ComponentTarget implements ProxyTarget {
     this._lifecycle_handlers.forEach(handlers => handlers.splice(0))
     this.model.disconnect_watchers(this)
   }
+}
+
+// Imported rules and styles embedded in markup cannot be scoped to one box.
+function needs_shadow_root(model: LayoutDOM): boolean {
+  return model instanceof HTML && /(?:<|&lt;)(?:style|link)\b/i.test(model.text) ||
+    model.stylesheets.some(sheet => /@import\b/i.test(sheet instanceof InlineStyleSheet ? sheet.css : typeof sheet === "string" ? sheet : ""))
 }
 
 function when_connected(el: HTMLElement, host: Host, run: () => () => void): () => void {
@@ -575,6 +582,7 @@ export class HostRenderer {
       if (pending || (adapted && model.compile_error == null &&
           (model.resolved_module == null || (settled?.compiled === compiled && settled.failed)))) { return null }
       if (settled?.compiled === compiled && settled.error != null) { return create(Island, props) }
+      if (needs_shadow_root(model)) { return create(Island, props) }
       if (native(model)) { return create(Native, props) }
       if (!adapted || !model.resolved_module) { return create(Island, props) }
       if (model instanceof ReactComponent) {
