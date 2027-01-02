@@ -703,7 +703,9 @@ class Design(param.Parameterized, ResourceComponent):
         with doc.models.freeze():
             self._reapply(viewable, root, isolated=isolated, cache=cache)
             if self.theme and self.theme.bokeh_theme and doc:
-                doc.theme = self.theme.bokeh_theme
+                from ..pane.plot import Bokeh
+                if not any(p.theme for p in viewable.select(Bokeh)):
+                    doc.theme = self.theme.bokeh_theme
 
     def apply_bokeh_theme_to_model(self, model: Model, theme_override=None):
         """
