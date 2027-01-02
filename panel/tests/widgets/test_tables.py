@@ -94,6 +94,17 @@ def test_dataframe_widget(dataframe, document, comm):
     assert isinstance(float_col.editor, NumberEditor)
 
 
+@pytest.mark.parametrize('rollover', [None, 2])
+def test_dataframe_stream_appends_once(document, comm, rollover):
+    table = DataFrame(pd.DataFrame({'x': [1, 2]}))
+    model = table.get_root(document, comm)
+
+    table.stream(pd.DataFrame({'x': [3]}), rollover=rollover)
+
+    assert list(model.source.data['x']) == ([1, 2, 3] if rollover is None else [2, 3])
+    assert list(model.source.data['index']) == list(table.value.index)
+
+
 def test_dataframe_widget_no_show_index(dataframe, document, comm):
     table = DataFrame(dataframe, show_index=False)
 
@@ -1881,6 +1892,28 @@ def test_tabulator_frozen_cols(document, comm):
     ]
 
 
+@pytest.mark.parametrize('columns, frozen_columns, expected, frozen', [
+    (['A', 'B'], [0], ['index', 'A', 'B'], ['index']),
+    (['A', 'B'], [1], ['A', 'index', 'B'], ['A']),
+    (['A', 'B'], [-1], ['B', 'index', 'A'], ['B']),
+    (['A', 'B'], [0, 2], ['index', 'B', 'A'], ['index', 'B']),
+    (['A', 'B'], {1: 'left'}, ['A', 'index', 'B'], ['A']),
+    (['A', 'B'], {0: 'right'}, ['A', 'B', 'index'], ['index']),
+    (['A', 'B'], {'A': None}, ['index', 'A', 'B'], []),
+    # Integers which are a column name are not treated as a position
+    ([0, 1], [1], ['1', 'index', '0'], ['1']),
+])
+def test_tabulator_frozen_cols_by_position(columns, frozen_columns, expected, frozen, document, comm):
+    df = pd.DataFrame([[1, 2], [3, 4]], columns=columns)
+    table = Tabulator(df, frozen_columns=frozen_columns)
+
+    model = table.get_root(document, comm)
+
+    config = model.configuration['columns']
+    assert [col['field'] for col in config] == expected
+    assert [col['field'] for col in config if col.get('frozen')] == frozen
+
+
 def test_tabulator_movable_columns(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(df, movable_columns=True)
@@ -1905,6 +1938,20 @@ def test_tabulator_frozen_rows(document, comm):
     table.frozen_rows = [1, -2]
 
     assert model.frozen_rows == [1, 3]
+
+
+def test_tabulator_change_selectable(document, comm):
+    table = Tabulator(makeMixedDataFrame(), selectable_rows=lambda df: [1])
+    model = table.get_root(document, comm)
+
+    table.selectable = False
+    assert model.select_mode is False
+    assert model.configuration['selectable'] is False
+
+    table.selectable = 'checkbox-single'
+    assert model.select_mode == 'checkbox'
+    assert model.configuration['columns'][0]['formatter'] == 'rowSelection'
+    assert model.selectable_rows == [1]
 
 
 def test_tabulator_selectable_rows(document, comm):
@@ -4567,6 +4614,27 @@ def test_tabulator_cell_click_event():
             table._process_event(event)
             assert values[-1] == (col, row, data[col].iloc[row])
 
+@pytest.mark.parametrize('pagination', [None, 'remote'])
+def test_tabulator_events_row_position_and_index_label(pagination):
+    df = pd.DataFrame({'A': [10, 30, 20, 40]}, index=[3, 2, 1, 0])
+    table = Tabulator(
+        df, pagination=pagination, page_size=2, sorters=[{'field': 'A', 'dir': 'desc'}]
+    )
+    table.add_filter((10, 30), 'A')
+
+    clicks, edits = [], []
+    table.on_click(clicks.append)
+    table.on_edit(edits.append)
+
+    # Remote pagination sorts in Python, otherwise rows arrive in the original order
+    row = 1 if pagination else 2
+    table._process_event(CellClickEvent(model=None, column='A', row=row))
+    table._process_event(TableEditEvent(model=None, column='A', row=row, value=20, old=21))
+
+    for event in (clicks[0], edits[0]):
+        assert (event.row, event.index, event.value) == (2, 1, 20)
+        assert df.iloc[event.row].equals(df.loc[event.index])
+
 def test_server_cell_click_async_event():
     df = makeMixedDataFrame()
     table = Tabulator(df)
@@ -5460,6 +5528,54 @@ def test_tabulator_cell_styles_accepts_nested_styles(document, comm):
         0: {'a': [('color', 'red')], 'b': [('color', 'red')]},
         1: {'a': [('color', 'blue')], 'b': [('color', 'blue')]},
     }
+
+
+@pytest.mark.parametrize(('param', 'value', 'key'), [
+    ('header_align', 'center', 'headerHozAlign'),
+    ('header_tooltips', 'First column', 'headerTooltip'),
+    ('title_formatters', 'html', 'titleFormatter'),
+])
+def test_tabulator_update_header(document, comm, param, value, key):
+    table = Tabulator(pd.DataFrame({'x': ['a']}), show_index=False)
+    model = table.get_root(document, comm)
+
+    setattr(table, param, {'x': value})
+    assert model.configuration['columns'][0][key] == value
+    setattr(table, param, {})
+    assert key not in model.configuration['columns'][0]
+
+
+def test_tabulator_update_text_align(document, comm):
+    table = Tabulator(pd.DataFrame({'x': [1]}), show_index=False)
+    model = table.get_root(document, comm)
+
+    table.text_align = 'center'
+    column = model.configuration['columns'][0]
+    assert column['hozAlign'] == column['headerHozAlign'] == 'center'
+    assert model.columns[0].formatter['text_align'] == {'value': 'center'}
+
+
+def test_tabulator_update_indexes(document, comm):
+    table = Tabulator(pd.DataFrame({'x': [1]}))
+    model = table.get_root(document, comm)
+
+    table.show_index = False
+    assert model.indexes == []
+    table.show_index = True
+    assert model.indexes == ['index']
+    table.value = table.value.rename_axis('id')
+    assert model.indexes == ['id']
+
+
+def test_tabulator_update_expand_column(document, comm):
+    table = Tabulator(pd.DataFrame({'x': [1]}))
+    model = table.get_root(document, comm)
+    columns = model.configuration['columns']
+
+    table.row_content = str
+    assert model.configuration['columns'] == [{'formatter': 'expand'}, *columns]
+    table.row_content = None
+    assert model.configuration['columns'] == columns
 
 
 def test_tabulator_header_align_follows_column_alignment(document, comm):

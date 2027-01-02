@@ -254,6 +254,24 @@ function transformCdsToBinary(cds, spec) {
   return {length: length ?? spec.length ?? 0, attributes}
 }
 
+// deck.gl uploads a texture whenever the image is a new object, so unchanged
+// pixels have to map to the same one.
+const IMAGES = new WeakMap()
+
+function transformCdsToImage(cds) {
+  // get_array would copy the pixels to a plain array without a shape.
+  const raw = cds.get_column("image")
+  let image = IMAGES.get(raw)
+  if (image == null) {
+    const [height, width] = raw.shape
+    // deck.gl 9.4 can't size mipmaps for a plain {data, width, height} object.
+    const pixels = new Uint8ClampedArray(raw.buffer, raw.byteOffset, raw.length)
+    image = new ImageData(pixels, width, height)
+    IMAGES.set(raw, image)
+  }
+  return image
+}
+
 function transformCdsToRecords(cds) {
   if (!cds) {
     return []
@@ -684,7 +702,7 @@ export function render({model, view, el}) {
 
   function resolveLayers() {
     const sources = model.data_sources || []
-    const binaryDataByIndex = new Map()
+    const binaryPropsByIndex = new Map()
     const layers = (model.layers || []).map((layer, index) => {
       if (typeof layer.data === "number" && sources[layer.data]) {
         return {...layer, data: transformCdsToRecords(sources[layer.data])}
@@ -697,16 +715,20 @@ export function render({model, view, el}) {
       ) {
         // Attach binary {length, attributes} after JSONConverter.convert() because
         // JSONConverter recursively clones plain data objects and strips TypedArrays.
-        binaryDataByIndex.set(index, transformCdsToBinary(sources[layer.data.source], layer.data))
+        binaryPropsByIndex.set(index, {data: transformCdsToBinary(sources[layer.data.source], layer.data)})
         return {...layer, data: []}
+      }
+      if (layer.image?.__panel_deckgl_image__ && sources[layer.image.source]) {
+        binaryPropsByIndex.set(index, {image: transformCdsToImage(sources[layer.image.source])})
+        return {...layer, image: null}
       }
       return {...layer}
     })
-    return {layers, binaryDataByIndex}
+    return {layers, binaryPropsByIndex}
   }
 
   function convertSpec(initialViewState = model.initialViewState) {
-    const {layers, binaryDataByIndex} = resolveLayers()
+    const {layers, binaryPropsByIndex} = resolveLayers()
     const props = jsonConverter.convert({
       ...(model.spec || {}),
       layers,
@@ -716,11 +738,11 @@ export function render({model, view, el}) {
       onHover: hoverCb,
     })
     props.userData = {...props.userData, panelChannel}
-    if (binaryDataByIndex.size > 0 && Array.isArray(props.layers)) {
+    if (binaryPropsByIndex.size > 0 && Array.isArray(props.layers)) {
       props.layers = props.layers.map((layer, index) => {
-        const binaryData = binaryDataByIndex.get(index)
-        return binaryData != null && typeof layer?.clone === "function"
-          ? layer.clone({data: binaryData})
+        const binaryProps = binaryPropsByIndex.get(index)
+        return binaryProps != null && typeof layer?.clone === "function"
+          ? layer.clone(binaryProps)
           : layer
       })
     }

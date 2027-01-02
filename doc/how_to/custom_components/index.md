@@ -83,6 +83,13 @@ How to specify external dependencies for ESM components and compile them into JS
 How to add both JS and Python based callbacks to ESM components.
 :::
 
+:::{grid-item-card} {octicon}`columns;2.5em;sd-mr-1 sd-animate-grow50` Use the Component Host
+:link: esm/component_host
+:link-type: doc
+
+How to lay out children, place overlays and listen for events without accessing the view.
+:::
+
 :::{grid-item-card} {octicon}`image;2.5em;sd-mr-1 sd-animate-grow50` Panes
 :link: esm/custom_panes
 :link-type: doc
@@ -158,6 +165,7 @@ Build custom components wrapping Material UI using `ReactComponent`.
 
 esm/build
 esm/callbacks
+esm/component_host
 esm/custom_panes
 esm/custom_widgets
 esm/custom_layout

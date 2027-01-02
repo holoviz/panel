@@ -9,7 +9,7 @@ from panel.io.state import state
 from panel.layout import Column
 from panel.pane import Markdown
 from panel.template import BootstrapTemplate
-from panel.tests.util import serve_component
+from panel.tests.util import serve_component, wait_until
 from panel.widgets import Button
 
 pytestmark = pytest.mark.ui
@@ -150,3 +150,84 @@ def test_onload_notification(page):
     expect(page.locator('.notyf__message')).to_have_count(2)
     expect(page.locator('.notyf__message').nth(0)).to_have_text("Warning")
     expect(page.locator('.notyf__message').nth(1)).to_have_text("Info")
+
+
+def test_notifications_overlapping_independent_expiry(page):
+    notifications = None
+
+    def callback(event):
+        state.notifications.info('Short', duration=1500)
+        state.notifications.error('Persistent', duration=0)
+
+    def app():
+        nonlocal notifications
+        config.notifications = True
+        notifications = state.notifications
+        button = Button(label='Notify')
+        button.on_click(callback)
+        return button
+
+    serve_component(page, app)
+
+    page.click('.bk-btn')
+
+    expect(page.locator('.notyf__message')).to_have_text(['Short', 'Persistent'])
+
+    # After the short notification expires, the persistent one must remain
+    # visible and the expired one must be removed from Python state.
+    expect(page.locator('.notyf__message')).to_have_text(['Persistent'])
+    assert page.evaluate('() => typeof window.notification') == 'undefined'
+    wait_until(lambda: [n.message for n in notifications.notifications] == ['Persistent'], page)
+
+
+def test_notifications_dismiss_earlier_keeps_newer(page):
+    notifications = None
+    messages = ['First', 'Second']
+
+    def callback(event):
+        state.notifications.info(messages.pop(0), duration=0)
+
+    def app():
+        nonlocal notifications
+        config.notifications = True
+        notifications = state.notifications
+        button = Button(label='Notify')
+        button.on_click(callback)
+        return button
+
+    serve_component(page, app)
+
+    page.click('.bk-btn')
+    expect(page.locator('.notyf__message')).to_have_text(['First'])
+
+    page.click('.bk-btn')
+    expect(page.locator('.notyf__message')).to_have_text(['First', 'Second'])
+    page.locator('.notyf__dismiss-btn').first.click()
+
+    expect(page.locator('.notyf__message')).to_have_text(['Second'])
+    wait_until(lambda: [n.message for n in notifications.notifications] == ['Second'], page)
+
+
+def test_notifications_cleared_stays_cleared_on_position_change(page):
+    handles = []
+
+    def app():
+        config.notifications = True
+        area = state.notifications
+        send = Button(label='Send', on_click=lambda _: handles.append(area.info('Cleared', duration=1500)))
+        clear = Button(label='Clear', on_click=lambda _: area.clear())
+        move = Button(label='Move', on_click=lambda _: area.param.update(position='top-left'))
+        return Column(send, clear, move)
+
+    serve_component(page, app)
+
+    page.get_by_role('button', name='Send').click()
+    expect(page.locator('.notyf__message')).to_have_text(['Cleared'])
+    page.get_by_role('button', name='Clear').click()
+    expect(page.locator('.notyf__message')).to_have_count(0)
+    wait_until(lambda: handles[0]._destroyed, page)
+
+    # Changing the position creates a new toaster and renders again
+    page.get_by_role('button', name='Move').click()
+    expect(page.locator('.notyf')).to_have_count(2)
+    expect(page.locator('.notyf__message')).to_have_count(0)

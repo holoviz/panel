@@ -6,6 +6,11 @@ import {to_string} from "@bokehjs/core/util/pretty"
 export class DiscretePlayerView extends PlayerView {
   declare model: DiscretePlayer
 
+  override connect_signals(): void {
+    super.connect_signals()
+    this.on_change(this.model.properties.options, () => this.update_title_and_value())
+  }
+
   override append_value_to_title_el(): void {
     let label = this.model.options[this.model.value]
     if (typeof label !== "string") {

@@ -2087,6 +2087,29 @@ def test_jsoninit_instance_from_env_var():
     assert test.a == 2
     del os.environ['PARAM_JSON_INIT']
 
+
+def test_jsoninit_json_file_utf8(tmp_path):
+    json_file = tmp_path / 'init.json'
+    json_file.write_text('{"a": "café"}', encoding='utf-8')
+
+    class Test(param.Parameterized):
+        a = param.String()
+
+    test = Test()
+    JSONInit(json_file=str(json_file))(test)
+
+    assert test.a == 'café'
+
+
+def test_jsoninit_missing_json_file_does_not_raise(tmp_path):
+    class Test(param.Parameterized):
+        a = param.Integer(default=0)
+
+    test = Test()
+    JSONInit(json_file=str(tmp_path / 'missing.json'))(test)
+
+    assert test.a == 0
+
 def test_change_object_and_keep_parameters():
     """Test that https://github.com/holoviz/panel/issues/1581 is solved"""
     # Given
@@ -2224,6 +2247,131 @@ def test_rerender_widget_links_step_of_new_widget():
 
     test.param.num.step = 0.5
     assert p._widgets['num'].step == 0.5
+
+
+def _callbacks_for(pane, owner):
+    return [
+        cb for cb in pane._internal_callbacks
+        if (cb.cls if cb.inst is None else cb.inst) is owner
+    ]
+
+
+def test_update_widgets_unwatches_replaced_object():
+    import gc
+    import weakref
+
+    class Model(param.Parameterized):
+        x = param.Integer(default=1, bounds=(0, 10))
+
+    class Other(param.Parameterized):
+        y = param.String(default='a')
+
+    class StrModel(param.Parameterized):
+        x = param.String(default='hello')
+
+    a1, a2 = Model(x=1), Model(x=2)
+    a1_ref = weakref.ref(a1)
+    pane = Param(a1)
+    w1 = pane._widgets['x']
+    assert _callbacks_for(pane, a1)
+    assert _callbacks_for(pane, w1)
+
+    pane.object = a2
+    assert _callbacks_for(pane, a1) == []
+    assert _callbacks_for(pane, w1) == []
+    assert _callbacks_for(pane, a2)
+
+    a1.x = 9
+    a1.param.x.label = 'STALE'
+    assert pane._widgets['x'].value == 2
+    assert a2.x == 2
+    assert pane._widgets['x'].label == 'X'
+
+    a2.x = 7
+    assert pane._widgets['x'].value == 7
+    pane._widgets['x'].value = 3
+    assert a2.x == 3
+
+    del a1
+    gc.collect()
+    assert a1_ref() is None
+
+    # Switching to a class with different parameters takes the two-step update path
+    other = Other()
+    pane.object = other
+    assert _callbacks_for(pane, a2) == []
+    assert _callbacks_for(pane, other)
+
+    # Setting object to None removes all object and widget watchers
+    pane.object = None
+    assert _callbacks_for(pane, other) == []
+    assert pane._widget_callbacks == []
+    assert all(cb.inst is pane for cb in pane._internal_callbacks)
+
+    # Replacing incompatible parameter types must not crash on old object mutation
+    old_str = StrModel()
+    type_pane = Param(old_str)
+    type_pane.object = Model(x=2)
+    assert _callbacks_for(type_pane, old_str) == []
+    old_str.x = 'not-an-int'
+    assert type_pane._widgets['x'].value == 2
+
+
+def test_update_widgets_unwatches_replaced_class():
+    class ClsA(param.Parameterized):
+        x = param.Integer(default=1, bounds=(0, 10))
+
+    class ClsB(param.Parameterized):
+        x = param.Integer(default=2, bounds=(0, 10))
+
+    pane = Param(ClsA)
+    assert _callbacks_for(pane, ClsA)
+
+    pane.object = ClsB
+    assert _callbacks_for(pane, ClsA) == []
+    assert _callbacks_for(pane, ClsB)
+
+    ClsA.x = 8
+    assert pane._widgets['x'].value == 2
+    assert ClsB.x == 2
+
+
+def test_update_widgets_does_not_accumulate_or_leak_hidden_and_subobject_watchers():
+    class Sub(param.Parameterized):
+        s = param.Integer(default=1)
+
+    class Parent(param.Parameterized):
+        hidden = param.Integer(default=1, precedence=-1)
+        visible = param.Integer(default=2, bounds=(0, 10))
+        sub = param.Parameter(default=Sub())
+
+    parent = Parent()
+    pane = Param(parent, display_threshold=0)
+    n_callbacks = len(pane._internal_callbacks)
+    n_obj_callbacks = len(_callbacks_for(pane, parent))
+    hidden_w = pane._widgets['hidden']
+    sub_row = pane._widgets['sub']
+    assert _callbacks_for(pane, hidden_w)
+    assert _callbacks_for(pane, sub_row[0])
+    assert _callbacks_for(pane, sub_row[1])
+
+    for flag in (False, True, False):
+        pane.show_labels = flag
+
+    assert len(pane._internal_callbacks) == n_callbacks
+    assert len(_callbacks_for(pane, parent)) == n_obj_callbacks
+    assert _callbacks_for(pane, hidden_w) == []
+    assert _callbacks_for(pane, sub_row[0]) == []
+    assert _callbacks_for(pane, sub_row[1]) == []
+
+    # _rerender_widget keeps _widget_callbacks in sync for subsequent _update_widgets calls
+    parent.param.visible.bounds = (0, None)
+    assert isinstance(pane._widgets['visible'], IntInput)
+    rebuilt_visible = pane._widgets['visible']
+    pane.object = None
+    assert _callbacks_for(pane, parent) == []
+    assert _callbacks_for(pane, rebuilt_visible) == []
+    assert pane._widget_callbacks == []
 
 
 def test_numberinput_bounds():
@@ -2377,6 +2525,21 @@ def test_paramfunction_bare_lazy_no_warning(caplog):
 
     for log_record in caplog.records:
         assert "The function 'foo' does not have any dependencies and will never update" not in log_record.message
+
+
+def test_panel_lazy_evaluates_when_rendered(document, comm):
+    calls = []
+
+    def view():
+        calls.append('view')
+        return 'bar'
+
+    tabs = Tabs(('A', 'foo'), ('B', panel(view, lazy=True)), dynamic=True)
+    tabs.get_root(document, comm)
+    assert calls == []
+
+    tabs.active = 1
+    assert calls == ['view']
 
 
 def test_param_editablefloatslider_with_bounds():

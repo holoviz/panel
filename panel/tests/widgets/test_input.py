@@ -554,6 +554,22 @@ def test_static_text_repr(document, comm):
     assert widget.text == '<b>Text:</b>: &lt;class &#x27;panel.widgets.input.StaticText&#x27;&gt;'
 
 
+def test_static_text_label_update(document, comm):
+    text = StaticText(value='xyz', label='A')
+    widget = text.get_root(document, comm=comm)
+    assert widget.text == '<b>A</b>: xyz'
+
+    text.label = 'B'
+    assert widget.text == '<b>B</b>: xyz'
+
+    text.label = ''
+    assert widget.text == 'xyz'
+
+    text.value = None
+    text.label = 'C'
+    assert widget.text == '<b>C</b>: '
+
+
 
 def test_text_input(document, comm):
 
@@ -780,6 +796,26 @@ def test_datetime_input_one_sided_bounds(bounds, value, message):
         DatetimeInput(value=value, **bounds)
 
 
+def test_datetime_input_format_updates_text(document, comm):
+    dt_input = DatetimeInput(value=datetime(2018, 1, 2))
+    widget = dt_input.get_root(document, comm=comm)
+
+    dt_input.format = '%d/%m/%Y'
+
+    assert widget.value == '02/01/2018'
+    assert dt_input.value == datetime(2018, 1, 2)
+
+
+def test_datetime_input_format_updates_text_without_value(document, comm):
+    dt_input = DatetimeInput()
+    widget = dt_input.get_root(document, comm=comm)
+
+    dt_input.format = '%d/%m/%Y'
+
+    assert widget.value == ''
+    assert dt_input.value is None
+
+
 def test_datetime_range_input(document, comm):
     dt_input = DatetimeRangeInput(
         value=(datetime(2018, 1, 1), datetime(2018, 1, 3)),
@@ -822,6 +858,9 @@ def test_datetime_range_input(document, comm):
     dt_input._start._process_events({'value': '2018-01-01 00:00:00'})
     assert dt_input.value == (datetime(2018, 1, 1), datetime(2018, 1, 3))
     assert label.text == '<b>Datetime</b>: '
+
+    dt_input.label = 'Updated'
+    assert label.text == '<b>Updated</b>: '
 
 
 @pytest.mark.parametrize('bounds', [

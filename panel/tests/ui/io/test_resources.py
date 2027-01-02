@@ -3,6 +3,8 @@ import pathlib
 import param
 import pytest
 
+from bokeh.embed.bundle import URL
+
 try:
     from playwright.sync_api import expect
 
@@ -11,6 +13,8 @@ except ImportError:
     pytestmark = pytest.mark.skip("playwright not available")
 
 from panel.config import panel_extension as extension
+from panel.io.notebook import _autoload_js
+from panel.io.resources import Bundle
 from panel.layout import FloatPanel, GridStack
 from panel.pane import Markdown, Vizzu
 from panel.tests.util import _STYLESHEETS_SETTLED, serve_component, wait_until
@@ -123,6 +127,36 @@ def test_font_awesome_glyph_offline(page):
     )
     expect(page.locator('.fa-check')).to_be_visible()
     assert page.evaluate("async () => [...await document.fonts.ready].some(font => font.status === 'loaded')")
+
+
+def test_lab_widget_waits_for_bootstrap_before_view_creation(page):
+    url = 'https://example.org/bokeh.js'
+    requests = []
+    page.route(url, lambda route: requests.append(route))
+    page.evaluate("""() => {
+      class BokehModel { static serializers = {} }
+      class BokehView {
+        constructor() { window.Bokeh.require('protocol/receiver') }
+      }
+      window.widget = {BokehModel, BokehView}
+      window._JUPYTERLAB = {'@bokeh/jupyter_bokeh': {get: async () => () => widget}}
+    }""")
+    page.add_script_tag(content=_autoload_js(
+        bundle=Bundle(js_files=[URL(url)]), configs=[], requirements=[], exports={},
+        error_id='error', skip_imports={}, require_skip=[], ipywidget=False,
+    ))
+    wait_until(lambda: bool(requests), page)
+    page.evaluate("""() => {
+      const {BokehModel, BokehView} = widget
+      const serializer = BokehModel.serializers.render_bundle
+      const bundle = serializer ? serializer.deserialize('bundle') : 'bundle'
+      window.result = Promise.resolve(bundle).then(value => {
+        new BokehView()
+        return value
+      }).catch(error => error.message)
+    }""")
+    requests[0].fulfill(content_type='application/javascript', body='window.Bokeh = {require() {}}')
+    assert page.evaluate('window.result') == 'bundle'
 
 
 def test_saved_inline_tabulator_renders_without_network(page, tmp_path):

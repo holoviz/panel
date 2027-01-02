@@ -1,3 +1,5 @@
+import pytest
+
 from panel.config import config
 from panel.models import Player as BkPlayer
 from panel.widgets import DiscretePlayer, Player
@@ -24,6 +26,50 @@ def test_discrete_player(document, comm):
     assert widget.value == 3
 
 
+@pytest.mark.parametrize('options', [[], {}])
+def test_discrete_player_clear_options(options, document, comm):
+    player = DiscretePlayer(options=['a', 'b'], value='b')
+    model = player.get_root(document, comm=comm)
+
+    player.options = options
+
+    assert player.value is None
+    assert player.value_throttled is None
+    assert model.options == []
+    assert model.end == -1
+    assert model.value == model.value_throttled == 0
+
+    player.options = ['c']
+    assert player.value == player.value_throttled == 'c'
+
+
+@pytest.mark.parametrize('updates', [
+    {'options': [], 'value': 'a'},
+    {'value': 'a', 'options': []},
+], ids=['options-first', 'value-first'])
+def test_discrete_player_clear_options_with_value(updates, document, comm):
+    player = DiscretePlayer(options=['a', 'b'], value='b')
+    model = player.get_root(document, comm=comm)
+
+    player.param.update(**updates)
+
+    assert player.value is None
+    assert player.value_throttled is None
+    assert model.value == model.value_throttled == 0
+
+
+def test_discrete_player_clear_during_drag():
+    player = DiscretePlayer(options=['a', None], value='a')
+    player._process_events({'value': 1})
+    assert player.value is None
+    assert player.value_throttled == 'a'
+
+    player.options = []
+    player._process_events({'value_throttled': -1})
+    assert player.value is None
+    assert player.value_throttled is None
+
+
 def test_discrete_player_throttled():
     player = DiscretePlayer(options=['A', 'B', 'C'], value='A')
     with config.set(throttled=True):
@@ -32,6 +78,24 @@ def test_discrete_player_throttled():
 
         player._process_events({'value_throttled': 2})
         assert player.value == player.value_throttled == 'C'
+
+
+@pytest.mark.parametrize('widget', [Player, DiscretePlayer])
+def test_player_change_visible_loop_options(widget, document, comm):
+    player = widget()
+    model = player.get_root(document, comm=comm)
+
+    player.visible_loop_options = ['reflect', 'loop']
+    assert player.loop_policy == model.loop_policy == 'reflect'
+
+    player.visible_loop_options = ['loop', 'reflect']
+    assert player.loop_policy == model.loop_policy == 'reflect'
+
+    player.visible_loop_options = []
+    assert player.loop_policy == model.loop_policy == 'reflect'
+
+    player.param.update(visible_loop_options=['loop'], loop_policy='once')
+    assert player.loop_policy == model.loop_policy == 'loop'
 
 
 def test_player_loop_policy_not_in_loop_options(document, comm):

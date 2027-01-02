@@ -51,11 +51,11 @@ export class PlayerView extends WidgetView {
   override connect_signals(): void {
     super.connect_signals()
 
-    const {title, value_align, direction, value, loop_policy, disabled, show_loop_controls, show_value, scale_buttons, visible_buttons, visible_loop_options} = this.model.properties
-    this.on_change(title, () => this.update_title_and_value())
+    const {title, value_align, direction, start, end, value, loop_policy, disabled, show_loop_controls, show_value, scale_buttons, visible_buttons, visible_loop_options} = this.model.properties
+    this.on_change([title, show_value, value], () => this.update_title_and_value())
     this.on_change(value_align, () => this.set_value_align())
     this.on_change(direction, () => this.set_direction())
-    this.on_change(value, () => this.update_value())
+    this.on_change([start, end, value], () => this.update_value())
     this.on_change(loop_policy, () => this.set_loop_state(this.model.loop_policy))
     this.on_change(disabled, () => this.toggle_disable())
     this.on_change(show_loop_controls, () => {
@@ -65,7 +65,6 @@ export class PlayerView extends WidgetView {
         this.groupEl.removeChild(this.loop_state)
       }
     })
-    this.on_change(show_value, () => this.update_title_and_value())
     this.on_change(scale_buttons, () => this.update_css())
     this.on_change(visible_buttons, () => this.update_css())
     this.on_change(visible_loop_options, () => this.update_css())
@@ -166,9 +165,7 @@ export class PlayerView extends WidgetView {
     this.sliderEl = document.createElement("input")
     this.sliderEl.style.width = "100%"
     this.sliderEl.setAttribute("type", "range")
-    this.sliderEl.value = String(this.model.value)
-    this.sliderEl.min = String(this.model.start)
-    this.sliderEl.max = String(this.model.end)
+    this.update_value()
     this.sliderEl.addEventListener("input", (ev) => {
       this.set_frame(parseInt((ev.target as HTMLInputElement).value), false)
     })
@@ -314,7 +311,6 @@ export class PlayerView extends WidgetView {
 
   set_frame(frame: number, throttled: boolean = true): void {
     this.model.value = frame
-    this.update_title_and_value()
     if (throttled) {
       this.model.value_throttled = frame
     }

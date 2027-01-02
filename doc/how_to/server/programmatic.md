@@ -34,7 +34,7 @@ To work with an app completely interactively you can set ``threaded=True`` which
 
 <img src='https://assets.holoviews.org/panel/gifs/commandline_show.gif'></img>
 
-The ``.show`` call will return either a Bokeh server instance (if ``threaded=False``) or a ``StoppableThread`` instance (if ``threaded=True``) which both provide a ``stop`` method to stop the server instance.
+The ``.show`` call will return either a Bokeh server instance (if ``threaded=False``) or a ``StoppableThread`` instance (if ``threaded=True``) which both provide a ``stop`` method to stop the server instance. Threaded servers are stopped when you exit an interactive Python or IPython prompt, while a script keeps running until its servers are stopped.
 
 The ``pn.serve`` accepts a number of arguments:
 

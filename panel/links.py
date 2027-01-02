@@ -769,12 +769,12 @@ class JSLinkCallbackGenerator(JSCallbackGenerator):
         target: JSLinkTarget | None, tgt_model: Model | None, tgt_spec: str | None
     ) -> None:
         if tgt_model is not None and src_spec and tgt_spec:
-            src_reverse = {v: k for k, v in getattr(source, '_rename', {}).items()}
+            src_reverse = {v: k for k, v in getattr(source, '_property_mapping', {}).items()}
             src_param = src_reverse.get(src_spec, src_spec)
             if src_spec.startswith('event:'):
                 return
             if isinstance(source, Reactive) and src_param in source.param and isinstance(target, Reactive):
-                tgt_reverse = {v: k for k, v in target._rename.items()}
+                tgt_reverse = {v: k for k, v in target._property_mapping.items()}
                 tgt_param = tgt_reverse.get(tgt_spec, tgt_spec)
                 value = getattr(source, src_param)
                 try:
@@ -805,7 +805,7 @@ class JSLinkCallbackGenerator(JSCallbackGenerator):
         target: JSLinkTarget | None, tgt_spec: str | None
     ) -> str:
         if isinstance(source, Reactive):
-            src_reverse = {v: k for k, v in source._rename.items()}
+            src_reverse = {v: k for k, v in source._property_mapping.items()}
             src_param = src_reverse.get(src_spec, src_spec)
             src_transform = source._source_transforms.get(src_param)
             if src_transform is None:
@@ -813,7 +813,7 @@ class JSLinkCallbackGenerator(JSCallbackGenerator):
         else:
             src_transform = 'value'
         if isinstance(target, Reactive):
-            tgt_reverse = {v: k for k, v in target._rename.items()}
+            tgt_reverse = {v: k for k, v in target._property_mapping.items()}
             tgt_param = tgt_reverse.get(tgt_spec, tgt_spec)
             if tgt_param is None or tgt_param not in target._target_transforms:
                 tgt_transform = 'value'
