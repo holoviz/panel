@@ -512,10 +512,7 @@ def test_subscriptions_end_when_a_component_renders_again(page, serve_host, owne
         expect(page.get_by_text(name)).to_be_visible()
     page.evaluate("delete document.body.dataset.changes")
 
-    page.evaluate("""() => {
-      const doc = Bokeh.documents[0]
-      for (const cb of doc._document_callbacks.get('connection_lost') ?? []) { cb(doc, {}) }
-    }""")
+    _lose_connection(page)
     expect(page.locator('body')).to_have_attribute('data-events', '1')
     if owner == 'host':
         listening.items = [HTML('Fourth')]
@@ -528,11 +525,84 @@ def test_subscriptions_end_when_a_component_renders_again(page, serve_host, owne
     page.evaluate("delete document.body.dataset.events")
     column[:] = [HTML('Last')]
     expect(page.get_by_text('Last')).to_be_visible()
+    _lose_connection(page)
+    expect(page.locator('body')).not_to_have_attribute('data-events', '1')
+
+
+def _lose_connection(page):
     page.evaluate("""() => {
       const doc = Bokeh.documents[0]
       for (const cb of doc._document_callbacks.get('connection_lost') ?? []) { cb(doc, {}) }
     }""")
-    expect(page.locator('body')).not_to_have_attribute('data-events', '1')
+
+
+def test_components_share_a_callback_but_not_its_subscription(page, serve_host):
+    class Shared(JSComponent):
+        _esm = """
+        const count = name => () => {
+          document.body.dataset[name] = Number(document.body.dataset[name] ?? 0) + 1
+        }
+        const on_event = count('events')
+        const on_change = count('changes')
+        export function render({host}) {
+          host.on('connection_lost', on_event)
+          host.parent.on_children_change(on_change)
+        }
+        """
+
+    column = Column(Shared(), Shared())
+    serve_host(column)
+    _lose_connection(page)
+    expect(page.locator('body')).to_have_attribute('data-events', '2')
+
+    column.pop(0)
+    column.append(HTML('Added'))
+    expect(page.get_by_text('Added')).to_be_visible()
+    page.evaluate("document.body.dataset.events = 0; document.body.dataset.changes = 0")
+    _lose_connection(page)
+    expect(page.locator('body')).to_have_attribute('data-events', '1')
+    column.append(HTML('Second'))
+    expect(page.get_by_text('Second')).to_be_visible()
+    expect(page.locator('body')).to_have_attribute('data-changes', '1')
+
+
+def test_late_subscription_of_a_removed_component(page, serve_host):
+    class Late(JSComponent):
+        _esm = """
+        export function render({host}) {
+          host.content_el.textContent = 'Waiting'
+          window.subscribe = () => host.on('connection_lost', () => document.body.dataset.late = 'true')
+        }
+        """
+
+    column = Column(Late())
+    serve_host(column)
+    expect(page.get_by_text('Waiting')).to_be_visible()
+    column[:] = [HTML('Replaced')]
+    expect(page.get_by_text('Replaced')).to_be_visible()
+    page.evaluate("() => { window.subscribe() }")
+    _lose_connection(page)
+    expect(page.locator('body')).not_to_have_attribute('data-late', 'true')
+
+
+def test_anywidget_sets_dotted_model_paths(page, serve_host):
+    class Dotted(AnyWidgetComponent):
+        value = param.Integer()
+        _esm = """
+        export default {
+          render({model, el}) {
+            const button = document.createElement('button')
+            button.textContent = 'Set'
+            button.onclick = () => { model.set('data.value', 2); model.save_changes() }
+            el.append(button)
+          }
+        }
+        """
+
+    dotted = Dotted()
+    serve_host(dotted)
+    page.get_by_role('button', name='Set').click()
+    wait_until(lambda: dotted.value == 2, page)
 
 
 def test_replaced_single_child_keeps_its_layout(page, serve_host):

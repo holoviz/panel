@@ -209,15 +209,13 @@ class ViewHost implements ComponentHost<unknown> {
 
   get parent(): ComponentHost<unknown> | null {
     const placement = this.#placement
-    if (placement != null) {
-      return placement.parent
-    }
     const {parent} = this.#view
-    if (!(parent instanceof LayoutDOMView)) {
-      return null
+    const target = placement != null ? placement.parent : parent instanceof LayoutDOMView ? component_host(parent) : null
+    if (!(target instanceof ViewHost)) {
+      return target
     }
-    if (this.#parent == null || this.#parent.#view !== parent) {
-      this.#parent = new ViewHost(parent, this.#subscriber, component_host(parent).#state)
+    if (this.#parent == null || this.#parent.#view !== target.#view) {
+      this.#parent = new ViewHost(target.#view, this.#subscriber, target.#state)
     }
     return this.#parent
   }
@@ -252,7 +250,7 @@ class ViewHost implements ComponentHost<unknown> {
 
   on<T extends DocumentEventType>(event: T, callback: (event: BokehEventMap[T]) => void): Unsubscribe {
     const doc = this.document
-    if (doc == null) {
+    if (doc == null || this.#subscriber.is_destroyed) {
       return () => {}
     }
     let events = listeners.get(doc)
@@ -265,8 +263,10 @@ class ViewHost implements ComponentHost<unknown> {
       events.set(event, callbacks)
       doc.on_event(event, (_, value) => callbacks.forEach(cb => cb(value)))
     }
-    callbacks.add(callback as Listener)
-    return this.#subscribe(() => callbacks.delete(callback as Listener))
+    // Components of one class may pass the same function.
+    const listener: Listener = (value) => callback(value as BokehEventMap[T])
+    callbacks.add(listener)
+    return this.#subscribe(() => callbacks.delete(listener))
   }
 
   invalidate_layout(): void { this.#view.invalidate_layout() }
@@ -315,15 +315,19 @@ class ViewHost implements ComponentHost<unknown> {
   }
 
   on_children_change(callback: () => void): Unsubscribe {
+    if (this.#subscriber.is_destroyed) {
+      return () => {}
+    }
+    const listener = () => callback()
     const view = this.#view
     if (is_component(view)) {
       const callbacks = view.child_changes ??= new Set()
-      callbacks.add(callback)
-      return this.#subscribe(() => callbacks.delete(callback))
+      callbacks.add(listener)
+      return this.#subscribe(() => callbacks.delete(listener))
     }
     const signal = "children" in view.model.properties ? view.model.property("children").change : view.model.change
-    signal.connect(callback)
-    return this.#subscribe(() => signal.disconnect(callback))
+    signal.connect(listener)
+    return this.#subscribe(() => signal.disconnect(listener))
   }
 
   #size(name: string, options: ChildOptions): void {

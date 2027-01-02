@@ -131,6 +131,7 @@ export class ReactComponentView extends ReactiveESMView {
     for (const lf of this._lifecycle_handlers.keys()) {
       (this._lifecycle_handlers.get(lf) || []).splice(0)
     }
+    release_subscriptions(this)
     this.model.disconnect_watchers(this)
     const mounted_promise = new Promise<void>((resolve) => {
       this._mounted_resolve = resolve
