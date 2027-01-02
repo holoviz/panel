@@ -1085,22 +1085,29 @@ class Reactive(Syncable, Viewable):
         for name, pobj in readonly:
             _init_parameter(self, name, pobj)
 
+        is_async = False
         if refs is not None:
             self._refs = refs
-            if iscoroutinefunction(refs):
-                param.parameterized.async_executor(self._async_refs)
-            else:
+            is_async = iscoroutinefunction(refs)
+            if not is_async:
                 params.update(resolve_value(self._refs))
+        super().__init__(**params)
+        if refs is not None:
+            callback = self._schedule_async_refs if is_async else self._sync_refs
+            if is_async:
+                param.parameterized.async_executor(self._async_refs)
             if hasattr(param.parameterized, 'watch_ref'):
-                watch_ref_weakly(self._refs, self._sync_refs)
+                watch_ref_weakly(self._refs, callback)
             else:
                 for _, group in full_groupby(resolve_ref(self._refs), lambda p: id(p.owner)):
-                    watch_weakly(group[0].owner, self._sync_refs, [p.name for p in group])
-        super().__init__(**params)
+                    watch_weakly(group[0].owner, callback, [p.name for p in group])
 
     def _sync_refs(self, *_):
         resolved = resolve_value(self._refs)
         self.param.update(resolved)
+
+    def _schedule_async_refs(self, *_):
+        param.parameterized.async_executor(self._async_refs)
 
     async def _async_refs(self, *_):
         resolved = resolve_value(self._refs)

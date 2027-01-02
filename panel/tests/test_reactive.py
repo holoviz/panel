@@ -468,6 +468,123 @@ async def test_pass_refs_async():
     assert md.object == '***'
     assert md.styles == {'font-size': '7pt'}
 
+
+async def test_pass_refs_async_function_updates():
+    slider = IntSlider(value=3, start=1, end=10)
+    updated = asyncio.Event()
+
+    async def refs(n):
+        updated.set()
+        return {'object': '*' * n}
+
+    md = Markdown(refs=bind(refs, slider))
+    await asyncio.wait_for(updated.wait(), timeout=2.0)
+    assert md.object == '***'
+
+    updated.clear()
+    slider.value = 5
+    await asyncio.wait_for(updated.wait(), timeout=2.0)
+    assert md.object == '*****'
+
+
+async def test_pass_refs_async_generator_updates():
+    slider = IntSlider(value=2, start=1, end=10)
+    first = asyncio.Event()
+    proceed = asyncio.Event()
+    second = asyncio.Event()
+
+    async def refs(n):
+        yield {'object': '#' * n}
+        first.set()
+        await proceed.wait()
+        yield {'object': '!' * n}
+        second.set()
+
+    md = Markdown(refs=bind(refs, slider))
+    await asyncio.wait_for(first.wait(), timeout=2.0)
+    assert md.object == '##'
+    proceed.set()
+    await asyncio.wait_for(second.wait(), timeout=2.0)
+    assert md.object == '!!'
+
+    first.clear()
+    proceed.clear()
+    second.clear()
+    slider.value = 4
+    await asyncio.wait_for(first.wait(), timeout=2.0)
+    assert md.object == '####'
+    proceed.set()
+    await asyncio.wait_for(second.wait(), timeout=2.0)
+    assert md.object == '!!!!'
+
+
+def test_pass_refs_async_schedules_after_init(monkeypatch):
+    slider = IntSlider(value=3, start=1, end=10)
+    seen_initialized = []
+
+    async def refs(n):
+        return {'object': '*' * n}
+
+    def eager_executor(coro_fn):
+        coro = coro_fn()
+        try:
+            coro.send(None)
+        except StopIteration:
+            pass
+        seen_initialized.append(coro_fn.__self__._param__private.initialized)
+
+    monkeypatch.setattr(param.parameterized, 'async_executor', eager_executor)
+
+    md = Markdown(object='initial', refs=bind(refs, slider))
+
+    assert seen_initialized == [True]
+    assert md.object == '***'
+
+    slider.value = 5
+    assert seen_initialized == [True, True]
+    assert md.object == '*****'
+
+
+async def test_pass_refs_async_released_on_gc():
+    slider = IntSlider(value=2, start=1, end=10)
+    updated = asyncio.Event()
+
+    async def refs(n):
+        updated.set()
+        return {'object': '*' * n}
+
+    md = Markdown(refs=bind(refs, slider))
+    md_ref = weakref.ref(md)
+    await asyncio.wait_for(updated.wait(), timeout=2.0)
+    assert md.object == '**'
+
+    del md
+    gc.collect()
+    assert md_ref() is None
+
+    slider.value = 4
+    await asyncio.sleep(0.01)
+
+
+async def test_pass_refs_async_without_watch_ref(monkeypatch):
+    slider = IntSlider(value=2, start=1, end=10)
+    updated = asyncio.Event()
+
+    async def refs(n):
+        updated.set()
+        return {'object': '*' * n}
+
+    monkeypatch.delattr(param.parameterized, 'watch_ref')
+    md = Markdown(refs=bind(refs, slider))
+    await asyncio.wait_for(updated.wait(), timeout=2.0)
+    assert md.object == '**'
+
+    updated.clear()
+    slider.value = 5
+    await asyncio.wait_for(updated.wait(), timeout=2.0)
+    assert md.object == '*****'
+
+
 async def test_pass_bind_multi_async_generator_by_reference_and_abort():
     int_input = IntInput(start=0, end=400, value=42)
 
