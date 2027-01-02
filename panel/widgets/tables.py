@@ -2124,6 +2124,8 @@ class Tabulator(BaseTable):
         return copied
 
     def _update_hidden_columns(self, event):
+        if event.new and any(index not in self._data for index in self.indexes):
+            self._update_cds(event)
         self.param.trigger('hidden_columns')
 
     @param.depends('value', watch=True, on_init=True)
