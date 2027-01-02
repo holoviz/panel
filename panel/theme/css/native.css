@@ -65,6 +65,25 @@ textarea.bk-input {
   opacity: 0.5;
 }
 
+/* Align horizontal sliders vertically with input widgets */
+.bk-input-group:has(> .noUi-horizontal) {
+  --slider-control-height: calc(
+    var(--line-height-computed) + 2 * var(--padding-vertical) + 2px
+  );
+  display: flex;
+  flex-direction: column;
+  min-height: var(--slider-control-height);
+}
+
+.bk-input-group:has(> .bk-slider-title:not(:empty)):has(> .noUi-horizontal) {
+  min-height: calc(var(--line-height-computed) + var(--slider-control-height));
+}
+
+.bk-input-group > .noUi-target.noUi-horizontal {
+  margin-top: auto;
+  margin-bottom: auto;
+}
+
 /* Quill editor */
 .ql-editor,
 .ql-editor.ql-blank::before {
