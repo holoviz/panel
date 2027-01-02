@@ -1,4 +1,4 @@
-import type {BokehEvent, DocumentEventType} from "@bokehjs/core/bokeh_events"
+import type {BokehEvent, BokehEventMap, DocumentEventType} from "@bokehjs/core/bokeh_events"
 import type {CSSStyles} from "@bokehjs/core/css"
 import type {Document} from "@bokehjs/document/document"
 import {LayoutDOMView} from "@bokehjs/models/layouts/layout_dom"
@@ -64,7 +64,7 @@ export interface ComponentHost<Output = HTMLElement> {
   readonly emotion_cache: unknown
   readonly layout: ComponentLayout
   readonly document: Document | null
-  on(event: DocumentEventType, callback: (event: BokehEvent) => void): Unsubscribe
+  on<T extends DocumentEventType>(event: T, callback: (event: BokehEventMap[T]) => void): Unsubscribe
   invalidate_layout(): void
   has_child(host: ComponentHost<unknown>): boolean
   children(name: string): ChildHandle[]
@@ -84,7 +84,8 @@ export function resolve_property(model: UIElement, path: string) {
   let target: any = path !== "tags" && data?.properties?.[parts[0]] != null ? data : model
   const name = parts.pop()!
   for (const part of parts) {
-    target = target?.[part]
+    const prop = target?.properties?.[part]
+    target = prop == null ? target?.[part] : prop.is_unset ? undefined : prop.get_value()
   }
   return {target, name}
 }
@@ -105,11 +106,24 @@ function handle(model: UIElement): ChildHandle {
   }
 }
 
-function size_child(view: UIElementView, {direction, style}: ChildOptions): void {
+const child_options = new WeakMap<UIElementView, ChildOptions>()
+
+function size_child(view: UIElementView, options: ChildOptions): void {
+  // The parent is not laid out again when a component resizes itself or any
+  // child changes its alignment.
+  if (!child_options.has(view) && view instanceof LayoutDOMView) {
+    const {width, height, width_policy, height_policy, sizing_mode, align} = view.model.properties
+    view.on_change([width, height, width_policy, height_policy, sizing_mode, align], () => {
+      apply_size(view, child_options.get(view)!)
+    })
+  }
+  child_options.set(view, options)
+  apply_size(view, options)
+}
+
+function apply_size(view: UIElementView, {direction, style}: ChildOptions): void {
   if (direction == null) {
-    if (style != null) {
-      view.parent_style.replace(":host", style)
-    }
+    view.parent_style.replace(":host", style ?? {})
   } else {
     const row = direction === "row"
     const sizing = view.box_sizing()
@@ -133,6 +147,12 @@ function size_child(view: UIElementView, {direction, style}: ChildOptions): void
 type Listener = (event: BokehEvent) => void
 const listeners = new WeakMap<Document, Map<DocumentEventType, Set<Listener>>>()
 const hosts = new WeakMap<LayoutDOMView, ViewHost>()
+const subscriptions = new WeakMap<LayoutDOMView, Set<Unsubscribe>>()
+
+// Ends what a component subscribed to through its host and its host's parents.
+export function release_subscriptions(view: LayoutDOMView): void {
+  subscriptions.get(view)?.forEach(stop => stop())
+}
 
 export function component_host(view: LayoutDOMView): ViewHost {
   let host = hosts.get(view)
@@ -147,12 +167,34 @@ function is_component(view: LayoutDOMView): view is ReactiveESMView {
   return "host_model" in view
 }
 
+type HostState = {options?: Map<string, ChildOptions>}
+
 class ViewHost implements ComponentHost<unknown> {
   readonly #view: LayoutDOMView
-  #options?: Map<string, ChildOptions>
+  readonly #subscriber: LayoutDOMView
+  readonly #state: HostState
+  #parent?: ViewHost
 
-  constructor(view: LayoutDOMView) {
+  // A component reaches its parents through hosts that subscribe on its own
+  // behalf, and share their state with the host the parent itself uses.
+  constructor(view: LayoutDOMView, subscriber: LayoutDOMView = view, state: HostState = {}) {
     this.#view = view
+    this.#subscriber = subscriber
+    this.#state = state
+  }
+
+  #subscribe(stop: Unsubscribe): Unsubscribe {
+    let active = subscriptions.get(this.#subscriber)
+    if (active == null) {
+      active = new Set()
+      subscriptions.set(this.#subscriber, active)
+    }
+    const unsubscribe = () => {
+      active.delete(unsubscribe)
+      stop()
+    }
+    active.add(unsubscribe)
+    return unsubscribe
   }
 
   get model(): ComponentHost<unknown>["model"] {
@@ -171,12 +213,17 @@ class ViewHost implements ComponentHost<unknown> {
       return placement.parent
     }
     const {parent} = this.#view
-    return parent instanceof LayoutDOMView ? component_host(parent) : null
+    if (!(parent instanceof LayoutDOMView)) {
+      return null
+    }
+    if (this.#parent == null || this.#parent.#view !== parent) {
+      this.#parent = new ViewHost(parent, this.#subscriber, component_host(parent).#state)
+    }
+    return this.#parent
   }
 
-  get root(): ViewHost {
-    const {root} = this.#view
-    return root instanceof LayoutDOMView ? component_host(root) : this
+  get root(): ComponentHost<unknown> {
+    return this.parent?.root ?? this
   }
 
   get #owner() { return this.#placement?.root ? this.#view.parent! : this.#view }
@@ -203,7 +250,7 @@ class ViewHost implements ComponentHost<unknown> {
     return this.parent?.page_el ?? (is_component(view) ? this.content_el : view.shadow_el)
   }
 
-  on(event: DocumentEventType, callback: Listener): Unsubscribe {
+  on<T extends DocumentEventType>(event: T, callback: (event: BokehEventMap[T]) => void): Unsubscribe {
     const doc = this.document
     if (doc == null) {
       return () => {}
@@ -218,8 +265,8 @@ class ViewHost implements ComponentHost<unknown> {
       events.set(event, callbacks)
       doc.on_event(event, (_, value) => callbacks.forEach(cb => cb(value)))
     }
-    callbacks.add(callback)
-    return () => callbacks.delete(callback)
+    callbacks.add(callback as Listener)
+    return this.#subscribe(() => callbacks.delete(callback as Listener))
   }
 
   invalidate_layout(): void { this.#view.invalidate_layout() }
@@ -272,11 +319,11 @@ class ViewHost implements ComponentHost<unknown> {
     if (is_component(view)) {
       const callbacks = view.child_changes ??= new Set()
       callbacks.add(callback)
-      return () => callbacks.delete(callback)
+      return this.#subscribe(() => callbacks.delete(callback))
     }
     const signal = "children" in view.model.properties ? view.model.property("children").change : view.model.change
     signal.connect(callback)
-    return () => signal.disconnect(callback)
+    return this.#subscribe(() => signal.disconnect(callback))
   }
 
   #size(name: string, options: ChildOptions): void {
@@ -296,16 +343,16 @@ class ViewHost implements ComponentHost<unknown> {
     }
     const rendered = view.host_model.get_child(name)
     if (options.direction != null || options.style != null) {
-      this.#options ??= new Map()
-      this.#options.set(name, options)
+      this.#state.options ??= new Map()
+      this.#state.options.set(name, options)
       this.#size(name, options)
-    } else {
-      this.#options?.delete(name)
+    } else if (this.#state.options?.delete(name) === true) {
+      this.#size(name, options)
     }
     return rendered
   }
 
   update_layout(): void {
-    this.#options?.forEach((options, name) => this.#size(name, options))
+    this.#state.options?.forEach((options, name) => this.#size(name, options))
   }
 }

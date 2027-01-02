@@ -14,7 +14,7 @@ import {isArray, isString} from "@bokehjs/core/util/types"
 import type {UIElementView} from "@bokehjs/models/ui/ui_element"
 import type {Transform} from "sucrase"
 
-import {resolve_property} from "./component_host"
+import {release_subscriptions, resolve_property} from "./component_host"
 import {discard_if_removed} from "./layout"
 import {
   ReactiveESM, ReactiveESMView, model_getter, model_setter,
@@ -214,6 +214,7 @@ export class ReactComponentView extends ReactiveESMView {
       this._child_rendered.clear()
       this._mounted.clear()
       this.child_changes?.clear()
+      release_subscriptions(this)
     }
     this.react_root = null
   }
@@ -350,6 +351,9 @@ export class ReactComponentView extends ReactiveESMView {
     }
 
     const new_views = this._group_new_views(created_children)
+    if (created_children.size > 0) {
+      this.host.update_layout()
+    }
 
     for (const child of this.model.children) {
       const callbacks = this._child_callbacks.get(child) || []

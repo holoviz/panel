@@ -87,7 +87,7 @@ For document events use `host.on('connection_lost', callback)` and keep the retu
 React.useEffect(() => host.on('connection_lost', showWarning), [host])
 ```
 
-`host.document` is the Bokeh document, or `null` when detached. Subscribing without a document does nothing.
+`host.document` is the Bokeh document, or `null` when detached. Subscribing without a document does nothing. Panel ends the subscriptions a component made through `host` or `host.parent` when the component is removed, and when a `JSComponent` renders again.
 
 An AnyWidget keeps its own write protocol: call `model.set('value', 2)` followed by `model.save_changes()`. Its `render` function can return a cleanup function that receives `{model, host, el}`. The model-only `initialize` hook has no host.
 

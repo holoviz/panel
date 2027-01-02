@@ -8,7 +8,7 @@ pytest.importorskip('playwright')
 from playwright.sync_api import expect
 
 from panel.custom import (
-    AnyWidgetComponent, Children, JSComponent, ReactComponent,
+    AnyWidgetComponent, Child, Children, JSComponent, ReactComponent,
 )
 from panel.layout import Column
 from panel.pane import HTML
@@ -460,6 +460,154 @@ def test_js_child_layout_survives_rerender(page, serve_host):
     expect(fixed).to_have_css('flex', '0 0 100px')
     expect(page.locator('.elastic')).to_have_css('flex', '1 0 0px')
     expect(page.locator('.elastic')).to_have_css('margin', '7px')
+
+
+@pytest.mark.parametrize('react', [False, True])
+@pytest.mark.parametrize('component', [HTML, Counter])
+def test_child_sizing_follows_its_own_properties(page, serve_host, react, component):
+    body = """
+      const children = model.render_children("objects", {direction: "column"})
+    """
+    if react:
+        bases = (ReactComponent,)
+        esm = f"export function render({{model}}) {{{body}return <div>{{children}}</div>}}"
+    else:
+        bases = (JSComponent,)
+        esm = f"export function render({{model}}) {{{body}const div = document.createElement('div'); div.append(...children); return div}}"
+    Sized = type('Sized', bases, {'objects': Children(), '_esm': esm})
+    child = component(css_classes=['sized-child'], width=100, height=40)
+    serve_host(Sized(objects=[child], width=400, height=300))
+    sized = page.locator('.sized-child')
+    expect(sized).to_have_css('flex', '0 0 40px')
+
+    child.height = 90
+    expect(sized).to_have_css('flex', '0 0 90px')
+    child.align = 'end'
+    expect(sized).to_have_css('align-self', 'end')
+    child.param.update(height=None, sizing_mode='stretch_both')
+    expect(sized).to_have_css('flex', '1 0 0px')
+    expect(sized).to_have_css('align-self', 'stretch')
+
+
+@pytest.mark.parametrize('owner', ['host', 'host.parent'])
+def test_subscriptions_end_when_a_component_renders_again(page, serve_host, owner):
+    class Listening(JSComponent):
+        items = Children()
+        _esm = f"""
+        export function render({{model, host}}) {{
+          host.content_el.append(...host.render_children('items'))
+          const count = name => () => {{
+            document.body.dataset[name] = Number(document.body.dataset[name] ?? 0) + 1
+          }}
+          host.on('connection_lost', count('events'))
+          {owner}.on_children_change(count('changes'))
+        }}
+        """
+
+    listening = Listening(items=[HTML('First')])
+    column = Column(listening)
+    serve_host(column)
+    for name in ('Second', 'Third'):
+        listening.items = [HTML(name)]
+        expect(page.get_by_text(name)).to_be_visible()
+    page.evaluate("delete document.body.dataset.changes")
+
+    page.evaluate("""() => {
+      const doc = Bokeh.documents[0]
+      for (const cb of doc._document_callbacks.get('connection_lost') ?? []) { cb(doc, {}) }
+    }""")
+    expect(page.locator('body')).to_have_attribute('data-events', '1')
+    if owner == 'host':
+        listening.items = [HTML('Fourth')]
+    else:
+        column.append(HTML('Fourth'))
+    expect(page.get_by_text('Fourth')).to_be_visible()
+    page.wait_for_timeout(200)
+    expect(page.locator('body')).to_have_attribute('data-changes', '1')
+
+    page.evaluate("delete document.body.dataset.events")
+    column[:] = [HTML('Last')]
+    expect(page.get_by_text('Last')).to_be_visible()
+    page.evaluate("""() => {
+      const doc = Bokeh.documents[0]
+      for (const cb of doc._document_callbacks.get('connection_lost') ?? []) { cb(doc, {}) }
+    }""")
+    expect(page.locator('body')).not_to_have_attribute('data-events', '1')
+
+
+def test_replaced_single_child_keeps_its_layout(page, serve_host):
+    class Single(ReactComponent):
+        body = Child()
+        _esm = """
+        export function render({host}) {
+          const body = host.render_children('body', {direction: 'row', style: {margin: '7px'}})
+          return <div style={{display: 'flex'}}>{body}</div>
+        }
+        """
+
+    single = Single(body=Counter(width=100, css_classes=['first']))
+    serve_host(single)
+    expect(page.locator('.first')).to_have_css('margin', '7px')
+    single.body = Counter(width=200, css_classes=['second'])
+    expect(page.locator('.second')).to_have_css('flex', '0 0 200px')
+    expect(page.locator('.second')).to_have_css('margin', '7px')
+
+
+def test_child_options_can_be_dropped(page, serve_host):
+    class Toggled(ReactComponent):
+        items = Children()
+        compact = param.Boolean(default=True)
+        _esm = """
+        export function render({model, host}) {
+          const [compact] = model.useState('compact')
+          return <div>{host.render_children('items', compact ? {style: {margin: '7px'}} : undefined)}</div>
+        }
+        """
+
+    toggled = Toggled(items=[Counter(margin=12, css_classes=['child'])])
+    serve_host(toggled)
+    expect(page.locator('.child')).to_have_css('margin', '7px')
+    toggled.compact = False
+    expect(page.locator('.child')).to_have_css('margin', '12px')
+
+
+def test_root_follows_child_placement(page, serve_host):
+    class Placed(JSComponent):
+        _esm = """
+        export function render({host}) {
+          host.content_el.textContent = `placed ${host.parent === null} ${host.root.model.id === host.model.id}`
+        }
+        """
+
+    class Wrapper(JSComponent):
+        item = Child()
+        _esm = """
+        export function render({view, model, host}) {
+          view.child_placement = () => ({parent: null, root: true})
+          host.content_el.append(model.render_children('item'))
+        }
+        """
+
+    serve_host(Wrapper(item=Placed()))
+    expect(page.get_by_text('placed true true')).to_be_visible()
+
+
+def test_dotted_model_properties(page, serve_host):
+    class Dotted(JSComponent):
+        value = param.Integer()
+        _esm = """
+        export function render({model, host}) {
+          const update = () => { host.content_el.textContent = `value ${model.get('data.value')}` }
+          update()
+          model.on('change:data.value', update)
+        }
+        """
+
+    dotted = Dotted(value=1)
+    serve_host(dotted)
+    expect(page.get_by_text('value 1')).to_be_visible()
+    dotted.value = 2
+    expect(page.get_by_text('value 2')).to_be_visible()
 
 
 @pytest.mark.parametrize('subclass', [False, True])

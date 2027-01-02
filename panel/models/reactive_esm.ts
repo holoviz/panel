@@ -18,7 +18,7 @@ import {UIElementView} from "@bokehjs/models/ui/ui_element"
 import type {UIElement} from "@bokehjs/models/ui/ui_element"
 import {Model} from "@bokehjs/model"
 
-import {component_host, get_property, resolve_property} from "./component_host"
+import {component_host, get_property, release_subscriptions, resolve_property} from "./component_host"
 import type {AnyWidgetModel, ChildPlacement, ComponentModel} from "./component_host"
 import {serializeEvent} from "./event-to-object"
 import {DOMEvent} from "./html"
@@ -174,7 +174,8 @@ function proxy_method(target: ReactiveESMView, name: string): (...args: any[]) =
         }
         const change = event.startsWith("change:")
         const key = change ? event.slice("change:".length) : event
-        const property = key in model.properties || key.split(".")[0] in model.data.properties
+        const root = key.split(".")[0]
+        const property = root in model.properties || root in model.data.properties
         const any_change = event === "change" && !declared
         if (any_change || property) {
           const path = any_change ? "*" : key
@@ -647,6 +648,7 @@ export class ReactiveESMView extends HTMLBoxView {
     for (const lf of this._lifecycle_handlers.keys()) {
       (this._lifecycle_handlers.get(lf) || []).splice(0)
     }
+    release_subscriptions(this)
     this.model.disconnect_watchers(this)
     // The view is passed rather than looked up by id: `Bokeh.index` lookups
     // walk every view on the page and pick the first view of a model that
@@ -739,6 +741,7 @@ export class ReactiveESMView extends HTMLBoxView {
     this._child_rendered.clear()
     this._mounted.clear()
     this.child_changes?.clear()
+    release_subscriptions(this)
   }
 
   override after_resize(): void {
