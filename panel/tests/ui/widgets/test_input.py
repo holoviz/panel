@@ -935,3 +935,16 @@ def test_input_design_follows_explicit_height(page, design, widget):
     tall, default = page.locator('input.bk-input').all()
     wait_until(lambda: tall.bounding_box()['height'] > 90, page)
     assert default.bounding_box()['height'] < 50
+
+
+def test_static_text_label_update(page):
+    widget = pn.widgets.StaticText(label='A', value='xyz')
+    serve_component(page, widget)
+
+    expect(page.locator('.bk-clearfix')).to_have_text('A: xyz')
+
+    widget.label = 'B'
+    expect(page.locator('.bk-clearfix')).to_have_text('B: xyz')
+
+    widget.label = ''
+    expect(page.locator('.bk-clearfix')).to_have_text('xyz')

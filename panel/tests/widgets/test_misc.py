@@ -335,3 +335,27 @@ def test_file_download_ignores_frontend_embed_and_disabled(tmp_path):
     assert file_download.disabled is True
     assert file_download.data is None
     assert file_download._transfers == 0
+
+
+def test_file_download_icon_and_variant_updates(document, comm):
+    from bokeh.models.ui import TablerIcon
+
+    download = FileDownload(icon='star', css_classes=['extra'])
+    model = download.get_root(document, comm=comm)
+
+    assert isinstance(model.icon, TablerIcon)
+    assert model.icon.size == '1em'
+    assert model.css_classes == ['solid', 'extra']
+
+    download.icon_size = '26px'
+    assert isinstance(model.icon, TablerIcon)
+    assert model.icon.size == '26px'
+
+    download.icon = None
+    assert model.icon is None
+
+    download.variant = 'outline'
+    assert model.css_classes == ['outline', 'extra']
+
+    download.variant = 'solid'
+    assert model.css_classes == ['solid', 'extra']

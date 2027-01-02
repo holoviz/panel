@@ -175,3 +175,44 @@ def test_file_download_auto_false_keeps_blob_url_until_removed(page, tmp_path, f
     page.get_by_role('button', name='Remove').click()
     expect(page.locator('.bk-btn a')).to_have_count(0)
     wait_until(lambda: file_download_urls()['revoked'] == [url], page)
+
+
+def test_file_download_icon_updates(page):
+    download = FileDownload()
+    serve_component(page, download)
+
+    link = page.locator('.bk-btn a')
+    expect(link).to_be_visible()
+    expect(link.locator('.bk-icon')).to_have_count(0)
+
+    download.icon = 'star'
+    expect(link.locator('.ti-star')).to_have_count(1)
+
+    download.icon_size = '26px'
+    expect(link.locator('.ti-star')).to_have_css('font-size', '26px')
+
+    download.icon = None
+    expect(link.locator('.ti-star')).to_have_count(0)
+
+
+def test_file_download_icon_set_and_clear_without_waiting(page):
+    import panel as pn
+
+    download = FileDownload(icon='heart')
+    trigger = Button(label='Flash icon')
+
+    def flash(_):
+        with pn.io.hold(policy='collect'):
+            download.icon = 'star'
+            download.icon = None
+        download.label = 'Done'
+
+    trigger.on_click(flash)
+    serve_component(page, Column(download, trigger))
+
+    link = page.locator('.bk-btn a')
+    expect(link.locator('.ti-heart')).to_be_visible()
+
+    page.get_by_role('button', name='Flash icon').click()
+    expect(link).to_have_text('Done')
+    expect(link.locator('.ti-heart, .ti-star, .bk-icon')).to_have_count(0)
