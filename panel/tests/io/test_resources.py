@@ -29,7 +29,7 @@ from panel.io.resources import (
     resolve_resource_cdn, resolve_stylesheet, set_resource_mode,
     stylesheet_scope,
 )
-from panel.io.server import server_html_page_for_session
+from panel.io.server import autoload_js_script, server_html_page_for_session
 from panel.io.state import set_curdoc, state
 from panel.layout import (
     FloatPanel, GridStack, Row, Swipe,
@@ -41,7 +41,7 @@ from panel.pane import (
 from panel.theme.native import Native
 from panel.util import classproperty, edit_readonly
 from panel.widgets import (
-    Button, FileDropper, Gauge, JSONEditor, Terminal,
+    Button, FileDropper, Gauge, JSONEditor, Progress, Terminal,
 )
 from panel.widgets.debugger import DebuggerButtons
 from panel.widgets.file_dropper import FILEPOND_PACKAGES
@@ -400,6 +400,30 @@ def test_no_bundle_preloads_for_inline_or_notebook(server_document, mode):
         Mock(document=server_document), Resources(mode=mode), 'App', token='test',
     )
     assert 'rel="preload"' not in html
+
+
+@pytest.mark.parametrize('rel_path', ['http://localhost:5006/proxy', ''])
+@pytest.mark.parametrize('mode', ['server', 'cdn'])
+def test_autoload_stylesheets_match_resource_mode(server_document, mode, rel_path):
+    with set_resource_mode(mode), set_curdoc(server_document):
+        state.rel_path = rel_path
+        server_document.add_root(Button().get_root(server_document))
+        root_url = 'http://localhost:5006/' if mode == 'server' else None
+        autoload_js_script(
+            server_document, Resources(mode=mode, root_url=root_url), 'token',
+            'element', '/app', 'http://localhost:5006/app', absolute=True
+        )
+        # Components rendered once the page is live use the same urls
+        server_document.add_root(Progress().get_root(server_document))
+
+    urls = {s.url for s in server_document.select({'type': ImportedStyleSheet})}
+    if mode == 'cdn':
+        dist_url = CDN_DIST
+    else:
+        dist_url = f"{rel_path or 'http://localhost:5006'}/static/extensions/panel/"
+    for css in ('button', 'progress'):
+        assert any(url.startswith(f'{dist_url}css/{css}.css') for url in urls)
+    assert all(url.startswith(dist_url) for url in urls)
 
 
 @pytest.mark.parametrize('autoreload', [False, True])

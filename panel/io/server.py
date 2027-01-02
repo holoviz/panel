@@ -622,6 +622,13 @@ def server_html_page_for_session(
 
 def autoload_js_script(doc, resources, token, element_id, app_path, absolute_url, absolute=False):
     resources = Resources.from_bokeh(resources, absolute=absolute)
+    if resources.mode == 'server':
+        # Load the stylesheets of the components from the same server as
+        # the JS, including those of components that are added later on.
+        dist_url = resources.adjust_paths([LOCAL_DIST])[0]
+        doc._template_variables['dist_url'] = dist_url
+        for root in doc.roots:
+            patch_model_css(root, dist_url=dist_url)
     bundle = bundle_resources(doc.roots, resources)
 
     render_items = [RenderItem(token=token, elementid=element_id, use_for_title=False)]
