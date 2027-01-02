@@ -50,11 +50,11 @@ export class TrendIndicatorView extends HTMLBoxView {
 
     const {
       change_formatter, formatter, pos_color, neg_color, plot_color, plot_type,
-      plot_y, width, height, sizing_mode, title, value, value_change, layout,
+      plot_x, plot_y, width, height, sizing_mode, title, value, value_change, layout,
     } = this.model.properties
 
     this.on_change([pos_color, neg_color], () => this.updateValueChange())
-    this.on_change([plot_color, plot_type, plot_y, width, height, sizing_mode], () => this.rerender_())
+    this.on_change([plot_color, plot_type, plot_x, plot_y, width, height, sizing_mode], () => this.rerender_())
     this.on_change(title, () => this.updateTitle(true))
     this.on_change(value, () => this.updateValue(true))
     this.on_transitive_change(formatter, () => this.updateValue(true))

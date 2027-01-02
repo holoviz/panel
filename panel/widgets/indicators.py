@@ -1279,6 +1279,12 @@ class Trend(SyncableData, Indicator):
         props['source'].selected.indices = self.selection
         return props
 
+    @param.depends('plot_x', watch=True)
+    def _update_plot_x(self):
+        # Datetime columns of a DataFrame are only normalized for plot_x
+        if not isinstance(self.data, dict):
+            self._sync_cds()
+
     @param.depends('plot_y', watch=True)
     def _trigger_auto_values(self):
         trigger = []
