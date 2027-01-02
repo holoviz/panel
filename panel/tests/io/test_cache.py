@@ -2441,3 +2441,91 @@ def test_inherited_asyncio_task_falls_back_to_default_hashers_after_exit():
         assert widget_val == 10
 
     asyncio.run(run())
+
+
+def test_cache_clear_inherited_method_clears_all_subclasses():
+    calls = []
+
+    class Base(param.Parameterized):
+        x = param.Integer(default=1)
+
+        @cache
+        def compute(self, n):
+            calls.append((type(self).__name__, self.x, n))
+            return (type(self).__name__, self.x, n, len(calls))
+
+    class SubA(Base):
+        pass
+
+    class SubB(Base):
+        pass
+
+    a, b = SubA(x=10), SubB(x=20)
+    assert a.compute(5) == ('SubA', 10, 5, 1)
+    assert b.compute(5) == ('SubB', 20, 5, 2)
+
+    a.compute.clear()
+
+    assert a.compute(5) == ('SubA', 10, 5, 3)
+    assert b.compute(5) == ('SubB', 20, 5, 4)
+
+
+def test_cache_clear_inherited_method_per_session_isolation(document):
+    calls = []
+
+    class Base(param.Parameterized):
+        x = param.Integer(default=1)
+
+        @cache(per_session=True)
+        def compute(self, n):
+            calls.append((type(self).__name__, self.x, n))
+            return (type(self).__name__, self.x, n, len(calls))
+
+    class SubA(Base):
+        pass
+
+    class SubB(Base):
+        pass
+
+    a, b = SubA(x=10), SubB(x=20)
+    r_a_global = a.compute(5)
+    r_b_global = b.compute(5)
+    with set_curdoc(document):
+        r_a_doc = a.compute(5)
+        r_b_doc = b.compute(5)
+
+    a.compute.clear()
+
+    assert a.compute(5) != r_a_global
+    assert b.compute(5) != r_b_global
+    with set_curdoc(document):
+        assert a.compute(5) == r_a_doc
+        assert b.compute(5) == r_b_doc
+
+
+def test_cache_clear_inherited_method_survives_bucket_eviction(monkeypatch):
+    monkeypatch.setattr(cache_module, '_MAX_BUCKETS', 1)
+    calls = []
+
+    class Base(param.Parameterized):
+        x = param.Integer(default=1)
+
+        @cache
+        def compute(self, n):
+            calls.append(type(self).__name__)
+            return (type(self).__name__, len(calls))
+
+    class SubA(Base):
+        pass
+
+    class SubB(Base):
+        pass
+
+    a, b = SubA(x=10), SubB(x=20)
+    assert a.compute(5) == ('SubA', 1)
+    assert b.compute(5) == ('SubB', 2)
+
+    a.compute.clear()
+
+    assert a.compute(5) == ('SubA', 3)
+    assert b.compute(5) == ('SubB', 4)

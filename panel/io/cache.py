@@ -51,7 +51,7 @@ if t.TYPE_CHECKING:
     _CallableT = t.TypeVar("_CallableT", bound=Callable)
 
     class _CachedFunc(t.Protocol[_CallableT]):
-        def clear(self, func_hashes: list[str | None]=[None]) -> None:
+        def clear(self, func_hashes: t.Iterable[str | None] | None = None) -> None:
             pass
 
         __call__: _CallableT
@@ -1368,7 +1368,7 @@ def cache(
             )
         return decorator
     custom_tables = _CustomTables() if hash_funcs is not None else None
-    func_hashes = [None] # noqa
+    global_hashes: set[str] = set()
 
     # Computed once so that mutating or rebinding a captured value does
     # not move the function to a different cache.
@@ -1447,7 +1447,8 @@ def cache(
         func_hash, sweep = bucket
 
         if doc is None:
-            func_hashes[0] = func_hash
+            with _STORES_LOCK:
+                global_hashes.add(func_hash)
         while True:
             func_cache, store_lock = _memo_store(func_hash, to_disk, cache_path, session=session)
             if func_cache is None:
@@ -1529,15 +1530,19 @@ def cache(
             record_miss(func_hash, func_cache, store_lock, hash_value, time, generation, ret)
             return ret
 
-    def clear(func_hashes=func_hashes):
+    def clear(func_hashes=None):
         _drain_session_clears()
-        if per_session and (doc := state.curdoc) is not None:
-            with _STORES_LOCK:
+        with _STORES_LOCK:
+            if per_session and (doc := state.curdoc) is not None:
                 session = _SESSION_CACHES.get(doc)
                 if session is None:
                     return
-                func_hashes = tuple(session.hashes.get(wrapper_key, ()))
-        for func_hash in func_hashes:
+                hashes: t.Iterable[str | None] = tuple(session.hashes.get(wrapper_key, ()))
+            elif func_hashes is None:
+                hashes = tuple(global_hashes)
+            else:
+                hashes = tuple(func_hashes)
+        for func_hash in hashes:
             if func_hash is None:
                 continue
             store, lock = _memo_store(func_hash, to_disk, cache_path, create=False)
