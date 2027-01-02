@@ -7,7 +7,7 @@ import textwrap
 import threading
 import typing as t
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from copy import copy
 from functools import wraps
 from weakref import WeakKeyDictionary, WeakSet
@@ -66,166 +66,124 @@ def monkeypatch_events(events: Sequence[DocumentChangedEvent]) -> None:
                 e.new = new_array
                 e.serializable_new = new_array
 
-class _QueuedData:
-    """Changes to one data source that are sent with the data it has when they are written."""
-
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.replaced = 0
-        self.events: WeakSet[DocumentPatchedEvent] = WeakSet()
-        # Changes that were given the data as it was, see _keep_queued_data.
-        self.kept: WeakSet[DocumentPatchedEvent] = WeakSet()
-
 _DATA_EVENTS = (ModelChangedEvent, ColumnDataChangedEvent, ColumnsStreamedEvent, ColumnsPatchedEvent)
-_QUEUED_DATA: WeakKeyDictionary[Model, _QueuedData] = WeakKeyDictionary()
+_ROW_EVENTS = (ColumnsStreamedEvent, ColumnsPatchedEvent)
+_DATA_CHANGES: WeakKeyDictionary[Model, int] = WeakKeyDictionary()
+# Streams that are still to be sent to every client
+_UNSENT_STREAMS: WeakKeyDictionary[Model, WeakSet[ColumnsStreamedEvent]] = WeakKeyDictionary()
+_DATA_LOCK = threading.Lock()
+
+def _changes_data(event: DocumentChangedEvent) -> bool:
+    return (
+        isinstance(event, _DATA_EVENTS) and event.attr == 'data' and
+        isinstance(event.model, ColumnDataSource)
+    )
+
+def number_data_change(event: DocumentChangedEvent) -> None:
+    """
+    Numbers the changes to a data source, which shows whether a message
+    contains everything that happened since its data was replaced.
+    """
+    # Releasing a hold can trigger the same event again.
+    if not _changes_data(event) or hasattr(event, '_panel_change'):
+        return
+    source = event.model  # type: ignore[attr-defined]
+    with _DATA_LOCK:
+        _DATA_CHANGES[source] = change = _DATA_CHANGES.get(source, 0) + 1
+        event._panel_change = change  # type: ignore[attr-defined]
+        if isinstance(event, ColumnsStreamedEvent) and event.setter is None:
+            _UNSENT_STREAMS.setdefault(source, WeakSet()).add(event)
 
 def _sends_live_data(event: DocumentChangedEvent) -> bool:
     if isinstance(event, ColumnDataChangedEvent):
         return event.data is None
-    return isinstance(event, ModelChangedEvent) and isinstance(event.new, PropertyValueColumnData)
-
-def queue_data_change(event: DocumentChangedEvent, sent: bool = False) -> None:
-    """
-    Registers a change that is about to be held or sent. Streams and
-    patches that follow it must not be included in its data.
-    """
-    if _sends_live_data(event):
-        queued = _QUEUED_DATA.setdefault(event.model, _QueuedData())  # type: ignore[attr-defined]
-        with queued.lock:
-            queued.replaced += 1
-            queued.events.add(event)  # type: ignore[arg-type]
-            event._panel_sent = sent  # type: ignore[attr-defined]
-
-def resend_client_data(event: DocumentChangedEvent) -> DocumentChangedEvent:
-    """
-    A client is not sent the changes it made, but a replacement that was
-    still queued overwrites them there, so it needs all of the data.
-    """
-    if event.setter is None or not isinstance(event, _DATA_EVENTS) or hasattr(event, '_panel_triggered'):
-        return event
-    event._panel_triggered = True  # type: ignore[union-attr]
-    queued = _QUEUED_DATA.get(event.model)
-    if queued is None:
-        return event
-    with queued.lock:
-        overwritten = any(kept.setter is not event.setter for kept in queued.kept)
-    if not overwritten or event.attr != 'data':
-        return event
-    return ColumnDataChangedEvent(
-        event.document, event.model, event.attr, callback_invoker=event.callback_invoker
+    return (
+        isinstance(event, ModelChangedEvent) and isinstance(event.new, PropertyValueColumnData)
+        and event.new is getattr(event.model, event.attr)
     )
 
-@contextmanager
-def data_change_callbacks(event: DocumentChangedEvent) -> Iterator[list[DocumentChangedEvent]]:
-    """
-    Runs the callbacks of a change, whose own changes are sent first.
-    Yields a list that holds the event to send after them.
-    """
-    events = [event]
-    live = _sends_live_data(event)
-    if not live and not isinstance(event, (ColumnsStreamedEvent, ColumnsPatchedEvent)):
-        yield events
-        return
-    queued = _QUEUED_DATA.setdefault(event.model, _QueuedData())  # type: ignore[attr-defined]
-    with queued.lock:
-        queued.events.discard(event)  # type: ignore[arg-type]
-        replaced = queued.replaced
-    yield events
-    if not live and queued.replaced != replaced:
-        # The client already has the replaced data, which included these rows.
-        events[0] = replacement = ColumnDataChangedEvent(
-            event.document, event.model, event.attr, setter=event.setter  # type: ignore[attr-defined]
-        )
-        if hasattr(event, '_panel_patch_connection'):
-            replacement._panel_patch_connection = event._panel_patch_connection  # type: ignore[attr-defined]
+def _without_rows(event: ColumnDataChangedEvent, streams: list[ColumnsStreamedEvent]) -> ColumnDataChangedEvent:
+    event = copy(event)
+    event.data = {
+        col: values[:max(len(values) - sum(len(stream.data.get(col, ())) for stream in streams), 0)]
+        for col, values in getattr(event.model, event.attr).items()
+        if event.cols is None or col in event.cols
+    }
+    return event
 
-def keeps_data(event: DocumentChangedEvent) -> bool:
-    """Whether rows were added or patched after this change."""
-    return getattr(event, '_panel_keeps_data', False)
-
-def notebook_patch(event: DocumentPatchedEvent) -> DocumentPatchedEvent:
+def _rows_added_since(event: DocumentPatchedEvent, later: list[t.Any]) -> list[ColumnsStreamedEvent]:
     """
-    Copies an event for a notebook, which is sent changes at other times
-    than the other clients of the Document.
+    The streams the client is sent after the event, if the data did not
+    change in any other way since.
     """
-    patch = copy(event)
-    patch.callback_invoker = None
-    queue_data_change(patch, sent=True)
-    return patch
+    change = getattr(event, '_panel_change', None)
+    if not isinstance(event, ColumnDataChangedEvent) or change is None:
+        return []
+    with _DATA_LOCK:
+        unsent = list(_UNSENT_STREAMS.get(event.model, ()))
+        latest = _DATA_CHANGES.get(event.model, 0)
+    streams = {getattr(e, '_panel_change', None): e for e in [*unsent, *later]}
+    added = [streams.get(number) for number in range(change + 1, latest + 1)]
+    if (
+        all(isinstance(e, ColumnsStreamedEvent) and e.rollover is None for e in added)
+        and all(getattr(e, '_panel_change', 0) > change for e in later)
+    ):
+        return t.cast('list[ColumnsStreamedEvent]', added)
+    return []
 
-def _copy_column(values: t.Any) -> t.Any:
-    # Patches can also change an array inside a column.
-    if isinstance(values, list):
-        return [v.copy() if isinstance(v, np.ndarray) else v for v in values]
-    values = copy(values)
-    if isinstance(values, np.ndarray) and values.dtype == object:
-        for i, value in enumerate(values):
-            if isinstance(value, np.ndarray):
-                values[i] = value.copy()
-    return values
+def _has_all_changes_since(event: DocumentPatchedEvent, later: list[t.Any]) -> bool:
+    change = getattr(event, '_panel_change', None)
+    if change is None:
+        return False
+    latest = _DATA_CHANGES.get(event.model, 0)  # type: ignore[attr-defined]
+    return {getattr(e, '_panel_change', None) for e in later}.issuperset(range(change + 1, latest + 1))
 
-def _keep_queued_data(data: PropertyValueColumnData, doc: Document | None, source: Model) -> None:
+def separate_data_changes(events: Sequence[DocumentPatchedEvent]) -> list[DocumentPatchedEvent]:
     """
-    Bokeh only reads replaced data when it writes the change. Gives the
-    changes still in a queue the data as it is before rows are added or
-    patched, otherwise the client receives those twice.
-    """
-    queued = _QUEUED_DATA.get(source)
-    if queued is None or not queued.events:
-        return
-    from .document import held_events
+    Ensures clients do not receive streamed rows and patches twice.
 
-    # What is not held overtakes the changes that are, which then have to include it.
-    held = {id(event) for event in held_events(doc)}
-    with queued.lock:
-        events: list[t.Any] = [
-            event for event in queued.events if event._panel_sent or id(event) in held  # type: ignore[attr-defined]
-        ]
-        if not events:
-            return
-        partial = all(isinstance(event, ColumnDataChangedEvent) and event.cols is not None for event in events)
-        columns = {col for event in events for col in event.cols} if partial else set(data)
-        kept = {col: _copy_column(values) for col, values in data.items() if col in columns}
+    Bokeh reads replaced data when it writes the change and not when it
+    was made, so the data already includes later streams and patches. If
+    those only added rows, the rows are taken out of the data, since a
+    table whose rows do not change keeps its editor open. Otherwise the
+    later changes in the same message are dropped, which reaches exactly
+    the clients that are sent the data. That needs every change since to
+    be in the message, as what was sent before or is sent after it can
+    rely on the others.
+    """
+    with _DATA_LOCK:
         for event in events:
-            queued.events.discard(event)
-            queued.kept.add(event)
-            if isinstance(event, ColumnDataChangedEvent):
-                event.data = kept
+            if isinstance(event, ColumnsStreamedEvent) and event.model in _UNSENT_STREAMS:
+                _UNSENT_STREAMS[event.model].discard(event)
+    result: list[DocumentPatchedEvent] = []
+    included: set[Model] = set()
+    for i, event in enumerate(events):
+        if _changes_data(event):
+            source = event.model  # type: ignore[attr-defined]
+            if source in included:
                 continue
-            if event.new is data:
-                event.new = kept
-            # A later change has to stay behind the added rows.
-            event.combine = lambda _: False
-            event._panel_keeps_data = True
+            if _sends_live_data(event):
+                later: list[t.Any] = [e for e in events[i+1:] if _changes_data(e) and e.model is source]  # type: ignore[attr-defined]
+                if added := _rows_added_since(event, later):
+                    event = _without_rows(t.cast('ColumnDataChangedEvent', event), added)
+                elif any(isinstance(e, _ROW_EVENTS) for e in later) and _has_all_changes_since(event, later):
+                    included.add(source)
+                    if isinstance(event, ColumnDataChangedEvent) and event.cols is not None:
+                        # What is dropped can affect the other columns too.
+                        event = copy(event)
+                        event.cols = None
+        result.append(event)
+    return result
 
-def _keeps_queued_data(method: Callable[..., None]) -> Callable[..., None]:
-    @wraps(method)
-    def wrapper(self, doc, source, *args, **kwargs):
-        _keep_queued_data(self, doc, source)
-        return method(self, doc, source, *args, **kwargs)
-    wrapper._panel_keeps_queued_data = True  # type: ignore[attr-defined]
-    return wrapper
+def _separates_data_changes(create: Callable[..., patch_doc]) -> classmethod:
+    @wraps(create)
+    def wrapper(cls, events, *args, **kwargs):
+        return create(cls, separate_data_changes(events) if events else events, *args, **kwargs)
+    wrapper._panel_separates_data = True  # type: ignore[attr-defined]
+    return classmethod(wrapper)
 
-def _serializes_queued_data(method: Callable[..., t.Any]) -> Callable[..., t.Any]:
-    @wraps(method)
-    def wrapper(self, serializer):
-        if not _sends_live_data(self):
-            return method(self, serializer)
-        queued = _QUEUED_DATA.get(self.model)
-        # Another thread must not add rows while the data is read.
-        with queued.lock if queued else nullcontext():
-            return method(self, serializer)
-    return wrapper
-
-if not getattr(PropertyValueColumnData._stream, '_panel_keeps_queued_data', False):
-    PropertyValueColumnData._stream = _keeps_queued_data(PropertyValueColumnData._stream)  # type: ignore[method-assign]
-    PropertyValueColumnData._patch = _keeps_queued_data(PropertyValueColumnData._patch)  # type: ignore[method-assign]
-    ColumnDataChangedEvent.to_serializable = _serializes_queued_data(  # type: ignore[method-assign]
-        ColumnDataChangedEvent.to_serializable
-    )
-    ModelChangedEvent.to_serializable = _serializes_queued_data(  # type: ignore[method-assign]
-        ModelChangedEvent.to_serializable
-    )
+if not getattr(patch_doc.create, '_panel_separates_data', False):
+    patch_doc.create = _separates_data_changes(patch_doc.create.__func__)  # type: ignore[method-assign,assignment,attr-defined]
 
 #---------------------------------------------------------------------
 # Public API
@@ -258,7 +216,7 @@ def diff(
         return None
     monkeypatch_events(patch_events)
     serializer = Serializer(references=doc.models.synced_references, deferred=binary)
-    patch_json = PatchJson(events=serializer.encode(patch_events))
+    patch_json = PatchJson(events=serializer.encode(separate_data_changes(patch_events)))
     header = patch_doc.create_header()
     msg = patch_doc(header, {'use_buffers': binary}, patch_json)
     doc.callbacks._held_events = [e for e in doc.callbacks._held_events if e not in patch_events]
