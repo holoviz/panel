@@ -39,6 +39,8 @@ __all__ = (
     "hold",
     "immediate_dispatch",
     "ipywidget",
+    "mcp_app",
+    "mcp_result",
     "panel_logger",
     "profile",
     "push",
@@ -48,3 +50,10 @@ __all__ = (
     "unlocked",
     "with_lock"
 )
+
+
+def __getattr__(name: str):
+    if name in ('mcp_app', 'mcp_result'):
+        from . import mcp_static
+        return getattr(mcp_static, name)
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

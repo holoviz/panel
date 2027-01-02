@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  body { margin: 0; }
+  iframe { display: block; width: 736px; height: 200px; border: 0; }
+</style>
+</head>
+<body>
+<iframe id="view" sandbox="allow-scripts"></iframe>
+<script>__HOST_JS__</script>
+<script>
+  window.serverToolCalls = [];
+  window.startView = function(html, hostContext, toolInput, toolResult) {
+    var iframe = document.getElementById("view");
+    var host = new MCPAppHost(iframe, {
+      hostInfo: {name: "panel-test-host", version: "1.0.0"},
+      hostCapabilities: {serverTools: {}},
+      hostContext: hostContext
+    });
+    window.host = host;
+    window.opened = null;
+    host.onRequest("ui/open-link", ({url}) => { window.opened = url; return {}; });
+    host.onRequest("tools/call", function(params) {
+      window.serverToolCalls.push(params);
+      return window.callServerTool(params.name, params.arguments || {});
+    });
+    host.onRequest("ui/request-display-mode", function(params) {
+      host.setHostContext({displayMode: params.mode});
+      return {mode: params.mode};
+    });
+    host.initialized.then(function() {
+      host.sendToolInput(toolInput);
+      host.sendToolResult(toolResult);
+    });
+    iframe.srcdoc = html;
+  };
+</script>
+</body>
+</html>

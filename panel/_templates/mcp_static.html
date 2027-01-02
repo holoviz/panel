@@ -1,0 +1,145 @@
+{#
+Shell for static MCP App Views (see panel/io/mcp_static.py).
+
+Hosts fetch and cache this resource once per connection, so it carries
+everything needed to render any Panel document but never a document itself:
+the document arrives with each tool result and is embedded by mcp_static.js.
+
+:param version: Panel JS version reported in ui/initialize
+:param bridge_js: contents of _templates/mcp_bridge.js
+:param renderer_js: contents of _templates/mcp_static.js
+:param static_config: JSON configuration for the renderer
+:param js: list of (kind, value) script entries, kind one of raw, url, module
+:param css: list of (kind, value) stylesheet entries, kind one of raw, url
+#}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panel</title>
+<script data-version="{{ version | e }}" data-origins="[]">{{ bridge_js }}</script>
+<style>
+{% include 'mcp_styles.css' %}
+
+  html, body {
+    margin: 0;
+    padding: 0;
+  }
+
+  /* Classic components rendered in the Material design (Tabulator,
+     Markdown, JSON, ...) are styled with the MUI palette variables, which a
+     Material UI page would define. A View has no page, so derive them from
+     the host; variables Material UI components define themselves win. */
+  @layer pn-mcp-fallback {
+    :root {
+      --mui-palette-primary-main: light-dark(#1976d2, #90caf9);
+      --mui-palette-primary-mainChannel: 25 118 210;
+      --mui-palette-primary-contrastText: light-dark(#ffffff, rgba(0, 0, 0, 0.87));
+      --mui-palette-error-main: var(--color-text-danger, #d32f2f);
+      --mui-palette-warning-main: var(--color-text-warning, #ed6c02);
+      --mui-palette-info-main: var(--color-text-info, #0288d1);
+      --mui-palette-success-main: var(--color-text-success, #2e7d32);
+      --mui-palette-grey-700: #616161;
+      --mui-palette-text-primary: var(--color-text-primary);
+      --mui-palette-text-secondary: var(--color-text-secondary);
+      --mui-palette-text-disabled: var(--color-text-tertiary, var(--color-text-secondary));
+      --mui-palette-background-paper: var(--color-background-primary);
+      --mui-palette-divider: var(--color-border-tertiary, light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.12)));
+      --mui-palette-action-hover: color-mix(in srgb, var(--color-text-primary) 5%, transparent);
+      --mui-palette-action-selected: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
+      --mui-palette-action-selectedOpacity: 0.08;
+      --mui-shape-borderRadius: var(--border-radius-md, 8px);
+      --mui-shadows-8: var(--shadow-lg, 0 5px 5px -3px rgba(0, 0, 0, 0.2));
+      --mui-font-body2: var(--font-weight-normal, 400) var(--font-text-sm-size, 14px)/1.43 var(--font-sans);
+      --mui-font-overline: var(--font-weight-medium, 500) var(--font-text-xs-size, 12px)/2.66 var(--font-sans);
+    }
+  }
+
+  html.pn-mcp-fixed-height body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  html.pn-mcp-fixed-height #pn-mcp-root {
+    flex: 1;
+    overflow: auto;
+  }
+
+  html.pn-mcp-fixed-height #pn-mcp-link {
+    align-self: flex-start;
+    flex: none;
+  }
+
+  #pn-mcp-root {
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  #pn-mcp-root > div {
+    width: 100%;
+    height: 100%;
+  }
+
+  #pn-mcp-overlay {
+    position: static;
+    min-height: 120px;
+  }
+
+  #pn-mcp-fullscreen {
+    position: fixed;
+    right: 6px;
+    bottom: 6px;
+    z-index: 10001;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid color-mix(in srgb, var(--color-text-primary) 25%, transparent);
+    border-radius: 6px;
+    background: var(--color-background-primary);
+    color: var(--color-text-primary);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 150ms ease-out;
+  }
+
+  #pn-mcp-fullscreen[hidden] {
+    display: none;
+  }
+
+  body:hover #pn-mcp-fullscreen,
+  #pn-mcp-fullscreen:focus-visible {
+    opacity: 0.85;
+  }
+
+  #pn-mcp-fullscreen svg {
+    width: 16px;
+    height: 16px;
+  }
+</style>
+{% for kind, value in css %}
+{% if kind == 'raw' %}<style>{{ value }}</style>{% else %}<link rel="stylesheet" href="{{ value | e }}">{% endif %}
+{% endfor %}
+{# es-module-shims only offers importShim.addImportMap, which ESM components
+   rely on, in shim mode, and that has to be declared before it loads. #}
+<script type="esms-options">{"shimMode": true}</script>
+{% for kind, value in js %}
+{% if kind == 'raw' %}<script>{{ value }}</script>{% elif kind == 'module' %}<script type="module" src="{{ value | e }}"></script>{% else %}<script src="{{ value | e }}"></script>{% endif %}
+{% endfor %}
+<script>window.__panelMCPStatic__ = {{ static_config | tojson }};</script>
+</head>
+<body>
+<div id="pn-mcp-overlay" role="status">
+  <div id="pn-mcp-spinner"></div>
+  <p id="pn-mcp-message">Loading…</p>
+</div>
+<div id="pn-mcp-root"></div>
+<button id="pn-mcp-link" type="button" aria-live="polite" hidden></button>
+<button id="pn-mcp-fullscreen" type="button" hidden aria-label="Enter fullscreen" title="Enter fullscreen"></button>
+<script>{{ renderer_js }}</script>
+</body>
+</html>
