@@ -15,7 +15,7 @@ import time
 import uuid
 import weakref
 
-from collections import Counter, namedtuple
+from collections import Counter, deque, namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -421,6 +421,21 @@ def test_ndarray_hash_dtype():
         np.array([0, 1, 2], dtype='uint64')
     )
 
+def test_ndarray_hash_object_dtype():
+    def names(*values):
+        # Built at runtime, so that equal strings are different objects
+        return np.array([''.join(v) for v in values], dtype=object)
+
+    assert hashes_equal(names('ab', 'cd'), names('ab', 'cd'))
+    assert not hashes_equal(names('ab', 'cd'), names('ab', 'ce'))
+    assert not hashes_equal(np.array([1], dtype=object), np.array(['1'], dtype=object))
+
+def test_numpy_scalar_hash_dtype():
+    assert hashes_equal(np.datetime64(1, 'D'), np.datetime64(1, 'D'))
+    assert not hashes_equal(np.datetime64(1, 'D'), np.datetime64(1, 's'))
+    assert not hashes_equal(np.timedelta64(1, 'D'), np.timedelta64(1, 'h'))
+    assert not hashes_equal(np.int32(-1), np.uint32(2**32 - 1))
+
 def test_dataframe_hash():
     data = {
         "A": [0.0, 1.0, 2.0, 3.0, 4.0],
@@ -465,6 +480,76 @@ def test_series_hash_row_order():
 def test_series_hash_name():
     series = pd.Series([0.0, 1.0])
     assert not hashes_equal(series, series.rename('a'))
+
+@pytest.mark.parametrize('index', [
+    pd.RangeIndex(2, name='b'),
+    pd.Index([0.0, 1.0], name='a'),
+    pd.MultiIndex.from_tuples([(0, 0), (0, 1)], names=['a', 'b']),
+], ids=['name', 'dtype', 'levels'])
+def test_pandas_hash_index_labels(index):
+    df = pd.DataFrame([[1, 2], [3, 4]], index=pd.RangeIndex(2, name='a'))
+    changed = df.set_axis(index)
+    renamed = changed.rename_axis([f'{name}2' for name in index.names])
+    for other in (changed, renamed):
+        assert hashes_equal(other, other.copy())
+        assert not hashes_equal(df, other)
+        assert not hashes_equal(df[0], other[0])
+        assert not hashes_equal(df.T, other.T)
+    assert not hashes_equal(changed, renamed)
+
+def test_pandas_hash_category_order():
+    first, second = (
+        pd.Series(pd.Categorical(['a', 'b'], categories=categories))
+        for categories in (['a', 'b'], ['b', 'a'])
+    )
+    assert hashes_equal(first, first.copy())
+    assert not hashes_equal(first, second)
+    assert not hashes_equal(first, first.cat.as_ordered())
+    assert not hashes_equal(first.to_frame('x'), second.to_frame('x'))
+
+@pytest.mark.parametrize('create', [
+    lambda i: pd.RangeIndex(i, i + 2),
+    lambda i: pd.date_range('2024-01-01', periods=i + 1),
+    lambda i: pd.date_range('2024-01-01', periods=2, tz=['UTC', 'Asia/Tokyo'][i]),
+    lambda i: pd.to_timedelta([i, 5], unit='D'),
+    lambda i: pd.period_range('2024-01', periods=i + 1, freq='M'),
+    lambda i: pd.interval_range(i, i + 2),
+    lambda i: pd.CategoricalIndex(['a', 'b'][i:]),
+    lambda i: pd.MultiIndex.from_tuples([('a', i), ('b', 1)]),
+    lambda i: pd.MultiIndex.from_tuples([('a', 1)], names=['x', f'y{i}']),
+    lambda i: pd.Categorical(['a', 'b'][i:]),
+    lambda i: pd.array([i, None], dtype='Int64'),
+    lambda i: pd.Series([f'a{i}', 'b'], dtype='string').unique(),
+    lambda i: pd.Interval(i, 5),
+    lambda i: pd.Period('2024-01', freq=['M', 'D'][i]),
+], ids=[
+    'range', 'datetime', 'timezone', 'timedelta', 'period_index', 'interval_index',
+    'categorical_index', 'multi', 'multi_names', 'categorical', 'masked', 'string',
+    'interval', 'period',
+])
+def test_pandas_hash_by_value(create):
+    assert hashes_equal(create(0), create(0))
+    assert not hashes_equal(create(0), create(1))
+
+def test_pandas_hash_distinguishes_types():
+    values = [
+        pd.Series(['a']).astype('category'), pd.Categorical(['a']),
+        pd.CategoricalIndex(['a']), pd.Series([0, 1]), pd.Index([0, 1]),
+        pd.RangeIndex(2), range(2), slice(0, 2, 1),
+    ]
+    assert len({_generate_hash(value) for value in values}) == len(values)
+
+def test_custom_index_hash_func_applies_to_subclasses():
+    calls = []
+
+    @cache(hash_funcs={pd.Index: lambda index: b'index'})
+    def length(index):
+        calls.append(index)
+        return len(index)
+
+    assert length(pd.date_range('2024-01-01', periods=2)) == 2
+    assert length(pd.date_range('2024-01-01', periods=3)) == 2
+    assert len(calls) == 1
 
 def test_polars_dataframe_hash():
     pl = pytest.importorskip("polars")
@@ -1277,6 +1362,62 @@ def test_hash_time_and_timedelta_by_value():
     assert not hashes_equal(pd.Timedelta(1, 'ns'), pd.Timedelta(2, 'ns'))
     assert not hashes_equal(dt.time(1), dt.timedelta(hours=1))
 
+@pytest.mark.parametrize('create', [
+    lambda i: {i, 'a', None},
+    lambda i: frozenset({i, 'a'}),
+    lambda i: frozenset({frozenset({i})}),
+    lambda i: range(i, 5),
+    lambda i: complex(1, i),
+    lambda i: deque([i, 1]),
+    lambda i: deque([1], maxlen=i + 1),
+    lambda i: {i: 1}.keys(),
+    lambda i: {1: i}.values(),
+    lambda i: [{i}],
+    lambda i: {'a': {i}},
+], ids=[
+    'set', 'frozenset', 'nested_frozenset', 'range', 'complex', 'deque', 'maxlen',
+    'keys', 'values', 'set_in_list', 'set_in_dict',
+])
+def test_hash_builtin_types_by_value(create):
+    assert hashes_equal(create(0), create(0))
+    assert not hashes_equal(create(0), create(1))
+
+def test_set_hash():
+    # Same items, inserted and iterated in a different order
+    assert list({0, 8}) != list({8, 0})
+    assert hashes_equal({0, 8}, {8, 0})
+    assert not hashes_equal({1}, {True})
+    assert not hashes_equal({1}, frozenset({1}))
+    assert not hashes_equal(set(), frozenset())
+    assert not hashes_equal({'ab', 'c'}, {'a', 'bc'})
+
+@pytest.mark.parametrize('container', [
+    list, tuple, set, frozenset, deque, lambda items: np.array(items, dtype=object)
+], ids=['list', 'tuple', 'set', 'frozenset', 'deque', 'array'])
+def test_hash_containers_of_classes_and_modules(container):
+    assert hashes_equal(container([int, math]), container([int, math]))
+    assert not hashes_equal(container([int, math]), container([str, math]))
+    assert not hashes_equal(container([int, math]), container([int, io]))
+
+def test_cache_recreated_classes():
+    # As in an app script, which defines its classes anew for each session
+    @cache
+    def describe(model):
+        return model.number
+
+    for i in range(20):
+        model = type('Model', (), {'number': i})
+        assert describe(model) == describe(model) == i
+        del model
+        gc.collect()
+
+def test_deque_hash_recursive():
+    first, second = deque([1]), deque([2])
+    first.append(first)
+    second.append(second)
+    assert hashes_equal(first, first)
+    assert not hashes_equal(first, second)
+
 def test_hash_identity_types_by_identity():
     a, b = object(), object()
     assert not hashes_equal(a, b)
@@ -1297,6 +1438,10 @@ def test_cache_temporary_value_arguments():
     assert [as_str(uuid.UUID(int=i))[-1] for i in range(1, 6)] == ['1', '2', '3', '4', '5']
     assert [as_str(dt.timedelta(days=i)) for i in range(1, 4)] == ['1 day, 0:00:00', '2 days, 0:00:00', '3 days, 0:00:00']
     assert [as_str(dt.time(i)) for i in range(1, 4)] == ['01:00:00', '02:00:00', '03:00:00']
+    assert [as_str({i}) for i in range(1, 6)] == ['{1}', '{2}', '{3}', '{4}', '{5}']
+    assert [as_str(range(i)) for i in range(1, 4)] == ['range(0, 1)', 'range(0, 2)', 'range(0, 3)']
+    for i in range(1, 6):
+        assert as_str(pd.period_range('2024', periods=i)) == str(pd.period_range('2024', periods=i))
 
 
 def _run_concurrently(fn, n_threads=8, iterations=1000):

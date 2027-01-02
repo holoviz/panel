@@ -101,6 +101,9 @@ _SESSION_CACHES: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 # it is defined in the app, so their own locks cannot guard it.
 _STORE_LOCKS: dict[str, _StoreLock] = {}
 
+# A random token for each class that was hashed
+_CLASS_TOKENS: weakref.WeakKeyDictionary[type, bytes] = weakref.WeakKeyDictionary()
+
 _ARRAY_SIZE_LARGE = 100_000
 
 _ARRAY_SAMPLE_SIZE = 100_000
@@ -218,6 +221,15 @@ def _container_hash(obj: t.Any) -> bytes:
 def _slice_hash(x: slice) -> bytes:
     return _container_hash([x.start, x.step, x.stop])
 
+def _range_hash(obj: t.Any) -> bytes:
+    values = [obj.start, obj.stop, obj.step, getattr(obj, 'name', None)]
+    return f'{type(obj).__name__}:'.encode() + _container_hash(values)
+
+def _set_hash(obj: t.Any) -> bytes:
+    # Sorted, since equal sets may iterate in a different order
+    items = sorted(_generate_hash(item) for item in obj)
+    return hashlib.md5(f'{type(obj).__name__}:{items}'.encode()).digest()
+
 def _dataclass_hash(obj: t.Any) -> bytes:
     h = hashlib.new("md5")
     h.update(_get_fqn(obj).encode())
@@ -233,10 +245,36 @@ def _partial_hash(obj: t.Any) -> bytes:
     h.update(_generate_hash(obj.keywords))
     return h.digest()
 
+def _is_pandas_array(obj: t.Any) -> bool:
+    """Whether the object is any kind of pandas Index or extension array."""
+    if 'pandas' not in sys.modules:
+        return False
+    import pandas as pd
+    return isinstance(obj, (pd.Index, pd.api.extensions.ExtensionArray))
+
+def _pandas_dtype_hash(dtype: t.Any) -> bytes:
+    categories = getattr(dtype, 'categories', None)
+    if categories is None:
+        return str(dtype).encode()
+    # The categories and their order are not part of the dtype's name
+    return f'category:{dtype.ordered}:'.encode() + _generate_hash(categories)
+
+def _pandas_labels_hash(index: t.Any) -> bytes:
+    # The per-row hashes of pandas ignore the names and dtypes of an Index
+    levels = getattr(index, 'levels', [index])
+    return _container_hash([
+        *index.names, *(_pandas_dtype_hash(level.dtype) for level in levels)
+    ])
+
 def _pandas_hash(obj: t.Any) -> bytes:
     import pandas as pd
 
-    if not isinstance(obj, (pd.Series, pd.DataFrame)):
+    h = hashlib.new("md5")
+    h.update(type(obj).__name__.encode())
+    if isinstance(obj, pd.MultiIndex):
+        h.update(_pandas_labels_hash(obj))
+        obj = obj.to_frame(index=False, name=list(range(obj.nlevels)))
+    elif not isinstance(obj, (pd.Series, pd.DataFrame)):
         obj = pd.Series(obj)
 
     if _current_approximate() and len(obj) >= _DATAFRAME_ROWS_LARGE:
@@ -245,22 +283,29 @@ def _pandas_hash(obj: t.Any) -> bytes:
         # Sampling is positional and seeded so it is stable for a given
         # length and does not itself reorder the rows being compared.
         obj = obj.sample(n=_DATAFRAME_SAMPLE_SIZE, random_state=0)
-    h = hashlib.new("md5")
-    h.update(type(obj).__name__.encode())
     try:
         # The reduction over the per-row hashes must be order sensitive,
         # summing them would make any permutation of the rows hash alike.
         h.update(pd.util.hash_pandas_object(obj).to_numpy().tobytes())
+        h.update(_pandas_labels_hash(obj.index))
         if isinstance(obj, pd.DataFrame):
             h.update(pd.util.hash_pandas_object(obj.columns).to_numpy().tobytes())
-            h.update(''.join(f'{c}:{d}' for c, d in obj.dtypes.items()).encode())
+            h.update(_pandas_labels_hash(obj.columns))
+            for column, dtype in obj.dtypes.items():
+                h.update(f'{column}:'.encode() + _pandas_dtype_hash(dtype))
         else:
-            h.update(f'{obj.name}:{obj.dtype}'.encode())
+            h.update(f'{obj.name}:'.encode() + _pandas_dtype_hash(obj.dtype))
     except TypeError:
         # Use pickle if pandas cannot hash the object for example if
         # it contains unhashable objects.
         return b"%s" % pickle.dumps(obj, pickle.HIGHEST_PROTOCOL)
     return h.digest()
+
+def _interval_hash(obj: t.Any) -> bytes:
+    return b'interval:' + _container_hash([obj.left, obj.right, obj.closed])
+
+def _period_hash(obj: t.Any) -> bytes:
+    return f'period:{obj.freqstr}:{obj.ordinal}'.encode()
 
 def _is_arrow(obj: t.Any) -> bool:
     """Whether the object is a PyArrow table, batch, array or scalar."""
@@ -384,8 +429,16 @@ def _numpy_hash(obj):
         import numpy as np
         state = np.random.RandomState(0)
         obj = state.choice(obj.flat, size=_ARRAY_SAMPLE_SIZE)
-    h.update(obj.tobytes())
+    if obj.dtype.hasobject:
+        # The buffer only holds the addresses of the items
+        h.update(_container_hash(obj.ravel().tolist()))
+    else:
+        h.update(obj.tobytes())
     return h.digest()
+
+def _numpy_scalar_hash(obj):
+    # The bytes alone do not distinguish e.g. a day from a second
+    return f'{getattr(obj, "dtype", "")}:'.encode() + obj.tobytes()
 
 def _io_hash(obj):
     h = hashlib.new("md5")
@@ -488,18 +541,29 @@ _hash_funcs: _HashFuncs = _HashFuncs({
     fractions.Fraction : lambda obj: f'fraction:{obj.numerator}/{obj.denominator}'.encode(),
     (ipaddress.IPv4Address, ipaddress.IPv6Address): lambda obj: b'ip:' + obj.packed,
     # Fully qualified type strings
+    'builtins.set'               : _set_hash,
+    'builtins.frozenset'         : _set_hash,
+    'builtins.range'             : _range_hash,
+    'builtins.complex'           : lambda obj: b'complex:' + struct.pack('!dd', obj.real, obj.imag),
+    'builtins.dict_keys'         : _container_hash,
+    'builtins.dict_values'       : _container_hash,
+    'collections.deque'          : lambda obj: b'deque:' + _container_hash([obj.maxlen, *obj]),
     'numpy.ndarray'              : _numpy_hash,
     # Pandas >=3 imports
     'pandas.DataFrame'           : _pandas_hash,
     'pandas.Series'              : _pandas_hash,
     'pandas.Index'               : _pandas_hash,
-    'pandas.RangeIndex'          : _slice_hash,
+    'pandas.RangeIndex'          : _range_hash,
+    'pandas.Interval'            : _interval_hash,
+    'pandas.Period'              : _period_hash,
     # Pandas <3 imports
     'pandas.core.series.Series'  : _pandas_hash,
     'pandas.core.frame.DataFrame': _pandas_hash,
     'pandas.core.indexes.base.Index': _pandas_hash,
     'pandas.core.indexes.numeric.Int64Index': _pandas_hash,
-    'pandas.core.indexes.range.RangeIndex': _slice_hash,
+    'pandas.core.indexes.range.RangeIndex': _range_hash,
+    'pandas._libs.interval.Interval': _interval_hash,
+    'pandas._libs.tslibs.period.Period': _period_hash,
     'builtins.mappingproxy'      : lambda obj: _container_hash(dict(obj)),
     'builtins.dict_items'        : lambda obj: _container_hash(dict(obj)),
     'builtins.getset_descriptor' : lambda obj: obj.__qualname__.encode(),
@@ -509,9 +573,9 @@ _hash_funcs: _HashFuncs = _HashFuncs({
     "polars.lazyframe.frame.LazyFrame": _polars_hash,
     # Functions
     inspect.isbuiltin          : lambda obj: obj.__name__.encode(),
-    inspect.ismodule           : lambda obj: obj.__name__,
+    inspect.ismodule           : lambda obj: obj.__name__.encode(),
     lambda x: dataclasses.is_dataclass(x) and not isinstance(x, type): _dataclass_hash,
-    lambda x: hasattr(x, "tobytes") and x.shape == (): lambda x: x.tobytes(),  # Single numpy dtype like: np.int32
+    lambda x: hasattr(x, "tobytes") and x.shape == (): _numpy_scalar_hash,  # Single numpy dtype like: np.int32
     **{name: b'0' for name in _FFI_TYPE_NAMES},
 })
 
@@ -894,6 +958,19 @@ def _call_hash_func(hash_func, obj):
             f'{obj!r} with following error: {type(e).__name__}("{e}").'
         ) from e
 
+def _class_hash(cls: type) -> bytes:
+    """
+    Hashes a class by a token that is never reused, unlike its id() or
+    its name, since apps and notebooks recreate their classes.
+    """
+    try:
+        if cls in _BUILTIN_TYPES:
+            return b'class:' + cls.__qualname__.encode()
+        return b'class:' + _CLASS_TOKENS.setdefault(cls, uuid.uuid4().bytes)
+    except TypeError:
+        # The metaclass makes the class unhashable
+        raise ValueError(f'Could not hash object of type {type(cls).__name__}') from None
+
 def _generate_hash_inner(obj):
     hash_func = _find_hash_func(obj, _current_hash_tables())
     if hash_func is not None:
@@ -903,10 +980,14 @@ def _generate_hash_inner(obj):
         try:
             reduce_data = obj.__reduce__()
         except BaseException:
-            raise ValueError(f'Could not hash object of type {type(obj).__name__}') from None
+            return _class_hash(obj)
         for item in reduce_data:
             h.update(_generate_hash(item))
         return h.digest()
+    if _is_pandas_array(obj):
+        # Not in the registry, so that a custom hash function for pd.Index
+        # still applies to its subclasses
+        return _pandas_hash(obj)
     if _is_arrow(obj):
         # Not in the registry, so that a custom hash function for a base
         # class such as pa.Array still applies to its subclasses
