@@ -40,7 +40,8 @@ from ..config import config
 from ..util import cancel_task
 from .loading import _loading_css_classes
 from .model import (  # noqa: F401 API import
-    diff, monkeypatch_events, notebook_patch, track_data_change,
+    data_change_callbacks, diff, keeps_data, monkeypatch_events,
+    notebook_patch, queue_data_change,
 )
 from .state import _ViewRegistry, set_curdoc, state
 
@@ -195,6 +196,11 @@ def _combine_events(events: Iterable[DocumentChangedEvent]) -> list[DocumentChan
             combined.append(event)
             continue
         first = combined[position]
+        if keeps_data(first):
+            # Rows were added in between, the later change has to follow them
+            index[key] = len(combined)
+            combined.append(event)
+            continue
         if isinstance(event, ModelChangedEvent):
             first.new = event.new  # type: ignore[attr-defined]
         else:
@@ -1641,7 +1647,7 @@ def _trigger_on_change(self: DocumentCallbackManager, event: DocumentChangedEven
     doc = self._document()
     if doc is None:
         return
-    track_data_change(event)
+    queue_data_change(event)
     if self._hold or doc in _IN_THREADED_HOLD.get():
         entry = _document_hold(doc)
         with entry.lock:
@@ -1671,7 +1677,9 @@ def _invoke_change_callbacks(doc: Document, event: DocumentChangedEvent) -> None
             with _document_hold(doc).lock:
                 _combine_document_events(patch, patches)
     if event.callback_invoker is not None:
-        invoke_with_curdoc(doc, event.callback_invoker)
+        with data_change_callbacks(event) as changes:
+            invoke_with_curdoc(doc, event.callback_invoker)
+        event, = changes
 
     def invoke_callbacks() -> None:
         for cb in doc.callbacks.change_callbacks():

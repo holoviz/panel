@@ -1024,6 +1024,7 @@ def test_rows_streamed_by_a_data_callback_are_sent_once(partial):
     _assert_synced(source, client, [events])
 
 
+@pytest.mark.filterwarnings("ignore:ColumnDataSource's columns must be of the same length")
 def test_replacing_a_column_while_rows_are_streamed_keeps_the_rows():
     source, doc, client = _document_and_client({'x': [1], 'y': [1]})
     events = []
@@ -1076,6 +1077,83 @@ def test_changes_made_by_one_client_do_not_hide_streamed_rows_from_it():
     client.roots[0].data = {'x': [1, 2]}
     Protocol().create('PATCH-DOC', [event for event in events if event.setter is setter])
     _assert_synced(source, client, [[event for event in events if event.setter is not setter]])
+
+
+def test_replaced_data_is_sent_as_it_was_to_every_client():
+    # A connection can be sent only some of the changes, e.g. not the rows it streamed itself
+    source, doc, client = _document_and_client({'x': [1]})
+    late = Document.from_json(doc.to_json())
+    events = []
+    doc.on_change(events.append)
+    with hold(doc):
+        source.data = {'x': [10, 20]}
+        source.stream({'x': [30]}, rollover=2)
+        source.patch({'x': [(0, 5)]})
+    replaced, *changes = events
+    message = Protocol().create('PATCH-DOC', [replaced])
+    assert message.content['events'][0]['data']['entries'] == [('x', [10, 20])]
+    late.roots[0].data = {'x': [10, 20]}
+    _assert_synced(source, late, [changes])
+    _assert_synced(source, client, [[replaced], changes])
+
+
+def test_replacing_a_column_after_removing_another_keeps_lengths_equal():
+    source, doc, client = _document_and_client({'x': [1, 2], 'y': [1, 2], 'z': [1, 2]})
+    events = []
+    doc.on_change(events.append)
+    with hold(doc):
+        source.remove('z')
+        source.data['x'] = [10, 20]
+        source.stream({'x': [30], 'y': [30]})
+    _assert_synced(source, client, [[event] for event in events])
+
+
+def test_notebook_hold_does_not_hide_changes_from_other_clients(comm):
+    source, doc, client = _document_and_client({'x': [1]})
+    events = []
+    doc._panel_notebook_patches = (comm.id, [])
+    doc.on_change(events.append)
+    source.stream({'x': [4]}, rollover=2)
+    sent = list(events)
+    with hold(doc, comm=comm):
+        source.data = {'x': [10, 20]}
+        source.stream({'x': [30]}, rollover=2)
+    _apply(Protocol().create('PATCH-DOC', sent), client)
+    assert client.roots[0].data == {'x': [1, 4]}
+
+
+@pytest.mark.parametrize('column', [list, lambda rows: np.array([*rows, None], dtype=object)[:-1]])
+def test_patching_an_array_inside_a_column_after_replacing_data(column):
+    source, doc, client = _document_and_client({'x': [np.zeros((1, 2))]})
+    events = []
+    doc.on_change(events.append)
+    with hold(doc):
+        source.data = {'x': column([np.zeros((1, 2))])}
+        source.patch({'x': [((0, 0, slice(None)), [1, 2])]})
+    replaced = events[0]
+    assert replaced.data['x'][0].tolist() == [[0, 0]]
+    assert source.data['x'][0].tolist() == [[1, 2]]
+
+
+def test_data_is_only_copied_while_a_replacement_is_queued(monkeypatch):
+    from panel.io import model
+    copied = []
+    copy_column = model._copy_column
+    monkeypatch.setattr(model, '_copy_column', lambda values: copied.append(1) or copy_column(values))
+    source, doc, client = _document_and_client({'x': [1]})
+    events = []
+    doc.on_change(events.append)
+    source.data = {'x': [1, 2]}
+    _assert_synced(source, client, [events])
+    events.clear()
+    source.stream({'x': [3]})
+    source.patch({'x': [(0, 3)]})
+    assert not copied
+    events.clear()
+    source.data = {'x': [1, 2]}
+    for i in range(3):
+        source.stream({'x': [i]})
+    assert len(copied) == 1
 
 
 @pytest.mark.asyncio
