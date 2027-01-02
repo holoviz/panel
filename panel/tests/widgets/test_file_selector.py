@@ -357,6 +357,20 @@ def test_remote_file_selector_navigate_into_subdir(memory_fs):
     assert 'memory:///root/sub/a.txt' in selector._selector.options.values()
 
 
+def test_remote_file_selector_keeps_selection_when_navigating(memory_fs):
+    selector = FileSelector('/root/sub', fs=memory_fs, root_directory='/root')
+    selector._selector.value = ['/root/sub/a.txt']
+    values = []
+    selector.param.watch(lambda e: values.append(e.new), 'value')
+
+    selector._directory.value = '/root'
+    selector._go.clicks = 1
+
+    assert '/root/sub/a.txt' not in selector._selector.options.values()
+    assert selector.value == ['/root/sub/a.txt']
+    assert values == []
+
+
 def test_remote_file_selector_up_uses_provider_sep(memory_fs, monkeypatch):
     selector = FileSelector('memory://root', fs=memory_fs)
     selector._directory.value = selector._selector.options['\U0001f4c1sub']
