@@ -30,6 +30,10 @@ Google provides a guide about [configuring an OAuth application](https://develop
 
 Okta provides a guide about [configuring OAuth2](https://developer.okta.com/docs/concepts/oauth-openid/). You must provide an `oauth_key` and `oauth_secret`, but in most standard setups, you will also have to provide a `url` via the `oauth_extra_params`. If you have set up a custom authentication server (i.e., not 'default') with Okta, you must also provide 'server'. The `oauth_extra_params` should then look something like this: `{'server': 'custom', 'url': 'dev-***.okta.com'}`
 
+## **AnyOAuth**
+
+[AnyOAuth](https://anyoauth.com) is an OpenID Connect and OAuth2 broker. Register an OAuth/OIDC application with AnyOAuth, set the redirect URI to the public URL of the Panel server, and supply `oauth_provider='anyoauth'`, the `oauth_key` and `oauth_secret`. Panel uses the fixed AnyOAuth endpoints (`https://api.anyoauth.com/authorize`, `/oidc/token`, `/userinfo` and `/oidc/logout`) with PKCE (S256). To select an upstream provider during login, optionally set `oauth_extra_params`, for example `{'provider': 'github'}`.
+
 ## **Auth0**
 
 Auth0 provides detailed documentation about [configuring an OAuth application](https://auth0.com/docs/get-started/applications/application-settings). In addition to the `oauth_key` and `oauth_secret`, you must also provide a `subdomain` via the `oauth_extra_params`, i.e., you must provide something like: `{'subdomain': 'dev-....us'}`. We also recommend you obtain the `audience` for your Auth0 API and provide that along with the subdomain.

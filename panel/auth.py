@@ -806,9 +806,29 @@ class CodeChallengeLoginHandler(GenericLoginHandler):
             "code_challenge_method": "S256",
             "redirect_uri": redirect_uri
         }
+        for key, value in config.oauth_extra_params.items():
+            if key not in RESERVED_OAUTH_PARAMS:
+                params[key] = value
         query_params = urlparse.urlencode(params)
         self.redirect(f"{self._OAUTH_AUTHORIZE_URL}?{query_params}")
 
+
+class AnyOAuthLoginHandler(CodeChallengeLoginHandler):
+    """AnyOAuth OpenID Connect Authentication
+
+    Register an OAuth/OIDC application at https://anyoauth.com to obtain the
+    client ID and secret. Optionally set ``provider`` in
+    ``config.oauth_extra_params`` to choose an upstream provider.
+    """
+
+    _OAUTH_ACCESS_TOKEN_URL = 'https://api.anyoauth.com/oidc/token'
+    _OAUTH_AUTHORIZE_URL = 'https://api.anyoauth.com/authorize'
+    _OAUTH_USER_URL = 'https://api.anyoauth.com/userinfo'
+    _OAUTH_LOGOUT_URL = 'https://api.anyoauth.com/oidc/logout'
+
+    _access_token_header = 'Bearer {}'
+
+    _USER_KEY = 'sub'
 
 
 class GithubLoginHandler(OAuthLoginHandler):
@@ -1515,6 +1535,7 @@ class PAMLoginHandler(BasicLoginHandler):
 
 
 AUTH_PROVIDERS = {
+    'anyoauth': AnyOAuthLoginHandler,
     'auth0': Auth0Handler,
     'azure': AzureAdLoginHandler,
     'azurev2': AzureAdV2LoginHandler,

@@ -11,6 +11,7 @@ If your app is deployed behind a reverse proxy, you may need to increase its pro
 
 The first step in configuring a OAuth is to specify a specific OAuth provider. Panel ships with a number of providers by default:
 
+* `anyoauth`: AnyOAuth OpenID Connect broker
 * `azure`: Azure Entra ID. Previously known as Azure Active Directory.
 * `bitbucket`: Bitbucket
 * `github`: GitHub
