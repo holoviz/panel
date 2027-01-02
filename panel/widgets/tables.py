@@ -2266,7 +2266,7 @@ class Tabulator(BaseTable):
         # Validate that the index returned by Pandas get_loc is a single int,
         # as get_loc can return a slice or a mask array when it finds more
         # than one locations.
-        if not isinstance(iloc, int):
+        if not isinstance(iloc, (int, np.integer)):
             raise ValueError(
                 'The Tabulator widget expects the provided `value` Pandas DataFrame '
                 'to have unique indexes, in particular when it has to deal with '
