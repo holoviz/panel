@@ -95,7 +95,7 @@ tests = [
     'psutil' ,
     'pytest <9.2',
     'pytest-asyncio',
-    'pytest-rerunfailures <16.0',
+    'pytest-rerunfailures',
     'pytest-xdist',
     'pytest-timeout',
 ]
