@@ -251,23 +251,11 @@ function needs_shadow_root(model: LayoutDOM): boolean {
     model.stylesheets.some(sheet => has_import(sheet instanceof InlineStyleSheet ? sheet.css : typeof sheet === "string" ? sheet : ""))
 }
 
+const top_root = (node: Node) => node.getRootNode({composed: true})
+
 // A root can render before its own element is on the page, e.g. in a modal.
 function on_page(el: HTMLElement, {style_root}: Host): boolean {
-  return el.isConnected || (style_root instanceof ShadowRoot && style_root.contains(el))
-}
-
-function when_connected(el: HTMLElement, host: Host, run: () => () => void): () => void {
-  const {style_root} = host
-  const connected = () => on_page(el, host)
-  if (connected()) { return run() }
-  let stop: (() => void) | undefined
-  const observer = new MutationObserver(() => {
-    if (!connected()) { return }
-    observer.disconnect()
-    stop = run()
-  })
-  observer.observe(style_root instanceof ShadowRoot ? style_root : document, {subtree: true, childList: true})
-  return () => { observer.disconnect(); stop?.() }
+  return el.isConnected || top_root(el) === top_root(style_root)
 }
 
 // Moving an element drops the rules that were added through the CSSOM, e.g. by
@@ -305,6 +293,31 @@ export class HostRenderer {
         if (!this.view.is_destroyed) { this.view.notify_finished() }
       })
     }
+  }
+
+  private readonly waiting = new Set<() => void>()
+
+  place_waiting(): void { this.waiting.forEach(check => check()) }
+
+  when_connected(el: HTMLElement, host: Host, run: () => () => void): () => void {
+    if (on_page(el, host)) { return run() }
+    let stop: (() => void) | undefined
+    const check = () => {
+      if (!on_page(el, host)) { return }
+      cancel()
+      stop = run()
+    }
+    const cancel = () => {
+      observer.disconnect()
+      this.waiting.delete(check)
+    }
+    // An observer does not see into shadow roots, and a component may place children outside its own.
+    const observer = new MutationObserver(check)
+    for (const root of new Set([document, host.style_root.getRootNode(), host.page_el.getRootNode()])) {
+      observer.observe(root, {subtree: true, childList: true})
+    }
+    this.waiting.add(check)
+    return () => { cancel(); stop?.() }
   }
 
   // Any change to the page may move an island, e.g. one a component makes itself.
@@ -422,7 +435,7 @@ export class HostRenderer {
         sizing.current = options
         resize.current?.()
       }, [options])
-      React.useLayoutEffect(() => when_connected(ref.current, parent.host, () => {
+      React.useLayoutEffect(() => renderer.when_connected(ref.current, parent.host, () => {
         let active = true
         let island: UIElementView | undefined
         const sentinel = document.createElement("style")
@@ -465,7 +478,7 @@ export class HostRenderer {
     function Script({entry, target, render, version}: {entry: Placement, target: ComponentTarget, render: any, version: number}): any {
       const {model, host} = target
       const [, refresh] = React.useReducer((n: number) => n + 1, 0)
-      React.useLayoutEffect(() => when_connected(host.content_el, host, () => {
+      React.useLayoutEffect(() => renderer.when_connected(host.content_el, host, () => {
         let active = true
         const el = host.content_el
         const done = renderer.begin()
@@ -476,6 +489,7 @@ export class HostRenderer {
         void Promise.resolve().then(() => render({model: host.model, host, el, data: model.data})).then(out => {
           if (!active || entry.finish_update != null) { return }
           if (out instanceof Element) { el.replaceChildren(out) }
+          renderer.place_waiting()
           renderer.restore_moved()
           entry.settled = true
           entry.commit()
@@ -484,7 +498,11 @@ export class HostRenderer {
           target.call("mounted")
           target.call("after_layout")
         }).catch(error => console.error(error)).finally(done)
-        return () => { active = false; done() }
+        return () => {
+          active = false
+          done()
+          entry.portals!.forEach(({el}) => el.remove())
+        }
       }), [render, version])
       const slots = entry.list()
       React.useLayoutEffect(() => {
@@ -493,8 +511,10 @@ export class HostRenderer {
       }, [entry])
       React.useLayoutEffect(() => {
         const live = new Set(slots.map(slot => slot.key))
-        for (const key of entry.portals!.keys()) {
-          if (!live.has(key)) { entry.portals!.delete(key) }
+        for (const [key, {el}] of entry.portals!) {
+          if (live.has(key)) { continue }
+          el.remove()
+          entry.portals!.delete(key)
         }
       })
       const children = slots.map(slot => {

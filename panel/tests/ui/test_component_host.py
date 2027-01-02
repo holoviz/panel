@@ -972,6 +972,118 @@ def test_hosted_script_waits_for_children_it_places_elsewhere(page):
     wait_until(lambda: page.evaluate('window.states') == [[False, 0], [True, 1]], page)
 
 
+class Label(JSComponent):
+    text = param.String()
+    _constants = {'hostable': True}
+    _esm = """
+    export function render({model}) {
+      const el = document.createElement('b')
+      el.textContent = model.get('text')
+      return el
+    }
+    """
+
+
+class Elsewhere(JSComponent):
+    """Places its last child, or all of them, outside its own element."""
+    items = Children()
+    _constants = {'hostable': True, 'target': 'page', 'last': False}
+    _esm = """
+    export function render({model, host}) {
+      const {target, last} = model.constants
+      const children = host.render_children('items')
+      const place = () => {
+        let parent = target === 'page' ? host.page_el : document.body
+        if (target === 'shadow') {
+          const el = document.createElement('div')
+          host.content_el.append(el)
+          parent = el.attachShadow({mode: 'open'})
+        }
+        parent.append(...(last ? children.slice(-1) : children))
+      }
+      window.place = place
+      window.states = [host.children_ready()]
+      host.on_children_change(() => window.states.push(host.children_ready()))
+      if (!model.constants.later) place()
+      model.on('mounted', () => window.states.push(host.children_ready()))
+    }
+    """
+
+
+@pytest.mark.parametrize('nested', [False, True])
+@pytest.mark.parametrize('where', ['page', 'body', 'shadow'])
+def test_hosted_script_places_children_elsewhere_later(page, where, nested):
+    class Later(Elsewhere):
+        _constants = {'hostable': True, 'target': where, 'later': True}
+
+    root = HostedBox(items=[Later(items=[Counter()])])
+    with config.set(hosted=True):
+        serve_component(page, Box(items=[root]) if nested else root)
+    wait_until(lambda: page.evaluate('window.place != null'), page)
+    page.evaluate('window.place()')
+    expect(page.get_by_role('button')).to_have_text('Counter: 0')
+    wait_until(lambda: page.evaluate('window.states.at(-1)'), page)
+
+
+def test_hosted_script_waits_for_children_in_a_detached_shadow_root(page):
+    class Detached(JSComponent):
+        items = Children()
+        _esm = """
+        export function render({model, view}) {
+          const el = document.createElement('div')
+          el.append(...model.get_child('items'))
+          window.attach = () => view.container.append(el)
+        }
+        """
+
+    class Nested(Elsewhere):
+        _constants = {'hostable': True, 'target': 'shadow'}
+
+    with config.set(hosted=True):
+        serve_component(page, Detached(items=[HostedBox(items=[Nested(items=[Counter()])])]))
+    wait_until(lambda: page.evaluate('(window.states ?? []).length > 1'), page)
+    assert page.evaluate('window.states[1]') is False
+    page.evaluate('window.attach()')
+    expect(page.get_by_role('button')).to_have_text('Counter: 0')
+    wait_until(lambda: page.evaluate('window.states.at(-1)'), page)
+
+
+@pytest.mark.parametrize('remove', ['child', 'component'])
+def test_hosted_script_removes_children_it_placed_elsewhere(page, remove):
+    class Body(Elsewhere):
+        _constants = {'hostable': True, 'target': 'body'}
+
+    script = Body(items=[Label(text='a'), Label(text='b')])
+    root = HostedBox(items=[script])
+    with config.set(hosted=True):
+        serve_component(page, root)
+    labels = page.locator('b')
+    expect(labels).to_have_text(['a', 'b'])
+    wrappers = page.locator('body > div[style="display: contents;"]')
+    count = wrappers.count()
+    if remove == 'child':
+        script.items = script.items[:1]
+        expect(labels).to_have_text(['a'])
+        expect(wrappers).to_have_count(count - 1)
+    else:
+        root.items = []
+        expect(labels).to_have_count(0)
+        expect(wrappers).to_have_count(count - 2)
+
+
+def test_hosted_script_drops_a_child_it_no_longer_places_elsewhere(page):
+    class Last(Elsewhere):
+        _constants = {'hostable': True, 'target': 'page', 'last': True}
+
+    first = Label(text='a')
+    script = Last(items=[first])
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[script]))
+    expect(page.locator('b')).to_have_text(['a'])
+    script.items = [first, Label(text='b')]
+    expect(page.locator('b')).to_have_text(['b'])
+
+
 def test_hosted_children_are_not_ready_before_they_render(page):
     class Eager(HostedBox):
         _esm = """
