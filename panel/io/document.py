@@ -40,7 +40,9 @@ from bokeh.util.datatypes import MultiValuedDict
 from ..config import config
 from ..util import cancel_task
 from .loading import _loading_css_classes
-from .model import diff, monkeypatch_events  # noqa: F401 API import
+from .model import (  # noqa: F401 API import
+    diff, monkeypatch_events, number_data_change,
+)
 from .state import _ViewRegistry, set_curdoc, state
 
 if t.TYPE_CHECKING:
@@ -1640,6 +1642,7 @@ def _trigger_on_change(self: DocumentCallbackManager, event: DocumentChangedEven
     doc = self._document()
     if doc is None:
         return
+    number_data_change(doc, event)
     if self._hold or doc in _IN_THREADED_HOLD.get():
         entry = _document_hold(doc)
         with entry.lock:
