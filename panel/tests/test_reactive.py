@@ -23,14 +23,19 @@ from panel.io.loading import loading_css
 from panel.io.resources import stylesheet_url
 from panel.io.state import set_curdoc, state
 from panel.layout import Column, Tabs, WidgetBox
-from panel.pane import Bokeh, Markdown, Perspective
+from panel.pane import (
+    Bokeh, Markdown, Perspective, Plotly,
+)
 from panel.reactive import Reactive, ReactiveHTML, drop_default_properties
 from panel.template import Template
 from panel.util import edit_readonly
 from panel.viewable import Viewable
 from panel.widgets import (
-    Button, Checkbox, IntInput, IntRangeSlider, IntSlider, RangeSlider,
-    StaticText, Tabulator, TextInput,
+    AutocompleteInput, Button, ButtonIcon, Checkbox, DateRangeSlider,
+    DateSlider, DatetimeRangeSlider, DatetimeSlider, EditableFloatSlider,
+    EditableIntSlider, FileDownload, FileInput, FloatSlider, IntInput,
+    IntRangeSlider, IntSlider, RangeSlider, SpeechToText, StaticText,
+    Tabulator, TextInput, ToggleIcon,
 )
 
 
@@ -1947,3 +1952,158 @@ def test_reactive_html_linkable_params_excludes_only_exact_loading():
     assert 'load' in linkable
     assert 'children' not in linkable
     assert 'loading' not in linkable
+
+
+def test_reactive_html_clear_list_of_dicts(document, comm):
+    from panel.template.editable import TemplateEditor
+
+    editor = TemplateEditor(layout=[{'id': 'x', 'width': 100, 'height': 100, 'visible': True}])
+    model = editor.get_root(document, comm)
+    assert model.data.layout == [{'id': 'x', 'width': 100, 'height': 100, 'visible': True}]
+
+    editor.layout = []
+    assert model.data.layout == []
+
+
+def test_reactive_html_update_parameterized_from_none_and_replace_child(document, comm):
+    from panel.pane import Markdown
+    from panel.theme.fast import FastStyle, FastWrapper
+
+    first = Markdown('first')
+    second = Markdown('second')
+    wrapper = FastWrapper(object=first)
+    model = wrapper.get_root(document, comm)
+    ref = model.ref['id']
+    assert model.data.style is None
+    assert model.children == {'fast-wrapper': [first._models[ref][0]]}
+
+    style = FastStyle(accent_base_color='#123456')
+    wrapper.style = style
+    assert model.data.style is not None
+    assert model.data.style.accent_base_color == '#123456'
+    style.accent_base_color = '#654321'
+    assert model.data.style.accent_base_color == '#654321'
+
+    wrapper.object = second
+    assert model.children == {'fast-wrapper': [second._models[ref][0]]}
+    assert ref not in first._models
+
+
+def test_reactive_html_replace_list_of_dicts_with_parameterized(document, comm):
+
+    class Item(param.Parameterized):
+        label = param.String(default='a')
+
+    class MixedList(ReactiveHTML):
+        items = param.List(default=[])
+        _template = '<div id="div"></div>'
+
+    comp = MixedList(items=[{'id': 'x'}])
+    model = comp.get_root(document, comm)
+    assert model.data.items == [{'id': 'x'}]
+
+    item = Item(label='b')
+    comp.items = [item]
+    assert len(model.data.items) == 1
+    assert model.data.items[0].label == 'b'
+
+    comp.items = []
+    assert model.data.items == []
+
+
+def _slider_model(model):
+    return model.children[1]
+
+
+@pytest.mark.parametrize('cls,kwargs,prop,initial,target', [
+    pytest.param(IntSlider, {'format': '0.00'}, 'format', '0.00', None, id='IntSlider.format'),
+    pytest.param(FloatSlider, {'format': '0.00'}, 'format', '0.00', None, id='FloatSlider.format'),
+    pytest.param(RangeSlider, {'format': '0.00'}, 'format', '0.00', None, id='RangeSlider.format'),
+    pytest.param(IntRangeSlider, {'format': '0.00'}, 'format', '0.00', None, id='IntRangeSlider.format'),
+    pytest.param(DateSlider, {'format': '%Y'}, 'format', '%Y', None, id='DateSlider.format'),
+    pytest.param(DatetimeSlider, {'format': '%Y'}, 'format', '%Y', None, id='DatetimeSlider.format'),
+    pytest.param(DateRangeSlider, {'format': '%Y'}, 'format', '%Y', None, id='DateRangeSlider.format'),
+    pytest.param(DatetimeRangeSlider, {'format': '%Y'}, 'format', '%Y', None, id='DatetimeRangeSlider.format'),
+    pytest.param(EditableIntSlider, {'format': '0.00'}, 'format', '0.00', _slider_model, id='EditableIntSlider.format'),
+    pytest.param(EditableFloatSlider, {'format': '0.00'}, 'format', '0.00', _slider_model, id='EditableFloatSlider.format'),
+    pytest.param(FileInput, {'accept': '.csv'}, 'accept', '.csv', None, id='FileInput.accept'),
+    pytest.param(AutocompleteInput, {'options': ['a', 'b'], 'value': 'a'}, 'value', 'a', None, id='AutocompleteInput.value'),
+    pytest.param(AutocompleteInput, {'options': ['a', 'b'], 'value_input': 'a'}, 'value_input', 'a', None, id='AutocompleteInput.value_input'),
+    pytest.param(FileDownload, {'filename': 'a.txt'}, 'filename', 'a.txt', None, id='FileDownload.filename'),
+    pytest.param(ButtonIcon, {'icon': 'star', 'size': '2em'}, 'size', '2em', None, id='ButtonIcon.size'),
+    pytest.param(ToggleIcon, {'icon': 'star', 'size': '2em'}, 'size', '2em', None, id='ToggleIcon.size'),
+    pytest.param(SpeechToText, {'lang': 'en-US'}, 'lang', 'en-US', None, id='SpeechToText.lang'),
+    pytest.param(Plotly, {'config': {'displayModeBar': False}}, 'config', {'displayModeBar': False}, None, id='Plotly.config'),
+])
+def test_reset_non_nullable_model_property_to_none_restores_default(cls, kwargs, prop, initial, target, document, comm):
+    obj = cls(**kwargs)
+    model = obj.get_root(document, comm)
+    bk_model = target(model) if target is not None else model
+    assert getattr(bk_model, prop) == initial
+
+    setattr(obj, prop, None)
+    assert getattr(bk_model, prop) == bk_model.lookup(prop).instance_default(bk_model)
+
+    fresh = cls(**kwargs)
+    setattr(fresh, prop, None)
+    fresh_root = fresh.get_root(document, comm)
+    fresh_model = target(fresh_root) if target is not None else fresh_root
+    assert getattr(obj, prop) == getattr(fresh, prop)
+    assert getattr(bk_model, prop) == getattr(fresh_model, prop)
+
+
+def test_reset_non_nullable_model_property_to_none_follows_theme_updates(document, comm):
+    from bokeh.themes import Theme
+
+    from panel.widgets import IntSlider
+
+    formatted = IntSlider(format='0.00')
+    unformatted = IntSlider()
+    formatted_model = formatted.get_root(document, comm)
+    unformatted_model = unformatted.get_root(document, comm)
+    document.add_root(formatted_model)
+    document.add_root(unformatted_model)
+
+    document.theme = Theme(json={'attrs': {'Slider': {'format': '0.0000'}}})
+    assert formatted_model.format == '0.00'
+    assert unformatted_model.format == '0.0000'
+
+    formatted.format = None
+    assert formatted_model.format == '0.0000'
+    assert 'format' not in formatted_model._property_values
+
+    document.theme = Theme(json={'attrs': {'Slider': {'format': '0.000000'}}})
+    assert unformatted_model.format == '0.000000'
+    assert formatted_model.format == '0.000000'
+
+
+def test_reset_nullable_model_property_to_none_preserves_none(document, comm):
+    from panel.widgets import IntSlider
+
+    slider = IntSlider(width=120)
+    model = slider.get_root(document, comm)
+    assert model.width == 120
+
+    slider.width = None
+    assert model.width is None
+
+
+def test_reset_none_preserves_bokeh_accepts_conversion(document, comm):
+    from bokeh.core.properties import Null, String
+    from bokeh.models import TextInput as BkTextInput
+
+    from panel.widgets.base import Widget
+
+    class CustomBkTextInput(BkTextInput):
+        mode = String(default='auto').accepts(Null, lambda _: 'off')
+
+    class CustomWidget(Widget):
+        mode = param.String(default=None)
+        _widget_type = CustomBkTextInput
+
+    widget = CustomWidget(mode='on')
+    model = widget.get_root(document, comm)
+    assert model.mode == 'on'
+
+    widget.mode = None
+    assert model.mode == 'off'

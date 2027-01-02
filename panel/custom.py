@@ -1344,10 +1344,12 @@ class AnyWidgetComponent(ReactComponent):
             send(data=dict(reply, error=f'Command {name!r} failed.'))
 
     def _process_event(self, event: Event) -> None:
-        msg = event.data if isinstance(event, DataEvent) else None
-        if isinstance(msg, dict) and msg.get('kind') == 'anywidget-command':
+        if (
+            isinstance(event, DataEvent) and isinstance(event.data, dict) and
+            event.data.get('kind') == 'anywidget-command'
+        ):
             has_handler = self._msg__callbacks or type(self)._handle_msg is not ReactiveESM._handle_msg
-            if self._get_command(msg.get('name')) or not has_handler:
+            if self._get_command(event.data.get('name')) or not has_handler:
                 self._handle_command(event)
                 return
         super()._process_event(event)

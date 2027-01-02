@@ -172,7 +172,7 @@ options:
 By default `panel serve` runs the application(s) on the Bokeh/Tornado server. The `--server` option lets you pick a different implementation:
 
 - `tornado` (the default): the Bokeh/Tornado server.
-- `asgi`: Panel's ASGI application served by [uvicorn](https://www.uvicorn.org/).
+- `asgi`: Panel's ASGI application served by [uvicorn](https://uvicorn.dev/).
 - `fastapi`: the same ASGI application mounted on a [FastAPI](https://fastapi.tiangolo.com/) application and served by uvicorn.
 
 ```bash

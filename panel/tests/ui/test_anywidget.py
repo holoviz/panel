@@ -1248,7 +1248,7 @@ def test_anywidget_early_messages_reach_every_initial_view(page):
 
 
 class PendingRenderWidget(AnyWidgetComponent):
-    hold = param.Selector(default="render", objects=["render", "initialize"])
+    hold: param.Selector[str] = param.Selector(default="render", objects=["render", "initialize"])
 
     _esm = """
     export default {

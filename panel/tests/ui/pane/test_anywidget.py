@@ -1180,7 +1180,7 @@ def test_anywidget_change_to_nan(page, source):
 
     widget = Number()
     serve_exposed(page, widget)
-    page.evaluate('window.seen = []; m.on("change:number", () => seen.push(String(m.get("number"))))')
+    page.evaluate('window.seen = []; void m.on("change:number", () => seen.push(String(m.get("number"))))')
     if source == 'browser':
         page.evaluate('m.set("number", NaN); m.save_changes()')
         wait_until(lambda: widget.number != widget.number, page)
@@ -1422,7 +1422,7 @@ def test_anywidget_python_change_after_a_failed_save(page, bad):
 
     widget = Data()
     serve_exposed(page, widget)
-    page.evaluate('m.on("msg:custom", () => { window.state = [m.get("value"), m.get("other")] })')
+    page.evaluate('void m.on("msg:custom", () => { window.state = [m.get("value"), m.get("other")] })')
     assert page.evaluate(f"""() => {{
       m.set("value", 1)
       m.set("data", {bad})

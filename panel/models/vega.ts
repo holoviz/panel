@@ -56,7 +56,8 @@ export class VegaPlotView extends LayoutDOMView {
     super.connect_signals()
     const {data, show_actions, theme, data_sources, events} = this.model.properties
     this._replot = debounce(() => this._plot(), 20)
-    this.on_change([data, show_actions, theme], () => {
+    // A dataset that is added or returns leaves the spec itself unchanged
+    this.on_change([data, data_sources, show_actions, theme], () => {
       this._replot_pending = true
       this._replot()
     })

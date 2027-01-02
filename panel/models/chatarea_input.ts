@@ -31,6 +31,11 @@ export class ChatAreaInputView extends PnTextAreaInputView {
     super.render()
 
     this.el.addEventListener("keydown", (event) => {
+      // This key confirms a word in an input method editor. Safari reports it
+      // after the composition has ended and only marks it with the key code.
+      if (event.isComposing || event.keyCode === 229) {
+        return
+      }
       if (event.key === "Enter") {
         if (!event.shiftKey && (event.ctrlKey != this.model.enter_sends)) {
           if (!this.model.disabled_enter) {

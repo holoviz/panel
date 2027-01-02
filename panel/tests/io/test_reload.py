@@ -1,12 +1,15 @@
 import asyncio
+import errno
 import importlib
 import os
 import pathlib
 import sys
 import tempfile
+import time
 
 import pytest
 
+from panel.io import reload
 from panel.io.location import Location
 from panel.io.reload import (
     _check_file, _modules, _reload, _watched_files, in_denylist,
@@ -111,3 +114,149 @@ async def test_reload_on_update_of_module_recorded_after_watching(server_documen
     finally:
         sys.modules.pop('reload_recorded_module', None)
         _modules.discard('reload_recorded_module')
+
+
+@pytest.mark.parametrize('error', [
+    RuntimeError('Error creating recommended watcher: Too many open files (os error 24)'),
+    RuntimeError('Error creating recommended watcher: unsupported platform'),
+    RuntimeError('Error creating poll watcher: unsupported platform'),
+    RuntimeError('Error creating fallback poll watcher: unsupported platform'),
+    OSError('OS file watch limit reached. (Error { kind: MaxFilesWatch })'),
+    OSError(errno.ENFILE, 'File table overflow'),
+    OSError(errno.ENOSPC, 'No space left on device'),
+])
+async def test_reload_retries_same_paths_with_polling(monkeypatch, caplog, error):
+    stop = asyncio.Event()
+    calls = []
+
+    def awatch(*paths, stop_event, force_polling=None):
+        calls.append((paths, stop_event, force_polling))
+        if force_polling:
+            raise OSError(errno.EMFILE, 'Cannot poll either')
+        raise error
+
+    monkeypatch.setattr(reload, 'watched_modules', lambda: ({}, ['app.py', 'static']))
+    monkeypatch.setattr(reload, 'awatch', awatch)
+    await reload.async_file_watcher(stop)
+
+    assert calls == [(('app.py', 'static'), stop, None), (('app.py', 'static'), stop, True)]
+    warnings = [r.message for r in caplog.records if r.name == 'panel.io.reload']
+    assert len(warnings) == 1
+    assert str(error) in warnings[0]
+    assert 'polling' in warnings[0]
+    assert 'ulimit -n' in warnings[0]
+    assert 'fs.inotify.max_user_watches' in warnings[0]
+
+
+@pytest.mark.parametrize('grouped_native', [False, True])
+async def test_reload_handles_grouped_watcher_limits(monkeypatch, caplog, grouped_native):
+    """AnyIO wraps failures from watcher.watch in a task group."""
+    rust = pytest.importorskip('watchfiles._rust_notify')
+    modes = []
+
+    async def awatch(*paths, stop_event, force_polling=None):
+        modes.append(force_polling)
+        if not force_polling and not grouped_native:
+            raise OSError(errno.EMFILE, 'Too many open files')
+        error = rust.WatchfilesRustInternalError(
+            'error in underlying watcher: Too many open files (os error 24)'
+        )
+        raise ExceptionGroup('task group', [ExceptionGroup('watch', [error])])
+        yield
+
+    monkeypatch.setattr(reload, 'awatch', awatch)
+    await reload.async_file_watcher()
+
+    assert modes == [None, True]
+    warnings = [r.message for r in caplog.records if r.name == 'panel.io.reload']
+    assert len(warnings) == 1
+    assert 'Too many open files' in warnings[0]
+
+
+async def test_reload_polling_ignores_unchanged_future_asset(tmp_path, monkeypatch):
+    watchfiles = pytest.importorskip('watchfiles')
+    asset = tmp_path / 'example.json'
+    asset.write_text('{}')
+    future = time.time() + 120
+    os.utime(asset, (future, future))
+    edit = tmp_path / 'new.py'
+    events = []
+    modes = []
+
+    async def awatch(*paths, stop_event, force_polling=None):
+        modes.append(force_polling)
+        if not force_polling:
+            raise OSError(errno.EMFILE, 'Too many open files')
+        async for changes in watchfiles.awatch(
+            *paths, stop_event=stop_event, force_polling=force_polling,
+            yield_on_timeout=True, rust_timeout=500,
+        ):
+            if changes:
+                yield changes
+            elif events:
+                stop_event.set()
+                return
+            elif not edit.exists():
+                edit.touch()
+
+    def record(module_paths, changes):
+        assert all(path != str(asset) for _, path in changes)
+        assert (watchfiles.Change.added, str(edit)) in changes
+        events.append(changes)
+
+    monkeypatch.setattr(reload, 'watched_modules', lambda: ({}, [str(tmp_path)]))
+    monkeypatch.setattr(reload, 'awatch', awatch)
+    monkeypatch.setattr(reload, '_reload', record)
+    await reload.async_file_watcher(asyncio.Event())
+    assert modes == [None, True, True]
+    assert len(events) == 1
+
+
+async def test_reload_without_force_polling_support(monkeypatch):
+    def awatch(*paths, stop_event):
+        raise OSError(errno.EMFILE, 'Too many open files')
+
+    monkeypatch.setattr(reload, 'awatch', awatch)
+    await reload.async_file_watcher()
+
+
+@pytest.mark.parametrize('polling', [False, True])
+@pytest.mark.parametrize('error', [
+    RuntimeError('error in underlying watcher: permission denied'),
+    OSError('error watching path: permission denied'),
+    PermissionError(errno.EACCES, 'Permission denied'),
+    FileNotFoundError(errno.ENOENT, 'Watched file deleted'),
+    TypeError('invalid watcher argument'),
+    ExceptionGroup('watch failed', [OSError(errno.EMFILE, 'Too many open files'), PermissionError()]),
+])
+async def test_reload_propagates_unrelated_watcher_error(monkeypatch, error, polling):
+    async def awatch(*paths, stop_event, force_polling=None):
+        if polling and not force_polling:
+            raise OSError(errno.EMFILE, 'Too many open files')
+        raise error
+        yield
+
+    monkeypatch.setattr(reload, 'awatch', awatch)
+    with pytest.raises(type(error)) as exc:
+        await reload.async_file_watcher()
+    assert exc.value is error
+
+
+@pytest.mark.parametrize('polling', [False, True])
+async def test_reload_propagates_callback_oserror(monkeypatch, server_document, polling):
+    location = Location()
+    state._locations[server_document] = location
+    state._loaded[server_document] = True
+
+    def fail(event):
+        raise OSError(errno.ENOSPC, 'disk full')
+
+    async def awatch(*paths, stop_event, force_polling=None):
+        if polling and not force_polling:
+            raise OSError(errno.EMFILE, 'Too many open files')
+        yield {(2, 'app.py')}
+
+    location.param.watch(fail, 'reload')
+    monkeypatch.setattr(reload, 'awatch', awatch)
+    with pytest.raises(OSError, match='disk full'):
+        await reload.async_file_watcher()
