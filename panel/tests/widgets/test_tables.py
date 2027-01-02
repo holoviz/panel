@@ -456,6 +456,25 @@ def test_tabulator_multi_index_hide_index(document, comm):
     ]
 
 
+@pytest.mark.parametrize('pagination, expected_updates', [(None, 1), ('local', 1), ('remote', 0)])
+def test_tabulator_toggle_multi_index(document, pagination, expected_updates):
+    df = makeMixedDataFrame()
+    table = Tabulator(df.set_index(['A', 'C']), show_index=False, pagination=pagination)
+    model = table.get_root(document)
+    document.add_root(model)
+    updates = []
+    model.source.on_change('data', lambda attr, old, new: updates.append(new))
+
+    table.show_index = True
+    assert model.indexes == ['A', 'C']
+    np.testing.assert_array_equal(model.source.data['A'], df['A'])
+    np.testing.assert_array_equal(model.source.data['C'], df['C'])
+
+    table.show_index = False
+    table.show_index = True
+    assert len(updates) == expected_updates
+
+
 def test_tabulator_multi_index_remote_pagination(document, comm):
     df = makeMixedDataFrame()
     table = Tabulator(df.set_index(['A', 'C']), pagination='remote', page_size=3)
