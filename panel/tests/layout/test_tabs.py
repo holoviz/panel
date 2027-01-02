@@ -804,6 +804,26 @@ def test_tabs_clone_preserves_active_minus_one(document, comm):
     assert clone_other.param.active.bounds == (-1, 0)
 
 
+def test_tabs_empty_active():
+    tabs = Tabs()
+    assert tabs.active == -1
+    assert tabs.param.active.bounds == (-1, -1)
+
+    tabs.append(('A', Div()))
+    assert tabs.active == 0
+
+    tabs.active = 0
+    tabs.clear()
+    assert tabs.active == -1
+
+    tabs.append(('B', Div()))
+    assert tabs.active == 0
+
+    explicit = Tabs(active=-1)
+    explicit.append(('A', Div()))
+    assert explicit.active == -1
+
+
 def test_tabs_labels_follow_mutations():
     tabs = Tabs(('A', Div()), ('B', Div()))
     assert tabs.labels == ('A', 'B')
