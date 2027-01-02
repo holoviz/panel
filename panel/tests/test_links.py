@@ -17,7 +17,7 @@ from panel.custom import JSComponent
 from panel.io.state import set_curdoc
 from panel.layout import Row
 from panel.links import Callback, CallbackGenerator, Link
-from panel.pane import Bokeh, HoloViews
+from panel.pane import HTML, Bokeh, HoloViews
 from panel.reactive import Reactive
 from panel.tests.util import hv_available
 from panel.util.warnings import PanelUserWarning
@@ -45,6 +45,15 @@ def test_widget_link_bidirectional():
     t2.value = 'DEF'
     assert t1.value == 'DEF'
     assert t2.value == 'DEF'
+
+@pytest.mark.parametrize('value', [0, 1, -2.5])
+def test_jslink_numeric_html_initial_value(document, comm, value):
+    source = FloatInput(value=value)
+    target = HTML('Initial')
+    source.jslink(target, value='object')
+    model = Row(source, target).get_root(document, comm)
+    assert model.children[1].text == str(value)
+
 
 def test_widget_jslink_bidirectional(document, comm):
     t1 = TextInput()

@@ -279,6 +279,15 @@ class Vega(ModelPane):
             return
         self.selection = type('Selection', (param.Parameterized,), params)()
 
+    def _type_error(self, object):
+        if isinstance(object, dict):
+            raise ValueError(
+                f"{type(self).__name__} pane requires a dictionary to declare a "
+                "Vega or Vega-Lite '$schema', e.g. "
+                "{'$schema': 'https://vega.github.io/schema/vega-lite/v6.json', ...}."
+            )
+        super()._type_error(object)
+
     @classmethod
     def is_altair(cls, obj):
         if 'altair' in sys.modules:
@@ -388,35 +397,39 @@ class Vega(ModelPane):
             return Image(result, **params)
         return result
 
-    def _get_sources(self, json, sources=None):
-        sources = {} if sources is None else dict(sources)
-        datasets = json.get('datasets', {})
-        for name in list(datasets):
-            if name in sources or isinstance(datasets[name], dict):
-                continue
-            data = datasets.pop(name)
-            if isinstance(data, list) and any(isinstance(d, dict) and 'geometry' in d for d in data):
-                # Handle geometry records types
-                datasets[name] = data
-                continue
-            sources[name] = ColumnDataSource(data=ds_as_cds(data))
+    def _get_sources(self, json, previous=None):
+        previous = {} if previous is None else previous
+        source_values = {}
+        if 'datasets' in json:
+            inline = {}
+            for name, values in json['datasets'].items():
+                if isinstance(values, dict) or (
+                    isinstance(values, list) and any(isinstance(d, dict) and 'geometry' in d for d in values)
+                ):
+                    inline[name] = values
+                else:
+                    source_values[name] = values
+            json['datasets'] = inline
+
         data = json.get('data', {})
         if isinstance(data, dict):
-            data = data.pop('values', {})
-            if data is not None and not (isinstance(data, dict) and not data):
-                cds_data = ds_as_cds(data)
-                if 'data' in sources:
-                    sources['data'].data = cds_data
-                else:
-                    sources['data'] = ColumnDataSource(data=cds_data)
+            values = data.pop('values', {})
+            if values is not None and not (isinstance(values, dict) and not values):
+                source_values['data'] = values
         elif isinstance(data, list):
-            for d in data:
-                if 'values' in d:
-                    cds_data = ds_as_cds(d.pop('values'))
-                    if d['name'] in sources:
-                        sources[d['name']].data = cds_data
-                    else:
-                        sources[d['name']] = ColumnDataSource(data=cds_data)
+            for dataset in data:
+                if 'values' in dataset:
+                    source_values[dataset['name']] = dataset.pop('values')
+
+        sources = {}
+        for name, values in source_values.items():
+            columns = ds_as_cds(values)
+            source = previous.get(name)
+            if source is None:
+                source = ColumnDataSource(data=columns)
+            else:
+                source.data = columns
+            sources[name] = source
         return sources
 
     def _process_event(self, event):
@@ -433,11 +446,10 @@ class Vega(ModelPane):
             props['data'] = _to_json(props['data'])
         return props
 
-    def _get_properties(self, doc, sources={}):
+    def _get_properties(self, doc, sources=None):
         props = super()._get_properties(doc)
         data = props['data']
-        if data is not None:
-            sources = self._get_sources(data, sources)
+        sources = self._get_sources(data, sources) if data is not None else {}
         if self.sizing_mode and data:
             if 'both' in self.sizing_mode:
                 if 'width' in data:
@@ -468,5 +480,5 @@ class Vega(ModelPane):
         return model
 
     def _update(self, ref: str, model: Model) -> None:
-        props = self._get_properties(model.document, sources=dict(model.data_sources))
+        props = self._get_properties(model.document, sources=model.data_sources)
         model.update(**props)

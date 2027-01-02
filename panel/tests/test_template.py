@@ -152,6 +152,19 @@ def test_template_server_title():
     assert doc.title == 'Main title'
 
 
+@pytest.mark.parametrize('template', list_templates)
+def test_template_server_title_with_empty_template_title(template):
+    tmpl = template(title='')
+
+    doc = Document()
+
+    with patch_curdoc(doc):
+        doc = tmpl.server_doc(title='Tab title')
+
+    assert doc.title == 'Tab title'
+    assert tmpl._render_variables['app_title'] == ''
+
+
 def test_react_template(document, comm):
     tmplt = ReactTemplate(title='BasicTemplate', header_background='blue', header_color='red')
 

@@ -32,7 +32,7 @@ export function initialize({model}) {
   }
 }
 
-export function render({model, el, view}) {
+export function render({model, host, view}) {
   // Panel can rerender an existing view without calling its remove hooks.
   view.disposeTerminal?.()
   const style = document.createElement("style")
@@ -46,12 +46,12 @@ export function render({model, el, view}) {
   container.className = "terminal-container"
   // Unlike width, fit-content height does not shrink to the available space.
   function updateLayout() {
-    view.el.toggleAttribute("data-visible", model.visible)
-    view.el.toggleAttribute("data-fit-height", model.height_policy === "fit" && model.max_height == null)
+    host.host_el.toggleAttribute("data-visible", model.visible)
+    host.host_el.toggleAttribute("data-fit-height", model.height_policy === "fit" && model.max_height == null)
   }
   updateLayout()
   model.on(["visible", "height_policy", "max_height"], updateLayout)
-  el.append(style, container)
+  host.content_el.append(style, container)
 
   const term = view.term = new Terminal(model.options)
   const fit = new FitAddon()

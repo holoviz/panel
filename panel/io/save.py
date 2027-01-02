@@ -3,8 +3,12 @@ Defines utilities to save panel objects to files as HTML or PNG.
 """
 from __future__ import annotations
 
+import base64
 import importlib.util
 import io
+import mimetypes
+import os
+import pathlib
 import threading
 import typing as t
 
@@ -27,14 +31,12 @@ from ..config import config
 from .embed import embed_state
 from .model import add_to_doc
 from .resources import (
-    BASE_TEMPLATE, CDN_DIST, DEFAULT_TITLE, Resources, bundle_resources,
-    dedupe_template_resources, set_resource_mode,
+    BASE_TEMPLATE, CDN_DIST, DEFAULT_TITLE, PANEL_DIR, Resources,
+    bundle_resources, dedupe_template_resources, set_resource_mode,
 )
 from .state import state
 
 if t.TYPE_CHECKING:
-    import os
-
     from collections.abc import Iterable, Iterator
 
     from bokeh.embed.standalone import ThemeLike
@@ -216,8 +218,12 @@ def file_html(
 
     from ..theme.base import design_template_variables
     template_variables = {
-        **design_template_variables(), **template_variables, 'dist_url': CDN_DIST
+        'theme_name': config.theme, **design_template_variables(), **template_variables, 'dist_url': CDN_DIST
     }
+    if resources.mode == 'inline' and template_variables.get('material_ui'):
+        theme_name = 'dark' if template_variables['theme_name'] == 'dark' else 'default'
+        theme_path = PANEL_DIR / 'theme' / 'css' / f'{theme_name}.css'
+        template_variables['inline_theme_css'] = theme_path.read_text(encoding='utf-8')
 
     with OutputDocumentFor(models_seq, apply_theme=theme, always_new=_always_new):
         (docs_json, render_items) = standalone_docs_json_and_render_items(
@@ -233,6 +239,16 @@ def file_html(
             bundle, docs_json, render_items, title=title, template=template,
             template_variables=template_variables
         )
+
+def _resolve_favicon(favicon: str | os.PathLike) -> str:
+    path = os.fspath(favicon)
+    if not path.startswith(('http://', 'https://', 'data:')) and os.path.isfile(path):
+        mime = mimetypes.guess_type(path)[0] or 'image/png'
+        if path.lower().endswith('.ico'):
+            mime = 'image/x-icon'
+        data = base64.b64encode(pathlib.Path(path).read_bytes()).decode('ascii')
+        return f'data:{mime};base64,{data}'
+    return path
 
 #---------------------------------------------------------------------
 # Public API
@@ -255,6 +271,7 @@ def save(
     progress: bool = True,
     embed_states={},
     as_png: bool | None = None,
+    favicon: str | os.PathLike | None = None,
     **kwargs
 ) -> None:
     """
@@ -295,6 +312,9 @@ def save(
     as_png: boolean (default=None)
         To save as a .png. If None save_png will be true if filename is
         string and ends with png.
+    favicon: str or os.PathLike
+      Path to a local icon file (embedded as a data URI), URL, or
+      data URI to use as the page favicon.
     **kwargs
         Passed to `save_png` when saving a .png, e.g. ``timeout`` or
         ``backend='playwright'``.
@@ -356,6 +376,11 @@ def save(
 
     if isinstance(model, Model) and not isinstance(model, UIElement):
         raise ValueError("Cannot render non-UI components.")
+
+    if favicon:
+        resolved_favicon = _resolve_favicon(favicon)
+        template_variables['favicon'] = resolved_favicon
+        template_variables['app_favicon'] = resolved_favicon
 
     if as_png:
         return save_png(

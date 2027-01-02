@@ -2504,6 +2504,21 @@ def test_paramfunction_bare_lazy_no_warning(caplog):
         assert "The function 'foo' does not have any dependencies and will never update" not in log_record.message
 
 
+def test_panel_lazy_evaluates_when_rendered(document, comm):
+    calls = []
+
+    def view():
+        calls.append('view')
+        return 'bar'
+
+    tabs = Tabs(('A', 'foo'), ('B', panel(view, lazy=True)), dynamic=True)
+    tabs.get_root(document, comm)
+    assert calls == []
+
+    tabs.active = 1
+    assert calls == ['view']
+
+
 def test_param_editablefloatslider_with_bounds():
     class Test(param.Parameterized):
         i = param.Number(default=1, softbounds=(1, 5), bounds=(0, 10))

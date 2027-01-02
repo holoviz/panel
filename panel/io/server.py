@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import difflib
 import gzip
 import hashlib
 import inspect
@@ -42,10 +43,11 @@ from bokeh.io.doc import patch_curdoc
 from bokeh.protocol.exceptions import ProtocolError
 from bokeh.server.contexts import _RequestProxy as BkRequestProxy
 from bokeh.server.request import Headers
-from bokeh.server.server import Server as BokehServer
+from bokeh.server.server import Server as BokehServer, _ServerOpts
 from bokeh.server.session import (
     ServerSession, _needs_document_lock, _needs_document_lock_on_loop,
 )
+from bokeh.server.tornado import BokehTornado
 from bokeh.server.urls import per_app_patterns, toplevel_patterns
 from bokeh.server.util import check_allowlist
 from bokeh.server.views.auth_request_handler import AuthRequestHandler
@@ -79,7 +81,7 @@ from tornado.wsgi import WSGIContainer
 # Internal imports
 from ..config import config, panel_extension
 from ..util import HTML_SANITIZER, edit_readonly, fullpath
-from ..util.warnings import warn
+from ..util.warnings import PanelUserWarning, warn
 from .admin_auth import (
     ADMIN_COOKIE, INVALID_PASSWORD, LOGIN_ENDPOINT, LOGOUT_ENDPOINT,
     AdminAccess, admin_cookie, admin_document_url, admin_protected,
@@ -97,7 +99,8 @@ from .loading import _loading_css_classes
 from .logging import LOG_SESSION_CREATED
 from .pages import page_theme
 from .proxy import (
-    login_redirect_url, normalize_root_path, root_path as proxy_root_path,
+    login_redirect_url, normalize_root_path, relative_url,
+    root_path as proxy_root_path,
 )
 from .reload import record_modules
 from .resources import (
@@ -1988,7 +1991,8 @@ class RootHandler(LoginUrlMixin, BkRootHandler):
         display_routes = self.settings.get('panel_display_routes', {})
         routes = [display_routes.get(route, route) for route in self.applications]
         if (redirect := index_redirect(routes, self.use_redirect)) is not None:
-            self.redirect(redirect)
+            # The prefixed root may be requested without a trailing slash
+            self.redirect(relative_url(self.request.path, f'{self.prefix}{redirect[1:]}'))
             return
         items = index_page_items(
             routes, self.prefix, index=self.index, uri=self.request.uri
@@ -2481,6 +2485,42 @@ def get_static_routes(static_dirs):
     ))
     return patterns
 
+
+# Options read by Panel and Tornado that are in no signature we can inspect
+_EXTRA_SERVER_OPTIONS = {
+    'autoescape', 'autoreload', 'basic_login_template', 'compiled_template_cache',
+    'compress_response', 'cookie_secret', 'debug', 'default_handler_args',
+    'default_handler_class', 'default_host', 'gzip', 'key_version', 'log_function',
+    'login_url', 'num_loops', 'num_procs_mode', 'serve_traceback', 'server_id',
+    'static_handler_args', 'static_handler_class', 'static_hash_cache',
+    'static_path', 'static_url_prefix', 'template_loader', 'template_path',
+    'template_whitespace', 'transforms', 'ui_methods', 'ui_modules',
+    'use_forwarded_uri', 'websocket_max_message_size', 'websocket_ping_interval',
+    'websocket_ping_timeout', 'xsrf_cookie_kwargs', 'xsrf_cookie_name',
+    'xsrf_cookie_version',
+}
+
+
+def _warn_unknown_options(options: Iterable[str]) -> None:
+    """
+    Warns about keywords neither Panel, Bokeh nor Tornado know, since
+    Tornado silently stores any keyword as an application setting.
+    """
+    known = _EXTRA_SERVER_OPTIONS | _ServerOpts.properties()
+    for func in (get_server, BokehServer.__init__, BokehTornado.__init__):
+        known.update(inspect.signature(func).parameters)
+    known -= {'self', 'kwargs'}
+    for option in options:
+        if option in known:
+            continue
+        match = difflib.get_close_matches(option, known, n=1)
+        hint = f" Did you mean {match[0]!r}?" if match else ""
+        warn(
+            f"Unknown server option {option!r} has no effect on Panel and is only "
+            f"stored as a Tornado application setting.{hint}", PanelUserWarning
+        )
+
+
 def get_server(
     panel: TViewableFuncOrPath | dict[str, TViewableFuncOrPath],
     port: int = 0,
@@ -2641,6 +2681,7 @@ def get_server(
     """
     from ..config import config
 
+    _warn_unknown_options(kwargs)
     silence(EMPTY_LAYOUT, True)
     server_id = kwargs.pop('server_id', uuid.uuid4().hex)
     kwargs['extra_patterns'] = extra_patterns = list(kwargs.get('extra_patterns', []))
@@ -2769,6 +2810,15 @@ def get_server(
     if server._loop_group is not None:
         for worker in server._loop_group.workers[1:]:
             state._server_config[worker.app] = server_config
+
+    # Tornado's autoreload re-executes the script, so let the open tab
+    # reconnect to the new process instead of opening another one.
+    if opts.get('autoreload'):
+        from tornado.autoreload import add_reload_hook
+        config.reconnect = config.reconnect or True
+        reload_var = f'_PANEL_RELOADED_{server.port}'
+        show = show and not os.environ.pop(reload_var, None)
+        add_reload_hook(partial(os.environ.__setitem__, reload_var, '1'))
 
     # Bokeh forks the workers inside Server.__init__; only one should open a tab
     if show and task_id() in (None, 0):

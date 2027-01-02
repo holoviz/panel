@@ -39,7 +39,7 @@ from panel.pane import (
     DeckGL, ECharts, Perspective, Vizzu, VTKVolume,
 )
 from panel.theme.native import Native
-from panel.util import edit_readonly
+from panel.util import classproperty, edit_readonly
 from panel.widgets import (
     Button, FileDropper, Gauge, JSONEditor, Terminal,
 )
@@ -241,6 +241,35 @@ def test_resources_server():
         'static/js/bokeh-tables.min.js',
         'static/js/bokeh-mathjax.min.js'
     ]
+
+def test_inline_bundle_css(tmp_path, monkeypatch):
+    css = tmp_path / 'widget.css'
+    css.write_text("""
+      @font-face { src: url('./one.woff2'), url( two.woff ); }
+      @font-face { src: url(../outside.woff), url(missing.woff), url(https://example.org/font.woff); }
+    """, encoding='utf-8')
+    (tmp_path / 'one.woff2').write_bytes(b'one')
+    (tmp_path / 'two.woff').write_bytes(b'two')
+
+    class StyledComponent(JSComponent):
+        _esm = 'export function render() {}'
+        _extension_name = 'test_inline_css'
+
+        @classproperty
+        def _bundle_css(cls):
+            if get_resource_mode() == 'inline':
+                return [str(css), str(css)]
+            return ['https://example.org/widget.css']
+
+    monkeypatch.setattr(StyledComponent, '_extension_name', None)
+    resources = Resources(mode='inline')
+    raw = ''.join(resources.css_raw)
+    assert raw.count('data:font/woff2;base64,b25l') == 1
+    assert raw.count('data:font/woff;base64,dHdv') == 1
+    assert 'url(../outside.woff), url(missing.woff), url(https://example.org/font.woff)' in raw
+    assert not any('widget.css' in url for url in resources.css_files)
+    assert 'https://example.org/widget.css' in Resources(mode='cdn').css_files
+
 
 def test_resources_config_css_files(document):
     resources = Resources(mode='cdn')
