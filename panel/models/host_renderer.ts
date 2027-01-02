@@ -93,8 +93,14 @@ class Children {
     return this.list(name).flatMap(({key}) => this.elements.get(key) ?? [])
   }
 
+  // A component that renders through portals may not use all of those it gets.
+  private is_placed(key: string): boolean {
+    const portal = this.portals?.get(key)
+    return portal == null ? this.placed.has(key) : this.host.content_el.contains(portal.el)
+  }
+
   children_ready(): boolean {
-    return this.list().every(({key}) => this.elements.has(key) || (this.committed.has(key) && !this.placed.has(key)))
+    return this.list().every(({key}) => this.elements.has(key) || (this.committed.has(key) && !this.is_placed(key)))
   }
 
   on_children_change(callback: () => void): () => void {
@@ -142,7 +148,6 @@ class Children {
     }
     const nodes = slots.map(slot => {
       if (this.portals == null) { return this.node(slot, options) }
-      this.placed.add(slot.key)
       const portal = this.portal(slot.key)
       if (!is_equal(portal.options, options)) {
         portal.options = options
@@ -464,7 +469,6 @@ export class HostRenderer {
         el.replaceChildren()
         entry.settled = false
         entry.committed.clear()
-        entry.placed.clear()
         void Promise.resolve().then(() => render({model: host.model, host, el, data: model.data})).then(out => {
           if (!active || entry.finish_update != null) { return }
           if (out instanceof Element) { el.replaceChildren(out) }
@@ -486,10 +490,7 @@ export class HostRenderer {
       React.useLayoutEffect(() => {
         const live = new Set(slots.map(slot => slot.key))
         for (const key of entry.portals!.keys()) {
-          if (!live.has(key)) {
-            entry.portals!.delete(key)
-            entry.placed.delete(key)
-          }
+          if (!live.has(key)) { entry.portals!.delete(key) }
         }
       })
       const children = slots.map(slot => {
@@ -679,7 +680,6 @@ export class HostRenderer {
       const {model, parent, slot} = props
       const [, refresh] = React.useReducer((n: number) => n + 1, 0)
       React.useLayoutEffect(() => {
-        if (parent.portals != null) { return }
         parent.placed.add(slot)
         return () => parent.placed.delete(slot)
       }, [])

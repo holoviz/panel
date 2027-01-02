@@ -221,7 +221,9 @@ function absolute_urls(css: string, base: string): string {
   )
   const [masked, tokens] = mask(css)
   for (const [, index] of masked.matchAll(/url\(\s*"(\d+)"\s*\)/gi)) {
-    tokens[Number(index)] = `"${absolute(tokens[Number(index)].slice(1, -1))}"`
+    const path = tokens[Number(index)].slice(1, -1)
+    const url = absolute(path)
+    if (url !== path) { tokens[Number(index)] = `"${url}"` }
   }
   return unmask(masked, tokens.map(token => {
     if (!/^url\(/i.test(token)) { return token }

@@ -1,5 +1,7 @@
 """Component conformance probes. Override serve_host to exercise another renderer."""
 
+import re
+
 import param
 import pytest
 
@@ -794,7 +796,8 @@ def test_hosted_import_conditions(page):
           b::before { content: "url(x.png)" }
         """,
         'base': 'b { border: 8px solid red; outline: 3px solid red }',
-        'grid': 'b { position: relative; top: 5px }',
+        'grid': """b { position: relative; top: 5px;
+          background-image: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>') }""",
         'unknown': 'b { position: absolute }',
         'blocked': '@import "first.css"; @import "second.css";',
         'first': 'b { opacity: 0.1; z-index: 3 }',
@@ -817,6 +820,7 @@ def test_hosted_import_conditions(page):
     styled, neighbour = page.get_by_text('styled'), page.get_by_text('neighbour')
     expect(styled).to_have_css('top', '5px')
     expect(styled).to_have_css('position', 'relative')
+    expect(styled).to_have_css('background-image', re.compile('^url'))
     expect(styled).to_have_css('border-top-width', '2px')
     expect(styled).to_have_css('outline-width', '3px')
     expect(styled).to_have_css('opacity', '0.5')
@@ -910,22 +914,40 @@ def test_hosted_island_keeps_injected_styles_wherever_it_is_moved(page, owner):
     expect(injected).to_have_css('border-top-width', '5px')
 
 
-def test_hosted_script_is_ready_without_children_it_omits(page):
+def test_hosted_root_has_its_islands_as_children(page):
+    class Island(JSComponent):
+        _esm = """
+        export function render({host}) {
+          const el = document.createElement('p')
+          el.textContent = [host.parent.has_child(host), host.root.has_child(host)].join()
+          return el
+        }
+        """
+
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[Island()]))
+    expect(page.locator('p')).to_have_text('true,true')
+
+
+@pytest.mark.parametrize('omit', ['property', 'item'])
+def test_hosted_script_is_ready_without_children_it_omits(page, omit):
     class First(JSComponent):
         items = Children()
         selected = Child()
+        partly = param.Boolean()
         _constants = {'hostable': True}
         _esm = """
         export function render({model, host}) {
           const el = document.createElement('div')
           el.append(host.render_children('selected'))
+          if (model.get('partly')) el.append(host.render_children('items')[0])
           model.on('mounted', () => { host.host_el.dataset.ready = host.children_ready() })
           return el
         }
         """
 
     with config.set(hosted=True):
-        serve_component(page, HostedBox(items=[First(selected=HTML('shown'), items=[Counter()])]))
+        serve_component(page, HostedBox(items=[First(selected=HTML('shown'), items=[HTML('first'), Counter()], partly=omit == 'item')]))
     expect(page.get_by_text('shown')).to_be_visible()
     expect(page.locator('.first')).to_have_attribute('data-ready', 'true')
 

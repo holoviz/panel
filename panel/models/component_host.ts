@@ -163,7 +163,8 @@ function raw_host<T extends ComponentHost<unknown> | null>(host: T): T {
 }
 
 export function same_host(a: ComponentHost<unknown> | null, b: ComponentHost<unknown> | null): boolean {
-  return raw_host(a) === raw_host(b)
+  const [first, second] = [raw_host(a), raw_host(b)]
+  return first === second || (first instanceof ViewHost && second instanceof ViewHost && first.same_view(second))
 }
 
 // Lets a component use another one's host, with subscriptions of its own.
@@ -314,6 +315,9 @@ class ViewHost implements ComponentHost<unknown> {
   invalidate_layout(): void { this.#view.invalidate_layout() }
 
   get #hosted() { return is_component(this.#view) ? this.#view.hosted_children : undefined }
+
+  // Each component that subscribes through a view has its own host for it.
+  same_view(host: ViewHost): boolean { return this.#view === host.#view }
 
   has_child(host: ComponentHost<unknown>): boolean {
     if (this.#hosted != null) { return this.#hosted.has_child(host) }
