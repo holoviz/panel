@@ -1,0 +1,15 @@
+/* Bokeh resets its colors on the dropdown pane's own :host, so it ignores the theme. */
+.bk-input-group > div:not([class]) {
+  --background-color: var(--panel-background-color, #fff);
+  --hover-color: color-mix(
+    in srgb,
+    var(--panel-on-background-color, #000) 12%,
+    transparent
+  );
+  --border-color: color-mix(
+    in srgb,
+    var(--panel-on-background-color, #000) 20%,
+    transparent
+  );
+  color: var(--panel-on-background-color, inherit);
+}

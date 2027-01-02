@@ -10,7 +10,7 @@ import param
 
 from ...theme import Design
 from ...theme.bootstrap import Bootstrap
-from ..base import BasicTemplate, TemplateActions
+from ..base import _MODAL_STRETCH_SCRIPT, BasicTemplate, TemplateActions
 
 _ROOT = pathlib.Path(__file__).parent
 
@@ -19,7 +19,7 @@ class BootstrapTemplateActions(TemplateActions):
 
     _scripts: t.ClassVar[dict[str, list[str] | str]] = {
         'render': "state.modal = new bootstrap.Modal(document.getElementById('pn-Modal'))",
-        'open_modal': "state.modal.show()",
+        'open_modal': _MODAL_STRETCH_SCRIPT + "state.modal.show()",
         'close_modal': "state.modal.hide()",
     }
 

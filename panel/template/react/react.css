@@ -192,6 +192,19 @@ img.app-logo {
   width: 80% !important;
 }
 
+:where(.pn-modal-stretch) {
+  box-sizing: border-box;
+  height: 100%;
+}
+
+:where(.pn-modal-stretch) .pn-modal-content {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: calc(100% - 50px);
+  overflow: auto;
+}
+
 .pn-modal-close {
   position: absolute;
   right: 25px;

@@ -1657,6 +1657,16 @@ def test_colormap_set_value(document, comm):
     assert model.value == 'A'
     assert color_map.value == ['#ff0', '#0ff']
 
+def test_colormap_stylesheets(document, comm):
+    color_map = ColorMap(options={'A': ['#ff0', '#0ff']}, stylesheets=[':host { color: red; }'])
+
+    model = color_map.get_root(document, comm=comm)
+
+    css = [ss if isinstance(ss, str) else getattr(ss, 'url', None) for ss in model.stylesheets]
+    assert any(c.endswith('css/colormap.css') for c in css if c)
+    assert ':host { color: red; }' in css
+
+
 def test_colormap_replace_options_before_render(document, comm):
     color_map = ColorMap(options={'A': ['red'], 'B': ['blue']}, value_name='A')
     color_map.options = {'B': ['green'], 'C': ['yellow']}

@@ -7,7 +7,7 @@ import param
 
 from ...theme import Design
 from ...theme.material import Material
-from ..base import BasicTemplate, TemplateActions
+from ..base import _MODAL_STRETCH_SCRIPT, BasicTemplate, TemplateActions
 
 _ROOT = pathlib.Path(__file__).parent
 
@@ -15,7 +15,7 @@ _ROOT = pathlib.Path(__file__).parent
 class MaterialTemplateActions(TemplateActions):
 
     _scripts = {
-        'open_modal': """
+        'open_modal': _MODAL_STRETCH_SCRIPT + """
           modal.open();
           setTimeout(function() {{
             window.dispatchEvent(new Event('resize'));

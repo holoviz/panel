@@ -753,6 +753,8 @@ class ColorMap(SingleSelectBase):
 
     _rename = {'options': 'items', 'value_name': None}
 
+    _stylesheets: t.ClassVar[list[str]] = [f'{CDN_DIST}css/colormap.css']
+
     _widget_type: t.ClassVar[type[Model]] = PaletteSelect
 
     def __init__(self, **params):
@@ -808,10 +810,8 @@ class ColorMap(SingleSelectBase):
             params['options'] = options
         if 'value_name' in params or 'value' in params or ('options' in params and not self.options):
             params['value'] = self.value_name or ''
-        return {
-            self._property_mapping.get(p, p): v for p, v in params.items()
-            if self._property_mapping.get(p, False) is not None
-        }
+        # Skip SingleSelectBase, which would remap the already converted options and value.
+        return super(SingleSelectBase, self)._process_param_change(params)
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
         params = super()._process_property_change(props)
