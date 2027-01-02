@@ -20,12 +20,12 @@ from __future__ import annotations
 import asyncio
 import io
 import math
-import sys
 import time
 import typing as t
 
 from html import escape
 from math import pi
+from string import Formatter
 
 import numpy as np
 import param
@@ -61,6 +61,19 @@ except ImportError:
 RED   = "#d9534f"
 GREEN = "#5cb85c"
 BLUE  = "#428bca"
+
+
+class _NaNFormatter(Formatter):
+    """
+    Replaces nan in the formatted value but not in the text around it.
+    """
+
+    def __init__(self, nan_format: str):
+        self._nan_format = nan_format
+
+    def format_field(self, value: t.Any, format_spec: str) -> str:
+        return super().format_field(value, format_spec).replace('nan', self._nan_format)
+
 
 class Indicator(Widget):
     """
@@ -359,7 +372,7 @@ class Number(ValueIndicator):
 
     :Example:
 
-    >>> Number(label='Rate', value=72, format='{value}%', colors=[(80, 'green'), (100, 'red')]
+    >>> Number(label='Rate', value=72, format='{value}%', colors=[(80, 'green'), (100, 'red')])
     """
 
     default_color = param.String(default='currentcolor', doc="""
@@ -398,7 +411,7 @@ class Number(ValueIndicator):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
-        if not any(p in self._source_transforms or p == 'name' for p in props):
+        if not any(p in self._source_transforms or p == 'label' for p in params):
             return props
         font_size = props.pop('font_size', self.font_size)
         title_font_size = props.pop('title_size', self.title_size)
@@ -413,7 +426,7 @@ class Number(ValueIndicator):
                 color = clr
         if value is None:
             value = float('nan')
-        value = format.format(value=value).replace('nan', nan_format)
+        value = _NaNFormatter(nan_format).format(format, value=value)
         text = f'<div style="font-size: {font_size}; color: {color}">{value}</div>'
         if self.label:
             title_font_size = props.pop('title_size', self.title_size)
@@ -454,7 +467,7 @@ class String(ValueIndicator):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
-        if not any(p in self._source_transforms or p == 'name' for p in props):
+        if not any(p in self._source_transforms or p == 'label' for p in params):
             return props
         font_size = props.pop('font_size', self.font_size)
         title_font_size = props.pop('title_size', self.title_size)
@@ -469,149 +482,8 @@ class String(ValueIndicator):
         return props
 
 
-class Gauge(ValueIndicator):
-    """
-    A `Gauge` represents a value in some range as a position on
-    speedometer or gauge. It is similar to a `Dial` but visually a lot
-    busier. Requires the ECharts extension to be loaded.
-
-    Reference: https://panel.holoviz.org/reference/indicators/Gauge.html
-
-    :Example:
-
-    >>> pn.extension('echarts')
-    >>> Gauge(label='Speed', value=79, bounds=(0, 200), colors=[(0.4, 'green'), (1, 'red')])
-    """
-
-    annulus_width = param.Integer(default=10, doc="""
-      Width of the gauge annulus.""")
-
-    bounds = param.Range(default=(0, 100), doc="""
-      The upper and lower bound of the dial.""")
-
-    colors: list[tuple[float | int, str]] | None = param.List(default=None, item_type=tuple, doc="""
-      Color thresholds for the Gauge, specified as a list of tuples
-      of the fractional threshold and the color to switch to.""")  # type: ignore[assignment, ty:invalid-assignment]
-
-    custom_opts = param.Dict(doc="""
-      Additional options to pass to the ECharts Gauge definition.""")
-
-    height = param.Integer(default=300, bounds=(0, None), allow_None=True)
-
-    end_angle = param.Number(default=-45, doc="""
-      Angle at which the gauge ends.""")
-
-    format = param.String(default='{value}%', doc="""
-      Formatting string for the value indicator.""")
-
-    num_splits = param.Integer(default=10, doc="""
-      Number of splits along the gauge.""")
-
-    show_ticks = param.Boolean(default=True, doc="""
-      Whether to show ticks along the dials.""")
-
-    show_labels = param.Boolean(default=True, doc="""
-      Whether to show tick labels along the dials.""")
-
-    start_angle = param.Number(default=225, doc="""
-      Angle at which the gauge starts.""")
-
-    tooltip_format = param.String(default='{b} : {c}%', doc="""
-      Formatting string for the hover tooltip.""")
-
-    title_size = param.Integer(default=18, allow_None=True, doc="""
-      Size of title font.""")
-
-    value = param.Number(default=25, allow_None=True, doc="""
-      Value to indicate on the gauge a value within the declared bounds.""")
-
-    width = param.Integer(default=300, bounds=(0, None), allow_None=True)
-
-    _rename: t.ClassVar[Mapping[str, str | None]] = {}
-
-    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {
-        'annulus_width': None, 'bounds': None, 'colors': None,
-        'custom_opts': None, 'end_angle': None, 'format': None,
-        'num_splits': None, 'show_ticks': None, 'show_labels': None,
-        'start_angle': None, 'tooltip_format': None, 'title_size': None,
-        'value': None
-    }
-
-    @property
-    def _widget_type(self):
-        if 'panel.models.echarts' not in sys.modules:
-            from ..models.echarts import ECharts
-        else:
-            ECharts = sys.modules['panel.models.echarts'].ECharts
-        return ECharts
-
-    def __init__(self, **params):
-        from ..config import panel_extension
-        if 'echarts' not in panel_extension._loaded_extensions:
-            self.param.warning(
-                "Gauge requires the ECharts library. Ensure you call "
-                "pn.extension('echarts') before using Gauge components."
-            )
-        super().__init__(**params)
-        self._update_value_bounds()
-
-    @param.depends('bounds', watch=True)
-    def _update_value_bounds(self):
-        self.param.value.bounds = self.bounds
-
-    def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
-        props = super()._process_param_change(params)
-        vmin, vmax = props.pop('bounds', self.bounds)
-        props['data'] = data = {
-            # Keeps the surrounding surface visible under dark ECharts themes.
-            'backgroundColor': 'transparent',
-            'tooltip': {
-                'formatter': props.pop('tooltip_format', self.tooltip_format)
-            },
-            'series': [{
-                'name': 'Gauge',
-                'type': 'gauge',
-                'axisTick': {'show': props.pop('show_ticks', self.show_ticks)},
-                'axisLabel': {'show': props.pop('show_labels', self.show_labels)},
-                'title': {'fontWeight': 'bold', 'fontSize': props.pop('title_size', self.title_size)},
-                'splitLine': {'show': True},
-                'radius': '100%',
-                'detail': {'formatter': props.pop('format', self.format)},
-                'min': vmin,
-                'max': vmax,
-                'startAngle': props.pop('start_angle', self.start_angle),
-                'endAngle': props.pop('end_angle', self.end_angle),
-                'splitNumber': props.pop('num_splits', self.num_splits),
-                'data': [{'value': props.pop('value', self.value), 'name': self.label}],
-                'axisLine': {
-                    'lineStyle': {
-                        'width': props.pop('annulus_width', self.annulus_width),
-                    }
-                }
-            }]
-        }
-        sm = self.sizing_mode
-        if sm is not None and 'stretch' in sm:
-            data['responsive'] = True  # type: ignore[assignment]
-            if 'width' in props and ('both' in sm or 'width' in sm):
-                del props['width']
-            if 'height' in props  and ('both' in sm or 'height' in sm):
-                del props['height']
-        colors = props.pop('colors', self.colors)
-        if colors:
-            # ECharts draws each color up to its threshold in list order.
-            props['data']['series'][0]['axisLine']['lineStyle']['color'] = sorted(
-                colors, key=lambda threshold: threshold[0]
-            )
-        custom_opts = props.pop('custom_opts', self.custom_opts)
-        if custom_opts:
-            gauge = props['data']['series'][0]
-            for k, v in custom_opts.items():
-                if k not in gauge or not isinstance(gauge[k], dict):
-                    gauge[k] = v
-                else:
-                    gauge[k].update(v)
-        return props
+# Gauge derives from ValueIndicator, so import it after defining the base.
+from .._extensions.echarts.gauge import Gauge  # noqa: E402
 
 
 class Dial(ValueIndicator):
@@ -856,7 +728,7 @@ class Dial(ValueIndicator):
             'hub_radius': np.array([max(0.05, needle_base*0.7)])
         }
 
-        value = self.format.format(value=value).replace('nan', self.nan_format)
+        value = _NaNFormatter(self.nan_format).format(self.format, value=value)
         min_value = self.format.format(value=vmin)
         max_value = self.format.format(value=vmax)
         (tminx, tminy, tmin_align), (tmaxx, tmaxy, tmax_align) = self._tick_anchors(start, end)
@@ -1133,7 +1005,7 @@ class LinearGauge(ValueIndicator):
             colors.append(color)
             values.append(val)
             prev = val
-        formatted = self.format.format(value=value).replace('nan', self.nan_format)
+        formatted = _NaNFormatter(self.nan_format).format(self.format, value=value)
         return (
             {'y0': values[:-1], 'y1': values[1:], 'color': colors},
             {'y': [value], 'text': [formatted]}
@@ -1362,9 +1234,9 @@ class Trend(SyncableData, Indicator):
         processed = ColumnDataSource.from_df(self.data)
         if (
             self.plot_x in getattr(self.data, 'columns', []) and
-            np.issubdtype(self.data[self.plot_x].dtype, np.datetime64)
+            (x := np.asarray(processed[self.plot_x])).dtype.kind == 'M'
         ):
-            x_ns = self.data[self.plot_x].astype(np.int64).to_numpy()
+            x_ns = x.astype(np.int64)
             diffs = np.diff(x_ns)
             positive_diffs = diffs[diffs > 0]
             min_diff = positive_diffs.min() if len(positive_diffs) else 1
@@ -1380,6 +1252,7 @@ class Trend(SyncableData, Indicator):
         props['source'] = ColumnDataSource(data=self._data)
         return props
 
+    @param.depends('plot_y', watch=True)
     def _trigger_auto_values(self):
         trigger = []
         if self.value == 'auto':
@@ -1388,6 +1261,11 @@ class Trend(SyncableData, Indicator):
             trigger.append('value_change')
         if trigger:
             self.param.trigger(*trigger)
+
+    def _patch(self, patch):
+        super()._patch(patch)
+        if self.plot_y in patch:
+            self._trigger_auto_values()
 
     @updating
     def _stream(self, stream, rollover=None):
@@ -1414,7 +1292,12 @@ class Trend(SyncableData, Indicator):
         if 'value_change' in props and props['value_change'] == 'auto':
             if len(ys) > 1:
                 y1, y2 = self._data.get(self.plot_y)[-2:]
-                props['value_change'] = 0 if y1 == 0 else (y2/y1 - 1)
+                if y1 == 0:
+                    props['value_change'] = 0
+                elif y1 < 0:
+                    props['value_change'] = 1 - y2/y1
+                else:
+                    props['value_change'] = y2/y1 - 1
             else:
                 props['value_change'] = 0
         return props
@@ -1480,9 +1363,10 @@ class Tqdm(Indicator):
 
     :Example:
 
+    >>> import time
     >>> tqdm = Tqdm()
     >>> for i in tqdm(range(0,10), desc="My loop", leave=True, colour='#666666'):
-    ...     time.sleep(timeout)
+    ...     time.sleep(0.1)
     """
 
     value = param.Integer(default=0, bounds=(-1, None), doc="""

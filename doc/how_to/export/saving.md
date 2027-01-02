@@ -9,8 +9,11 @@ In case you don't need an actual server or simply want to export a static snapsh
 By default, the HTML file generated will depend on loading JavaScript code for BokehJS from the online ``CDN`` repository, to reduce the file size. If you need to work in an air-gapped or no-network environment, you can declare that ``INLINE`` resources should be used instead of ``CDN``:
 
 ```python
+import panel as pn
 from bokeh.resources import INLINE
-panel.save('test.html', resources=INLINE)
+
+pane = pn.ui.Markdown('# My report')
+pane.save('test.html', resources=INLINE)
 ```
 
 Additionally the save method also allows enabling the `embed` option, which, as explained above, will embed the apps state in the app or save the state to json files which you can ship alongside the exported HTML.
@@ -29,7 +32,7 @@ pane.save('test.png', backend='playwright')
 
 ## Customize the favicon
 
-For standalone HTML exported from a regular layout such as `pn.Row` or `pn.Column`, set the `app_favicon` template variable. This also works with `embed=True`, without using a Panel template or editing the generated HTML:
+For standalone HTML exported from a regular layout such as `pn.Row` or `pn.Column`, pass the `favicon` argument to `.save()`. This also works with `embed=True`, without using a Panel template or editing the generated HTML:
 
 ```python
 import panel as pn
@@ -39,30 +42,12 @@ layout.save(
     "report.html",
     title="My report",
     embed=True,
-    template_variables={"app_favicon": "favicon.ico"},
+    favicon="favicon.ico",
 )
 ```
 
-The value can be a URL or a data URI. Relative URLs are resolved relative to the exported HTML, so place `favicon.ico` alongside `report.html`. Panel does not read or copy the icon file when it is passed through `template_variables`.
+`favicon` accepts a local file path (which Panel automatically embeds as a base64 data URI), a URL, or a pre-encoded data URI. If you pass a relative URL that does not exist as a local file, it is resolved relative to the exported HTML, so place the icon file alongside `report.html`.
 
-To embed the favicon itself, encode a local icon as a data URI. `INLINE` resources bundle JavaScript and stylesheets, but do not automatically embed an icon referenced by a URL:
-
-```python
-import base64
-from pathlib import Path
-
-from bokeh.resources import INLINE
-
-favicon = base64.b64encode(Path("favicon.ico").read_bytes()).decode("ascii")
-layout.save(
-    "report.html",
-    title="My report",
-    embed=True,
-    resources=INLINE,
-    template_variables={"app_favicon": f"data:image/x-icon;base64,{favicon}"},
-)
-```
-
-Use the MIME type matching the icon file, such as `image/png` for a PNG icon. These examples use the default HTML export template; a custom Jinja2 `template` must render `app_favicon` itself.
+You can also pass `app_favicon` via `template_variables` (for example, `template_variables={"app_favicon": "favicon.ico"}`) when you do not want Panel to read or embed a local file automatically. These examples use the default HTML export template; a custom Jinja2 `template` must render `favicon` or `app_favicon` itself.
 
 ## Related Resources

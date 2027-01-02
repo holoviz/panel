@@ -455,6 +455,32 @@ def test_datetime_range_slider_value_none():
     assert dt_slider.value_end is None
 
 
+@pytest.mark.parametrize('widget_cls', [DateRangeSlider, DatetimeRangeSlider])
+@pytest.mark.parametrize(
+    'start,end',
+    [
+        (np.datetime64('1970-01-01'), np.datetime64('1970-01-02')),
+        (np.datetime64('1969-12-31'), np.datetime64('1970-01-01')),
+    ],
+)
+def test_date_range_slider_numpy_epoch_bounds(widget_cls, start, end, document):
+    slider = widget_cls(start=start, end=end)
+    assert slider.value == (start, end)
+    assert slider.value_start == start
+    assert slider.value_end == end
+
+    model = slider.get_root(document)
+    assert model.value is not None
+
+
+@pytest.mark.parametrize('widget_cls', [DateRangeSlider, DatetimeRangeSlider])
+def test_date_range_slider_missing_bound_sets_value_none(widget_cls, caplog):
+    with caplog.at_level('WARNING'):
+        slider = widget_cls(end=np.datetime64('1970-01-02'))
+    assert slider.value is None
+    assert "Parameter 'start' must be set" in caplog.text
+
+
 def test_discrete_slider(document, comm):
     discrete_slider = DiscreteSlider(label='DiscreteSlider', value=1,
                                      options=[0.1, 1, 10, 100])
@@ -489,6 +515,18 @@ def test_discrete_slider(document, comm):
 
         discrete_slider.value = 1
         assert widget.value == 1
+
+
+def test_discrete_slider_options_do_not_accumulate_watchers():
+    slider = DiscreteSlider(options=[1, 2])
+    initial_count = len(slider.param.watchers['disabled']['value'])
+
+    slider.options = [1, 2, 3]
+    slider.options = [1, 3]
+
+    assert len(slider.param.watchers['disabled']['value']) == initial_count
+    slider.disabled = True
+    assert slider._slider.disabled
 
 
 def test_discrete_slider_label_update(document, comm):
@@ -534,6 +572,24 @@ def test_discrete_slider_no_options(document, comm):
     assert box.children[1].end == 1
 
 
+def test_discrete_slider_clear_options(document, comm):
+    discrete_slider = DiscreteSlider(label='DiscreteSlider', options=[0, 1, 2], value=1)
+
+    box = discrete_slider.get_root(document, comm=comm)
+
+    discrete_slider.options = []
+
+    assert discrete_slider.value is None
+    assert box.children[0].text == 'DiscreteSlider: <b>-</b>'
+    assert box.children[1].disabled
+
+    discrete_slider.options = [0, 1]
+
+    assert discrete_slider.value == 0
+    assert box.children[0].text == 'DiscreteSlider: <b>0</b>'
+    assert not box.children[1].disabled
+
+
 def test_discrete_slider_single_option(document, comm):
     discrete_slider = DiscreteSlider(label='DiscreteSlider', options=[0])
 
@@ -552,6 +608,30 @@ def test_discrete_slider_single_option(document, comm):
     assert not box.children[1].disabled
     assert box.children[1].start == 0
     assert box.children[1].end == 1
+
+
+def test_discrete_slider_disabled_range(document, comm):
+    slider = DiscreteSlider(options=[10, 20, 30, 40], value=20, disabled=True)
+    model = slider.get_root(document, comm=comm).children[1]
+
+    assert model.disabled
+    assert model.value == 1
+    assert model.end == 3
+
+
+def test_discrete_slider_throttled_on_options_change():
+    slider = DiscreteSlider(options=[10, 20], value=10)
+
+    seen = []
+    slider.param.watch(lambda event: seen.append(event.new), 'value_throttled')
+
+    slider.options = [30, 40]
+    assert slider.value == slider.value_throttled == 30
+    assert seen == [30]
+
+    slider.options = []
+    assert slider.value is slider.value_throttled is None
+    assert seen == [30, None]
 
 
 def test_discrete_slider_disabled(document, comm):
@@ -621,6 +701,42 @@ def test_discrete_date_slider(document, comm):
 
         discrete_slider.value = dates['2016-01-02']
         assert widget.value == 1
+
+
+@pytest.mark.parametrize('options', [
+    [date(2024, 1, 1), date(2024, 2, 1)],
+    [datetime(2024, 1, 1, 12), datetime(2024, 2, 1)],
+    list(pd.date_range('2024-01-01', periods=2)),
+    list(np.array(['2024-01-01', '2024-02-01'], dtype='datetime64[D]')),
+    [(1, 2), (3, 4)],
+    [0.5, None],
+], ids=['date', 'datetime', 'timestamp', 'datetime64', 'tuple', 'none'])
+def test_discrete_slider_options_without_number_format(options, document, comm):
+    discrete_slider = DiscreteSlider(label='Day', options=options, value=options[0])
+
+    label, widget = discrete_slider.get_root(document, comm=comm).children
+    assert label.text == f'Day: <b>{options[0]}</b>'
+
+    discrete_slider._slider._process_events({'value': 1})
+    assert discrete_slider.value == options[1]
+    assert label.text == f'Day: <b>{options[1]}</b>'
+
+
+def test_discrete_slider_formatter_applies_to_dates():
+    discrete_slider = DiscreteSlider(
+        options=[date(2024, 1, 1), date(2024, 2, 1)], formatter='on %s'
+    )
+    assert discrete_slider.labels == ['<b>on 2024-01-01</b>', '<b>on 2024-02-01</b>']
+
+
+def test_discrete_slider_formatter_unpacks_tuples():
+    discrete_slider = DiscreteSlider(options=[(1, 2), (3, 4)], formatter='%d to %d')
+    assert discrete_slider.labels == ['<b>1 to 2</b>', '<b>3 to 4</b>']
+
+
+def test_discrete_slider_invalid_number_format_raises():
+    with pytest.raises(TypeError, match='not enough arguments'):
+        DiscreteSlider(options=[0.5, 1], formatter='%.2f to %.2f')
 
 
 def test_discrete_slider_options_dict(document, comm):

@@ -25,12 +25,13 @@ from bokeh.transform import transform
 from playwright.sync_api import Error, expect
 
 from panel import extension
+from panel.custom import JSComponent
 from panel.depends import bind
 from panel.io.model import JSCode
 from panel.io.state import state
 from panel.layout.base import Column
 from panel.models.tabulator import _TABULATOR_THEMES_MAPPING
-from panel.pane import Markdown
+from panel.pane import HTML, Markdown
 from panel.tests.util import get_ctrl_modifier, serve_component, wait_until
 from panel.util.warnings import PanelUserWarning
 from panel.widgets import (
@@ -136,23 +137,34 @@ def wait_for_data_synced(page, widget):
     wait_until(_synced, page)
 
 
-def apply_header_filter(page, widget, header, value):
-    # The server resends the data whenever the filters change, which matches
-    # the data the table holds and closes an editor opened before it arrives.
+@contextmanager
+def wait_for_data_update(page):
+    # Replacing even identical data closes an editor opened before it arrives.
     page.evaluate("""() => {
       const view = Bokeh.index.query_one((view) => view.model.type.endsWith('DataTabulator'))
       window.__data_changes = 0
       view.model.source.properties.data.change.connect(() => { window.__data_changes += 1 })
     }""")
-    header.click()
-    header.fill(value)
-    header.press('Enter')
-    wait_until(lambda: len(widget.filters) == 1, page)
+    yield
     wait_until(lambda: page.evaluate("""() => {
       const view = Bokeh.index.query_one((view) => view.model.type.endsWith('DataTabulator'))
       return window.__data_changes > 0 && !view._updating_data
     }"""), page)
+
+
+def apply_header_filter(page, widget, header, value):
+    with wait_for_data_update(page):
+        header.click()
+        header.fill(value)
+        header.press('Enter')
+        wait_until(lambda: len(widget.filters) == 1, page)
     wait_for_data_synced(page, widget)
+
+
+def click_sorter(page, field, direction):
+    header = page.locator(f'.tabulator-col[tabulator-field="{field}"]')
+    header.locator('.tabulator-col-sorter').click()
+    expect(header).to_have_attribute('aria-sort', direction)
 
 
 def wait_for_table(page):
@@ -194,7 +206,6 @@ def test_tabulator_no_console_error(page, df_mixed):
     assert [msg for msg in msgs if msg.type == 'error' and 'favicon' not in msg.location['url']] == []
 
 
-@pytest.mark.internet
 def test_tabulator_with_loading_ipywidgets_no_console_error(page, df_mixed):
 
     def app():
@@ -207,7 +218,6 @@ def test_tabulator_with_loading_ipywidgets_no_console_error(page, df_mixed):
     assert [msg for msg in msgs if msg.type == 'error' and 'favicon' not in msg.location['url']] == []
 
 
-@pytest.mark.internet
 def test_tabulator_default(page, df_mixed, df_mixed_as_string):
     nrows, ncols = df_mixed.shape
     widget = Tabulator(df_mixed)
@@ -249,7 +259,6 @@ def test_tabulator_default(page, df_mixed, df_mixed_as_string):
         assert cols.nth(i).get_attribute('aria-sort') == 'none'
 
 
-@pytest.mark.internet
 def test_tabulator_value_changed(page, df_mixed):
     widget = Tabulator(df_mixed)
 
@@ -265,7 +274,6 @@ def test_tabulator_value_changed(page, df_mixed):
     expect(page.locator('text="AA"')).to_have_count(1)
 
 
-@pytest.mark.internet
 def test_tabulator_disabled(page, df_mixed):
     widget = Tabulator(df_mixed, disabled=True)
 
@@ -951,9 +959,8 @@ def test_tabulator_editors_panel_date(page, df_mixed):
     # Need to Enter to validate the change
     page.locator('input[type="date"]').press('Enter')
     expect(page.locator(f'text="{new_date}"')).to_have_count(1)
-    page.wait_for_timeout(200)
     new_date = dt.datetime.strptime(new_date, '%Y-%m-%d').date()
-    assert new_date in widget.value['date'].tolist()
+    wait_until(lambda: new_date in widget.value['date'].tolist(), page)
 
     cell = page.locator(f'text="{new_date}"')
     cell.click()
@@ -963,7 +970,7 @@ def test_tabulator_editors_panel_date(page, df_mixed):
     # Escape invalidates the change
     page.locator('input[type="date"]').press('Escape')
     expect(page.locator(f'text="{new_date2}"')).to_have_count(0)
-    page.wait_for_timeout(200)
+    expect(cell).to_have_count(1)
     new_date2 = dt.datetime.strptime(new_date2, '%Y-%m-%d').date()
     assert new_date2 not in widget.value['date'].tolist()
 
@@ -1226,7 +1233,8 @@ def test_tabulator_editable(page, df_mixed):
 
     # Disable the Tabulator to check that all cell are non editable
     widget.disabled = True
-    page.wait_for_timeout(200)
+    model = next(iter(widget._models.values()))[0]
+    page.wait_for_function('id => !Bokeh.documents[0].get_model_by_id(id).editable', arg=model.id)
 
     cell = page.locator('text="A"')
     cell.click()
@@ -2418,6 +2426,110 @@ def test_tabulator_row_content_expand_after_filtered(page, df_mixed, embed_conte
     expect(rows.nth(1).locator('.markdown')).to_have_text('Hello 2')
 
 
+def test_tabulator_content_embed_remote_pagination(page):
+    clicks = []
+    widget = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=True, pagination='remote', page_size=2,
+        row_content=lambda row: Button(label=f'Row {row.a}', on_click=lambda _: clicks.append(row.a)),
+    )
+
+    serve_component(page, widget)
+    page.evaluate("""() => {
+      const view = Object.values(Bokeh.index)[0]
+      view.model.source.properties.data.change.connect(() => {
+        queueMicrotask(() => { window.rowLabel = view.get_child(0).label })
+      })
+    }""")
+
+    page.locator('.tabulator-page', has_text='Next').click()
+    cells = page.locator('.tabulator-cell[tabulator-field="a"]')
+    expect(cells).to_have_text(['2', '3'])
+    assert page.evaluate('window.rowLabel') == 'Row 2'
+    page.locator('.tabulator-cell.pnx-expand').first.click()
+    page.locator('.row-content button').click()
+
+    wait_until(lambda: clicks == [2], page)
+
+
+@pytest.mark.parametrize('embed_content', [False, True])
+def test_tabulator_row_content_follows_filtered_row(page, embed_content):
+    widget = Tabulator(
+        pd.DataFrame({'a': range(4)}), embed_content=embed_content, expanded=[2],
+        row_content=lambda row: HTML('<input>'),
+    )
+
+    serve_component(page, widget)
+
+    page.locator('.row-content input').fill('typed')
+
+    widget.add_filter([2, 3], 'a')
+
+    rows = page.locator('.tabulator-row')
+    expect(rows).to_have_count(2)
+    # The content is moved rather than rendered again
+    expect(rows.nth(0).locator('.row-content input')).to_have_value('typed')
+    expect(page.locator('.row-content')).to_have_count(1)
+
+
+@pytest.mark.parametrize('embed_content', [False, True])
+def test_tabulator_row_content_replaced_before_it_is_drawn(page, embed_content):
+    widget = Tabulator(
+        pd.DataFrame({'a': range(4), 'b': 'x'}), embed_content=embed_content,
+        expanded=[0, 1, 2, 3], pagination='remote', page_size=2,
+        row_content=lambda row: f'Row {row.a}',
+    )
+
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    serve_component(page, widget)
+
+    contents = page.locator('.row-content')
+    expect(contents).to_have_text(['Row 0', 'Row 1'])
+
+    # Content is only drawn once the table itself has finished
+    hold = '() => { Object.values(Bokeh.index)[0]._table_finished = () => false }'
+    release = '() => { delete Object.values(Bokeh.index)[0]._table_finished }'
+
+    page.evaluate(hold)
+    widget.page = 2
+    expect(page.locator('.tabulator-cell[tabulator-field="a"]')).to_have_text(['2', '3'])
+    page.evaluate(release)
+    expect(contents).to_have_text(['Row 2', 'Row 3'])
+
+    # Replaces the rows but not their content
+    page.evaluate(hold)
+    for value in 'yz':
+        widget.value = widget.value.assign(b=value)
+        expect(page.locator('.tabulator-cell[tabulator-field="b"]')).to_have_text([value, value])
+    page.evaluate(release)
+    expect(contents).to_have_text(['Row 2', 'Row 3'])
+    assert errors == []
+
+
+def test_tabulator_row_content_custom_component(page):
+    class Detail(JSComponent):
+
+        text = param.String()
+
+        _esm = """
+        export function render({ model }) {
+          const el = document.createElement('div')
+          el.textContent = model.text
+          return el
+        }
+        """
+
+    widget = Tabulator(
+        pd.DataFrame({'a': range(3)}), row_content=lambda row: Detail(text=f'Row {row.a}')
+    )
+
+    serve_component(page, widget)
+
+    page.locator('.tabulator-cell.pnx-expand').nth(1).click()
+
+    expect(page.locator('.row-content')).to_have_text(['Row 1'])
+
+
 def test_tabulator_groups(page, df_mixed):
     widget = Tabulator(
         df_mixed,
@@ -2712,7 +2824,7 @@ def test_tabulator_pagination(page, df_mixed, pagination):
         assert page.locator(f'[aria-label="Show Page {i+1}"]').count() == 1
         df_page = df_mixed.iloc[i * page_size: (i + 1) * page_size]
         for idx in df_page.index:
-            assert page.locator(f'text="{idx}"').count() == 1
+            expect(page.locator(f'text="{idx}"')).to_have_count(1)
         if i < len(counts) - 1:
             page.locator(f'[aria-label="Show Page {i+2}"]').click()
             i += 1
@@ -3397,7 +3509,6 @@ def test_tabulator_editor_datetime_nan(page, df_mixed):
     wait_until(lambda: len(events) == 0, page)
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('col', ['index', 'int', 'float', 'str', 'date', 'datetime'])
 @pytest.mark.parametrize('dir', ['ascending', 'descending'])
 def test_tabulator_sorters_on_init(page, df_mixed, col, dir):
@@ -3475,24 +3586,33 @@ def test_tabulator_sorters_from_client(page, df_mixed):
     assert widget.current_view.equals(expected_df_sorted)
 
 
-@pytest.mark.xfail(reason='See https://github.com/holoviz/panel/issues/3658')
-def test_tabulator_sorters_pagination_no_page_reset(page, df_mixed):
-    widget = Tabulator(df_mixed, pagination='remote', page_size=2)
+def test_tabulator_sorters_pagination_no_page_reset(page):
+    widget = Tabulator(
+        pd.DataFrame({'score': list(range(12, 0, -1))}),
+        pagination='remote', page_size=4, show_index=False,
+    )
 
     serve_component(page, widget)
 
-    page.locator('text="Next"').click()
+    active_page = page.locator('.tabulator-page.active')
+    cells = page.locator('.tabulator-row [tabulator-field="score"]')
+    page.locator('[aria-label="Show Page 2"]').click()
+    expect(cells).to_have_text(['8', '7', '6', '5'])
 
-    expect(page.locator('text="idx2"')).to_have_count(1)
-
-    widget.sorters = [{'field': 'float', 'dir': 'asc'}]
-
-    page.locator('.tabulator-col', has_text='index').locator('.tabulator-col-sorter').click()
-
-    # This fails, explicit timeout required
-    page.wait_for_timeout(500)
-    expect(page.locator('text="idx2"')).to_have_count(1, timeout=1000)
+    widget.sorters = [{'field': 'score', 'dir': 'asc'}]
+    expect(cells).to_have_text(['5', '6', '7', '8'])
+    expect(active_page).to_have_text('2')
     assert widget.page == 2
+
+    page.locator('.tabulator-col[tabulator-field="score"] .tabulator-col-sorter').click()
+    expect(cells).to_have_text(['8', '7', '6', '5'])
+    expect(active_page).to_have_text('2')
+    assert widget.page == 2
+
+    page.locator('[aria-label="Show Page 3"]').click()
+    expect(cells).to_have_text(['4', '3', '2', '1'])
+    expect(active_page).to_have_text('3')
+    assert widget.page == 3
 
 
 @pytest.mark.parametrize('pagination', ['remote', 'local'])
@@ -3501,12 +3621,8 @@ def test_tabulator_sorters_pagination(page, df_mixed, pagination):
 
     serve_component(page, widget)
 
-    s = page.locator('.tabulator-col', has_text='str').locator('.tabulator-col-sorter')
-    s.click()
-    # Having to wait when pagination is set to remote before the next click,
-    # maybe there's a better way.
-    page.wait_for_timeout(100)
-    s.click()
+    click_sorter(page, 'str', 'ascending')
+    click_sorter(page, 'str', 'descending')
 
     sheader = page.locator('[aria-sort="descending"]:visible')
     expect(sheader).to_have_count(1)
@@ -3517,9 +3633,9 @@ def test_tabulator_sorters_pagination(page, df_mixed, pagination):
 
     # Check that if we go to the next page the current_view hasn't changed
     page.locator('text="Next"').click()
-
-    page.wait_for_timeout(200)
-    wait_until(lambda: widget.current_view.equals(expected_sorted_df), page)
+    wait_until(lambda: widget.page == 2, page)
+    expect(page.locator('.tabulator-cell[tabulator-field="str"]')).to_have_text(['B', 'A'])
+    assert widget.current_view.equals(expected_sorted_df)
 
 
 def test_tabulator_edit_event_sorters_not_automatically_applied(page, df_mixed):
@@ -3595,19 +3711,13 @@ def test_tabulator_click_event_and_header_filters_and_streamed_data(page):
 
     # Set a filter on col1
     str_header = page.locator('input[type="search"]')
-    str_header.click()
-    str_header.fill('D')
-    str_header.press('Enter')
-    wait_until(lambda: len(widget.filters) == 1, page)
-
-    page.wait_for_timeout(100)
+    apply_header_filter(page, widget, str_header, 'D')
 
     # Stream data in ensuring that it does not mess up the index
     widget.stream(pd.DataFrame([('D', 'Y')], columns=['col1', 'col2'], index=[5]))
 
-    page.wait_for_timeout(100)
+    expect(page.locator('text="Y"')).to_be_visible()
 
-    # Click on the last cell
     cell = page.locator('text="Z"')
     cell.click(force=True)
 
@@ -3864,7 +3974,6 @@ def test_tabulator_edit_event_and_header_filters_same_column_pagination(page, pa
     assert len(widget.current_view) == 4
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('sorter', ['sorter', 'no_sorter'])
 @pytest.mark.parametrize('python_filter', ['python_filter', 'no_python_filter'])
 @pytest.mark.parametrize('header_filter', ['header_filter', 'no_header_filter'])
@@ -3905,20 +4014,12 @@ def test_tabulator_edit_event_integrations(page, sorter, python_filter, header_f
     serve_component(page, widget)
 
     if sorter == 'sorter':
-        s = page.locator('.tabulator-col', has_text=sorter_col).locator('.tabulator-col-sorter')
-        s.click()
-        # Having to wait when pagination is set to remote before the next click,
-        # maybe there's a better way.
-        page.wait_for_timeout(200)
-        s.click()
-        page.wait_for_timeout(200)
+        click_sorter(page, sorter_col, 'ascending')
+        click_sorter(page, sorter_col, 'descending')
 
     if header_filter == 'header_filter':
         str_header = page.locator('input[type="search"]')
-        str_header.click()
-        str_header.fill(header_filter_val)
-        str_header.press('Enter')
-        wait_until(lambda: len(widget.filters) == 1, page)
+        apply_header_filter(page, widget, str_header, header_filter_val)
 
     if pagination != 'no_pagination' and sorter == 'no_sorter':
         page.locator('text="Last"').click()
@@ -3926,7 +4027,6 @@ def test_tabulator_edit_event_integrations(page, sorter, python_filter, header_f
 
     wait_for_data_synced(page, widget)
 
-    # Change the cell concent
     cell = page.locator(f'text="{target_val}"')
     cell.click()
     editable_cell = page.locator('input[type="text"]')
@@ -3948,7 +4048,6 @@ def test_tabulator_edit_event_integrations(page, sorter, python_filter, header_f
     pd.testing.assert_frame_equal(widget.current_view, expected_current_view)
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('sorter', ['sorter', 'no_sorter'])
 @pytest.mark.parametrize('python_filter', ['python_filter', 'no_python_filter'])
 @pytest.mark.parametrize('header_filter', ['header_filter', 'no_header_filter'])
@@ -3987,24 +4086,15 @@ def test_tabulator_click_event_selection_integrations(page, sorter, python_filte
     serve_component(page, widget)
 
     if sorter == 'sorter':
-        s = page.locator('.tabulator-col', has_text=sorter_col).locator('.tabulator-col-sorter')
-        s.click()
-        # Having to wait when pagination is set to remote before the next click,
-        # maybe there's a better way.
-        page.wait_for_timeout(200)
-        s.click()
-        page.wait_for_timeout(200)
+        click_sorter(page, sorter_col, 'ascending')
+        click_sorter(page, sorter_col, 'descending')
 
     if header_filter == 'header_filter':
         str_header = page.locator('input[type="search"]')
-        str_header.click()
-        str_header.fill(header_filter_val)
-        str_header.press('Enter')
-        wait_until(lambda: len(widget.filters) == 1, page)
+        apply_header_filter(page, widget, str_header, header_filter_val)
 
     if pagination != 'no_pagination' and sorter == 'no_sorter':
         page.locator('text="Last"').click()
-        page.wait_for_timeout(200)
 
     # Click on the cell
     cell = page.locator(f'text="{target_val}"')
@@ -4371,7 +4461,6 @@ def test_tabulator_sort_algorithm_no_show_index(page):
     assert values[1] == (target_col, target_index, target_val)
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize(
     ('col', 'vals'),
     (
@@ -4583,7 +4672,6 @@ def test_tabulator_local_pagination_auto_page_size_last_button(page):
     expect(page.locator('.tabulator-row').last).to_contain_text(str(df['value'].iloc[-1]))
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('pagination', ['local', 'remote', None])
 def test_selection_indices_on_paginated_and_filtered_data(page, df_strings, pagination):
     tbl = Tabulator(
@@ -4633,7 +4721,6 @@ def test_selection_indices_on_paginated_and_filtered_data(page, df_strings, pagi
     wait_until(lambda: tbl.selection == [8], page)
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('pagination', ['local', 'remote', None])
 def test_selection_indices_on_paginated_sorted_and_filtered_data(page, df_strings, pagination):
     tbl = Tabulator(
@@ -4659,10 +4746,8 @@ def test_selection_indices_on_paginated_sorted_and_filtered_data(page, df_string
 
     page.locator('.tabulator-col-title-holder').nth(3).click()
 
-    # Wait for sorting
-    page.wait_for_timeout(100)
-
     row = page.locator('.tabulator-row').nth(1)
+    expect(row.locator('[tabulator-field="index"]')).to_have_text('8')
     row.click()
 
     wait_until(lambda: tbl.selection == [8], page)
@@ -4671,10 +4756,9 @@ def test_selection_indices_on_paginated_sorted_and_filtered_data(page, df_string
 
     page.locator('.tabulator-col-title-holder').nth(3).click()
 
-    # Wait for sorting
-    page.wait_for_timeout(100)
-
-    page.locator('.tabulator-row').nth(0).click()
+    row = page.locator('.tabulator-row').first
+    expect(row.locator('[tabulator-field="index"]')).to_have_text('3')
+    row.click()
 
     wait_until(lambda: tbl.selection == [3], page)
 
@@ -4693,7 +4777,6 @@ def test_selection_indices_on_paginated_sorted_and_filtered_data(page, df_string
     wait_until(lambda: tbl.selection == [7], page)
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('pagination', ['remote', 'local', None])
 def test_range_selection_on_sorted_data_downward(page, pagination):
     df = pd.DataFrame({'a': [1, 3, 2, 4, 5, 6, 7, 8, 9], 'b': [6, 5, 6, 7, 7, 7, 7, 7, 7]})
@@ -4714,7 +4797,6 @@ def test_range_selection_on_sorted_data_downward(page, pagination):
     wait_until(lambda: table.selection == [0, 2], page)
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize('pagination', ['remote', 'local', None])
 def test_range_selection_on_sorted_data_upward(page, pagination):
     df = pd.DataFrame({'a': [1, 3, 2, 4, 5, 6, 7, 8, 9], 'b': [6, 5, 6, 7, 7, 7, 7, 7, 7]})
@@ -4777,11 +4859,13 @@ class Test_RemotePagination:
 
     def goto_page(self, page, page_number):
         page.locator(f'button.tabulator-page[data-page="{page_number}"]').click()
-        page.wait_for_timeout(100)
+        first = (page_number - 1) * self.widget.page_size
+        expect(self.get_rows(page).first.locator('[tabulator-field="index"]')).to_have_text(str(first))
 
     def click_sorting(self, page):
-        page.locator('div.tabulator-col-title').get_by_text("index").click()
-        page.wait_for_timeout(100)
+        header = page.locator('.tabulator-col[tabulator-field="index"]')
+        direction = 'descending' if header.get_attribute('aria-sort') == 'ascending' else 'ascending'
+        click_sorter(page, 'index', direction)
 
     def set_filtering(self, page, number):
         number_input = page.locator('input[type="number"]').first
@@ -4792,7 +4876,6 @@ class Test_RemotePagination:
 class Test_RemotePagination_Selection(Test_RemotePagination):
     selectable = True
 
-    @pytest.mark.internet
     def test_one_item_first_page(self, page):
         rows = self.get_rows(page)
 
@@ -4803,7 +4886,6 @@ class Test_RemotePagination_Selection(Test_RemotePagination):
             rows.nth(0).click()
         self.check_selected(page, [])
 
-    @pytest.mark.internet
     def test_one_item_first_page_and_then_another(self, page):
         rows = self.get_rows(page)
 
@@ -4813,7 +4895,6 @@ class Test_RemotePagination_Selection(Test_RemotePagination):
         rows.nth(1).click()
         self.check_selected(page, [1])
 
-    @pytest.mark.internet
     def test_two_items_first_page(self, page):
         rows = self.get_rows(page)
 
@@ -4824,7 +4905,6 @@ class Test_RemotePagination_Selection(Test_RemotePagination):
             rows.nth(1).click()
         self.check_selected(page, [0, 1])
 
-    @pytest.mark.internet
     def test_one_item_first_page_goto_second_page(self, page):
         rows = self.get_rows(page)
 
@@ -4837,7 +4917,6 @@ class Test_RemotePagination_Selection(Test_RemotePagination):
         self.goto_page(page, 1)
         self.check_selected(page, [0], 1)
 
-    @pytest.mark.internet
     def test_one_item_both_pages_python(self, page):
         self.widget.selection = [0, 10]
         self.check_selected(page, [0, 10], 1)
@@ -4866,7 +4945,6 @@ class Test_RemotePagination_Selection(Test_RemotePagination):
         rows.nth(0).click()
         self.check_selected(page, [10], 1)
 
-    @pytest.mark.internet
     @pytest.mark.parametrize("selection", (0, 10), ids=["page1", "page2"])
     def test_sorting(self, page, selection):
         self.widget.selection = [selection]
@@ -4884,7 +4962,6 @@ class Test_RemotePagination_Selection(Test_RemotePagination):
         self.click_sorting(page)
         self.check_selected(page, [selection], int(selection == 0))
 
-    @pytest.mark.internet
     @pytest.mark.parametrize("selection", (0, 10), ids=["page1", "page2"])
     def test_filtering(self, page, selection):
         self.widget.selection = [selection]
@@ -5125,7 +5202,7 @@ def test_tabulator_row_content_markup_wrap(page):
 
     md = page.locator('.row-content .bk-panel-models-markup-HTML')
 
-    assert md.bounding_box()['height'] >= 130
+    wait_until(lambda: (box := md.bounding_box()) is not None and box['height'] >= 130, page)
 
 
 @pytest.fixture(scope='session')
@@ -5282,7 +5359,6 @@ def test_tabulator_hierarchical_mixed_index_labels(page):
     expect(children.nth(1).locator(".tabulator-cell[tabulator-field='sub']")).to_have_text("2")
 
 
-@pytest.mark.internet
 @pytest.mark.parametrize("aggs", [
     {"region": "min", "gender": "max"},
     {"region": "min", "gender": {"salary": "max", "date_joined": "max"}},
@@ -5731,8 +5807,8 @@ def test_tabulator_edit_after_value_trigger_is_processed(page, df_mixed):
 
     # Re-sending identical data must neither register as an edit nor
     # swallow the edit that follows it.
-    widget.param.trigger('value')
-    page.wait_for_timeout(200)
+    with wait_for_data_update(page):
+        widget.param.trigger('value')
     assert values == []
 
     cell = page.locator('text="A"')
@@ -5746,8 +5822,8 @@ def test_tabulator_edit_after_value_trigger_is_processed(page, df_mixed):
     assert df_mixed.at['idx0', 'str'] == 'AA'
     expect(page.locator('text="AA"')).to_have_count(1)
 
-    widget.param.trigger('value')
-    page.wait_for_timeout(200)
+    with wait_for_data_update(page):
+        widget.param.trigger('value')
     assert len(values) == 1
     expect(page.locator('text="AA"')).to_have_count(1)
 
@@ -5761,6 +5837,7 @@ def test_tabulator_fit_data_fill_refits_on_cell_edit(page):
 
     serve_component(page, widget)
 
+    wait_for_table(page)
     initial = _header_width(page, 'A')
     cell = page.locator('.tabulator-cell[tabulator-field="A"]').first
     cell.dblclick()
@@ -5778,6 +5855,7 @@ def test_tabulator_fit_data_fill_refits_on_value_replacement(page):
 
     serve_component(page, widget)
 
+    wait_for_table(page)
     initial = _header_width(page, 'A')
     widget.value = pd.DataFrame({'A': ['a much much longer value in column A', 'y'], 'B': ['1', '2']})
 
@@ -6102,6 +6180,7 @@ def test_tabulator_scrolled_x_class(page):
     widget = Tabulator(df, width=300)
 
     serve_component(page, widget)
+    wait_for_table(page)
 
     table = page.locator('.pnx-tabulator')
     expect(table).not_to_have_class(re.compile('pnx-scrolled-x'))
@@ -6112,6 +6191,8 @@ def test_tabulator_scrolled_x_class(page):
 
     widget.theme_classes = ['compact']
     expect(table).to_have_class(re.compile('compact'))
+    wait_for_table(page)
+    expect(holder).to_have_js_property('scrollLeft', 200)
     expect(table).to_have_class(re.compile('pnx-scrolled-x'))
 
     holder.evaluate('el => { el.scrollLeft = 0 }')

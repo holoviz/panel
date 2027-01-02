@@ -213,13 +213,9 @@ def test_viewable_design_and_loading_watchers():
 @pytest.fixture
 def preprocess_hooks_active(monkeypatch):
     # Make every default preprocessing hook consider walking the tree
-    import panel.models.echarts  # noqa
-
-    from panel.pane.echarts import ECharts
     from panel.pane.holoviews import HoloViews
     monkeypatch.setattr(HoloViews, '_instantiated', True)
     monkeypatch.setattr(ParamMethod, '_instantiated', True)
-    monkeypatch.setattr(ECharts, '_js_args', False)
 
 
 @pytest.fixture

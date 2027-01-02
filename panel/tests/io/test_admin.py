@@ -6,10 +6,13 @@ import subprocess
 import sys
 import time
 
+from concurrent.futures import ThreadPoolExecutor
+
 import pandas as pd
 import pytest
 
 from bokeh.document import Document
+from bokeh.events import ButtonClick
 
 from panel.config import config
 from panel.io.admin import (
@@ -27,6 +30,7 @@ from panel.io.logging import (
 )
 from panel.io.state import set_curdoc, state
 from panel.tests.util import serve_and_wait
+from panel.widgets import Button
 
 # The admin panel renders panel.ui components, whose registration cannot be
 # undone, so these tests have to run after the classic suite.
@@ -87,6 +91,22 @@ def test_filter_logs():
     assert _filter_logs(df, [], '', [2], '')['session'].tolist() == [2]
     # Patterns are literal, an incomplete regex must not raise
     assert _filter_logs(df, [], '', [], '"[x')['session'].tolist() == [2]
+
+
+def test_admin_filters_own_bokeh_events_on_worker_thread(monkeypatch):
+    admin, app = Document(), Document()
+    monkeypatch.setattr('panel.io.admin.log_sessions', [id(admin)])
+    messages = []
+    monkeypatch.setattr(log_terminal, 'write', messages.append)
+    button = Button()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for doc in (admin, app):
+            pool.submit(button._process_bokeh_event, doc, ButtonClick(None)).result()
+
+    assert button.clicks == 2
+    assert len(messages) == 2
+    assert f'Session {id(app)} received bokeh event' in messages[0]
+    assert f'Session {id(app)} finished processing bokeh event' in messages[1]
 
 
 def test_log_component_filters_and_streams_records():

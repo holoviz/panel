@@ -147,9 +147,11 @@ class GridBox(ListPanel):
         This is a copy of parts of the bokeh.layouts.grid implementation
         to avoid distributing non-filled columns.
         """
-        if nrows is not None or ncols is not None:
+        if not children:
+            return []
+        if nrows or ncols:
             N = len(children)
-            if ncols is None:
+            if not ncols:
                 ncols = int(math.ceil(N/nrows))
             layout = _col([ _row(children[i:i+ncols]) for i in range(0, N, ncols) ])
         else:
@@ -444,9 +446,9 @@ class GridSpec(Panel):
         Cloned GridSpec object
         """
         p = dict({p: getattr(self, p) for p in self.param}, **params)
-        if not self._cols_fixed:
+        if not self._cols_fixed and 'ncols' not in params:
             del p['ncols']
-        if not self._rows_fixed:
+        if not self._rows_fixed and 'nrows' not in params:
             del p['nrows']
         return type(self)(**p)
 
@@ -461,7 +463,9 @@ class GridSpec(Panel):
 
         subgrid = self._object_grid[yidx, xidx]
         if isinstance(subgrid, np.ndarray):
-            deleted = dict([list(o)[0] for o in subgrid.flatten()])
+            deleted = dict([list(o)[0] for o in subgrid.flatten() if o is not None])
+        elif subgrid is None:
+            return
         else:
             deleted = [list(subgrid)[0][0]]
         self.objects = {
@@ -477,7 +481,7 @@ class GridSpec(Panel):
 
         subgrid = self._object_grid[yidx, xidx]
         if isinstance(subgrid, np.ndarray):
-            objects = dict([list(o)[0] for o in subgrid.flatten()])
+            objects = dict([list(o)[0] for o in subgrid.flatten() if o is not None])
             gspec = self.clone(objects=objects)
             xoff, yoff = gspec._xoffset, gspec._yoffset
             adjusted = []
@@ -500,6 +504,8 @@ class GridSpec(Panel):
             if gspec.max_height:
                 gspec.max_height = int(gspec.max_height * height_scale)
             return gspec
+        elif subgrid is None:
+            return None
         else:
             return list(subgrid)[0][1]
 
@@ -590,7 +596,7 @@ class GridSpec(Panel):
             if isinstance(subgrid, set):
                 objects = [list(subgrid)[0][0]] if subgrid else []
             else:
-                objects = [list(o)[0][0] for o in subgrid.flatten()]
+                objects = [list(o)[0][0] for o in subgrid.flatten() if o is not None]
             for dkey in set(objects):
                 try:
                     del new_objects[dkey]

@@ -3,8 +3,67 @@ import pytest
 from bokeh.models import Div
 
 from panel.depends import depends
-from panel.layout import GridBox, GridSpec, Spacer
+from panel.layout import (
+    GridBox, GridSpec, GridStack, Spacer,
+)
 from panel.widgets import IntSlider
+
+
+def test_gridstack_indexing():
+    grid = GridStack(ncols=3, mode='error')
+    grid[0:2, :] = child = Spacer()
+    grid[2, 0] = 'Text'
+    assert isinstance(grid, GridSpec)
+    assert grid[1, 2] is child
+    assert grid.select(Spacer) == [child]
+    assert list(grid[:2, :]) == [child]
+    with pytest.raises(IndexError, match='overlaps'):
+        grid[1, 0] = Spacer()
+    del grid[2, 0]
+    assert grid.nrows == 2
+    assert grid.state == [dict(id=str(id(child)), x0=0, y0=0, x1=3, y1=2)]
+
+
+def test_gridstack_rejects_duplicate_ids(document, comm):
+    grid = GridStack(ncols=2, nrows=1)
+    grid[0, 0] = child = Spacer()
+    root = grid.get_root(document, comm)
+    original = grid.state
+    grid.state = [*original, dict(original[0], x0=1, x1=2)]
+    assert grid.objects == {(0, 0, 1, 1): child}
+    assert grid.state == root.data.state == original
+
+
+def test_gridstack_rejects_duplicate_positions(document, comm):
+    grid = GridStack(ncols=2, nrows=1)
+    grid[0, 0] = first = Spacer()
+    grid[0, 1] = second = Spacer()
+    root = grid.get_root(document, comm)
+    original = grid.state
+    grid.state = [original[0], dict(original[0], id=str(id(second)))]
+    assert grid.objects == {(0, 0, 1, 1): first, (0, 1, 1, 2): second}
+    assert grid.state == root.data.state == original
+
+
+def test_gridstack_state_and_children(document, comm):
+    grid = GridStack(width=600, height=400, ncols=3, nrows=2)
+    grid[0, 0] = child = Spacer()
+    first = grid.get_root(document, comm)
+    second = grid.get_root()
+    views = [child._models[root.id][0] for root in (first, second)]
+    grid.state = [dict(id=str(id(child)), x0=1, y0=0, x1=3, y1=1)]
+    assert grid.objects == {(0, 1, 1, 3): child}
+    assert (child.width, child.height) == (400, 200)
+    grid[1, 0] = 'Next'
+    for root, view in zip((first, second), views):
+        assert root.data._items[0] is view
+        assert root.data.state == grid.state
+    grid._cleanup(first)
+    assert first.id not in child._models
+    assert second.id in child._models
+    del grid[0, 1]
+    assert second.id not in child._models
+    assert len(second.data._items) == 1
 
 
 def test_gridspec_cleanup(document, comm):
@@ -53,6 +112,20 @@ def test_gridspec_clone():
 
     assert gspec.objects == clone.objects
     assert gspec.param.values() == clone.param.values()
+
+
+@pytest.mark.parametrize('layout', [GridSpec, GridStack])
+def test_gridspec_clone_override_nrows_ncols(layout):
+    grid = layout()
+    grid[0, 0] = 'A'
+    grid[1, 1:3] = 'B'
+    assert (grid.nrows, grid.ncols) == (2, 3)
+
+    clone = grid.clone(nrows=4, ncols=6)
+
+    assert (clone.nrows, clone.ncols) == (4, 6)
+    clone = grid.clone(ncols=6)
+    assert (clone.nrows, clone.ncols) == (2, 6)
 
 
 def test_gridspec_slice_setitem():
@@ -152,6 +225,30 @@ def test_gridspec_setitem_span_override():
     gspec[0, 0] = div2
     assert (0, 0, 1, 1) in gspec.objects
     assert gspec.objects[(0, 0, 1, 1)].object is div2
+
+
+def test_gridspec_setitem_override_spanning_empty_cell():
+    div = Div()
+    div2 = Div()
+    gspec = GridSpec(ncols=3, nrows=2, mode='override')
+    gspec[0, 0] = div
+    gspec[0, 0:2] = div2
+    assert list(gspec.objects) == [(0, 0, 1, 2)]
+    assert gspec.objects[(0, 0, 1, 2)].object is div2
+
+
+def test_gridspec_getitem_and_delitem_skip_empty_cells():
+    div = Div()
+    div2 = Div()
+    gspec = GridSpec(ncols=3, nrows=2)
+    gspec[0, 0] = div
+    gspec[1, 2] = div2
+    assert list(gspec[0, :].objects) == [(0, 0, 1, 1)]
+    assert gspec[0, 1] is None
+    del gspec[0, 1]
+    assert list(gspec.objects) == [(0, 0, 1, 1), (1, 2, 2, 3)]
+    del gspec[0, :]
+    assert list(gspec.objects) == [(1, 2, 2, 3)]
 
 
 def test_gridspec_fixed_with_int_setitem(document, comm):
@@ -343,6 +440,34 @@ def test_gridbox_nrows(document, comm):
     ]
     for child, coord in zip(model.children, coords):
         assert child[1:] == coord
+
+
+def test_gridbox_empty_with_nrows_and_clear(document, comm):
+    grid_box = GridBox(nrows=2)
+
+    model = grid_box.get_root(document, comm=comm)
+    assert model.children == []
+
+    div1, div2 = Div(), Div()
+    grid_box.extend([div1, div2])
+    assert model.children == [(div1, 0, 0, 1, 1), (div2, 1, 0, 1, 1)]
+
+    grid_box.clear()
+    assert model.children == []
+
+
+@pytest.mark.parametrize('kwargs, expected', [
+    ({'nrows': 0}, [(0, 0, 1, 1), (1, 0, 1, 1), (2, 0, 1, 1)]),
+    ({'ncols': 0}, [(0, 0, 1, 1), (1, 0, 1, 1), (2, 0, 1, 1)]),
+    ({'nrows': 0, 'ncols': 0}, [(0, 0, 1, 1), (1, 0, 1, 1), (2, 0, 1, 1)]),
+    ({'nrows': 2, 'ncols': 0}, [(0, 0, 1, 1), (0, 1, 1, 1), (1, 0, 1, 1)]),
+    ({'nrows': 0, 'ncols': 2}, [(0, 0, 1, 1), (0, 1, 1, 1), (1, 0, 1, 1)]),
+])
+def test_gridbox_zero_nrows_or_ncols(document, comm, kwargs, expected):
+    grid_box = GridBox(Div(), Div(), Div(), **kwargs)
+
+    model = grid_box.get_root(document, comm=comm)
+    assert [child[1:] for child in model.children] == expected
 
 
 def test_gridspec_fixed_ncols():
