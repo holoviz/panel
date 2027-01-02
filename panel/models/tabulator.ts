@@ -482,6 +482,8 @@ export class DataTabulatorView extends HTMLBoxView {
   _styled_cells: WeakMap<HTMLElement, {version: number, props: string[]}> = new WeakMap()
   _building: boolean = false
   _pending_data: boolean = false
+  /** Changes that arrived while the table was building, applied once it is built. */
+  _pending_updates: Set<"columns" | "sorters" | "page_size"> = new Set()
   /** A data update in flight; its `renderComplete` must not run `postUpdate` a second time. */
   _updating_data: boolean = false
   _redrawing: boolean = false
@@ -513,13 +515,7 @@ export class DataTabulatorView extends HTMLBoxView {
       this.invalidate_render()
     }, 20, false))
 
-    this.on_change(columns, () => {
-      if (this.tabulator == null) {
-        return
-      }
-      this.tabulator.setColumns(this.getColumns())
-      this.setHidden()
-    })
+    this.on_change(columns, () => this.setColumns())
 
     this.on_change(download, () => {
       const ftype = this.model.filename.endsWith(".json") ? "json" : "csv"
@@ -558,6 +554,10 @@ export class DataTabulatorView extends HTMLBoxView {
     })
     this.on_change(hidden_columns, () => {
       if (this.tabulator == null) {
+        return
+      }
+      if (this.building) {
+        this._pending_updates.add("columns")
         return
       }
       this.setHidden()
@@ -855,6 +855,8 @@ export class DataTabulatorView extends HTMLBoxView {
     this._last_after_resize_el_height = null
     this._initializing = true
     this._building = true
+    this._pending_data = false
+    this._pending_updates.clear()
     const container = div({style: {display: "contents"}})
     const el = div({style: {width: "100%", height: "100%", visibility: "hidden"}})
     this.container = el
@@ -1000,7 +1002,8 @@ export class DataTabulatorView extends HTMLBoxView {
           sorts.push({field: s.field, dir: s.dir})
         }
       }
-      if (this.model.pagination !== "remote") {
+      // The initial sort of a table that is building must not overwrite newer sorters.
+      if (this.model.pagination !== "remote" && !this._pending_updates.has("sorters")) {
         this._updating_sort = true
         this.model.sorters = sorts.reverse()
         this._updating_sort = false
@@ -1032,19 +1035,48 @@ export class DataTabulatorView extends HTMLBoxView {
       })
     }
 
+    const pending = new Set(this._pending_updates)
+    this._pending_updates.clear()
+    // Tabulator builds with the page size it was configured with, so a newer one is applied here.
+    if (pending.has("page_size")) {
+      this._setPageSize()
+    }
+    const pending_data = this._pending_data
     if (this.model.pagination === "remote") {
       this.setRemotePage()
-    } else if (this.model.pagination === "local") {
-      this.setMaxPage()
-      this.tabulator.setPage(this.model.page)
+    } else if (this.model.pagination === "local" && !pending_data) {
+      void this._setLocalPage()
     }
     this._initializing = this._building = false
     this.setVisibility()
-    if (this._pending_data) {
+    if (pending.has("columns")) {
+      this.setColumns()
+    }
+    if (pending.has("sorters")) {
+      this.setSorters()
+    }
+    if (pending_data) {
+      // The page may only exist in the new data, e.g. after a stream that followed
+      // to its last page, so the pages loaded before it is set must not reach Python.
+      const local = this.model.pagination === "local"
       this._updating_data = true
-      void this.setData().finally(() => {
+      this._updating_page ||= local
+      const table = this.tabulator
+      void this.setData().then(async () => {
         this._updating_data = false
-      }).then(() => this.postUpdate())
+        if (table !== this.tabulator) {
+          return
+        }
+        if (local) {
+          await this._setLocalPage()
+        }
+        this.postUpdate()
+      }).finally(() => {
+        this._updating_data = false
+        if (local) {
+          this._updating_page = false
+        }
+      })
     }
     this._request_resize_redraw()
   }
@@ -1564,9 +1596,26 @@ export class DataTabulatorView extends HTMLBoxView {
     return view.inputEl
   }
 
+  setColumns(): void {
+    if (this.tabulator == null) {
+      return
+    }
+    if (this.building) {
+      this._pending_updates.add("columns")
+      return
+    }
+    this.tabulator.setColumns(this.getColumns())
+    this.setHidden()
+  }
+
+  /** Tabulator is still building the table, which its API cannot change yet. */
+  get building(): boolean {
+    return this._building || !this.tabulator?.initialized
+  }
+
   // Update table
   setData(): Promise<void> {
-    if (this._initializing || this._building || !this.tabulator.initialized) {
+    if (this._initializing || this.building) {
       // The table keeps the data it was built with, so apply this once it is
       this._pending_data = true
       return Promise.resolve(undefined)
@@ -1606,6 +1655,11 @@ export class DataTabulatorView extends HTMLBoxView {
   addData(streamed: Data | null, rollover: number | null): void {
     const table = this.tabulator
     if (table == null) {
+      return
+    }
+    if (this.building) {
+      // The rows are added once the table is built, on the page Python followed to.
+      this._pending_data = true
       return
     }
     const rows = this.tabulator.rowManager.getRows()
@@ -1737,6 +1791,10 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   replaceData(): void {
+    if (this.building) {
+      this._pending_data = true
+      return
+    }
     const inds = this.model.source.selected.indices
     this.record_scroll()
     this._updating_scroll = true
@@ -1759,7 +1817,8 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   setFrozen(): void {
-    if (this.tabulator == null) {
+    // Rows created while building are frozen by the frozenRows option.
+    if (this.tabulator == null || this.building) {
       return
     }
     for (const row of this.model.frozen_rows) {
@@ -1768,7 +1827,8 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   updatePage(pageno: number): void {
-    if (this.model.pagination === "local" && this.model.page !== pageno && !this._updating_page) {
+    // Pages loaded while building, e.g. by a pending page size reset, must not overwrite the model's page.
+    if (this.model.pagination === "local" && this.model.page !== pageno && !this._updating_page && !this._building) {
       this._updating_page = true
       this.model.page = pageno
       this._updating_page = false
@@ -1782,6 +1842,10 @@ export class DataTabulatorView extends HTMLBoxView {
 
   setSorters(): void {
     if (this.tabulator == null || this._updating_sort) {
+      return
+    }
+    if (this.building) {
+      this._pending_updates.add("sorters")
       return
     }
     this.tabulator.setSort(this.sorters)
@@ -1872,9 +1936,19 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   setMaxPage(): void {
-    if (this.tabulator == null) {
+    // tableBuilt sets the maximum page.
+    if (this.tabulator == null || this.building) {
       return
     }
+    this._setMaxPage()
+  }
+
+  _setLocalPage(): Promise<void> {
+    this._setMaxPage()
+    return this.tabulator.setPage(Math.min(this.model.max_page, this.model.page))
+  }
+
+  _setMaxPage(): void {
     if (this.model.pagination === "remote") {
       this.setRemotePage()
       return
@@ -1886,7 +1960,8 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   setPage(): void {
-    if (this.tabulator == null) {
+    // tableBuilt sets the page.
+    if (this.tabulator == null || this.building) {
       return
     }
     if (this.model.pagination === "remote") {
@@ -1922,6 +1997,14 @@ export class DataTabulatorView extends HTMLBoxView {
     if (!this._updating_page_size) {
       this._automatic_page_size = this.model.page_size == null
     }
+    if (this.building) {
+      this._pending_updates.add("page_size")
+      return
+    }
+    this._setPageSize()
+  }
+
+  _setPageSize(): void {
     if (this.model.pagination === "remote") {
       // The public setter also requests page 1, overriding the page clamped by Python.
       this.tabulator.modules.page.setPageSize(this.page_size)
