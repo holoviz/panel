@@ -435,6 +435,8 @@ class FileSelector(BaseFileNavigator):
             filter_fn=lambda p, f: fnmatch(f, p), size=self.param.size,
             **dict(sel_layout, visible=self.param.visible)
         )
+        # Selected files outside the current listing must stay selected
+        self._selector._restrict = False
 
         super().__init__(directory=directory, fs=fs, **params)
 

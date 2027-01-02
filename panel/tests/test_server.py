@@ -3093,7 +3093,27 @@ def test_serve_show_opens_single_tab(num_procs):
     assert out.count('SHOW') == 1
 
 
-def test_serve_threaded_after_main_thread_finishes():
+@pytest.mark.parametrize('interpreter', [[], ['-m', 'IPython', '--simple-prompt']], ids=['python', 'ipython'])
+def test_serve_threaded_stops_when_leaving_prompt(interpreter):
+    if 'IPython' in interpreter:
+        pytest.importorskip('IPython')
+    # https://github.com/holoviz/panel/issues/6776
+    script = (
+        "import panel as pn; "
+        "pn.serve(lambda: pn.panel('x'), port=0, show=False, threaded=True)"
+    )
+    process = subprocess.run(
+        [sys.executable, *interpreter, "-i", "-c", script],
+        input="exit()\n", text=True, capture_output=True, timeout=60
+    )
+    assert process.returncode == 0
+    assert "Launching server" in process.stdout
+
+
+@pytest.mark.parametrize('interpreter', [[], ['-m', 'IPython']], ids=['python', 'ipython'])
+def test_serve_threaded_after_main_thread_finishes(interpreter):
+    if 'IPython' in interpreter:
+        pytest.importorskip('IPython')
     # https://github.com/holoviz/panel/issues/9044
     port = get_open_ports()[0]
     script = (
@@ -3101,7 +3121,7 @@ def test_serve_threaded_after_main_thread_finishes():
         f"pn.serve(lambda: pn.panel('x'), port={port}, show=False, threaded=True,\n"
         "         liveness=True)\n"
     )
-    process = subprocess.Popen([sys.executable, "-c", script])
+    process = subprocess.Popen([sys.executable, *interpreter, "-c", script])
     try:
         # The script's main thread finishes before the server responds
         wait_for_server(port, timeout=60)
