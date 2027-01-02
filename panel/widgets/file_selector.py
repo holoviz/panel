@@ -44,7 +44,15 @@ def _normalize_url(path: str) -> str:
     return prefix + (posixpath.normpath(path) if path else '')
 
 
-def _scan_path(path: str, file_pattern: str = '*') -> tuple[list[str], list[str]]:
+def _normalize_file_patterns(file_pattern: str | list[str]) -> list[str]:
+    if isinstance(file_pattern, str):
+        return [file_pattern]
+    if isinstance(file_pattern, list) and all(isinstance(p, str) for p in file_pattern):
+        return file_pattern
+    raise TypeError("file_pattern must be a str or a list of str")
+
+
+def _scan_path(path: str, file_pattern: str | list[str] = '*') -> tuple[list[str], list[str]]:
     """
     Scans the supplied path for files and directories and optionally
     filters the files with the file keyword, returning a list of sorted
@@ -54,17 +62,20 @@ def _scan_path(path: str, file_pattern: str = '*') -> tuple[list[str], list[str]
     ----------
     path: str
         The path to search
-    file_pattern: str
-        A glob-like pattern to filter the files
+    file_pattern: str | list[str]
+        A glob-like pattern or list of patterns to filter the files
 
     Returns
     -------
     A sorted list of directory paths, A sorted list of files
     """
+    patterns = _normalize_file_patterns(file_pattern)
     paths = [os.path.join(path, p) for p in os.listdir(path)]
     dirs = [p for p in paths if os.path.isdir(p)]
-    files = [p for p in paths if os.path.isfile(p) and
-             fnmatch(os.path.basename(p), file_pattern)]
+    files = [
+        p for p in paths
+        if os.path.isfile(p) and any(fnmatch(os.path.basename(p), pat) for pat in patterns)
+    ]
     for p in paths:
         if not os.path.islink(p):
             continue
@@ -121,7 +132,7 @@ class LocalFileProvider(BaseFileProvider):
 
     sep = os.path.sep
 
-    def ls(self, path, file_pattern: str = "[!.]*"):
+    def ls(self, path, file_pattern: str | list[str] = "[!.]*"):
         if not os.path.isdir(path):
             return [], []
         return _scan_path(path, file_pattern=file_pattern)
@@ -182,7 +193,7 @@ class RemoteFileProvider(BaseFileProvider):
     def isdir(self, path):
         return self.fs.isdir(path)
 
-    def ls(self, path: str, file_pattern: str = "[!.]*"):
+    def ls(self, path: str, file_pattern: str | list[str] = "[!.]*"):
         if not path.endswith(self.sep):
             path += self.sep
         raw_ls = self.fs.ls(path, detail=True)
@@ -191,9 +202,15 @@ class RemoteFileProvider(BaseFileProvider):
             prefix = f'{scheme}://'
         dirs_fn = lambda x: f"{prefix}{x}{self.sep}" if ":" not in x else f"{x}{self.sep}"
         dirs = [dirs_fn(d['name']) for d in raw_ls if d['type'] == 'directory' ]
-        raw_glob = self.fs.glob(path+file_pattern, detail=True)
         files_fn = lambda x: f"{prefix}{x}" if ":" not in x else x
-        files = [files_fn(d['name']) for d in raw_glob.values() if d['type'] == 'file' ]
+        patterns = _normalize_file_patterns(file_pattern)
+        seen: dict[str, None] = {}
+        for pattern in patterns:
+            raw_glob = self.fs.glob(path + pattern, detail=True)
+            for d in raw_glob.values():
+                if d['type'] == 'file':
+                    seen[files_fn(d['name'])] = None
+        files = list(seen)
         return dirs, files
 
 
@@ -202,8 +219,8 @@ class BaseFileSelector(param.Parameterized):
     directory = param.String(default=os.getcwd(), doc="""
         The directory to explore.""")
 
-    file_pattern = param.String(default='*', doc="""
-        A glob-like pattern to filter the files.""")
+    file_pattern = param.ClassSelector(default='*', class_=(str, list), doc="""
+        A glob-like pattern or list of patterns to filter the files.""")
 
     only_files = param.Boolean(default=False, doc="""
         Whether to only allow selecting files.""")
