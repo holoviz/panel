@@ -1155,6 +1155,12 @@ def index_page_items(
     return sorted(items, key=lambda app: app[1])
 
 
+def _page_cdn_dist(prefix: str = '') -> str:
+    if config.inline:
+        return f"{prefix.rstrip('/')}/{LOCAL_DIST}" if prefix else LOCAL_DIST
+    return CDN_DIST
+
+
 def render_index_page(
     app_paths: Iterable[str], prefix: str, index: str | None = None, uri: str = '/'
 ) -> str:
@@ -1175,7 +1181,7 @@ def render_index_page(
     root = os.path.dirname(t.cast('str', bokeh.server.views.__file__))
     template = Loader(root).load(index or 'app_index.html')
     return template.generate(
-        prefix=prefix, items=items, PANEL_CDN=CDN_DIST, page=page_theme
+        prefix=prefix, items=items, PANEL_CDN=_page_cdn_dist(prefix), page=page_theme
     ).decode('utf-8')
 
 
@@ -1996,7 +2002,7 @@ class RootHandler(LoginUrlMixin, BkRootHandler):
         self.render(self.index or 'app_index.html', prefix=self.prefix, items=items)
 
     def render(self, *args, **kwargs):
-        kwargs['PANEL_CDN'] = CDN_DIST
+        kwargs['PANEL_CDN'] = _page_cdn_dist(kwargs.get('prefix', self.prefix))
         kwargs['page'] = page_theme
         return super().render(*args, **kwargs)
 

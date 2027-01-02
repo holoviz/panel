@@ -9,8 +9,8 @@ from panel.io.pages import (
     theme_css,
 )
 from panel.io.resources import (
-    BASIC_LOGIN_TEMPLATE, ERROR_TEMPLATE, INDEX_TEMPLATE, LOGOUT_TEMPLATE,
-    _env,
+    BASIC_LOGIN_TEMPLATE, CDN_DIST, ERROR_TEMPLATE, INDEX_TEMPLATE,
+    LOGOUT_TEMPLATE, _env,
 )
 from panel.io.server import INDEX_HTML, render_auth_error, render_index_page
 
@@ -170,10 +170,16 @@ def test_page_theme_follows_global_dark_theme(page_config):
 
 def test_page_theme_head_loads_roboto_only_without_custom_font(page_config):
     roboto = html.escape(ROBOTO_URL)
-    assert roboto in page_theme.head
-    page_config({'theme_config': {'typography': {'fontFamily': 'Inter'}}, 'css_files': ['https://example.com/inter.css']})
-    assert roboto not in page_theme.head
-    assert '<link rel="stylesheet" href="https://example.com/inter.css">' in page_theme.head
+    with config.set(inline=False):
+        assert roboto in page_theme.head
+        page_config({'theme_config': {'typography': {'fontFamily': 'Inter'}}, 'css_files': ['https://example.com/inter.css']})
+        assert roboto not in page_theme.head
+        assert '<link rel="stylesheet" href="https://example.com/inter.css">' in page_theme.head
+
+
+def test_page_theme_head_omits_roboto_when_inline():
+    with config.set(inline=True):
+        assert html.escape(ROBOTO_URL) not in page_theme.head
 
 
 def test_page_theme_head_appends_raw_css(page_config):
@@ -247,6 +253,20 @@ def test_index_page_links_and_count():
     assert 'href="./a"' in html
     assert '2 applications' in html
     assert '<title>Panel Applications</title>' in html
+
+
+def test_index_page_uses_local_dist_when_inline():
+    with config.set(inline=True):
+        page = render_index_page(['/a'], '', index=INDEX_HTML)
+        assert 'href="static/extensions/panel/images/apple-touch-icon.png"' in page
+        assert 'href="static/extensions/panel/images/favicon.ico"' in page
+        assert 'href="static/extensions/panel/images/site.webmanifest"' in page
+        assert 'fonts.googleapis.com' not in page
+        prefixed = render_index_page(['/a'], '/apps', index=INDEX_HTML)
+        assert 'href="/apps/static/extensions/panel/images/favicon.ico"' in prefixed
+    with config.set(inline=False):
+        page = render_index_page(['/a'], '', index=INDEX_HTML)
+        assert f'href="{CDN_DIST}images/favicon.ico"' in page
 
 
 def test_convert_index_explicit_title_wins(page_config):
