@@ -153,8 +153,7 @@ function cartesianProduct(...arrays) {
 
 // Copies the styles vtk.js injects into the document head into the shadow
 // root the component renders in, so its UI widgets are styled.
-export function adoptInjectedStyles(el, marker) {
-  const root = el.getRootNode()
+export function adoptInjectedStyles(root, marker) {
   if (!(root instanceof ShadowRoot)) {
     return
   }
@@ -502,10 +501,10 @@ export const FullScreenRenderWindowSynchronized = {
 //------------------------//
 
 export class VTKBaseView {
-  constructor({model, el, view}) {
+  constructor({model, host, view}) {
     this.model = model
-    this.el = el
-    this.view = view
+    this.host = host
+    this.bk_model = view.model
     this._camera_callbacks = []
     this._render_frame = null
     this._renderable = true
@@ -519,7 +518,7 @@ export class VTKBaseView {
     this._key_listeners = null
     this.root = document.createElement("div")
     applyStyle(this.root, {position: "relative", width: "100%", height: "100%"})
-    this.el.appendChild(this.root)
+    host.content_el.appendChild(this.root)
   }
 
   render() {
@@ -569,9 +568,8 @@ export class VTKBaseView {
   // JS callbacks (jslink, jscallback) receive the Bokeh model, the render
   // window and actors are made available on it as in the Panel VTK models.
   _expose_model_api() {
-    const bk_model = this.view.model
-    bk_model.renderer_el = this._vtk_renwin
-    bk_model.getActors = (ptr_ref) => this.get_actors(ptr_ref)
+    this.bk_model.renderer_el = this._vtk_renwin
+    this.bk_model.getActors = (ptr_ref) => this.get_actors(ptr_ref)
   }
 
   get_actors() {
@@ -629,9 +627,9 @@ export class VTKBaseView {
     this._vtk_renwin.delete()
     // vtk.js detaches the canvas but leaves the context alive until GC.
     gl?.getExtension("WEBGL_lose_context")?.loseContext()
-    if (this.view.model.renderer_el === this._vtk_renwin) {
-      delete this.view.model.renderer_el
-      delete this.view.model.getActors
+    if (this.bk_model.renderer_el === this._vtk_renwin) {
+      delete this.bk_model.renderer_el
+      delete this.bk_model.getActors
     }
     this._vtk_renwin = null
   }
