@@ -916,7 +916,7 @@ def test_write_events_with_nothing_to_write():
 
 
 def _replace(source, column):
-    source.data = {'x': column([1, 2])}
+    source.data = {'x': column([1, 2]), 'y': column([1, 2])}
 
 
 def _replace_column(source, column):
@@ -924,62 +924,158 @@ def _replace_column(source, column):
 
 
 def _remove_column(source, column):
-    source.data = {'x': column([1, 2]), 'y': column([1, 2])}
-    source.remove('y')
+    source.data = {'x': column([1, 2]), 'y': column([1, 2]), 'z': column([1, 2])}
+    source.remove('z')
+
+
+def _document_and_client(data):
+    source = ColumnDataSource(data=data)
+    doc = Document()
+    doc.add_root(source)
+    return source, doc, Document.from_json(doc.to_json())
+
+
+def _apply(message, client):
+    for event in list(message.content['events']):
+        if event['kind'] == 'ColumnDataChanged' and event['cols'] is not None:
+            # Like BokehJS, and unlike a Python client, keep the other columns
+            columns = client.get_model_by_id(event['model']['id']).data.items()
+            event['data']['entries'] += [(col, list(values)) for col, values in columns if col not in event['cols']]
+        message.content['events'] = [event]
+        message.apply_to_document(client)
+
+
+def _assert_synced(source, client, batches):
+    for events in batches:
+        _apply(Protocol().create('PATCH-DOC', events), client)
+    data = client.roots[0].data
+    assert {k: list(v) for k, v in data.items()} == {k: list(v) for k, v in source.data.items()}
 
 
 @pytest.mark.parametrize('change', [_replace, _replace_column, _remove_column])
 @pytest.mark.parametrize('column', [list, np.array])
 @pytest.mark.parametrize('policy', ['combine', 'collect'])
 @pytest.mark.parametrize('rollover', [None, 2, 3])
-def test_rows_streamed_after_changing_data_are_sent_once(change, column, policy, rollover):
-    source = ColumnDataSource(data={'x': column([1])})
-    doc = Document()
-    doc.add_root(source)
-    client = Document.from_json(doc.to_json())
+@pytest.mark.parametrize('split', [False, True])
+def test_rows_streamed_after_changing_data_are_sent_once(change, column, policy, rollover, split):
+    source, doc, client = _document_and_client({'x': column([1, 1]), 'y': column([1, 1])})
     events = []
     doc.on_change(events.append)
 
     with hold(doc, policy=policy):
+        source.stream({'x': [0], 'y': [0]}, rollover=2)
         change(source, column)
-        source.stream({'x': [3]}, rollover=rollover)
+        source.patch({'x': [(1, 9)], 'y': [(0, 9)]})
+        source.stream({'x': [3], 'y': [4]}, rollover=rollover)
         source.patch({'x': [(0, 5)]})
-        source.stream({'x': [4, 6, 7]}, rollover=rollover)
-        change(source, column)
-        source.stream({'x': [8]}, rollover=rollover)
+        source.stream({'x': [4, 6, 7], 'y': [4, 6, 8]}, rollover=rollover)
 
-    Protocol().create('PATCH-DOC', events).apply_to_document(client)
-    data = client.roots[0].data
-    assert list(data) == list(source.data)
-    assert list(data['x']) == list(source.data['x']) == [1, 2, 8][-(rollover or 3):]
+    assert len(source.data['x']) == (rollover or 6)
+    _assert_synced(source, client, [[event] for event in events] if split else [events])
+
+    # Later changes still reach the client
+    events.clear()
+    source.stream({'x': [8], 'y': [8]}, rollover=rollover)
+    source.patch({'y': [(0, 7)]})
+    _assert_synced(source, client, [events])
 
 
-def test_rows_streamed_after_replacing_data_are_pushed_once_in_notebooks():
-    source = ColumnDataSource(data={'x': [1]})
-    doc = Document()
-    doc.add_root(source)
-    client = Document.from_json(doc.to_json())
-    patches = []
+def test_added_rows_are_sent_apart_from_replaced_data():
+    # A table whose rows are sent again unchanged keeps its editor open
+    source, doc, client = _document_and_client({'x': [1, 2]})
+    events = []
+    doc.on_change(events.append)
+    with hold(doc):
+        source.data = {'x': [1, 2]}
+        source.stream({'x': [3]})
+        source.stream({'x': [4]})
+    replaced, *streamed = Protocol().create('PATCH-DOC', events).content['events']
+    assert replaced['data']['entries'] == [('x', [1, 2])]
+    assert [event['kind'] for event in streamed] == ['ColumnsStreamed'] * 2
+
+
+def test_changing_columns_between_streamed_rows():
+    source, doc, client = _document_and_client({'x': [1], 'y': [1], 'z': [1]})
+    events = []
+    doc.on_change(events.append)
+    with hold(doc):
+        source.remove('y')
+        source.stream({'x': [2], 'z': [2]})
+        source.remove('z')
+        source.stream({'x': [3]})
+    _assert_synced(source, client, [events])
+
+
+@pytest.mark.parametrize('partial', [False, True])
+def test_rows_streamed_by_a_data_callback_are_sent_once(partial):
+    source, doc, client = _document_and_client({'x': [1], 'y': [1]})
+    events = []
+    doc.on_change(events.append)
+
+    def stream(attr, old, new):
+        if len(new['x']) == 1:
+            source.stream({'x': [3], 'y': [4]})
+
+    source.on_change('data', stream)
+    if partial:
+        source.data['x'] = [5]
+    else:
+        source.data = {'x': [5], 'y': [6]}
+    _assert_synced(source, client, [events])
+
+
+def test_replacing_a_column_while_rows_are_streamed_keeps_the_rows():
+    source, doc, client = _document_and_client({'x': [1], 'y': [1]})
+    events = []
+    doc.on_change(events.append)
+
+    def replace(attr, old, new):
+        if new['x'][-1] == 3:
+            source.data['x'] = [7, 8]
+
+    source.on_change('data', replace)
+    source.stream({'x': [3], 'y': [4]})
+    _assert_synced(source, client, [[event] for event in events])
+
+
+def test_replacing_one_column_only_sends_that_column():
+    source, doc, client = _document_and_client({'x': [1], 'y': [1]})
+    events = []
+    doc.on_change(events.append)
+    source.stream({'x': [2], 'y': [2]})
+    source.data['x'] = [5, 6]
+    message = Protocol().create('PATCH-DOC', events)
+    assert [event['kind'] for event in message.content['events']] == ['ColumnsStreamed', 'ColumnDataChanged']
+    assert message.content['events'][1]['cols'] == ['x']
+    _apply(message, client)
+    assert client.roots[0].data == source.data
+
+
+def test_notebook_and_other_clients_receive_streamed_rows_once():
+    source, doc, client = _document_and_client({'x': [1]})
+    notebook = Document.from_json(doc.to_json())
+    patches, events = [], []
     doc._panel_notebook_patches = ('comm', patches)
+    doc.on_change(events.append)
     source.data = {'x': [1, 2]}
+    _assert_synced(source, client, [events])
+    events.clear()
     source.stream({'x': [3]})
-    source.stream({'x': [4]})
-    Protocol().create('PATCH-DOC', patches).apply_to_document(client)
-    assert client.roots[0].data['x'] == source.data['x'] == [1, 2, 3, 4]
+    _assert_synced(source, notebook, [patches])
+    _assert_synced(source, client, [events])
 
 
-def test_notebooks_only_keep_the_latest_replaced_data():
-    source = ColumnDataSource(data={'x': [1]})
-    doc = Document()
-    doc.add_root(source)
-    doc._panel_notebook_patches = ('comm', [])
-    column = np.arange(3)
-    ref = weakref.ref(column)
-    source.data = {'x': column}
-    del column
-    source.data = {'x': np.arange(4)}
-    gc.collect()
-    assert ref() is None
+def test_changes_made_by_one_client_do_not_hide_streamed_rows_from_it():
+    source, doc, client = _document_and_client({'x': [1]})
+    events = []
+    doc.on_change(events.append)
+    setter = object()
+    with hold(doc):
+        source.set_from_json('data', {'x': [1, 2]}, setter=setter)
+        source.stream({'x': [3]})
+    client.roots[0].data = {'x': [1, 2]}
+    Protocol().create('PATCH-DOC', [event for event in events if event.setter is setter])
+    _assert_synced(source, client, [[event for event in events if event.setter is not setter]])
 
 
 @pytest.mark.asyncio
