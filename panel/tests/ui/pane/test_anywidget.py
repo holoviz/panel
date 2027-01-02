@@ -366,9 +366,10 @@ def test_anywidget_hot_reload(page):
     wait_until(lambda: widget.value == 1, page)
 
 
-def test_anywidget_esm_from_url(page):
+@pytest.mark.parametrize('export', ['export default { render }', 'export { render }'])
+def test_anywidget_esm_from_url(page, export):
     page.route('https://example.com/counter.js', lambda route: route.fulfill(
-        body=COUNTER, content_type='text/javascript', headers={'Access-Control-Allow-Origin': '*'}
+        body=COUNTER.replace('export default { render }', export), content_type='text/javascript', headers={'Access-Control-Allow-Origin': '*'}
     ))
 
     class Remote(anywidget.AnyWidget):
@@ -1227,6 +1228,29 @@ def test_anywidget_update_does_not_notify_of_an_unsaved_edit(page, edit):
     else:
         expected = [(2, 2, 2), ('change', 2, 2), *update, ('done', 2, 2)]
     assert requests == expected
+
+
+@pytest.mark.parametrize('name', ['value', 'other'])
+def test_anywidget_handler_that_sets_a_trait_without_saving(page, name):
+    widget, requests = Exposed(), []
+    pane = serve_exposed(page, widget)
+    widget.on_msg(lambda _, msg, buffers: requests.append((msg, widget.other, pane.component.other)))
+    page.evaluate("""(name) => {
+      m.on(`change:${name}`, () => {
+        if (m.get("other") !== 9) {
+          m.set("other", 9)
+          requestAnimationFrame(() => m.save_changes())
+        }
+      })
+      m.on("change:other", (_, value) => m.send(value))
+    }""", name)
+    with widget.hold_sync():
+        widget.value = 1
+        widget.other = 2
+    wait_until(lambda: bool(requests), page)
+    page.evaluate('m.send("done")')
+    wait_until(lambda: requests[-1][0] == 'done', page)
+    assert requests == [(9, 9, 9), ('done', 9, 9)]
 
 
 def test_anywidget_saves_only_what_changed(page):

@@ -453,15 +453,15 @@ export class AnyWidgetComponent extends ReactiveESM {
     Object.assign(this._values, decode_trait(state))
     changed.forEach((name) => this._saved[name] = state[name])
     // Handlers would get the unsaved edit instead of the update, and act on what Python doesn't have yet. They run once it is saved.
-    const hidden = this.changed_traits(map_items(this._unsaved, encode_trait))
+    const hidden = (name: string) => name in this._unsaved && this.changed_traits({[name]: encode_trait(this._unsaved[name])}).length > 0
     const {_last_save} = this
     this._handler_depth += 1
     try {
-      for (const name of changed.filter((name) => !hidden.includes(name))) {
+      for (const name of changed.filter((name) => !hidden(name))) {
         this._queue_change()
         for (const {cb, model} of [...this.handlers[`change:${name}`]]) {
-          // A handler that saved the trait again has notified all of them.
-          if (this._saved_in[name] > _last_save) { break }
+          // A handler that saved the trait again has notified all of them, and one that only set it will.
+          if (this._saved_in[name] > _last_save || hidden(name)) { break }
           // Widgets written for Jupyter can rely on the arguments Backbone passes.
           const value = model!.get(name)
           cb(Object.assign(Object.create(model!), {changed: {[name]: value}}), value)

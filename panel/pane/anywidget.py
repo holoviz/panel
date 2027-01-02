@@ -215,7 +215,7 @@ class _WidgetComponent(AnyWidgetComponent):
     def _esm_props(self) -> dict[str, t.Any]:
         esm = str(self._widget._esm)
         if esm.startswith(('http://', 'https://')):
-            esm = f'import * as mod from "{esm}"; export default mod.default ?? mod'
+            esm = f'import * as mod from "{esm}"; export default mod.default ?? {{...mod}}'
         # Naming a bundle keeps the browser from transpiling the source.
         return {'bundle': hashlib.sha256(esm.encode('utf-8')).hexdigest(), 'esm': esm}
 
