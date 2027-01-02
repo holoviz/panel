@@ -6,7 +6,10 @@ from unittest.mock import Mock
 import pytest
 
 from panel.layout import GridStack, Swipe
-from scripts import build_components
+
+build_components = pytest.importorskip(
+    'scripts.build_components', reason='scripts are not part of the installed package'
+)
 
 
 def test_find_bundles():
