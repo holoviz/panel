@@ -48,7 +48,7 @@ const writer = {
   removeProperty: (key: string) => declaration.removeProperty(key),
 } as CSSStyleDeclaration
 
-export function style_box(el: HTMLElement, previous: Record<string, string>, model: LayoutDOM, {direction, style}: ChildOptions, extra?: CSSStyles): void {
+export function style_box(el: HTMLElement, previous: Record<string, string>, model: LayoutDOM, {direction, style}: ChildOptions, extra?: CSSStyles): boolean {
   const box = sizing(model)
   const {width_policy: x, height_policy: y, width, height, aspect_ratio} = box
   const {margin, min_width, min_height, max_width, max_height} = model
@@ -82,10 +82,12 @@ export function style_box(el: HTMLElement, previous: Record<string, string>, mod
     if (typeof value === "string") { declaration.setProperty(`--${key}`, value) }
   }
   if (!model.visible) { declaration.display = "none" }
+  let changed = false
   for (const key in previous) {
     if (declaration.getPropertyValue(key) === "") {
       el.style.removeProperty(key)
       delete previous[key]
+      changed = true
     }
   }
   for (const key of declaration) {
@@ -95,8 +97,10 @@ export function style_box(el: HTMLElement, previous: Record<string, string>, mod
     if (previous[key] !== css) {
       el.style.setProperty(key, value, priority)
       previous[key] = css
+      changed = true
     }
   }
+  return changed
 }
 
 // The box is both the host and the container of a component, and a scoped

@@ -135,6 +135,7 @@ class Placement extends Children {
   el: HTMLElement
   content?: HTMLElement
   styles: Record<string, string> = {}
+  on_layout?: () => void
 
   constructor(renderer: HostRenderer, model: LayoutDOM, placement: ChildPlacement) {
     super(renderer, model)
@@ -402,7 +403,8 @@ export class HostRenderer {
         sheets.install(view.style_root, entry.el, model, class_name, bundle, imported)
       ), [model.stylesheets, bundle, imported])
       React.useLayoutEffect(() => {
-        style_box(entry.el, entry.styles, model, options, extra)
+        // A component may size its own box, and redoes so after a layout.
+        if (style_box(entry.el, entry.styles, model, options, extra)) { entry.on_layout?.() }
       }, [
         entry, options, extra, model.align, model.width, model.height, model.width_policy, model.height_policy,
         model.sizing_mode, model.aspect_ratio, model.margin, model.min_width, model.min_height, model.max_width,
@@ -512,6 +514,7 @@ export class HostRenderer {
         model._event_views.add(target)
         const layout = () => target.call("update_layout")
         renderer.layout_callbacks.add(layout)
+        entry.on_layout = layout
         targets.set(entry.el, target)
         observer.observe(entry.el)
         mount(true)
@@ -519,6 +522,7 @@ export class HostRenderer {
           observer.unobserve(entry.el)
           targets.delete(entry.el)
           renderer.layout_callbacks.delete(layout)
+          entry.on_layout = undefined
           model._event_views.delete(target)
           target.call("remove")
           target.clear()

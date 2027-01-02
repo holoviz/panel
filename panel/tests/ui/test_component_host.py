@@ -489,6 +489,29 @@ def test_hosted_stylesheet_selects_its_own_class(page, nesting):
     expect(page.get_by_text('plain')).not_to_have_css('color', 'rgb(1, 2, 3)')
 
 
+def test_hosted_component_sizes_itself_after_layout(page):
+    class SelfSized(HostedBox):
+        _esm = """
+        export function render({model, host}) {
+          React.useLayoutEffect(() => {
+            const apply = () => { host.host_el.style.height = '222px' }
+            apply()
+            return model.on('layout', apply)
+          }, [])
+          return <span>sized</span>
+        }
+        """
+
+    sized = SelfSized(height=100)
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[sized]))
+    box = page.locator('[data-pn-host]')
+    expect(box).to_have_css('height', '222px')
+    sized.param.update(width=150, height=50)
+    expect(box).to_have_css('width', '150px')
+    expect(box).to_have_css('height', '222px')
+
+
 def test_hosted_markup_decorations(page):
     code = Markdown('''```python
 x = 1
