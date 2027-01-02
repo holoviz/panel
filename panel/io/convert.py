@@ -21,6 +21,7 @@ from bokeh.document import Document
 from bokeh.embed.elements import script_for_render_items
 from bokeh.embed.util import RenderItem, standalone_docs_json_and_render_items
 from bokeh.embed.wrappers import wrap_in_script_tag
+from bokeh.settings import settings as bk_settings
 from bokeh.util.serialization import make_id
 from packaging.requirements import Requirement
 
@@ -372,11 +373,20 @@ def script_to_html(
         path = pathlib.Path(filename)
         app_name = '.'.join(path.name.split('.')[:-1])
         app = build_single_handler_application(str(path.absolute()))
-    document = Document()
-    document._session_context = lambda: MockSessionContext(document=document)  # type: ignore
-    with set_curdoc(document):
-        app.initialize_document(document)
-        state._on_load(None)
+    simple_ids_set = bk_settings.simple_ids.is_set
+    simple_ids_prev = bk_settings.simple_ids()
+    bk_settings.simple_ids.set_value(True)
+    try:
+        document = Document()
+        document._session_context = lambda: MockSessionContext(document=document)  # type: ignore
+        with set_curdoc(document):
+            app.initialize_document(document)
+            state._on_load(None)
+    finally:
+        if simple_ids_set:
+            bk_settings.simple_ids.set_value(simple_ids_prev)
+        else:
+            bk_settings.simple_ids.unset_value()
     source = app._handlers[0]._runner.source
 
     if not document.roots:
