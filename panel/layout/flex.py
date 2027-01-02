@@ -8,10 +8,14 @@ import param
 
 from param.parameterized import iscoroutinefunction, resolve_ref
 
+from ..io.resources import CDN_DIST
 from ..reactive import ReactiveHTML
-from .base import ListLike
+from .base import _SCROLL_MAPPING, ListLike
 
 if t.TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from bokeh.document import Document
     from typing_extensions import Self
 
 
@@ -80,6 +84,23 @@ class FlexBox(ListLike, ReactiveHTML):
         'space-evenly', 'start', 'end', 'left', 'right'], doc="""
         Defines the alignment along the main axis.""")  # type: ignore[assignment, ty:invalid-assignment]
 
+    scroll: t.Literal[False, True, "both-auto", "y-auto", "x-auto", "both", "x", "y"] = param.Selector(
+        default=False,
+        objects=[False, True, "both-auto", "y-auto", "x-auto", "both", "x", "y"],
+        doc="""Whether to add scrollbars if the content overflows the size
+        of the container. If True or "both-auto", will add scrollbars in
+        whichever direction the content overflows. If "x-auto" or "y-auto",
+        will only add scrollbars if the content overflows in the
+        respective direction. If "both", will always add scrollbars.
+        If "x" or "y", will always add scrollbars in the respective
+        direction.""")  # type: ignore[assignment, ty:invalid-assignment]
+
+    _rename: t.ClassVar[Mapping[str, str | None]] = {'scroll': None}
+
+    _source_transforms: t.ClassVar[Mapping[str, str | None]] = {'scroll': None}
+
+    _stylesheets: t.ClassVar[list[str]] = [f'{CDN_DIST}css/listpanel.css']
+
     _template = (Path(__file__).parent / 'flexbox.html').read_text('utf-8')
 
     def __init__(self, *objects, **params):
@@ -87,8 +108,9 @@ class FlexBox(ListLike, ReactiveHTML):
         if 'sizing_mode' not in params:
             direction = params.get('flex_direction', self.flex_direction)
             if direction.startswith('row'):
-                params['sizing_mode'] = 'stretch_width'
-            else:
+                if params.get('width') is None:
+                    params['sizing_mode'] = 'stretch_width'
+            elif params.get('height') is None:
                 params['sizing_mode'] = 'stretch_height'
         if objects:
             if 'objects' in params:
@@ -101,6 +123,18 @@ class FlexBox(ListLike, ReactiveHTML):
             if not resolve_ref(objects) or iscoroutinefunction(objects):
                 params['objects'] = [panel(pane) for pane in objects]
         super().__init__(**params)
+
+    def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
+        if self.scroll and 'css_classes' in params:
+            scroll_class = _SCROLL_MAPPING.get(self.scroll, 'scrollable')
+            params = dict(params, css_classes=(params['css_classes'] or []) + [scroll_class])
+        return super()._process_param_change(params)
+
+    def _update_properties(self, *events: param.parameterized.Event, doc: Document) -> dict[str, t.Any]:
+        properties = super()._update_properties(*events, doc=doc)
+        if 'css_classes' not in properties and any(e.name == 'scroll' for e in events):
+            properties.update(self._process_param_change({'css_classes': self.css_classes}))
+        return properties
 
     def clone(self, *objects: t.Any, **params: t.Any) -> Self:
         return super().clone(*objects, **params)
