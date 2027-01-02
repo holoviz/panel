@@ -6,6 +6,7 @@ from decimal import Decimal
 import pytest
 
 from bokeh.core.serialization import Serializer
+from bokeh.models import ColumnDataSource
 
 from panel.config import config
 from panel.widgets.indicators import (
@@ -37,6 +38,18 @@ def test_number_none(document, comm):
     number.nan_format = 'nan'
 
     assert model.text.endswith("&lt;div style=&quot;font-size: 54pt; color: currentcolor&quot;&gt;nan&lt;/div&gt;")
+
+
+@pytest.mark.parametrize('value,expected', [(5, '5'), (None, '-'), (float('nan'), '-')])
+@pytest.mark.parametrize('indicator', [Number, Dial, LinearGauge])
+def test_nan_format_keeps_format_text(document, comm, indicator, value, expected):
+    model = indicator(value=value, format='{value} nanoseconds').get_root(document, comm)
+
+    if indicator is Number:
+        assert f'&gt;{expected} nanoseconds&lt;' in model.text
+    else:
+        texts = [cds.data['text'] for cds in model.select({'type': ColumnDataSource}) if 'text' in cds.data]
+        assert any(f'{expected} nanoseconds' in text for text in texts)
 
 
 def test_number_thresholds(document, comm):
