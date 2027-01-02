@@ -2656,6 +2656,80 @@ def test_tabulator_patch_ranges(document, comm):
         if col != 'index':
             np.testing.assert_array_equal(table.value[col].values, expected[col])
 
+
+def test_tabulator_patch_slice_none_bounds(document, comm):
+    df = pd.DataFrame({'x': [1, 2, 3], 'y': ['a', 'b', 'c']})
+    table = Tabulator(df)
+    model = table.get_root(document, comm)
+
+    table.patch({'x': [(slice(2), (10, 20))], 'y': [(slice(1, None), ['y', 'z'])]})
+
+    assert table.value['x'].tolist() == [10, 20, 3]
+    assert table.value['y'].tolist() == ['a', 'y', 'z']
+    np.testing.assert_array_equal(model.source.data['x'], [10, 20, 3])
+    np.testing.assert_array_equal(model.source.data['y'], ['a', 'y', 'z'])
+
+    table.patch({'x': [(slice(None, None, -1), [100, 200, 300])]}, as_index=False)
+    assert table.value['x'].tolist() == [300, 200, 100]
+    np.testing.assert_array_equal(model.source.data['x'], [300, 200, 100])
+
+    table.patch({'x': [(slice(2, 2), [])]})
+    assert table.value['x'].tolist() == [300, 200, 100]
+    np.testing.assert_array_equal(model.source.data['x'], [300, 200, 100])
+
+
+@pytest.mark.parametrize('index,patch_slice,values,expected', [
+    ([1, 2, 3], slice(1, 3), [99, 88], [99, 88, 30]),
+    ([2, 1, 0], slice(0, 2), [99, 88], [10, 88, 99]),
+    ([10, 1, 20, 2], slice(1, 3), [99, 88], [10, 99, 30, 88]),
+    ([10, 11, 12], slice(10, 12), [99, 88], [99, 88, 30]),
+])
+def test_tabulator_patch_slice_as_index_non_default_index(
+    document, comm, index, patch_slice, values, expected
+):
+    data = [10, 20, 30] if len(index) == 3 else [10, 20, 30, 40]
+    table = Tabulator(pd.DataFrame({'x': data}, index=index))
+    model = table.get_root(document, comm)
+
+    table.patch({'x': [(patch_slice, values)]})
+
+    assert table.value['x'].tolist() == expected
+    np.testing.assert_array_equal(model.source.data['x'], expected)
+
+
+def test_tabulator_patch_slice_as_index_scalar_and_duplicate_index(document, comm):
+    table = Tabulator(pd.DataFrame({'x': [10, 20, 30], 's': ['a', 'b', 'c']}, index=[2, 1, 0]))
+    model = table.get_root(document, comm)
+
+    table.patch({'x': [(slice(0, 2), 99)], 's': [(slice(0, 2), 'zz')]})
+    assert table.value['x'].tolist() == [10, 99, 99]
+    assert table.value['s'].tolist() == ['a', 'zz', 'zz']
+    np.testing.assert_array_equal(model.source.data['x'], [10, 99, 99])
+    np.testing.assert_array_equal(model.source.data['s'], ['a', 'zz', 'zz'])
+
+    dup_table = Tabulator(pd.DataFrame({'x': [1, 2, 3]}, index=[1, 1, 2]))
+    dup_table.get_root(document, comm)
+    with pytest.raises(ValueError, match='duplicate index'):
+        dup_table.patch({'x': [(slice(1, 2), [9])]})
+    assert dup_table.value['x'].tolist() == [1, 2, 3]
+
+
+def test_tabulator_patch_remote_pagination_open_slice_and_scalar(document, comm):
+    df = pd.DataFrame({'a': np.arange(10, dtype=float)})
+    table = Tabulator(df, pagination='remote', page_size=5, page=1)
+    model = table.get_root(document, comm)
+
+    mapped = table._map_patch_to_page({'a': [(slice(2), [99.0, 88.0])]})
+    assert mapped == {'a': [(0, 99.0), (1, 88.0)]}
+
+    mapped_open = table._map_patch_to_page({'a': [(slice(3, None), -1.0)]})
+    assert mapped_open == {'a': [(3, -1.0), (4, -1.0)]}
+
+    table.patch({'a': [(slice(2), [99.0, 88.0])]})
+    np.testing.assert_array_equal(model.source.data['a'], [99.0, 88.0, 2.0, 3.0, 4.0])
+    assert table.value['a'].iloc[:2].tolist() == [99.0, 88.0]
+
+
 def test_tabulator_patch_with_timestamp(document, comm):
     # https://github.com/holoviz/panel/issues/5555
     df = pd.DataFrame(dict(A=pd.to_datetime(['1980-01-01', '1980-01-02'])))
