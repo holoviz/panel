@@ -5442,7 +5442,7 @@ def test_tabulator_aggregators_data_aggregation(page, df_agg, aggs):
             },
             "region2": {
                 "Male": {"salary": "82,000.5", "date_joined": "2021-05-20 00:00:00"},
-                "Female": {"salary": "-", "date_joined": "2022-07-30 00:00:00"},
+                "Female": {"salary": "91,000.0", "date_joined": "2022-07-30 00:00:00"},
             },
         }
     }
@@ -5517,7 +5517,7 @@ def test_tabulator_aggregators_data_aggregation_numeric_column_names(page, df_ag
             },
             "region2": {
                 "Male": {1: "82,000.5", 2: "2021-05-20 00:00:00"},
-                "Female": {1: "-", 2: "2022-07-30 00:00:00"},
+                "Female": {1: "91,000.0", 2: "2022-07-30 00:00:00"},
             },
         }
     }
@@ -5561,6 +5561,37 @@ def test_tabulator_aggregators_data_aggregation_numeric_column_names(page, df_ag
         assert gender_agged == expected_results["gender"]
 
     wait_until(check_gender_agged, page)
+
+
+def _group_totals(page, level):
+    cells = page.locator(f".tabulator-tree-level-{level} .tabulator-cell[tabulator-field='v']")
+    return [float(text.replace(',', '')) if text != '-' else None for text in cells.all_inner_texts()]
+
+
+@pytest.mark.parametrize("aggs, regions, plants", [
+    ({"region": "sum", "plant": "sum"}, [70, 10, None], [10, 60, 4, 6, None]),
+    ({"region": "min", "plant": "min"}, [10, 4, None], [10, 20, 4, 6, None]),
+    ({"region": "max", "plant": "max"}, [20, 6, None], [10, 20, 4, 6, None]),
+    ({"region": "mean", "plant": "mean"}, [17.5, 5, None], [10, 20, 4, 6, None]),
+    ({"region": "max", "plant": "mean"}, [20, 6, None], [10, 20, 4, 6, None]),
+    ({"region": "mean", "plant": "sum"}, [35, 5, None], [10, 60, 4, 6, None]),
+    ({"region": "mean"}, [17.5, 5, None], [None] * 5),
+    ({"region": {"v": "sum"}, "plant": {"other": "sum"}}, [70, 10, None], [None] * 5),
+])
+def test_tabulator_aggregators_uneven_groups_and_missing_values(page, aggs, regions, plants):
+    df = pd.DataFrame([
+        ("East", "P1", 1, 10.0), ("East", "P2", 1, 20.0), ("East", "P2", 2, 20.0), ("East", "P2", 3, 20.0),
+        ("West", "P3", 1, np.nan), ("West", "P3", 2, 4.0), ("West", "P4", 1, 6.0), ("West", "P4", 2, np.nan),
+        ("North", "P5", 1, np.nan),
+    ], columns=["region", "plant", "unit", "v"])
+    widget = Tabulator(df.set_index(["region", "plant", "unit"]), hierarchical=True, aggregators=aggs)
+    serve_component(page, widget)
+
+    wait_until(lambda: _group_totals(page, 0) == regions, page)
+    groups = page.locator('.tabulator-tree-level-0 .tabulator-data-tree-control-expand')
+    for _ in regions:
+        groups.first.click()
+    wait_until(lambda: _group_totals(page, 1) == plants, page)
 
 
 @pytest.mark.parametrize('show_index', [True, False])
