@@ -344,24 +344,20 @@ def test_dotted_state(page, serve_host):
 
 def test_event_names_and_unsubscribe(page, serve_host):
     class Probe(JSComponent):
-        change = param.Integer()
-        layout = param.Integer()
-        msg = param.Integer()
-        remove = param.Integer()
+        value = param.Integer()
         _esm = """
         export function render({model, host}) {
           const events = []
-          const names = ['change:msg', 'change:layout', 'change:remove', 'change:change']
+          const names = ['change:value', 'change:width']
           const stop = model.on(names, () => events.push('prop'))
           names.length = 0
           const all = model.on('change', () => events.push('all'))
-          model.on('remove', () => events.push('remove'))
           model.on('msg', () => host.content_el.textContent = events.concat('msg').join(','))
-          model.set({msg: 1, layout: 1, remove: 1, change: 1})
+          model.set({value: 1, width: 10})
           stop()
-          model.set({msg: 2})
+          model.set({value: 2})
           all()
-          model.set({change: 2})
+          model.set({value: 3})
           host.content_el.textContent = 'ready'
         }
         """
@@ -370,7 +366,39 @@ def test_event_names_and_unsubscribe(page, serve_host):
     serve_host(probe)
     expect(page.get_by_text('ready')).to_be_visible()
     probe._send_msg('notify')
-    expect(page.get_by_text('prop,prop,prop,prop,all,all,msg', exact=True)).to_be_visible()
+    expect(page.get_by_text('prop,all,prop,all,msg', exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize('prefix', ['', 'change:'])
+def test_parameters_named_like_events(page, serve_host, prefix):
+    class Probe(JSComponent):
+        change = param.Integer()
+        layout = param.Integer()
+        msg = param.Integer()
+        remove = param.Integer()
+        _esm = """
+        export function render({model, host}) {
+          const events = []
+          for (const name of ['change', 'layout', 'msg', 'remove']) {
+            model.on(PREFIX + name, () => events.push(name))
+          }
+          model.on('msg:custom', () => host.content_el.textContent = events.join(','))
+          model.on('lifecycle:remove', () => document.body.dataset.removed = 'yes')
+          for (const name of ['change', 'layout', 'msg', 'remove']) {
+            model.set({[name]: 1})
+          }
+          host.content_el.textContent = 'ready'
+        }
+        """.replace('PREFIX', repr(prefix))
+
+    probe = Probe()
+    layout = Column(probe)
+    serve_host(layout)
+    expect(page.get_by_text('ready')).to_be_visible()
+    probe._send_msg('notify')
+    expect(page.get_by_text('change,layout,msg,remove', exact=True)).to_be_visible()
+    layout.clear()
+    expect(page.locator('body')).to_have_attribute('data-removed', 'yes')
 
 
 def test_change_prefix_never_subscribes_to_events(page, serve_host):

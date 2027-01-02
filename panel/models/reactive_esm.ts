@@ -162,7 +162,9 @@ function proxy_method(target: ReactiveESMView, name: string): (...args: any[]) =
     return (prop: string | string[], callback: any, force: boolean = false) => {
       const props = isArray(prop) ? [...prop] : [prop]
       for (const event of props) {
-        if (event === "msg" || event === "msg:custom") {
+        // A declared parameter takes precedence over an event of the same name.
+        const declared = event in model.data.properties
+        if (event === "msg:custom" || (event === "msg" && !declared)) {
           if (subscribe) {
             target.on_event(callback)
           } else {
@@ -173,8 +175,9 @@ function proxy_method(target: ReactiveESMView, name: string): (...args: any[]) =
         const change = event.startsWith("change:")
         const key = change ? event.slice("change:".length) : event
         const property = key in model.properties || key.split(".")[0] in model.data.properties
-        if (event === "change" || (property && event !== "layout" && event !== "remove")) {
-          const path = event === "change" ? "*" : key
+        const any_change = event === "change" && !declared
+        if (any_change || property) {
+          const path = any_change ? "*" : key
           if (subscribe) {
             model.watch(target, path, callback, force)
           } else {
