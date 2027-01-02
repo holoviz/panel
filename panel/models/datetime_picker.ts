@@ -60,9 +60,11 @@ export class DatetimePickerView extends InputWidgetView {
       }
     })
     this.on_change(inline, () => this._picker?.set("inline", this.model.inline))
-    this.on_change(enable_time, () => this._picker?.set("enableTime", this.model.enable_time))
-    this.on_change(enable_seconds, () => this._picker?.set("enableSeconds", this.model.enable_seconds))
-    this.on_change(military_time, () => this._picker?.set("time_24hr", this.model.military_time))
+    this.on_change([enable_time, enable_seconds, military_time], () => {
+      if (this._picker != null) {
+        this._create_picker()
+      }
+    })
     this.on_change(mode, () => this._picker?.set("mode", this.model.mode))
     this.on_change(date_format, () => this._picker?.set("dateFormat", this.model.date_format))
   }
@@ -86,12 +88,16 @@ export class DatetimePickerView extends InputWidgetView {
     }
 
     super.render()
+    this._create_picker()
+  }
 
+  private _create_picker(): void {
+    const is_open = this._picker?.isOpen
     const options: flatpickr.Options.Options = {
       allowInput: this.model.allow_input,
       appendTo: this.group_el,
       positionElement: this.input_el,
-      defaultDate: this.model.value!,
+      defaultDate: this._picker?.selectedDates ?? this.model.value!,
       inline: this.model.inline,
       position: this._position.bind(this),
       enableTime: this.model.enable_time,
@@ -119,6 +125,9 @@ export class DatetimePickerView extends InputWidgetView {
     this._picker = flatpickr(this.input_el, options)
     this._picker.maxDateHasTime = true
     this._picker.minDateHasTime = true
+    if (is_open) {
+      this._picker.open()
+    }
   }
 
   protected _clear() {

@@ -605,9 +605,42 @@ def test_unblocked_only_for_patch_holder(threads):
     assert seen == {'holder': True, 'other': False}
 
 
+@pytest.mark.xdist_group(name="server")
+def test_callback_scheduled_from_other_session_is_unblocked():
+    """
+    A callback scheduled on a Document while another session's Document
+    is current must run with its own Document as curdoc. Otherwise code
+    which reschedules itself until unblocked never stops (#6648).
+    """
+    slider = IntSlider()
+
+    serve_and_request(slider)
+    wait_until(lambda: bool(slider._documents))
+
+    doc = list(slider._documents)[0]
+    asyncio_loop = doc.session_context.server_context.application_context.io_loop.asyncio_loop
+    state._connected[doc] = True
+
+    seen = []
+    done = threading.Event()
+
+    def callback():
+        seen.append((state.curdoc is doc, state._unblocked(doc)))
+        done.set()
+
+    async def schedule():
+        with set_curdoc(Document()):
+            doc.add_next_tick_callback(callback)
+
+    asyncio.run_coroutine_threadsafe(schedule(), asyncio_loop).result(timeout=5)
+
+    assert done.wait(timeout=5)
+    assert seen == [(True, True)]
+
+
 def test_own_document_lock_restores_outer_owner():
     class Session:
-        pass
+        document = None
 
     session = Session()
     with state._own_document_lock(session):

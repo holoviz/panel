@@ -215,6 +215,28 @@ class Feed(Column):
             # plus one to center on the last object
             self.visible_range = (min(max(n - n_visible + 1, 0), n), n)
 
+    def scroll_to(self, index: int):
+        """
+        Scrolls to the object at the provided index, loading it if necessary.
+
+        Parameters
+        ----------
+        index: int
+            Index of the object to scroll to.
+        """
+        n = len(self.objects)
+        if self._last_synced and 0 <= index < n:
+            start, end = self._last_synced
+            vs, ve = self.visible_range or (0, 1)
+            last = min(index + max(ve - vs, 1), n)
+            if index < start or last > end:
+                with edit_readonly(self):
+                    self.visible_range = (index, last)
+                # The update may only be scheduled, leaving _last_synced outdated
+                start = self._synced_range[0]
+            index -= start
+        super().scroll_to(index)
+
     def scroll_to_latest(self, scroll_limit: float | None = None) -> None:
         """
         Scrolls the Feed to the latest entry.

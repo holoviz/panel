@@ -307,6 +307,29 @@ def test_markdown_pane_extensions(document, comm):
     pane.extensions = ["extra", "smarty"]
     assert model.text.startswith('&lt;pre&gt;&lt;code class=&quot;language-python')
 
+
+def test_markdown_pane_rerender_options_and_renderer(document, comm):
+    pane = Markdown('one\ntwo')
+    model = pane.get_root(document, comm=comm)
+    assert '<br />' not in html.unescape(model.text)
+
+    pane.hard_line_break = True
+    assert '<br />' in html.unescape(model.text)
+
+    pane = Markdown('# Heading\n\n<b>x</b>')
+    model = pane.get_root(document, comm=comm)
+    assert 'header-anchor' in html.unescape(model.text)
+    assert '<b>x</b>' in html.unescape(model.text)
+
+    pane.renderer_options = {'html': False}
+    assert '&lt;b&gt;x&lt;/b&gt;' in html.unescape(model.text)
+
+    pane.renderer_options = {}
+    assert '<b>x</b>' in html.unescape(model.text)
+
+    pane.renderer = 'markdown'
+    assert 'header-anchor' not in html.unescape(model.text)
+
 def test_html_pane(document, comm):
     pane = HTML("<h1>Test</h1>")
 

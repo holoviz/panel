@@ -6,7 +6,8 @@ from playwright.sync_api import expect
 
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import (
-    AutocompleteInput, MultiSelect, NestedSelect, Select,
+    AutocompleteInput, ColorMap, MultiChoice, MultiSelect, NestedSelect,
+    Select,
 )
 
 pytestmark = pytest.mark.ui
@@ -64,6 +65,28 @@ def test_select_disabled_options(page, choices):
     expect(options.nth(1)).to_be_disabled()
     expect(options.nth(2)).to_be_enabled()
 
+@pytest.mark.parametrize(('widget', 'selected'), [
+    (MultiSelect, 'option:checked'),
+    (MultiChoice, '.choices__list--multiple .choices__item'),
+])
+def test_multi_select_relabel_options(page, widget, selected):
+    select = widget(options=['a', 'b'], value=['b'])
+    serve_component(page, select)
+
+    select.options = {'Alpha': 'a', 'Beta': 'b'}
+
+    expect(page.locator(selected)).to_contain_text('Beta')
+
+
+def test_autocomplete_relabel_options(page):
+    select = AutocompleteInput(options=['a', 'b'], value='b')
+    serve_component(page, select)
+
+    select.options = {'Alpha': 'a', 'Beta': 'b'}
+
+    expect(page.locator('input')).to_have_value('Beta')
+
+
 def test_multi_select_double_click(page):
     clicks = []
     select = MultiSelect(options=['A', 'B', 'C'], on_double_click=clicks.append)
@@ -73,6 +96,17 @@ def test_multi_select_double_click(page):
     page.locator('option').nth(1).dblclick()
 
     wait_until(lambda: bool(clicks) and clicks[0].option == 'B', page)
+
+
+def test_colormap_change_options(page):
+    color_map = ColorMap(options={'A': ['red'], 'B': ['blue']}, value_name='B')
+    serve_component(page, color_map)
+
+    color_map.options = {'A': ['red'], 'Blue': ['blue']}
+    expect(page.get_by_text('Blue', exact=True)).to_be_visible()
+
+    color_map.options = {'Green': ['green']}
+    expect(page.get_by_text('Green', exact=True)).to_be_visible()
 
 
 def test_nested_select_update_options(page):

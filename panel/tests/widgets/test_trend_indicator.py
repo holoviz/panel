@@ -19,6 +19,15 @@ def manualtest_constructor():
     return Trend(label="Test")
 
 
+def test_trend_initial_selection(document, comm):
+    trend = Trend(data={'x': [0, 1], 'y': [1, 2]}, selection=[1])
+    model = trend.get_root(document, comm)
+
+    assert model.source.selected.indices == [1]
+    trend.selection = [0]
+    assert model.source.selected.indices == [0]
+
+
 def test_trend_auto_value(document, comm):
     data = {"x": [1, 2, 3, 4, 5], "y": [3800, 3700, 3800, 3900, 4000]}
 

@@ -463,13 +463,13 @@ def stylesheet_scope(doc: Document | None):
     Document available to imported_stylesheet while the properties of
     a component rendered into that Document are computed.
     """
-    if doc is None:
-        yield
-        return
-    cache = state._stylesheets.get(doc)
-    if cache is None:
-        cache = state._stylesheets[doc] = {}
-    token = _STYLESHEET_SCOPE.set((doc, cache))
+    scope = None
+    if doc is not None:
+        cache = state._stylesheets.get(doc)
+        if cache is None:
+            cache = state._stylesheets[doc] = {}
+        scope = (doc, cache)
+    token = _STYLESHEET_SCOPE.set(scope)
     try:
         yield
     finally:
@@ -489,6 +489,13 @@ def imported_stylesheet(url: str) -> ImportedStyleSheet:
         if cached is not None and stylesheet_url(cached) is not None and cached.document in (None, doc):
             return cached
     return ImportedStyleSheet(url=url)
+
+def loading_stylesheet(css: str) -> str | InlineStyleSheet:
+    scope = _STYLESHEET_SCOPE.get()
+    if scope is None:
+        return css
+    doc, _ = scope
+    return shared_inline_stylesheet(css, state._loading_stylesheets.setdefault(doc, {}), doc)
 
 def shared_inline_stylesheet(
     css: str, cache: dict[str, InlineStyleSheet], doc: Document

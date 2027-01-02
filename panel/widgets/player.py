@@ -78,12 +78,15 @@ class PlayerBase(Widget):
     __abstract = True
 
     def __init__(self, **params):
-        if loop_options := params.get("visible_loop_options", []):
-            if params.get("loop_policy", "once") not in loop_options:
-                params["loop_policy"] = loop_options[0]
         if 'value' in params and 'value_throttled' in self.param:
             params['value_throttled'] = params['value']
         super().__init__(**params)
+        self._sync_loop_policy()
+        self._internal_callbacks.append(self.param.watch(self._sync_loop_policy, 'visible_loop_options'))
+
+    def _sync_loop_policy(self, event=None):
+        if self.visible_loop_options and self.loop_policy not in self.visible_loop_options:
+            self.loop_policy = self.visible_loop_options[0]
 
     def _apply_throttling(self, props: dict[str, t.Any]) -> None:
         if config.throttled:
@@ -181,6 +184,16 @@ class DiscretePlayer(PlayerBase, SelectBase):
 
     _widget_type: t.ClassVar[type[Model]] = _BkDiscretePlayer
 
+    def __init__(self, **params):
+        super().__init__(**params)
+        # Clear after Widget syncs value_throttled, regardless of batch order.
+        self._internal_callbacks.append(self.param.watch(self._clear_selection, 'options', precedence=1))
+
+    def _clear_selection(self, event):
+        if not self.options:
+            with param.edit_constant(self):
+                self.param.update(value=None, value_throttled=None)
+
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         values = self.values
         if 'options' in params:
@@ -199,13 +212,16 @@ class DiscretePlayer(PlayerBase, SelectBase):
             throttled = params.pop('value_throttled')
             if isIn(throttled, values):
                 params['value_throttled'] = indexOf(throttled, values)
+        if not values and ('options' in params or 'value' in params):
+            # The model requires integer indices even when there are no frames.
+            params.update(value=0, value_throttled=0)
         return super()._process_param_change(params)
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
         for prop in ('value', 'value_throttled'):
             if prop in props:
                 value = props.pop(prop)
-                if value < len(self.options):
+                if 0 <= value < len(self.options):
                     props[prop] = self.values[value]
         self._apply_throttling(props)
         return props

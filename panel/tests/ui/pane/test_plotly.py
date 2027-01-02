@@ -82,6 +82,18 @@ def test_plotly_no_console_errors(page, plotly_2d_plot):
 
 
 
+def test_plotly_config_updates_modebar(page, plotly_2d_plot):
+    plotly_2d_plot.config = {'displayModeBar': True}
+    serve_component(page, plotly_2d_plot)
+    modebar = page.locator('.modebar')
+    expect(modebar).to_be_visible()
+
+    plotly_2d_plot.config = {'displayModeBar': False}
+    expect(modebar).to_have_count(0)
+    plotly_2d_plot.config = {'displayModeBar': True}
+    expect(modebar).to_be_visible()
+
+
 def test_plotly_2d_plot(page, plotly_2d_plot):
     serve_component(page, plotly_2d_plot)
 

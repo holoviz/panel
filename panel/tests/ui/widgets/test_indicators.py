@@ -330,3 +330,66 @@ def test_tqdm_text_contrast_material_page_toggled(page, panel_ui):
     page.get_by_label('Toggle theme').click()
     wait_until(lambda: text.evaluate('el => getComputedStyle(el).color') != light_color, page)
     assert _tqdm_text_contrast(page) >= 4.5
+
+
+def test_boolean_status_css_classes_update(page):
+    status = pn.indicators.BooleanStatus(value=True, color='danger')
+    serve_component(page, status)
+
+    host = page.locator('.dot-filled.danger')
+    expect(host).to_have_count(1)
+
+    status.css_classes = ['probe']
+    expect(page.locator('.dot-filled.danger.probe')).to_have_count(1)
+    expect(page.locator('.dot-filled.danger.probe div')).to_have_css('border-radius', '50%')
+
+
+def test_loading_spinner_css_classes_and_size_update(page):
+    spinner = pn.indicators.LoadingSpinner(value=True)
+    serve_component(page, spinner)
+
+    expect(page.locator('.loader.spin')).to_have_count(1)
+
+    spinner.css_classes = ['probe']
+    expect(page.locator('.loader.spin.probe')).to_have_count(1)
+
+    spinner.size = 50
+    inner = page.locator('.loader.spin.probe div')
+    expect(inner).to_have_css('display', 'table')
+    wait_until(
+        lambda: inner.evaluate('el => getComputedStyle(el, "::after").width') == '50px',
+        page,
+    )
+
+
+def test_trend_model_formatter_updates(page):
+    from bokeh.models import ColumnDataSource, NumeralTickFormatter
+
+    from panel.models import TrendIndicator
+
+    model = TrendIndicator(
+        title='Sales',
+        value=8,
+        value_change=1,
+        source=ColumnDataSource(data={'x': [0, 1], 'y': [4, 8]}),
+        width=260,
+        height=160,
+    )
+    update_value = pn.widgets.Button(
+        label='Format value',
+        on_click=lambda _: setattr(model, 'formatter', NumeralTickFormatter(format='0.000')),
+    )
+    update_change = pn.widgets.Button(
+        label='Format change',
+        on_click=lambda _: setattr(model, 'change_formatter', NumeralTickFormatter(format='0.000')),
+    )
+    serve_component(page, pn.Column(pn.pane.Bokeh(model), update_value, update_change))
+
+    expect(page.get_by_text('8', exact=True)).to_be_visible()
+    expect(page.get_by_text('100.00%', exact=True)).to_be_visible()
+
+    page.get_by_role('button', name='Format value').click()
+    expect(page.get_by_text('8.000', exact=True)).to_be_visible()
+
+    page.get_by_role('button', name='Format change').click()
+    expect(page.get_by_text('1.000', exact=True)).to_be_visible()
