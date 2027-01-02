@@ -1234,9 +1234,9 @@ class Trend(SyncableData, Indicator):
         processed = ColumnDataSource.from_df(self.data)
         if (
             self.plot_x in getattr(self.data, 'columns', []) and
-            np.issubdtype(self.data[self.plot_x].dtype, np.datetime64)
+            (x := np.asarray(processed[self.plot_x])).dtype.kind == 'M'
         ):
-            x_ns = self.data[self.plot_x].astype(np.int64).to_numpy()
+            x_ns = x.astype(np.int64)
             diffs = np.diff(x_ns)
             positive_diffs = diffs[diffs > 0]
             min_diff = positive_diffs.min() if len(positive_diffs) else 1
