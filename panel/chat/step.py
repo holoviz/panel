@@ -139,6 +139,13 @@ class ChatStep(Card):
                 sizing_mode=self.sizing_mode,
             )
 
+    def _clone_params(self, overrides):
+        params = super()._clone_params(overrides)
+        del params["title"]
+        if "title" in overrides:
+            del params["default_title"]
+        return params
+
     def __enter__(self):
         self.status = "running"
         return self

@@ -355,7 +355,7 @@ class ChatFeed(ListPanel):
             params["sizing_mode"] = "stretch_width"
 
         # forward message params to ChatMessage for convenience
-        message_params = params.get("message_params", {})
+        message_params = dict(params.get("message_params", {}))
         for param_key in params.copy():
             if param_key not in self.param and param_key in self._message_type.param:
                 message_params[param_key] = params.pop(param_key)
@@ -372,17 +372,17 @@ class ChatFeed(ListPanel):
         elif self.adaptive:
             self._sync_when_busy()
 
+        self._help_message = None
         if self.help_text:
-            self.objects = [
-                self._message_type(
-                    self.help_text,
-                    user="Help",
-                    show_edit_icon=False,
-                    show_copy_icon=False,
-                    show_reaction_icons=False,
-                    **message_params
-                ), *self.objects
-            ]
+            self._help_message = self._message_type(
+                self.help_text,
+                user="Help",
+                show_edit_icon=False,
+                show_copy_icon=False,
+                show_reaction_icons=False,
+                **message_params
+            )
+            self.objects = [self._help_message, *self.objects]
 
         # instantiate the card's column
         linked_params = dict(
@@ -440,6 +440,15 @@ class ChatFeed(ListPanel):
 
         # handle async callbacks using this trick
         self.param.watch(self._prepare_response, '_callback_trigger')
+
+    def _clone_params(self, overrides):
+        params = super()._clone_params(overrides)
+        del params["queued"]
+        if "adaptive" in overrides:
+            del params["when_busy"]
+        if self._help_message is not None:
+            params["objects"] = [obj for obj in self.objects if obj is not self._help_message]
+        return params
 
     @param.depends("adaptive", watch=True)
     def _sync_when_busy(self):

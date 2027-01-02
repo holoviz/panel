@@ -215,6 +215,12 @@ class ChatInterface(ChatFeed):
             css_classes=["chat-interface"],
         )
 
+    def _clone_params(self, overrides):
+        params = super()._clone_params(overrides)
+        if self._default_input_widget is not None and self.widgets == [self._default_input_widget]:
+            del params["widgets"]
+        return params
+
     def _init_queued_display(self) -> Viewable | None:
         """
         Creates the list of queued messages shown above the input.

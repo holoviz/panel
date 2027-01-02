@@ -195,6 +195,7 @@ class FileDownload(IconMixin):
     _widget_type: t.ClassVar[type[Model]] = _BkFileDownload
 
     def __init__(self, file=None, **params):
+        self._default_filename = False
         self._default_label = 'label' not in params
         self._synced = False
         _normalize_button_appearance_constructor_params(params)
@@ -223,9 +224,23 @@ class FileDownload(IconMixin):
             ] + params.get('css_classes', self.css_classes)
         return super()._process_param_change(params)
 
+    def _clone_params(self, overrides):
+        params = super()._clone_params(overrides)
+        if self._default_filename and self._is_file_path:
+            params.pop('filename', None)
+        if self._default_label:
+            params.pop('label', None)
+        else:
+            params['label'] = self.label
+        return params
+
     @param.depends('label', watch=True)
     def _update_default(self):
         self._default_label = False
+
+    @param.depends('filename', watch=True)
+    def _update_default_filename(self):
+        self._default_filename = False
 
     @property
     def _is_file_path(self) -> bool:
@@ -241,6 +256,7 @@ class FileDownload(IconMixin):
     def _update_filename(self):
         if self._is_file_path:
             self.filename = self._file_path.name
+            self._default_filename = True
 
     @param.depends('auto', 'file', 'filename', watch=True)
     def _update_label(self):

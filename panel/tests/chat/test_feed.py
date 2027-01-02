@@ -8,6 +8,7 @@ import pytest
 
 from panel.chat.feed import CallbackState, ChatFeed
 from panel.chat.icon import ChatReactionIcons
+from panel.chat.interface import ChatInterface
 from panel.chat.message import DEFAULT_AVATARS, ChatMessage, _FileInputMessage
 from panel.chat.step import ChatStep
 from panel.chat.utils import avatar_lookup
@@ -40,6 +41,47 @@ def chat_feed():
 
 @pytest.mark.xdist_group("chat")
 class TestChatFeed:
+
+    def test_clone(self):
+        message = ChatMessage("Hello")
+        feed = ChatFeed(message, header="Chat", help_text="Instructions")
+        clone = feed.clone(visible=False)
+
+        assert not clone.visible
+        assert clone.header == feed.header
+        assert clone[0].object == "Instructions"
+        assert clone.objects[1:] == [message]
+        clone.clear()
+        assert feed.objects[1:] == [message]
+
+    @pytest.mark.parametrize("feed_type", [ChatFeed, ChatInterface])
+    @pytest.mark.parametrize(("adaptive", "when_busy"), [(True, "interrupt"), (False, "block")])
+    def test_clone_adaptive(self, feed_type, adaptive, when_busy):
+        feed = feed_type(adaptive=not adaptive)
+        clone = feed.clone(adaptive=adaptive)
+
+        assert clone.adaptive is adaptive
+        assert clone.when_busy == when_busy
+        assert feed.clone(adaptive=adaptive, when_busy="queue").when_busy == "queue"
+
+    def test_clone_message_params(self):
+        params = {"show_timestamp": False}
+        feed = ChatFeed(message_params=params, show_user=False)
+        clone = feed.clone(show_avatar=False)
+
+        assert feed.message_params == {"show_timestamp": False, "show_user": False}
+        assert clone.message_params == {**feed.message_params, "show_avatar": False}
+        assert params == {"show_timestamp": False}
+
+    def test_clone_with_message_before_help(self):
+        feed = ChatFeed(help_text="Instructions")
+        pinned = ChatMessage("Pinned")
+        feed.insert(0, pinned)
+
+        clone = feed.clone(help_text="Updated instructions")
+
+        assert clone[0].object == "Updated instructions"
+        assert clone.objects[1:] == [pinned]
 
     def test_init_with_help_text(self):
         chat_feed = ChatFeed(help_text="Instructions")

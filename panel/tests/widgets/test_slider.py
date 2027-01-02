@@ -846,6 +846,18 @@ def test_editable_slider(document, comm,
     assert slider._slider.end == slider.fixed_end == slider_widget.end
     slider.fixed_end = None
 
+@pytest.mark.parametrize('slider_type', [EditableIntSlider, EditableFloatSlider, EditableRangeSlider])
+@pytest.mark.parametrize('bound', ['start', 'end'])
+def test_editable_slider_clone_preserves_bounds(slider_type, bound):
+    start = slider_type.start if bound == 'start' else -5
+    end = slider_type.end if bound == 'end' else 10
+    slider = slider_type(start=start, end=end, value=slider_type.value)
+
+    clone = slider.clone()
+    assert (clone.start, clone.end, clone.value) == (start, end, slider.value)
+    assert slider.clone(end=20).end == 20
+
+
 def test_editable_slider_disabled():
     slider = EditableFloatSlider(disabled=True)
 

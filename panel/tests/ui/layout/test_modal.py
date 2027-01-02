@@ -84,6 +84,24 @@ def test_modal_background_close(page):
     expect(modal_locator).to_be_visible()
 
 
+def test_modal_update_background_close(page):
+    modal = Modal('Content', open=True)
+    serve_component(page, modal)
+    content = page.locator('#pnx_dialog_content')
+    expect(content).to_be_visible()
+
+    modal.param.update(background_close=False, show_close_button=False)
+    expect(page.locator('#pnx_dialog_close')).to_be_hidden()
+    page.mouse.click(0, 0)
+    expect(content).to_be_visible()
+
+    modal.param.update(background_close=True, show_close_button=True)
+    expect(page.locator('#pnx_dialog_close')).to_be_visible()
+    page.mouse.click(0, 0)
+    expect(content).to_be_hidden()
+    wait_until(lambda: not modal.open, page)
+
+
 def test_modal_update_objects(page):
     modal = Modal(
         Spacer(styles=dict(background="red"), width=200, height=200),

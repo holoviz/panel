@@ -572,6 +572,17 @@ def test_text_input(document, comm):
     assert widget.value == 'A'
 
 @pytest.mark.parametrize('widget_type', [TextInput, TextAreaInput, PasswordInput])
+def test_text_input_clone_value(widget_type):
+    text = widget_type(value='old', value_input='draft')
+    assert text.clone(value='new').value_input == 'new'
+    assert text.clone(value='').value_input == ''
+    assert text.clone(value='new', value_input='editing').value_input == 'editing'
+    assert text.clone().value_input == 'draft'
+    text.value_input = ''
+    assert text.clone().value_input == ''
+
+
+@pytest.mark.parametrize('widget_type', [TextInput, TextAreaInput, PasswordInput])
 def test_text_input_set_value_none(widget_type, document, comm):
     text = widget_type(value='ABC')
 

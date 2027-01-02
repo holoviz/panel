@@ -79,7 +79,7 @@ class Card(Column):
         self._header_layout = Row(css_classes=['card-header-row'], sizing_mode='stretch_width')
         super().__init__(*objects, **params)
         self._header = None
-        self.param.watch(self._update_header, ['title', 'header', 'title_css_classes'])
+        self.param.watch(self._update_header, ['title', 'header', 'header_color', 'title_css_classes'])
         self._update_header()
 
     def select(
@@ -98,9 +98,8 @@ class Card(Column):
                 'object': f'<h3>{self.title}</h3>' if self.title else "&#8203;",
                 'css_classes': self.title_css_classes,
                 'margin': (5, 0),
+                'styles': {'color': self.header_color},
             }
-            if self.header_color:
-                params['styles'] = {'color': self.header_color}
             if self._header is not None:
                 self._header.param.update(**params)
                 return

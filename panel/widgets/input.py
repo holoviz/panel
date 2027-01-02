@@ -89,6 +89,14 @@ class _TextInputBase(Widget):
                 params[key] = ''
         return params
 
+    def _clone_params(self, overrides):
+        params = super()._clone_params(overrides)
+        if 'value' in overrides:
+            params.pop('value_input', None)
+        else:
+            params['value_input'] = self.value_input
+        return params
+
     def _sync_value_input(self, event):
         # A `value` assigned from Python must also update `value_input`,
         # otherwise pressing Enter in the browser submits the stale

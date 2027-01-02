@@ -11,6 +11,16 @@ from panel.theme.base import Design
 
 
 class TestChatStep:
+    def test_clone(self):
+        step = ChatStep("Work", title="Task", running_title="Busy")
+        clone = step.clone(status="running")
+
+        assert clone.header is not step.header
+        assert clone.objects == step.objects
+        assert clone.title == "Busy"
+        assert clone.default_title == "Task"
+        assert step.clone(title="Other").title == "Other"
+
     def test_initial_status(self):
         step = ChatStep()
         assert step.status == "pending", "Initial status should be 'pending'"

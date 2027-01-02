@@ -29,6 +29,15 @@ class TestChatInterface:
     def chat_interface(self):
         return ChatInterface()
 
+    def test_clone(self, chat_interface):
+        clone = chat_interface.clone(widget_placeholder="Ask")
+
+        assert clone.active_widget is not chat_interface.active_widget
+        assert clone.active_widget.placeholder == "Ask"
+        clone.active_widget.value = "Hello"
+        assert len(clone) == 1
+        assert len(chat_interface) == 0
+
     def test_init(self, chat_interface):
         assert len(chat_interface._button_data) == 5
         assert len(chat_interface._widgets) == 1

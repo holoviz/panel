@@ -900,7 +900,18 @@ def _clamp_to_fixed(widget, value):
     return value
 
 
-class _EditableContinuousSlider(CompositeWidget):
+class _EditableSlider(CompositeWidget):
+
+    __abstract = True
+
+    def _clone_params(self, overrides):
+        params = super()._clone_params(overrides)
+        # Missing bounds and values are inferred from one another at construction.
+        params.update(start=self.start, end=self.end, value=self.value)
+        return params
+
+
+class _EditableContinuousSlider(_EditableSlider):
     """
     The EditableFloatSlider extends the FloatSlider by adding a text
     input field to manually edit the value and potentially override
@@ -1134,7 +1145,7 @@ class EditableIntSlider(_EditableContinuousSlider, IntSlider):
     _input_widget: t.ClassVar[type[WidgetBase]] = IntInput
 
 
-class EditableRangeSlider(CompositeWidget, _SliderBase):
+class EditableRangeSlider(_EditableSlider, _SliderBase):
     """
     The EditableRangeSlider widget allows selecting a floating-point
     range using a slider with two handles and for more precise control
