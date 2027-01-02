@@ -1230,23 +1230,31 @@ def test_anywidget_update_does_not_notify_of_an_unsaved_edit(page, edit):
     assert requests == expected
 
 
-@pytest.mark.parametrize('name', ['value', 'other'])
-def test_anywidget_handler_that_sets_a_trait_without_saving(page, name):
+@pytest.mark.parametrize('first', [True, False], ids=['earlier-trait', 'same-trait'])
+def test_anywidget_handler_that_sets_a_trait_without_saving(page, first):
     widget, requests = Exposed(), []
     pane = serve_exposed(page, widget)
-    widget.on_msg(lambda _, msg, buffers: requests.append((msg, widget.other, pane.component.other)))
-    page.evaluate("""(name) => {
+    page.evaluate("""() => {
+      window.order = []
+      for (const name of ["value", "other"]) { m.on(`change:${name}`, () => order.push(name)) }
+    }""")
+    with widget.hold_sync():
+        widget.value = widget.other = 1
+    page.wait_for_function('order.length === 2')
+    # Traits of one update are notified in the order in which it has them.
+    earlier, later = page.evaluate('order')
+    widget.on_msg(lambda _, msg, buffers: requests.append((msg, getattr(widget, later), getattr(pane.component, later))))
+    page.evaluate("""([name, later]) => {
       m.on(`change:${name}`, () => {
-        if (m.get("other") !== 9) {
-          m.set("other", 9)
+        if (m.get(later) !== 9) {
+          m.set(later, 9)
           requestAnimationFrame(() => m.save_changes())
         }
       })
-      m.on("change:other", (_, value) => m.send(value))
-    }""", name)
+      m.on(`change:${later}`, (_, value) => m.send(value))
+    }""", [earlier if first else later, later])
     with widget.hold_sync():
-        widget.value = 1
-        widget.other = 2
+        widget.value = widget.other = 2
     wait_until(lambda: bool(requests), page)
     page.evaluate('m.send("done")')
     wait_until(lambda: requests[-1][0] == 'done', page)
