@@ -96,7 +96,7 @@ class Children {
   // A component that renders through portals may not use all of those it gets.
   private is_placed(key: string): boolean {
     const portal = this.portals?.get(key)
-    return portal == null ? this.placed.has(key) : this.host.content_el.contains(portal.el)
+    return portal == null ? this.placed.has(key) : on_page(portal.el, this.host)
   }
 
   children_ready(): boolean {
@@ -252,9 +252,13 @@ function needs_shadow_root(model: LayoutDOM): boolean {
 }
 
 // A root can render before its own element is on the page, e.g. in a modal.
+function on_page(el: HTMLElement, {style_root}: Host): boolean {
+  return el.isConnected || (style_root instanceof ShadowRoot && style_root.contains(el))
+}
+
 function when_connected(el: HTMLElement, host: Host, run: () => () => void): () => void {
   const {style_root} = host
-  const connected = () => el.isConnected || (style_root instanceof ShadowRoot && style_root.contains(el))
+  const connected = () => on_page(el, host)
   if (connected()) { return run() }
   let stop: (() => void) | undefined
   const observer = new MutationObserver(() => {

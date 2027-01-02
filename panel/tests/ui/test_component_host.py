@@ -952,6 +952,26 @@ def test_hosted_script_is_ready_without_children_it_omits(page, omit):
     expect(page.locator('.first')).to_have_attribute('data-ready', 'true')
 
 
+def test_hosted_script_waits_for_children_it_places_elsewhere(page):
+    class Popup(JSComponent):
+        items = Children()
+        _constants = {'hostable': True}
+        _esm = """
+        export function render({model, host}) {
+          host.page_el.append(...host.render_children('items'))
+          model.on('mounted', () => {
+            window.states = [[host.children_ready(), host.child_elements().length]]
+            host.on_children_change(() => window.states.push([host.children_ready(), host.child_elements().length]))
+          })
+        }
+        """
+
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[Popup(items=[Counter()])]))
+    expect(page.get_by_role('button')).to_have_text('Counter: 0')
+    wait_until(lambda: page.evaluate('window.states') == [[False, 0], [True, 1]], page)
+
+
 def test_hosted_children_are_not_ready_before_they_render(page):
     class Eager(HostedBox):
         _esm = """
