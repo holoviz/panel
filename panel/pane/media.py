@@ -146,7 +146,7 @@ class _MediaBase(ModelPane):
             buffer = self._to_buffer(obj)
             data = b64encode(buffer.getvalue())
         elif isinstance(obj, BytesIO):
-            bffr = obj.read()
+            bffr = obj.getvalue()
             fmt = self._detect_format(bffr)
             data = b64encode(bffr)
         elif os.path.isfile(obj):
