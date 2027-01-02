@@ -41,8 +41,8 @@ function is_flex(model: LayoutDOM): model is ReactiveHTML {
 }
 
 function native(model: LayoutDOM): boolean {
-  if (model.constructor === HTML) {
-    const {events, disable_math, text} = model as HTML
+  if (model instanceof HTML && model.constructor === HTML) {
+    const {events, disable_math, text} = model
     return Object.keys(events).length === 0 && (disable_math || !TEX_DELIMITERS.test(text))
   }
   if (model instanceof PanelColumn) {
