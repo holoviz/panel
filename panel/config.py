@@ -195,6 +195,16 @@ class _config(_base_config):
     loading_max_height = param.Integer(default=300, doc="""
         Maximum height of the loading indicator.""")
 
+    mcp = param.Boolean(default=False, doc="""
+        Whether to serve applications as MCP Apps (SEP-1865) Views by
+        default, making the host available as ``pn.state.mcp``. Individual
+        requests can override this with the ``mcp`` query parameter.""")
+
+    mcp_allowed_origins = param.List(default=[], item_type=str, doc="""
+        Exact parent origins allowed to communicate with a served MCP View,
+        e.g. ['https://host.example.org']. An empty list allows only the
+        View's own origin. This does not authenticate users or tools.""")
+
     notifications = param.Boolean(default=False, doc="""
         Whether to enable notifications functionality.""")
 
@@ -627,7 +637,7 @@ class _config(_base_config):
 
         curdoc = state.curdoc
         overrides = super().__getattribute__('_session_overrides')(curdoc) if curdoc else None
-        if (attr in ('raw_css', 'global_css', 'css_files', 'js_files', 'js_modules') and
+        if (attr in ('raw_css', 'global_css', 'css_files', 'js_files', 'js_modules', 'mcp_allowed_origins') and
             overrides is not None and attr not in overrides):
             # Copied on first access so that mutating it in place only
             # affects this session; setdefault keeps the first copy if
@@ -651,6 +661,23 @@ class _config(_base_config):
             return Page
         if isinstance(value, str):
             return self.param.template.names[value]
+        return value
+
+    def _mcp_allowed_origins_hook(self, value):
+        if not isinstance(value, list):
+            return value
+        from .io.server import _origin_host
+        for origin in value:
+            host = _origin_host(origin) if isinstance(origin, str) else None
+            if host and not any(c in host for c in '*%\\'):
+                if origin == f'http://{host}' and not host.endswith(':80'):
+                    continue
+                if origin == f'https://{host}' and not host.endswith(':443'):
+                    continue
+            raise ValueError(
+                f'Invalid mcp_allowed_origins entry {origin!r}. Expected an exact origin '
+                'such as https://host.example.org without a path, trailing slash or default port.'
+            )
         return value
 
     def _page_config_hook(self, value):

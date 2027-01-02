@@ -1024,8 +1024,17 @@ def sanitize_token_argument(app: t.Any, context: t.Any, request: t.Any) -> None:
 _PENDING_SESSIONS: dict[tuple[asyncio.AbstractEventLoop, t.Any], asyncio.Future] = {}
 
 
-def _default_session_key(request: t.Any) -> tuple[str, str]:
-    return (request.path, request.arguments.get('theme', [b'default'])[0].decode('utf-8', 'replace'))
+def _default_session_key(request: t.Any) -> tuple[str, str, bool]:
+    theme = request.arguments.get('theme', [b'default'])[0].decode('utf-8', 'replace')
+    return (request.path, theme, state._mcp_request(request))
+
+
+def _session_key(request: t.Any, key_func: Callable) -> tuple:
+    key = key_func(request)
+    if key_func is _default_session_key:
+        return key
+    # An app-defined key cannot make the two document templates interchangeable.
+    return (key, state._mcp_request(request))
 
 
 async def resolve_session(
@@ -1076,7 +1085,7 @@ async def _resolve_session(
         # The app may set its own session_key_func when the first session
         # is created, so the key is recomputed after waiting on one.
         key_func = state._session_key_funcs.get(app_path) or config.session_key_func or _default_session_key
-        key = key_func(request)
+        key = _session_key(request, key_func)
         session = state._sessions.get(key)
         if session is not None:
             return session, True
@@ -1091,7 +1100,7 @@ async def _resolve_session(
         session = await create_session()
         with set_curdoc(session.document):
             app_key_func = config.session_key_func or key_func
-            session_key = key if app_key_func is key_func else app_key_func(request)
+            session_key = key if app_key_func is key_func else _session_key(request, app_key_func)
             state._session_key_funcs[app_path] = app_key_func
             # Distinct initial keys can map to the same app-defined key.
             cached = state._sessions.setdefault(session_key, session)

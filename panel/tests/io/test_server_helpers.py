@@ -3,6 +3,7 @@ Tests for the transport neutral helpers in ``panel.io.server`` which the
 Tornado handlers and ``panel.io.asgi`` share, so that both transports
 behave identically.
 """
+import argparse
 import asyncio
 import re
 
@@ -10,9 +11,13 @@ from http.cookies import SimpleCookie
 
 import pytest
 
+from bokeh.application.handlers import FunctionHandler
 from bokeh.document import Document
+from bokeh.models import Div
 
+from panel.command.serve import Serve
 from panel.config import config
+from panel.io.application import Application
 from panel.io.server import (
     _resolve_session, _sanitize_route_context, authorize_request,
     compile_route_template, index_page_items, index_redirect,
@@ -234,7 +239,7 @@ async def test_resolve_session_reuses_session(sessions):
     assert second is first
     # A reused session must not expire while it is being handed out
     assert first.expiration_blocked
-    assert state._session_key_funcs['/app'](request) == ('/app', 'default')
+    assert state._session_key_funcs['/app'](request) == ('/app', 'default', False)
 
 
 @pytest.mark.asyncio
@@ -262,6 +267,50 @@ async def test_resolve_session_reuse_honors_session_key_func(sessions):
     assert second is first
     assert other is not first
     assert len(created) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('in_app', [False, True])
+async def test_custom_key_keeps_mcp_request_separate(sessions, in_app):
+    created, create = sessions
+    config.reuse_sessions = True
+
+    def key(request):
+        return request.path
+
+    async def create_app():
+        session = await create()
+        if in_app:
+            with set_curdoc(session.document):
+                config.session_key_func = key
+        return session
+
+    if not in_app:
+        config.session_key_func = key
+    regular = _Request(arguments={})
+    view = _Request(arguments={'mcp': [b'1']})
+    first = await resolve_session(regular, create_app)
+    second = await resolve_session(view, create_app)
+    assert first is not second
+    assert await resolve_session(regular, create_app) is first
+    assert await resolve_session(view, create_app) is second
+    assert len(created) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mcp', [False, True])
+async def test_warm_session_keeps_mcp_request_separate(sessions, mcp):
+    created, create = sessions
+    with config.set(mcp=mcp, reuse_sessions=True):
+        app = Application(FunctionHandler(lambda doc: doc.add_root(Div(text='Hello'))))
+        serve = Serve(parser=argparse.ArgumentParser())
+        serve.warm_applications({'/app': app}, True, index='app.py')
+        warm = await resolve_session(_Request(arguments={}), create)
+        assert (warm.document.get_model_by_name('mcp') is not None) == mcp
+        assert await resolve_session(_Request(arguments={}, path='/'), create) is warm
+        assert not created
+        other = _Request(arguments={'mcp': [b'0' if mcp else b'1']})
+        assert await resolve_session(other, create) is not warm
 
 
 @pytest.mark.asyncio
@@ -470,7 +519,7 @@ async def test_resolve_session_reuses_app_key_across_initial_themes(sessions):
         _resolve_session(_Request(arguments={'city': 'Paris', 'theme': [theme]}), create_app)
         for theme in (b'default', b'dark')
     ))
-    assert default[0] is dark[0] is state._sessions['Paris']
+    assert default[0] is dark[0] is state._sessions['Paris', False]
     assert default[1] != dark[1]
     assert default[0].expiration_blocked
     assert [s for s in created if s.expiration_blocked] == [default[0]]

@@ -547,6 +547,14 @@ class Serve(_BkServe):
             action  = 'store_true',
             help    = "Whether to add a global loading spinner to the application(s).",
         )),
+        ('--mcp', Argument(
+            action  = 'store_true',
+            help    = (
+                "Whether to render the application(s) as MCP Apps (SEP-1865) "
+                "Views by default. Without it a View is requested per "
+                "request with the ?mcp=1 query parameter."
+            ),
+        )),
         ('--websocket-nodelay', Argument(
             action  = 'store_true',
             help    = (
@@ -652,12 +660,11 @@ class Serve(_BkServe):
                 if config.session_key_func:
                     reuse_sessions = False
                 else:
-                    state._session_key_funcs[path] = lambda r: r.path
-                    state._sessions[path] = session
+                    state._sessions[path, 'default', config.mcp] = session
                     if index and index.endswith('.py'):
                         index_path, _ = os.path.splitext(os.path.basename(index))
                         if path == f'/{index_path}':
-                            state._sessions['/'] = session
+                            state._sessions['/', 'default', config.mcp] = session
                     session.block_expiration()
                 state._on_load(None)
             _cleanup_doc(session.document, destroy=not reuse_sessions)
@@ -735,6 +742,7 @@ class Serve(_BkServe):
             config.page_config = args.page_config
 
         config.global_loading_spinner = args.global_loading_spinner
+        config.mcp = args.mcp
         config.reuse_sessions = args.reuse_sessions
 
         kwargs['use_forwarded_uri'] = args.use_forwarded_uri

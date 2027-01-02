@@ -1696,12 +1696,23 @@ def test_server_reuse_sessions(reuse_sessions):
     r1, r2 = serve_and_request(app, n=2)
 
     assert len(state._sessions) == 1
-    assert ('/', 'default') in state._sessions
+    assert ('/', 'default', False) in state._sessions
 
-    session = state._sessions[('/', 'default')]
+    session = state._sessions[('/', 'default', False)]
 
     assert session.token in r1.content.decode('utf-8')
     assert session.token not in r2.content.decode('utf-8')
+
+@pytest.mark.xdist_group(name="server")
+def test_server_reuse_sessions_separates_mcp_views(port, reuse_sessions, server_implementation):
+    serve_and_wait(lambda: 'Hello', port=port)
+
+    for suffix in ('', '?mcp=1', '', '?mcp=1'):
+        response = requests.get(f"http://127.0.0.1:{port}/{suffix}", timeout=30)
+        assert response.status_code == 200
+        assert ('pn-mcp-overlay' in response.text) == bool(suffix)
+
+    assert set(state._sessions) == {('/', 'default', False), ('/', 'default', True)}
 
 def test_server_session_args(port, server_implementation):
     session_args = []
@@ -2075,8 +2086,8 @@ def test_server_reuse_sessions_with_session_key_func(port, reuse_sessions):
     r2 = requests.get(f"http://localhost:{port}/?arg=bar", timeout=30)
 
     assert len(state._sessions) == 2
-    assert ('/', b'foo') in state._sessions
-    assert ('/', b'bar') in state._sessions
+    assert (('/', b'foo'), False) in state._sessions
+    assert (('/', b'bar'), False) in state._sessions
 
     session1, session2 = state._sessions.values()
     assert session1.token in r1.content.decode('utf-8')
@@ -3420,7 +3431,7 @@ def test_server_reuse_sessions_with_subpaths(reuse_sessions, server_implementati
     port = serve_and_wait({'app': app}, subpaths=True)
     for path in ('/app', '/app', '/app/r0', '/app/r1', '/app/r1', '/app/r2'):
         assert requests.get(f'http://127.0.0.1:{port}{path}', timeout=10).status_code == 200
-    assert list(state._sessions) == [('/app', 'default')]
+    assert list(state._sessions) == [('/app', 'default', False)]
     assert list(state._session_key_funcs) == ['/app']
     assert served == [{}, {'subpath': 'r0'}, {'subpath': 'r1'}, {'subpath': 'r1'}, {'subpath': 'r2'}]
 
