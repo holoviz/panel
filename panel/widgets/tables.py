@@ -3116,7 +3116,7 @@ class Tabulator(BaseTable):
                 "frozen": True,
                 "width": 40,
             })
-        frozen = self._resolve_frozen_columns([col.field for col in column_objs])
+        frozen = self._resolve_frozen_columns([str(col.field) for col in column_objs])
         if isinstance(self.frozen_columns, dict):
             left = [col for col in column_objs if frozen.get(col.field) == 'left']
         else:
