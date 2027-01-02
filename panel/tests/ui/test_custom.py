@@ -21,7 +21,7 @@ from panel.layout import Column, Row
 from panel.layout.base import ListLike
 from panel.pane import Bokeh, Markdown
 from panel.tests.util import serve_component, wait_until
-from panel.widgets import Button
+from panel.widgets import Button, Checkbox
 
 pytestmark = [pytest.mark.ui, pytest.mark.usefixtures('esm_modules')]
 
@@ -1428,6 +1428,21 @@ class JSChildren(ListLike, JSComponent):  # type: ignore[misc]
       model.render_count += 1
       return div
     }"""
+
+def test_embed_native_widget_in_esm_root(page, tmp_path):
+    check = Checkbox(label='Enable')
+    output = JSUpdate(text='Off')
+    check.param.watch(lambda event: setattr(output, 'text', 'On' if event.new else 'Off'), 'value')
+    app = JSChildren(objects=[Column(check, output)])
+    path = tmp_path / 'embedded.html'
+    app.save(path, resources='inline', embed=True, progress=False)
+    page.goto(path.as_uri())
+    expect(page.locator('h1')).to_have_text('Off')
+    page.get_by_role('checkbox').check()
+    expect(page.locator('h1')).to_have_text('On', timeout=3000)
+    page.get_by_role('checkbox').uncheck()
+    expect(page.locator('h1')).to_have_text('Off')
+
 
 class JSChildrenNoReturn(JSChildren):
 

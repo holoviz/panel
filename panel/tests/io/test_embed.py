@@ -13,12 +13,27 @@ from bokeh.models import CustomJS, Div
 
 from panel import Row
 from panel.config import config
+from panel.custom import JSComponent
 from panel.io.embed import always_changed, embed_state
 from panel.pane import Str
 from panel.param import Param
 from panel.widgets import (
     Checkbox, EditableFloatSlider, FloatSlider, IntSlider, Select, StaticText,
 )
+
+
+def test_embed_skips_inherited_native_state_on_esm_widgets(document, comm):
+    class ESMSelect(JSComponent, Select):
+        _esm = 'export function render() {}'
+
+    select = ESMSelect(options=['A', 'B'])
+    target = Str('A')
+    select.param.watch(lambda event: setattr(target, 'object', event.new), 'value')
+    layout = Row(select, target)
+    with config.set(embed=True):
+        model = layout.get_root(document, comm)
+    embed_state(layout, model, document)
+    assert document.roots == [model]
 
 
 def test_embed_param_jslink(document, comm):

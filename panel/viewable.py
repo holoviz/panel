@@ -408,7 +408,7 @@ class ServableMixin:
     def _modify_doc(
         self,
         server_id: str | None,
-        title: str,
+        title: str | None,
         doc: Document,
         location: Location | bool | None
     ) -> Document:

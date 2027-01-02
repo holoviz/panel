@@ -3,7 +3,7 @@ from io import StringIO
 from bokeh.core.templates import MACROS
 
 from panel.config import config
-from panel.io.resources import _env
+from panel.io.resources import CDN_DIST, PANEL_DIR, _env
 from panel.layout import Column
 from panel.theme import Design
 from panel.widgets import TextInput
@@ -166,11 +166,21 @@ class MaterialUITestDesign(Design):
     _template_variables = {'material_ui': True}
 
 
+def test_save_inline_material_theme():
+    sio = StringIO()
+    with config.set(design=MaterialUITestDesign, theme='dark'):
+        Column('# Test').save(sio, resources='inline')
+    html = sio.getvalue()
+    assert (PANEL_DIR / 'theme/css/dark.css').read_text(encoding='utf-8') in html
+    assert f'<link rel="stylesheet" href="{CDN_DIST}bundled/theme/' not in html
+
+
 def test_save_renders_design_template_variables():
     sio = StringIO()
     with config.set(design=MaterialUITestDesign):
         Column('# Test').save(sio, resources='cdn')
     assert '<style id="template-styles">' in sio.getvalue()
+    assert f'<link rel="stylesheet" href="{CDN_DIST}bundled/theme/default.css">' in sio.getvalue()
 
     sio = StringIO()
     Column('# Test').save(sio, resources='cdn')
