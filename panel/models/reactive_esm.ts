@@ -735,6 +735,7 @@ export class ReactiveESMView extends HTMLBoxView {
     this._child_callbacks.clear()
     this._child_rendered.clear()
     this._mounted.clear()
+    this.child_changes?.clear()
   }
 
   override after_resize(): void {

@@ -213,6 +213,7 @@ export class ReactComponentView extends ReactiveESMView {
       this._child_callbacks.clear()
       this._child_rendered.clear()
       this._mounted.clear()
+      this.child_changes?.clear()
     }
     this.react_root = null
   }
