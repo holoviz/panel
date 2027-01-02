@@ -31,8 +31,8 @@ from ..io.resources import CDN_DIST
 from ..layout import Column, Row
 from ..models.datetime_slider import DatetimeSlider as _BkDatetimeSlider
 from ..util import (
-    datetime_as_utctimestamp, edit_readonly, param_reprs, value_as_date,
-    value_as_datetime,
+    datetime_as_utctimestamp, edit_readonly, indexOf, isIn, param_reprs,
+    value_as_date, value_as_datetime,
 )
 from ..viewable import Layoutable
 from ..widgets import FloatInput, IntInput
@@ -420,9 +420,9 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         super().__init__(**params)
         if 'formatter' not in params and all(isinstance(v, (int, np.int_)) for v in self.values):
             self.formatter = '%d'
-        if self.value is None and None not in self.values and self.options:
+        if self.value is None and not isIn(None, self.values) and self.options:
             self.value = self.values[0]
-        elif self.value not in self.values and not (self.value is None or self.options):
+        elif not isIn(self.value, self.values) and not (self.value is None or self.options):
             raise ValueError(f'Value {self.value} not a valid option, '
                              'ensure that the supplied value '
                              'is one of the declared options.')
@@ -446,12 +446,12 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
                 self.value = None
             value = 0
             label = (f'{self.label}: ' if self.label else '') + '<b>-</b>'
-        elif self.value not in values:
+        elif not isIn(self.value, values):
             value = 0
             self.value = values[0]
             label = labels[value]
         else:
-            value = values.index(self.value)
+            value = indexOf(self.value, values)
             label = labels[value]
         disabled = True if len(values) in (0, 1) else self.disabled
         end = max(1, len(values) - 1)
@@ -471,7 +471,7 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         self._slider.param.watch(self._sync_value, 'value_throttled')
         self._text.value = label
         self._composite[1] = self._slider
-        if any(event.name == 'options' for event in events) and self.value_throttled not in values:
+        if any(event.name == 'options' for event in events) and not isIn(self.value_throttled, values):
             with param.edit_constant(self):
                 self.value_throttled = self.value
 
@@ -486,11 +486,11 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         """
 
         values = self.values
-        if getattr(self, event.name) not in values:
+        if not isIn(getattr(self, event.name), values):
             with param.edit_constant(self):
                 setattr(self, event.name, values[0] if values else None)
             return
-        index = self.values.index(getattr(self, event.name))
+        index = indexOf(getattr(self, event.name), values)
         if event.name == 'value':
             self._text.value = self.labels[index]
         if self._syncing:
@@ -567,7 +567,7 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         model = self._composite[1]._models[root.ref['id']][0]
         if values is None:
             values = self.values
-        elif any(v not in self.values for v in values):
+        elif any(not isIn(v, self.values) for v in values):
             raise ValueError("Supplieed embed states were not found "
                              f"in the {type(self).__name__} widgets' values list.")
         return self, model, values, lambda x: x.value, 'value', 'cb_obj.value'
