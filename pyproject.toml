@@ -53,7 +53,6 @@ dependencies = [
     'panel-material-ui >=0.16.6,<0.19',
     'markdown',
     'markdown-it-py[linkify]',
-    'linkify-it-py <3',
     'mdit-py-plugins',
     'narwhals >=2',
     'requests',
