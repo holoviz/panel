@@ -214,6 +214,9 @@ class GridBox(ListPanel):
             msg[child_name] = children
         else:
             old_models = None
+        if 'css_classes' in msg:
+            children = msg.get(child_name, model.children)
+            msg['css_classes'] = self._compute_css_classes(children) + msg['css_classes']
 
         with hold(doc), _batch_update() as outermost:
             msg = {k: v for k, v in msg.items() if k not in ('nrows', 'ncols')}
