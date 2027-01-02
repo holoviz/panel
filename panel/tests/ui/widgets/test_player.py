@@ -111,6 +111,7 @@ def test_player_visible_loop_options(page):
 
     player.visible_loop_options = ["reflect"]
     expect(page.locator(".reflect")).to_be_visible()
+    expect(page.locator(".reflect")).to_be_checked()
     expect(page.locator(".loop")).to_be_hidden()
     expect(page.locator(".once")).to_be_hidden()
 
