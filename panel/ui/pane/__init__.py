@@ -7,8 +7,8 @@ import panel_material_ui.pane as _material_pane
 from panel_material_ui.pane import MaterialPaneBase, Typography
 
 from ...pane import (
-    AVIF, GIF, HTML, ICO, JPG, JSON, PDF, PNG, SVG, VTK, YT, Audio, Bokeh,
-    DataFrame, DeckGL, ECharts, Folium, HoloViews as _HoloViews, Image,
+    AVIF, GIF, HTML, ICO, JPG, JSON, PDF, PNG, SVG, VTK, YT, AnyWidget, Audio,
+    Bokeh, DataFrame, DeckGL, ECharts, Folium, HoloViews as _HoloViews, Image,
     Interactive, IPyLeaflet, IPyWidget, LaTeX, Markdown, Matplotlib, Pane,
     PaneBase, ParamFunction, ParamMethod, ParamRef, Perspective, Placeholder,
     Plotly, ReactiveExpr, Reacton, RGGPlot, Str, Streamz, Textual, Vega, Video,
@@ -78,6 +78,7 @@ def panel(obj, **kwargs):
 
 
 __all__: tuple[str, ...] = (
+    "AnyWidget",
     "Audio",
     "AVIF",
     "Bokeh",

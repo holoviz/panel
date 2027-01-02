@@ -108,3 +108,5 @@ class AnyWidgetComponent(ReactComponent):
     """
     Renders AnyWidget esm definitions by adding a compatibility layer.
     """
+
+    traits = bp.Any()  # All traits of a wrapped anywidget, None for other components.

@@ -59,8 +59,8 @@ from .layout import (
 )
 from .notifications import NotificationArea
 from .pane import (
-    AVIF, GIF, HTML, ICO, JPG, JSON, PDF, PNG, SVG, VTK, YT, Audio, Bokeh,
-    DataFrame, DeckGL, ECharts, Folium, HoloViews, Image, Interactive,
+    AVIF, GIF, HTML, ICO, JPG, JSON, PDF, PNG, SVG, VTK, YT, AnyWidget, Audio,
+    Bokeh, DataFrame, DeckGL, ECharts, Folium, HoloViews, Image, Interactive,
     IPyLeaflet, IPyWidget, LaTeX, Markdown, Matplotlib, Param, ParamFunction,
     ParamMethod, ParamRef, Perspective, Placeholder, Plotly, ReactiveExpr,
     Reacton, RGGPlot, Str, Streamz, Textual, Typography, Vega, Video, Vizzu,
@@ -100,6 +100,7 @@ from .wrappers import (
 __all__: tuple[str, ...] = (
     "Accordion",
     "Alert",
+    "AnyWidget",
     "AppBar",
     "ArrayInput",
     "Audio",

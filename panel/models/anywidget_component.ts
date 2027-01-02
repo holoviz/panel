@@ -1,19 +1,28 @@
 import type * as p from "@bokehjs/core/properties"
+import {serialize} from "@bokehjs/core/serialization"
+import {Comparator} from "@bokehjs/core/util/eq"
 import {uuid4} from "@bokehjs/core/util/string"
 import type {Transform} from "sucrase"
 
 import {get_property, resolve_property} from "./component_host"
 import type {AnyWidgetModel, ChildOptions} from "./component_host"
 import {discard_if_removed} from "./layout"
-import {DataEvent, type ESMEvent, ReactiveESM, ReactiveESMView} from "./reactive_esm"
+import {DataEvent, ESMEvent, ReactiveESM, ReactiveESMView} from "./reactive_esm"
 
 type BinaryBuffer = ArrayBuffer | ArrayBufferView
-type Handler = {owner: unknown, cb: (...args: any[]) => void}
+type Handler = {owner: unknown, cb: (...args: any[]) => void, model?: AnyWidgetModelAdapter}
 type PendingMsg = {content: any, buffers: DataView[], seen: Set<unknown>}
 type InvokeOptions = {buffers?: BinaryBuffer[], signal?: AbortSignal}
 
 const COMMAND_RESPONSE = "anywidget-command-response"
 const MAX_PENDING_MSGS = 64
+
+class WidgetEvent extends DataEvent {
+  protected override get event_values() {
+    // Bokeh would send all of a model that was added since the last event.
+    return {...super.event_values, data: to_maps(this.data), model: {[serialize]: () => this.origin!.ref()}}
+  }
+}
 
 function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
   if (buf instanceof ArrayBuffer) {
@@ -22,6 +31,34 @@ function to_array_buffer(buf: BinaryBuffer): ArrayBuffer {
   // A buffer that was created in an iframe is not an instance of this window's ArrayBuffer.
   const bytes = ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : new Uint8Array(buf)
   return bytes.slice().buffer
+}
+
+function map_items(value: any, convert: (item: any) => any, collect: (entries: [string, any][]) => any = Object.fromEntries): any {
+  return Array.isArray(value) ? value.map((item) => convert(item)) : collect(Object.entries(value).filter(([, v]) => v !== undefined).map(([k, v]) => [k, convert(v)]))
+}
+
+// By prototype, as Bokeh takes an object with a "constructor" key for an instance of some class.
+function is_container(value: any): boolean {
+  return value != null && [Array.prototype, Object.prototype].includes(Object.getPrototypeOf(value))
+}
+
+function to_maps(value: any): any {
+  return is_container(value) ? map_items(value, to_maps, (entries) => new Map(entries)) : value
+}
+
+// Jupyter hands out buffers as DataView. A copy, so edits don't change what the next save is compared with.
+function decode_trait(value: any): any {
+  return value instanceof ArrayBuffer ? new DataView(value.slice(0)) : is_container(value) ? map_items(value, decode_trait) : value
+}
+
+// Follows JSON.stringify, except for buffers. A copy, as the widget may go on editing the value.
+function encode_trait(value: any): any {
+  if (value === null || typeof value !== "object") {
+    return value ?? null
+  } else if (Object.prototype.toString.call(value) === "[object ArrayBuffer]" || ArrayBuffer.isView(value)) {
+    return to_array_buffer(ArrayBuffer.isView(value) ? value : new Uint8Array(value))
+  }
+  return typeof value.toJSON === "function" ? encode_trait(value.toJSON()) : map_items(value, encode_trait)
 }
 
 function cleanup_on_abort(signal: AbortSignal, cleanup: unknown, props?: unknown): void {
@@ -68,7 +105,7 @@ function invoke(model: AnyWidgetComponent, name: string, msg?: unknown, options:
     }})
     signal.addEventListener("abort", on_abort)
     try {
-      model.send_custom({id, kind: "anywidget-command", name, msg}, options.buffers)
+      model.send_custom({id, kind: "anywidget-command", name, msg: model.traits != null ? msg ?? null : msg}, options.buffers) // anywidget needs the key.
     } catch (e) {
       settle(() => reject(e))
     }
@@ -99,12 +136,17 @@ class AnyWidgetModelAdapter {
   get tags() { return this.model.tags }
 
   get(name: string) {
+    if (this.model.traits != null) {
+      return {...this.model._values, ...this.model._unsaved}[name]
+    }
     const value = get_property(this.model, name)
     return value instanceof ArrayBuffer ? new DataView(value) : value
   }
 
   set(name: string, value: any) {
-    if (name !== "tags" && name.split(".")[0] in this.model.data.attributes) {
+    if (this.model.traits != null && name in this.model.traits) {
+      this.model._unsaved[name] = value
+    } else if (name !== "tags" && name.split(".")[0] in this.model.data.attributes) {
       this.data_changes = {...this.data_changes, [name]: value}
     } else if (name.includes(".") && name.split(".")[0] in this.model.properties) {
       this.data_changes = {...this.data_changes, [name]: value}
@@ -114,7 +156,21 @@ class AnyWidgetModelAdapter {
   }
 
   save_changes() {
-    this._apply_changes()
+    const {model, model: {_unsaved}} = this
+    if (model.traits == null) {
+      this._apply_changes()
+    } else {
+      model._unsaved = {}
+      const state = map_items(_unsaved, encode_trait)
+      const changed = model.changed_traits(state)
+      if (changed.length > 0) {
+        const save = model._last_save += 1
+        // Before the change handlers, which may save or send. An equal value could undo a change from Python that is on its way.
+        model.trigger_event(new WidgetEvent({state: Object.fromEntries(changed.map((name) => [name, state[name]])), save}))
+        changed.forEach((name) => model._saved_in[name] = save)
+      }
+      model.apply_traits(state, changed)
+    }
     this.model.emit_change()
   }
 
@@ -146,10 +202,10 @@ class AnyWidgetModelAdapter {
     // An async render or initialize may get here after it was torn down.
     if (!this.signal.aborted) {
       for (const event of split_events(events)) {
-        if (event.startsWith("change:")) {
+        if (event.startsWith("change:") && !(event in this.model.handlers)) {
           this.model.watch(this.view, event.slice("change:".length), cb)
         } else if (event in this.model.handlers) {
-          this.model.handlers[event].add({owner: this.view, cb})
+          this.model.handlers[event].add({owner: this.view, cb, model: this})
           queueMicrotask(() => this.model.deliver())
         } else {
           this._other_event("on", event, cb)
@@ -169,7 +225,7 @@ class AnyWidgetModelAdapter {
       return
     }
     for (const event of split_events(events)) {
-      if (event.startsWith("change:")) {
+      if (event.startsWith("change:") && !(event in this.model.handlers)) {
         this.model.unwatch(this.view, event.slice("change:".length), cb)
       } else if (event in this.model.handlers) {
         remove_handlers(this.model.handlers[event], this.view, cb)
@@ -332,7 +388,9 @@ export class AnyWidgetComponentView extends ReactiveESMView {
 export namespace AnyWidgetComponent {
   export type Attrs = p.AttrsOf<Props>
 
-  export type Props = ReactiveESM.Props
+  export type Props = ReactiveESM.Props & {
+    traits: p.Property<Record<string, unknown> | null>
+  }
 }
 
 export interface AnyWidgetComponent extends AnyWidgetComponent.Attrs {}
@@ -354,6 +412,13 @@ export class AnyWidgetComponent extends ReactiveESM {
   _change_queued: boolean = false
   _handler_depth: number = 0
   _destroyed: boolean = false
+  // The traits as last saved or received, as the widget gets them, and those it set since.
+  _saved: Record<string, unknown> = {}
+  _values: Record<string, unknown> = {}
+  _unsaved: Record<string, unknown> = {}
+  // Counts the saves, and has the last one of each trait.
+  _last_save: number = 0
+  _saved_in: Record<string, number> = {}
 
   constructor(attrs?: Partial<AnyWidgetComponent.Attrs>) {
     super(attrs)
@@ -361,19 +426,63 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   override connect_signals(): void {
     super.connect_signals()
-    this.connect(this.change, () => this._queue_change())
+    this._saved = {...this.traits}
+    this._values = decode_trait(this.traits)
+    this.connect(this.properties.traits.change, () => this.apply_traits({...this.traits})) // Set when a dynamic tab is opened again.
+    Object.keys(this.traits ?? {}).forEach((name) => this.handlers[`change:${name}`] = new Set())
+    this.connect(this.change, () => { if (this.traits == null) { this._queue_change() } }) // Else it's the pane's layout.
     this.connect(this.data.change, () => this._queue_change())
   }
 
   send_custom(content: unknown, buffers?: BinaryBuffer[]): void {
     // Jupyter sends JSON, which e.g. drops undefined where Bokeh raises.
     const data = content === undefined ? null : JSON.parse(JSON.stringify(content))
-    this.trigger_event(new DataEvent(data, buffers?.length ? Array.from(buffers, to_array_buffer) : undefined))
+    const arrays = buffers?.length ? Array.from(buffers, to_array_buffer) : undefined
+    // Wrapped, so that no message can look like a save.
+    this.trigger_event(this.traits != null ? new WidgetEvent({content: data}, arrays) : new DataEvent(data, arrays))
+  }
+
+  changed_traits(state: Record<string, unknown>): string[] {
+    return Object.keys(state).filter((name) => !new Comparator({no_fail: true}).eq(to_maps(this._saved[name]), to_maps(state[name])))
+  }
+
+  apply_traits(state: Record<string, unknown>, changed: string[] = this.changed_traits(state)): void {
+    // A value that was set without changing it must not hide or undo the update.
+    const edited = this.changed_traits(map_items(this._unsaved, encode_trait))
+    Object.keys(state).filter((name) => !edited.includes(name)).forEach((name) => delete this._unsaved[name])
+    // All of them before the first handler. Also those that are equal, as the widget may have edited its copy.
+    Object.assign(this.traits!, state)
+    Object.assign(this._values, decode_trait(state))
+    changed.forEach((name) => this._saved[name] = state[name])
+    // Handlers would get the unsaved edit instead of the update, and act on what Python doesn't have yet. They run once it is saved.
+    const hidden = (name: string) => name in this._unsaved && this.changed_traits({[name]: encode_trait(this._unsaved[name])}).length > 0
+    const {_last_save} = this
+    this._handler_depth += 1
+    try {
+      for (const name of changed) {
+        if (hidden(name)) { continue }
+        this._queue_change()
+        for (const {cb, model} of [...this.handlers[`change:${name}`]]) {
+          // A handler that saved the trait again has notified all of them, and one that only set it will.
+          if (this._saved_in[name] > _last_save || hidden(name)) { break }
+          // Widgets written for Jupyter can rely on the arguments Backbone passes.
+          const value = model!.get(name)
+          cb(Object.assign(Object.create(model!), {changed: {[name]: value}}), value)
+        }
+      }
+    } finally {
+      this._handler_depth -= 1
+    }
   }
 
   protected override _dispatch_esm_event(event: ESMEvent): void {
-    const {data, buffers} = event
-    const msg = {content: data as any, buffers: (buffers ?? []).map((b) => new DataView(b)), seen: new Set<unknown>()}
+    const {data, buffers} = event as any
+    if (this.traits != null && "state" in data) {
+      // Python has yet to handle, and if needed correct, what was saved after that.
+      return this.apply_traits(Object.fromEntries(Object.entries(data.state).filter(([name]) => !(this._saved_in[name] > data.save))))
+    }
+    const content = this.traits != null ? data.content : data
+    const msg = {content, buffers: (buffers ?? []).map((b: ArrayBuffer) => new DataView(b)), seen: new Set<unknown>()}
     if (this._pending_msgs === null || msg.content?.kind === COMMAND_RESPONSE) {
       this.deliver([msg], msg)
     } else {
@@ -382,7 +491,7 @@ export class AnyWidgetComponent extends ReactiveESM {
       this.deliver(this._pending_msgs, msg)
     }
     // Last, handlers added through the view aren't guarded and may throw.
-    super._dispatch_esm_event(event)
+    super._dispatch_esm_event(new ESMEvent(content, buffers))
   }
 
   deliver(msgs: PendingMsg[] = this._pending_msgs ?? [], latest?: PendingMsg): void {
@@ -528,5 +637,8 @@ export class AnyWidgetComponent extends ReactiveESM {
 
   static {
     this.prototype.default_view = AnyWidgetComponentView
+    this.define<AnyWidgetComponent.Props>(({Any}) => ({
+      traits: [ Any, null ],
+    }))
   }
 }

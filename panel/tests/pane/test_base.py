@@ -16,8 +16,8 @@ from panel.io.loading import LOADING_INDICATOR_CSS_CLASS, _loading_css_classes
 from panel.layout import Row
 from panel.links import CallbackGenerator
 from panel.pane import (
-    Bokeh, HoloViews, Interactive, IPyWidget, Markdown, PaneBase, RGGPlot, Str,
-    Vega,
+    AnyWidget, Bokeh, HoloViews, Interactive, IPyWidget, Markdown, PaneBase,
+    RGGPlot, Str, Vega,
 )
 from panel.pane.base import ReplacementPane
 from panel.param import (
@@ -29,7 +29,7 @@ from panel.tests.util import (
 from panel.util import _descendents
 
 SKIP_PANES = (
-    Bokeh, ChatMessage, HoloViews, Interactive, IPyWidget, Param,
+    AnyWidget, Bokeh, ChatMessage, HoloViews, Interactive, IPyWidget, Param,
     ParamFunction, ParamMethod, ParamRef, RGGPlot, ReactiveExpr, Vega,
     interactive
 )
