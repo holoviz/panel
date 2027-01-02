@@ -1368,6 +1368,9 @@ class DatetimeInput(LiteralInput):
         return params
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
+        if 'format' in params:
+            # The displayed text depends on the format
+            params = {'value': self.value, **params}
         props = Widget._process_param_change(self, params)
         if 'value' in props:
             value = props['value']

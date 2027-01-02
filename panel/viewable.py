@@ -1267,7 +1267,7 @@ class Viewable(Renderable, Layoutable, ServableMixin):
         max_states: int = 1000, max_opts: int = 3, embed_json: bool = False,
         json_prefix: str='', save_path: str='./', load_path: str | None = None,
         progress: bool = True, embed_states: dict[t.Any, t.Any] = {},
-        as_png: bool | None = None, **kwargs
+        as_png: bool | None = None, favicon: str | os.PathLike | None = None, **kwargs
     ) -> None:
         """
         Saves Panel objects to file.
@@ -1305,12 +1305,15 @@ class Viewable(Renderable, Layoutable, ServableMixin):
         as_png: boolean (default=None)
           To save as a .png. If None save_png will be true if filename is
           string and ends with png.
+        favicon: str or os.PathLike (default=None)
+          Path to a local icon file (embedded as a data URI), URL, or
+          data URI to use as the page favicon.
         """
         return save(
             self, filename, title, resources, template,
             template_variables, embed, max_states, max_opts,
             embed_json, json_prefix, save_path, load_path, progress,
-            embed_states, as_png, **kwargs
+            embed_states, as_png, favicon=favicon, **kwargs
         )
 
     def server_doc(
