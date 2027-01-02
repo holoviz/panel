@@ -7,3 +7,26 @@
 .chat-interface-input-tabs {
   background-color: var(--background-color);
 }
+
+:host(.chat-interface-input-container) {
+  container-type: inline-size;
+}
+
+@container (max-width: 600px) {
+  .chat-interface-input-row {
+    flex-wrap: wrap;
+    padding: 0 5px;
+  }
+
+  .chat-interface-input-widget {
+    flex: 1 1 100%;
+    margin-left: 5px;
+    margin-right: 5px;
+  }
+
+  .chat-interface-input-button {
+    flex: 1 1 60px;
+    max-width: none;
+    margin: 0 5px 5px;
+  }
+}

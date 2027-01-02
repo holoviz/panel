@@ -197,9 +197,12 @@ class ChatInterface(ChatFeed):
         super().__init__(*objects, **params)
         self._default_input_widget = default_widget
 
+        # Stretched so its width never depends on its contents, which the
+        # container query on it requires.
         self._input_container = Row(
             css_classes=["chat-interface-input-container"],
             stylesheets=self._stylesheets,
+            sizing_mode="stretch_width",
         )
         self._update_input_width()
         self._init_widgets()
@@ -418,6 +421,7 @@ class ChatInterface(ChatFeed):
                     max_height=50,
                     margin=(0, 5, 0, 0),
                     align="center",
+                    css_classes=["chat-interface-input-button"],
                     visible=visible
                 )
                 if action not in ("stop", "send"):
