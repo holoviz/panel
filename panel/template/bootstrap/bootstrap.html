@@ -5,6 +5,11 @@
     {% for css in template_resources['css'].values() %}
     <link rel="stylesheet" href="{{ css }}">
     {% endfor %}
+    {% for css in template_resources.get('inlined_css', []) %}
+    <style type="text/css">
+    {{ css }}
+    </style>
+    {% endfor %}
     {% for raw_css in template_resources['raw_css'] %}
     <style type="text/css">
     {{ raw_css }}

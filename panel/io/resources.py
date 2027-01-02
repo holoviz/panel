@@ -59,9 +59,12 @@ if t.TYPE_CHECKING:
     class ResourcesType(t.TypedDict, total=False):
         css: dict[str, str]
         font: dict[str, str]
+        inlined_css: list[str]
         js: dict[str, str]
         js_modules: dict[str, str]
         raw_css: list[str]
+        raw_js: list[str]
+        raw_js_modules: list[str]
         tarball: dict[str, TarballType]
         bundle: bool
 
