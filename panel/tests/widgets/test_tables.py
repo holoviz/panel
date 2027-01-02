@@ -455,19 +455,23 @@ def test_tabulator_unserializable_index_displayed_as_text(document, comm):
 
 
 @pytest.mark.parametrize('pagination', [None, 'remote'])
-def test_tabulator_interval_index_click_and_selection(document, comm, pagination):
-    table = Tabulator(
-        pd.DataFrame({'n': [1, 2]}, index=pd.interval_range(0, 2)), pagination=pagination
-    )
+def test_tabulator_interval_index_row_positions(document, comm, pagination):
+    df = pd.DataFrame({'n': [1, 2, 3]}, index=pd.interval_range(0, 3))
+    table = Tabulator(df, pagination=pagination)
     model = table.get_root(document, comm)
     clicks = []
     table.on_click(lambda e: clicks.append((e.row, e.value)))
 
     table._process_event(CellClickEvent(model, 'n', 1))
-    table.selection = [1]
-
+    table._process_events({'indices': [1]})
     assert clicks == [(1, 2)]
-    assert model.source.selected.indices == [1]
+    assert table.selection == model.source.selected.indices == [1]
+
+    table.patch({'n': [(df.index[1], 20)]}, as_index=True)
+    assert table.value['n'].tolist() == [1, 20, 3]
+
+    table.value = df.iloc[1:]
+    assert table.selection in ([0], [])
 
 
 def test_tabulator_serializable_objects_not_converted(document, comm):

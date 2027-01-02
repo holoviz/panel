@@ -147,6 +147,14 @@ def _displayed_text(col: pd.Series | pd.Index, types: set[type]) -> pd.Series | 
     """
     return col.astype(object).map(lambda v: str(v) if type(v) in types else v)
 
+def _get_iloc(index: pd.Index, label: t.Any) -> t.Any:
+    """
+    Returns the position of a label, or a slice or mask if it is duplicated.
+    """
+    iloc = index.get_loc(label)
+    # An IntervalIndex returns a NumPy integer
+    return int(iloc) if isinstance(iloc, np.integer) else iloc
+
 def _values_equal(a, b) -> bool:
     # A cleared cell may come back as NaN, None, NaT or pd.NA depending on
     # the dtype, and none of these compare equal to each other.
@@ -567,7 +575,7 @@ class BaseTable(ReactiveData, Widget):
             for sel in self.selection:
                 idx = event.old.index[sel]
                 try:
-                    new = event.new.index.get_loc(idx)
+                    new = _get_iloc(event.new.index, idx)
                     selection.append(new)
                 except KeyError:
                     pass
@@ -1705,7 +1713,7 @@ class BaseTable(ReactiveData, Widget):
                         data_ind = range(patch_ind.start, patch_ind.stop, patch_ind.step or 1)
                     if as_index:
                         if not isinstance(data_ind, range):
-                            patch_ind = self.value.index.get_loc(patch_ind)
+                            patch_ind = _get_iloc(self.value.index, patch_ind)
                             if not isinstance(patch_ind, int):
                                 raise ValueError(
                                     'Patching a table with duplicate index values is not supported. '
@@ -2266,7 +2274,7 @@ class Tabulator(BaseTable):
         # Validate that the index returned by Pandas get_loc is a single int,
         # as get_loc can return a slice or a mask array when it finds more
         # than one locations.
-        if not isinstance(iloc, (int, np.integer)):
+        if not isinstance(iloc, int):
             raise ValueError(
                 'The Tabulator widget expects the provided `value` Pandas DataFrame '
                 'to have unique indexes, in particular when it has to deal with '
@@ -2326,7 +2334,7 @@ class Tabulator(BaseTable):
         idx = self._processed_index(event.row)
         indexed = has_index(self.value)
         if indexed:
-            iloc = self.value.index.get_loc(idx)
+            iloc = _get_iloc(self.value.index, idx)
             self._validate_iloc(idx, iloc)
             event.row = iloc
         else:
@@ -2919,7 +2927,7 @@ class Tabulator(BaseTable):
                 index = self.value.iloc[self.selection].index
                 for ind in index.values:
                     try:
-                        iloc = self._processed.index.get_loc(ind)
+                        iloc = _get_iloc(self._processed.index, ind)
                         self._validate_iloc(ind, iloc)
                         indices.append((ind, iloc))
                     except KeyError:
@@ -3013,7 +3021,7 @@ class Tabulator(BaseTable):
             index = self._processed.iloc[[]].index
         for v in index.values:
             try:
-                iloc = self.value.index.get_loc(v)
+                iloc = _get_iloc(self.value.index, v)
                 self._validate_iloc(v, iloc)
             except KeyError:
                 continue
