@@ -198,7 +198,7 @@ img.app-logo {
   color: var(--mdc-theme-on-surface);
 }
 
-.pn-modal-stretch .mdc-dialog__surface {
+:where(.pn-modal-stretch) .mdc-dialog__surface {
   height: 100%;
 }
 

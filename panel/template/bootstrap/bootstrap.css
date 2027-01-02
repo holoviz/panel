@@ -182,11 +182,11 @@ img.app-logo {
   overflow-x: auto;
 }
 
-.pn-modal-stretch .modal-dialog {
+:where(.pn-modal-stretch) .modal-dialog {
   height: calc(100% - var(--bs-modal-margin) * 2);
 }
 
-.pn-modal-stretch .pn-modal-content {
+:where(.pn-modal-stretch) .pn-modal-content {
   display: flex;
   height: 100%;
 }
