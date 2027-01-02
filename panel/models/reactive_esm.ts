@@ -19,7 +19,7 @@ import type {UIElement} from "@bokehjs/models/ui/ui_element"
 import {Model} from "@bokehjs/model"
 
 import {component_host, get_property, release_subscriptions, resolve_property} from "./component_host"
-import type {AnyWidgetModel, ChildPlacement, ComponentModel} from "./component_host"
+import type {AnyWidgetModel, ChildPlacement, ComponentHost, ComponentModel} from "./component_host"
 import {serializeEvent} from "./event-to-object"
 import {DOMEvent} from "./html"
 import {HTMLBox, HTMLBoxView, discard_if_removed, prepare_nested_layouts, rerender_view, reset_size, set_size} from "./layout"
@@ -81,7 +81,25 @@ export class ESMEvent extends DataEvent {
 const PROXY_METHODS = new Set(["get_child", "send_msg", "send_event", "off", "on"])
 const HOST_METHODS = new Set(["get", "set", "children", "render_children"])
 
-export function model_getter(target: ReactiveESMView, name: string) {
+export function css_class_name(class_name: string): string {
+  return class_name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase()
+}
+
+export function lifecycle_handlers(): Map<string, ((...args: any[]) => void)[]> {
+  return new Map([
+    ["update_layout", []], ["after_layout", []], ["after_render", []], ["resize", []], ["remove", []], ["mounted", []],
+  ])
+}
+
+export type ProxyTarget = Pick<ReactiveESMView,
+  "model" | "accessed_properties" | "accessed_children" | "_lifecycle_handlers" | "_proxy_methods" |
+  "on_event" | "remove_on_event" | "_dispatch_event"
+> & {
+  readonly host: Pick<ComponentModel<unknown>, "children" | "render_children">
+  get_child_view?(model: UIElement): UIElementView | undefined
+}
+
+export function model_getter(target: ProxyTarget, name: string) {
   const model = target.model
   if (PROXY_METHODS.has(name) || (HOST_METHODS.has(name) && !(name in model.data.properties))) {
     // Cached so the methods are stable across accesses, e.g. as hook
@@ -111,7 +129,7 @@ export function model_getter(target: ReactiveESMView, name: string) {
   return undefined
 }
 
-function proxy_method(target: ReactiveESMView, name: string): (...args: any[]) => any {
+function proxy_method(target: ProxyTarget, name: string): (...args: any[]) => any {
   const model = target.model
   if (name === "get") {
     return (path: string) => get_property(model, path)
@@ -133,6 +151,9 @@ function proxy_method(target: ReactiveESMView, name: string): (...args: any[]) =
     return target.host[name].bind(target.host)
   } else if (name === "get_child") {
     return (child: string) => {
+      if (target.get_child_view == null) {
+        return target.host.render_children(child)
+      }
       if (!target.accessed_children.includes(child)) {
         target.accessed_children.push(child)
       }
@@ -204,7 +225,7 @@ function proxy_method(target: ReactiveESMView, name: string): (...args: any[]) =
   throw new Error(`unknown proxy method '${name}'`)
 }
 
-export function model_setter(target: ReactiveESMView, name: string, value: any): boolean {
+export function model_setter(target: ProxyTarget, name: string, value: any): boolean {
   const model = target.model
   if (name !== "tags" && Reflect.has(model.data, name)) {
     return Reflect.set(model.data, name, value)
@@ -262,7 +283,9 @@ const PENDING_FINISHED = new Set<View>()
 export class ReactiveESMView extends HTMLBoxView {
   declare model: ReactiveESM
   container: HTMLDivElement
-  declare child_placement?: (id: string) => ChildPlacement | undefined
+  declare child_placement?: (id: string, view: LayoutDOMView) => ChildPlacement | undefined
+  declare hosted_children?: Pick<ComponentHost<unknown>,
+    "child_elements" | "children_ready" | "render_children" | "on_children_change" | "has_child">
   declare host_model: (ComponentModel<unknown> | AnyWidgetModel) & {get_child(name: string): unknown}
   declare child_changes?: Set<() => void>
 
@@ -278,14 +301,7 @@ export class ReactiveESMView extends HTMLBoxView {
   _child_callbacks: Map<string, ((new_views: UIElementView[]) => void)[]>
   _child_rendered: Map<UIElementView, boolean> = new Map()
   _event_handlers: ((data: unknown) => void)[] = []
-  _lifecycle_handlers: Map<string, ((...args: any[]) => void)[]> =  new Map([
-    ["update_layout", []],
-    ["after_layout", []],
-    ["after_render", []],
-    ["resize", []],
-    ["remove", []],
-    ["mounted", []],
-  ])
+  _lifecycle_handlers = lifecycle_handlers()
   _module_cache: Map<string, any>
   _rendered: boolean = false
   _stale_children: boolean = false
@@ -314,7 +330,7 @@ export class ReactiveESMView extends HTMLBoxView {
   override stylesheets(): StyleSheetLike[] {
     const stylesheets = super.stylesheets()
     stylesheets.push(esm_css)
-    if (this.model.css_bundle) {
+    if (this.model.css_bundle && !this.hosts_children) {
       if (this.model.bundle === "url") {
         stylesheets.push(new ImportedStyleSheet(resource_url(this.model.css_bundle)))
       } else {
@@ -343,13 +359,14 @@ export class ReactiveESMView extends HTMLBoxView {
       if (this.container == null) {
         return
       }
-      this.container.className = this.model.class_name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase()
+      this.container.className = css_class_name(this.model.class_name)
     })
+    this.model._event_views.add(this)
+    if (this.hosts_children) { return }
     const child_props = this.model.children.map((child: string) => this.model.data.properties[child])
     for (const cp of child_props) {
       this.connect(cp.change, () => this.update_children())
     }
-    this.model._event_views.add(this)
     // The child views were built from the children as they were when this
     // view started to initialize; a change that arrived before now had no
     // listener.
@@ -490,6 +507,8 @@ export class ReactiveESMView extends HTMLBoxView {
     }
   }
 
+  get hosts_children(): boolean { return false }
+
   override get child_models(): LayoutDOM[] {
     const children = []
     for (const child of this.model.children) {
@@ -525,7 +544,7 @@ export class ReactiveESMView extends HTMLBoxView {
     this._rendered = false
     set_size(this.el, this.model)
     this.container = div()
-    this.container.className = this.model.class_name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase()
+    this.container.className = css_class_name(this.model.class_name)
     set_size(this.container, this.model, false)
     this.shadow_el.append(this.container)
     if (this.model.compile_error) {
@@ -941,8 +960,8 @@ export class ReactiveESM extends HTMLBox {
   _destroyer: any | null = null
   // Keyed by the watched path; `orig` is the callback the caller passed,
   // `cb` the wrapper actually connected to `signal`.
-  _esm_watchers: Map<string, {view: ReactiveESMView | null, orig: any, cb: any, signal: any}[]> = new Map()
-  _event_views: Set<ReactiveESMView> = new Set()
+  _esm_watchers: Map<string, {view: ProxyTarget | null, orig: any, cb: any, signal: any}[]> = new Map()
+  _event_views: Set<ProxyTarget> = new Set()
 
   constructor(attrs?: Partial<ReactiveESM.Attrs>) {
     super(attrs)
@@ -1020,7 +1039,7 @@ export class ReactiveESM extends HTMLBox {
     return null
   }
 
-  watch(view: ReactiveESMView | null, prop: string, cb: any, force: boolean = false): void {
+  watch(view: ProxyTarget | null, prop: string, cb: any, force: boolean = false): void {
     const resolved = this._resolve_watch(prop)
     if (resolved == null) {
       return
@@ -1039,13 +1058,9 @@ export class ReactiveESM extends HTMLBox {
       }
     }
 
-    if (target === this.data && this.children.includes(name)) {
+    if (target === this.data && this.children.includes(name) && view instanceof ReactiveESMView && !view.hosts_children) {
       const children_cb = cb
       cb = async () => {
-        if (view == null) {
-          children_cb()
-          return
-        }
         view._stale_children = true
         // The view connected `update_children` to this signal before any
         // watcher, so the pass handling this change is already queued.
@@ -1089,7 +1104,7 @@ export class ReactiveESM extends HTMLBox {
     }
   }
 
-  unwatch(view: ReactiveESMView | null, prop: string, cb: any): boolean {
+  unwatch(view: ProxyTarget | null, prop: string, cb: any): boolean {
     const watchers = this._esm_watchers.get(prop)
     if (watchers == null) {
       return false
@@ -1111,7 +1126,7 @@ export class ReactiveESM extends HTMLBox {
     return disconnected
   }
 
-  disconnect_watchers(view: ReactiveESMView): void {
+  disconnect_watchers(view: ProxyTarget): void {
     for (const [prop, watchers] of this._esm_watchers) {
       const remaining = []
       for (const watcher of watchers) {
@@ -1242,7 +1257,7 @@ export class ReactiveESM extends HTMLBox {
     if (source === null) {
       source = this.compile()
       if (source === null) {
-        this.compiled_module = Promise.resolve(null)
+        this.compiled_module = track_module(Promise.resolve(null))
         return
       }
       if (use_cache) {
@@ -1270,7 +1285,7 @@ export class ReactiveESM extends HTMLBox {
         esm_module = declared.then(() => this._import_source(compiled))
       }
     }
-    this.compiled_module = (esm_module).then((mod: any) => {
+    this.compiled_module = track_module(esm_module.then((mod: any) => {
       if (resolve) {
         resolve(mod)
       }
@@ -1300,7 +1315,11 @@ export class ReactiveESM extends HTMLBox {
         console.error(`Could not initialize module due to error: ${e}`)
         return null
       }
-    })
+    }))
+  }
+
+  get resolved_module(): any {
+    return this.compiled_module == null ? null : RESOLVED_MODULES.get(this.compiled_module)
   }
 
   static override __module__ = "panel.models.esm"

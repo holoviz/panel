@@ -1,6 +1,6 @@
 # Use the component host
 
-A `JSComponent`, `ReactComponent` or `AnyWidgetComponent` can ask for `host` in its `render` function. Use `model` for component state and `host` for the place where Panel displays it. Each view has its own host. Existing code can still use `view`, `el` and `data`.
+A `JSComponent`, `ReactComponent` or `AnyWidgetComponent` can ask for `host` in its `render` function. Use `model` for component state and `host` for the place where Panel displays it. Each placement has its own host. Components that run in their own view can still use `view`, `el` and `data`.
 
 ## Lay out children
 
@@ -48,7 +48,47 @@ A `Child` renders as a single element and `Children` as an array. A React compon
 
 - `host.children('items')` returns handles with `id`, `kind`, `layout` and `get(name)`. You can inspect a child's width or value without rendering it.
 - `host.child_elements('items')` returns the child boxes that exist so far, or all available child boxes if you omit the name. `host.has_child(otherHost)` checks a direct parent-child relationship.
-- `host.children_ready()` checks whether Panel has built the child views. It doesn't guarantee the browser has painted them. `host.on_children_change(callback)` returns a function that stops notifications. For DOM measurements, use a `ResizeObserver` on the element.
+- `host.children_ready()` checks whether every child has an element. It doesn't guarantee the browser has painted them. If a child loads asynchronously, use `host.on_children_change(callback)` to find out when the elements change. It returns a function that stops notifications. For DOM measurements, use a `ResizeObserver` on the element.
+
+## Share a React root (experimental)
+
+If a layout contains many small components, you can render them in the layout's React root. Set `pn.config.hosted = True` before Panel builds the document. Mark each component that can render without a Bokeh view with `_constants = {'hostable': True}`, including the React layout that owns the root.
+
+```python
+import panel as pn
+from panel.custom import Children, ReactComponent
+
+pn.extension(hosted=True)
+
+class Stack(ReactComponent):
+    items = Children()
+    _constants = {'hostable': True}
+    _esm = """
+    export function render({host}) {
+      return <div>{host.render_children('items')}</div>
+    }
+    """
+
+class Counter(ReactComponent):
+    _constants = {'hostable': True}
+    _esm = """
+    export function render({model, host}) {
+      const [count, setCount] = React.useState(0)
+      return <button onClick={() => setCount(count + 1)}>{count}</button>
+    }
+    """
+
+counter = Counter()
+Stack(items=[pn.Row(counter), pn.Row(counter)]).servable()
+```
+
+Click either button. The two placements share one model, but each keeps its own React state. Use `model.useState` instead of `React.useState` for a parameter that both buttons should share.
+
+Panel keeps the original document root. Inside it, Panel can render plain rows, columns, Markdown and HTML directly. Components without the marker, components that load another copy of React, and specialized layouts such as cards keep their own views. A `JSComponent` can opt in to share the root as a child, but it doesn't start a React root itself.
+
+A transparent wrapper that hosts a single child can call `host.render_children('object', {root: true})` at the React root. This passes the wrapper's parent and root status to the child without replacing the document model. Omit this option for ordinary layouts so that their children see them as their parent.
+
+Only opt in if your component can use `host` instead of `view` and doesn't require a private shadow root. Panel scopes component stylesheets with CSS `@scope` where available. The CSS nesting fallback limits rules to the component's subtree but can also match its descendants. Bokeh's `GlobalInlineStyleSheet` and `GlobalImportedStyleSheet` apply to the document, so their rules can affect elements outside the component. The names of `@keyframes`, `@font-face` and `@property` rules are shared by all components in the root, so give them distinct names.
 
 ## Find the right element
 

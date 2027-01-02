@@ -32,7 +32,7 @@ export class ScrollToEvent extends ModelEvent {
   }
 }
 
-const SCROLL_CLASSES = [
+export const SCROLL_CLASSES = [
   "scroll", "scroll-horizontal", "scroll-vertical",
   "scrollable", "scrollable-horizontal", "scrollable-vertical",
 ]

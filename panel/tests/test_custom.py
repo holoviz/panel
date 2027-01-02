@@ -359,6 +359,22 @@ class ReactWithChildren(ReactComponent):
     _esm = "export function render({model}) { return null }"
 
 
+def test_hosted_react_requires_both_opt_ins(document):
+    class Adapted(ReactWithChildren):
+        _constants = {'hostable': True}
+
+    assert config.param.hosted.default is False
+    with config.set(hosted=False):
+        assert not Adapted().get_root(document).hosted
+    with config.set(hosted=True):
+        assert not ReactWithChildren().get_root(document).hosted
+        component = Adapted(items=[Markdown('child')])
+        root = component.get_root(document)
+        assert root.hosted
+        assert root.children == ['items']
+        assert root.data.items[0] is component.items[0]._models[root.id][0]
+
+
 def test_react_component_initial_data_serialization(document, comm):
     component = ReactWithChildren(items=[Markdown("foo")])
 

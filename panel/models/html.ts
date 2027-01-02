@@ -1,4 +1,5 @@
 import {ModelEvent, server_event} from "@bokehjs/core/bokeh_events"
+import type {View} from "@bokehjs/core/view"
 import {Signal} from "@bokehjs/core/signaling"
 import type {StyleSheetLike} from "@bokehjs/core/dom"
 import type * as p from "@bokehjs/core/properties"
@@ -14,7 +15,7 @@ import {loadScript} from "./util"
 import html_css from "styles/models/html.css"
 
 // Pairs of the delimiters MathJax's TeX finder processes by default
-const TEX_DELIMITERS = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)/
+export const TEX_DELIMITERS = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)/
 
 /**
  * The url of the bokeh-mathjax bundle matching the BokehJS the page loaded,
@@ -244,7 +245,76 @@ function select_all(nodes: Iterable<Node>, selector: string): Element[] {
   return found
 }
 
-type Block = {end: number, nodes: ChildNode[]}
+export type Block = {end: number, nodes: ChildNode[]}
+
+export function update_blocks(container: HTMLElement, model: HTML, blocks: Block[], html: string, dirty: number, typeset = (text: string) => text): ChildNode[] {
+  let keep = 0
+  if (blocks.length === 0) {
+    container.replaceChildren()
+  } else {
+    // The last block may still be growing even if it ends before dirty
+    while (keep < blocks.length - 1 && blocks[keep].end <= dirty) {
+      keep++
+    }
+    for (const block of blocks.splice(keep)) {
+      for (const node of block.nodes) {
+        node.remove()
+      }
+    }
+  }
+  const from = keep > 0 ? blocks[keep - 1].end : 0
+  const fragment = document.createDocumentFragment()
+  const parser = document.createElement("div")
+  const added: ChildNode[] = []
+  for (const [start, end] of split_blocks(html, from)) {
+    parser.innerHTML = typeset(html.slice(start, end))
+    const nodes = [...parser.childNodes]
+    fragment.append(...nodes)
+    added.push(...nodes)
+    blocks.push({end, nodes})
+  }
+  container.append(fragment)
+  if (model.run_scripts) {
+    replace_scripts(select_all(added, "script"))
+  }
+  return added
+}
+
+export function decorate(nodes: Iterable<Node>, model: HTML, root: View): void {
+  for (const codeblock of select_all(nodes, ".codehilite")) {
+    const copy_button = document.createElement("button")
+    const pre = (codeblock.children[0] as HTMLPreElement)
+    copy_button.className = "copybtn"
+    copy_button.innerHTML = COPY_ICON
+    copy_button.addEventListener("click", () => {
+      const code = pre.innerText
+      navigator.clipboard.writeText(code).then(() => {
+        copy_button.innerHTML = CHECK_ICON
+        setTimeout(() => {
+          copy_button.innerHTML = COPY_ICON
+        }, 300)
+      })
+    })
+    codeblock.insertBefore(copy_button, pre)
+  }
+  for (const anchor of select_all(nodes, "a")) {
+    const link = anchor.getAttribute("href")
+    if (link && link.startsWith("#")) {
+      anchor.addEventListener("click", () => {
+        const found = searchAllDOMs(document.body, link)
+        if ((found.length > 0) && found[0] instanceof Element) {
+          found[0].scrollIntoView()
+        }
+      })
+      if (!root.has_finished() && model.document && window.location.hash === link) {
+        model.document.on_event("document_ready", () => {
+          anchor.scrollIntoView()
+          setTimeout(() => anchor.scrollIntoView(), 5)
+        })
+      }
+    }
+  }
+}
 
 export class DOMEvent extends ModelEvent {
   constructor(readonly node: string, readonly data: unknown) {
@@ -386,43 +456,12 @@ export class HTMLView extends PanelMarkupView {
    * re-rendered blocks are searched and typeset again.
    */
   protected _update_blocks(html: string, dirty: number): void {
-    let blocks = this._blocks
-    let keep = 0
-    if (blocks == null) {
-      this.container.replaceChildren()
-      blocks = []
-    } else {
-      // The last block may still be growing even if it ends before dirty
-      while (keep < blocks.length - 1 && blocks[keep].end <= dirty) {
-        keep++
-      }
-      for (const block of blocks.splice(keep)) {
-        for (const node of block.nodes) {
-          node.remove()
-        }
-      }
-    }
-    const from = keep > 0 ? blocks[keep - 1].end : 0
-    const fragment = document.createDocumentFragment()
-    const parser = document.createElement("div")
-    const added: ChildNode[] = []
-    for (const [start, end] of split_blocks(html, from)) {
-      parser.innerHTML = this.typeset(html.slice(start, end))
-      const nodes = [...parser.childNodes]
-      fragment.append(...nodes)
-      added.push(...nodes)
-      blocks.push({end, nodes})
-    }
-    this.container.append(fragment)
-    this._blocks = blocks
-    if (this.model.run_scripts) {
-      replace_scripts(select_all(added, "script"))
-    }
+    const added = update_blocks(this.container, this.model, this._blocks ??= [], html, dirty, text => this.typeset(text))
     if (Object.keys(this.model.events).length !== 0) {
       this._remove_event_listeners()
       this._setup_event_listeners()
     }
-    this._decorate(added)
+    decorate(added, this.model, this.root)
   }
 
   set_html(html: string | null): void {
@@ -435,43 +474,7 @@ export class HTMLView extends PanelMarkupView {
       run_scripts(this.container)
     }
     this._setup_event_listeners()
-    this._decorate([this.container])
-  }
-
-  protected _decorate(nodes: Iterable<Node>): void {
-    for (const codeblock of select_all(nodes, ".codehilite")) {
-      const copy_button = document.createElement("button")
-      const pre = (codeblock.children[0] as HTMLPreElement)
-      copy_button.className = "copybtn"
-      copy_button.innerHTML = COPY_ICON
-      copy_button.addEventListener("click", () => {
-        const code = pre.innerText
-        navigator.clipboard.writeText(code).then(() => {
-          copy_button.innerHTML = CHECK_ICON
-          setTimeout(() => {
-            copy_button.innerHTML = COPY_ICON
-          }, 300)
-        })
-      })
-      codeblock.insertBefore(copy_button, pre)
-    }
-    for (const anchor of select_all(nodes, "a")) {
-      const link = anchor.getAttribute("href")
-      if (link && link.startsWith("#")) {
-        anchor.addEventListener("click", () => {
-          const found = searchAllDOMs(document.body, link)
-          if ((found.length > 0) && found[0] instanceof Element) {
-            found[0].scrollIntoView()
-          }
-        })
-        if (!this.root.has_finished() && this.model.document && window.location.hash === link) {
-          this.model.document.on_event("document_ready", () => {
-            anchor.scrollIntoView()
-            setTimeout(() => anchor.scrollIntoView(), 5)
-          })
-        }
-      }
-    }
+    decorate([this.container], this.model, this.root)
   }
 
   override render(): void {

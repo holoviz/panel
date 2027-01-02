@@ -3,7 +3,7 @@ import type {CSSStyles} from "@bokehjs/core/css"
 import type {Document} from "@bokehjs/document/document"
 import {LayoutDOMView} from "@bokehjs/models/layouts/layout_dom"
 import type {LayoutDOM} from "@bokehjs/models/layouts/layout_dom"
-import type {UIElement, UIElementView} from "@bokehjs/models/ui/ui_element"
+import type {DOMBoxSizing, UIElement, UIElementView} from "@bokehjs/models/ui/ui_element"
 
 import type {ReactiveESM, ReactiveESMView} from "./reactive_esm"
 
@@ -13,7 +13,7 @@ const layout_keys = [
 ] as const
 
 export type ComponentLayout = Readonly<Pick<LayoutDOM, typeof layout_keys[number]>>
-export type ChildOptions = {direction?: "row" | "column", style?: CSSStyles}
+export type ChildOptions = {direction?: "row" | "column", style?: CSSStyles, root?: boolean}
 export type Unsubscribe = () => void
 
 export interface ChildHandle {
@@ -74,7 +74,7 @@ export interface ComponentHost<Output = HTMLElement> {
   on_children_change(callback: () => void): Unsubscribe
 }
 
-function layout(model: LayoutDOM): ComponentLayout {
+export function layout(model: LayoutDOM): ComponentLayout {
   return Object.fromEntries(layout_keys.map(key => [key, model[key]])) as ComponentLayout
 }
 
@@ -96,7 +96,7 @@ export function get_property(model: UIElement, path: string) {
   return prop == null ? target?.[name] : prop.is_unset ? undefined : prop.get_value()
 }
 
-function handle(model: UIElement): ChildHandle {
+export function handle(model: UIElement): ChildHandle {
   const child = model as ReactiveESM
   return {
     id: child.id,
@@ -106,9 +106,22 @@ function handle(model: UIElement): ChildHandle {
   }
 }
 
+export function flex_style(sizing: DOMBoxSizing, direction: "row" | "column"): CSSStyles {
+  const row = direction === "row"
+  const along = row ? sizing.width_policy : sizing.height_policy
+  const across = row ? sizing.height_policy : sizing.width_policy
+  const size = row ? sizing.width : sizing.height
+  const basis = typeof size === "number" ? `${size}px` : size ?? "auto"
+  const flex = along === "max" ? "1 0 0px" : along === "fit" ? "1 1 auto" : along === "min" ? "0 1 auto" : `0 0 ${basis}`
+  const align_self = across === "max" ? "stretch" : row ? sizing.valign : sizing.halign
+  const style: CSSStyles = {flex, align_self}
+  if (across === "max") { style[row ? "height" : "width"] = "auto" }
+  return style
+}
+
 const child_options = new WeakMap<UIElementView, ChildOptions>()
 
-function size_child(view: UIElementView, options: ChildOptions): void {
+export function size_child(view: UIElementView, options: ChildOptions): void {
   // The parent is not laid out again when a component resizes itself or any
   // child changes its alignment.
   if (!child_options.has(view) && view instanceof LayoutDOMView) {
@@ -122,24 +135,13 @@ function size_child(view: UIElementView, options: ChildOptions): void {
 }
 
 function apply_size(view: UIElementView, {direction, style}: ChildOptions): void {
-  if (direction == null) {
-    view.parent_style.replace(":host", style ?? {})
+  if (direction != null) {
+    view.parent_style.replace(":host", flex_style(view.box_sizing(), direction))
+    if (style != null) { view.parent_style.append(":host", style) }
+  } else if (style != null) {
+    view.parent_style.replace(":host", style)
   } else {
-    const row = direction === "row"
-    const sizing = view.box_sizing()
-    const along = row ? sizing.width_policy : sizing.height_policy
-    const across = row ? sizing.height_policy : sizing.width_policy
-    const size = row ? sizing.width : sizing.height
-    const basis = typeof size === "number" ? `${size}px` : size ?? "auto"
-    const flex = along === "max" ? "1 0 0px" : along === "fit" ? "1 1 auto" : along === "min" ? "0 1 auto" : `0 0 ${basis}`
-    const align_self = across === "max" ? "stretch" : row ? sizing.valign : sizing.halign
-    view.parent_style.replace(":host", {flex, align_self})
-    if (across === "max") {
-      view.parent_style.append(":host", {[row ? "height" : "width"]: "auto"})
-    }
-    if (style != null) {
-      view.parent_style.append(":host", style)
-    }
+    view.parent_style.clear()
   }
 }
 
@@ -152,6 +154,40 @@ const subscriptions = new WeakMap<LayoutDOMView, Set<Unsubscribe>>()
 // Ends what a component subscribed to through its host and its host's parents.
 export function release_subscriptions(view: LayoutDOMView): void {
   subscriptions.get(view)?.forEach(stop => stop())
+}
+
+const unscoped = new WeakMap<object, ComponentHost<unknown>>()
+
+function raw_host<T extends ComponentHost<unknown> | null>(host: T): T {
+  return host == null ? host : (unscoped.get(host) ?? host) as T
+}
+
+export function same_host(a: ComponentHost<unknown> | null, b: ComponentHost<unknown> | null): boolean {
+  const [first, second] = [raw_host(a), raw_host(b)]
+  return first === second || (first instanceof ViewHost && second instanceof ViewHost && first.same_view(second))
+}
+
+// Lets a component use another one's host, with subscriptions of its own.
+export function subscriber_host(shared: ComponentHost<unknown>, track: (stop: Unsubscribe) => Unsubscribe): ComponentHost<unknown> {
+  // Going through another component's proxy would end these subscriptions with its own.
+  const host = raw_host(shared)
+  const related = new Map<unknown, ComponentHost<unknown>>()
+  const proxy = new Proxy(host, {
+    get(target, name) {
+      const value = Reflect.get(target, name, target)
+      if (name === "on" || name === "on_children_change") {
+        return (...args: unknown[]) => track(value.apply(target, args))
+      }
+      if ((name === "parent" || name === "root") && value != null) {
+        if (value === target) { return proxy }
+        if (!related.has(value)) { related.set(value, subscriber_host(value, track)) }
+        return related.get(value)
+      }
+      return typeof value === "function" ? value.bind(target) : value
+    },
+  })
+  unscoped.set(proxy, host)
+  return proxy
 }
 
 export function component_host(view: LayoutDOMView): ViewHost {
@@ -174,6 +210,7 @@ class ViewHost implements ComponentHost<unknown> {
   readonly #subscriber: LayoutDOMView
   readonly #state: HostState
   #parent?: ViewHost
+  #hosted_parent?: ComponentHost<unknown>
 
   // A component reaches its parents through hosts that subscribe on its own
   // behalf, and share their state with the host the parent itself uses.
@@ -204,15 +241,21 @@ class ViewHost implements ComponentHost<unknown> {
 
   get #placement() {
     const {parent, model} = this.#view
-    return parent instanceof LayoutDOMView && is_component(parent) ? parent.child_placement?.(model.id) : undefined
+    return parent instanceof LayoutDOMView && is_component(parent) ? parent.child_placement?.(model.id, this.#view) : undefined
   }
 
   get parent(): ComponentHost<unknown> | null {
     const placement = this.#placement
     const {parent} = this.#view
     const target = placement != null ? placement.parent : parent instanceof LayoutDOMView ? component_host(parent) : null
+    if (target == null) {
+      return null
+    }
     if (!(target instanceof ViewHost)) {
-      return target
+      if (!same_host(this.#hosted_parent ?? null, target)) {
+        this.#hosted_parent = subscriber_host(target, stop => this.#subscribe(stop))
+      }
+      return this.#hosted_parent!
     }
     if (this.#parent == null || this.#parent.#view !== target.#view) {
       this.#parent = new ViewHost(target.#view, this.#subscriber, target.#state)
@@ -271,8 +314,15 @@ class ViewHost implements ComponentHost<unknown> {
 
   invalidate_layout(): void { this.#view.invalidate_layout() }
 
+  get #hosted() { return is_component(this.#view) ? this.#view.hosted_children : undefined }
+
+  // Each component that subscribes through a view has its own host for it.
+  same_view(host: ViewHost): boolean { return this.#view === host.#view }
+
   has_child(host: ComponentHost<unknown>): boolean {
-    return host instanceof ViewHost && this.#view.child_views.includes(host.#view)
+    if (this.#hosted != null) { return this.#hosted.has_child(host) }
+    const child = raw_host(host)
+    return child instanceof ViewHost && this.#view.child_views.includes(child.#view)
   }
 
   #models(name?: string): UIElement[] {
@@ -292,6 +342,7 @@ class ViewHost implements ComponentHost<unknown> {
   }
 
   child_elements(name?: string): HTMLElement[] {
+    if (this.#hosted != null) { return this.#hosted.child_elements(name) }
     const view = this.#view
     if (name == null) {
       return view.child_views.map(child => child.el)
@@ -310,6 +361,7 @@ class ViewHost implements ComponentHost<unknown> {
   }
 
   children_ready(): boolean {
+    if (this.#hosted != null) { return this.#hosted.children_ready() }
     const view = this.#view
     return !view.is_destroyed && view.child_views.length === view.child_models.length
   }
@@ -319,6 +371,7 @@ class ViewHost implements ComponentHost<unknown> {
       return () => {}
     }
     const listener = () => callback()
+    if (this.#hosted != null) { return this.#subscribe(this.#hosted.on_children_change(listener)) }
     const view = this.#view
     if (is_component(view)) {
       const callbacks = view.child_changes ??= new Set()
@@ -341,6 +394,7 @@ class ViewHost implements ComponentHost<unknown> {
   }
 
   render_children(name: string, options: ChildOptions = {}): unknown {
+    if (this.#hosted != null) { return this.#hosted.render_children(name, options) }
     const view = this.#view
     if (!is_component(view)) {
       return undefined

@@ -38,7 +38,7 @@ def build(version, packages, entries, dev=False):
     ], cwd=directory, text=True).strip()
     sources = {
         'react': f'import React from "react"; export default React; export const {{{exports}}} = React',
-        'dom': 'export {flushSync} from "react-dom"',
+        'dom': 'export {createPortal, flushSync} from "react-dom"',
         'client': 'export {createRoot} from "react-dom/client"',
         **entries,
     }
