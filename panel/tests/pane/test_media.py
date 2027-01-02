@@ -82,6 +82,21 @@ def test_video_applies_url_with_format_prefix_in_query():
     url = 'https://www.videoserver.com/watch?v=file.mp4extra'
     assert not Video.applies(url)
 
+
+@pytest.mark.parametrize('pane, asset', [(Audio, 'mp3.mp3'), (Video, 'mp4.mp4')])
+def test_bytesio_media_is_the_same_for_every_view(pane, asset, document, comm):
+    data = (ASSETS / asset).read_bytes()
+    buffer = BytesIO(data)
+    buffer.seek(10)
+
+    shared = pane(buffer)
+    views = [shared, shared, pane(buffer)]
+
+    expected = pane(data).get_root(document, comm=comm).value
+    assert [view.get_root(document, comm=comm).value for view in views] == [expected] * 3
+    assert buffer.tell() == 10
+
+
 @pytest.mark.parametrize('pane, asset, name', [
     (Video, 'mp4.mp4', 'CLIP.MP4'),
     (Audio, 'mp3.mp3', 'VOICE.MP3'),
