@@ -666,3 +666,50 @@ def test_concurrent_jslink_on_shared_source_keeps_all_links():
         for thread in threads:
             thread.join(5)
         assert len(Callback.registry[source]) == n_threads
+
+
+def test_widget_jscallback_multiple_specs(document, comm):
+    widget = TextInput(value='hi')
+    widget.jscallback(value='console.log("value")', visible='console.log("visible")')
+
+    model = widget.get_root(document, comm=comm)
+
+    assert sorted(model.js_property_callbacks) == ['change:value', 'change:visible']
+    assert model.js_property_callbacks['change:value'][-1].code == 'try { console.log("value") } catch(err) { console.log(err) }'
+    assert model.js_property_callbacks['change:visible'][-1].code == 'try { console.log("visible") } catch(err) { console.log(err) }'
+
+
+def test_widget_jslink_multiple_code_specs(document, comm):
+    source, target = TextInput(value='hi'), TextInput()
+    source.jslink(target, code={'value': 'console.log("value")', 'disabled': 'console.log("disabled")'})
+
+    root = Row(source, target).get_root(document, comm=comm)
+    src_model, tgt_model = root.children[0], root.children[1]
+
+    assert sorted(src_model.js_property_callbacks) == ['change:disabled', 'change:value']
+    assert src_model.js_property_callbacks['change:value'][-1].args['target'] is tgt_model
+    assert src_model.js_property_callbacks['change:disabled'][-1].args['target'] is tgt_model
+    assert src_model.js_property_callbacks['change:value'][-1].code == 'try { console.log("value") } catch(err) { console.log(err) }'
+    assert src_model.js_property_callbacks['change:disabled'][-1].code == 'try { console.log("disabled") } catch(err) { console.log(err) }'
+
+
+def test_button_jscallback_event_and_property(document, comm):
+    button = Button(label='Click')
+    button.jscallback(clicks='console.log("clicks")', disabled='console.log("disabled")')
+
+    model = button.get_root(document, comm=comm)
+
+    assert 'button_click' in model.js_event_callbacks
+    assert 'change:disabled' in model.js_property_callbacks
+    assert model.js_event_callbacks['button_click'][-1].code == 'try { console.log("clicks") } catch(err) { console.log(err) }'
+    assert model.js_property_callbacks['change:disabled'][-1].code == 'try { console.log("disabled") } catch(err) { console.log(err) }'
+
+
+def test_jscallback_empty_code_does_not_raise(document, comm):
+    widget = TextInput(value='hi')
+    Callback(widget, code={})
+
+    model = widget.get_root(document, comm=comm)
+
+    assert model.js_property_callbacks == {}
+    assert model.js_event_callbacks == {}
