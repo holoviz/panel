@@ -288,7 +288,7 @@ export class HostRenderer {
       use_mount(children, view, true)
       React.useLayoutEffect(() => {
         const signal = view.model.properties.stylesheets.change
-        const install = () => sheets.install(view.style_root, view.model.root_node != null ? view.content_el : view.el, view.model)
+        const install = () => sheets.install(view.style_root, view.model.root_node != null ? view.content_el : view.el, view.model, null)
         let release = install()
         const update = () => { release(); release = install() }
         signal.connect(update)
@@ -397,7 +397,10 @@ export class HostRenderer {
       }, [entry])
       const bundle = model instanceof ReactiveESM ? model.css_bundle : model instanceof HTML ? html_css : null
       const imported = model instanceof ReactiveESM && model.bundle === "url"
-      React.useLayoutEffect(() => sheets.install(view.style_root, entry.el, model, bundle, imported), [model.stylesheets, bundle, imported])
+      const class_name = model instanceof ReactiveESM ? css_class_name(model.class_name) : `bk-${model.type.replaceAll(".", "-")}`
+      React.useLayoutEffect(() => (
+        sheets.install(view.style_root, entry.el, model, class_name, bundle, imported)
+      ), [model.stylesheets, bundle, imported])
       React.useLayoutEffect(() => {
         style_box(entry.el, entry.styles, model, options, extra)
       }, [
@@ -409,9 +412,7 @@ export class HostRenderer {
         parent.notify()
         entry.notify()
       })
-      const classes = [...model.css_classes]
-      classes.push(model instanceof ReactiveESM ? css_class_name(model.class_name) : `bk-${model.type.replaceAll(".", "-")}`)
-      return {ref: bind, className: classes.join(" "), "data-pn-host": ""}
+      return {ref: bind, className: [...model.css_classes, class_name].join(" "), "data-pn-host": ""}
     }
 
     function Native(props: NodeProps): any {

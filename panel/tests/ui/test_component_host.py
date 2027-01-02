@@ -466,6 +466,29 @@ def test_hosted_preserves_component_styles(page):
     expect(page.locator('[data-pn-host][data-pn-css]')).to_have_count(0)
 
 
+@pytest.mark.parametrize('nesting', [False, True])
+def test_hosted_stylesheet_selects_its_own_class(page, nesting):
+    class OwnClass(HostedBox):
+        _stylesheets = ["""
+        .own-class { display: grid; }
+        .own-class > b, .other { color: rgb(1, 2, 3); }
+        """]
+        _esm = """
+        export function render() {
+          return <><b>bold</b><i className="other">other</i></>
+        }
+        """
+
+    if nesting:
+        page.add_init_script('delete window.CSSScopeRule')
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[OwnClass(), HTML('<b>plain</b>')]))
+    expect(page.locator('.own-class')).to_have_css('display', 'grid')
+    expect(page.get_by_text('bold')).to_have_css('color', 'rgb(1, 2, 3)')
+    expect(page.get_by_text('other', exact=True)).to_have_css('color', 'rgb(1, 2, 3)')
+    expect(page.get_by_text('plain')).not_to_have_css('color', 'rgb(1, 2, 3)')
+
+
 def test_hosted_markup_decorations(page):
     code = Markdown('''```python
 x = 1

@@ -99,12 +99,19 @@ export function style_box(el: HTMLElement, previous: Record<string, string>, mod
   }
 }
 
-function scoped(css: string, selector: string): string {
+// The box is both the host and the container of a component, and a scoped
+// selector does not match the element it is scoped to by itself.
+function own_class(name: string): RegExp {
+  return new RegExp(`\\.${CSS.escape(name)}(?![\\w-])(?=[^{}]*\\{)`, "g")
+}
+
+function scoped(css: string, selector: string, name?: string): string {
   const scope = "CSSScopeRule" in window
   const root = selector === ":host"
   const host = scope ? ":scope" : "&"
   const arg = root ? ":host" : ":is"
-  const body = css.replace(/:host\b(\()?/g, (_, open) => open != null ? `${host}${arg}(` : host)
+  const named = name == null ? css : css.replace(own_class(name), `:is(${host}, :where(${host}) $&)`)
+  const body = named.replace(/:host\b(\()?/g, (_, open) => open != null ? `${host}${arg}(` : host)
   // These rules cannot live inside a style or scope rule.
   const outer: string[] = []
   let inner = body
@@ -133,13 +140,15 @@ export class HostStyles {
 
   constructor(private readonly begin: () => () => void) {}
 
-  install(root: ShadowRoot | HTMLHeadElement, el: HTMLElement, model: LayoutDOM, bundle?: string | null, imported = false): () => void {
+  install(root: ShadowRoot | HTMLHeadElement, el: HTMLElement, model: LayoutDOM, class_name: string | null, bundle?: string | null, imported = false): () => void {
     const keys: (string | StyleSheet)[] = []
     const ids: string[] = []
     const install = (css: string, path?: string) => {
       const url = path == null ? null : new URL(resource_url(path), this.base).href
       const shadow_host = root instanceof ShadowRoot && root.host === el
-      const key = (shadow_host ? "root:" : "child:") + (url ?? css)
+      // Only inline rules, so that components keep sharing imported bundles.
+      const name = !shadow_host && url == null && class_name != null && own_class(class_name).test(css) ? class_name : undefined
+      const key = (shadow_host ? "root:" : `child:${name ?? ""}:`) + (url ?? css)
       let sheet = this.sheets.get(key)
       if (sheet == null) {
         const id = `s${next_sheet++}`
@@ -149,7 +158,7 @@ export class HostStyles {
         this.sheets.set(key, sheet)
         root.append(style)
         if (url == null) {
-          style.textContent = scoped(css, selector)
+          style.textContent = scoped(css, selector, name)
         } else {
           const done = sheet.done = this.begin()
           fetch(url).then(response => {
