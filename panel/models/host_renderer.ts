@@ -55,7 +55,7 @@ function native(model: LayoutDOM): boolean {
 class Children {
   host: Host
   elements = new Map<string, HTMLElement>()
-  // The slots the component was last rendered for, and those it put on the page.
+  // The slots the component was last rendered for, and those it uses.
   committed = new Set<string>()
   placed = new Set<string>()
   listeners = new Set<() => void>()
@@ -79,6 +79,8 @@ class Children {
     const names: string[] = name == null ? model.children : model.children.includes(name) ? [name] : []
     return names.flatMap(key => slots(key, model.data[key]))
   }
+
+  commit(): void { this.committed = new Set(this.list().map(({key}) => key)) }
 
   placement(options: ChildOptions): ChildPlacement {
     const root = this === this.renderer.children && options.root === true
@@ -140,6 +142,7 @@ class Children {
     }
     const nodes = slots.map(slot => {
       if (this.portals == null) { return this.node(slot, options) }
+      this.placed.add(slot.key)
       const portal = this.portal(slot.key)
       if (!is_equal(portal.options, options)) {
         portal.options = options
@@ -159,6 +162,8 @@ class Placement extends Children {
   styles: Record<string, string> = {}
   on_layout?: () => void
   removed = false
+  // Whether a component that renders through portals has chosen its children.
+  settled = false
   readonly subscriptions = new Set<Unsubscribe>()
 
   track(stop: Unsubscribe): Unsubscribe {
@@ -178,8 +183,8 @@ class Placement extends Children {
     super(renderer, model)
     const entry = this
     const root = renderer.view.host
-    const parent = placement.parent == null ? null : subscriber_host(placement.parent, stop => this.track(stop))
-    this.host = {
+    const {parent} = placement
+    const host: Host = {
       parent, shares_style_root: true,
       get root() { return parent?.root ?? this },
       get is_root() { return placement.root && root.is_root },
@@ -198,15 +203,16 @@ class Placement extends Children {
         }
         return placement.parent?.page_el ?? this.content_el
       },
-      on: (event, cb) => this.track(root.on(event, cb)),
+      on: (event, cb) => root.on(event, cb),
       invalidate_layout: () => root.invalidate_layout(),
       has_child: child => this.has_child(child),
       children: name => this.list(name).map(({model}) => handle(model)),
       child_elements: name => this.child_elements(name),
       children_ready: () => this.children_ready(),
-      on_children_change: cb => this.track(this.on_children_change(cb)),
+      on_children_change: cb => this.on_children_change(cb),
       render_children: (name, options) => this.render_children(name, options),
     }
+    this.host = subscriber_host(host, stop => this.track(stop))
   }
 }
 
@@ -292,6 +298,23 @@ export class HostRenderer {
     }
   }
 
+  // Any change to the page may move an island, e.g. one a component makes itself.
+  private readonly moves = new MutationObserver(() => this.restore_moved())
+
+  watch_moves(view: UIElementView, sentinel: HTMLStyleElement): void {
+    if (this.sentinels.size === 0) {
+      for (const el of new Set([this.view.shadow_el, this.view.content_el])) {
+        this.moves.observe(el, {subtree: true, childList: true})
+      }
+    }
+    this.sentinels.set(view, sentinel)
+  }
+
+  unwatch_moves(view: UIElementView): void {
+    this.sentinels.delete(view)
+    if (this.sentinels.size === 0) { this.moves.disconnect() }
+  }
+
   restore_moved(): void {
     for (const [view, sentinel] of this.sentinels) {
       if (!view.el.isConnected || (sentinel.sheet?.cssRules.length ?? 0) > 0) { continue }
@@ -309,7 +332,7 @@ export class HostRenderer {
     children.host = view.host
     const portal = libs.createPortal ?? libs.react_dom?.createPortal
 
-    function use_children(entry: Children): number {
+    function use_children(entry: Children, rendered = true): number {
       const {model} = entry
       const [version, refresh] = React.useReducer((n: number) => n + 1, 0)
       React.useLayoutEffect(() => {
@@ -331,7 +354,7 @@ export class HostRenderer {
           entry.finish_update()
           entry.finish_update = undefined
         }
-        entry.committed = new Set(entry.list().map(({key}) => key))
+        if (rendered && (!(entry instanceof Placement) || entry.portals == null || entry.settled)) { entry.commit() }
         entry.notify()
       })
       React.useLayoutEffect(() => renderer.restore_moved(), [version])
@@ -410,7 +433,7 @@ export class HostRenderer {
           view._child_rendered.set(child, true)
           size()
           mark(sentinel, child)
-          renderer.sentinels.set(child, sentinel)
+          renderer.watch_moves(child, sentinel)
           parent.notify()
           await child.ready
         }).catch(error => console.error(error)).finally(done)
@@ -421,7 +444,7 @@ export class HostRenderer {
           resize.current = null
           renderer.layout_callbacks.delete(size)
           renderer.islands.delete(island)
-          renderer.sentinels.delete(island)
+          renderer.unwatch_moves(island)
           parent.elements.delete(slot)
           view.observe_island(island, false)
           if (!island.is_destroyed) { island.remove() }
@@ -439,10 +462,16 @@ export class HostRenderer {
         const done = renderer.begin()
         target.clear()
         el.replaceChildren()
+        entry.settled = false
+        entry.committed.clear()
+        entry.placed.clear()
         void Promise.resolve().then(() => render({model: host.model, host, el, data: model.data})).then(out => {
           if (!active || entry.finish_update != null) { return }
           if (out instanceof Element) { el.replaceChildren(out) }
           renderer.restore_moved()
+          entry.settled = true
+          entry.commit()
+          entry.notify()
           target.call("after_render")
           target.call("mounted")
           target.call("after_layout")
@@ -457,7 +486,10 @@ export class HostRenderer {
       React.useLayoutEffect(() => {
         const live = new Set(slots.map(slot => slot.key))
         for (const key of entry.portals!.keys()) {
-          if (!live.has(key)) { entry.portals!.delete(key) }
+          if (!live.has(key)) {
+            entry.portals!.delete(key)
+            entry.placed.delete(key)
+          }
         }
       })
       const children = slots.map(slot => {
@@ -609,9 +641,9 @@ export class HostRenderer {
           new Proxy(target, {get: model_getter, set: model_setter})})
         return [entry, target]
       }, [model])
-      const version = use_children(entry)
-      const attrs = use_box(entry, props)
       const [mounted, mount] = React.useState(false)
+      const version = use_children(entry, mounted)
+      const attrs = use_box(entry, props)
       use_mount(entry, target, mounted && entry.portals == null)
       React.useLayoutEffect(() => {
         model._event_views.add(target)
@@ -647,6 +679,7 @@ export class HostRenderer {
       const {model, parent, slot} = props
       const [, refresh] = React.useReducer((n: number) => n + 1, 0)
       React.useLayoutEffect(() => {
+        if (parent.portals != null) { return }
         parent.placed.add(slot)
         return () => parent.placed.delete(slot)
       }, [])

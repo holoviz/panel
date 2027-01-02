@@ -158,13 +158,18 @@ export function release_subscriptions(view: LayoutDOMView): void {
 
 const unscoped = new WeakMap<object, ComponentHost<unknown>>()
 
+function raw_host<T extends ComponentHost<unknown> | null>(host: T): T {
+  return host == null ? host : (unscoped.get(host) ?? host) as T
+}
+
 export function same_host(a: ComponentHost<unknown> | null, b: ComponentHost<unknown> | null): boolean {
-  const raw = (host: ComponentHost<unknown> | null) => host == null ? null : unscoped.get(host) ?? host
-  return raw(a) === raw(b)
+  return raw_host(a) === raw_host(b)
 }
 
 // Lets a component use another one's host, with subscriptions of its own.
-export function subscriber_host(host: ComponentHost<unknown>, track: (stop: Unsubscribe) => Unsubscribe): ComponentHost<unknown> {
+export function subscriber_host(shared: ComponentHost<unknown>, track: (stop: Unsubscribe) => Unsubscribe): ComponentHost<unknown> {
+  // Going through another component's proxy would end these subscriptions with its own.
+  const host = raw_host(shared)
   const related = new Map<unknown, ComponentHost<unknown>>()
   const proxy = new Proxy(host, {
     get(target, name) {
@@ -312,7 +317,8 @@ class ViewHost implements ComponentHost<unknown> {
 
   has_child(host: ComponentHost<unknown>): boolean {
     if (this.#hosted != null) { return this.#hosted.has_child(host) }
-    return host instanceof ViewHost && this.#view.child_views.includes(host.#view)
+    const child = raw_host(host)
+    return child instanceof ViewHost && this.#view.child_views.includes(child.#view)
   }
 
   #models(name?: string): UIElement[] {

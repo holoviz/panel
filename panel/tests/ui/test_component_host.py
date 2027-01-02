@@ -762,6 +762,189 @@ def test_hosted_mount_ignores_children_it_does_not_render(page):
     expect(page.get_by_text('hidden')).to_have_count(0)
 
 
+def test_hosted_stylesheet_escapes_and_layers(page):
+    styles = r"""@layer low, high;
+    @layer high { b { color: rgb(0, 0, 255) } } @layer low { b { color: rgb(255, 0, 0) } }
+    .after\:content-\[\"\*\"\]::after{--content:"*";content:var(--content)}.font-\[\'A\'\]{font-family:'A'}
+    :host{outline:2px solid red}@media all{@keyframes escaped{to{top:7px}}}i::after{content:"i"}
+    b{position:relative;animation:escaped 1ms forwards}
+    .a\{b\;c{opacity:0.5}b{border-top:4px solid red}"""
+    styles = styles.replace('\n', ' ')
+    html = """<b class="after:content-[&quot;*&quot;]">styled</b><i class="a{b;c">escaped</i>"""
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[HTML(html, stylesheets=[styles]), HTML('<b>neighbour</b>')]))
+    styled = page.get_by_text('styled')
+    expect(styled).to_have_css('color', 'rgb(0, 0, 255)')
+    expect(styled).to_have_css('border-top-width', '4px')
+    expect(styled).to_have_css('top', '7px')
+    expect(page.locator('[data-pn-host]', has=styled).last).to_have_css('outline-width', '2px')
+    assert styled.evaluate("el => getComputedStyle(el, '::after').content") == '"*"'
+    expect(page.get_by_text('escaped')).to_have_css('opacity', '0.5')
+    expect(page.get_by_text('neighbour')).to_have_css('border-top-width', '0px')
+
+
+def test_hosted_import_conditions(page):
+    sheets = {
+        'main': """
+          @import /* first */ "base.css" /* lowest */ layer(base);
+          @import url("grid.css") supports(display: grid) screen;
+          @import "unknown.css" supports(display: unknown);
+          @import "blocked.css" screen;
+          b { border-top-width: 2px }
+          b::before { content: "url(x.png)" }
+        """,
+        'base': 'b { border: 8px solid red; outline: 3px solid red }',
+        'grid': 'b { position: relative; top: 5px }',
+        'unknown': 'b { position: absolute }',
+        'blocked': '@import "first.css"; @import "second.css";',
+        'first': 'b { opacity: 0.1; z-index: 3 }',
+        'second': 'b { opacity: 0.5 }',
+    }
+
+    def fulfill(route):
+        name = route.request.url.rsplit('/', 1)[1][:-4]
+        # Like a server that does not allow its sheets to be read
+        if name in ('first', 'second') and route.request.resource_type != 'stylesheet':
+            route.abort()
+        else:
+            route.fulfill(body=sheets[name], content_type='text/css')
+
+    page.route('**/theme/*.css', fulfill)
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[
+            HTML('<b>styled</b>', stylesheets=['/theme/main.css']), HTML('<b>neighbour</b>'),
+        ]))
+    styled, neighbour = page.get_by_text('styled'), page.get_by_text('neighbour')
+    expect(styled).to_have_css('top', '5px')
+    expect(styled).to_have_css('position', 'relative')
+    expect(styled).to_have_css('border-top-width', '2px')
+    expect(styled).to_have_css('outline-width', '3px')
+    expect(styled).to_have_css('opacity', '0.5')
+    expect(styled).to_have_css('z-index', '3')
+    assert styled.evaluate("el => getComputedStyle(el, '::before').content") == '"url(x.png)"'
+    expect(neighbour).to_have_css('outline-style', 'none')
+    expect(neighbour).to_have_css('position', 'static')
+
+
+def test_hosted_child_keeps_subscriptions_when_its_parent_renders_again(page):
+    class Parent(JSComponent):
+        items = Children()
+        _constants = {'hostable': True}
+        _esm = """
+        export function render({host}) {
+          const el = document.createElement('section')
+          el.append(...host.render_children('items'))
+          return el
+        }
+        """
+
+    class Watcher(JSComponent):
+        _constants = {'hostable': True}
+        _esm = """
+        export function render({host}) {
+          const el = document.createElement('p')
+          const {parent, root} = host
+          el.textContent = [
+            parent.has_child(host), parent.parent.has_child(parent), root.has_child(parent.parent), root.has_child(host),
+          ].join()
+          const count = name => () => { el.dataset[name] = Number(el.dataset[name] ?? 0) + 1 }
+          parent.on_children_change(count('siblings'))
+          root.on('connection_lost', count('lost'))
+          return el
+        }
+        """
+
+    parent = Parent(items=[Watcher()])
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[HostedBox(items=[parent])]))
+    watcher = page.locator('p')
+    expect(watcher).to_have_text('true,true,true,false')
+    parent.items = [*parent.items, HTML('sibling')]
+    expect(page.get_by_text('sibling')).to_be_visible()
+    expect(watcher).to_have_attribute('data-siblings', '1')
+    _lose_connection(page)
+    expect(watcher).to_have_attribute('data-lost', '1')
+
+
+@pytest.mark.parametrize('owner', ['layout', 'state'])
+def test_hosted_island_keeps_injected_styles_wherever_it_is_moved(page, owner):
+    class Injected(ReactComponent):
+        _esm = """
+        export function render({view}) {
+          const ref = React.useRef(null)
+          React.useEffect(() => {
+            const inject = () => {
+              if (ref.current.sheet.cssRules.length === 0) ref.current.sheet.insertRule('b { border: 5px solid red }')
+            }
+            inject()
+            view.on_force_update(inject)
+          }, [])
+          return <><style ref={ref}/><b>injected</b></>
+        }
+        """
+
+    class Reversible(HostedBox):
+        _esm = """
+        export function render({model}) {
+          const [reversed, setReversed] = React.useState(false)
+          const items = model.render_children('items')
+          return <><button onClick={() => setReversed(true)}>reverse</button>{reversed ? [...items].reverse() : items}</>
+        }
+        """
+
+    items = [Injected(), HTML('other')]
+    box = Row(*items) if owner == 'layout' else Reversible(items=items)
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[box]))
+    injected = page.get_by_text('injected')
+    expect(injected).to_have_css('border-top-width', '5px')
+    if owner == 'layout':
+        box.objects = items[::-1]
+    else:
+        page.get_by_role('button').click()
+    wait_until(lambda: injected.bounding_box()['x'] + injected.bounding_box()['y'] > 0 and page.evaluate("""() => {
+      const text = [...Bokeh.index.roots[0].shadow_el.querySelectorAll('[data-pn-host], .child-wrapper')]
+      const island = text.findIndex(el => el.classList.contains('child-wrapper'))
+      return island > text.findIndex(el => el.textContent === 'other')
+    }"""), page)
+    expect(injected).to_have_css('border-top-width', '5px')
+
+
+def test_hosted_script_is_ready_without_children_it_omits(page):
+    class First(JSComponent):
+        items = Children()
+        selected = Child()
+        _constants = {'hostable': True}
+        _esm = """
+        export function render({model, host}) {
+          const el = document.createElement('div')
+          el.append(host.render_children('selected'))
+          model.on('mounted', () => { host.host_el.dataset.ready = host.children_ready() })
+          return el
+        }
+        """
+
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[First(selected=HTML('shown'), items=[Counter()])]))
+    expect(page.get_by_text('shown')).to_be_visible()
+    expect(page.locator('.first')).to_have_attribute('data-ready', 'true')
+
+
+def test_hosted_children_are_not_ready_before_they_render(page):
+    class Eager(HostedBox):
+        _esm = """
+        export function render({model, host}) {
+          window.ready = [...window.ready ?? [], [host.children_ready(), host.child_elements().length]]
+          return <>{model.render_children('items')}</>
+        }
+        """
+
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[Eager(items=[HTML('child')])]))
+    expect(page.get_by_text('child')).to_be_visible()
+    assert page.evaluate('window.ready[0]') == [False, 0]
+
+
 def test_hosted_script_updates_child_options(page):
     class Manual(JSComponent):
         items = Children()

@@ -103,11 +103,11 @@ export function style_box(el: HTMLElement, previous: Record<string, string>, mod
   return changed
 }
 
-// Strings, unquoted URLs and comments may hold anything that looks like CSS, so
-// they are replaced by an index while the rest is rewritten.
+// Strings, escapes, unquoted URLs and comments may hold anything that looks like
+// CSS, so they are replaced by an index while the rest is rewritten.
 function mask(css: string): [string, string[]] {
   const tokens: string[] = []
-  const masked = css.replace(/\/\*[^]*?(?:\*\/|$)|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|url\(\s*[^"'\s)][^)]*\)/gi, token => (
+  const masked = css.replace(/\/\*[^]*?(?:\*\/|$)|\\[^]|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|url\(\s*[^"'\s)](?:\\[^]|[^)\\])*\)/gi, token => (
     token.startsWith("/*") ? "/**/" : `"${tokens.push(token) - 1}"`
   ))
   return [masked, tokens]
@@ -126,7 +126,9 @@ const GLOBAL_RULE = /^@(font-face|(?:-webkit-)?keyframes|property|font-feature-v
 
 // Takes masked CSS apart into its top-level rules, and the rules that have to
 // stay global, each wrapped in the conditions it was nested in.
-function split_rules(css: string): {outer: string[], rules: string[]} {
+function split_rules(css: string): {layers: string[], imports: string[], outer: string[], rules: string[]} {
+  const layers: string[] = []
+  const imports: string[] = []
   const outer: string[] = []
   const rules: string[] = []
   const preludes: string[] = []
@@ -152,8 +154,10 @@ function split_rules(css: string): {outer: string[], rules: string[]} {
     }
     const text = css.slice(start, i + 1)
     start = i + 1
-    if (preludes.length === 0 && char === ";" && /^(?:\s|\/\*\*\/)*@(import|charset|namespace)\b/i.test(text)) {
-      if (/@import/i.test(text)) { outer.unshift(text) }
+    const statement = preludes.length === 0 && char === ";" ? /^(?:\s|\/\*\*\/)*@(import|charset|namespace|layer)\b/i.exec(text) : null
+    if (statement != null) {
+      const name = statement[1].toLowerCase()
+      if (name === "import") { imports.push(text) } else if (name === "layer") { layers.push(text) }
       continue
     }
     rule += text
@@ -162,18 +166,18 @@ function split_rules(css: string): {outer: string[], rules: string[]} {
       rule = ""
     }
   }
-  return {outer, rules: [...rules, rule + css.slice(start)]}
+  return {layers, imports, outer, rules: [...rules, rule + css.slice(start)]}
 }
 
 // The box is both the host and the container of a component, and a scoped
 // selector does not match the element it is scoped to by itself.
 function own_class(name: string): RegExp {
-  return new RegExp(`\\.${CSS.escape(name)}(?![\\w-]|:where\\(:not\\()(?=[^{}]*\\{)`, "g")
+  return new RegExp(`\\.${CSS.escape(name)}(?![\\w"-]|:where\\(:not\\()(?=[^{};]*\\{)`, "g")
 }
 
 // Outside a hosted tree that class sits inside the host, so :host(.name) skips it.
 function host_classes(selector: string): string {
-  return selector.replace(/\.(-?[_a-zA-Z][\w-]*)/g, '$&:where(:not([data-pn-class="$1"]))')
+  return selector.replace(/\.(-?[_a-zA-Z][\w-]*)(?![\w"-])/g, '$&:where(:not([data-pn-class="$1"]))')
 }
 
 function scoped(css: string, selector: string, name?: string, layer = false): string {
@@ -189,60 +193,92 @@ function scoped(css: string, selector: string, name?: string, layer = false): st
     })
     return name == null ? hosted : hosted.replace(own_class(name), `:is(${host}, :where(${host}) $&)`)
   }
-  const {outer, rules} = split_rules(masked)
+  const {layers, imports, outer, rules} = split_rules(masked)
   const prefix = scope ? `@scope (${selector}) to ([data-pn-host], .child-wrapper)` : selector
   const wrap = (rules: string[]) => `${prefix} { ${rules.map(rewrite).join("")} }`
   // Bokeh's own rules for the host of the root are not in a layer.
   const unlayered = layer ? rules.filter(rule => root && /:host(?![\w-])/.test(rule)) : rules
   const layered = layer ? rules.filter(rule => !unlayered.includes(rule)) : []
   return unmask([
+    ...layer ? [] : layers,
+    ...imports,
     ...outer,
-    ...layered.length > 0 ? [`@layer pn-bundle { ${wrap(layered)} }`] : [],
+    ...layered.length > 0 ? [`@layer pn-bundle { ${layers.join("")} ${wrap(layered)} }`] : [],
     ...unlayered.length > 0 ? [wrap(unlayered)] : [],
   ].join("\n"), tokens)
 }
 
-async function fetch_css(url: string): Promise<string> {
+async function fetch_css(url: string): Promise<{css: string, base: string}> {
   const response = await fetch(url)
   if (!response.ok) { throw new Error(response.statusText) }
-  return absolute_urls(await response.text(), url)
+  const base = response.url !== "" ? response.url : url
+  return {css: absolute_urls(await response.text(), base), base}
 }
 
 function absolute_urls(css: string, base: string): string {
-  return css.replace(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^()'"\s]+))\s*\)/gi, (match, double, single, bare) => {
-    const path = double ?? single ?? bare
-    if (/^(?:#|[a-z][a-z0-9+.-]*:|\/\/)/i.test(path) || !URL.canParse(path, base)) { return match }
-    return `url("${new URL(path, base).href}")`
-  })
+  const absolute = (path: string) => (
+    /^(?:#|[a-z][a-z0-9+.-]*:|\/\/)/i.test(path) || !URL.canParse(path, base) ? path : new URL(path, base).href
+  )
+  const [masked, tokens] = mask(css)
+  for (const [, index] of masked.matchAll(/url\(\s*"(\d+)"\s*\)/gi)) {
+    tokens[Number(index)] = `"${absolute(tokens[Number(index)].slice(1, -1))}"`
+  }
+  return unmask(masked, tokens.map(token => {
+    if (!/^url\(/i.test(token)) { return token }
+    const path = token.slice(4, -1).trim()
+    const url = absolute(path)
+    return url === path ? token : `url("${url}")`
+  }))
 }
 
-// Imported rules can only be scoped once they are part of the sheet.
+type Conditions = {layer?: string, supports?: string, media: string}
+
+// Parses masked CSS, e.g. layer(base) supports(display: grid) screen.
+function import_conditions(css: string): Conditions {
+  const [, layer, supports, media] = /^(layer(?:\([^)]*\))?(?![\w-]))?\s*(?:supports\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\))?\s*([^]*)$/i.exec(css)!
+  return {layer: layer?.replace(/^layer\(?|\)$/gi, ""), supports, media: media.trim()}
+}
+
+function conditional(css: string, {layer, supports, media}: Conditions): string {
+  if (layer != null) { css = `@layer ${layer} { ${css} }` }
+  if (supports != null) { css = `@supports (${supports}) { ${css} }` }
+  return media === "" ? css : `@media ${media} { ${css} }`
+}
+
+// Imported rules can only be scoped once they are part of the sheet. Those that
+// cannot be read stay an import, which has to come before any other rule.
 async function inline_imports(css: string, base: string, seen: string[] = []): Promise<string> {
-  const [masked, tokens] = mask(css)
-  const parts: (string | Promise<string>)[] = []
-  let end = 0
-  for (const match of masked.matchAll(/@import\s+(?:url\(\s*)?"(\d+)"\s*\)?([^;]*)(?:;|$)/gi)) {
-    const path = tokens[Number(match[1])].replace(/^url\(\s*|\s*\)$/gi, "").replace(/^["']|["']$/g, "")
-    const media = match[2].trim()
-    parts.push(unmask(masked.slice(end, match.index), tokens))
-    end = match.index + match[0].length
-    if (!URL.canParse(path, base)) { continue }
-    const url = new URL(path, base).href
-    const global = `@import url("${url}") ${unmask(media, tokens)};`
-    if (/^(layer|supports)\b/i.test(media)) {
-      parts.push(global)
-    } else if (!seen.includes(url)) {
-      parts.push(fetch_css(url).then(text => inline_imports(text, url, [...seen, url])).then(
-        text => media === "" ? text : `@media ${unmask(media, tokens)} { ${text} }`,
-        error => {
-          console.warn(`Could not inline stylesheet ${url}`, error)
-          return global
-        },
-      ))
+  const load = async (css: string, base: string, seen: string[]): Promise<{imports: string[], css: string}> => {
+    const [masked, tokens] = mask(css)
+    const parts: Promise<{imports: string[], css: string}>[] = []
+    const rest = masked.replace(/@import(?:\s|\/\*\*\/)*(?:url\(\s*)?"(\d+)"\s*\)?([^;]*)(?:;|$)/gi, (_, index, suffix) => {
+      const path = tokens[Number(index)].replace(/^url\(\s*|\s*\)$/gi, "").replace(/^["']|["']$/g, "")
+      if (!URL.canParse(path, base)) { return "" }
+      const url = new URL(path, base).href
+      if (seen.includes(url)) { return "" }
+      const query = suffix.replaceAll("/**/", " ").trim()
+      const suffixed = (target: string) => `@import url("${target}") ${unmask(query, tokens)};`
+      parts.push(fetch_css(url).then(async ({css, base}) => {
+        const inner = await load(css, base, [...seen, url])
+        return {
+          // Conditions do not nest in an import, except through another sheet.
+          imports: query === "" ? inner.imports : inner.imports.map(text => suffixed(`data:text/css,${encodeURIComponent(text)}`)),
+          css: unmask(conditional("\0", import_conditions(query)), tokens).replace("\0", () => inner.css),
+        }
+      }).catch(error => {
+        console.warn(`Could not inline stylesheet ${url}`, error)
+        return {imports: [suffixed(url)], css: ""}
+      }))
+      return ""
+    })
+    const loaded = await Promise.all(parts)
+    return {
+      imports: loaded.flatMap(({imports}) => imports),
+      css: [...loaded.map(({css}) => css), unmask(rest, tokens)].join("\n"),
     }
   }
-  parts.push(unmask(masked.slice(end), tokens))
-  return (await Promise.all(parts)).join("\n")
+  const {imports, css: inlined} = await load(css, base, seen)
+  return [...imports, inlined].join("\n")
 }
 
 // Bokeh caches one global DOM sheet per model, even across host roots.
@@ -280,7 +316,7 @@ export class HostStyles {
           style.textContent = scoped(css, selector, name, layer)
         } else {
           const done = sheet.done = this.begin()
-          const text = url == null ? inline_imports(css, this.base) : fetch_css(url).then(text => inline_imports(text, url, [url]))
+          const text = url == null ? inline_imports(css, this.base) : fetch_css(url).then(({css, base}) => inline_imports(css, base, [url]))
           text.then(text => {
             style.textContent = scoped(text, selector, name, layer)
           }).catch(error => console.warn(`Could not load stylesheet ${url}`, error)).finally(done)
