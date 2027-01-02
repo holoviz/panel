@@ -78,58 +78,48 @@ function find_group(key: any, value: string, records: any[]): any {
   return null
 }
 
-function summarize(grouped: any[], columns: any[], aggregators: any[], depth: number = 0): any {
-  const summary: any = {}
-  if (grouped.length == 0) {
-    return summary
-  }
-  // depth level 0 is the root, finish here
-  let aggs = ""
-  if (depth > 0) {
-    aggs = aggregators[depth-1]
-  }
+function is_missing(value: any): boolean {
+  return value == null || Number.isNaN(value)
+}
 
-  for (const group of grouped) {
-    const subsummary = summarize(group._children, columns, aggregators, depth+1)
-    for (const col in subsummary) {
-      if (isArray(subsummary[col])) {
-        group[col] = sum(subsummary[col] as number[]) / subsummary[col].length
-      } else {
-        group[col] = subsummary[col]
-      }
-    }
+function aggregate(values: any[], agg: string): any {
+  const present = values.filter((value) => !is_missing(value))
+  if (present.length == 0) {
+    return values[0]
+  }
+  switch (agg) {
+    case "min": return present.reduce((a, b) => b < a ? b : a)
+    case "max": return present.reduce((a, b) => b > a ? b : a)
+    case "sum": return present.reduce((a, b) => a + b)
+    case "mean": return sum(present) / present.length
+    default: return undefined
+  }
+}
 
-    for (const column of columns.slice(1)) {
-      // if no aggregation method provided for an index level,
-      // or a specific column of an index level, do not aggregate data
-      let agg: string = ""
-      if (typeof aggs === "string") {
-        agg = aggs
-      } else if (column.field in aggs) {
-        agg = aggs[column.field]
-      }
-      const val = group[column.field]
-      if (column.field in summary) {
-        const old_val = summary[column.field]
-        if (agg === "min") {
-          summary[column.field] = (val < old_val) ? val : old_val
-        } else if (agg === "max") {
-          summary[column.field] = (val > old_val) ? val : old_val
-        } else if (agg === "sum") {
-          summary[column.field] = val + old_val
-        } else if (agg === "mean") {
-          if (isArray(summary[column.field])) {
-            summary[column.field].push(val)
-          } else {
-            summary[column.field] = [old_val, val]
-          }
-        }
-      } else if (agg) {
-        summary[column.field] = val
-      }
+/**
+ * Fills in the aggregated value of a column on a group and its subgroups.
+ *
+ * Returns the values the parent group should aggregate. Nested means pass
+ * their rows on, since a mean of means is off when group sizes differ, and
+ * so do levels without an aggregator, which are left blank themselves.
+ */
+function summarize(group: any, field: string, aggregators: any[], parent_agg: string = ""): any[] {
+  if (group._children.length == 0) {
+    return [group[field]]
+  }
+  const [level_agg, ...child_aggs] = aggregators
+  const agg: string = (isString(level_agg) ? level_agg : level_agg[field]) ?? ""
+  const values: any[] = []
+  for (const child of group._children) {
+    for (const value of summarize(child, field, child_aggs, agg === "" ? parent_agg : agg)) {
+      values.push(value)
     }
   }
-  return summary
+  if (agg === "") {
+    return values
+  }
+  group[field] = aggregate(values, agg)
+  return agg === "mean" && parent_agg === "mean" ? values : [group[field]]
 }
 
 function group_data(records: any[], columns: any[], indexes: string[], aggregators: any): any[] {
@@ -175,7 +165,11 @@ function group_data(records: any[], columns: any[], indexes: string[], aggregato
       aggs.push("")
     }
   }
-  summarize(grouped, columns, aggs)
+  for (const column of columns.slice(1)) {
+    for (const group of grouped) {
+      summarize(group, column.field, aggs)
+    }
+  }
   return grouped
 }
 

@@ -322,7 +322,8 @@ class BaseTable(ReactiveData, Widget):
         include 'min', 'max', 'mean' and 'sum'). If separate
         aggregators for different columns are required the dictionary
         may be nested as `{index_name: {column_name: aggregator}}`. Group
-        rows of index levels without an aggregator are left blank.""")
+        rows of index levels without an aggregator are left blank.
+        Missing values are ignored.""")
 
     editables = param.Dict(default={}, nested_refs=True, doc="""
         Allows to edit table's contents for a particular column.""")
