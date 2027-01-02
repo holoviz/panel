@@ -46,6 +46,17 @@ def test_player_loop_policy_with_no_loop_options(document, comm):
     assert player.visible_loop_options == []
 
 
+def test_player_value_defaults_within_negative_range():
+    player = Player(start=-10, end=-5)
+    assert player.value == -10
+    assert player.value_throttled == -10
+
+    # A range containing the default value keeps it.
+    assert Player(start=-5, end=5).value == 0
+    assert Player(start=5, end=10).value == 5
+    assert Player(start=-10, end=-5, value=-7).value == -7
+
+
 def test_player_embed_state_includes_end(document, comm):
     player = Player(start=0, end=3)
     model = player.get_root(document, comm=comm)
