@@ -216,7 +216,7 @@ class _ESMSubscriptions:
         self.doc = doc
         self.root = root
         self.comm = comm
-        self.groups = defaultdict(list)
+        self.groups: defaultdict[tuple[str, ...], list[tuple[t.Any, ...]]] = defaultdict(list)
 
     def add(self, component, model, data, properties):
         # Unshadow the non-data descriptors until the batch is registered.

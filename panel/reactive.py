@@ -509,7 +509,8 @@ class Syncable(Renderable):
                 if pending := self._events.get(doc):
                     self._python_changed.setdefault(ref, set()).update(pending)
 
-        targets = {}
+        targets: dict[str, tuple[Model, t.Any, dict | None, Callable[..., None]]] = {}
+        callback: Callable[..., None]
         for p in properties:
             if isinstance(p, tuple):
                 _, p = p
