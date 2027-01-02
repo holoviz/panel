@@ -321,7 +321,7 @@ def get_dist_path(cdn: bool | t.Literal['auto'] = 'auto') -> str:
 def is_cdn_url(url: str) -> bool:
     return isurl(url) and url.startswith(CDN_DIST)
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=128)
 def _inline_bundle_file(path: Path, mime: str, mtime_ns: int) -> str:
     return f'data:{mime};base64,{base64.b64encode(path.read_bytes()).decode("ascii")}'
 
