@@ -400,6 +400,38 @@ async def test_pass_bind_async_generator_by_reference():
     await asyncio.sleep(0.01)
     assert text_input.width == 111
 
+async def test_pass_bind_async_func_by_reference_updates_on_change():
+    slider = IntSlider(value=3, start=1, end=10)
+
+    async def make_refs(n):
+        return {"object": "*" * n}
+
+    md = Markdown(refs=bind(make_refs, slider))
+    await asyncio.sleep(0.05)
+    assert md.object == "***"
+
+    # The watcher must schedule the async resolution: before, the first change
+    # called the sync callback and raised "'coroutine' object is not iterable".
+    slider.value = 5
+    await asyncio.sleep(0.05)
+    assert md.object == "*****"
+
+
+async def test_pass_bind_async_generator_by_reference_updates_on_change():
+    slider = IntSlider(value=2, start=1, end=10)
+
+    async def make_refs(n):
+        yield {"object": "#" * n}
+
+    md = Markdown(refs=bind(make_refs, slider))
+    await asyncio.sleep(0.05)
+    assert md.object == "##"
+
+    slider.value = 4
+    await asyncio.sleep(0.05)
+    assert md.object == "####"
+
+
 async def test_pass_bind_multi_async_generator_by_reference():
     int_input = IntInput(start=0, end=400, value=42)
 
