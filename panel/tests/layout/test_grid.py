@@ -470,6 +470,19 @@ def test_gridbox_zero_nrows_or_ncols(document, comm, kwargs, expected):
     assert [child[1:] for child in model.children] == expected
 
 
+def test_gridbox_keeps_equal_classes_on_scroll_and_css_classes_update(document, comm):
+    children = [Div(sizing_mode='stretch_both') for _ in range(4)]
+    grid_box = GridBox(*children, ncols=2, scroll=True)
+    model = grid_box.get_root(document, comm=comm)
+    assert model.css_classes == ['equal-width', 'equal-height', 'scrollable']
+
+    grid_box.css_classes = ['foo']
+    assert model.css_classes == ['equal-width', 'equal-height', 'foo', 'scrollable']
+
+    grid_box.scroll = False
+    assert model.css_classes == ['equal-width', 'equal-height', 'foo']
+
+
 def test_gridspec_fixed_ncols():
     grid = GridSpec(ncols=3)
     for index in range(5):

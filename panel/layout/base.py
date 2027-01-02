@@ -46,6 +46,22 @@ _SCROLL_MAPPING = {
     'y': 'scroll-vertical',
 }
 
+
+def _scroll_css_classes(layout: ListPanel | NamedListPanel, params: dict[str, t.Any]) -> list[str]:
+    # Either parameter may change alone, so the other one is read from the layout.
+    css_classes = params.get('css_classes', layout.css_classes)
+    scroll = params.get('scroll', layout.scroll)
+    if not scroll:
+        return css_classes
+    if scroll in _SCROLL_MAPPING:
+        scroll_class = _SCROLL_MAPPING[scroll]
+    elif layout._direction:
+        scroll_class = f'scrollable-{layout._direction}'
+    else:
+        scroll_class = 'scrollable'
+    return css_classes + [scroll_class]
+
+
 _batch = threading.local()
 
 _row = namedtuple("row", ["children"]) # type: ignore
@@ -1059,15 +1075,8 @@ class ListPanel(ListLike, Panel):
         )
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
-        if (scroll := params.get('scroll')):
-            css_classes = params.get('css_classes', self.css_classes)
-            if scroll in _SCROLL_MAPPING:
-                scroll_class = _SCROLL_MAPPING[scroll]
-            elif self._direction:
-                scroll_class = f'scrollable-{self._direction}'
-            else:
-                scroll_class = 'scrollable'
-            params['css_classes'] = css_classes + [scroll_class]
+        if 'scroll' in params or 'css_classes' in params:
+            params['css_classes'] = _scroll_css_classes(self, params)
         return super()._process_param_change(params)
 
     def _cleanup(self, root: Model | None = None) -> None:
@@ -1107,15 +1116,8 @@ class NamedListPanel(NamedListLike, Panel):
     __abstract = True
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
-        if (scroll := params.get('scroll')):
-            css_classes = params.get('css_classes', self.css_classes)
-            if scroll in _SCROLL_MAPPING:
-                scroll_class = _SCROLL_MAPPING[scroll]
-            elif self._direction:
-                scroll_class = f'scrollable-{self._direction}'
-            else:
-                scroll_class = 'scrollable'
-            params['css_classes'] = css_classes + [scroll_class]
+        if 'scroll' in params or 'css_classes' in params:
+            params['css_classes'] = _scroll_css_classes(self, params)
         return super()._process_param_change(params)
 
     def _cleanup(self, root: Model | None = None) -> None:

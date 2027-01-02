@@ -17,7 +17,8 @@ import panel.layout.base as layout_base
 from panel.chat import ChatInterface
 from panel.config import config
 from panel.layout import (
-    Accordion, Card, Column, FlexBox, FloatPanel, Row, Spacer, Tabs, WidgetBox,
+    Accordion, Card, Column, FlexBox, FloatPanel, GridBox, Row, Spacer, Tabs,
+    WidgetBox,
 )
 from panel.layout.base import ListPanel, NamedListPanel
 from panel.pane import Bokeh, Markdown
@@ -634,6 +635,32 @@ def test_column_scroll_params_sets_scroll(scroll_param, document, comm):
     col = Column(**params)
     assert getattr(col, scroll_param)
     assert col.scroll
+
+@pytest.mark.parametrize('layout, scroll_class', [
+    (Accordion, 'scrollable-vertical'),
+    (Card, 'scrollable-vertical'),
+    (Column, 'scrollable-vertical'),
+    (GridBox, 'scrollable'),
+    (Row, 'scrollable-horizontal'),
+    (Tabs, 'scrollable'),
+])
+def test_layout_scroll_and_css_classes_update(layout, scroll_class, document, comm):
+    obj = layout('A', 'B', scroll=True, css_classes=['foo'])
+    model = obj.get_root(document, comm)
+    assert model.css_classes == ['foo', scroll_class]
+
+    obj.css_classes = ['bar']
+    assert model.css_classes == ['bar', scroll_class]
+
+    obj.scroll = False
+    assert model.css_classes == ['bar']
+
+    obj.css_classes = ['baz']
+    assert model.css_classes == ['baz']
+
+    obj.param.update(scroll='x', css_classes=['foo'])
+    assert model.css_classes == ['foo', 'scroll-horizontal']
+    assert obj.css_classes == ['foo']
 
 @pytest.mark.parametrize('layout', [Row, Column, FlexBox])
 def test_pass_objects_ref(document, comm, layout):
