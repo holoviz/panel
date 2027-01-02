@@ -3,7 +3,7 @@ import {Column} from "@bokehjs/models/layouts/column"
 import {Row} from "@bokehjs/models/layouts/row"
 import {build_view} from "@bokehjs/core/build_views"
 import {is_equal} from "@bokehjs/core/util/eq"
-import {InlineStyleSheet} from "@bokehjs/models/dom/stylesheets"
+import {InlineStyleSheet, StyleSheet} from "@bokehjs/models/dom/stylesheets"
 import type {LayoutDOM} from "@bokehjs/models/layouts/layout_dom"
 import type {UIElementView} from "@bokehjs/models/ui/ui_element"
 
@@ -11,11 +11,11 @@ import {Column as PanelColumn, SCROLL_CLASSES} from "./column"
 import html_css from "styles/models/html.css"
 import {HTML, TEX_DELIMITERS, decorate, html_decode, run_scripts, update_blocks} from "./html"
 import type {Block} from "./html"
-import {HostStyles, style_box} from "./host_styles"
+import {HostStyles, has_import, style_box} from "./host_styles"
 import {await_resources} from "./resources"
 import {ReactiveHTML} from "./reactive_html"
-import {handle, layout, size_child} from "./component_host"
-import type {ChildOptions, ChildPlacement, ComponentHost} from "./component_host"
+import {handle, layout, same_host, size_child, subscriber_host} from "./component_host"
+import type {ChildOptions, ChildPlacement, ComponentHost, Unsubscribe} from "./component_host"
 import type {ReactComponent as ReactModel, ReactComponentView, ReactLibs} from "./react_component"
 import {ReactiveESM, ReactiveESMView, css_class_name, lifecycle_handlers, model_getter, model_setter} from "./reactive_esm"
 import type {ProxyTarget} from "./reactive_esm"
@@ -41,8 +41,9 @@ function is_flex(model: LayoutDOM): model is ReactiveHTML {
 }
 
 function native(model: LayoutDOM): boolean {
-  if (model instanceof HTML) {
-    return Object.keys(model.events).length === 0 && (model.disable_math || !TEX_DELIMITERS.test(model.text))
+  if (model.constructor === HTML) {
+    const {events, disable_math, text} = model as HTML
+    return Object.keys(events).length === 0 && (disable_math || !TEX_DELIMITERS.test(text))
   }
   if (model instanceof PanelColumn) {
     return model.constructor === PanelColumn && !model.css_classes.some(cls => SCROLL_CLASSES.includes(cls)) && !model.view_latest &&
@@ -54,11 +55,15 @@ function native(model: LayoutDOM): boolean {
 class Children {
   host: Host
   elements = new Map<string, HTMLElement>()
+  // The slots the component was last rendered for, and those it put on the page.
+  committed = new Set<string>()
+  placed = new Set<string>()
   listeners = new Set<() => void>()
   snapshot: HTMLElement[] = []
   rendered = new Map<string, {slots: Slot[], options: ChildOptions, output: any}>()
   portals?: Map<string, {el: HTMLElement, options: ChildOptions}>
   finish_update?: () => void
+  refresh?: () => void
 
   constructor(readonly renderer: HostRenderer, readonly model: LayoutDOM) {}
 
@@ -80,20 +85,22 @@ class Children {
     return {parent: root ? this.host.parent : this.host, root}
   }
 
-  has_child(host: Host): boolean { return host.parent === this.host }
+  has_child(host: Host): boolean { return same_host(host.parent, this.host) }
 
   child_elements(name?: string): HTMLElement[] {
     return this.list(name).flatMap(({key}) => this.elements.get(key) ?? [])
   }
 
   children_ready(): boolean {
-    return this.list().every(({key}) => this.elements.has(key))
+    return this.list().every(({key}) => this.elements.has(key) || (this.committed.has(key) && !this.placed.has(key)))
   }
 
   on_children_change(callback: () => void): () => void {
     if (this.listeners.size === 0) { this.snapshot = this.child_elements() }
-    this.listeners.add(callback)
-    return () => this.listeners.delete(callback)
+    // Components of one class may pass the same function.
+    const listener = () => callback()
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
   }
 
   notify(): void {
@@ -120,9 +127,10 @@ class Children {
     return target
   }
 
-  render_children(name: string, options: ChildOptions = {}): any {
+  render_children(name: string, requested: ChildOptions = {}): any {
     const {model} = this
     if (!(model instanceof ReactiveESM) || !model.children.includes(name)) { return undefined }
+    const options = {...requested, ...requested.style != null ? {style: {...requested.style}} : {}}
     const slots = this.list(name)
     const previous = this.rendered.get(name)
     // Effects depend on the children, so they must only change when the children do.
@@ -133,7 +141,10 @@ class Children {
     const nodes = slots.map(slot => {
       if (this.portals == null) { return this.node(slot, options) }
       const portal = this.portal(slot.key)
-      portal.options = options
+      if (!is_equal(portal.options, options)) {
+        portal.options = options
+        this.refresh?.()
+      }
       return portal.el
     })
     const output = Array.isArray(model.data[name]) ? nodes : nodes[0]
@@ -147,13 +158,30 @@ class Placement extends Children {
   content?: HTMLElement
   styles: Record<string, string> = {}
   on_layout?: () => void
+  removed = false
+  readonly subscriptions = new Set<Unsubscribe>()
+
+  track(stop: Unsubscribe): Unsubscribe {
+    if (this.removed) {
+      stop()
+      return () => {}
+    }
+    const unsubscribe = () => {
+      this.subscriptions.delete(unsubscribe)
+      stop()
+    }
+    this.subscriptions.add(unsubscribe)
+    return unsubscribe
+  }
 
   constructor(renderer: HostRenderer, model: LayoutDOM, placement: ChildPlacement) {
     super(renderer, model)
     const entry = this
     const root = renderer.view.host
+    const parent = placement.parent == null ? null : subscriber_host(placement.parent, stop => this.track(stop))
     this.host = {
-      parent: placement.parent, root: root.root, shares_style_root: true,
+      parent, shares_style_root: true,
+      get root() { return parent?.root ?? this },
       get is_root() { return placement.root && root.is_root },
       get is_document_root() { return placement.root && root.is_document_root },
       model: handle(model), dev: model instanceof ReactiveESM && model.dev,
@@ -170,13 +198,13 @@ class Placement extends Children {
         }
         return placement.parent?.page_el ?? this.content_el
       },
-      on: (event, cb) => root.on(event, cb),
+      on: (event, cb) => this.track(root.on(event, cb)),
       invalidate_layout: () => root.invalidate_layout(),
       has_child: child => this.has_child(child),
       children: name => this.list(name).map(({model}) => handle(model)),
       child_elements: name => this.child_elements(name),
       children_ready: () => this.children_ready(),
-      on_children_change: cb => this.on_children_change(cb),
+      on_children_change: cb => this.track(this.on_children_change(cb)),
       render_children: (name, options) => this.render_children(name, options),
     }
   }
@@ -189,7 +217,9 @@ class ComponentTarget implements ProxyTarget {
   _lifecycle_handlers = lifecycle_handlers()
   events = new Set<(data: unknown) => void>()
 
-  constructor(readonly model: ReactiveESM, readonly host: Host) {}
+  constructor(readonly model: ReactiveESM, readonly entry: Placement) {}
+
+  get host(): Host { return this.entry.host }
 
   on_event(cb: (data: unknown) => void): void { this.events.add(cb) }
   remove_on_event(cb: (data: unknown) => void): boolean { return this.events.delete(cb) }
@@ -198,6 +228,7 @@ class ComponentTarget implements ProxyTarget {
 
   clear(): void {
     this.events.clear()
+    this.entry.subscriptions.forEach(stop => stop())
     this._lifecycle_handlers.forEach(handlers => handlers.splice(0))
     this.model.disconnect_watchers(this)
   }
@@ -205,20 +236,30 @@ class ComponentTarget implements ProxyTarget {
 
 // Imported rules and styles embedded in markup cannot be scoped to one box.
 function needs_shadow_root(model: LayoutDOM): boolean {
-  return model instanceof HTML && /(?:<|&lt;)(?:style|link)\b/i.test(model.text) ||
-    model.stylesheets.some(sheet => /@import\b/i.test(sheet instanceof InlineStyleSheet ? sheet.css : typeof sheet === "string" ? sheet : ""))
+  return model instanceof HTML && /(?:<|&lt;|&#0*60;|&#x0*3c;)(?:style|link)\b/i.test(model.text) ||
+    model.stylesheets.some(sheet => has_import(sheet instanceof InlineStyleSheet ? sheet.css : typeof sheet === "string" ? sheet : ""))
 }
 
+// A root can render before its own element is on the page, e.g. in a modal.
 function when_connected(el: HTMLElement, host: Host, run: () => () => void): () => void {
-  if (el.isConnected) { return run() }
+  const {style_root} = host
+  const connected = () => el.isConnected || (style_root instanceof ShadowRoot && style_root.contains(el))
+  if (connected()) { return run() }
   let stop: (() => void) | undefined
   const observer = new MutationObserver(() => {
-    if (!el.isConnected) { return }
+    if (!connected()) { return }
     observer.disconnect()
     stop = run()
   })
-  observer.observe(host.style_root instanceof ShadowRoot ? host.style_root : document, {subtree: true, childList: true})
+  observer.observe(style_root instanceof ShadowRoot ? style_root : document, {subtree: true, childList: true})
   return () => { observer.disconnect(); stop?.() }
+}
+
+// Moving an element drops the rules that were added through the CSSOM, e.g. by
+// emotion. One such rule tells whether a view has been moved.
+function mark(sentinel: HTMLStyleElement, view: UIElementView): void {
+  if (sentinel.parentNode !== view.shadow_el) { view.shadow_el.append(sentinel) }
+  sentinel.sheet?.insertRule(":host {}")
 }
 
 export class HostRenderer {
@@ -227,6 +268,7 @@ export class HostRenderer {
   readonly Root: (props: any) => any
   readonly Node: any
   readonly layout_callbacks = new Set<() => void>()
+  readonly sentinels = new Map<UIElementView, HTMLStyleElement>()
   pending = 0
   private resolve?: () => void
 
@@ -247,6 +289,14 @@ export class HostRenderer {
         this.resolve = undefined
         if (!this.view.is_destroyed) { this.view.notify_finished() }
       })
+    }
+  }
+
+  restore_moved(): void {
+    for (const [view, sentinel] of this.sentinels) {
+      if (!view.el.isConnected || (sentinel.sheet?.cssRules.length ?? 0) > 0) { continue }
+      view.r_after_render()
+      mark(sentinel, view)
     }
   }
 
@@ -281,17 +331,19 @@ export class HostRenderer {
           entry.finish_update()
           entry.finish_update = undefined
         }
+        entry.committed = new Set(entry.list().map(({key}) => key))
         entry.notify()
       })
+      React.useLayoutEffect(() => renderer.restore_moved(), [version])
       return version
     }
 
     function use_mount(entry: Children, target: ProxyTarget, active: boolean): void {
       React.useEffect(() => {
         if (!active) { return }
-        const handlers = target._lifecycle_handlers.get("mounted")!
-        if (handlers.length === 0) { return }
-        const fire = () => handlers.forEach(cb => cb())
+        const handlers = () => target._lifecycle_handlers.get("mounted")!
+        if (handlers().length === 0) { return }
+        const fire = () => handlers().forEach(cb => cb())
         if (entry.children_ready()) { fire(); return }
         const stop = entry.on_children_change(() => {
           stop()
@@ -305,18 +357,28 @@ export class HostRenderer {
       use_children(children)
       use_mount(children, view, true)
       React.useLayoutEffect(() => {
-        const signal = view.model.properties.stylesheets.change
-        const install = () => sheets.install(view.style_root, view.model.root_node != null ? view.content_el : view.el, view.model, null)
+        const {model} = view
+        const {stylesheets, css_bundle, bundle} = model.properties
+        const signals = [stylesheets.change, css_bundle.change, bundle.change]
+        const el = model.root_node != null ? view.content_el : view.el
+        const install = () => sheets.install(view.style_root, el, model, null, model.css_bundle, model.bundle === "url")
         let release = install()
-        const update = () => { release(); release = install() }
-        signal.connect(update)
-        return () => { signal.disconnect(update); release() }
+        const update = () => {
+          const previous = release
+          release = install()
+          previous()
+        }
+        for (const signal of signals) { signal.connect(update) }
+        return () => {
+          for (const signal of signals) { signal.disconnect(update) }
+          release()
+        }
       }, [])
       React.useLayoutEffect(() => view.model_proxy.on("lifecycle:update_layout", () => {
         renderer.layout_callbacks.forEach(cb => cb())
       }), [])
       return create(React.Fragment, null,
-        create("style", null, ":where([data-pn-host]) {margin:var(--pn-margin,0);align-self:var(--pn-align,auto)} .child-wrapper,.error-wrapper {display:contents}"),
+        create("style", null, ":where([data-pn-host]) {margin:var(--pn-margin,0);align-self:var(--pn-align,auto)}"),
         create(view.render_fn, props))
     }
 
@@ -331,6 +393,7 @@ export class HostRenderer {
       React.useLayoutEffect(() => when_connected(ref.current, parent.host, () => {
         let active = true
         let island: UIElementView | undefined
+        const sentinel = document.createElement("style")
         const done = renderer.begin()
         const size = () => { if (island != null) { size_child(island, sizing.current) } }
         void build_view(model, {parent: view}).then(async child => {
@@ -346,9 +409,11 @@ export class HostRenderer {
           view.render_child(child)
           view._child_rendered.set(child, true)
           size()
+          mark(sentinel, child)
+          renderer.sentinels.set(child, sentinel)
           parent.notify()
           await child.ready
-        }).finally(done)
+        }).catch(error => console.error(error)).finally(done)
         return () => {
           active = false
           done()
@@ -356,12 +421,13 @@ export class HostRenderer {
           resize.current = null
           renderer.layout_callbacks.delete(size)
           renderer.islands.delete(island)
+          renderer.sentinels.delete(island)
           parent.elements.delete(slot)
           view.observe_island(island, false)
           if (!island.is_destroyed) { island.remove() }
         }
       }), [model])
-      return create("div", {ref, className: "child-wrapper"})
+      return create("div", {ref, className: "child-wrapper", style: {display: "contents"}})
     }
 
     function Script({entry, target, render, version}: {entry: Placement, target: ComponentTarget, render: any, version: number}): any {
@@ -376,7 +442,7 @@ export class HostRenderer {
         void Promise.resolve().then(() => render({model: host.model, host, el, data: model.data})).then(out => {
           if (!active || entry.finish_update != null) { return }
           if (out instanceof Element) { el.replaceChildren(out) }
-          refresh()
+          renderer.restore_moved()
           target.call("after_render")
           target.call("mounted")
           target.call("after_layout")
@@ -384,6 +450,10 @@ export class HostRenderer {
         return () => { active = false; done() }
       }), [render, version])
       const slots = entry.list()
+      React.useLayoutEffect(() => {
+        entry.refresh = refresh
+        return () => { entry.refresh = undefined }
+      }, [entry])
       React.useLayoutEffect(() => {
         const live = new Set(slots.map(slot => slot.key))
         for (const key of entry.portals!.keys()) {
@@ -416,9 +486,24 @@ export class HostRenderer {
       const bundle = model instanceof ReactiveESM ? model.css_bundle : model instanceof HTML ? html_css : null
       const imported = model instanceof ReactiveESM && model.bundle === "url"
       const class_name = model instanceof ReactiveESM ? css_class_name(model.class_name) : `bk-${model.type.replaceAll(".", "-")}`
-      React.useLayoutEffect(() => (
-        sheets.install(view.style_root, entry.el, model, class_name, bundle, imported)
-      ), [model.stylesheets, bundle, imported])
+      const [sheet_version, restyle] = React.useReducer((n: number) => n + 1, 0)
+      const installed = React.useRef(null)
+      React.useLayoutEffect(() => {
+        const previous = installed.current
+        installed.current = sheets.install(view.style_root, entry.el, model, class_name, bundle, imported)
+        previous?.()
+      }, [model.stylesheets, bundle, imported, sheet_version])
+      React.useLayoutEffect(() => {
+        const sources = model.stylesheets.filter(sheet => sheet instanceof StyleSheet)
+        for (const source of sources) { source.change.connect(restyle) }
+        return () => {
+          for (const source of sources) { source.change.disconnect(restyle) }
+        }
+      }, [model.stylesheets])
+      React.useLayoutEffect(() => () => {
+        installed.current?.()
+        installed.current = null
+      }, [entry])
       React.useLayoutEffect(() => {
         // A component may size its own box, and redoes so after a layout.
         if (style_box(entry.el, entry.styles, model, options, extra)) { entry.on_layout?.() }
@@ -518,7 +603,7 @@ export class HostRenderer {
       const {model, parent} = props
       const [entry, target]: [Placement, ComponentTarget] = React.useMemo(() => {
         const entry = new Placement(renderer, model, parent.placement(props.options))
-        const target = new ComponentTarget(model, entry.host)
+        const target = new ComponentTarget(model, entry)
         if (!(model instanceof ReactComponent)) { entry.portals = new Map() }
         Object.assign(entry.host, {model: entry.portals == null ? proxy(target) :
           new Proxy(target, {get: model_getter, set: model_setter})})
@@ -535,8 +620,10 @@ export class HostRenderer {
         entry.on_layout = layout
         targets.set(entry.el, target)
         observer.observe(entry.el)
+        entry.removed = false
         mount(true)
         return () => {
+          entry.removed = true
           observer.unobserve(entry.el)
           targets.delete(entry.el)
           renderer.layout_callbacks.delete(layout)
@@ -557,8 +644,12 @@ export class HostRenderer {
     }
 
     this.Node = React.memo((props: NodeProps) => {
-      const {model} = props
+      const {model, parent, slot} = props
       const [, refresh] = React.useReducer((n: number) => n + 1, 0)
+      React.useLayoutEffect(() => {
+        parent.placed.add(slot)
+        return () => parent.placed.delete(slot)
+      }, [])
       React.useLayoutEffect(() => {
         model.change.connect(refresh)
         if (model instanceof HTML) { model.streamed.connect(refresh) }

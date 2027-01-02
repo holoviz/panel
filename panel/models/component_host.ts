@@ -156,6 +156,34 @@ export function release_subscriptions(view: LayoutDOMView): void {
   subscriptions.get(view)?.forEach(stop => stop())
 }
 
+const unscoped = new WeakMap<object, ComponentHost<unknown>>()
+
+export function same_host(a: ComponentHost<unknown> | null, b: ComponentHost<unknown> | null): boolean {
+  const raw = (host: ComponentHost<unknown> | null) => host == null ? null : unscoped.get(host) ?? host
+  return raw(a) === raw(b)
+}
+
+// Lets a component use another one's host, with subscriptions of its own.
+export function subscriber_host(host: ComponentHost<unknown>, track: (stop: Unsubscribe) => Unsubscribe): ComponentHost<unknown> {
+  const related = new Map<unknown, ComponentHost<unknown>>()
+  const proxy = new Proxy(host, {
+    get(target, name) {
+      const value = Reflect.get(target, name, target)
+      if (name === "on" || name === "on_children_change") {
+        return (...args: unknown[]) => track(value.apply(target, args))
+      }
+      if ((name === "parent" || name === "root") && value != null) {
+        if (value === target) { return proxy }
+        if (!related.has(value)) { related.set(value, subscriber_host(value, track)) }
+        return related.get(value)
+      }
+      return typeof value === "function" ? value.bind(target) : value
+    },
+  })
+  unscoped.set(proxy, host)
+  return proxy
+}
+
 export function component_host(view: LayoutDOMView): ViewHost {
   let host = hosts.get(view)
   if (host == null) {
@@ -176,6 +204,7 @@ class ViewHost implements ComponentHost<unknown> {
   readonly #subscriber: LayoutDOMView
   readonly #state: HostState
   #parent?: ViewHost
+  #hosted_parent?: ComponentHost<unknown>
 
   // A component reaches its parents through hosts that subscribe on its own
   // behalf, and share their state with the host the parent itself uses.
@@ -213,8 +242,14 @@ class ViewHost implements ComponentHost<unknown> {
     const placement = this.#placement
     const {parent} = this.#view
     const target = placement != null ? placement.parent : parent instanceof LayoutDOMView ? component_host(parent) : null
+    if (target == null) {
+      return null
+    }
     if (!(target instanceof ViewHost)) {
-      return target
+      if (!same_host(this.#hosted_parent ?? null, target)) {
+        this.#hosted_parent = subscriber_host(target, stop => this.#subscribe(stop))
+      }
+      return this.#hosted_parent!
     }
     if (this.#parent == null || this.#parent.#view !== target.#view) {
       this.#parent = new ViewHost(target.#view, this.#subscriber, target.#state)

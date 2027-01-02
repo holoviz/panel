@@ -567,6 +567,226 @@ def test_hosted_unscoped_styles_stay_local(page):
     expect(page.get_by_text('plain')).to_have_css('border-top-width', '0px')
 
 
+def _bundled(cls, css):
+    class Bundled(cls):
+        def _get_properties(self, doc):
+            return super()._get_properties(doc) | {'css_bundle': css}
+    return Bundled
+
+
+def test_hosted_root_bundle_stays_out_of_children(page):
+    Root = _bundled(HostedBox, 'b { border: 5px solid red } :host { outline: 3px solid red }')
+
+    class Inner(HostedBox):
+        _esm = "export function render() { return <b>inner</b> }"
+
+    Root._esm = """
+    export function render({model}) { return <><b>own</b>{model.render_children('items')}</> }
+    """
+    with config.set(hosted=True):
+        serve_component(page, Root(items=[Inner(), HTML('<b>pane</b>')]))
+    expect(page.get_by_text('own')).to_have_css('border-top-width', '5px')
+    expect(page.get_by_text('inner')).to_have_css('border-top-width', '0px')
+    expect(page.get_by_text('pane')).to_have_css('border-top-width', '0px')
+    assert page.evaluate("getComputedStyle(Bokeh.index.roots[0].el).outlineWidth") == '3px'
+
+
+@pytest.mark.parametrize('nesting', [False, True])
+def test_hosted_stylesheet_syntax(page, nesting):
+    styles = """
+    /* @import "missing.css"; .mine { } */
+    .mine::before { content: ":host(.a) .mine { }"; }
+    [data-name=".mine"] { border-top: 4px solid red }
+    :host([data-pn-host]:not([title="a.b"])) { outline: 2px solid red }
+    :host-context(.dark) b { opacity: 0.5 }
+    @media (min-width: 1px) {
+      @keyframes hosted-fade { from { top: 1px } to { top: 7px } }
+      b { position: relative; animation: hosted-fade 1ms forwards }
+    }
+    """
+
+    class Mine(HostedBox):
+        _esm = """
+        export function render() { return <><b>bold</b><i data-name=".mine">named</i></> }
+        """
+        _stylesheets = [styles]
+
+    if nesting:
+        page.add_init_script('delete window.CSSScopeRule')
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[Row(Mine(), css_classes=['dark']), Mine()]))
+    boxes = page.locator('.mine')
+    expect(boxes.first).to_have_css('outline-width', '2px')
+    assert boxes.first.evaluate("el => getComputedStyle(el, '::before').content") == '":host(.a) .mine { }"'
+    expect(page.locator('i').first).to_have_css('border-top-width', '4px')
+    expect(page.locator('b').first).to_have_css('top', '7px')
+    expect(page.locator('b').first).to_have_css('opacity', '0.5')
+    expect(page.locator('b').last).to_have_css('opacity', '1')
+
+
+def test_hosted_imports_are_scoped(page):
+    nested = '@import "nested.css"; b { outline: 6px solid red }'
+    page.route('**/theme/main.css', lambda route: route.fulfill(body=nested, content_type='text/css'))
+    page.route('**/theme/nested.css', lambda route: route.fulfill(body='b { border: 8px solid red }', content_type='text/css'))
+    root = HostedBox(items=[
+        HTML('<b>importing</b>', stylesheets=['/theme/main.css']), HTML('<b>neighbour</b>'),
+    ], stylesheets=['@import url("/theme/main.css") screen;'])
+    with config.set(hosted=True):
+        serve_component(page, root)
+    expect(page.get_by_text('importing')).to_have_css('outline-width', '6px')
+    expect(page.get_by_text('importing')).to_have_css('border-top-width', '8px')
+    expect(page.get_by_text('neighbour')).to_have_css('outline-style', 'none')
+    expect(page.get_by_text('neighbour')).to_have_css('border-top-width', '0px')
+
+
+def test_hosted_stylesheets_keep_their_order(page):
+    red, blue = 'b { color: rgb(255, 0, 0) }', 'b { color: rgb(0, 0, 255) }'
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[
+            HTML('<b>one</b>', stylesheets=[blue]), HTML('<b>two</b>', stylesheets=[red, blue]),
+        ]))
+    expect(page.get_by_text('one')).to_have_css('color', 'rgb(0, 0, 255)')
+    expect(page.get_by_text('two')).to_have_css('color', 'rgb(0, 0, 255)')
+
+
+def test_hosted_stylesheet_model_updates(page):
+    def fulfill(route):
+        width = route.request.url[-5]
+        route.fulfill(body=f'b {{ border: {width}px solid red }}', content_type='text/css')
+
+    page.route('**/theme/*.css', fulfill)
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[HTML('<b>styled</b>', stylesheets=['/theme/2.css'])]))
+    expect(page.get_by_text('styled')).to_have_css('border-top-width', '2px')
+    page.evaluate("""() => {
+      const {stylesheets} = Bokeh.index.roots[0].model.data.items[0]
+      stylesheets.find(sheet => sheet.url?.endsWith('2.css')).url = '/theme/9.css'
+    }""")
+    expect(page.get_by_text('styled')).to_have_css('border-top-width', '9px')
+
+
+def test_hosted_subscriptions_end_with_the_component(page):
+    class Subscriber(JSComponent):
+        items = Children()
+        _constants = {'hostable': True}
+        _esm = """
+        export function render({host}) {
+          const count = name => () => { window[name] = (window[name] ?? 0) + 1 }
+          host.on('connection_lost', count('lost'))
+          host.parent.on_children_change(count('siblings'))
+          host.on_children_change(count('own'))
+          const el = document.createElement('p')
+          el.append('subscribed', ...host.render_children('items'))
+          return el
+        }
+        """
+
+    subscriber = Subscriber(items=[HTML('first')])
+    box = HostedBox(items=[subscriber])
+    with config.set(hosted=True):
+        serve_component(page, box)
+    expect(page.locator('p')).to_contain_text('first')
+    subscriber.items = [*subscriber.items, HTML('second')]
+    expect(page.locator('p')).to_contain_text('second')
+    subscriber.items = [*subscriber.items, HTML('third')]
+    expect(page.locator('p')).to_contain_text('third')
+    page.evaluate('() => { window.own = window.siblings = 0 }')
+    box.items = [subscriber, HTML('sibling')]
+    wait_until(lambda: page.evaluate('window.siblings') == 1, page)
+    assert page.evaluate('window.own') == 0
+    box.items = []
+    expect(page.locator('p')).to_have_count(0)
+    _lose_connection(page)
+    page.wait_for_timeout(200)
+    assert page.evaluate('window.lost ?? 0') == 0
+    assert page.evaluate('window.siblings') == 1
+
+
+def test_hosted_root_rendered_before_it_is_on_the_page(page):
+    class Detached(JSComponent):
+        child = Child()
+        _esm = """
+        export function render({model, host}) {
+          const el = document.createElement('div')
+          el.append(model.get_child('child'))
+          setTimeout(() => host.content_el.append(el), 300)
+        }
+        """
+
+    with config.set(hosted=True):
+        serve_component(page, Detached(child=HostedBox(items=[Counter(), HTML('hosted')])), wait=False)
+    expect(page.get_by_text('hosted')).to_be_visible()
+    expect(page.get_by_role('button')).to_have_text('Counter: 0')
+
+
+def test_hosted_island_keeps_injected_styles_when_moved(page):
+    class Injected(ReactComponent):
+        _esm = """
+        export function render({model, view}) {
+          const ref = React.useRef(null)
+          React.useEffect(() => {
+            const inject = () => {
+              if (ref.current.sheet.cssRules.length === 0) ref.current.sheet.insertRule('b { border: 5px solid red }')
+            }
+            inject()
+            view.on_force_update(inject)
+          }, [])
+          return <><style ref={ref}/><b>injected</b></>
+        }
+        """
+
+    injected, other = Injected(), HTML('other')
+    box = HostedBox(items=[injected, other])
+    with config.set(hosted=True):
+        serve_component(page, box)
+    expect(page.get_by_text('injected')).to_have_css('border-top-width', '5px')
+    box.items = [other, HTML('new'), injected]
+    expect(page.get_by_text('new')).to_be_visible()
+    expect(page.get_by_text('injected')).to_have_css('border-top-width', '5px')
+
+
+def test_hosted_mount_ignores_children_it_does_not_render(page):
+    class Collapsed(HostedBox):
+        header = Child()
+        _esm = """
+        export function render({model, host}) {
+          model.useMount(() => { host.host_el.dataset.mounted = host.child_elements().length })
+          return <>{model.render_children('header')}{model.render_children('items')[1]}</>
+        }
+        """
+
+    collapsed = Collapsed(header=HTML('header'), items=[HTML('hidden'), Counter()])
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[collapsed]))
+    expect(page.locator('.collapsed')).to_have_attribute('data-mounted', '2')
+    expect(page.get_by_text('hidden')).to_have_count(0)
+
+
+def test_hosted_script_updates_child_options(page):
+    class Manual(JSComponent):
+        items = Children()
+        wide = param.Boolean()
+        _constants = {'hostable': True}
+        _render_policy = 'manual'
+        _esm = """
+        export function render({model, host}) {
+          const render = () => host.render_children('items', {style: {width: model.get('wide') ? '300px' : '100px'}})
+          const el = document.createElement('div')
+          el.append(...render())
+          model.on('change:wide', render)
+          return el
+        }
+        """
+
+    manual = Manual(items=[HTML('sized')])
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[manual]))
+    child = page.locator('.manual [data-pn-host]')
+    expect(child).to_have_css('width', '100px')
+    manual.wide = True
+    expect(child).to_have_css('width', '300px')
+
+
 def test_hosted_markup_decorations(page):
     code = Markdown('''```python
 x = 1

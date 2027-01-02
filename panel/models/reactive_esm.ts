@@ -330,7 +330,7 @@ export class ReactiveESMView extends HTMLBoxView {
   override stylesheets(): StyleSheetLike[] {
     const stylesheets = super.stylesheets()
     stylesheets.push(esm_css)
-    if (this.model.css_bundle) {
+    if (this.model.css_bundle && !this.hosts_children) {
       if (this.model.bundle === "url") {
         stylesheets.push(new ImportedStyleSheet(resource_url(this.model.css_bundle)))
       } else {

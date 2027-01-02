@@ -88,7 +88,7 @@ Panel keeps the original document root. Inside it, Panel can render plain rows, 
 
 A transparent wrapper that hosts a single child can call `host.render_children('object', {root: true})` at the React root. This passes the wrapper's parent and root status to the child without replacing the document model. Omit this option for ordinary layouts so that their children see them as their parent.
 
-Only opt in if your component can use `host` instead of `view` and doesn't require a private shadow root. Panel scopes component stylesheets with CSS `@scope` where available. The CSS nesting fallback limits rules to the component's subtree but can also match its descendants. Bokeh's `GlobalInlineStyleSheet` and `GlobalImportedStyleSheet` apply to the document, so their rules can affect elements outside the component.
+Only opt in if your component can use `host` instead of `view` and doesn't require a private shadow root. Panel scopes component stylesheets with CSS `@scope` where available. The CSS nesting fallback limits rules to the component's subtree but can also match its descendants. Bokeh's `GlobalInlineStyleSheet` and `GlobalImportedStyleSheet` apply to the document, so their rules can affect elements outside the component. The names of `@keyframes`, `@font-face` and `@property` rules are shared by all components in the root, so give them distinct names.
 
 ## Find the right element
 
