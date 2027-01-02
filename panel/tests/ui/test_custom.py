@@ -501,6 +501,56 @@ def test_react_use_state_model_change_before_subscription(page):
     wait_until(lambda: example.text == 'changed', page)
 
 
+def test_react_off_without_callback_keeps_use_state(page):
+    class ReactOff(ReactComponent):
+        value = param.Integer(default=0)
+
+        _esm = """
+        export function render({ model }) {
+          const [value] = model.useState("value")
+          React.useEffect(() => {
+            model.off("value")
+            window.__off_called = true
+          }, [])
+          return <h1>{value}</h1>
+        }
+        """
+
+    example = ReactOff()
+
+    serve_component(page, example)
+
+    expect(page.locator('h1')).to_have_text('0')
+    page.wait_for_function('window.__off_called')
+
+    example.value = 1
+    expect(page.locator('h1')).to_have_text('1')
+
+
+def test_js_component_off_without_callback_keeps_handlers(page):
+    class JSOff(JSComponent):
+        value = param.Integer(default=0)
+
+        _esm = """
+        export function render({ model }) {
+          const h1 = document.createElement("h1")
+          h1.textContent = model.value
+          model.on("value", () => { h1.textContent = model.value })
+          model.off("value")
+          return h1
+        }
+        """
+
+    example = JSOff()
+
+    serve_component(page, example)
+
+    expect(page.locator('h1')).to_have_text('0')
+
+    example.value = 1
+    expect(page.locator('h1')).to_have_text('1')
+
+
 def test_react_use_state_set_value(page):
     class ReactSetValue(ReactComponent):
         count = param.Integer(default=0)
@@ -3731,3 +3781,37 @@ def test_react_child_replaced_while_parent_removed_releases_views(page):
         '[window.__old._event_views.size, window.__new._event_views.size]'
     ) == [1, 1], page)
     assert page.evaluate('window.__old_views.map((view) => view.is_destroyed).sort()') == [False, True]
+
+
+def test_slow_import_does_not_replace_a_newer_module(page):
+    class ReloadComponent(JSComponent):
+        _esm = """
+        export function render({ view }) {
+          window.__view = view
+          return Object.assign(document.createElement("h1"), { textContent: "old" })
+        }
+        """
+
+    held = []
+    page.route("**/held.js", lambda route: held.append(route))
+    serve_component(page, ReloadComponent())
+    expect(page.locator("h1")).to_have_text("old")
+
+    esm = """
+    import { NAME } from "https://panel-test.invalid/held.js"
+    export function render() {
+      return Object.assign(document.createElement("h1"), { textContent: NAME })
+    }
+    """
+    page.evaluate("(esm) => { window.__view.model.esm = esm }", esm)
+    wait_until(lambda: len(held) == 1, page)
+    page.evaluate("""(esm) => {
+      const {model} = window.__view
+      window.__slow = model.compiled_module
+      model.esm = esm
+    }""", esm.replace('import { NAME } from "https://panel-test.invalid/held.js"', 'const NAME = "latest"'))
+    expect(page.locator("h1")).to_have_text("latest")
+
+    held[0].fulfill(body="export const NAME = 'slow'", content_type="application/javascript")
+    page.evaluate("window.__slow.then(() => new Promise((resolve) => setTimeout(resolve)))")
+    expect(page.locator("h1")).to_have_text("latest")

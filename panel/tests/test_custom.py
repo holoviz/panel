@@ -1001,3 +1001,251 @@ def test_render_esm_reflects_file_changes(tmp_path):
     os.utime(esm_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
 
     assert 'return "b"' in ESMFromFile._render_esm()
+
+
+def test_anywidget_send_buffers_serialization(document, comm):
+    from bokeh.core.serialization import Serializer
+
+    from panel.custom import AnyWidgetComponent
+    from panel.models.esm import ESMEvent
+
+    class MsgWidget(AnyWidgetComponent):
+        _esm = 'export default { render() {} }'
+
+    widget = MsgWidget()
+    model = widget.get_root(document, comm)
+    sent = []
+    widget._send_event = lambda event_cls, **kwargs: sent.append(event_cls(model=model, **kwargs))
+
+    widget.send({'kind': 'plain'})
+    assert len(sent) == 1
+    assert isinstance(sent[0], ESMEvent)
+    assert sent[0].data == {'kind': 'plain'}
+    assert sent[0].buffers == []
+    assert 'buffers' not in sent[0].event_values()
+
+    arr = np.array([1, 2], dtype=np.uint16)
+    widget.send(
+        {'kind': 'bin'},
+        buffers=[b'abc', bytearray(b'de'), memoryview(b'01234')[1:4], arr],
+    )
+    ev = sent[1]
+    assert ev.buffers == [b'abc', b'de', b'123', arr.tobytes()]
+
+    ser = Serializer()
+    ser.encode(ev.event_values())
+    assert len(ser.buffers) == 4
+
+    with pytest.raises(TypeError, match='bytes-like'):
+        widget.send({'bad': True}, buffers=['not-bytes'])
+
+
+@pytest.mark.parametrize('component', ['AnyWidgetComponent', 'JSComponent'])
+def test_on_msg_receives_event_with_buffers(document, comm, component):
+    from panel import custom
+    from panel.models.esm import DataEvent
+
+    class MsgWidget(getattr(custom, component)):
+        _esm = 'export default { render() {} }'
+
+        def __init__(self, **params):
+            super().__init__(**params)
+            self.handled = []
+
+        def _handle_msg(self, data):
+            self.handled.append(data)
+
+    widget = MsgWidget()
+    model = widget.get_root(document, comm)
+    events = []
+    widget.on_msg(events.append)
+
+    plain = DataEvent(model=model, data={'n': 1})
+    binary = DataEvent(model=model, data={'n': 2}, buffers=[memoryview(b'\x01\x02')])
+    widget._process_event(plain)
+    widget._process_event(binary)
+
+    assert events == [plain, binary]
+    assert [event.data for event in events] == [{'n': 1}, {'n': 2}]
+    assert [event.buffers for event in events] == [[], [b'\x01\x02']]
+    assert widget.handled == [{'n': 1}, {'n': 2}]
+
+
+def test_js_component_on_msg_unchanged(document, comm):
+    from panel.custom import JSComponent
+    from panel.models.esm import DataEvent
+
+    class PlainJS(JSComponent):
+        _esm = 'export function render() {}'
+
+        def __init__(self, **params):
+            super().__init__(**params)
+            self.handled = []
+
+        def _handle_msg(self, data):
+            self.handled.append(data)
+
+    comp = PlainJS()
+    model = comp.get_root(document, comm)
+    events = []
+    comp.on_msg(events.append)
+
+    ev = DataEvent(model=model, data={'k': 'v'})
+    comp._process_event(ev)
+
+    assert events == [ev]
+    assert comp.handled == [{'k': 'v'}]
+
+
+def test_anywidget_command_dispatch_error_and_unknown(document, comm, caplog):
+    import logging
+
+    from panel.custom import AnyWidgetComponent
+    from panel.models.esm import DataEvent
+
+    def mark_command(fn):
+        fn._anywidget_command = True
+        return fn
+
+    class BaseCmdWidget(AnyWidgetComponent):
+        _esm = 'export default { render() {} }'
+
+        @mark_command
+        def echo(self, msg, buffers):
+            return {'base': msg}, buffers
+
+    class CmdWidget(BaseCmdWidget):
+        @mark_command
+        def echo(self, msg, buffers):
+            return {'echo': msg}, [b + b'!' for b in buffers]
+
+        @mark_command
+        def fail(self, msg, buffers):
+            raise ValueError('bad input')
+
+    widget = CmdWidget()
+    model = widget.get_root(document, comm)
+    sent, user_msgs = [], []
+    widget._send_event = lambda event_cls, model, data, buffers=None: sent.append((data, buffers))
+    widget.on_msg(user_msgs.append)
+
+    widget._process_event(DataEvent(
+        model=model,
+        data={'id': '1', 'kind': 'anywidget-command', 'name': 'echo', 'msg': {'v': 3}},
+        buffers=[b'ab'],
+    ))
+    assert sent == [({'id': '1', 'kind': 'anywidget-command-response', 'response': {'echo': {'v': 3}}}, [b'ab!'])]
+    assert user_msgs == []
+    # An unknown command only gets an error reply if nothing else can answer it.
+    widget._msg__callbacks.clear()
+
+    records = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    handler = _Capture()
+    custom_logger = logging.getLogger('panel.custom')
+    custom_logger.addHandler(handler)
+    try:
+        widget._process_event(DataEvent(
+            model=model,
+            data={'id': '2', 'kind': 'anywidget-command', 'name': 'fail', 'msg': None},
+        ))
+        widget._process_event(DataEvent(
+            model=model,
+            data={'id': '3', 'kind': 'anywidget-command', 'name': 'missing', 'msg': None},
+        ))
+    finally:
+        custom_logger.removeHandler(handler)
+
+    assert sent[1] == ({'id': '2', 'kind': 'anywidget-command-response', 'error': "Command 'fail' failed."}, None)
+    assert sent[2][0]['id'] == '3'
+    assert sent[2][0]['kind'] == 'anywidget-command-response'
+    assert 'missing' in sent[2][0]['error']
+    assert any("'fail' failed" in msg for msg in records)
+    assert any("'missing' failed" in msg for msg in records)
+
+
+def test_anywidget_command_unserializable_response(document, comm):
+    from panel.custom import AnyWidgetComponent
+    from panel.models.esm import DataEvent
+
+    def bad(self, msg, buffers):
+        return {'x': object()}, []
+
+    bad._anywidget_command = True
+
+    class BadWidget(AnyWidgetComponent):
+        _esm = 'export default { render() {} }'
+        cmd = bad
+
+    widget = BadWidget()
+    model = widget.get_root(document, comm)
+    sent = []
+    widget._send_event = lambda event_cls, model, data, buffers=None: sent.append(data)
+    widget._process_event(DataEvent(model=model, data={'id': '1', 'kind': 'anywidget-command', 'name': 'cmd'}))
+
+    assert sent == [{'id': '1', 'kind': 'anywidget-command-response', 'error': "Command 'cmd' failed."}]
+
+
+@pytest.mark.parametrize('handler', ['on_msg', '_handle_msg'])
+def test_anywidget_unknown_command_reaches_message_handlers(document, comm, handler):
+    from panel.custom import AnyWidgetComponent
+    from panel.models.esm import DataEvent
+
+    received = []
+
+    class PlainWidget(AnyWidgetComponent):
+        _esm = 'export default { render() {} }'
+
+    class HandlingWidget(PlainWidget):
+        def _handle_msg(self, data):
+            received.append(data)
+
+    widget = PlainWidget() if handler == 'on_msg' else HandlingWidget()
+    if handler == 'on_msg':
+        widget.on_msg(received.append)
+    model = widget.get_root(document, comm)
+    sent = []
+    widget._send_event = lambda event_cls, model, data, buffers=None: sent.append(data)
+    msg = {'id': '1', 'kind': 'anywidget-command', 'name': 'own', 'msg': None}
+    widget._process_event(DataEvent(model=model, data=msg))
+
+    assert [getattr(m, 'data', m) for m in received] == [msg]
+    assert sent == []
+
+
+@pytest.mark.parametrize('name', ['echo', 'missing'])
+def test_anywidget_command_reply_only_reaches_the_page_that_asked(name):
+    from panel.custom import AnyWidgetComponent
+    from panel.models.esm import DataEvent
+
+    class EchoWidget(AnyWidgetComponent):
+        _esm = 'export default { render() {} }'
+
+        def echo(self, msg, buffers):
+            return msg, buffers
+
+        echo._anywidget_command = True
+
+    widget = EchoWidget()
+    docs = [Document(), Document()]
+    models = [widget.get_root(doc) for doc in docs]
+    sent = []
+    for doc in docs:
+        doc.callbacks.send_event = sent.append
+
+    msg = {'id': '1', 'kind': 'anywidget-command', 'name': name, 'msg': 'hi'}
+    event = DataEvent(model=models[0], data=msg, buffers=[b'ab'])
+    widget._process_event(event)
+    assert [e.model for e in sent] == [models[0]]
+
+    widget.send('all')
+    assert [e.model for e in sent[1:]] == models
+
+    sent.clear()
+    widget._cleanup(models[0])
+    widget._process_event(event)
+    assert sent == []

@@ -1430,7 +1430,7 @@ class Reactive(Syncable, Viewable):
         return Link(self, target, properties=links, code=code, args=args,
                     bidirectional=bidirectional)
 
-    def _send_event(self, Event: ModelEvent, **event_kwargs: t.Any):
+    def _send_event(self, Event: ModelEvent, model: Model | None = None, **event_kwargs: t.Any):
         """
         Send an event to the frontend
 
@@ -1438,16 +1438,18 @@ class Reactive(Syncable, Viewable):
         ----------
         Event: Bokeh.Event
             The event to send to the frontend
+        model: bokeh.model.Model | None
+            Only send the event to this model instead of to all of them
         event_kwargs: dict
             Additional keyword arguments to pass to the event
             This will create the following event:
             Event(model=model, **event_kwargs)
         """
-        for ref, (model, _) in self._models.copy().items():
+        for ref, (target, _) in self._models.copy().items():
             view = state._views.get(ref)
-            if view is None or ref in state._fake_roots:
+            if view is None or ref in state._fake_roots or (model is not None and target is not model):
                 continue
-            event = Event(model=model, **event_kwargs)
+            event = Event(model=target, **event_kwargs)
             _viewable, root, doc, comm = view
             if comm or state._unblocked(doc) or not doc.session_context:
                 with unlocked():

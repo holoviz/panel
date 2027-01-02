@@ -5,6 +5,7 @@ import hashlib
 import importlib
 import inspect
 import json
+import logging
 import os
 import pathlib
 import sys
@@ -18,6 +19,7 @@ from weakref import WeakKeyDictionary, WeakValueDictionary
 
 import param
 
+from bokeh.core.serialization import Serializer
 from bokeh.settings import settings as _settings
 from param.parameterized import ParameterizedMetaclass
 
@@ -63,6 +65,7 @@ if t.TYPE_CHECKING:
     ExportSpec = dict[str, list[str | tuple[str, ...]]]
 
 _IMPORTMAP_HEADER = '// panel-importmap: '
+log = logging.getLogger('panel.custom')
 _IGNORED_ESM_PROPERTIES = ('js_event_callbacks', 'esm_constants', 'js_property_callbacks', 'subscribed_events', 'syncable')
 
 # Properties that are applied to the ReactiveESM model itself rather than
@@ -934,7 +937,9 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         Parameters
         ----------
         callback: callable
-          A callable which will be given the msg data.
+          A callable which will be given an event with the message as
+          `data` and any binary buffers as `buffers`. To handle just
+          the data override `_handle_msg` instead.
         """
         self._msg__callbacks.append(callback)
 
@@ -1310,15 +1315,44 @@ class AnyWidgetComponent(ReactComponent):
 
     _react_version = "19"
 
-    def send(self, msg: dict):
-        """
-        Sends a custom event containing the provided message to the frontend.
+    def send(self, msg: t.Any, buffers: t.Sequence[t.Any] | None = None) -> None:
+        """Sends a JSON message, and optionally bytes-like buffers, to the frontend."""
+        self._send_event(ESMEvent, data=msg, buffers=buffers)
 
-        Parameters
-        ----------
-        msg: dict
-        """
-        self._send_msg(msg)
+    def _get_command(self, name: t.Any) -> Callable | None:
+        return next((
+            attr for cls in type(self).__mro__
+            if getattr(attr := vars(cls).get(str(name)), '_anywidget_command', False)
+        ), None)
+
+    def _handle_command(self, event: DataEvent) -> None:
+        msg = event.data
+        name = msg.get('name')
+        reply = {'id': msg.get('id'), 'kind': 'anywidget-command-response'}
+        # Only the page that asked gets the answer.
+        send = partial(self._send_event, ESMEvent, model=event.model)
+        try:
+            command = self._get_command(name)
+            if command is None:
+                raise LookupError(f'{type(self).__name__} has no command {name!r}.')
+            response, out = command(self, msg.get('msg'), event.buffers)
+            # Bokeh serializes the event later, where an error leaves the browser waiting.
+            Serializer().encode(response)
+            send(data=dict(reply, response=response), buffers=out)
+        except Exception:
+            log.exception('AnyWidget command %r failed.', name)
+            send(data=dict(reply, error=f'Command {name!r} failed.'))
+
+    def _process_event(self, event: Event) -> None:
+        if (
+            isinstance(event, DataEvent) and isinstance(event.data, dict) and
+            event.data.get('kind') == 'anywidget-command'
+        ):
+            has_handler = self._msg__callbacks or type(self)._handle_msg is not ReactiveESM._handle_msg
+            if self._get_command(event.data.get('name')) or not has_handler:
+                self._handle_command(event)
+                return
+        super()._process_event(event)
 
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         props = super()._get_properties(doc)
