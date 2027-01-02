@@ -1048,7 +1048,8 @@ class BaseTable(ReactiveData, Widget):
                 # return wrong results (#9585).
                 tz = getattr(col.dtype, 'tz', None)
                 if tz is not None and getattr(val, 'tzinfo', None) is None:
-                    val = val.tz_localize(tz)
+                    # DST may skip or repeat the given time, e.g. midnight
+                    val = val.tz_localize(tz, ambiguous=True, nonexistent='shift_forward')
             if op == '=':
                 filters.append(col == val)
             elif op == '!=':
