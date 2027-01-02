@@ -8,15 +8,18 @@ import os
 import pathlib
 import sys
 import textwrap
+import threading
 import typing as t
 
 from abc import abstractmethod
 from collections import defaultdict
+from contextvars import ContextVar
 from functools import lru_cache, partial
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
 import param
 
+from bokeh.core.property.bases import validation_on
 from bokeh.settings import settings as _settings
 from param.parameterized import ParameterizedMetaclass
 
@@ -36,10 +39,12 @@ from .models import (
     AnyWidgetComponent as _BkAnyWidgetComponent,
     ReactComponent as _BkReactComponent, ReactiveESM as _BkReactiveESM,
 )
-from .models.esm import DataEvent, ESMBundle, ESMEvent
+from .models.esm import (
+    DataEvent, ESMBundle, ESMEvent, _PendingCallbacks,
+)
 from .models.reactive_html import DOMEvent
 from .reactive import (  # noqa
-    Reactive, ReactiveCustomBase, ReactiveHTML, ReactiveMetaBase,
+    Reactive, ReactiveCustomBase, ReactiveHTML, ReactiveMetaBase, Syncable,
     drop_default_properties,
 )
 from .util import classproperty
@@ -93,6 +98,55 @@ class _ESMSpec(t.NamedTuple):
     data: tuple[str, ...]
     events: tuple[str, ...]
     children: tuple[str, ...]
+
+
+@lru_cache(maxsize=256)
+def _is_identity_layout_value(model_type: type[Model], name: str, value: str | int | tuple[int, ...]) -> bool:
+    prop = model_type.lookup(name).property
+    try:
+        return prop.prepare_value(model_type, name, value) is value
+    except ValueError:
+        # Let the descriptor report the error with the model id.
+        return False
+
+
+@lru_cache(maxsize=3)
+def _initial_properties(model_type: type[Model]):
+    strings = ('name', 'class_name', 'bundle', 'css_bundle', 'esm', 'root_node')
+    layout = ('align', 'margin', 'width', 'height', 'min_width', 'min_height', 'max_width', 'max_height')
+    descriptors = {name: model_type.lookup(name).property for name in model_type.properties()}
+    scalars = tuple((name, name in strings) for name in (*strings, *layout) if name in descriptors)
+    return descriptors, scalars
+
+
+def _construct_esm_model(model_type: type[Model], props: dict[str, t.Any], **explicit: t.Any) -> Model:
+    properties = drop_default_properties(model_type, props)
+    properties.update(explicit)
+    if model_type not in (_BkReactiveESM, _BkReactComponent, _BkAnyWidgetComponent) or not validation_on():
+        return model_type(**properties)
+
+    # Only explicit assignments run owner assertions, which can read earlier arguments.
+    descriptors, scalars = _initial_properties(model_type)
+    if any(descriptors[name].assertions for name in properties if name in descriptors):
+        return model_type(**properties)
+
+    initial = {}
+    for name, string in scalars:
+        value = properties.get(name)
+        if value is None or descriptors[name].alternatives:
+            continue
+        if string:
+            if type(value) is not str:
+                continue
+        elif type(value) in (str, int) or (type(value) is tuple and all(type(v) is int for v in value)):
+            if not _is_identity_layout_value(model_type, name, value):
+                continue
+        else:
+            continue
+        initial[name] = properties.pop(name)
+    model = model_type(**properties)
+    model._property_values.update(initial)
+    return model
 
 
 def _read_esm_source(path: pathlib.Path) -> str:
@@ -149,6 +203,71 @@ def _dedent(esm: str) -> str:
 @lru_cache(maxsize=None)
 def _bundle_hash(bundle_path: str) -> str:
     return hashlib.sha256(bundle_path.encode('utf-8')).hexdigest()
+
+
+class _ESMSubscriptions:
+
+    def __init__(self, doc: Document, root: Model, comm: Comm | None):
+        self.doc: Document | None = doc
+        self.root: Model | None = root
+        self.comm = comm
+        # Tasks and threads started during a render inherit its batch, but must not add to it.
+        self.thread: int | None = threading.get_ident()
+        self.lock = threading.RLock()
+        self.groups: defaultdict[tuple[str, ...], list[tuple[t.Any, ...]]] = defaultdict(list)
+
+    def add(self, component, model, data, properties):
+        with self.lock:
+            model.__dict__['_pending_subscriptions'] = data.__dict__['_pending_subscriptions'] = self
+            # Unshadow the non-data descriptors until the batch is registered.
+            callbacks = data.__dict__.pop('_callbacks')
+            events = model.__dict__.pop('_event_callbacks')
+            self.groups[properties].append((component, model, data, callbacks, events))
+
+    def close(self):
+        with self.lock:
+            self.thread = None
+            try:
+                self.register()
+            finally:
+                # A task started during the render keeps its context, and with it this batch.
+                self.doc = self.root = self.comm = None
+
+    def register(self):
+        with self.lock:
+            groups, self.groups = self.groups, defaultdict(list)
+            entries = [(names, *entry) for names, group in groups.items() for entry in group]
+            try:
+                for names, component, model, data, callbacks, events in entries:
+                    self._link(names, component, callbacks, events)
+                    self._restore(model, data, callbacks, events)
+            finally:
+                for _, _, model, data, callbacks, events in entries:
+                    self._restore(model, data, callbacks, events)
+
+    def _link(self, names, component, callbacks, events):
+        doc, comm = self.doc, self.comm
+        if names:
+            if comm:
+                change = partial(component._comm_change, doc, self.root.id, comm, None)
+            else:
+                change = partial(component._server_change, doc, self.root.id, None)
+            callbacks.update({name: [change] for name in names})
+        event = partial(component._comm_event if comm else component._server_event, doc)
+        events.update(dom_event=[event], data_event=[event])
+
+    def _restore(self, model, data, callbacks, events):
+        if model.__dict__.get('_pending_subscriptions') is not self:
+            return
+        # Cleanup or an extension may have replaced either registry during render.
+        data.__dict__.setdefault('_callbacks', callbacks)
+        model.__dict__.setdefault('_event_callbacks', events)
+        data.__dict__.pop('_pending_subscriptions', None)
+        model.__dict__.pop('_pending_subscriptions', None)
+
+
+# The batch belongs to the render that started it, since another thread may render into the same root.
+_ESM_SUBSCRIPTIONS: ContextVar[_ESMSubscriptions | None] = ContextVar('_ESM_SUBSCRIPTIONS', default=None)
 
 
 class PyComponent(Viewable, Layoutable):
@@ -285,6 +404,7 @@ class ReactiveESMMetaclass(ReactiveMetaBase):
         mcs._data_model = construct_data_model(
             mcs, name=model_name, ignore=[*ignored, *mcs._model_props], extras={'esm_constants': param.Dict}
         )
+        mcs._data_model._callbacks = _PendingCallbacks('_callbacks')
 
 
 class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
@@ -677,8 +797,8 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
             else:
                 bundle_hash = _bundle_hash(str(bundle_path))
                 css_bundle = None
-        data_props = drop_default_properties(self._data_model, data_props)
         data_props['esm_constants'] = self._constants
+        data_props = drop_default_properties(self._data_model, data_props)
         if cls._data_model__initialized:
             defs = []
         else:
@@ -752,21 +872,48 @@ class ReactiveESM(ReactiveCustomBase, metaclass=ReactiveESMMetaclass):
         props = self._get_properties(doc)
         if 'esm' in props:
             props['esm'] = self._bundle_esm(doc, props.get('bundle'), props['esm'], props['data'])
-        properties = drop_default_properties(self._bokeh_model, props)
-        # The Bokeh model is shared across all ESM components, so the resource
-        # spec has to be derived from the Panel class that declares them. It
-        # is passed even when None, the model would derive it from itself.
-        properties['external_resources'] = resource_spec(type(self))
-        model = self._bokeh_model(**properties) # type: ignore[abstract]
+        cls = type(self)
+        events = ('dom_event', 'data_event')
+        explicit = {}
+        standard_events = cls._register_events is Syncable._register_events and '_register_events' not in self.__dict__
+        if standard_events:
+            explicit['subscribed_events'] = {*props.get('subscribed_events', ()), *events}
+        # Even None prevents the shared Bokeh model from deriving its own resource spec.
+        model = _construct_esm_model(
+            self._bokeh_model, props, external_resources=resource_spec(cls), **explicit
+        )
         root = root or model
-        children, _ = self._get_children(model.data, doc, root, model, comm)
-        model.data.update(**children)
-        model.children = list(children)  # type: ignore
-        ref = root.ref['id']
-        self._models[ref] = (model, parent)
-        self._patch_datamodel_ref(model.data, ref)
-        self._link_props(props['data'], self._linked_properties, doc, root, comm)
-        self._register_events('dom_event', 'data_event', model=model, doc=doc, comm=comm)
+        subscriptions = _ESM_SUBSCRIPTIONS.get()
+        token = None
+        if subscriptions is None or subscriptions.root is not root or subscriptions.thread != threading.get_ident():
+            subscriptions = _ESMSubscriptions(doc, root, comm)
+            token = _ESM_SUBSCRIPTIONS.set(subscriptions)
+        try:
+            children, _ = self._get_children(model.data, doc, root, model, comm)
+            if children:
+                model.data.update(**children)
+                model.children = list(children)  # type: ignore
+            ref = root.ref['id']
+            self._models[ref] = (model, parent)
+            self._patch_datamodel_ref(model.data, ref)
+            data = props['data']
+            linked = self._linked_properties
+            if (
+                subscriptions.doc is doc and subscriptions.comm is comm
+                and type(model) in (_BkReactiveESM, _BkReactComponent, _BkAnyWidgetComponent)
+                and type(data) is cls._data_model and linked is _LINKED_PROPERTIES.get(cls)
+                and not self._events and standard_events
+                and data.__dict__.get('_callbacks') == {} and model.__dict__.get('_event_callbacks') == {}
+                and cls._link_props is Syncable._link_props and '_link_props' not in self.__dict__
+            ):
+                subscriptions.add(self, model, data, () if config.embed else linked)
+            else:
+                self._link_props(data, linked, doc, root, comm)
+                self._register_events(*events, model=model, doc=doc, comm=comm)
+        finally:
+            if token is not None:
+                _ESM_SUBSCRIPTIONS.reset(token)
+                subscriptions.close()
         self._setup_autoreload()
         return model
 

@@ -8,6 +8,7 @@ from bokeh.events import ModelEvent
 from bokeh.model import DataModel, Model
 
 from ..config import config
+from ..io.model import _themed_values
 from ..io.resources import bundled_files
 from ..util import classproperty
 from .layout import HTMLBox
@@ -37,7 +38,28 @@ class ESMBundle(Model):
     source = bp.String()
 
 
+class _PendingCallbacks:
+    """Flush a render batch if an extension uses a child before its parent returns."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __get__(self, obj, owner):
+        if obj is None:
+            return self
+        batch = obj.__dict__.get('_pending_subscriptions')
+        if batch is not None:
+            batch.register()
+        # Another thread may have registered the batch since the lookup started.
+        try:
+            return obj.__dict__[self.name]
+        except KeyError:
+            raise AttributeError(self.name) from None
+
+
 class ReactiveESM(HTMLBox):
+
+    _event_callbacks = _PendingCallbacks('_event_callbacks')
 
     _data_aliases = bp.List(bp.Either(bp.String, bp.Tuple(bp.String, bp.String)))
 
@@ -76,6 +98,8 @@ class ReactiveESM(HTMLBox):
             if not name.startswith('_') and name in self._data_aliases:
                 return getattr(self.data, name)
             return super().__getattr__(name)
+
+    themed_values = _themed_values
 
     def js_on_change(self, event, *callbacks):
         aliases = (a if isinstance(a, str) else a[0] for a in self._data_aliases)

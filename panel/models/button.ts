@@ -10,6 +10,7 @@ export class ButtonView extends BkButtonView {
   declare model: Button
 
   protected tooltip: TooltipView | null
+  protected _icon_build_id: number = 0
 
   override *children(): IterViews {
     yield* super.children()
@@ -42,7 +43,25 @@ export class ButtonView extends BkButtonView {
     }
   }
 
+  override async _rebuild_icon(): Promise<void> {
+    const build_id = ++this._icon_build_id
+    if (this.icon_view != null) {
+      this.icon_view.remove()
+      this.icon_view = undefined
+    }
+    const {icon} = this.model
+    if (icon != null) {
+      const icon_view = await build_view(icon, {parent: this})
+      if (build_id !== this._icon_build_id) {
+        icon_view.remove()
+        return
+      }
+      this.icon_view = icon_view
+    }
+  }
+
   override remove(): void {
+    this._icon_build_id++
     this.tooltip?.remove()
     super.remove()
   }

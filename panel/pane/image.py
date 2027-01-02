@@ -196,7 +196,8 @@ class ImageBase(FileBase):
         It can be `_self` (default), `_blank`, etc.""")
 
     _rerender_params: t.ClassVar[list[str]] = [
-        'alt_text', 'caption', 'link_url', 'embed', 'object', 'styles', 'width', 'height', 'target'
+        'alt_text', 'caption', 'fixed_aspect', 'link_url', 'embed',
+        'object', 'styles', 'width', 'height', 'target'
     ]
 
     _rename: t.ClassVar[Mapping[str, str | None ]] = {

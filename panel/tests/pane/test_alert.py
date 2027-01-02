@@ -72,6 +72,23 @@ def test_alert_escape_disables_math(document, comm):
     assert model.disable_math
 
 
+def test_alert_rerender_markdown_params(document, comm):
+    alert = Alert('# Heading\n\none\ntwo\n\n<b>x</b>')
+    model = alert.get_root(document, comm)
+
+    alert.hard_line_break = True
+    assert '&lt;br /&gt;' in model.text
+
+    alert.renderer_options = {'html': False}
+    assert '&amp;lt;b&amp;gt;x&amp;lt;/b&amp;gt;' in model.text
+
+    alert.renderer_options = {}
+    assert '&lt;b&gt;x&lt;/b&gt;' in model.text
+
+    alert.renderer = 'markdown'
+    assert 'header-anchor' not in model.text
+
+
 def manualtest_all_view():
     """Test that we can construct and view all Alerts"""
     alerts = []

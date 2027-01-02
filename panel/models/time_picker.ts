@@ -17,16 +17,26 @@ export class TimePickerView extends BkTimePickerView {
   }
 
   protected override get flatpickr_options(): flatpickr.Options.Options {
-    // on init
     const options = super.flatpickr_options
-    if (options.defaultDate != null) { options.defaultDate = this._offset_time(options.defaultDate as string) }
+    if (typeof options.defaultDate === "number") {
+      options.defaultDate = this._offset_time(options.defaultDate)
+    }
     return options
   }
 
   override connect_signals(): void {
     super.connect_signals()
 
-    const {value} = this.model.properties
+    const {value, clock, seconds, hour_increment, minute_increment} = this.model.properties
+    this.on_change([clock, seconds], () => {
+      const {isOpen} = this.picker
+      this.rerender()
+      if (isOpen) {
+        this.picker.open()
+      }
+    })
+    this.on_change(hour_increment, () => this.picker.hourElement?.setAttribute("step", String(this.model.hour_increment)))
+    this.on_change(minute_increment, () => this.picker.minuteElement?.setAttribute("step", String(this.model.minute_increment)))
     this.connect(value.change, () => {
       const {value} = this.model
       if (value != null && typeof value === "number") {

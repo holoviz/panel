@@ -224,6 +224,18 @@ def test_autocomplete_restricted_reset_on_new_options(document, comm):
     select.options = {'A': 'a', '2': 2}
     assert widget.value == ''
 
+
+@pytest.mark.parametrize('options', [{'A': 'a'}, []])
+def test_autocomplete_removed_label_keeps_free_text(options, document, comm):
+    select = AutocompleteInput(options={'Bee': 'b'}, value='b', restrict=False)
+    model = select.get_root(document, comm=comm)
+
+    select.options = options
+
+    assert select.value == 'b'
+    assert model.value == 'b'
+
+
 def test_autocomplete_unrestricted_no_reset_on_new_options(document, comm):
     opts = {'A': 'a', '1': 1}
     select = AutocompleteInput(options=opts, value=1, label='Autocomplete', restrict=False)
@@ -316,6 +328,54 @@ def test_select_change_groups(document, comm):
     select.groups = {}
     assert select.value is None
     assert widget.value is None
+
+
+@pytest.mark.parametrize('groups', [{}, None])
+def test_select_clear_groups(groups, document, comm):
+    select = Select(groups={'Group': ['A', 'B']}, value='B')
+    model = select.get_root(document, comm=comm)
+
+    select.groups = groups
+
+    assert select.value is None
+    assert model.options == []
+    assert model.value is None
+
+
+@pytest.mark.parametrize('widget', [MultiSelect, MultiChoice])
+def test_multi_select_relabel_options(widget, document, comm):
+    select = widget(options=['a', 'b', 'c'], value=['c', 'b'])
+    model = select.get_root(document, comm=comm)
+
+    select.options = {'B': 'b', 'C': 'c'}
+    assert select.value == ['c', 'b']
+    assert model.value == ['C', 'B']
+
+    select.options = {'Bee': 'b'}
+    assert select.value == ['b']
+    assert model.value == ['Bee']
+
+
+def test_multi_select_relabel_unhashable_options(document, comm):
+    select = MultiSelect(options={'A': [1], 'B': [2]}, value=[[2], [1]])
+    model = select.get_root(document, comm=comm)
+
+    select.options = {'First': [1], 'Other': [1], 'Second': [2]}
+
+    assert select.value == [[2], [1]]
+    assert model.value == ['Second', 'First']
+
+
+@pytest.mark.parametrize('restrict', [True, False])
+def test_autocomplete_relabel_options(restrict, document, comm):
+    select = AutocompleteInput(options=['a', 'b'], value='b', restrict=restrict)
+    model = select.get_root(document, comm=comm)
+
+    select.options = {'A': 'a', 'B': 'b'}
+
+    assert select.value == 'b'
+    assert model.completions == ['A', 'B']
+    assert model.value == 'B'
 
 
 def test_select_groups_error_with_options():
@@ -430,6 +490,17 @@ def test_nested_select_defaults(document, comm):
     assert select._max_depth == 3
 
 
+@pytest.mark.parametrize('options', [
+    [np.array([1, 2]), np.array([3, 4])],
+    [pd.DataFrame({'a': [1]}), pd.DataFrame({'a': [2]})],
+], ids=['array', 'DataFrame'])
+def test_nested_select_non_scalar_options_default_value(options):
+    select = NestedSelect(options={'A': options})
+
+    assert select.value[0] == 'A'
+    assert select.value[1] is options[0]
+
+
 def test_nested_select_from_multi_index(df_multiindex):
     select = NestedSelect.from_values(df_multiindex.index)
 
@@ -531,6 +602,30 @@ def test_nested_select_update_options(document, comm):
     assert select.options == options
     assert select.value == {'Level': 500, 'Name': 'August', 'Var': 'temp'}
     assert select.levels == levels
+
+
+def test_nested_select_reset_value(document, comm):
+    select = NestedSelect(options={'A': [1, 2], 'B': [3]}, value={0: 'B', 1: 3})
+    select.get_root(document, comm=comm)
+
+    select.value = None
+
+    assert select.value == {0: 'A', 1: 1}
+    assert select._widgets[1].options == [1, 2]
+    assert select._widgets[1].value == 1
+
+
+@pytest.mark.parametrize('levels', [[], ['Group', 'Item']])
+def test_nested_select_clear_options(levels, document, comm):
+    select = NestedSelect(options={'A': [1, 2]}, levels=levels)
+    select.get_root(document, comm=comm)
+
+    select.options = None
+    assert select.value is None
+    assert all(not widget.options for widget in select._widgets)
+
+    select.options = {'B': [3]}
+    assert list(select.value.values()) == ['B', 3]
 
 
 def test_nested_select_update_value(document, comm):
@@ -1489,6 +1584,52 @@ def test_cross_select_move_unselected_to_selected_not_definition_order():
 
     assert cross_select.value == ['A', 1, 'B', 3]
     assert cross_select._lists[True].options == ['A', '1', 'B', '3']
+
+def test_colormap_empty_value_event(document, comm):
+    color_map = ColorMap(options={'A': ['red']})
+    model = color_map.get_root(document, comm=comm)
+
+    color_map.options = {}
+    color_map._process_events({'value': ''})
+
+    assert color_map.value is None
+    assert color_map.value_name is None
+    assert model.value == ''
+
+
+def test_colormap_update_options_and_name(document, comm):
+    color_map = ColorMap(options={'A': ['red']})
+    model = color_map.get_root(document, comm=comm)
+
+    color_map.param.update(options={'A': ['red'], 'B': ['blue']}, value_name='B')
+    assert color_map.value == ['blue']
+    assert color_map.value_name == model.value == 'B'
+
+    color_map.options = {'Blue': ['blue']}
+    assert color_map.value_name == model.value == 'Blue'
+
+
+@pytest.mark.parametrize(('options', 'name'), [
+    ({'A': ['blue'], 'B': ['red']}, 'A'),
+    ({'C': ['blue'], 'B': ['red']}, 'B'),
+    ({'C': ['blue']}, 'C'),
+])
+def test_colormap_clone_options(options, name):
+    clone = ColorMap(options={'A': ['red']}).clone(options=options)
+
+    assert clone.value == options[name]
+    assert clone.value_name == name
+
+
+def test_colormap_clone_value(document, comm):
+    color_map = ColorMap(options={'A': ['red'], 'B': ['blue']})
+    clone = color_map.clone(value=['blue'])
+    model = clone.get_root(document, comm=comm)
+
+    assert color_map.value_name == 'A'
+    assert clone.value == ['blue']
+    assert clone.value_name == model.value == 'B'
+
 
 def test_colormap_set_value_name(document, comm):
     color_map = ColorMap(options={'A': ['#ff0', '#0ff'], 'B': ['#00f', '#f00']}, value=['#00f', '#f00'])

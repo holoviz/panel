@@ -2,6 +2,7 @@ import pytest
 
 pytest.importorskip("playwright")
 
+from bokeh.plotting import figure
 from playwright.sync_api import expect
 
 from panel.layout.base import _SCROLL_MAPPING, Column, Row
@@ -341,6 +342,35 @@ def test_column_reordering(page):
     expect(items).to_have_count(3)
     for i in range(3):
         expect(items.nth(i)).to_have_text(str(i))
+
+@pytest.mark.parametrize('scroll', [False, True], ids=['page', 'column'])
+def test_column_replace_child_keeps_scroll_position(page, scroll):
+    def plot():
+        p = figure(width=300, height=300)
+        p.line([1, 2, 3], [1, 2, 3])
+        return p
+
+    col = Column(plot())
+    kwargs = dict(height=500, scroll=True) if scroll else {}
+    serve_component(page, Column(Spacer(height=2000, width=300), col, **kwargs))
+
+    expect(page.locator('.bk-Figure')).to_have_count(1)
+    scroller = (
+        page.locator('.scrollable-vertical, .scrollable').first if scroll
+        else page.locator('html')
+    )
+    scroller.evaluate('(el) => { el.scrollTop = el.scrollHeight }')
+    before = scroller.evaluate('(el) => [el.scrollTop, el.scrollHeight]')
+    assert before[0] > 300
+
+    page.locator('.bk-Figure').evaluate('(el) => { el.id = "old" }')
+    col[0] = plot()
+
+    expect(page.locator('#old')).to_have_count(0)
+    expect(page.locator('.bk-Figure')).to_have_count(1)
+    wait_until(
+        lambda: scroller.evaluate('(el) => [el.scrollTop, el.scrollHeight]') == before, page
+    )
 
 def test_column_dynamic_updates(page):
     objects = [Markdown(str(i)) for i in range(5)]

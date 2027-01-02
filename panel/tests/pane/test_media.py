@@ -172,6 +172,18 @@ def test_audio_array_stereo(document, comm):
     assert model_value.split(',')[1] == b64_encoded
     assert model.value.startswith('data:audio/wav;base64')
 
+@scipy_available
+def test_audio_sample_rate_update(document, comm):
+    data = np.array([0, 1, 2, 3], dtype=np.int16)
+    audio = Audio(data, sample_rate=8000)
+    model = audio.get_root(document, comm=comm)
+    initial_value = model.value
+
+    audio.sample_rate = 16000
+    expected = Audio(data, sample_rate=16000).get_root(document, comm=comm).value
+    assert model.value != initial_value
+    assert model.value == expected
+
 def test_audio_url(document, comm):
     audio_url = 'http://ccrma.stanford.edu/~jos/mp3/pno-cs.mp3'
     audio = Audio(audio_url)

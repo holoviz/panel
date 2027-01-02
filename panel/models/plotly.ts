@@ -327,7 +327,7 @@ export class PlotlyPlotView extends HTMLBoxView {
     super.connect_signals()
 
     const {
-      data, data_sources, layout, relayout, restyle, viewport_update_policy,
+      config, data, data_sources, layout, relayout, restyle, viewport_update_policy,
       viewport_update_throttle, _render_count, frames, viewport,
     } = this.model.properties
 
@@ -336,6 +336,7 @@ export class PlotlyPlotView extends HTMLBoxView {
       this._pending_updates = []
       this._schedule_plot()
     })
+    this.on_change(config, () => this._schedule_plot())
     this.on_change(frames, () => {
       this._schedule_plot(true)
     })

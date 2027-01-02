@@ -195,7 +195,32 @@ export class ColumnView extends BkColumnView {
     this._initial_scroll_pending = this.is_scroll_container && getComputedStyle(this.el).overflowY === "visible"
   }
 
+  // Old views are removed before their replacements are built, and the browser
+  // clamps the scroll position if the page gets shorter in between.
+  protected _reserve_removed(): HTMLElement[] {
+    const models = new Set(this.child_models)
+    const spacers: HTMLElement[] = []
+    for (const [model, {el}] of this._child_views) {
+      if (models.has(model) || el.offsetHeight === 0) {
+        continue
+      }
+      const spacer = div({style: {flex: "none", height: `${el.offsetHeight}px`, margin: getComputedStyle(el).margin}})
+      el.before(spacer)
+      spacers.push(spacer)
+    }
+    return spacers
+  }
+
   override async update_children(): Promise<void> {
+    const spacers = this._reserve_removed()
+    try {
+      await this._replace_children()
+    } finally {
+      spacers.forEach((spacer) => spacer.remove())
+    }
+  }
+
+  protected async _replace_children(): Promise<void> {
     const created = await this.build_child_views()
     if (discard_if_removed(this, created)) {
       return
