@@ -174,6 +174,9 @@ def test_file_selector_file_pattern(test_dir):
 
     assert selector._selector._lists[False].options == ['⬆ ..', 'a']
 
+    selector.file_pattern = 'b'
+    assert selector._selector._lists[False].options == ['⬆ ..', 'b']
+
 
 def test_file_selector_double_click_up(test_dir):
     selector = FileSelector(test_dir)

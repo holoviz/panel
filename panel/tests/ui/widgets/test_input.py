@@ -440,6 +440,28 @@ def test_datetimepicker_enabled_dates(page, march_2021, enabled_dates):
     expect(disabled_days).to_have_count(0)
 
 
+@pytest.mark.parametrize('widget', [DatetimePicker, DatetimeRangePicker])
+def test_datetimepicker_updates_controls(page, widget):
+    start = datetime.datetime(2024, 2, 1, 18, 30)
+    value = start if widget is DatetimePicker else (start, start + datetime.timedelta(days=1))
+    picker = widget(value=value)
+    serve_component(page, picker)
+    field = page.locator('.flatpickr-input')
+    field.click()
+    expect(page.locator('.flatpickr-second')).to_be_visible()
+    initial = field.input_value()
+
+    picker.enable_seconds = False
+    expect(page.locator('.flatpickr-second')).to_have_count(0)
+    picker.military_time = False
+    expect(page.locator('.flatpickr-am-pm')).to_have_text('PM')
+    picker.enable_time = False
+    expect(page.locator('.flatpickr-time')).to_have_count(0)
+    expect(page.locator('.flatpickr-calendar')).to_be_visible()
+    expect(field).to_have_value(initial)
+    assert picker.value == value
+
+
 def test_datetimepicker_enable_time(page):
     datetime_picker_widget = DatetimePicker(enable_time=False)
 
@@ -678,6 +700,22 @@ def test_text_area_auto_grow(page):
     input_area.press('Enter')
 
     expect(page.locator('.bk-input')).to_have_js_property('rows', 8)
+
+
+def test_text_area_updates_auto_grow_and_rows(page):
+    text_area = TextAreaInput(value="1\n2\n3\n4\n5", rows=2)
+    serve_component(page, text_area)
+    field = page.locator('textarea')
+    expect(field).to_have_js_property('rows', 2)
+
+    text_area.auto_grow = True
+    expect(field).to_have_js_property('rows', 5)
+    text_area.rows = 6
+    expect(field).to_have_js_property('rows', 6)
+    text_area.rows = 3
+    expect(field).to_have_js_property('rows', 5)
+    text_area.auto_grow = False
+    expect(field).to_have_js_property('rows', 3)
 
 
 def test_text_area_auto_grow_max_rows(page):

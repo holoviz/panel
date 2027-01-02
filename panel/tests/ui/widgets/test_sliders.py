@@ -4,8 +4,8 @@ pytestmark = pytest.mark.ui
 
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import (
-    EditableFloatSlider, EditableIntSlider, EditableRangeSlider, FloatSlider,
-    IntRangeSlider, IntSlider,
+    DiscreteSlider, EditableFloatSlider, EditableIntSlider,
+    EditableRangeSlider, FloatSlider, IntRangeSlider, IntSlider,
 )
 
 
@@ -356,6 +356,27 @@ def test_slider_color_preserved_in_accordion(page, widget_cls):
         f"Slider color changed after accordion collapse/expand: "
         f"before={initial_color!r}, after={restored_color!r}"
     )
+
+
+def test_editable_range_slider_format_update(page):
+    slider = EditableRangeSlider(start=0, end=10, value=(1, 5), format='0.0')
+    serve_component(page, slider)
+    start = _editable_text_input(page)
+    end = _editable_text_input(page, nth=1)
+    wait_until(lambda: (start.value, end.value) == ('1.0', '5.0'), page)
+    slider.format = '0.00'
+    wait_until(lambda: (start.value, end.value) == ('1.00', '5.00'), page)
+
+
+def test_discrete_slider_show_value_update(page):
+    slider = DiscreteSlider(options=['One', 'Two'])
+    serve_component(page, slider)
+    label = page.get_by_text('One', exact=True)
+    label.wait_for(state='visible')
+    slider.show_value = False
+    label.wait_for(state='hidden')
+    slider.show_value = True
+    label.wait_for(state='visible')
 
 
 def test_editable_float_slider_default_format_hides_float_noise(page):

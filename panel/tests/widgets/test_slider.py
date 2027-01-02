@@ -529,6 +529,17 @@ def test_discrete_slider_options_do_not_accumulate_watchers():
     assert slider._slider.disabled
 
 
+def test_discrete_slider_show_value_update():
+    slider = DiscreteSlider(options=['A', 'B'])
+    label, track = slider.get_root().children
+    slider.show_value = False
+    assert not label.visible
+    assert track.visible
+    slider.show_value = True
+    assert label.visible
+    assert not track.show_value
+
+
 def test_discrete_slider_label_update(document, comm):
     discrete_slider = DiscreteSlider(label='DiscreteSlider', value=1,
                                      options=[0.1, 1, 10, 100])
@@ -938,6 +949,14 @@ def test_editable_rangeslider(document, comm,
     slider.fixed_end = slider.value[1] - diff1
     assert slider._slider.end == slider.fixed_end == slider_widget.end
     slider.fixed_end = None
+
+def test_editable_range_slider_format_update():
+    slider = EditableRangeSlider(start=0, end=10, value=(1, 5))
+    row, track = slider.get_root().children
+    _, start, _, end = row.children
+    slider.format = '0.00'
+    assert start.format == end.format == track.format == '0.00'
+
 
 def test_editable_range_slider_disabled():
     slider = EditableRangeSlider(disabled=True)
