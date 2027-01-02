@@ -342,7 +342,8 @@ class BaseTable(ReactiveData, Widget):
         The height of each table row.""")
 
     selection = param.List(default=[], item_type=int, doc="""
-        The currently selected rows of the table.""")
+        The currently selected rows, as integer positions in `value`
+        regardless of sorting, filtering and pagination.""")
 
     show_index = param.Boolean(default=True, doc="""
         Whether to show the index column.""")
@@ -1908,7 +1909,9 @@ class Tabulator(BaseTable):
     frozen_columns = param.ClassSelector(class_=(list, dict), default=[], nested_refs=True, doc="""
         One of:
         - List indicating the columns to freeze. The column(s) may be
-        selected by name or index.
+        selected by column name, by the name of a DataFrame index (level),
+        which is 'index' if it has no name, or by integer position in the
+        table, where the DataFrame index columns are counted first.
         - Dict indicating columns to freeze as keys and their freeze location
         as values, freeze location is either 'right' or 'left'.""")
 
@@ -2211,6 +2214,7 @@ class Tabulator(BaseTable):
             iloc = self.value.index.get_loc(idx)
             self._validate_iloc(idx, iloc)
             event.row = iloc
+            event.index = idx
         else:
             event.row = idx
         columns = column_names(self.value)
@@ -3077,8 +3081,31 @@ class Tabulator(BaseTable):
             fspec['headerFilterPlaceholder'] = filter_placeholder
         return fspec
 
+    def _resolve_frozen_columns(self, fields: list[str]) -> dict[t.Any, str]:
+        """
+        Maps the frozen columns to the side they are frozen on. Integers
+        which are not a column name are positions in the unfrozen table.
+        """
+        if isinstance(self.frozen_columns, dict):
+            frozen_columns = self.frozen_columns
+        else:
+            frozen_columns = dict.fromkeys(self.frozen_columns, 'left')
+        names = {self._renamed_cols.get(field, field): field for field in fields}
+        frozen = {}
+        for col, side in frozen_columns.items():
+            if side not in ('left', 'right'):
+                continue
+            if isinstance(col, int):
+                if col in names:
+                    col = names[col]
+                elif -len(fields) <= col < len(fields):
+                    col = fields[col]
+                else:
+                    continue
+            frozen[col] = side
+        return frozen
+
     def _config_columns(self, column_objs: list[TabulatorColumn]) -> Sequence[ColumnSpec | GroupSpec]:
-        column_objs = list(column_objs)
         groups: dict[str, GroupSpec] = {}
         columns: Sequence[ColumnSpec | GroupSpec] = []
         selectable = self.selectable
@@ -3096,31 +3123,20 @@ class Tabulator(BaseTable):
                 "frozen": True,
                 "width": 40,
             })
+        frozen = self._resolve_frozen_columns([str(col.field) for col in column_objs])
         if isinstance(self.frozen_columns, dict):
-            left_frozen_columns = [col for col in column_objs if
-                                   self.frozen_columns.get(col.field, self.frozen_columns.get(column_objs.index(col))) == "left"]
-            right_frozen_columns = [col for col in column_objs if
-                                    self.frozen_columns.get(col.field, self.frozen_columns.get(column_objs.index(col))) == "right"]
-            non_frozen_columns = [col for col in column_objs if
-                                  col.field not in self.frozen_columns and column_objs.index(col) not in self.frozen_columns]
-            ordered_columns = left_frozen_columns + non_frozen_columns + right_frozen_columns
+            left = [col for col in column_objs if frozen.get(col.field) == 'left']
         else:
-            ordered_columns = []
-            for col in self.frozen_columns:
-                if isinstance(col, int):
-                    ordered_columns.append(column_objs.pop(col))
-                else:
-                    cols = [c for c in column_objs if c.field == col]
-                    if cols:
-                        ordered_columns.append(cols[0])
-                        column_objs.remove(cols[0])
-            ordered_columns += column_objs
+            by_field = {col.field: col for col in column_objs}
+            left = [by_field[field] for field in frozen if field in by_field]
+        right = [col for col in column_objs if frozen.get(col.field) == 'right']
+        ordered_columns = left + [col for col in column_objs if col.field not in frozen] + right
 
         grouping = {
             group: [str(gc) for gc in group_cols]
             for group, group_cols in self.groups.items()
         }
-        for i, column in enumerate(ordered_columns):
+        for column in ordered_columns:
             field = str(column.field)
             index = self._renamed_cols[field]
             matching_groups = [
@@ -3207,7 +3223,7 @@ class Tabulator(BaseTable):
                 if col_dict.get('editorParams', {}).get('values', False) is True:
                     del col_dict['editorParams']['values']
                     col_dict['editorParams']['valuesLookup'] = True
-            if index in self.frozen_columns or field in self.frozen_columns or i in self.frozen_columns:
+            if index in frozen or field in frozen:
                 if index != field and field in self.frozen_columns:
                     msg = f"The {index} format should be preferred over the {field}."
                     warn(msg, DeprecationWarning)
@@ -3329,7 +3345,8 @@ class Tabulator(BaseTable):
         Register a callback to be executed when a cell is edited.
         Whenever a cell is edited on_edit callbacks are called with
         a TableEditEvent as the first argument containing the column,
-        row and value of the edited cell.
+        row, index, value and old value of the edited cell, where row
+        is the integer position in `value` and index the index label.
 
         Parameters
         ----------
@@ -3341,8 +3358,9 @@ class Tabulator(BaseTable):
     def on_click(self, callback: Callable[[CellClickEvent], None], column: str | None = None):
         """
         Register a callback to be executed when any cell is clicked.
-        The callback is given a CellClickEvent declaring the column
-        and row of the cell that was clicked.
+        The callback is given a CellClickEvent declaring the column,
+        row, index and value of the cell that was clicked, where row is
+        the integer position in `value` and index the index label.
 
         Parameters
         ----------

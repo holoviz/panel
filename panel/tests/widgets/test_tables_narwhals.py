@@ -690,7 +690,9 @@ def test_tabulator_cell_click_event(frame):
     values = []
     table.on_click(lambda e: values.append((e.column, e.row, e.value)))
 
-    table._process_event(CellClickEvent(model=None, column='str', row=0))
+    event = CellClickEvent(model=None, column='str', row=0)
+    table._process_event(event)
+    assert event.index is None
 
     assert values == [('str', 2, 'C')]
 
