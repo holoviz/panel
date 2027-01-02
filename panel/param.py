@@ -1294,7 +1294,7 @@ class ParamFunction(ParamRef):
             if hasattr(object, '_dinfo'):
                 return True
             if (
-                kwargs.get('defer_load') or cls.param.defer_load.default or
+                kwargs.get('lazy') or kwargs.get('defer_load') or cls.param.defer_load.default or
                 (cls.param.defer_load.default is None and config.defer_load) or
                 iscoroutinefunction(object)
             ):
