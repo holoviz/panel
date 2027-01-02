@@ -583,8 +583,14 @@ class NestedSelect(CompositeWidget):
         if values is None or (options_iterable and len(options) == 0):
             value = None
         elif name is None:
-            # get by index
-            value = list(values.values())[i] if i < len(values) else None
+            keys = [self._get_level_key(j) for j in range(len(self._levels))]
+            key = keys[i]
+            if key not in values and i < len(values):
+                # levels may have been renamed since the value was set
+                position_key = list(values)[i]
+                if position_key not in keys:
+                    key = position_key
+            value = values.get(key)
         else:
             # get by levels keys
             value = values.get(name)

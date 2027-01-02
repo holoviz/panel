@@ -473,6 +473,19 @@ def test_nested_select_init_value(document, comm):
     assert select.levels == []
 
 
+@pytest.mark.parametrize('levels,value,expected', [
+    (['Kind', 'Name'], {'Name': 'pine', 'Kind': 'Tree'}, ('Tree', 'pine')),
+    (['Kind', 'Name'], {'Name': 'banana'}, ('Fruit', 'banana')),
+    ([], {1: 'pine', 0: 'Tree'}, ('Tree', 'pine')),
+])
+def test_nested_select_init_value_any_order(document, comm, levels, value, expected):
+    options = {'Fruit': ['apple', 'banana'], 'Tree': ['oak', 'pine']}
+    select = NestedSelect(options=options, levels=levels, value=value)
+    keys = levels or [0, 1]
+    assert select.value == dict(zip(keys, expected, strict=True))
+    assert tuple(widget.value for widget in select._widgets) == expected
+
+
 def test_nested_select_init_empty(document, comm):
     #with pytest.raises(Exception):
     select = NestedSelect()
@@ -593,6 +606,14 @@ def test_nested_select_update_levels(document, comm):
     assert select.levels == levels
 
 
+def test_nested_select_rename_one_level(document, comm):
+    options = {'Fruit': ['apple', 'banana'], 'Tree': ['oak', 'pine']}
+    value = {'Kind': 'Tree', 'Name': 'pine'}
+    select = NestedSelect(options=options, levels=['Kind', 'Name'], value=value)
+    select.levels = ['Kind', 'Item']
+    assert select.value == {'Kind': 'Tree', 'Item': 'pine'}
+
+
 def test_nested_select_update_levels_invalid(document, comm):
     options = {
         "Andrew": {
@@ -639,6 +660,18 @@ def test_nested_select_update_all(document, comm):
     assert select.options == new_options
     assert select.value == new_value
     assert select.levels == new_levels
+
+
+def test_nested_select_update_all_any_order(document, comm):
+    options = {'Fruit': ['apple', 'banana'], 'Tree': ['oak', 'pine']}
+    select = NestedSelect(options=options, levels=['Kind', 'Name'])
+    select.param.update(
+        options=options,
+        levels=['K', 'N'],
+        value={'N': 'pine', 'K': 'Tree'}
+    )
+    assert select.value == {'K': 'Tree', 'N': 'pine'}
+    assert [widget.value for widget in select._widgets] == ['Tree', 'pine']
 
 
 def test_nested_select_disabled(document, comm):
