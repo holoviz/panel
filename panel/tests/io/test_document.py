@@ -2809,6 +2809,87 @@ def test_hold_with_comm_drops_changes_to_unsent_models_when_combining(monkeypatc
     Deserializer(references=client_models).decode(msg.content)
 
 
+def test_take_held_events_drops_changes_to_models_removed_before_serialization():
+    doc = Document()
+    known = Div(text='initial')
+    transient = Div(text='initial')
+    doc.add_root(known)
+    doc.models.flush_synced()
+    doc.on_change(lambda event: None)
+    doc.add_root(transient)
+
+    document_module._hold_doc(doc)
+    known.text = 'kept'
+    transient.text = 'dropped'
+    doc.remove_root(transient)
+    doc.models.flush_synced()
+    assert known in doc.models.synced_references
+    assert transient not in doc.models.synced_references
+    assert _client_has_document(doc)
+
+    events = _take_held_events(doc, unhold=True)
+
+    assert any(isinstance(event, ModelChangedEvent) and event.model is known for event in events)
+    assert not any(isinstance(event, ModelChangedEvent) and event.model is transient for event in events)
+
+
+def test_take_held_events_drops_detached_changes_when_all_live_models_are_unsent():
+    doc = Document()
+    known = Div(text='initial')
+    live_unsent = Div(text='initial')
+    transient = Div(text='initial')
+    doc.add_root(known)
+    doc.models.flush_synced()
+    doc.on_change(lambda event: None)
+    doc.add_root(live_unsent)
+
+    document_module._hold_doc(doc)
+    known.text = 'kept'
+    doc.add_root(transient)
+    transient.text = 'dropped'
+    doc.remove_root(transient)
+
+    live = doc.models._models
+    unsent = doc.models._new_models
+    assert _client_has_document(doc)
+    assert unsent
+    assert len(unsent) >= len(live)
+
+    events = _take_held_events(doc, unhold=True)
+
+    assert any(isinstance(event, ModelChangedEvent) and event.model is known for event in events)
+    assert not any(isinstance(event, ModelChangedEvent) and event.model is transient for event in events)
+
+
+def test_take_held_events_keeps_unwritten_model_changes_and_drops_other_unsent_changes():
+    doc = Document()
+    known = Div(text='initial')
+    in_flight = Div(text='initial')
+    unprotected = Div(text='initial')
+    doc.add_root(known)
+    doc.models.flush_synced()
+    doc.on_change(lambda event: None)
+    doc.add_root(in_flight)
+    doc.add_root(unprotected)
+
+    document_module._hold_doc(doc)
+    in_flight.text = 'kept'
+    unprotected.text = 'dropped'
+    record = _track_unwritten(doc, [in_flight.id], [])
+
+    try:
+        assert _client_has_document(doc)
+        assert in_flight in doc.models._new_models
+        assert unprotected in doc.models._new_models
+
+        events = _take_held_events(doc, unhold=True)
+    finally:
+        _untrack_unwritten(doc, record)
+
+    assert any(isinstance(event, ModelChangedEvent) and event.model is in_flight for event in events)
+    assert not any(isinstance(event, ModelChangedEvent) and event.model is unprotected for event in events)
+
+
 def _serialize_append_blocked_before_flush(doc, col, md, monkeypatch):
     """
     Appends md in a locked callback with a pending write, so Bokeh
